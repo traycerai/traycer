@@ -66,7 +66,7 @@ interface BotRowProbe {
   readonly openedChatIds: () => ReadonlyArray<string>;
   /** The bot whose settings dialog is open, or `null`. */
   readonly settingsOpenFor: () => string | null;
-  /** Whether the bot's "Working with N agents" list is marked open. */
+  /** Whether the bot's list of workers, which its workers chip opens, is marked open. */
   readonly agentsOpenFor: (chatId: string) => boolean;
   /** The accessible name of the button each click landed on, oldest first. */
   readonly clickedControls: () => ReadonlyArray<string>;

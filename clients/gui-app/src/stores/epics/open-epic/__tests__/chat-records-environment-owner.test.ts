@@ -506,6 +506,7 @@ describe("an environment-owned `own` row, through the record table", () => {
         chatId: "external-thread",
         revision: 7,
         title: "Held title",
+        parentChatId: "bot-chat",
         threadOf: "bot-chat",
         chatKind: "thread",
       });
@@ -602,6 +603,7 @@ describe("an environment-owned `own` row, through the record table", () => {
       const listed = currentListRecord({
         chatId: "external-thread",
         revision: 4,
+        parentChatId: "bot-chat",
         threadOf: "bot-chat",
         chatKind: "thread",
         external,
@@ -705,6 +707,14 @@ describe("an environment-owned `own` row, through the record table", () => {
     readonly name: string;
     readonly target: Partial<ChatRecordSummaryV111>;
   }> = [
+    {
+      name: "a changed parent with omitted thread identity",
+      target: { parentChatId: "other-bot" },
+    },
+    {
+      name: "a removed parent with omitted thread identity",
+      target: { parentChatId: null },
+    },
     {
       name: "a different parent",
       target: {
@@ -854,6 +864,31 @@ describe("an environment-owned `own` row, through the record table", () => {
   }
 
   const transports = ["snapshot", "delta"] as const;
+
+  it.each(transports)(
+    "does not carry an external origin from a row whose parent disagrees with its thread through %s",
+    (transport) => {
+      signedInAs("user-b");
+      const handle = newSession();
+      try {
+        const held = currentListRecord({
+          ...heldExternalThread(),
+          parentChatId: "other-bot",
+        });
+        handle.store.getState().applyChatRecords([held], null);
+        applyThroughTransport(
+          handle,
+          transport,
+          currentListRecord({ ...held, revision: 5, external: null }),
+        );
+        expect(
+          handle.store.getState().chats.byId["external-thread"].external,
+        ).toBeNull();
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
 
   it.each(transports)(
     "never retracts a held external origin on a newer %s whose external is null or omitted",
@@ -1971,6 +2006,7 @@ describe("external record metadata across a viewer switch", () => {
         ownerUserId: ENV,
         origin: "own",
         revision: 4,
+        parentChatId: "bot-chat",
         threadOf: "bot-chat",
         chatKind: "thread",
         external: oldExternal,

@@ -1,9 +1,10 @@
-import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   censusOf,
   classifiableChat,
   settledTaskChatRole,
   taskArtifactIds,
+  type TaskChatRole,
 } from "@/lib/bots-in-tasks";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -21,6 +22,34 @@ export function threadParentId(chat: ChatProjection | null): string | null {
   const threadOf = chat?.threadOf;
   if (threadOf === undefined || threadOf.length === 0) return null;
   return threadOf;
+}
+
+/**
+ * This task chat's role by `settledTaskChatRole`, or `null` when the task
+ * holds no such chat.
+ */
+export function taskChatRole(
+  s: Pick<OpenEpicState, "chats" | "artifacts" | "deletedArtifacts">,
+  chatId: string,
+): TaskChatRole | null {
+  if (!Object.hasOwn(s.chats.byId, chatId)) return null;
+  const chat = s.chats.byId[chatId];
+  const parentId = chat.parentId;
+  // Classification reads the census only for this chat's parent, so a
+  // census of that one id answers as the whole task's would.
+  const census = censusOf({
+    chatIds:
+      parentId !== null && Object.hasOwn(s.chats.byId, parentId)
+        ? [parentId]
+        : [],
+    artifactIds:
+      parentId !== null &&
+      (Object.hasOwn(s.artifacts.byId, parentId) ||
+        Object.hasOwn(s.deletedArtifacts.byId, parentId))
+        ? [parentId]
+        : [],
+  });
+  return settledTaskChatRole(classifiableChat(chat), census);
 }
 
 /**
@@ -85,16 +114,4 @@ export function useTaskPanelHasRow(row: PanelRowRef): boolean {
     (state) => taskPanelChatList(state, row.id) !== null,
     false,
   );
-}
-
-/**
- * The bot a chat belongs to: a thread's parent, otherwise the chat itself.
- * Null while the chat's row is not loaded.
- */
-export function useOwningBotChatId(chatId: string): string | null {
-  return useEpicStore((state) => {
-    const chat = chatRow(state.chats.byId, chatId);
-    if (chat === null) return null;
-    return threadParentId(chat) ?? chat.id;
-  });
 }

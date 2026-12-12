@@ -178,6 +178,7 @@ const SETTINGS: ChatRunSettings = {
 
 const onAbortSteerSpy = vi.fn();
 const onCancelSpy = vi.fn();
+const onSteerNowSpy = vi.fn();
 
 describe("<QueuedMessagePanel />", () => {
   afterEach(() => {
@@ -463,6 +464,86 @@ describe("<QueuedMessagePanel />", () => {
     const revealSlot = editButton.parentElement;
     expect(revealSlot?.className).not.toContain("absolute");
     expect(revealSlot?.className).not.toContain("opacity-0");
+  });
+
+  it("keeps external prompts deletable, steerable and movable while hiding Edit", () => {
+    const external = externalQueuedItem(
+      "queue-external",
+      "pending",
+      "next_turn",
+    );
+    renderPanel({
+      queue: runningQueueState([
+        external,
+        queuedItem("queue-local", "Local follow-up", "pending"),
+      ]),
+      readOnly: false,
+      canAct: true,
+      onReorder: null,
+    });
+
+    const rows = screen.getAllByTestId("queued-message-row");
+    const externalRow = rows.find(
+      (row) => within(row).queryByText("External response") !== null,
+    );
+    const localRow = rows.find(
+      (row) => within(row).queryByText("Local follow-up") !== null,
+    );
+    if (externalRow === undefined || localRow === undefined) {
+      throw new Error("Both queued prompt rows should be rendered.");
+    }
+
+    expect(
+      within(externalRow)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual(["Delete queued message", "Steer queued message now"]);
+    expect(
+      within(externalRow)
+        .getByTestId("queued-message-drag-handle")
+        .getAttribute("data-disabled"),
+    ).not.toBe("true");
+    expect(
+      within(localRow).getByRole("button", { name: "Edit queued message" }),
+    ).not.toBeNull();
+
+    fireEvent.click(
+      within(externalRow).getByRole("button", {
+        name: "Delete queued message",
+      }),
+    );
+    expect(onCancelSpy).toHaveBeenCalledWith(external);
+    fireEvent.click(
+      within(externalRow).getByRole("button", {
+        name: "Steer queued message now",
+      }),
+    );
+    expect(onSteerNowSpy).toHaveBeenCalledWith(external);
+  });
+
+  it("keeps Move to composer for an external same-turn prompt", () => {
+    const external = externalQueuedItem(
+      "queue-external-same-turn",
+      "pending",
+      "same_turn",
+    );
+    renderPanel({
+      queue: runningQueueState([external]),
+      readOnly: false,
+      canAct: true,
+      onReorder: null,
+    });
+
+    const row = screen.getByTestId("queued-message-row");
+    expect(
+      within(row)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label")),
+    ).toEqual([
+      "Move queued message to composer",
+      "Delete queued message",
+      "Steer queued message now",
+    ]);
   });
 
   it("offers no Edit or Steer in a chat that takes no person's message, and keeps Delete", () => {
@@ -2258,7 +2339,7 @@ function StatefulQueuePanel(props: { readonly input: PanelInput }) {
       onCancel={onCancelSpy}
       onAbortSteer={onAbortSteerSpy}
       onReorder={input.onReorder ?? vi.fn()}
-      onSteerNow={vi.fn()}
+      onSteerNow={onSteerNowSpy}
     />
   );
 }
@@ -2300,6 +2381,24 @@ function queuedItem(
     fallbackReason: null,
     createdAt: 1,
     updatedAt: 1,
+  };
+}
+
+function externalQueuedItem(
+  queueItemId: string,
+  status: OpenChatQueuedPromptItem["status"],
+  delivery: OpenChatQueuedPromptItem["delivery"],
+): OpenChatQueuedPromptItem {
+  return {
+    ...queuedItem(queueItemId, "External response", status),
+    message: {
+      kind: "external",
+      content: content("External response"),
+      sender: { displayName: "Alex", provider: "slack" },
+      replyable: true,
+      late: false,
+    },
+    delivery,
   };
 }
 

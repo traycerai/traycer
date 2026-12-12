@@ -9,10 +9,11 @@ import type {
   ConnectorBotAudienceResponse,
 } from "@traycer/protocol/environment/connector-bot-audience";
 import type {
+  BotChannel,
   ConnectorBindingRead,
   ConnectorBotKey,
-  SlackBotChannel,
   SlackConnectedChannel,
+  SlackChannelRefusal,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   BotConnectorSettingsError,
@@ -34,6 +35,7 @@ import {
   type SavedBotLook,
 } from "@/hooks/bot-connectors/bot-picture-upload";
 import { useBotAudienceQuery } from "@/hooks/bot-connectors/use-bot-audience-query";
+import { withChannel } from "@/hooks/bot-connectors/use-bot-channel-update-mutation";
 import { useBotChannelsQuery } from "@/hooks/bot-connectors/use-bot-channels-query";
 import { useBotPictureQuery } from "@/hooks/bot-connectors/use-bot-picture-query";
 import { useSlackChannelBindingsQuery } from "@/hooks/bot-connectors/use-slack-channel-bindings-query";
@@ -108,8 +110,11 @@ interface Draft {
   readonly stamp: string;
   readonly client: BotConnectorSettingsClient;
   readonly handleEdit: string | null;
-  /** The rename Slack refused as taken, while the field still shows it. */
-  readonly refusedRename: string | null;
+  readonly renameRefusal: {
+    readonly installKey: string;
+    readonly handle: string;
+    readonly code: SlackChannelRefusal;
+  } | null;
   readonly edits: ChannelEdits;
   readonly added: ReadonlyArray<AddedChannel>;
   readonly audienceEdit: ConnectorBotAudience | null;
@@ -118,9 +123,15 @@ interface Draft {
 export interface BotChannelsForm {
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
-  readonly channels: UseQueryResult<ReadonlyArray<SlackBotChannel>>;
+  readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
   /** The connected Slack install, when the server reported one. */
   readonly slack: SlackConnectedChannel | null;
+  /**
+   * Telegram's Connect was pressed in this window for this bot and sign-in:
+   * the channels read is sent again every few seconds until Telegram reads
+   * connected, or the settings close.
+   */
+  readonly pressTelegram: () => void;
   readonly options: UseQueryResult<SlackChannelOptions>;
   /** The handle field's text: the person's edit, else Slack's, else the prefill. */
   readonly handleText: string;
@@ -174,7 +185,7 @@ function emptyDraft(stamp: string, client: BotConnectorSettingsClient): Draft {
     stamp,
     client,
     handleEdit: null,
-    refusedRename: null,
+    renameRefusal: null,
     edits: {},
     added: [],
     audienceEdit: null,
@@ -182,11 +193,10 @@ function emptyDraft(stamp: string, client: BotConnectorSettingsClient): Draft {
 }
 
 /**
- * The bot's Channels section: its Slack handle, the channels it listens in
- * and what starts it there, and who may message it. Reads are the server's
- * answers for the bot's full key; edits wait for the settings Save, except
- * Connect and Disconnect, which act at once. Edits belong to the bot and
- * the viewer they were made for: another bot or account starts clean.
+ * The bot's Channels section: available providers, Slack settings and who
+ * may message the bot. Server reads use the bot's full key. Edits wait for
+ * Save; Connect and Disconnect act at once. Drafts belong to the bot and
+ * viewer they were made for: another bot or account starts clean.
  */
 export function useBotChannelsForm(args: {
   readonly bot: ConnectorBotKey;
@@ -199,7 +209,9 @@ export function useBotChannelsForm(args: {
   const viewer = useBotConnectorViewer();
   const canEdit = mayEdit(args.canEdit, viewer);
   const queryClient = useQueryClient();
-  const channels = useBotChannelsQuery(bot);
+  const stamp = draftStamp(bot, viewer);
+  const [telegramPressed, setTelegramPressed] = useState<string | null>(null);
+  const channels = useBotChannelsQuery(bot, telegramPressed === stamp);
   const slack = connectedSlack(channels.data);
   const installKey = slack === null ? null : slack.installKey;
   const bindings = useSlackChannelBindingsQuery(bot, installKey !== null);
@@ -216,7 +228,6 @@ export function useBotChannelsForm(args: {
     offered,
   });
 
-  const stamp = draftStamp(bot, viewer);
   const { client } = viewer;
   const owns = (candidate: Draft): boolean =>
     candidate.stamp === stamp && candidate.client === client;
@@ -273,11 +284,16 @@ export function useBotChannelsForm(args: {
     bot,
     canEdit,
     channels,
-    slack,
+    slack: slackWithRenameRefusal(slack, draft.renameRefusal, handle.text),
+    pressTelegram: () => setTelegramPressed(stamp),
     options,
     handleText: handle.text,
     setHandleText: (text) =>
-      update((current) => ({ ...current, handleEdit: text })),
+      update((current) => ({
+        ...current,
+        handleEdit: text,
+        renameRefusal: null,
+      })),
     handleTaken: isHandleTaken(slack, draft, handle.text),
     channelList,
     channelListFetching: bindings.isFetching,
@@ -331,7 +347,7 @@ function useBotPictures(args: {
   readonly saved: SavedBotLook;
   readonly viewer: BotConnectorViewer;
   readonly canEdit: boolean;
-  readonly channels: UseQueryResult<ReadonlyArray<SlackBotChannel>>;
+  readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
   /** The connected Slack the last channels answer named. */
   readonly slack: SlackConnectedChannel | null;
   /** The server offers the bot a chat platform. */
@@ -355,7 +371,7 @@ function useBotPictures(args: {
       return null;
     }
     const now = connectedSlack(
-      queryClient.getQueryData<ReadonlyArray<SlackBotChannel>>(channelsKey),
+      queryClient.getQueryData<ReadonlyArray<BotChannel>>(channelsKey),
     );
     return now !== null && now.enabled;
   };
@@ -527,10 +543,14 @@ function editsAwaitingReads(args: {
 
 /** The one connected Slack install the list names; null for any other answer. */
 function connectedSlack(
-  channels: ReadonlyArray<SlackBotChannel> | undefined,
+  channels: ReadonlyArray<BotChannel> | undefined,
 ): SlackConnectedChannel | null {
-  const entry = channels === undefined ? undefined : channels.at(0);
-  return entry !== undefined && entry.state === "connected" ? entry : null;
+  for (const entry of channels ?? []) {
+    if (entry.provider === "slack" && entry.state === "connected") {
+      return entry;
+    }
+  }
+  return null;
 }
 
 function readStatusOf(read: UseQueryResult): ReadStatus {
@@ -560,6 +580,22 @@ function handleDraft(
   return { text, rename: handle === slack.handle ? null : handle };
 }
 
+/** Keeps a rename refusal with its install and attempted handle across reads. */
+function slackWithRenameRefusal(
+  slack: SlackConnectedChannel | null,
+  refusal: Draft["renameRefusal"],
+  text: string,
+): SlackConnectedChannel | null {
+  if (
+    slack === null ||
+    refusal === null ||
+    slack.installKey !== refusal.installKey ||
+    handleOfInput(text) !== refusal.handle
+  )
+    return slack;
+  return { ...slack, refusal: refusal.code };
+}
+
 /**
  * A taken mark belongs to the handle it was given for: a refused rename while
  * the field still shows it, or the server's stored refusal until the person
@@ -570,9 +606,14 @@ function isHandleTaken(
   draft: Draft,
   text: string,
 ): boolean {
-  if (draft.refusedRename !== null) {
-    return handleOfInput(text) === draft.refusedRename;
-  }
+  const refusal = draft.renameRefusal;
+  if (
+    refusal !== null &&
+    refusal.code === "handle_taken" &&
+    slack?.installKey === refusal.installKey &&
+    handleOfInput(text) === refusal.handle
+  )
+    return true;
   return slack?.refusal === "handle_taken" && draft.handleEdit === null;
 }
 
@@ -694,14 +735,14 @@ async function writeHandle(
       },
       origin,
     );
-    queryClient.setQueryData<ReadonlyArray<SlackBotChannel>>(
+    queryClient.setQueryData<ReadonlyArray<BotChannel>>(
       channelsKey(context),
-      [answer.channel],
+      (current) => withChannel(current, answer.channel),
     );
     context.update((current) => ({
       ...current,
       handleEdit: null,
-      refusedRename: null,
+      renameRefusal: null,
     }));
     await refreshRead(context, channelsKey(context));
     return true;
@@ -715,19 +756,10 @@ async function writeHandle(
       await refreshEveryRead(context);
       return false;
     }
-    if (refusal === "handle_taken") {
-      context.update((current) => ({ ...current, refusedRename: handle }));
-    }
-    // Nothing changed in Slack; the refusal is shown on the channel.
-    queryClient.setQueryData<ReadonlyArray<SlackBotChannel>>(
-      channelsKey(context),
-      (current) =>
-        current?.map((channel) =>
-          channel.state === "connected" && channel.installKey === installKey
-            ? { ...channel, refusal }
-            : channel,
-        ),
-    );
+    context.update((current) => ({
+      ...current,
+      renameRefusal: { installKey, handle, code: refusal },
+    }));
     return false;
   }
 }

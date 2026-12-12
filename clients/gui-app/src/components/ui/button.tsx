@@ -150,11 +150,6 @@ const buttonVariants = cva(
         // rectangle blooming behind the text reads as a rendering fault rather
         // than a press. The underline it already uses for hover is the feedback.
         link: "text-primary underline-offset-4 hover:underline active:underline",
-        // `link` in the info role, for a link whose words are a status (a
-        // bot's "Working with 2 agents"): `--primary` as text falls under
-        // 4.5:1 on a card in several presets, the info foreground in none.
-        "info-link":
-          "text-info-foreground underline-offset-4 hover:underline active:underline",
       },
       size: {
         default:

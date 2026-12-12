@@ -12,7 +12,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { AgentMessageDelivery } from "@traycer/protocol/persistence/epic/content-blocks";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
@@ -21,6 +21,12 @@ import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-exp
 import { chatFindA2ASendBodyUnitId } from "@/components/chat/chat-find-projection";
 import { a2aSendDeliveryView } from "@/components/chat/segments/a2a-send-delivery";
 import { ToolSegment } from "@/components/chat/segments/tool-segment";
+import {
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { SPOKEN_TEXT_ATTR } from "@/lib/speech/spoken-reply-dom";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 
@@ -51,8 +57,17 @@ vi.mock("@/lib/epic-selectors", () => ({
   useMaybeOpenEpicId: () => "epic-1",
 }));
 
+const openTask = vi.hoisted(() => ({
+  /** The open task's real session, held by every test. */
+  handle: null as OpenEpicStoreHandle | null,
+}));
+
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => ({ epicId: "epic-1" }),
+  useMaybeOpenEpicHandle: () => openTask.handle,
+  useOpenEpicHandle: () => {
+    if (openTask.handle === null) throw new Error("no open task in this test");
+    return openTask.handle;
+  },
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -158,9 +173,16 @@ function root(): HTMLElement {
   return screen.getByTestId("person-message-text");
 }
 
+beforeEach(() => {
+  warmEpic("epic-1", []);
+  openTask.handle = __getOpenEpicRegistryForTests().peek("epic-1");
+});
+
 afterEach(() => {
   useToolOpenStore.getState().reset("default");
   cleanup();
+  openTask.handle = null;
+  coolAllEpics();
 });
 
 describe("a message to the person, in the card variant", () => {

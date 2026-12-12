@@ -81,9 +81,7 @@ const host = vi.hoisted(() => ({
   appearanceWrites: 0,
   /** Runs as an appearance write is asked for, with the look it names. */
   onAppearanceWrite: (_appearance: ChatAppearance): void => undefined,
-  /** The chats each archive write was asked to archive, in order. */
   archived: ((): string[] => [])(),
-  /** Holds each archive write's answer until it settles. */
   archiveGate: ((): Promise<void> | null => null)(),
 }));
 vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
@@ -132,7 +130,7 @@ vi.mock("@/hooks/epic/use-epic-chat-memory-query", async (importOriginal) => ({
   }),
 }));
 // - Host mutations and the rename commit: Save adds none of these writes here,
-//   so they only have to exist. Archive's write records what it archived.
+//   so they only have to exist.
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-epic-chat-mutations")
@@ -467,6 +465,81 @@ describe("the bot settings dialog's Channels section", () => {
     expect(opsOf(server, "bindings.update")).toHaveLength(1);
   });
 
+  it("does not let a held Channels Save close a reopened dialog or erase its edit", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [STORED],
+      bindingUpdateGate: gate.promise,
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false, false);
+    const firstDialog = await screen.findByRole("dialog");
+    await within(firstDialog).findByText("general");
+    await user.click(nth(checkboxes("Every message"), 0));
+    await user.click(saveButton());
+    await waitFor(() =>
+      expect(opsOf(server, "bindings.update")).toHaveLength(1),
+    );
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    act(() => openBotSettings(EPIC_ID, BOT_ID));
+    const reopened = await screen.findByRole("dialog");
+    await within(reopened).findByText("general");
+    const mention = nth(checkboxes("Mention"), 0);
+    await user.click(mention);
+    expect(isChecked(mention)).toBe(false);
+
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    expect(screen.getByRole("dialog")).not.toBeNull();
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
+      taskId: EPIC_ID,
+      botChatId: BOT_ID,
+    });
+    expect(isChecked(nth(checkboxes("Mention"), 0))).toBe(false);
+  });
+  it("does not let a Telegram claim outlive a closed and reopened bot dialog", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      channels: [{ provider: "telegram", state: "not_connected" }],
+      claimGate: gate.promise,
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false, false);
+    const firstDialog = await screen.findByRole("dialog");
+    const channels = within(firstDialog).getByRole("region", {
+      name: "Channels",
+    });
+    await user.click(
+      await within(channels).findByRole("button", { name: "Connect" }),
+    );
+    await waitFor(() =>
+      expect(opsOf(server, "channels.claim")).toHaveLength(1),
+    );
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    act(() => openBotSettings(EPIC_ID, BOT_ID));
+    const reopened = await screen.findByRole("dialog");
+    await within(reopened).findByRole("region", { name: "Channels" });
+    const readsBeforeClaimAnswer = opsOf(server, "channels.list").length;
+
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+    expect(screen.getByRole("dialog")).not.toBeNull();
+    expect(opsOf(server, "channels.list")).toHaveLength(readsBeforeClaimAnswer);
+    expect(within(reopened).getByText("Not connected")).not.toBeNull();
+  });
   it("draws no Channels and asks the server for nothing when the bot's record names no owner, and Name still edits", async () => {
     const server = createServer({
       channels: [ENABLED_SLACK],

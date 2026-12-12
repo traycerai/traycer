@@ -14,7 +14,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ConnectorBotKey,
-  SlackConnectedChannel,
+  ConnectedBotChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   BOT,
@@ -34,6 +34,7 @@ import { botConnectorQueryKeys } from "@/lib/query-keys";
 
 const BOT_B: ConnectorBotKey = { ...BOT, botChatId: "chat-2" };
 const CONNECT = {
+  provider: "slack",
   installKey: "T1",
   enabled: true,
   handle: "triage-bot",
@@ -50,7 +51,7 @@ function mountHook(
   server: Server,
   connectPicture: (() => Promise<boolean>) | null,
 ): RenderHookResult<
-  UseMutationResult<SlackConnectedChannel, Error, BotChannelUpdate>,
+  UseMutationResult<ConnectedBotChannel, Error, BotChannelUpdate>,
   HookProps
 > {
   const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
@@ -61,7 +62,7 @@ function mountHook(
     </QueryClientProvider>
   );
   return renderHook<
-    UseMutationResult<SlackConnectedChannel, Error, BotChannelUpdate>,
+    UseMutationResult<ConnectedBotChannel, Error, BotChannelUpdate>,
     HookProps
   >(
     (props: HookProps) =>
@@ -127,7 +128,7 @@ describe("a Connect pressed on a mounted mutation", () => {
     expect(opsOf(server, "channels.update")).toEqual([
       {
         op: "channels.update",
-        write: { ...BOT, provider: "slack", ...CONNECT },
+        write: { ...BOT, ...CONNECT },
       },
     ]);
     expect(channelsOf(server, pressed, BOT)).toMatchObject([

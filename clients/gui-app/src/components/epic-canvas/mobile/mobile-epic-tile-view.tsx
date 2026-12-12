@@ -458,8 +458,8 @@ function MobileTilePane(props: {
   const isTerminalTile = selection.ref.type === "terminal";
   const shortKeyboardViewport = useShortKeyboardViewport();
   const mobileHeaderActive = useMobileHeaderActive();
-  // The phone's header is drawn for this tile, and its menu holds the tile's
-  // chat's view switch.
+  // The phone's header is drawn for this tile, and the task's panel drawer
+  // holds the tile's chat's view switch.
   const inHeader = form === "bar" && slot === "primary" && mobileHeaderActive;
   const openTarget = useMemo(
     () => ({ tabId, slot: OTHER_SLOT[slot] }),

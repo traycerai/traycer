@@ -4,7 +4,6 @@ import { create } from "zustand";
 export interface BotSettingsTarget {
   readonly taskId: string;
   readonly botChatId: string;
-  /** One number per open. A Save closes only the opening it was pressed on. */
   readonly opening: number;
 }
 

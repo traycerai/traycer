@@ -8,7 +8,10 @@ import {
   connectorBindingListResponseReaderSchema,
   connectorBindingOptionsResponseReaderSchema,
   connectorBindingWriteSchema,
+  botTelegramClaimAnswerReaderSchema,
+  botTelegramClaimAnswerSchema,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import type { BotChannel } from "@traycer/protocol/environment/connector-bot-settings";
 
 const NOT_CONNECTED = { provider: "slack", state: "not_connected" } as const;
 
@@ -28,6 +31,26 @@ const ENABLED = {
   handle: "triage-bot",
   groupId: "S1",
 } as const;
+
+const DISCORD: BotChannel = {
+  provider: "discord",
+  state: "connected",
+  installKey: "D1",
+  enabled: false,
+};
+const TEAMS: BotChannel = {
+  provider: "teams",
+  state: "connected",
+  installKey: "M1",
+  enabled: true,
+};
+const TELEGRAM: BotChannel = {
+  provider: "telegram",
+  state: "connected",
+  installKey: "TG1",
+  enabled: true,
+  handle: "triage_bot",
+};
 
 const BOT = {
   taskId: "task-1",
@@ -67,12 +90,44 @@ describe("bot channels response", () => {
     ).toBe(false);
   });
 
-  it("refuses more than one entry, because an environment has one Slack account", () => {
+  it("accepts four providers in the server's order", () => {
+    const channels = [NOT_CONNECTED, DISCORD, TELEGRAM, TEAMS];
+    expect(botChannelsResponseSchema.parse({ channels })).toEqual({ channels });
+  });
+
+  it("refuses a duplicate provider and a fifth entry", () => {
+    expect(
+      botChannelsResponseReaderSchema.safeParse({
+        channels: [NOT_CONNECTED, DISCORD, TELEGRAM, TEAMS, ENABLED],
+      }).success,
+    ).toBe(false);
     expect(
       botChannelsResponseReaderSchema.safeParse({
         channels: [DISABLED, ENABLED],
       }).success,
     ).toBe(false);
+  });
+
+  it("requires Telegram's connected handle and refuses extra Discord or Teams keys", () => {
+    expect(
+      botChannelsResponseReaderSchema.safeParse({
+        channels: [
+          {
+            provider: "telegram",
+            state: "connected",
+            installKey: "TG1",
+            enabled: true,
+          },
+        ],
+      }).success,
+    ).toBe(false);
+    for (const channel of [DISCORD, TEAMS]) {
+      expect(
+        botChannelsResponseReaderSchema.safeParse({
+          channels: [{ ...channel, extra: "unexpected" }],
+        }).success,
+      ).toBe(false);
+    }
   });
 
   it("refuses a state this build does not know instead of reading it as another", () => {
@@ -178,6 +233,65 @@ describe("bot channel write", () => {
       botChannelWriteSchema.safeParse({ ...enable, environmentId: "env-1" })
         .success,
     ).toBe(false);
+  });
+
+  it("requires scope keys for Discord and team plus scope keys for Teams enables", () => {
+    const discord = {
+      ...BOT,
+      provider: "discord",
+      installKey: "D1",
+      enabled: true,
+      scopeKey: "channel:C1",
+    } as const;
+    const teams = {
+      ...BOT,
+      provider: "teams",
+      installKey: "M1",
+      enabled: true,
+      teamKey: "team:T1",
+      scopeKey: "channel:C1",
+    } as const;
+    expect(botChannelWriteSchema.parse(discord)).toEqual(discord);
+    expect(botChannelWriteSchema.parse(teams)).toEqual(teams);
+    expect(
+      botChannelWriteSchema.safeParse({ ...discord, scopeKey: undefined })
+        .success,
+    ).toBe(false);
+    expect(
+      botChannelWriteSchema.safeParse({ ...teams, teamKey: undefined }).success,
+    ).toBe(false);
+    expect(
+      botChannelWriteSchema.safeParse({ ...teams, scopeKey: undefined })
+        .success,
+    ).toBe(false);
+  });
+
+  it("keeps Telegram enable and Discord or Teams disable writes minimal", () => {
+    for (const write of [
+      { ...BOT, provider: "telegram", installKey: "TG1", enabled: true },
+      { ...BOT, provider: "discord", installKey: "D1", enabled: false },
+      { ...BOT, provider: "teams", installKey: "M1", enabled: false },
+    ]) {
+      expect(botChannelWriteSchema.parse(write)).toEqual(write);
+    }
+    for (const write of [
+      { ...BOT, provider: "discord", installKey: "D1", enabled: true },
+      { ...BOT, provider: "teams", installKey: "M1", enabled: true },
+    ]) {
+      expect(botChannelWriteSchema.safeParse(write).success).toBe(false);
+    }
+  });
+});
+
+describe("Telegram claim answer", () => {
+  it("accepts only HTTPS links on t.me", () => {
+    const url = "https://t.me/claim?start=abc";
+    expect(botTelegramClaimAnswerSchema.parse({ url })).toEqual({ url });
+    for (const rejected of ["http://t.me/claim", "https://example.com/claim"]) {
+      expect(
+        botTelegramClaimAnswerReaderSchema.safeParse({ url: rejected }).success,
+      ).toBe(false);
+    }
   });
 });
 

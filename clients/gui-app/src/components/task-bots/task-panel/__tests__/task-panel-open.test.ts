@@ -1,4 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
@@ -13,9 +18,20 @@ import {
   TEST_HOST_ID,
   paneLayout,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
-import { openBotTab, showTaskPanel } from "../task-panel-open";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import {
+  selectMobileSecondaryTile,
+  selectMobileTile,
+} from "@/components/epic-canvas/mobile/mobile-tile-selection";
+import { openBotTab, openTaskChat, showTaskPanel } from "../task-panel-open";
 
-const viewport = vi.hoisted(() => ({ mobile: false }));
+const viewport = vi.hoisted(() => ({ mobile: false, twoTilesFit: false }));
+
+vi.mock("@/hooks/ui/use-mobile-layout-form", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/ui/use-mobile-layout-form")>();
+  return { ...actual, readMobileTwoTilesFit: () => viewport.twoTilesFit };
+});
 
 vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => {
   const actual =
@@ -72,6 +88,7 @@ function canvasOf(tabId: string) {
 
 beforeEach(() => {
   viewport.mobile = false;
+  viewport.twoTilesFit = false;
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
@@ -134,6 +151,224 @@ describe("openBotTab", () => {
     expect(paneLayout(canvasOf(tabId))).toEqual([
       { role: "threads", tabs: [THREAD.id] },
     ]);
+  });
+});
+
+describe("openTaskChat", () => {
+  afterEach(coolAllEpics);
+
+  /** The open task: a bot with a thread, an agent, and a chat still being moved in. */
+  function openTask(): string {
+    warmEpic(TASK_ID, [
+      chatProjection(BOT_A.id, { chatKind: "bot", hostId: TEST_HOST_ID }),
+      chatProjection("chat-bot-second", {
+        chatKind: "bot",
+        hostId: TEST_HOST_ID,
+        title: "Second",
+      }),
+      chatProjection("chat-t", {
+        chatKind: "thread",
+        threadOf: BOT_A.id,
+        hostId: TEST_HOST_ID,
+        title: "Thread T",
+      }),
+      chatProjection("chat-a", {
+        chatKind: "agent",
+        parentId: BOT_A.id,
+        hostId: TEST_HOST_ID,
+        title: "Agent A",
+      }),
+      chatProjection("chat-moving", {
+        chatKind: "agent",
+        parentId: BOT_A.id,
+        hostId: TEST_HOST_ID,
+        pendingMove: true,
+      }),
+    ]);
+    const tabId = openTaskTab();
+    useEpicCanvasStore.getState().openBotsPaneTileInTab(tabId, BOT_A);
+    return tabId;
+  }
+
+  function frontOf(tabId: string, role: string): string | undefined {
+    const canvas = canvasOf(tabId);
+    const pane =
+      canvas.root === null
+        ? undefined
+        : collectPanes(canvas.root).find((entry) => entry.role === role);
+    return pane?.activeTabId === null || pane === undefined
+      ? undefined
+      : canvas.tilesByInstanceId[pane.activeTabId]?.id;
+  }
+
+  it("opens a bot as a tab of the bots pane", () => {
+    const tabId = openTask();
+
+    openTaskChat(TASK_ID, "chat-bot-second", null);
+
+    expect(paneLayout(canvasOf(tabId))).toEqual([
+      { role: "bots", tabs: [BOT_A.id, "chat-bot-second"] },
+    ]);
+  });
+
+  it("opens a thread as a tab of the threads pane", () => {
+    const tabId = openTask();
+
+    openTaskChat(TASK_ID, "chat-t", null);
+
+    expect(paneLayout(canvasOf(tabId))).toEqual([
+      { role: "bots", tabs: [BOT_A.id] },
+      { role: "threads", tabs: ["chat-t"] },
+    ]);
+  });
+
+  it("opens an agent as its own tab of the threads pane, leaving the bot in front in its pane", () => {
+    const tabId = openTask();
+
+    openTaskChat(TASK_ID, "chat-a", null);
+
+    expect(paneLayout(canvasOf(tabId))).toEqual([
+      { role: "bots", tabs: [BOT_A.id] },
+      { role: "threads", tabs: ["chat-a"] },
+    ]);
+    expect(frontOf(tabId, "bots")).toBe(BOT_A.id);
+    expect(frontOf(tabId, "threads")).toBe("chat-a");
+  });
+
+  it("focuses the agent's tab already open rather than opening a second", () => {
+    const tabId = openTask();
+    openTaskChat(TASK_ID, "chat-a", null);
+    useEpicCanvasStore.getState().openSidePaneTileInTab(tabId, THREAD);
+    expect(frontOf(tabId, "threads")).toBe(THREAD.id);
+
+    openTaskChat(TASK_ID, "chat-a", null);
+
+    expect(paneLayout(canvasOf(tabId))).toEqual([
+      { role: "bots", tabs: [BOT_A.id] },
+      { role: "threads", tabs: ["chat-a", THREAD.id] },
+    ]);
+    expect(frontOf(tabId, "threads")).toBe("chat-a");
+  });
+
+  it("opens nothing for a chat the task does not hold, one still being moved in, or a task that is not open", () => {
+    const tabId = openTask();
+    const before = useEpicCanvasStore.getState();
+
+    openTaskChat(TASK_ID, "chat-nowhere", null);
+    openTaskChat(TASK_ID, "chat-moving", null);
+    openTaskChat("task-not-open", "chat-a", null);
+
+    expect(paneLayout(canvasOf(tabId))).toEqual([
+      { role: "bots", tabs: [BOT_A.id] },
+    ]);
+    const after = useEpicCanvasStore.getState();
+    expect(after.openTabOrder).toEqual(before.openTabOrder);
+    expect(Object.keys(after.tabsById)).toEqual(Object.keys(before.tabsById));
+  });
+
+  describe("on a phone where two tiles fit", () => {
+    /** What the two slots show: the first slot's chat and the second's. */
+    function slotsOf(tabId: string): readonly [string | null, string | null] {
+      const state = useEpicCanvasStore.getState();
+      const primary = selectMobileTile(canvasOf(tabId));
+      const secondary = selectMobileSecondaryTile(
+        canvasOf(tabId),
+        state.mobileSecondaryTileByTabId[tabId],
+        primary,
+      );
+      return [primary?.ref.id ?? null, secondary?.ref.id ?? null];
+    }
+
+    it("opens a new agent in the second slot, and the bot keeps the first", () => {
+      viewport.twoTilesFit = true;
+      const tabId = openTask();
+
+      openTaskChat(TASK_ID, "chat-a", { tabId, slot: "secondary" });
+
+      expect(slotsOf(tabId)).toEqual([BOT_A.id, "chat-a"]);
+    });
+
+    it("leaves an agent already shown beside the bot where it is, and the pair as it was", () => {
+      viewport.twoTilesFit = true;
+      const tabId = openTask();
+      openTaskChat(TASK_ID, "chat-a", null);
+      const canvas = canvasOf(tabId);
+      const agentTile = Object.values(canvas.tilesByInstanceId).find(
+        (ref) => ref?.id === "chat-a",
+      );
+      if (agentTile === undefined) throw new Error("expected the agent tile");
+      useEpicCanvasStore.getState().setMobileSecondaryTile(tabId, {
+        instanceId: agentTile.instanceId,
+        transient: false,
+      });
+      useEpicCanvasStore.setState((state) => ({
+        canvasByTabId: {
+          ...state.canvasByTabId,
+          [tabId]: {
+            ...canvas,
+            activePaneId:
+              canvas.root === null
+                ? null
+                : (collectPanes(canvas.root).find(
+                    (pane) => pane.role === "bots",
+                  )?.id ?? null),
+          },
+        },
+      }));
+      expect(slotsOf(tabId)).toEqual([BOT_A.id, "chat-a"]);
+
+      openTaskChat(TASK_ID, "chat-a", { tabId, slot: "secondary" });
+
+      expect(slotsOf(tabId)).toEqual([BOT_A.id, "chat-a"]);
+    });
+
+    it("opens in the side pane for no target, and for a target on another tab", () => {
+      viewport.twoTilesFit = true;
+      const tabId = openTask();
+
+      openTaskChat(TASK_ID, "chat-a", null);
+      openTaskChat(TASK_ID, "chat-t", {
+        tabId: "another-tab",
+        slot: "secondary",
+      });
+
+      expect(paneLayout(canvasOf(tabId))).toEqual([
+        { role: "bots", tabs: [BOT_A.id] },
+        { role: "threads", tabs: ["chat-a", "chat-t"] },
+      ]);
+      expect(
+        useEpicCanvasStore.getState().mobileSecondaryTileByTabId[tabId],
+      ).toBeUndefined();
+    });
+
+    it("opens in its own task's side pane for a target on the active tab of another task, and leaves that task alone", () => {
+      viewport.twoTilesFit = true;
+      const tabA = openTask();
+      const tabB = useEpicCanvasStore
+        .getState()
+        .openEpicTab("task-other", "Other task");
+      useEpicCanvasStore.getState().openBotsPaneTileInTab(tabB, {
+        ...BOT_A,
+        id: "other-bot",
+        instanceId: "inst-other-bot",
+      });
+      expect(useEpicCanvasStore.getState().activeTabId).toBe(tabB);
+      const otherCanvas = canvasOf(tabB);
+      const otherSlots =
+        useEpicCanvasStore.getState().mobileSecondaryTileByTabId;
+
+      openTaskChat(TASK_ID, "chat-a", { tabId: tabB, slot: "secondary" });
+
+      expect(paneLayout(canvasOf(tabA))).toEqual([
+        { role: "bots", tabs: [BOT_A.id] },
+        { role: "threads", tabs: ["chat-a"] },
+      ]);
+      expect(canvasOf(tabB)).toBe(otherCanvas);
+      expect(
+        useEpicCanvasStore.getState().mobileSecondaryTileByTabId[tabB],
+      ).toBe(otherSlots[tabB]);
+      expect(otherSlots[tabB]).toBeUndefined();
+    });
   });
 });
 

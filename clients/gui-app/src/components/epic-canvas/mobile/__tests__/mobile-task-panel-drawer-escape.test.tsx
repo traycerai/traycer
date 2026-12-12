@@ -74,6 +74,8 @@ const HOST_ID = mockLocalHostEntry.hostId;
 const BOT_ID = "drawer-escape-bot";
 // A worker of the bot: not a courier chat, so it has no Detailed view.
 const WORKER_ID = "drawer-escape-worker";
+// A bot made before bots in tasks that nothing has been sent in since.
+const OLD_BOT_ID = "drawer-escape-old-bot";
 
 let queryClient: QueryClient;
 let tabId = "";
@@ -90,6 +92,14 @@ function warmTask(): void {
       title: "Worker",
       parentId: BOT_ID,
       hostId: HOST_ID,
+    }),
+    chatProjection(OLD_BOT_ID, {
+      title: "Old bot",
+      userId: "drawer-escape-owner",
+      hostId: HOST_ID,
+      chatKind: "bot",
+      createdAt: 1,
+      oldHistory: { version: 1, state: "unfolded" },
     }),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -116,7 +126,11 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
 }
 
 function renderOpenDrawer(
-  frontChat: { readonly chatId: string; readonly hostId: string } | null,
+  frontChat: {
+    readonly chatId: string;
+    readonly hostId: string;
+    readonly instanceId: string;
+  } | null,
 ): void {
   useMobileTaskPanelStore.getState().setOpen(tabId, true);
   render(
@@ -197,7 +211,11 @@ describe("the phone's task drawer menu for the chat behind it", () => {
     act(() => {
       setCourierDetailedView(BOT_ID, false);
     });
-    renderOpenDrawer({ chatId: BOT_ID, hostId: HOST_ID });
+    renderOpenDrawer({
+      chatId: BOT_ID,
+      hostId: HOST_ID,
+      instanceId: "drawer-escape-tile",
+    });
     await user.click(await screen.findByTestId("task-panel-more"));
     await user.click(
       await screen.findByRole("menuitem", { name: "Detailed view" }),
@@ -213,7 +231,11 @@ describe("the phone's task drawer menu for the chat behind it", () => {
     act(() => {
       setCourierDetailedView(BOT_ID, true);
     });
-    renderOpenDrawer({ chatId: BOT_ID, hostId: HOST_ID });
+    renderOpenDrawer({
+      chatId: BOT_ID,
+      hostId: HOST_ID,
+      instanceId: "drawer-escape-tile",
+    });
     await user.click(await screen.findByTestId("task-panel-more"));
     await user.click(
       await screen.findByRole("menuitem", { name: "Leave detailed view" }),
@@ -222,9 +244,9 @@ describe("the phone's task drawer menu for the chat behind it", () => {
     expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
   });
 
-  it("offers no Detailed view, and no stray separator, for a worker chat in front", async () => {
+  /** The menu's rows, once open, hold no switch and no stray separator. */
+  async function expectMenuWithoutDetailedView(): Promise<void> {
     const user = userEvent.setup();
-    renderOpenDrawer({ chatId: WORKER_ID, hostId: HOST_ID });
     await user.click(await screen.findByTestId("task-panel-more"));
     const files = await screen.findByRole("menuitem", { name: /Files/ });
     expect(
@@ -244,5 +266,26 @@ describe("the phone's task drawer menu for the chat behind it", () => {
     expect(children[children.indexOf(files) - 1].getAttribute("role")).toBe(
       "separator",
     );
+  }
+
+  it("offers no Detailed view, and no stray separator, for a worker chat in front", async () => {
+    renderOpenDrawer({
+      chatId: WORKER_ID,
+      hostId: HOST_ID,
+      instanceId: "drawer-escape-tile",
+    });
+    await expectMenuWithoutDetailedView();
+  });
+
+  it("offers no Detailed view, and no stray separator, for an old chat nothing has been sent in", async () => {
+    act(() => {
+      setCourierDetailedView(OLD_BOT_ID, false);
+    });
+    renderOpenDrawer({
+      chatId: OLD_BOT_ID,
+      hostId: HOST_ID,
+      instanceId: "drawer-escape-tile",
+    });
+    await expectMenuWithoutDetailedView();
   });
 });

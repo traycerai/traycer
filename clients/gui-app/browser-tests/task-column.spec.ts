@@ -192,6 +192,90 @@ test("the Bots and Artifacts stack draws the bot row over the artifact tree", as
   expect(botsBox.y).toBeLessThan(artifactsBox.y);
 });
 
+test("the Bots section has one heading: its count and add button sit on the title's row, over the search field and the first bot", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.getByTestId("epic-rail-bots").click();
+
+  const bots = page.getByTestId("epic-left-panel-section-bots");
+  const title = bots.getByRole("button", { name: /^Bots/ });
+  const add = bots.getByRole("button", { name: "Add a bot" });
+  const search = bots.getByRole("textbox");
+  const firstBot = bots.getByText("Release helper");
+  await expect(add).toHaveCount(1);
+  // The count is the title's neighbour inside the header's title button.
+  await expect(title).toContainText("1");
+
+  const [titleBox, addBox, searchBox, botBox] = await Promise.all([
+    title.boundingBox(),
+    add.boundingBox(),
+    search.boundingBox(),
+    firstBot.boundingBox(),
+  ]);
+  if (
+    titleBox === null ||
+    addBox === null ||
+    searchBox === null ||
+    botBox === null
+  ) {
+    throw new Error("no layout");
+  }
+  const titleMid = titleBox.y + titleBox.height / 2;
+  expect(addBox.y).toBeLessThan(titleMid);
+  expect(addBox.y + addBox.height).toBeGreaterThan(titleMid);
+  expect(searchBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
+  expect(botBox.y).toBeGreaterThanOrEqual(searchBox.y + searchBox.height);
+  // Nothing between the search field and the first bot names the list again.
+  await expect(bots.getByText(/^Bots\b/i)).toHaveCount(1);
+
+  await title.focus();
+  await page.keyboard.press("Tab");
+  await expect(add).toBeFocused();
+});
+
+test("the Bots search bar leaves the first bot's top edge, and its focus ring, uncovered", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.getByTestId("epic-rail-bots").click();
+
+  const bots = page.getByTestId("epic-left-panel-section-bots");
+  const bar = bots.getByTestId("task-panel-bots-search-bar");
+  const row = bots.getByTestId("task-panel-bot-row").first();
+  const [barBox, rowBox] = await Promise.all([
+    bar.boundingBox(),
+    row.boundingBox(),
+  ]);
+  if (barBox === null || rowBox === null) throw new Error("no layout");
+  // The keyboard focus ring is 3px, so the bar must end at least that far
+  // above the row.
+  expect(rowBox.y).toBeGreaterThanOrEqual(barBox.y + barBox.height + 3);
+
+  // Reach the row's name by keyboard, so its focus ring is the one showing.
+  await bots.getByRole("textbox").focus();
+  for (let step = 0; step < 6; step += 1) {
+    if (await row.locator(":focus-visible").count()) break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(row.locator(":focus-visible")).toHaveCount(1);
+  // The ring's top band, 1-3px above the row, is not under the search bar.
+  const bandCoveredByBar = await row.evaluate((node) => {
+    const bar = node.ownerDocument.querySelector(
+      '[data-testid="task-panel-bots-search-bar"]',
+    );
+    const box = node.getBoundingClientRect();
+    return [1, 2, 3].some((above) => {
+      const hit = node.ownerDocument.elementFromPoint(
+        box.left + box.width / 2,
+        box.top - above,
+      );
+      return bar !== null && hit !== null && bar.contains(hit);
+    });
+  });
+  expect(bandCoveredByBar).toBe(false);
+});
+
 test("the Threads panel says hover, and the Skills panel's footer says click", async ({
   page,
 }) => {

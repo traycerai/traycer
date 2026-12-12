@@ -2119,11 +2119,6 @@ export class DesktopStateService {
     await this.options.fs.syncDirectory(this.options.directory);
   }
 
-  /** The clear revision a window's write is judged against, read or not. */
-  liveClearRevision(): number {
-    return this.clearRevision;
-  }
-
   /** An accepted clear has yet to remove this file from the folder. */
   clearOwes(name: string): boolean {
     return this.clearWork.files.includes(name);

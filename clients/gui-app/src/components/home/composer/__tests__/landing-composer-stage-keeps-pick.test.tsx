@@ -504,7 +504,11 @@ import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
-import type { DraftWrite } from "@traycer/protocol/host";
+import {
+  readStagedWorktreeIntent,
+  useWorktreeIntentStagingStore,
+} from "@/stores/worktree/worktree-intent-staging-store";
+import type { DraftWrite, WorktreeIntent } from "@traycer/protocol/host";
 import { sandboxSetupSetupEpicId } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 import {
   installSetupOriginDraft,
@@ -702,6 +706,7 @@ beforeEach(() => {
   useComposerHarnessMemoryStore.getState().resetForTests();
   useComposerRunSettingsStore.getState().resetForTests();
   useComposerRunSettingsStore.getState().setGlobalRunSettings(HOST_ID, PICK, 1);
+  useWorktreeIntentStagingStore.getState().resetForTests();
 });
 
 afterEach(() => {
@@ -1149,6 +1154,121 @@ describe("a landing composer with a sandbox staged", () => {
       expect(host.startTask).not.toHaveBeenCalled();
       expect(screen.queryByText(/doesn't run on this sandbox/)).toBeNull();
     });
+  });
+
+  it("keeps a staged resubmit after its initial handoff settles as refused", async () => {
+    host.harnesses = {
+      harnesses: host.harnesses.harnesses.map((harness) => ({
+        ...harness,
+        enabled: harness.id === "claude",
+      })),
+    };
+    const capturedSettings: ChatRunSettings = {
+      ...PICK,
+      harnessId: "claude",
+      model: "sonnet-5.5",
+    };
+    const draftId = useLandingDraftStore
+      .getState()
+      .createDraft(capturedSettings);
+    const stagingKey = {
+      surface: "landing" as const,
+      hostId: HOST_ID,
+      draftId,
+    };
+    const worktreePick: WorktreeIntent = {
+      entries: [
+        {
+          kind: "local",
+          workspacePath: "/repo",
+          repoIdentifier: null,
+          isPrimary: true,
+        },
+      ],
+    };
+    let settleResubmit: ((dispatched: boolean) => void) | undefined;
+    host.submit.mockImplementation(
+      (args: { readonly settled?: ((dispatched: boolean) => void) | null }) => {
+        settleResubmit = args.settled ?? undefined;
+        return null;
+      },
+    );
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(draftId, TYPED, { from: 1, to: 1 });
+    useWorktreeIntentStagingStore
+      .getState()
+      .setIntent(stagingKey, worktreePick);
+    useStagedSandboxStore.getState().stage(SURFACE, {
+      kind: "existing",
+      hostId: HOST_ID,
+      sandboxId: "sandbox-awake",
+      name: "api-refactor",
+      configuration: { kind: "personal" },
+      verb: "resume",
+    });
+    useStagedSandboxStore.getState().report(SURFACE, {
+      phase: "handoff",
+      ownerId: draftId,
+      createdHostId: HOST_ID,
+      createdSandboxId: "sandbox-awake",
+      handedOffSandboxId: "sandbox-awake",
+      sendTaken: true,
+      chatLaunch: {
+        settings: capturedSettings,
+        accountChosen: true,
+        profileIdForHistory: "claude-profile",
+      },
+    });
+    publishProviders([
+      claudeListing({
+        terminalSignedIn: false,
+        signedInProfileIds: ["claude-profile"],
+      }),
+    ]);
+
+    const view = mount(draftId, draftSettings(draftId));
+    act(() => {
+      host.installEditor?.();
+      host.snapshot?.();
+    });
+    view.rerender(composer(draftId, draftSettings(draftId)));
+
+    await waitFor(() => expect(host.submit).toHaveBeenCalledTimes(1));
+    expect(host.submit.mock.calls[0]?.[0]).toMatchObject({
+      draftId,
+      toolbar: {
+        selection: {
+          harnessId: "claude",
+          modelSlug: "sonnet-5.5",
+        },
+        accountChosen: true,
+        profileIdForHistory: "claude-profile",
+      },
+    });
+    expect(settleResubmit).toBeTypeOf("function");
+    expect(host.startTask).not.toHaveBeenCalled();
+
+    act(() => settleResubmit?.(false));
+
+    const refusal = await screen.findByTestId("sandbox-refusal-line");
+    expect(refusal.getAttribute("data-refusal")).toBe("not-sent");
+    expect(
+      within(refusal).getByRole("button", { name: "Retry" }),
+    ).toBeDefined();
+    expect(readStagedSandbox(SURFACE)).toMatchObject({
+      phase: "handoff",
+      failure: { kind: "not-sent" },
+      chatLaunch: {
+        settings: capturedSettings,
+        accountChosen: true,
+        profileIdForHistory: "claude-profile",
+      },
+    });
+    expect(draftById(draftId)?.content).toEqual(TYPED);
+    expect(readStagedWorktreeIntent(stagingKey)).toEqual(worktreePick);
+    expect(host.startTask).not.toHaveBeenCalled();
+    expect(usePendingSandboxSendStore.getState().sends).toEqual({});
   });
 });
 

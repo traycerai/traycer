@@ -1,20 +1,22 @@
 import { act, render, screen } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import { createElement } from "react";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type {
   BotConnectorSettingsFailure,
   BotConnectorSettingsRequest,
   BotConnectorSettingsResult,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorBotAudienceResponse } from "@traycer/protocol/environment/connector-bot-audience";
-import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
+import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
 import type {
   BotChannelWrite,
   ConnectorBindingWrite,
   ConnectorBotKey,
-  SlackBotChannel,
+  BotChannel,
   SlackConnectedChannel,
+  ConnectedBotChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
 import {
@@ -48,7 +50,7 @@ export const ENABLED_SLACK: SlackConnectedChannel = {
   handle: "triage-bot",
   groupId: "S1",
 };
-export const NOT_CONNECTED_SLACK: SlackBotChannel = {
+export const NOT_CONNECTED_SLACK: BotChannel = {
   provider: "slack",
   state: "not_connected",
 };
@@ -96,7 +98,7 @@ export function storedPicture(
 }
 
 interface ServerState {
-  channels: SlackBotChannel[];
+  channels: BotChannel[];
   bindings: ConnectorBindingWrite[];
   options: Array<{ key: string; label: string }>;
   audience: ConnectorBotAudienceResponse;
@@ -108,16 +110,27 @@ interface ServerState {
   audienceUpdateFailure: BotConnectorSettingsFailure | null;
   /** Holds the bindings read until it settles. */
   bindingsGate: Promise<void> | null;
-  /** Holds a bindings.update acknowledgement after the server has stored it. */
-  bindingUpdateGate: Promise<void> | null;
   /** Holds each options read until it settles. */
   optionsGate: Promise<void> | null;
-  /** Providers whose options.list answers not_connected. */
+  /** Providers whose options read answers not connected. */
   optionsClosed: readonly string[];
   /** When set, the options list has a second page holding these. */
   moreOptions: Array<{ key: string; label: string }> | null;
+  /** Teams options keyed by the cursor the server received; null cursor is "root". */
+  optionsByCursor: Record<string, Array<{ key: string; label: string }>> | null;
+  /** Failures keyed by cursor, so one Teams team can fail without its siblings. */
+  optionsFailureByCursor: Record<
+    string,
+    BotConnectorSettingsFailure | undefined
+  > | null;
+  /** URL returned by the Telegram claim operation. */
+  claimUrl: string;
+  /** Holds a Telegram claim answer until the test releases it. */
+  claimGate: Promise<void> | null;
   /** Holds each channels.update until it settles. */
   channelUpdateGate: Promise<void> | null;
+  /** Holds each bindings.update until its answer is released. */
+  bindingUpdateGate: Promise<void> | null;
   /** Holds the next audience reads, one gate each, in turn. */
   audienceGates: Array<Promise<void>>;
   /** When set, the bindings read lists only the rows of this install. */
@@ -128,9 +141,7 @@ interface ServerState {
   removeGate: Promise<void> | null;
   /** How many requests had been received when a removal was answered. */
   removalAnsweredAt: number | null;
-  /** What the descriptors read lists. */
   descriptors: ConnectorTriggerDescriptor[];
-  /** Fails each descriptors.list with this. */
   descriptorsFailure: BotConnectorSettingsFailure | null;
   /** The picture the bot's settings name; `updatedAt` is the settings version. */
   picture: ConnectorBotPictureResponse;
@@ -253,31 +264,63 @@ function answerChannelUpdate(
   write: BotChannelWrite,
 ): BotConnectorSettingsResult {
   if (state.channelUpdateFailure !== null) return state.channelUpdateFailure;
-  const channel: SlackConnectedChannel = {
-    provider: "slack",
-    state: "connected",
-    installKey: write.installKey,
-    enabled: write.enabled,
-    handle: write.handle,
-    groupId: write.enabled ? "S1" : null,
-    refusal: null,
-  };
-  state.channels = [channel];
+  let channel: ConnectedBotChannel;
+  if (write.provider === "slack") {
+    channel = {
+      provider: "slack",
+      state: "connected",
+      installKey: write.installKey,
+      enabled: write.enabled,
+      handle: write.handle,
+      groupId: write.enabled ? "S1" : null,
+      refusal: null,
+    };
+  } else if (write.provider === "telegram") {
+    channel = {
+      provider: "telegram",
+      state: "connected",
+      installKey: write.installKey,
+      enabled: write.enabled,
+      handle: "triage_bot",
+    };
+  } else {
+    channel = {
+      provider: write.provider,
+      state: "connected",
+      installKey: write.installKey,
+      enabled: write.enabled,
+    };
+  }
+  state.channels = state.channels.map((current) =>
+    current.provider === channel.provider ? channel : current,
+  );
   return { kind: "ok", answer: { op: "channels.update", channel } };
 }
 
 /** The first page, which points at a second while `moreOptions` holds one. */
 function answerOptions(
   state: ServerState,
-  secondPage: boolean,
+  request: Extract<BotConnectorSettingsRequest, { op: "options.list" }>,
 ): BotConnectorSettingsResult {
+  const secondPage = request.query.cursor !== undefined;
+  let options = state.options;
+  if (state.optionsByCursor !== null) {
+    options = state.optionsByCursor[request.query.cursor ?? "root"] ?? [];
+  } else if (secondPage) {
+    options = state.moreOptions ?? [];
+  }
   return {
     kind: "ok",
     answer: {
       op: "options.list",
       page: {
-        options: secondPage ? (state.moreOptions ?? []) : state.options,
-        nextCursor: !secondPage && state.moreOptions !== null ? "page-2" : null,
+        options,
+        nextCursor:
+          state.optionsByCursor === null &&
+          !secondPage &&
+          state.moreOptions !== null
+            ? "page-2"
+            : null,
       },
     },
   };
@@ -286,11 +329,16 @@ function answerOptions(
 /** What the bindings read lists: every row, or one install's. */
 function listedBindings(
   state: ServerState,
+  bot: ConnectorBotKey,
 ): ReadonlyArray<ConnectorBindingWrite> {
   const install = state.listedInstall;
-  return install === null
-    ? state.bindings
-    : state.bindings.filter((row) => row.installKey === install);
+  return state.bindings.filter(
+    (row) =>
+      row.taskId === bot.taskId &&
+      row.botOwnerKey === bot.botOwnerKey &&
+      row.botChatId === bot.botChatId &&
+      (install === null || row.installKey === install),
+  );
 }
 
 /** Stores the row at a newer version, unless told to fail. */
@@ -331,14 +379,21 @@ function answerRead(
       return (
         state.bindingsFailure ?? {
           kind: "ok",
-          answer: { op: "bindings.list", bindings: listedBindings(state) },
+          answer: {
+            op: "bindings.list",
+            bindings: listedBindings(state, request.bot),
+          },
         }
       );
     case "options.list":
-      if (state.optionsClosed.includes(request.query.provider)) {
+      if (state.optionsClosed.includes(request.query.provider))
         return { kind: "not_connected" };
+      if (state.optionsFailureByCursor !== null) {
+        const failure =
+          state.optionsFailureByCursor[request.query.cursor ?? "root"];
+        if (failure !== undefined) return failure;
       }
-      return answerOptions(state, request.query.cursor !== undefined);
+      return answerOptions(state, request);
     case "audience.get":
       return (
         state.audienceFailure ?? {
@@ -452,11 +507,15 @@ export function createServer(init: Partial<ServerState>): Server {
     audienceFailure: null,
     audienceUpdateFailure: null,
     bindingsGate: null,
-    bindingUpdateGate: null,
     optionsGate: null,
     optionsClosed: [],
     moreOptions: null,
+    optionsByCursor: null,
+    optionsFailureByCursor: null,
+    claimUrl: "https://t.me/claim?start=abc",
+    claimGate: null,
     channelUpdateGate: null,
+    bindingUpdateGate: null,
     audienceGates: [],
     listedInstall: null,
     onBindingUpdateFailure: null,
@@ -504,6 +563,11 @@ export function createServer(init: Partial<ServerState>): Server {
         };
       case "channels.update":
         return answerChannelUpdate(state, request.write);
+      case "channels.claim":
+        return {
+          kind: "ok",
+          answer: { op: "channels.claim", url: state.claimUrl },
+        };
       case "bindings.create":
         state.bindings = [...state.bindings, request.binding];
         return {
@@ -556,17 +620,17 @@ export function createServer(init: Partial<ServerState>): Server {
       if (state.pictureStageGate !== null) await state.pictureStageGate;
       return asked;
     }
-    if (request.op === "options.list" && state.optionsGate !== null) {
-      await state.optionsGate;
+    if (request.op === "bindings.update" && state.bindingUpdateGate !== null) {
+      const committed = answer(request);
+      await state.bindingUpdateGate;
+      return committed;
     }
-    if (request.op === "channels.update" && state.channelUpdateGate !== null) {
-      await state.channelUpdateGate;
-    }
+    const gate = gateFor(state, request);
+    if (gate !== null) await gate;
     if (request.op === "bindings.remove") {
-      if (state.removeGate !== null) await state.removeGate;
       state.removalAnsweredAt = requests.length;
     }
-    return answerHeldBindingUpdate(state, request, answer);
+    return answer(request);
   };
   const client = new FakeClient(respond);
   return {
@@ -582,18 +646,24 @@ export function createServer(init: Partial<ServerState>): Server {
   };
 }
 
-/** A bindings update can be stored, then held, without adding a branch to respond. */
-async function answerHeldBindingUpdate(
+function gateFor(
   state: ServerState,
   request: BotConnectorSettingsRequest,
-  answer: (request: BotConnectorSettingsRequest) => BotConnectorSettingsResult,
-): Promise<BotConnectorSettingsResult> {
-  if (request.op !== "bindings.update" || state.bindingUpdateGate === null) {
-    return answer(request);
+): Promise<void> | null {
+  switch (request.op) {
+    case "options.list":
+      return state.optionsGate;
+    case "channels.claim":
+      return state.claimGate;
+    case "channels.update":
+      return state.channelUpdateGate;
+    case "bindings.update":
+      return state.bindingUpdateGate;
+    case "bindings.remove":
+      return state.removeGate;
+    default:
+      return null;
   }
-  const committed = answer(request);
-  await state.bindingUpdateGate;
-  return committed;
 }
 
 export function opsOf(server: Server, op: BotConnectorSettingsRequest["op"]) {
@@ -611,8 +681,11 @@ export interface HarnessOptions {
 
 interface Mounted {
   readonly queryClient: QueryClient;
+  readonly runnerHost: MockRunnerHost;
   /** Renders again under another bot, options or server, in the same app. */
   readonly rerender: (options: HarnessOptions, server: Server) => void;
+  /** Unmounts the dialog surface while a press is still in flight. */
+  readonly unmount: () => void;
 }
 
 export function mount(server: Server, options: HarnessOptions): Mounted {
@@ -621,20 +694,32 @@ export function mount(server: Server, options: HarnessOptions): Mounted {
       queries: { queryKeyHashFn: hashAppQueryKey, retryDelay: 0 },
     },
   });
+  const runnerHost = new MockRunnerHost({
+    signInUrl: "https://auth.example/sign-in",
+    authnBaseUrl: "https://auth.example",
+    localHost: null,
+    hosts: [],
+    workspaceFolderPickerPaths: undefined,
+    hasLocalHost: undefined,
+    traycerCli: undefined,
+  });
   const view = render(
-    createElement(HarnessTree, { queryClient, server, options }),
+    createElement(HarnessTree, { queryClient, server, options, runnerHost }),
   );
   return {
     queryClient,
+    runnerHost,
     rerender: (next, nextServer) => {
       view.rerender(
         createElement(HarnessTree, {
           queryClient,
           server: nextServer,
           options: next,
+          runnerHost,
         }),
       );
     },
+    unmount: () => view.unmount(),
   };
 }
 

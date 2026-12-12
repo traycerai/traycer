@@ -273,7 +273,13 @@ describe("a draft belongs to its bot and viewer", () => {
   }
 
   it("starts another bot clean, and does not bring the first bot's edits back", async () => {
-    const server = createServer(enabled);
+    const server = createServer({
+      ...enabled,
+      bindings: [
+        MENTION_ONLY,
+        { ...MENTION_ONLY, id: "binding-for-chat-2", botChatId: "chat-2" },
+      ],
+    });
     const user = userEvent.setup();
     const view = mount(server, EDITABLE);
     await draftEdits(user);

@@ -566,6 +566,55 @@ describe("rendered external messages", () => {
     expect(future.marks.unreadFrom).toBe(rowKeyOf(future.rows, "later-text"));
   });
 
+  it("times an external person bubble by the vendor, leaving the day, the floor and the seen mark on admission time", () => {
+    const todayAt10 = new Date(2026, 11, 12, 10, 0, 0, 0).getTime();
+    const admittedAt = new Date(2026, 11, 12, 10, 5, 0, 0).getTime();
+    const laterAt = new Date(2026, 11, 12, 10, 6, 0, 0).getTime();
+    const yesterdayAt23 = new Date(2026, 11, 11, 23, 0, 0, 0).getTime();
+    const earlier = assistantAt("assistant-earlier", todayAt10, [
+      externalReplyTextBlock({
+        blockId: "earlier-text",
+        timestamp: todayAt10,
+        text: "Earlier reply.",
+        externalReply: { sendId: "earlier-send", status: "posted" },
+      }),
+    ]);
+    const later = assistantAt("assistant-later", laterAt, [
+      externalReplyTextBlock({
+        blockId: "later-text",
+        timestamp: laterAt,
+        text: "Later reply.",
+        externalReply: { sendId: "later-send", status: "posted" },
+      }),
+    ]);
+    const lateEvent = externalMessage({
+      messageId: "external-late",
+      timestamp: admittedAt,
+      occurredAt: yesterdayAt23,
+      late: true,
+      displayName: "Ada",
+    });
+
+    const drawn = marksFor([earlier, lateEvent, later], {
+      after: admittedAt,
+      upTo: laterAt,
+    });
+    const personRow = drawn.rows.find(
+      (entry) => entry.kind === "hydrated" && entry.model.role === "user",
+    );
+    if (personRow === undefined || personRow.kind !== "hydrated") {
+      throw new Error("The external message should draw a person row.");
+    }
+
+    expect(drawn.marks.personBubbleTime.get(personRow.model.id)).toEqual({
+      at: yesterdayAt23,
+      label: courierClockLabel(yesterdayAt23),
+    });
+    expect([...drawn.marks.dayBefore.values()]).toEqual(["Today"]);
+    expect(bubbleLabel(drawn, "later-text")).toBe(courierClockLabel(laterAt));
+    expect(drawn.marks.unreadFrom).toBe(rowKeyOf(drawn.rows, "later-text"));
+  });
+
   it("credits the external sender in the thread summary at admission time", () => {
     const admittedAt = 3_000;
     const named = externalMessage({
