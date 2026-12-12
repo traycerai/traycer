@@ -1417,6 +1417,75 @@ describe("BrowserViewAgentFocus", () => {
     expect(h.signals.filter((signal) => signal.kind === "end")).toHaveLength(2);
   });
 
+  it("defers a queued hand-back delivered during a later field edit", async () => {
+    const h = new FocusHarness();
+    h.focusTile("owner");
+    const resolvers = new Map<
+      string,
+      (result: BrowserFieldEditResult) => void
+    >();
+    let resolveFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      resolveFirstStarted = resolve;
+    });
+    let resolveBothStarted!: () => void;
+    const bothStarted = new Promise<void>((resolve) => {
+      resolveBothStarted = resolve;
+    });
+    h.session.setFieldEditHandler((operation) => {
+      if (operation.kind !== "edit") throw new Error("expected an edit");
+      return new Promise<BrowserFieldEditResult>((resolve) => {
+        resolvers.set(operation.text, resolve);
+        if (resolvers.size === 1) resolveFirstStarted();
+        if (resolvers.size === 2) resolveBothStarted();
+      });
+    });
+    const firstOperation: BrowserCdpTextEditOperation = {
+      kind: "edit",
+      documentToken: "document-1",
+      targetToken: "target-1",
+      deleteBefore: 0,
+      deleteAfter: 0,
+      replaceComposing: false,
+      text: "first edit",
+      composing: false,
+    };
+    const secondOperation: BrowserCdpTextEditOperation = {
+      ...firstOperation,
+      text: "later edit",
+    };
+    const ownerPressesBefore = h.mousePresses("owner");
+    const ownerButtonlessBefore = h.buttonless("owner").length;
+    const first = h.dispatch({
+      kind: "cdpApplyTextEdit",
+      operation: firstOperation,
+    });
+    await firstStarted;
+    h.holdDeliveries = true;
+    h.holdMouseAnswers = true;
+    resolvers.get(firstOperation.text)?.({ outcome: "applied", sample: null });
+    await untilButtonless(h, "owner", ownerButtonlessBefore);
+
+    const second = h.dispatch({
+      kind: "cdpApplyTextEdit",
+      operation: secondOperation,
+    });
+    await bothStarted;
+    h.deliverNext();
+    expect(h.played.at(-1)).toMatchObject({ page: "owner", moved: false });
+    expect(h.pendingMouseCount()).toBe(2);
+
+    resolvers.get(secondOperation.text)?.({ outcome: "applied", sample: null });
+    await untilButtonless(h, "owner", ownerButtonlessBefore + 2);
+    h.flush();
+    h.releaseMouseAnswers();
+    await Promise.all([first, second]);
+    expect(h.mousePresses("owner")).toBe(ownerPressesBefore + 2);
+    expect(
+      h.played.filter((entry) => entry.page === "owner" && entry.moved),
+    ).toHaveLength(1);
+  });
+
   it.each([
     { takeover: "app", first: "first" },
     { takeover: "app", first: "second" },

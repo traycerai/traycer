@@ -50,6 +50,7 @@ export class FakeDebugger implements BrowserViewDebugger {
     {
       consumed: boolean;
       readonly resolve: (response: unknown) => void;
+      readonly reject: (error: Error) => void;
       readonly promise: Promise<unknown>;
     }
   >();
@@ -85,13 +86,16 @@ export class FakeDebugger implements BrowserViewDebugger {
 
   deferResponse(method: string, sessionId: string | undefined): void {
     let resolve!: (response: unknown) => void;
-    const promise = new Promise<unknown>((resolveResponse) => {
+    let reject!: (error: Error) => void;
+    const promise = new Promise<unknown>((resolveResponse, rejectResponse) => {
       resolve = resolveResponse;
+      reject = rejectResponse;
     });
     this.deferredResponses.set(commandKey(method, sessionId), {
       consumed: false,
       promise,
       resolve,
+      reject,
     });
     this.changed();
   }
@@ -140,6 +144,21 @@ export class FakeDebugger implements BrowserViewDebugger {
     }
     this.deferredResponses.delete(key);
     deferred.resolve(response);
+    this.changed();
+  }
+
+  rejectResponse(
+    method: string,
+    sessionId: string | undefined,
+    error: Error,
+  ): void {
+    const key = commandKey(method, sessionId);
+    const deferred = this.deferredResponses.get(key);
+    if (deferred === undefined) {
+      throw new Error(`No response pending for ${key}`);
+    }
+    this.deferredResponses.delete(key);
+    deferred.reject(error);
     this.changed();
   }
 

@@ -1597,6 +1597,13 @@ export class BrowserViewAgentFocus {
       this.landed(window, target);
       return null;
     }
+    if (holder !== "app") {
+      const tab = this.tabs.get(holder);
+      if (tab !== undefined && tab.fieldsInFlight > 0) {
+        tab.fieldHandBackDue = true;
+        return null;
+      }
+    }
     return "move";
   }
 

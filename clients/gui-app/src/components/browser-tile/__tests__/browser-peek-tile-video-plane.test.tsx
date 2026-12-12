@@ -840,6 +840,7 @@ describe("BrowserPeekTile video plane", () => {
     paintImage(renewedImage);
     expect(paintedPictureVisible()).toBe(true);
     expect(loaderShown()).toBe(false);
+    expect(heldImage.isConnected).toBe(false);
   });
 
   it("reports failed and repaints JPEG on the frame alone", async () => {
@@ -2025,7 +2026,7 @@ describe("BrowserPeekTile video plane", () => {
     },
   );
 
-  it("restores JPEG input after a fallback whose frame landed while hidden", async () => {
+  it("keeps JPEG input held through a visible paint until signaling continues", async () => {
     vi.useFakeTimers();
     renderTile();
     const stream = liveStream();
@@ -2062,6 +2063,11 @@ describe("BrowserPeekTile video plane", () => {
     setVisibility("visible");
     fireEvent.load(image);
     expect(paintedPictureVisible()).toBe(true);
+    clickTile(button);
+    expect(pointerFrames().slice(pointerFrameCountAtHold)).toEqual([]);
+
+    act(() => stream.emitContinuityStatus("open", "continued"));
+    expect(pointerFrames().slice(pointerFrameCountAtHold)).toEqual([]);
     clickTile(button);
     expect(
       pointerFrames().slice(pointerFrameCountAtHold).map(pointerAim),
@@ -2153,6 +2159,57 @@ describe("BrowserPeekTile input ack", () => {
     );
     fireEvent.keyUp(input, { key, code });
   }
+
+  it("keeps mirrored edits held while live video frames continue until continuation", async () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    renderTile();
+    const stream = liveStream();
+    await offer(1, "video");
+    const video = attachTrack(0);
+    decodeFrame(video);
+    expect(paintedPictureVisible()).toBe(true);
+    armTile();
+    act(() => {
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({ text: "a", selectionStart: 1, selectionEnd: 1 }),
+        null,
+      );
+    });
+    const input = imeInput();
+    input.focus();
+
+    act(() => stream.emitContinuityStatus("reconnecting", "held"));
+    input.value = "ab";
+    input.setSelectionRange(2, 2);
+    fireEvent(
+      input,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "b",
+      }),
+    );
+    expect(mirroredEdits(stream)).toEqual([]);
+
+    decodeFrame(video);
+    expect(paintedPictureVisible()).toBe(true);
+    expect(mirroredEdits(stream)).toEqual([]);
+
+    act(() => stream.emitContinuityStatus("open", "continued"));
+    expect(mirroredEdits(stream)).toMatchObject([
+      { kind: "textEdit", editSeq: 1, text: "b" },
+    ]);
+    expect(mirroredEdits(stream)).toHaveLength(1);
+  });
 
   function physicalPrintable(
     input: HTMLTextAreaElement,
@@ -3545,6 +3602,7 @@ describe("BrowserPeekTile input ack", () => {
             editSeq: 1,
             text: "cat",
             composing: false,
+            replaceComposing: true,
           },
         ]);
         expect(mirroredEdits(stream)).toHaveLength(2);

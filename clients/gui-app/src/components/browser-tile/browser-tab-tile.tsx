@@ -411,15 +411,14 @@ function streamsTab(
   tab: BrowserSessionInfo["tabs"][number],
 ): boolean {
   if (props.recoveryActive) return true;
-  // A crashed guest can leave its binding registered. Keep the native
-  // controls on peers that cannot recover a bound tab through sessions.
+  // Older desktops need the native surface or its missing-binding actions.
+  // Even an explicit Reopen cannot make a legacy peer handle crash Retry.
   if (
     tab.status === "crashed" &&
     session.runtime.kind === "electron" &&
-    props.canMaterializeElectron &&
-    (props.binding === null || props.supportsNativeBrowserShape)
+    props.canMaterializeElectron
   )
-    return true;
+    return props.supportsNativeBrowserShape;
   if (props.remoteWakeStatus === "placed") return false;
   if (session.runtime.kind !== "electron" || !props.canMaterializeElectron) {
     return true;
@@ -590,6 +589,7 @@ function BrowserTabTileSurface(props: BrowserTabTileSurfaceProps) {
         attachUnsupportedReason={props.attachUnsupportedReason}
         onShowHere={props.onShowHere}
         onRequestWake={props.onRequestWake}
+        wakeRequested={props.wakeRequested}
         wakeExpired={props.wakeExpired}
       />
     );
@@ -627,6 +627,7 @@ function BrowserTabMissingBindingSurface(props: {
   readonly attachUnsupportedReason: string | null;
   readonly onShowHere: () => Promise<void>;
   readonly onRequestWake: () => void;
+  readonly wakeRequested: boolean;
   readonly wakeExpired: boolean;
 }) {
   // Below the `canMaterializeElectron` gate above, so a remote viewer never
@@ -680,7 +681,8 @@ function BrowserTabMissingBindingSurface(props: {
   return (
     <BrowserTabRebindWait
       onWake={props.onRequestWake}
-      startExpired={props.wakeExpired}
+      wakeRequested={props.wakeRequested}
+      wakeExpired={props.wakeExpired}
     />
   );
 }
@@ -700,28 +702,26 @@ const BROWSER_TAB_REBIND_DEADLINE_MS = 10_000;
  * dormant tab takes, which asks the host to attach the tab again and publish a
  * fresh binding.
  *
- * `startExpired` skips straight to the error state with no timer: the tile
- * passes it once the bounded wake window it started on "Reopen tab" has
- * itself expired with the binding still null, so a reader who already waited
- * once is not made to sit through a second identical spinner before seeing
- * the button again.
+ * Only the initial wait owns a timer here. A legacy crash stays on this
+ * surface during Reopen, so use the parent's wake deadline for that attempt.
  */
 function BrowserTabRebindWait(props: {
   readonly onWake: () => void;
-  readonly startExpired: boolean;
+  readonly wakeRequested: boolean;
+  readonly wakeExpired: boolean;
 }) {
-  const [expired, setExpired] = useState(props.startExpired);
+  const [expired, setExpired] = useState(false);
   useEffect(() => {
-    if (props.startExpired) return;
+    if (props.wakeRequested || props.wakeExpired) return;
     const timer = setTimeout(() => {
       setExpired(true);
     }, BROWSER_TAB_REBIND_DEADLINE_MS);
     return () => {
       clearTimeout(timer);
     };
-  }, [props.startExpired]);
+  }, [props.wakeRequested, props.wakeExpired]);
 
-  if (!expired) {
+  if (props.wakeRequested || (!props.wakeExpired && !expired)) {
     return (
       <div
         role="status"

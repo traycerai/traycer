@@ -16,13 +16,17 @@ import {
   ScreencastLineStreamClient,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
-import { BROWSER_SCREENCAST_NATIVE_INPUT_MINOR } from "@traycer/protocol/host/browser/contracts";
+import {
+  BROWSER_SCREENCAST_NATIVE_INPUT_MINOR,
+  type BrowserScreencastServerFrame,
+} from "@traycer/protocol/host/browser/contracts";
 import {
   BrowserSessionsContext,
   type BrowserSessionsState,
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { browserTabId } from "@/lib/browser-tab-identity";
+import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
 import {
   sessionInfo,
   tabInfo,
@@ -70,6 +74,58 @@ function overlayButton(): HTMLElement {
 
 function imeInput(): HTMLElement {
   return screen.getByRole("textbox", { name: "Browser IME input" });
+}
+
+function viewportScrollAndFrame(): {
+  readonly scroll: HTMLDivElement;
+} {
+  const image = screen.getByAltText<HTMLImageElement>("Browser screencast");
+  const scroll = image.closest("div.overflow-auto");
+  const frame = image.closest("div.shrink-0");
+  if (!(scroll instanceof HTMLDivElement))
+    throw new Error("expected the browser viewport scroller");
+  if (!(frame instanceof HTMLDivElement))
+    throw new Error("expected the painted browser frame");
+  vi.spyOn(scroll, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 800, 400),
+  );
+  vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 800, 600),
+  );
+  return { scroll };
+}
+
+type BrowserTextFieldFrame = Extract<
+  BrowserScreencastServerFrame,
+  { kind: "textField" }
+>;
+
+function browserTextFieldFrame(
+  rect: BrowserTextFieldFrame["rect"],
+): BrowserTextFieldFrame {
+  return {
+    kind: "textField",
+    hasBinaryPayload: false,
+    documentToken: "document-1",
+    targetToken: "field-1",
+    mode: "mirrored",
+    inputType: "textarea",
+    inputMode: null,
+    enterKeyHint: null,
+    autocapitalize: null,
+    autocorrect: null,
+    spellcheck: null,
+    multiline: true,
+    text: "",
+    windowStart: 0,
+    selectionStart: 0,
+    selectionEnd: 0,
+    composingStart: null,
+    composingEnd: null,
+    rect,
+    appliedSeq: 0,
+    sampleSeq: 1,
+  };
 }
 
 function pointerFrames(
@@ -447,6 +503,7 @@ describe("BrowserPeekTile touch translation", () => {
 
   afterEach(() => {
     cleanup();
+    setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -613,6 +670,80 @@ describe("BrowserPeekTile touch translation", () => {
     ).toEqual([]);
     expect(keyboardFrames(stream)).toEqual([]);
   });
+
+  it.each([
+    { label: "no field rect", rect: null, expectedPan: 116 },
+    {
+      label: "a retained field rect",
+      rect: { x: 20, y: 500, width: 120, height: 32 },
+      expectedPan: 148,
+    },
+  ])(
+    "pans for $label during browser input, then clears the pan source on IME blur",
+    ({ rect, expectedPan }) => {
+      const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {});
+      const { scroll } = viewportScrollAndFrame();
+      const ime = imeInput();
+      act(() => {
+        stream.emit(
+          { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+          null,
+        );
+      });
+
+      const button = overlayButton();
+      fireEvent.pointerDown(button, {
+        ...touchInit({ clientX: 400, clientY: 500, buttons: 1 }),
+        isPrimary: true,
+      });
+      expect(armEpochs(stream)).toEqual([1]);
+      emitArmed(stream);
+      fireEvent.pointerUp(
+        button,
+        touchInit({ clientX: 400, clientY: 500, buttons: 0 }),
+      );
+      expect(document.activeElement).toBe(ime);
+      expect(pointerFrames(stream, "touchStart")).toHaveLength(1);
+      expect(pointerFrames(stream, "touchEnd")).toHaveLength(1);
+      act(() => stream.emit(browserTextFieldFrame(rect), null));
+
+      act(() => {
+        setNativeKeyboardSnapshot({ open: true, transitioning: false }, 280);
+      });
+      expect(scroll.scrollTop).toBe(expectedPan);
+
+      const tile = screen.getByTestId(
+        `browser-peek-tile-${PEEK_NODE.instanceId}`,
+      );
+      const editor = document.createElement("input");
+      const tileContainer = tile.parentElement;
+      if (tileContainer === null)
+        throw new Error("expected the tile container");
+      tileContainer.append(editor);
+      act(() => {
+        setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
+        editor.focus();
+      });
+      scroll.scrollTop = 0;
+      act(() => {
+        setNativeKeyboardSnapshot({ open: true, transitioning: false }, 280);
+      });
+
+      expect(document.activeElement).toBe(editor);
+      expect(scroll.scrollTop).toBe(0);
+      if (rect === null) {
+        act(() => {
+          setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
+          ime.focus();
+        });
+        act(() => {
+          setNativeKeyboardSnapshot({ open: true, transitioning: false }, 280);
+        });
+        expect(document.activeElement).toBe(ime);
+        expect(scroll.scrollTop).toBe(0);
+      }
+    },
+  );
 
   it.each([
     {

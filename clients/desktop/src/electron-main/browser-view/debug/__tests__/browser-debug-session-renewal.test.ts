@@ -1,7 +1,198 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createHarness } from "./browser-debug-session-test-support";
 
 describe("BrowserDebugSession attachment renewal", () => {
+  it("keeps an external STOP fence after the debugger getter fails", async () => {
+    const { session, webContents } = createHarness();
+    webContents.debugger.attach("1.3");
+    const lease = session.acquire();
+    await lease.ready();
+    const unlisten = session.onBindingCalled(() => undefined);
+    const browserDebugger = webContents.debugger;
+    let throwOnGetter = true;
+    Object.defineProperty(webContents, "debugger", {
+      configurable: true,
+      get: () => {
+        if (throwOnGetter) {
+          throw new Error("transient debugger getter failure");
+        }
+        return browserDebugger;
+      },
+    });
+    const stop = session.stopFieldReader(48, "globalThis.reader.stop()");
+    expect(browserDebugger.commands).not.toContainEqual(
+      expect.objectContaining({
+        method: "Runtime.evaluate",
+        params: expect.objectContaining({ contextId: 48 }),
+      }),
+    );
+    expect(throwOnGetter).toBe(true);
+    throwOnGetter = false;
+    unlisten();
+    lease.release();
+
+    browserDebugger.emitDetach("external detach");
+    await stop;
+
+    expect(browserDebugger.commands).not.toContainEqual(
+      expect.objectContaining({
+        method: "Runtime.evaluate",
+        params: expect.objectContaining({
+          contextId: 48,
+          expression: "globalThis.reader.stop()",
+        }),
+      }),
+    );
+    session.dispose();
+  });
+
+  it("keeps the direct detach fence after an attachment probe throws", async () => {
+    const { session, webContents } = createHarness();
+    webContents.debugger.attach("1.3");
+    const lease = session.acquire();
+    await lease.ready();
+    const unlisten = session.onBindingCalled(() => undefined);
+    const browserDebugger = webContents.debugger;
+    vi.spyOn(browserDebugger, "isAttached").mockImplementationOnce(() => {
+      throw new Error("transient attachment probe failure");
+    });
+
+    const stop = session.stopFieldReader(49, "globalThis.reader.stop()");
+    unlisten();
+    lease.release();
+    browserDebugger.emitDetach("external detach");
+    await stop;
+
+    expect(browserDebugger.commands).not.toContainEqual(
+      expect.objectContaining({
+        method: "Runtime.evaluate",
+        params: expect.objectContaining({ contextId: 49 }),
+      }),
+    );
+    session.dispose();
+  });
+
+  it("does not let a failed pending touch disable overwrite a newer lease request", async () => {
+    const { session, webContents } = createHarness();
+    webContents.debugger.attach("1.3");
+    const firstLease = session.acquireBare();
+    await firstLease.ready();
+    await session.setTouchEmulation(true);
+    webContents.debugger.deferResponse(
+      "Emulation.setTouchEmulationEnabled",
+      undefined,
+    );
+    const disabling = session.setTouchEmulation(false);
+    await webContents.debugger.until(() =>
+      webContents.debugger.commands.some(
+        (command) =>
+          command.method === "Emulation.setTouchEmulationEnabled" &&
+          command.params.enabled === false,
+      ),
+    );
+
+    firstLease.release();
+    await expect(disabling).rejects.toThrow(
+      "Browser debugger detached during command",
+    );
+    const newerLease = session.acquireBare();
+    await newerLease.ready();
+    await session.setTouchEmulation(true);
+    webContents.debugger.rejectResponse(
+      "Emulation.setTouchEmulationEnabled",
+      undefined,
+      new Error("stale disable failed"),
+    );
+    const touchCommands = webContents.debugger.commands.filter(
+      (command) => command.method === "Emulation.setTouchEmulationEnabled",
+    );
+    const cleanupDisableIndex = touchCommands.findLastIndex(
+      (command) => command.params.enabled === false,
+    );
+    const newerEnableIndex = touchCommands.findLastIndex(
+      (command) => command.params.enabled === true,
+    );
+    expect(cleanupDisableIndex).toBeGreaterThanOrEqual(0);
+    expect(newerEnableIndex).toBeGreaterThan(cleanupDisableIndex);
+    expect(
+      touchCommands.filter((command) => command.params.enabled === false),
+    ).toHaveLength(2);
+
+    expect(
+      webContents.debugger.commands
+        .filter(
+          (command) => command.method === "Emulation.setTouchEmulationEnabled",
+        )
+        .at(-1),
+    ).toEqual(expect.objectContaining({ params: { enabled: true } }));
+    newerLease.release();
+    session.dispose();
+  });
+
+  it("contains a pending touch-disable failure when its lease is disposed", async () => {
+    const { session, webContents } = createHarness();
+    webContents.debugger.attach("1.3");
+    const lease = session.acquireBare();
+    await lease.ready();
+    await session.setTouchEmulation(true);
+    webContents.debugger.deferResponse(
+      "Emulation.setTouchEmulationEnabled",
+      undefined,
+    );
+    const disabling = session.setTouchEmulation(false);
+    await webContents.debugger.until(() =>
+      webContents.debugger.commands.some(
+        (command) =>
+          command.method === "Emulation.setTouchEmulationEnabled" &&
+          command.params.enabled === false,
+      ),
+    );
+
+    expect(() => session.dispose()).not.toThrow();
+    expect(
+      webContents.debugger.commands.filter(
+        (command) =>
+          command.method === "Emulation.setTouchEmulationEnabled" &&
+          command.params.enabled === false,
+      ),
+    ).toHaveLength(2);
+    webContents.debugger.rejectResponse(
+      "Emulation.setTouchEmulationEnabled",
+      undefined,
+      new Error("disable failed during disposal"),
+    );
+    await expect(disabling).rejects.toThrow("disable failed during disposal");
+    lease.release();
+  });
+
+  it.each(["release", "dispose"] as const)(
+    "contains a synchronous touch cleanup send failure during %s",
+    async (cleanup) => {
+      const { session, webContents } = createHarness();
+      webContents.debugger.attach("1.3");
+      const lease = session.acquireBare();
+      await lease.ready();
+      await session.setTouchEmulation(true);
+      const sendCommand = vi
+        .spyOn(webContents.debugger, "sendCommand")
+        .mockImplementationOnce(() => {
+          throw new Error("synchronous cleanup send failure");
+        });
+
+      expect(() => {
+        if (cleanup === "release") lease.release();
+        else session.dispose();
+      }).not.toThrow();
+      expect(sendCommand).toHaveBeenCalledWith(
+        "Emulation.setTouchEmulationEnabled",
+        { enabled: false },
+        undefined,
+      );
+      if (cleanup === "release") session.dispose();
+      else lease.release();
+    },
+  );
+
   it.each(["full", "bare"] as const)(
     "applies touch emulation with a %s lease, replays it after renewal, and clears it on release",
     async (kind) => {

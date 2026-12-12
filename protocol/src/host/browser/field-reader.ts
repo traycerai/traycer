@@ -247,7 +247,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     const locate = (offset) => rawLocate(offset + countBefore(normalizedBoundaries, offset + 1));
     return { text, offsetOf, locate, ambiguousWhitespace, textNodes };
   };
-  let editorCache = null, lastReadMap = null, publishedMap = null, preparedEditor = null, editorRevision = 0, reconcileRequired = false;
+  let editorCache = null, lastReadMap = null, publishedMap = null, preparedField = null, editorRevision = 0, reconcileRequired = false;
   const requireReconciliation = () => { reconcileRequired = true; return false; };
   const clearEditorCache = () => {
     if (editorCache) editorCache.observer.disconnect();
@@ -300,7 +300,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
   function frameLoaded(event) {
     if (!running) return;
     const frame = event.target;
-    if (frame && (frame.localName === "iframe" || frame.localName === "frame")) { if (preparedEditor) requireReconciliation(); clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; previous = ""; connectFrame(frame); }
+    if (frame && (frame.localName === "iframe" || frame.localName === "frame")) { clearEditorCache(); lastReadMap = publishedMap = preparedField = null; previous = ""; connectFrame(frame); }
   }
   function scan(root) {
     if (!running || scanned.has(root)) return;
@@ -318,14 +318,14 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     if (watched.has(doc)) return;
     watched.add(doc);
     doc.addEventListener("load", frameLoaded, true);
-    doc.addEventListener("focusout", (event) => { if (target && event.composedPath().includes(target)) { clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; reconcileRequired = false; target = null; targetToken = null; composingStart = composingEnd = null; } }, true);
+    doc.addEventListener("focusout", (event) => { if (target && event.composedPath().includes(target)) { clearEditorCache(); lastReadMap = publishedMap = preparedField = null; reconcileRequired = false; target = null; targetToken = null; composingStart = composingEnd = null; } }, true);
     doc.addEventListener("focusin", (event) => {
       if (!running) return;
       const element = event.composedPath()[0];
       if (element && (element.localName === "iframe" || element.localName === "frame")) connectFrame(element);
       uncertainDocs.delete(doc);
       if (!element || !editable(element) || classify(element, true) !== "keys") return;
-      if (target !== element) { clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; reconcileRequired = false; target = element; targetToken = token(); composingStart = composingEnd = null; }
+      if (target !== element) { clearEditorCache(); lastReadMap = publishedMap = preparedField = null; reconcileRequired = false; target = element; targetToken = token(); composingStart = composingEnd = null; }
       mode = "keys"; privateFocus = true;
       watch(element.ownerDocument);
     }, true);
@@ -339,7 +339,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     if (element) watch(element.ownerDocument);
     if (element !== target) {
       clearEditorCache();
-      lastReadMap = publishedMap = preparedEditor = null;
+      lastReadMap = publishedMap = preparedField = null;
       reconcileRequired = false;
       target = element;
       targetToken = element ? token() : null;
@@ -352,7 +352,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       const classification = editable(element) ? classify(element, !quick || !!cache?.dirty) : "keys";
       if (classification === "keys" || uncertainDocs.has(element.ownerDocument)) privateFocus = true;
       mode = privateFocus ? "keys" : classification;
-      if (mode === "keys") { clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; }
+      if (mode === "keys") { clearEditorCache(); lastReadMap = publishedMap = preparedField = null; }
     }
     let text = "", start = 0, end = 0, windowStart = 0;
     lastReadMap = null;
@@ -452,20 +452,26 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     return select(target, from, to);
   };
   const matches = (identity) => {
-    const prepared = preparedEditor;
-    preparedEditor = null;
+    // Standalone reads and composition cleanup must not consume an edit's fence.
+    const needsPreparation = identity.requirePrepared === true;
+    const sameIdentity = documentToken === identity.documentToken && targetToken === identity.targetToken;
+    const prepared = needsPreparation && sameIdentity ? preparedField : null;
+    if (needsPreparation && sameIdentity) preparedField = null;
     const reject = () => prepared ? requireReconciliation() : false;
-    if (reconcileRequired) return false;
-    if (documentToken !== identity.documentToken || targetToken !== identity.targetToken || !target || active().element !== target || !editable(target)) return reject();
+    if (reconcileRequired || (needsPreparation && !prepared)) return false;
+    if (!sameIdentity || !target || active().element !== target || !editable(target)) return reject();
     if (classify(target, true) === "keys" || uncertainDocs.has(target.ownerDocument)) {
       privateFocus = true; mode = "keys";
-      clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null;
+      clearEditorCache(); lastReadMap = publishedMap = preparedField = null;
       return reject();
     }
     if (privateFocus || mode !== "mirrored") return reject();
-    if (!target.isContentEditable) return true;
+    if (!target.isContentEditable) {
+      if (!prepared) return true;
+      return (prepared.kind === "control" && prepared.element === target && prepared.startOffset === target.selectionStart && prepared.endOffset === target.selectionEnd) || reject();
+    }
     activeEditorCache(target);
-    if (prepared && (prepared.element !== target || prepared.revision !== editorRevision)) return reject();
+    if (prepared && (prepared.kind !== "editor" || prepared.element !== target || prepared.revision !== editorRevision)) return reject();
     const selection = contentSelection(target);
     if (!selection || !mappableContent(target)) return reject();
     const map = contentMap(target);
@@ -476,18 +482,23 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     return matchesPrepared || reject();
   };
   const recordPreparation = (element, map) => {
-    if (!element.isContentEditable) return true;
+    if (!element.isContentEditable) {
+      const startOffset = element.selectionStart, endOffset = element.selectionEnd;
+      if (startOffset === null || endOffset === null) return false;
+      preparedField = { kind: "control", element, startOffset, endOffset };
+      return true;
+    }
     const cache = activeEditorCache(element);
     if (!map || (running && (!cache || cache.dirty || cache.map !== map))) return false;
     const selection = contentSelection(element);
     if (!selection) return false;
     const range = selection.getRangeAt(0);
-    preparedEditor = { element, revision: editorRevision, map, startNode: range.startContainer, startOffset: range.startOffset, endNode: range.endContainer, endOffset: range.endOffset };
+    preparedField = { kind: "editor", element, revision: editorRevision, map, startNode: range.startContainer, startOffset: range.startOffset, endNode: range.endContainer, endOffset: range.endOffset };
     return true;
   };
   const prepareEdit = (edit) => {
     if (reconcileRequired) return false;
-    preparedEditor = null;
+    preparedField = null;
     const sample = read(false);
     if (sample.documentToken !== edit.documentToken || sample.targetToken !== edit.targetToken || sample.mode !== "mirrored" || !target) return false;
     if (edit.replaceComposing && composingStart !== null) return recordPreparation(target, lastReadMap) || requireReconciliation();
@@ -504,6 +515,6 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
   globalThis.traycerFieldReader = {
     read, prepareEdit, setSelection, matches,
     start() { if (!running) { running = true; previous = ""; scanned = new WeakSet(); scan(document); tick(); } },
-    stop() { running = false; clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; reconcileRequired = false; cancelAnimationFrame(animation); previous = ""; },
+    stop() { running = false; clearEditorCache(); lastReadMap = publishedMap = preparedField = null; reconcileRequired = false; cancelAnimationFrame(animation); previous = ""; },
   };
 })();`;

@@ -930,6 +930,9 @@ export function createScreencastController(options: {
     HeldPointer | LivePointer
   >();
   const forwardedKeyDowns = new Map<string, ForwardedKeyDown>();
+  // forwardedKeyDowns also includes local presses waiting for a field read.
+  // Only a down dispatched in this arm creates a release owed by that arm.
+  const sentKeyDowns = new Set<string>();
   const claimedLocalCodes = new Set<string>();
 
   /**
@@ -1033,11 +1036,19 @@ export function createScreencastController(options: {
     sendAllowedWireInput(frame, channel);
   };
 
+  const trackSentKey = (frame: ScreencastInputFrame): void => {
+    if (frame.kind !== "keyboard") return;
+    const identity = keyReleaseIdentity(frame.code, frame.key);
+    if (frame.type === "rawKeyDown") sentKeyDowns.add(identity);
+    else if (frame.type === "keyUp") sentKeyDowns.delete(identity);
+  };
+
   const sendAllowedWireInput = (
     frame: ScreencastInputFrame,
     channel: BrowserInputChannelLabel | null,
   ): void => {
     if (!inputEnabled || activeArmEpoch === null) return;
+    trackSentKey(frame);
     if (isPointerPressStart(frame)) {
       textTargetLost = false;
       setPendingKey(null);
@@ -1162,23 +1173,35 @@ export function createScreencastController(options: {
     sendLiveWheel,
   );
 
+  const releaseWaitsForDown = (frame: ScreencastInputFrame): boolean => {
+    if (frame.kind !== "keyboard" || frame.type !== "keyUp") return false;
+    if (isMirroring() && transportHeld()) return true;
+    const identity = keyReleaseIdentity(frame.code, frame.key);
+    return heldFieldActions.some(
+      (action) =>
+        action.kind === "input" &&
+        action.frame.kind === "keyboard" &&
+        action.frame.type === "rawKeyDown" &&
+        keyReleaseIdentity(action.frame.code, action.frame.key) === identity,
+    );
+  };
+
   // A pending wheel and the discrete input that follows it have to take the
   // same ordered paths. Once a wheel's own animation frame sends it, that
   // continuous input remains droppable.
   const sendInput = (frame: ScreencastInputFrame): void => {
     if (!inputEnabled) return;
-    if (
-      isReadRelease(frame) &&
-      heldFieldActions.length === 0 &&
-      fieldIsFocused()
-    ) {
+    // A keyup can arrive outside the textarea after focus moved.
+    const waitForDown = releaseWaitsForDown(frame);
+    if (!waitForDown && isReadRelease(frame)) {
       sendWireInput(frame, null);
       return;
     }
     if (
-      (frame.kind === "keyboard" || frame.kind === "insertText") &&
-      fieldIsFocused() &&
-      shouldBufferFieldAction()
+      waitForDown ||
+      ((frame.kind === "keyboard" || frame.kind === "insertText") &&
+        fieldIsFocused() &&
+        shouldBufferFieldAction())
     ) {
       heldFieldActions.push({ kind: "input", frame });
       return;
@@ -1233,6 +1256,7 @@ export function createScreencastController(options: {
   const isReadRelease = (frame: ScreencastInputFrame): boolean =>
     frame.kind === "keyboard" &&
     frame.type === "keyUp" &&
+    sentKeyDowns.has(keyReleaseIdentity(frame.code, frame.key)) &&
     !fieldTransportBlocked() &&
     fieldReadPending();
 
@@ -1254,21 +1278,29 @@ export function createScreencastController(options: {
       (action) => action.kind === "input" && isNavigationFrame(action.frame),
     );
 
+  // The first queued up for a dispatched key belongs to this arm. It
+  // survives field changes, but cannot follow the queue onto a new arm.
+  const takeOwedRelease = (
+    action: HeldFieldAction,
+    owed: Set<string>,
+  ): boolean =>
+    action.kind === "input" &&
+    action.frame.kind === "keyboard" &&
+    action.frame.type === "keyUp" &&
+    owed.delete(keyReleaseIdentity(action.frame.code, action.frame.key));
+
   const dropHeldFieldActions = (): void => {
-    for (const action of heldFieldActions) {
-      if (
-        action.kind === "input" &&
-        action.frame.kind === "keyboard" &&
-        action.frame.type === "rawKeyDown"
-      )
-        forwardedKeyDowns.delete(
-          keyReleaseIdentity(action.frame.code, action.frame.key),
-        );
-    }
-    // A target change retires its edits but does not cancel a separate Go.
-    heldFieldActions = heldFieldActions.filter(
-      (action) => action.kind === "input" && isNavigationFrame(action.frame),
-    );
+    const owed = new Set(sentKeyDowns);
+    heldFieldActions = heldFieldActions.filter((action) => {
+      if (action.kind !== "input") return false;
+      const { frame } = action;
+      if (frame.kind !== "keyboard") return isNavigationFrame(frame);
+      if (frame.type === "rawKeyDown") {
+        const identity = keyReleaseIdentity(frame.code, frame.key);
+        if (!owed.has(identity)) forwardedKeyDowns.delete(identity);
+      }
+      return takeOwedRelease(action, owed);
+    });
     restampResumedKeys = false;
   };
 
@@ -1323,6 +1355,7 @@ export function createScreencastController(options: {
 
   const flushFieldEdits = (): void => {
     if (fieldOutputBlocked()) return;
+    if (textField !== null) validateHeldEdits(textField);
     const pending = fieldMirror.unacknowledged();
     const pendingBySequence = new Map(
       pending.map((edit) => [edit.editSeq, edit]),
@@ -1561,13 +1594,22 @@ export function createScreencastController(options: {
       pasteEditRevision += 1;
   };
 
+  const validateHeldEdits = (frame: TextField): void => {
+    const result = fieldMirror.validatePending(frame, lastSentEditSeq);
+    if (result === null) return;
+    if (result.editConflict) publishField(true);
+    resumeFieldActions(false, result);
+    const input = refs.imeInputRef.current;
+    if (input !== null && isCoarsePointer())
+      applyFieldValue(input, frame, result.value, false);
+  };
+
   const resumeFieldActions = (
     resumingField: boolean,
     reconciliation: FieldReconciliation,
   ): void => {
     const { renumbered, matchedTail, displacedMark, value } = reconciliation;
     if (renumbered === null) return;
-    lastSentEditSeq = 0;
     if (!matchedTail) {
       dropHeldFieldActions();
       return;
@@ -1579,13 +1621,11 @@ export function createScreencastController(options: {
     // page has already finished the word, its old mark can no longer be
     // committed. Leave the native editor alone until compositionend.
     if (mirrorComposing && mirrorValue !== null) {
-      if (displacedMark) rejectedMark = "displaced";
-      else if (value.composingStart === null)
-        mirrorValue = {
-          ...mirrorValue,
-          composingStart: null,
-          composingEnd: null,
-        };
+      if (
+        displacedMark ||
+        (mirrorValue.composingStart !== null && value.composingStart === null)
+      )
+        rejectedMark = "displaced";
       beforeMirrorInput = null;
     }
     heldFieldActions = heldFieldActions.flatMap<HeldFieldAction>((action) => {
@@ -1799,6 +1839,7 @@ export function createScreencastController(options: {
     pendingInput = [];
     setPendingKey(null);
     forwardedKeyDowns.clear();
+    sentKeyDowns.clear();
     claimedLocalCodes.clear();
     suppressedPointers.clear();
     retiredTouches.clear();
@@ -1856,6 +1897,9 @@ export function createScreencastController(options: {
     const armEpoch = activeArmEpoch ?? desiredArmEpoch;
     const composition = openComposition;
     const endsMirroredWord = composition?.mirror?.armEpoch === armEpoch;
+    heldFieldActions = heldFieldActions.filter(
+      (action) => !takeOwedRelease(action, sentKeyDowns),
+    );
     const queuedKeys = new Set(
       heldFieldActions.flatMap((action) =>
         action.kind === "input" &&
@@ -3109,6 +3153,15 @@ export function createScreencastController(options: {
     capturedPointer = { element, pointerId: event.pointerId };
   };
 
+  const captureAcceptedPointer = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): void => {
+    // Navigation can hide a retired touch's up. A reused ID may now
+    // belong to a different pointer mode.
+    retiredTouches.delete(event.pointerId);
+    capturePointer(event);
+  };
+
   const suppressMousePress = (
     event: ReactPointerEvent<HTMLButtonElement>,
   ): void => {
@@ -3212,7 +3265,7 @@ export function createScreencastController(options: {
       }
     } else {
       if (!chorded) {
-        capturePointer(event);
+        captureAcceptedPointer(event);
         beginFocusPress(event, button);
       }
       const press = pointerPress(event);
@@ -3424,7 +3477,7 @@ export function createScreencastController(options: {
     // down, so the one in charge lifted unreported.
     if (activeTouch !== null && !event.isPrimary) return;
     pendingFocusTap = null;
-    capturePointer(event);
+    captureAcceptedPointer(event);
     const downFrame = pressFrame(touchPointerLike(event, 1), "down", true);
     activeTouch = {
       pointerId: event.pointerId,
@@ -3642,7 +3695,7 @@ export function createScreencastController(options: {
     if (!event.isPrimary) return;
     const frame = nativeTouchFrame(event, "touchStart");
     if (frame === null) return;
-    capturePointer(event);
+    captureAcceptedPointer(event);
     nativeTouch = {
       id: event.pointerId,
       contact: Symbol(),
