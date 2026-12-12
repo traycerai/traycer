@@ -6,6 +6,7 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import type {
+  TaskBotState,
   TaskBotSummary,
   TaskChatRow,
 } from "@/components/task-bots/task-panel/task-bots-model";
@@ -24,10 +25,6 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import {
-  setWorkingAgentsOpen,
-  useWorkingAgentsOpen,
-} from "@/stores/task-bots/working-agents-open-store";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
@@ -38,6 +35,8 @@ import {
   mountFixturePage,
   openFixtureSession,
 } from "./chat-tree-fixture-session";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -51,8 +50,7 @@ import "@/index.css";
  * negotiated
  * `epic.createChat` at the version that shows each row's New thread. The
  * stores a click lands in are the product's own: the task's canvas (a bot
- * opened is a chat tile of its id), the bot settings dialog store and the
- * working-agents-open store.
+ * opened is a chat tile of its id) and the bot settings dialog store.
  *
  * `?drawer=1` draws the tabs as the phone's drawer does
  * (`TaskPanelDrawerContext` set, inside `data-mobile-shell-touch-scope`).
@@ -70,8 +68,6 @@ interface BotRowProbe {
   readonly openedChatIds: () => ReadonlyArray<string>;
   /** The bot whose settings dialog is open, or `null`. */
   readonly settingsOpenFor: () => string | null;
-  /** Whether the bot's list of workers, which its workers chip opens, is marked open. */
-  readonly agentsOpenFor: (chatId: string) => boolean;
   /** The accessible name of the button each click landed on, oldest first. */
   readonly clickedControls: () => ReadonlyArray<string>;
   readonly reset: () => void;
@@ -133,28 +129,35 @@ function threadRow(
   };
 }
 
-const BOTS: ReadonlyArray<TaskBotSummary> = [
+const REST: TaskBotState = {
+  activity: "idle",
+  needsYou: null,
+  failed: false,
+  activeWorkers: 0,
+};
+
+const DEFAULT_BOTS: ReadonlyArray<TaskBotSummary> = [
   {
     chat: botRow(IDLE_BOT_ID, "Release helper"),
-    state: { kind: "idle" },
+    state: REST,
     threads: [],
     archivedThreadIds: [],
   },
   {
     chat: botRow(WORKING_BOT_ID, "Build runner"),
-    state: { kind: "working", agents: 3 },
+    state: { ...REST, activity: "working", activeWorkers: 3 },
     threads: [],
     archivedThreadIds: [],
   },
   {
     chat: botRow(FAILED_BOT_ID, "Deploy checker"),
-    state: { kind: "failed" },
+    state: { ...REST, failed: true },
     threads: [],
     archivedThreadIds: [],
   },
   {
     chat: botRow(UNCHECKED_BOT_ID, "Report writer"),
-    state: { kind: "working", agents: 1 },
+    state: { ...REST, activity: "working", activeWorkers: 1 },
     threads: [
       {
         chat: threadRow(UNCHECKED_THREAD_ID, "Old question", UNCHECKED_BOT_ID),
@@ -167,7 +170,7 @@ const BOTS: ReadonlyArray<TaskBotSummary> = [
   },
   {
     chat: botRow(SET_ASIDE_BOT_ID, "Old helper"),
-    state: { kind: "idle" },
+    state: REST,
     threads: [
       {
         chat: threadRow(
@@ -183,6 +186,63 @@ const BOTS: ReadonlyArray<TaskBotSummary> = [
     archivedThreadIds: [],
   },
 ];
+
+const PARAMS = new URLSearchParams(window.location.search);
+
+/**
+ * `?states` swaps the five bots for six that read, in order: Working,
+ * Waiting, Working with Needs you, Waiting with Failed, a bot that replied
+ * (with Needs you and Failed), and Idle. `&theme=dark` draws it dark.
+ */
+const STATES = PARAMS.has("states");
+if (PARAMS.get("theme") === "dark")
+  useSettingsStore.getState().setTheme("dark");
+
+const STATE_WORKING_ID = "bot-state-working";
+const STATE_WAITING_ID = "bot-state-waiting";
+const STATE_WORKING_ASKS_ID = "bot-state-working-asks";
+const STATE_WAITING_FAILED_ID = "bot-state-waiting-failed";
+const STATE_REPLIED_ID = "bot-state-replied";
+const STATE_IDLE_ID = "bot-state-idle";
+
+function stateBot(
+  id: string,
+  title: string,
+  state: TaskBotState,
+): TaskBotSummary {
+  return {
+    chat: botRow(id, title),
+    state,
+    threads: [],
+    archivedThreadIds: [],
+  };
+}
+
+const STATE_BOTS: ReadonlyArray<TaskBotSummary> = [
+  stateBot(STATE_WORKING_ID, "Build runner", { ...REST, activity: "working" }),
+  stateBot(STATE_WAITING_ID, "Release watcher", {
+    ...REST,
+    activity: "waiting",
+  }),
+  stateBot(STATE_WORKING_ASKS_ID, "Migration helper", {
+    ...REST,
+    activity: "working",
+    needsYou: "approval",
+  }),
+  stateBot(STATE_WAITING_FAILED_ID, "Deploy checker", {
+    ...REST,
+    activity: "waiting",
+    failed: true,
+  }),
+  stateBot(STATE_REPLIED_ID, "Changelog writer", {
+    ...REST,
+    needsYou: "reply",
+    failed: true,
+  }),
+  stateBot(STATE_IDLE_ID, "Release helper", REST),
+];
+
+const BOTS: ReadonlyArray<TaskBotSummary> = STATES ? STATE_BOTS : DEFAULT_BOTS;
 
 const clickedControls: string[] = [];
 document.addEventListener(
@@ -277,66 +337,81 @@ function labelledBot(id: string): ChatProjection {
 // Two of the bots, and the set-aside bot's two older threads (no stated
 // kind), carry a reason while the task's chats are updated: the status lane's
 // result names them unchecked or set aside, on this host.
-SESSION.store.setState({
-  chats: {
-    allIds: [
-      IDLE_BOT_ID,
-      WORKING_BOT_ID,
-      FAILED_BOT_ID,
-      UNCHECKED_BOT_ID,
-      SET_ASIDE_BOT_ID,
-      UNCHECKED_THREAD_ID,
-      SET_ASIDE_THREAD_ID,
-    ],
-    byId: {
-      [IDLE_BOT_ID]: labelledBot(IDLE_BOT_ID),
-      [WORKING_BOT_ID]: labelledBot(WORKING_BOT_ID),
-      [FAILED_BOT_ID]: labelledBot(FAILED_BOT_ID),
-      [UNCHECKED_BOT_ID]: chatProjection(UNCHECKED_BOT_ID, {
-        hostId: HOST_ID,
-        userId: OWNER_ID,
-      }),
-      [SET_ASIDE_BOT_ID]: chatProjection(SET_ASIDE_BOT_ID, {
-        hostId: HOST_ID,
-        userId: OWNER_ID,
-      }),
-      [UNCHECKED_THREAD_ID]: chatProjection(UNCHECKED_THREAD_ID, {
-        hostId: HOST_ID,
-        userId: OWNER_ID,
-        parentId: UNCHECKED_BOT_ID,
-        threadOf: UNCHECKED_BOT_ID,
-      }),
-      [SET_ASIDE_THREAD_ID]: chatProjection(SET_ASIDE_THREAD_ID, {
-        hostId: HOST_ID,
-        userId: OWNER_ID,
-        parentId: SET_ASIDE_BOT_ID,
-        threadOf: SET_ASIDE_BOT_ID,
-      }),
+if (STATES) {
+  SESSION.store.setState({
+    chats: {
+      allIds: STATE_BOTS.map((bot) => bot.chat.id),
+      byId: Object.fromEntries(
+        STATE_BOTS.map((bot) => [bot.chat.id, labelledBot(bot.chat.id)]),
+      ),
     },
-  },
-  chatMigration: {
-    generation: "bot-row-generation",
-    seq: 1,
-    result: {
-      runId: 1,
-      quiet: false,
-      outcome: "done",
-      reason: null,
-      kindlessAreUpdating: false,
-      exemptChatIds: [],
-      uncheckedChatIds: [
-        { ownerUserId: OWNER_ID, chatId: UNCHECKED_BOT_ID },
-        { ownerUserId: OWNER_ID, chatId: UNCHECKED_THREAD_ID },
+  });
+  // The person last saw this bot before it replied.
+  useThreadReadStore.setState({
+    byChatId: { [STATE_REPLIED_ID]: { following: undefined, lastSeenAt: 1 } },
+  });
+} else {
+  SESSION.store.setState({
+    chats: {
+      allIds: [
+        IDLE_BOT_ID,
+        WORKING_BOT_ID,
+        FAILED_BOT_ID,
+        UNCHECKED_BOT_ID,
+        SET_ASIDE_BOT_ID,
+        UNCHECKED_THREAD_ID,
+        SET_ASIDE_THREAD_ID,
       ],
-      setAsideChatIds: [
-        { ownerUserId: OWNER_ID, chatId: SET_ASIDE_BOT_ID },
-        { ownerUserId: OWNER_ID, chatId: SET_ASIDE_THREAD_ID },
-      ],
-      counts: { labelled: 3, unchecked: 1, setAside: 1, waiting: 0 },
+      byId: {
+        [IDLE_BOT_ID]: labelledBot(IDLE_BOT_ID),
+        [WORKING_BOT_ID]: labelledBot(WORKING_BOT_ID),
+        [FAILED_BOT_ID]: labelledBot(FAILED_BOT_ID),
+        [UNCHECKED_BOT_ID]: chatProjection(UNCHECKED_BOT_ID, {
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+        }),
+        [SET_ASIDE_BOT_ID]: chatProjection(SET_ASIDE_BOT_ID, {
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+        }),
+        [UNCHECKED_THREAD_ID]: chatProjection(UNCHECKED_THREAD_ID, {
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+          parentId: UNCHECKED_BOT_ID,
+          threadOf: UNCHECKED_BOT_ID,
+        }),
+        [SET_ASIDE_THREAD_ID]: chatProjection(SET_ASIDE_THREAD_ID, {
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+          parentId: SET_ASIDE_BOT_ID,
+          threadOf: SET_ASIDE_BOT_ID,
+        }),
+      },
     },
-    lastFinished: null,
-  },
-});
+    chatMigration: {
+      generation: "bot-row-generation",
+      seq: 1,
+      result: {
+        runId: 1,
+        quiet: false,
+        outcome: "done",
+        reason: null,
+        kindlessAreUpdating: false,
+        exemptChatIds: [],
+        uncheckedChatIds: [
+          { ownerUserId: OWNER_ID, chatId: UNCHECKED_BOT_ID },
+          { ownerUserId: OWNER_ID, chatId: UNCHECKED_THREAD_ID },
+        ],
+        setAsideChatIds: [
+          { ownerUserId: OWNER_ID, chatId: SET_ASIDE_BOT_ID },
+          { ownerUserId: OWNER_ID, chatId: SET_ASIDE_THREAD_ID },
+        ],
+        counts: { labelled: 3, unchecked: 1, setAside: 1, waiting: 0 },
+      },
+      lastFinished: null,
+    },
+  });
+}
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
 
 /**
@@ -433,19 +508,6 @@ function openedBotIds(): ReadonlyArray<string> {
   return openedChatIds().filter((id) => BOT_IDS.has(id));
 }
 
-let agentsOpen: Readonly<Record<string, boolean>> = {};
-
-/** Mirrors the working-agents-open store through its own hook. */
-export function AgentsOpenMirror(props: {
-  readonly chatId: string;
-}): ReactNode {
-  const open = useWorkingAgentsOpen(props.chatId);
-  useEffect(() => {
-    agentsOpen = { ...agentsOpen, [props.chatId]: open };
-  }, [open, props.chatId]);
-  return null;
-}
-
 function buildProbe(): BotRowProbe {
   return {
     ready: true,
@@ -453,12 +515,10 @@ function buildProbe(): BotRowProbe {
     openedChatIds,
     settingsOpenFor: () =>
       useBotSettingsDialogStore.getState().target?.botChatId ?? null,
-    agentsOpenFor: (chatId) => agentsOpen[chatId],
     clickedControls: () => [...clickedControls],
     reset: () => {
       useEpicCanvasStore.setState(seededCanvas, true);
       closeBotSettings();
-      for (const bot of BOTS) setWorkingAgentsOpen(bot.chat.id, false);
       clickedControls.length = 0;
     },
   };
@@ -509,9 +569,6 @@ export function BotRowFixture(): ReactNode {
               <BotSettingsDialogMount epicId={EPIC_ID} />
             </EpicViewTabContext>
           ) : null}
-          {BOTS.map((bot) => (
-            <AgentsOpenMirror key={bot.chat.id} chatId={bot.chat.id} />
-          ))}
         </SnapshotLoadingProvider>
       </EpicSessionContext>
     </FixtureProviders>

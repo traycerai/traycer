@@ -79,7 +79,12 @@ function ownBotRow(): TaskChatRow {
 const BOTS: ReadonlyArray<TaskBotSummary> = [
   {
     chat: ownBotRow(),
-    state: { kind: "idle" },
+    state: {
+      activity: "idle",
+      needsYou: null,
+      failed: false,
+      activeWorkers: 0,
+    },
     threads: [],
     archivedThreadIds: [],
   },

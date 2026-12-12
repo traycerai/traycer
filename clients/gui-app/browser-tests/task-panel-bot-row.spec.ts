@@ -12,11 +12,11 @@ import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
 
 // A bot's row in the task panel opens the bot wherever it is pressed, except
-// on the gear, the plus and a working bot's state link, which keep their own
-// actions. Hit testing and focus order are the claims, so every press is real
+// on the gear and the plus, which keep their own actions; its state line is
+// plain text, so a press there opens the bot too. Hit testing and focus order are the claims, so every press is real
 // input by coordinates. The fixture is the real `TaskPanelBotsTab` over an
-// idle bot, a working bot and a bot whose last turn failed, which reads
-// Failed as a chat that failed does.
+// idle bot, a working bot and a bot whose last turn failed, which carries the
+// Failed chip as a chat that failed does.
 //
 // Two more bots carry a reason while the task's chats are updated: one that
 // could not be checked still opens and says why; one set aside opens nothing
@@ -39,7 +39,6 @@ interface BotRowProbe {
   readonly openedBotIds: () => ReadonlyArray<string>;
   readonly openedChatIds: () => ReadonlyArray<string>;
   readonly settingsOpenFor: () => string | null;
-  readonly agentsOpenFor: (chatId: string) => boolean;
   readonly clickedControls: () => ReadonlyArray<string>;
   readonly reset: () => void;
 }
@@ -77,13 +76,6 @@ function openedBotIds(page: Page): Promise<ReadonlyArray<string>> {
 
 function settingsOpenFor(page: Page): Promise<string | null> {
   return page.evaluate(() => window.__botRowProbe?.settingsOpenFor() ?? null);
-}
-
-function agentsOpenFor(page: Page, chatId: string): Promise<boolean> {
-  return page.evaluate(
-    (id) => window.__botRowProbe?.agentsOpenFor(id) ?? false,
-    chatId,
-  );
 }
 
 function clickedControls(page: Page): Promise<ReadonlyArray<string>> {
@@ -179,16 +171,24 @@ test("a click at the plus does not open the bot", async () => {
   expect(await openedBotIds(page)).toEqual([]);
 });
 
-test("a click at a working bot's state link marks its agents open", async () => {
+test("a working bot's state line is plain text with no count, and a click on it opens the bot", async () => {
   const page = getPage();
-  const link = rowOf(page, WORKING_BOT_ID).getByRole("button", {
-    name: /show these workers$/,
-  });
-  await expect(link).toContainText("Working");
-  const point = await centreOf(link);
+  const row = rowOf(page, WORKING_BOT_ID);
+  const word = row.getByTestId("bot-activity-word");
+  await expect(word).toHaveText("Working");
+  await expect(row).not.toContainText(/workers?/i);
+  await expect(
+    row.getByRole("button", { name: /workers|open bot/i }),
+  ).toHaveCount(0);
+  await expect(
+    row.getByTestId("bot-state-marks").locator("button"),
+  ).toHaveCount(0);
+
+  const point = await centreOf(word);
   await page.mouse.click(point.x, point.y);
-  await expect.poll(() => agentsOpenFor(page, WORKING_BOT_ID)).toBe(true);
-  expect(await agentsOpenFor(page, IDLE_BOT_ID)).toBe(false);
+
+  await expect.poll(() => openedBotIds(page)).toEqual([WORKING_BOT_ID]);
+  expect(await clickedControls(page)).toEqual(["Build runner"]);
 });
 
 test("Tab reaches the idle bot's open control, then its gear, then its plus", async () => {
@@ -226,39 +226,31 @@ test("Tab reaches the idle bot's open control, then its gear, then its plus", as
   await expect(page.locator(":focus")).toHaveAccessibleName("New thread");
 });
 
-test("a failed bot's row reads Failed in the failure colour with the chat failure icon, no time, and opens the bot", async () => {
+test("a failed bot's row carries the Failed chip beside its resting words, with no time of its own, and opens the bot", async () => {
   const page = getPage();
   const testInfo = test.info();
   const row = rowOf(page, FAILED_BOT_ID);
-  const line = row.getByText("Failed", { exact: true });
-  await expect(line).toBeVisible();
+  const chip = row.getByTestId("side-tab-failed-chip");
+  await expect(chip).toBeVisible();
+  await expect(chip).toHaveText("Failed");
+  await expect(row.getByTestId("bot-activity-word")).toHaveText(
+    /^Idle \u00b7 \S/,
+  );
   await expect(row).not.toContainText("Stopped");
-  await expect(row).not.toContainText("Failed ·");
-  const look = await line.evaluate((node) => {
-    const holder = node.closest("span.text-destructive");
-    const icon = holder?.querySelector("svg.lucide-message-square-x") ?? null;
+  await expect(row).not.toContainText("Failed \u00b7");
+  const look = await chip.evaluate((node) => {
     const probe = document.createElement("span");
     probe.className = "text-destructive";
     document.body.append(probe);
     const destructive = getComputedStyle(probe).color;
     probe.remove();
-    return {
-      inFailureColour:
-        holder !== null && getComputedStyle(holder).color === destructive,
-      icon: icon !== null,
-      iconInFailureColour:
-        icon !== null && getComputedStyle(icon).color === destructive,
-    };
+    return { text: getComputedStyle(node).color, destructive };
   });
-  expect(look).toEqual({
-    inFailureColour: true,
-    icon: true,
-    iconInFailureColour: true,
-  });
+  expect(look.text, "the chip is in the failure colour").toBe(look.destructive);
 
   await pictureOf(row, testInfo, "task-panel-bot-row-failed");
 
-  const point = await centreOf(line);
+  const point = await centreOf(chip);
   await page.mouse.click(point.x, point.y);
   await expect.poll(() => openedBotIds(page)).toEqual([FAILED_BOT_ID]);
 });
@@ -270,7 +262,7 @@ test("a working bot that could not be checked says so behind a lock in its state
   await expect(line).toBeVisible();
   await expect(row.locator("svg.lucide-lock")).toHaveCount(1);
   await expect(
-    row.getByRole("button", { name: /show these workers$/ }),
+    row.getByRole("button", { name: /workers|open bot/i }),
   ).toHaveCount(0);
   await pictureOf(row, test.info(), "task-panel-bot-row-unchecked");
 
