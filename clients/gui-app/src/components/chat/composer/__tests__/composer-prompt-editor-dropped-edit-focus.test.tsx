@@ -93,7 +93,9 @@ async function unfocusedEditor(): Promise<ComposerPromptEditorHandle> {
 }
 
 function focusIsInEditor(): boolean {
-  return document.activeElement?.closest("[data-composer-editor]") != null;
+  return (
+    (document.activeElement?.closest("[data-composer-editor]") ?? null) !== null
+  );
 }
 
 describe("an edit dropped into a box that was not focused", () => {
