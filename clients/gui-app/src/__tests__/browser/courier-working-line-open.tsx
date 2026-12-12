@@ -229,14 +229,21 @@ export function WorkingLineOpenFixture(): ReactNode {
                 epicId={EPIC_ID}
                 chatId={BOT_ID}
                 working
-                agents={[
-                  {
-                    id: AGENT_ID,
-                    title: "Integration tests",
-                    activity: "turn",
-                    hostId: HOST_ID,
-                  },
-                ]}
+                workers={{
+                  working: [
+                    {
+                      id: AGENT_ID,
+                      title: "Integration tests",
+                      hostId: HOST_ID,
+                      updatedAt: 1,
+                      harnessId: null,
+                      pendingMove: false,
+                      activity: "working",
+                      failed: false,
+                    },
+                  ],
+                  failed: [],
+                }}
               />
             </MobileTileOpenTargetContext>
             <CanvasReadout />
