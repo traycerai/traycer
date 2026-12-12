@@ -1,4 +1,20 @@
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  renderHook,
+  screen,
+  within,
+} from "@testing-library/react";
+import type { ReactNode } from "react";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import {
+  useChatMessageActions,
+  type ChatMessageActionsInput,
+} from "@/components/epic-canvas/renderers/use-chat-message-actions";
+import { fakeChatActions } from "@/components/epic-canvas/renderers/__tests__/use-chat-message-actions-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BOT,
@@ -21,6 +37,12 @@ import type { ChatMessage } from "@/stores/composer/chat-store";
 
 vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
   useOwnerPrItems: () => [],
+}));
+
+// The message actions' hook reads the tab's host client, which these chats do
+// not have.
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
 }));
 
 /**
@@ -153,5 +175,147 @@ describe("a bot's chat bubbles when another person writes in it", () => {
     );
 
     expect(readCourierReply({ hostId: HOST, chatId: BOT })?.author).toBe("You");
+  });
+});
+
+const SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "codex",
+  model: "gpt-5-codex",
+  permissionMode: "supervised",
+  reasoningEffort: null,
+  serviceTier: null,
+  agentMode: "epic",
+  profileId: null,
+};
+
+const CONTENT: JsonContent = {
+  type: "doc",
+  content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
+};
+
+function sentBy(userId: string, messageId: string, at: number): OpenMessage {
+  return {
+    role: "user",
+    messageId,
+    sender: { type: "user", userId },
+    message: { kind: "user", content: CONTENT, browserAnnotations: [] },
+    timestamp: at,
+    sessionAnchor: null,
+  };
+}
+
+/** The viewer's message, a teammate's, then the viewer's again. */
+const TRANSCRIPT: ReadonlyArray<OpenMessage> = [
+  sentBy(VIEWER_ID, "mine-before", 1),
+  sentBy("user-dana", "theirs", 2),
+  sentBy(VIEWER_ID, "mine-after", 3),
+];
+
+/** The rows as the list holds them: each carries the content its edit would open. */
+const ACTION_ROWS: ReadonlyArray<ChatMessage> = [
+  {
+    ...userRow(0, "Before the teammate", 100),
+    persistentMessageId: "mine-before",
+    structuredContent: CONTENT,
+  },
+  {
+    ...teammateRow(1, "The teammate's message", 110),
+    persistentMessageId: "theirs",
+    structuredContent: CONTENT,
+  },
+  {
+    ...userRow(2, "After the teammate", 120),
+    persistentMessageId: "mine-after",
+    structuredContent: CONTENT,
+  },
+];
+
+function wrapper({ children }: { children: ReactNode }): ReactNode {
+  return <TabHostProvider hostId={HOST}>{children}</TabHostProvider>;
+}
+
+/** The chat's real message actions, as the chat tile hands them to the list. */
+function realMessageActions() {
+  const input: ChatMessageActionsInput = {
+    dispatchUi: () => undefined,
+    activeInlineEdit: null,
+    canModifyMessages: true,
+    canAct: true,
+    messageDelivery: null,
+    setupCardShown: false,
+    workingRowShown: false,
+    interviewDeliveryRetryProtocolSupported: false,
+    currentComposerSettings: SETTINGS,
+    editSettings: SETTINGS,
+    slashCatalog: null,
+    mentionRoots: [],
+    fallbackToGlobalMentionRoots: false,
+    isActive: true,
+    currentEpicId: "epic-1",
+    node: { id: BOT, instanceId: "tile-1", name: "Chat" },
+    chatTitle: null,
+    chatParentId: null,
+    messages: TRANSCRIPT,
+    events: [],
+    transcriptWindow: null,
+    profile: {
+      userId: VIEWER_ID,
+      userName: "Vera Viewer",
+      email: "vera@example.com",
+    },
+    chatActions: fakeChatActions(() => null),
+    pendingActions: {},
+    acceptedActions: {},
+    confirmingDeleteMessageId: null,
+    setForkTarget: () => undefined,
+    worktreeBinding: null,
+    revertOnEditOpen: false,
+    revertOnEditRevertArtifacts: true,
+    messageInput: true,
+    queuedCount: 0,
+    getDraftBlobBridgeSupported: () => false,
+  };
+  return renderHook(() => useChatMessageActions(input), { wrapper }).result
+    .current.messageActionsFor;
+}
+
+describe("what each person's bubble offers in a group chat, with the chat's real message actions", () => {
+  async function mountWithActions(): Promise<void> {
+    mount({
+      ...scene(null, ACTION_ROWS),
+      getMessageActions: realMessageActions(),
+    });
+    await settle();
+  }
+
+  function buttonNames(row: HTMLElement): string[] {
+    return within(row)
+      .queryAllByRole("button")
+      .map((button) => button.getAttribute("aria-label") ?? "");
+  }
+
+  it("gives a teammate's bubble Reply, Create thread, Message details and Copy text, and no Edit", async () => {
+    await mountWithActions();
+
+    const names = buttonNames(rowOfMessage("message-1"));
+
+    // More holds one entry, Copy text, so it is drawn as that button.
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "Reply",
+        "Create thread",
+        "Message details",
+        "Copy text",
+      ]),
+    );
+    expect(names).not.toContain("Edit");
+  });
+
+  it("gives the viewer's message after the teammate's an Edit, and the one above it none", async () => {
+    await mountWithActions();
+
+    expect(buttonNames(rowOfMessage("message-2"))).toContain("Edit");
+    expect(buttonNames(rowOfMessage("message-0"))).not.toContain("Edit");
   });
 });
