@@ -1,4 +1,4 @@
-import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-tab-mark";
+import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
 import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,
@@ -39,16 +39,23 @@ export function tileChatHostId(tile: EpicCanvasTileRef): string | null {
 }
 
 /**
- * The chat a tile shows and whose it is, or `null`: a live chat tile is the
- * viewer's own (`ownerUserId: null`), a published copy names its owner.
+ * The chat a tile shows, whose it is and the host that serves it, or `null`:
+ * a live chat tile is the viewer's own (`ownerUserId: null`) on its bound
+ * host, a published copy names its owner and the owner's host.
  */
 export function tileChatIdentity(
   tile: EpicCanvasTileRef,
 ): TaskChatTabIdentity | null {
   if (isPublishedChatTileRef(tile)) {
-    return { chatId: tile.chatId, ownerUserId: tile.ownerUserId };
+    return {
+      chatId: tile.chatId,
+      ownerUserId: tile.ownerUserId,
+      hostId: tile.ownerHostId,
+    };
   }
-  return tile.type === "chat" ? { chatId: tile.id, ownerUserId: null } : null;
+  return tile.type === "chat"
+    ? { chatId: tile.id, ownerUserId: null, hostId: tile.hostId }
+    : null;
 }
 
 /**

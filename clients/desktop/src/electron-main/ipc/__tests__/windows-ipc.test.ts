@@ -1093,9 +1093,6 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
         ledger: windows.preferences,
       });
-      handoffs.setAccountRetirementEvidence(() =>
-        windows.preferences.sharedAccountRecordsReady(),
-      );
       handoffs.load();
       windows.bridge.installUndeliveredSends(handoffs);
       try {
@@ -1178,50 +1175,6 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             ),
           ]).toEqual([...bytes]);
         }
-        if (index === "unreadable") {
-          const originalDraft = {
-            ...buildDraft(allocateDraftId(101)),
-            content: draft.content,
-          };
-          await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
-            landingDraftEdits: [
-              { kind: "create", draft: originalDraft, clearRevision: 0 },
-            ],
-          });
-          const stamp = {
-            epicId: "epic-original",
-            hostId: "host-a",
-            accountId: ACCOUNT,
-            sentAt: 1,
-            fingerprint: landingDraftContentFingerprint(originalDraft.content),
-          };
-          expect(
-            landingSync(101, {
-              kind: "stamp",
-              draftId: originalDraft.id,
-              stamp,
-            }),
-          ).toMatchObject({ kind: "stamped" });
-          saveInitialChatOverIpc(101, stamp.epicId);
-          expect(
-            landingSync(101, {
-              kind: "settle",
-              draftId: originalDraft.id,
-              epicId: stamp.epicId,
-              sentAt: stamp.sentAt,
-              outcome: "landed",
-            }),
-          ).toMatchObject({ kind: "settled" });
-          expect(
-            landingSync(101, {
-              kind: "check-draft",
-              draftId: originalDraft.id,
-            }),
-          ).toMatchObject({ kind: "draft-checked", delivered: true });
-          expect(
-            await readFile(join(directory, "landing-sends.json"), "utf8"),
-          ).toContain("epic-original");
-        }
         let sourceRelinquishedAtLoad = false;
         let destinationOwnedAtLoad = false;
         windows.registry.duringCreate = () => {
@@ -1267,32 +1220,39 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
               freshIds: expect.arrayContaining([draft.id]),
             },
           });
-        }
-        const stamp = {
-          epicId: "epic-target",
-          hostId: "host-a",
-          accountId: ACCOUNT,
-          sentAt: 1,
-          fingerprint: landingDraftContentFingerprint(draft.content),
-        };
-        // A target has the same send admission as its origin, including while
-        // the preferences index cannot tell us about an earlier Clear.
-        expect(
-          landingSync(1001, { kind: "stamp", draftId: draft.id, stamp }),
-        ).toMatchObject({ kind: "stamped" });
-        const targetHandoff = saveInitialChatOverIpc(1001, stamp.epicId);
-
-        if (index === "unreadable") {
+          const key = undeliveredSendRecordKey(
+            "traycer-gui-app:initial-chat-handoffs",
+            `${ACCOUNT}\u001fepic-target`,
+          );
+          expect(
+            syncFromWindow(RunnerHostSync.undeliveredSends, 1001, {
+              kind: "write",
+              clearRevision: 0,
+              writes: [
+                {
+                  kind: "put",
+                  key,
+                  value: JSON.stringify({
+                    userId: ACCOUNT,
+                    epicId: "epic-target",
+                    status: "pending",
+                  }),
+                  expected: null,
+                },
+              ],
+            }),
+          ).toMatchObject({ kind: "unavailable" });
           await releaseImportIndex(windows);
           await windows.snapshots.flush();
           expect(
             syncFromWindow(RunnerHostSync.undeliveredSends, 1001, {
               kind: "get",
-              key: targetHandoff,
+              key,
             }),
           ).toMatchObject({
             kind: "value",
-            value: expect.stringContaining(stamp.epicId),
+            value: null,
+            revision: expect.any(Number),
           });
           expect(
             await draftWindowInvoke(RunnerHostInvoke.draftImagesList, 1001),
@@ -1308,17 +1268,29 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           expect(windows.perWindowState.get("window-a").landingDrafts).toEqual(
             [],
           );
+        } else {
+          const stamp = {
+            epicId: "epic-target",
+            hostId: "host-a",
+            accountId: ACCOUNT,
+            sentAt: 1,
+            fingerprint: landingDraftContentFingerprint(draft.content),
+          };
+          expect(
+            landingSync(1001, { kind: "stamp", draftId: draft.id, stamp }),
+          ).toMatchObject({ kind: "stamped" });
+          saveInitialChatOverIpc(1001, stamp.epicId);
+          expect(
+            landingSync(1001, {
+              kind: "settle",
+              draftId: draft.id,
+              epicId: stamp.epicId,
+              sentAt: stamp.sentAt,
+              outcome: "landed",
+            }),
+          ).toMatchObject({ kind: "settled" });
+          expect(store.retiredState(draft.id)).toBe("retired");
         }
-        expect(
-          landingSync(1001, {
-            kind: "settle",
-            draftId: draft.id,
-            epicId: stamp.epicId,
-            sentAt: stamp.sentAt,
-            outcome: "landed",
-          }),
-        ).toMatchObject({ kind: "settled" });
-        expect(store.retiredState(draft.id)).toBe("retired");
       } finally {
         await releaseImportIndex(windows);
         store.dispose();

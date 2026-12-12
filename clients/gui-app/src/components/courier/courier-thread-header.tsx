@@ -7,6 +7,7 @@ import {
   MoreHorizontal,
   X,
 } from "lucide-react";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { useShallow } from "zustand/react/shallow";
 import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
 import { BOT_CONNECTION_COPY } from "@/components/task-bots/bot-connections-copy";
@@ -168,10 +169,7 @@ function ThreadTitle(props: {
   return (
     <>
       {facts.external === null ? (
-        <MessagesSquare
-          className="size-3.5 shrink-0 text-muted-foreground"
-          aria-hidden
-        />
+        <ThreadMark className="size-3.5" />
       ) : (
         <ExternalProviderMark provider={facts.external.provider} />
       )}

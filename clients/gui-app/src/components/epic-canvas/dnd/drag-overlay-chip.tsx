@@ -19,10 +19,10 @@ import {
   GitPullRequest,
   Globe,
   Lock,
-  MessagesSquare,
   Smartphone,
   Trash2,
 } from "lucide-react";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { LeftPanelRailIcon } from "@/components/epic-canvas/sidebar/left-panel-rail-icon";
 import { LEFT_PANEL_RAIL_TILE_CLASS } from "@/components/epic-canvas/sidebar/left-panel-rail-tile";
 import { EpicNodeTabIcon } from "@/components/epic-canvas/epic-node-tab-icon";
@@ -54,7 +54,11 @@ import {
 } from "@/components/epic-canvas/dnd/dnd";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import type { HeaderTabDragData } from "@/components/layout/tabs/header-tab-dnd";
 import {
   isBlankTileRef,
@@ -235,10 +239,7 @@ function TaskPanelChatDragOverlay(props: {
       data-row-kind={source.rowKind}
     >
       {source.rowKind === "thread" ? (
-        <MessagesSquare
-          className="size-3.5 shrink-0 text-muted-foreground"
-          aria-hidden
-        />
+        <ThreadMark className="size-3.5" />
       ) : (
         <BotMascot
           chatId={source.chatId}
@@ -383,6 +384,8 @@ function EpicCanvasNodeDragOverlay(props: {
       </m.div>
     );
   }
+  // A published copy's chip keeps the lock whatever chat it copies: it is
+  // read-only, and its tab's status says so too.
   if (isPublishedChatTileRef(props.node)) {
     return (
       <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
@@ -480,17 +483,56 @@ function ArtifactNodeDragOverlay(props: {
   readonly node: EpicNodeRef;
   readonly epicId: string;
 }) {
+  const icon = (
+    <EpicNodeTabIcon
+      node={props.node}
+      epicId={props.epicId}
+      variant="static"
+      className="size-3.5 shrink-0"
+      defaultIcon={undefined}
+    />
+  );
   return (
     <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
-      <EpicNodeTabIcon
-        node={props.node}
-        epicId={props.epicId}
-        variant="static"
-        className="size-3.5 shrink-0"
-        defaultIcon={undefined}
-      />
+      {props.node.type === "chat" ? (
+        <ChatTabDragMark
+          epicId={props.epicId}
+          chatId={props.node.id}
+          hostId={props.node.hostId}
+          fallback={icon}
+        />
+      ) : (
+        icon
+      )}
       <span className="min-w-0 truncate font-medium">{props.node.name}</span>
     </m.div>
+  );
+}
+
+/**
+ * A chat tab's mark on its drag chip, read from the task the chip names: the
+ * overlay is drawn above every task, outside the dragged tab's own session.
+ */
+function ChatTabDragMark(props: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly fallback: ReactNode;
+}) {
+  const handle = getOpenEpicRegistry().peek(props.epicId);
+  if (handle === null) return props.fallback;
+  return (
+    <EpicSessionContext value={handle}>
+      <TaskChatMark
+        chat={{
+          chatId: props.chatId,
+          ownerUserId: null,
+          hostId: props.hostId,
+        }}
+        className="size-3.5"
+        fallback={props.fallback}
+      />
+    </EpicSessionContext>
   );
 }
 

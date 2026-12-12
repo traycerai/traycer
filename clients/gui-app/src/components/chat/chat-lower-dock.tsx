@@ -328,12 +328,14 @@ export function ChatLowerDock(props: ChatLowerDockProps) {
               `normalizeArrangement`'s cross-cluster refusal keeps meaning what
               it says. */}
             {/* The chip row, with the bots view's working line on its left
-              and the chips at its right end, wrapping under the line where
-              the row is too narrow for both. Hidden when it holds nothing,
-              so its gap goes with it. */}
+              and the chips at its right end, the line truncating before the
+              chips leave the row. The gap is the chips' own, since the
+              workers chip stands in this row beside the strip; the line
+              keeps its own margin. Hidden when it holds nothing, so its gap
+              goes with it. */}
             <div
               data-testid="chat-dock-chip-row"
-              className="flex flex-wrap items-center gap-x-3 gap-y-2 empty:hidden"
+              className="flex flex-wrap items-center gap-x-1.5 gap-y-2 empty:hidden"
             >
               {lead}
               <ChatDockCompactStrip

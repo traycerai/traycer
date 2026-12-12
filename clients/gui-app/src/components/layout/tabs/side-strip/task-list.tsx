@@ -71,6 +71,7 @@ import {
   SIDE_STRIP_LIST_CLASS,
   SIDE_STRIP_SECTION_HEADER_CLASS,
   TASK_LIST_ENVIRONMENT_ROWS_CLASS,
+  TASK_LIST_FLUSH_ROWS_CLASS,
 } from "./side-strip-tokens";
 import { SideTabGroupBlock } from "./side-tab-group-block";
 import { SideTabGroupLabel } from "./side-tab-group-label";
@@ -615,12 +616,26 @@ function TaskListSectionRows(props: {
       </SideTabGroupBlock>
     );
   });
-  if (props.heading === null) return rows;
+  // One parent whether the heading is drawn or not, so a second group
+  // appearing or going keeps the rows mounted, with their focus and any
+  // rename in progress.
   return (
     <>
-      <TaskListSectionHeading heading={props.heading} hostId={section.hostId} />
-      {/* Under its heading, so the guide says whose rows these are. */}
-      <div data-strip-section className={TASK_LIST_ENVIRONMENT_ROWS_CLASS}>
+      {props.heading === null ? null : (
+        <TaskListSectionHeading
+          heading={props.heading}
+          hostId={section.hostId}
+        />
+      )}
+      {/* Under its heading, the guide says whose rows these are. */}
+      <div
+        data-strip-section
+        className={
+          props.heading === null
+            ? TASK_LIST_FLUSH_ROWS_CLASS
+            : TASK_LIST_ENVIRONMENT_ROWS_CLASS
+        }
+      >
         {rows}
       </div>
     </>
