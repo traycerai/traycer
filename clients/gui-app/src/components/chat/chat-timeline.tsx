@@ -596,6 +596,28 @@ export const ChatTimeline = memo(function ChatTimeline({
     [rowHeightMemory, setupRows],
   );
 
+  // The fold's arrival is offered to its divider for one frame: a divider the
+  // list draws in that frame is the one the reader sees arrive, and draws
+  // itself in; one drawn later was scrolled to, and is simply there.
+  const foldArrivalOfferedRef = useRef(false);
+  const foldEasingIn = oldHistory?.foldEasingIn === true;
+  useLayoutEffect(() => {
+    if (!foldEasingIn) return;
+    foldArrivalOfferedRef.current = true;
+    const withdraw = requestAnimationFrame(() => {
+      foldArrivalOfferedRef.current = false;
+    });
+    return () => {
+      cancelAnimationFrame(withdraw);
+      foldArrivalOfferedRef.current = false;
+    };
+  }, [foldEasingIn]);
+  const takeFoldArrival = useCallback((): boolean => {
+    const offered = foldArrivalOfferedRef.current;
+    foldArrivalOfferedRef.current = false;
+    return offered;
+  }, []);
+
   const renderItem = useCallback(
     ({ item, index }: { item: TranscriptListRow; index: number }) => {
       const leading = index === 0 ? <ChatTimelineLeadingHeader /> : null;
@@ -609,6 +631,7 @@ export const ChatTimeline = memo(function ChatTimeline({
                 onToggle={oldHistory.onToggleFold}
                 easeIn={oldHistory.foldEasingIn}
                 messageCount={item.messageCount}
+                takeArrival={takeFoldArrival}
               />
             )}
           </>
@@ -625,7 +648,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       }
       return renderTranscriptRow(item, leading);
     },
-    [oldHistory, renderTranscriptRow],
+    [oldHistory, renderTranscriptRow, takeFoldArrival],
   );
   // An old row and a bubble draw the same message differently, so they never
   // share a measured height.

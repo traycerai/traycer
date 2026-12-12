@@ -1,5 +1,5 @@
 import { ChevronRight, History } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffectEvent, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Collapsible, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
@@ -17,16 +17,43 @@ export const OLD_HISTORY_FOLD_EASE_MS = 300;
  *
  * It stands at its full height from its first frame, so the list never holds
  * a height it is about to give up. When it arrives while the chat is open
- * (`easeIn`) it fades in; mounted at any other time it is simply there.
+ * (`easeIn`) it fades in, and when it is drawn as part of that arrival
+ * (`takeArrival`) it draws itself in: its rules grow out from the label as the
+ * label settles. Only its own parts move, inside its own box. Mounted at any
+ * other time, or opened and closed, it is simply there.
  */
 export function OldHistoryFoldRow(props: {
   readonly open: boolean;
   readonly onToggle: () => void;
   readonly easeIn: boolean;
   readonly messageCount: number | null;
+  readonly takeArrival: () => boolean;
 }): ReactNode {
   const motionEnabled = useMotionEnabled();
   const readingWidth = useReadingWidthStyle();
+  const startRuleRef = useRef<HTMLSpanElement>(null);
+  const endRuleRef = useRef<HTMLSpanElement>(null);
+  const labelRef = useRef<HTMLButtonElement>(null);
+  const takeArrival = useEffectEvent(props.takeArrival);
+  const playsMotion = useEffectEvent(() => motionEnabled);
+  useLayoutEffect(() => {
+    // Asked once the commit that drew it is done, which is when the arrival
+    // it belongs to is offered; still before the frame is painted.
+    let animations: readonly Animation[] = [];
+    let asked = true;
+    queueMicrotask(() => {
+      if (!asked || !takeArrival() || !playsMotion()) return;
+      animations = drawDividerIn({
+        startRule: startRuleRef.current,
+        endRule: endRuleRef.current,
+        label: labelRef.current,
+      });
+    });
+    return () => {
+      asked = false;
+      for (const animation of animations) animation.cancel();
+    };
+  }, []);
   const count = messageCountLabel(props.messageCount);
   return (
     <div
@@ -45,8 +72,13 @@ export function OldHistoryFoldRow(props: {
         onOpenChange={props.onToggle}
         className="flex items-center gap-3"
       >
-        <span aria-hidden className="h-px flex-1 bg-border/60" />
+        <span
+          ref={startRuleRef}
+          aria-hidden
+          className="h-px flex-1 origin-right bg-border/60"
+        />
         <CollapsibleTrigger
+          ref={labelRef}
           variant="quiet"
           aria-label={
             count === null
@@ -67,7 +99,11 @@ export function OldHistoryFoldRow(props: {
             aria-hidden
           />
         </CollapsibleTrigger>
-        <span aria-hidden className="h-px flex-1 bg-border/60" />
+        <span
+          ref={endRuleRef}
+          aria-hidden
+          className="h-px flex-1 origin-left bg-border/60"
+        />
       </Collapsible>
     </div>
   );
@@ -76,4 +112,34 @@ export function OldHistoryFoldRow(props: {
 function messageCountLabel(count: number | null): string | null {
   if (count === null) return null;
   return count === 1 ? "1 message" : `${String(count)} messages`;
+}
+
+const ARRIVAL_TIMING: KeyframeAnimationOptions = {
+  duration: OLD_HISTORY_FOLD_EASE_MS,
+  easing: "cubic-bezier(0.23, 1, 0.32, 1)",
+};
+
+/**
+ * The divider drawing itself in: each rule grows out from the label's side
+ * (its `origin-*`) while the label settles from just above. Transforms and
+ * opacity only, so nothing around it moves.
+ */
+function drawDividerIn(parts: {
+  readonly startRule: HTMLElement | null;
+  readonly endRule: HTMLElement | null;
+  readonly label: HTMLElement | null;
+}): readonly Animation[] {
+  const grow: Keyframe[] = [
+    { transform: "scaleX(0)" },
+    { transform: "scaleX(1)" },
+  ];
+  const settle: Keyframe[] = [
+    { opacity: 0, transform: "translateY(-6px)" },
+    { opacity: 1, transform: "translateY(0)" },
+  ];
+  return [
+    parts.startRule?.animate(grow, ARRIVAL_TIMING),
+    parts.endRule?.animate(grow, ARRIVAL_TIMING),
+    parts.label?.animate(settle, ARRIVAL_TIMING),
+  ].filter((animation) => animation !== undefined);
 }
