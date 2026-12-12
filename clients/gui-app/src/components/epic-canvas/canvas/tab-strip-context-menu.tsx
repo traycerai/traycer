@@ -19,6 +19,9 @@ import {
 
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useMaybeOpenEpicId } from "@/lib/epic-selectors";
 import { useTaskPanelViewReachable } from "@/components/task-bots/task-panel/task-panel-open";
 import type { SplitDirection } from "@/stores/epics/canvas/types";
 import {
@@ -91,6 +94,33 @@ function RevealInSidebarItem(props: {
   );
 }
 
+/**
+ * Whether the task's cloud list holds another owner's chat with this chat's
+ * id (a fork keeps its source's id). The Agents tree draws that chat as a row
+ * of its own, and a reveal lands on the first row with the id, which may be
+ * that one.
+ */
+function useChatIdSharedInTree(chatId: string, enabled: boolean): boolean {
+  const taskId = useMaybeOpenEpicId();
+  const owner = useMaybeEpicStore(
+    (state) =>
+      Object.hasOwn(state.chats.byId, chatId)
+        ? state.chats.byId[chatId].userId
+        : null,
+    null,
+  );
+  const cloudChats = useCloudChatList({
+    client: useEpicSessionHostClient(),
+    taskId: taskId ?? "",
+    enabled: enabled && taskId !== null,
+  }).data?.chats;
+  if (!enabled || cloudChats === undefined) return false;
+  return cloudChats.some(
+    (chat) =>
+      chat.identity.chatId === chatId && chat.identity.ownerUserId !== owner,
+  );
+}
+
 function RevealRowInSidebarItem(props: {
   readonly row: PanelRowRef;
   readonly onSelect: () => void;
@@ -104,8 +134,9 @@ function RevealRowInSidebarItem(props: {
   const agentsShown = useTaskPanelViewReachable("agents");
   // The desktop column's Agents tree has a row for every chat of the task,
   // archived ones included.
-  const inAgents = !phone && !props.row.published && inTask && agentsShown;
-  if (!hasRow && !inAgents) return null;
+  const candidate = !phone && !props.row.published && inTask && agentsShown;
+  const shared = useChatIdSharedInTree(props.row.id, !hasRow && candidate);
+  if (!hasRow && (!candidate || shared)) return null;
   return <RevealInSidebarItem onSelect={props.onSelect} />;
 }
 
