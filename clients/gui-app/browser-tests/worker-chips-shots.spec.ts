@@ -172,6 +172,10 @@ for (const size of WIDTHS) {
       await expect(
         page.getByRole("button", { name: "2 failed" }),
       ).toBeVisible();
+      await expect(page.locator(FAILED_CHIP)).toHaveAttribute(
+        "aria-label",
+        "2 failed",
+      );
       await expectRowIsClean(page, size.width);
       await shot(
         page,
