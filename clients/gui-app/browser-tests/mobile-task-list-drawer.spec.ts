@@ -110,7 +110,9 @@ function defineTests(mode: Mode, phone: Phone): void {
     await expect(menu).toBeVisible();
     await nextFrames(page, 4);
     expectOnScreen(await menu.boundingBox(), phone);
-    await expect(menu.getByRole("menuitem", { name: "New task" })).toBeVisible();
+    await expect(
+      menu.getByRole("menuitem", { name: "New task" }),
+    ).toBeVisible();
     await expect(
       menu.getByRole("menuitem", { name: "New factory" }),
     ).toBeVisible();

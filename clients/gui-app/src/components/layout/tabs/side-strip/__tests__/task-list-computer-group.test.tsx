@@ -1684,11 +1684,7 @@ describe("a computer's group, as the list lays it out", () => {
 
     it("lists a team's factory before a task of it", () => {
       expect(
-        sections(
-          [inTeam("t", "task"), inTeam("f", "factory")],
-          everyId,
-          null,
-        ),
+        sections([inTeam("t", "task"), inTeam("f", "factory")], everyId, null),
       ).toEqual([
         ["Personal", []],
         ["acme", ["f", "t"]],
@@ -1703,9 +1699,9 @@ describe("a computer's group, as the list lays it out", () => {
         ["Ada's Mac", []],
         ["Shared with me", ["shared"]],
       ]);
-      expect(sections([mine], everyId, null).map(([name]) => name)).not.toContain(
-        "Shared with me",
-      );
+      expect(
+        sections([mine], everyId, null).map(([name]) => name),
+      ).not.toContain("Shared with me");
     });
 
     it("keeps a computer's group with its tasks under the computer's name", () => {

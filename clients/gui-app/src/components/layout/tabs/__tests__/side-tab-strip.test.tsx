@@ -3886,7 +3886,10 @@ describe("<SideTabStrip />", () => {
 
     afterEach(() => {
       drawer.value = false;
-      useSideTabStripStore.setState({ foldedSectionKeys: [], collapsed: false });
+      useSideTabStripStore.setState({
+        foldedSectionKeys: [],
+        collapsed: false,
+      });
       quiet();
     });
 
@@ -4002,7 +4005,9 @@ describe("<SideTabStrip />", () => {
       useSideTabStripStore.setState({ foldedSectionKeys: ["shared"] });
       await renderStrip("/elsewhere", LEFT_STRIP);
 
-      const toggle = screen.getByRole("button", { name: /^Shared with me\s*, 3 open$/ });
+      const toggle = screen.getByRole("button", {
+        name: /^Shared with me\s*, 3 open$/,
+      });
       expect(toggle.getAttribute("aria-expanded")).toBe("false");
       expect(descriptionOf("button", toggle)).toBe("Needs you");
     });
@@ -4589,7 +4594,9 @@ describe("<SideTabStrip />", () => {
         });
         expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
         expect(
-          within(tablist).getByRole("button", { name: /^Personal\s*, 2 open$/ }),
+          within(tablist).getByRole("button", {
+            name: /^Personal\s*, 2 open$/,
+          }),
         ).toBeTruthy();
         const rows = screen
           .getByTestId("tab-epic-e-alpha")
@@ -4675,7 +4682,9 @@ describe("<SideTabStrip />", () => {
       });
 
       fireEvent.keyDown(plus, { key: "Enter" });
-      fireEvent.click(await screen.findByRole("menuitem", { name: "New task" }));
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "New task" }),
+      );
       await flushNav();
 
       expect(router.state.location.pathname).toMatch(/^\/draft\//);

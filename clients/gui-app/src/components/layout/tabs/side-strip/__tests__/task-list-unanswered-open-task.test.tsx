@@ -130,7 +130,9 @@ function sectionKeysOfOpenTask(
   });
   return model.sections
     .filter((section) =>
-      [...section.factories, ...section.tasks].some((row) => row.id === TASK_ID),
+      [...section.factories, ...section.tasks].some(
+        (row) => row.id === TASK_ID,
+      ),
     )
     .map((section) => section.key);
 }
