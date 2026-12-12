@@ -269,13 +269,19 @@ function sideMember(side: Side): string | null {
   return member.length === 0 ? null : member;
 }
 
-/** Each settled request the rows hold, by request id. */
+/**
+ * Each settled request the rows hold, by request id. A long turn drawn as
+ * several items shares one message, read once.
+ */
 function rowSettlements(
   rows: ReadonlyArray<TranscriptListRow>,
 ): ReadonlyMap<string, ChatRequestSettlement> {
   const settlements = new Map<string, ChatRequestSettlement>();
+  const read = new Set<string>();
   for (const row of rows) {
     if (row.kind !== "hydrated" || row.model.role !== "assistant") continue;
+    if (read.has(row.model.id)) continue;
+    read.add(row.model.id);
     for (const segment of row.model.segments) {
       const stamp = requestStampOf(segment);
       if (stamp !== null && stamp.settlement !== null) {
