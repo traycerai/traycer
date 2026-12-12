@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
+import { useStore } from "zustand";
 import { Awareness } from "y-protocols/awareness";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -129,6 +130,8 @@ interface PlayProbe {
   readonly serve: (url: string) => Promise<ServedFile>;
   /** Adds the canvas-point thread (`THREAD_POINT`) to the epic's threads. */
   readonly addPointThread: () => void;
+  /** Rewrites board A's file, as an agent's edit does: new bytes, new hash. */
+  readonly rewriteBoardA: () => void;
 }
 interface ProbeWindow extends Window {
   __playProbe?: PlayProbe;
@@ -137,9 +140,14 @@ const probeWindow: ProbeWindow = window;
 
 const boardABytes = new TextEncoder().encode(BOARD_A_HTML);
 const boardBBytes = new TextEncoder().encode(BOARD_B_HTML);
+const BOARD_A_REWRITTEN_SHA = "d".repeat(64);
+const boardARewrittenBytes = new TextEncoder().encode(
+  boardHtml("A2", { href: "b.html?step=2", label: "Go to B" }, true),
+);
 const BYTES_BY_SHA: ReadonlyMap<string, Uint8Array> = new Map([
   [BOARD_A_SHA, boardABytes],
   [BOARD_B_SHA, boardBBytes],
+  [BOARD_A_REWRITTEN_SHA, boardARewrittenBytes],
 ]);
 const files: Record<string, ArtifactObjectRef> = {
   [BOARD_A_PATH]: {
@@ -494,6 +502,29 @@ probeWindow.__playProbe = {
         },
       },
     }),
+  rewriteBoardA: () =>
+    epicHandle.store.setState({
+      artifacts: {
+        byId: {
+          [ARTIFACT_ID]: {
+            ...artifact,
+            head: {
+              files: {
+                ...files,
+                [BOARD_A_PATH]: {
+                  sha256: BOARD_A_REWRITTEN_SHA,
+                  byteLength: boardARewrittenBytes.length,
+                  mediaType: "text/html",
+                  status: "local-only",
+                },
+              },
+              capturedAt: 1,
+            },
+          },
+        },
+        allIds: [ARTIFACT_ID],
+      },
+    }),
 };
 
 /** Holds the canvas back until the host client has its request context. */
@@ -540,6 +571,11 @@ function RailCommentsSidebar(): ReactNode {
 }
 
 export function CanvasPlayFixture(): ReactNode {
+  // The surface shows the store's artifact, so a rewritten file reaches it.
+  const shown = useStore(
+    epicHandle.store,
+    (state) => state.artifacts.byId[ARTIFACT_ID] ?? artifact,
+  );
   return (
     <div style={{ width: "100vw", height: "100vh", display: "flex" }}>
       <RailCommentsSidebar />
@@ -556,7 +592,7 @@ export function CanvasPlayFixture(): ReactNode {
           <CanvasArtifactSurface
             epicId={EPIC_ID}
             artifactId={ARTIFACT_ID}
-            artifact={artifact}
+            artifact={shown}
           />
         </CanvasSelectionProvider>
       </div>

@@ -15,6 +15,7 @@ test.use({ viewport: { width: 1400, height: 900 }, actionTimeout: 10_000 });
 interface PlayProbe {
   readonly ready: boolean;
   readonly addPointThread: () => void;
+  readonly rewriteBoardA: () => void;
   readonly serve: (url: string) => Promise<{
     readonly status: number;
     readonly mediaType: string;
@@ -326,6 +327,43 @@ test.describe("Escape and arrows around a board's own controls", () => {
     await clickControlInScaledBoard(page, "check");
     await expect(checkbox(page)).toBeFocused();
     await page.keyboard.press("ArrowRight");
+    await expect(fullscreenBoardChoice(page)).toHaveText("B");
+  });
+});
+
+// A board's frame replaced while it holds the keyboard (its file rewritten
+// while shown, as an agent's edit does) leaves nothing focused; full view
+// still hears the arrows and Escape.
+test.describe("the keyboard after a board's frame is replaced in full view", () => {
+  test("an arrow still steps to the next board once the shown board's file was rewritten", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Play A fullscreen" }).click();
+    await expect(fullscreenBoardChoice(page)).toHaveText("A");
+    // The frame being the active element is not yet its page holding the
+    // keyboard, and without that the press would reach the surface either
+    // way, so the click repeats until the page reports the focus.
+    const frame = page.locator('iframe[title="A"]');
+    await expect
+      .poll(async () => {
+        const box = await frame.boundingBox();
+        if (box === null) return false;
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        return board(page, "A")
+          .locator("body")
+          .evaluate(() => document.hasFocus());
+      })
+      .toBe(true);
+
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.rewriteBoardA(),
+    );
+    await expect(board(page, "A").locator('[data-tid="name"]')).toHaveText(
+      "A2",
+    );
+    await page.keyboard.press("ArrowRight");
+
     await expect(fullscreenBoardChoice(page)).toHaveText("B");
   });
 });
