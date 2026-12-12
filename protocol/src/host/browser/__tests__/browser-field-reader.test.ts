@@ -28,6 +28,7 @@ type FieldReader = {
   readonly matches: (identity: {
     readonly documentToken: string;
     readonly targetToken: string;
+    readonly requirePrepared?: boolean;
   }) => boolean;
 };
 
@@ -1968,15 +1969,15 @@ describe("injected browser field reader", () => {
           reader.prepareEdit({
             documentToken: initial.documentToken,
             targetToken: initial.targetToken,
-            deleteBefore: 1,
-            deleteAfter: 0,
+            deleteBefore: 0,
+            deleteAfter: 1,
             replaceComposing: false,
           }),
         ).toBe(true);
         expect(selection.anchorNode).toBe(alpha);
-        expect(selection.anchorOffset).toBe(4);
-        expect(selection.focusNode).toBe(alpha);
-        expect(selection.focusOffset).toBe(5);
+        expect(selection.anchorOffset).toBe(5);
+        expect(selection.focusNode).toBe(second);
+        expect(selection.focusOffset).toBe(0);
       }
       reader.stop();
       window.close();
@@ -2193,7 +2194,15 @@ describe("injected browser field reader", () => {
     expect(
       reader.matches({
         documentToken: sample.documentToken,
+        targetToken: `${sample.targetToken}-other`,
+        requirePrepared: true,
+      }),
+    ).toBe(false);
+    expect(
+      reader.matches({
+        documentToken: sample.documentToken,
         targetToken: sample.targetToken,
+        requirePrepared: true,
       }),
     ).toBe(true);
 
@@ -2248,6 +2257,7 @@ describe("injected browser field reader", () => {
     ).toBe(true);
     frame();
     expect(reader.matches(identity)).toBe(true);
+    expect(reader.matches({ ...identity, requirePrepared: true })).toBe(true);
 
     text.data = "alpha betX";
     range.setStart(text, 10);
@@ -2264,11 +2274,11 @@ describe("injected browser field reader", () => {
     window.close();
   });
 
-  it("refuses the next match when an iframe load invalidates a prepared edit", () => {
+  it("keeps iframe-invalidated preparations stale across publication until re-prepared", () => {
     const window = page(
       '<div id="editor" contenteditable="true" tabindex="0">alpha beta</div><iframe></iframe>',
     );
-    const { frame } = installReader(window);
+    const { frame, reports } = installReader(window);
     const editor = window.document.querySelector<HTMLElement>("#editor");
     const iframe = window.document.querySelector("iframe");
     if (editor === null || iframe === null)
@@ -2306,9 +2316,181 @@ describe("injected browser field reader", () => {
     selection.removeAllRanges();
     selection.addRange(range);
     iframe.dispatchEvent(new window.Event("load"));
+    frame();
+    expect(reports.at(-1)).toMatchObject({ selectionStart: 5 });
+    expect(reader.read()).toMatchObject({ selectionStart: 5 });
 
-    expect(reader.matches(identity)).toBe(false);
+    expect(reader.matches(identity)).toBe(true);
+    expect(reader.matches({ ...identity, requirePrepared: true })).toBe(false);
+    expect(
+      reader.prepareEdit({
+        ...identity,
+        deleteBefore: 1,
+        deleteAfter: 0,
+        replaceComposing: false,
+      }),
+    ).toBe(true);
+    expect(reader.matches(identity)).toBe(true);
+    expect(reader.matches({ ...identity, requirePrepared: true })).toBe(true);
+
+    expect(reader.read()).toMatchObject({ mode: "mirrored" });
+    expect(reader.matches(identity)).toBe(true);
+
+    expect(
+      reader.prepareEdit({
+        ...identity,
+        deleteBefore: 1,
+        deleteAfter: 0,
+        replaceComposing: false,
+      }),
+    ).toBe(true);
+    iframe.dispatchEvent(new window.Event("load"));
+    expect(
+      reader.prepareEdit({
+        ...identity,
+        deleteBefore: 1,
+        deleteAfter: 0,
+        replaceComposing: false,
+      }),
+    ).toBe(true);
+    expect(reader.matches({ ...identity, requirePrepared: true })).toBe(true);
     reader.stop();
+    window.close();
+  });
+
+  it.each([
+    { name: "input", markup: '<input id="entry" value="draft">' },
+    { name: "textarea", markup: '<textarea id="entry">draft</textarea>' },
+  ])(
+    "refuses a prepared $name when selection changes without reading its value",
+    ({ markup }) => {
+      const window = page(markup);
+      installReader(window);
+      const field = window.document.querySelector<
+        HTMLInputElement | HTMLTextAreaElement
+      >("#entry");
+      if (field === null) throw new Error("missing text field");
+      field.setSelectionRange(2, 2);
+      field.focus();
+      const reader = fieldReader(window);
+      const sample = reader.read();
+      if (sample.targetToken === null)
+        throw new Error("reader did not identify the field");
+      const identity = {
+        documentToken: sample.documentToken,
+        targetToken: sample.targetToken,
+      };
+      expect(
+        reader.prepareEdit({
+          ...identity,
+          deleteBefore: 1,
+          deleteAfter: 0,
+          replaceComposing: false,
+        }),
+      ).toBe(true);
+
+      const valueDescriptor = Object.getOwnPropertyDescriptor(
+        Object.getPrototypeOf(field),
+        "value",
+      );
+      if (
+        valueDescriptor?.get === undefined ||
+        valueDescriptor.set === undefined
+      ) {
+        throw new Error("text field value accessors were unavailable");
+      }
+      const nativeValueGetter = valueDescriptor.get;
+      const nativeValueSetter = valueDescriptor.set;
+      let valueReads = 0;
+      Object.defineProperty(field, "value", {
+        configurable: true,
+        get: () => {
+          valueReads += 1;
+          const value: unknown = nativeValueGetter.call(field);
+          if (typeof value !== "string")
+            throw new Error("text field value was not text");
+          return value;
+        },
+        set: (value: string) => nativeValueSetter.call(field, value),
+      });
+
+      valueReads = 0;
+      expect(reader.matches({ ...identity, requirePrepared: true })).toBe(true);
+      expect(valueReads).toBe(0);
+      expect(
+        reader.prepareEdit({
+          ...identity,
+          deleteBefore: 1,
+          deleteAfter: 0,
+          replaceComposing: false,
+        }),
+      ).toBe(true);
+      field.setSelectionRange(0, 0);
+      valueReads = 0;
+
+      expect(reader.matches({ ...identity, requirePrepared: true })).toBe(
+        false,
+      );
+      expect(valueReads).toBe(0);
+      window.close();
+    },
+  );
+
+  it.each(["stop", "focus change"] as const)(
+    "refuses a prepared edit after %s",
+    (boundary) => {
+      const window = page(
+        '<input id="entry" value="draft"><input id="next" value="other">',
+      );
+      installReader(window);
+      const field = window.document.querySelector<HTMLInputElement>("#entry");
+      const next = window.document.querySelector<HTMLInputElement>("#next");
+      if (field === null || next === null)
+        throw new Error("missing focus targets");
+      field.setSelectionRange(2, 2);
+      field.focus();
+      const reader = fieldReader(window);
+      const sample = reader.read();
+      if (sample.targetToken === null)
+        throw new Error("reader did not identify the field");
+      const identity = {
+        documentToken: sample.documentToken,
+        targetToken: sample.targetToken,
+      };
+      expect(
+        reader.prepareEdit({
+          ...identity,
+          deleteBefore: 1,
+          deleteAfter: 0,
+          replaceComposing: false,
+        }),
+      ).toBe(true);
+
+      if (boundary === "stop") reader.stop();
+      else next.focus();
+
+      expect(reader.matches({ ...identity, requirePrepared: true })).toBe(
+        false,
+      );
+      window.close();
+    },
+  );
+
+  it("allows an ordinary match without a pending preparation", () => {
+    const window = page('<input id="entry" value="draft">');
+    installReader(window);
+    const field = window.document.querySelector<HTMLInputElement>("#entry");
+    if (field === null) throw new Error("missing field");
+    field.focus();
+    const sample = read(window);
+    if (sample.targetToken === null)
+      throw new Error("reader did not identify the field");
+    expect(
+      fieldReader(window).matches({
+        documentToken: sample.documentToken,
+        targetToken: sample.targetToken,
+      }),
+    ).toBe(true);
     window.close();
   });
 
@@ -2348,7 +2530,7 @@ describe("injected browser field reader", () => {
 
     text.data = "alpha zeta";
     frame();
-    expect(reader.matches(identity)).toBe(false);
+    expect(reader.matches({ ...identity, requirePrepared: true })).toBe(false);
     expect(reader.prepareEdit(edit)).toBe(false);
     expect(
       reader.setSelection({

@@ -1562,6 +1562,10 @@ export function useScreencastSession(
   const presentation = lossExpired ? "unavailable" : basePresentation;
   const inputHeld = isInputHeld({
     presentation,
+    // A fresh picture can clear the reconnect marker while signaling is
+    // still parked. Only continuation restores that subscription's input.
+    signalingHeld:
+      streamState.client === client && streamState.heldPresentation !== null,
     hostSilent,
     inputAckStalled,
     pageCrashed: options.pageCrashed,
@@ -1722,6 +1726,7 @@ function isPresentationHeld(input: {
 
 function isInputHeld(input: {
   readonly presentation: ScreencastSession["presentation"];
+  readonly signalingHeld: boolean;
   readonly hostSilent: boolean;
   readonly inputAckStalled: boolean;
   readonly pageCrashed: boolean | undefined;
@@ -1729,6 +1734,7 @@ function isInputHeld(input: {
   readonly lifecycle: ScreencastLifecycle;
 }): boolean {
   return (
+    input.signalingHeld ||
     input.presentation === "held" ||
     input.presentation === "unavailable" ||
     input.hostSilent ||

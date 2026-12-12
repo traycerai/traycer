@@ -59,7 +59,7 @@ interface FieldState {
 
 export interface FieldReconciliation {
   readonly value: TextFieldValue;
-  /** Non-null on the first snapshot of a replacement subscription. */
+  /** Maps retained operations when replay or conflict removal changes numbering. */
   readonly renumbered: ReadonlyMap<number, number> | null;
   readonly matchedTail: boolean;
   readonly editConflict: boolean;
@@ -126,12 +126,22 @@ function replayBaseline(
   };
 }
 
-// A replacement is tied to the exact text it removed. The window can shift
-// across a reconnect, so compare the affected range in field coordinates.
+// A pure insertion has an empty range at the original absolute caret.
+// A shifted window can still refer to the same place in the field.
+interface ReplacementRange {
+  readonly start: number;
+  readonly text: string;
+}
+
+interface Replacement {
+  readonly range: ReplacementRange | null;
+  readonly committed: FieldState | null;
+}
+
 function replacementRange(
   state: FieldState,
   edit: TextFieldEdit,
-): { readonly start: number; readonly text: string } | null {
+): ReplacementRange | null {
   const { value, windowStart } = state;
   const start = edit.replaceComposing
     ? value.composingStart
@@ -151,18 +161,12 @@ function replacementRange(
 }
 
 function compatibleEdit(
-  before: FieldState | null,
+  replacement: Replacement | undefined,
   current: FieldState,
   edit: TextFieldEdit,
 ): boolean {
-  if (
-    !edit.replaceComposing &&
-    edit.deleteBefore === 0 &&
-    edit.deleteAfter === 0
-  )
-    return true;
-  if (before === null) return false;
-  const expected = replacementRange(before, edit);
+  if (replacement === undefined) return false;
+  const expected = replacement.range;
   const actual = replacementRange(current, edit);
   return (
     expected !== null &&
@@ -173,13 +177,13 @@ function compatibleEdit(
 }
 
 function alreadyCommitted(
-  after: FieldState,
+  replacement: Replacement | undefined,
   current: FieldState,
-  edit: TextFieldEdit,
 ): boolean {
+  const after = replacement?.committed;
   return (
-    edit.replaceComposing &&
-    !edit.composing &&
+    after !== null &&
+    after !== undefined &&
     current.value.composingStart === null &&
     current.value.composingEnd === null &&
     current.windowStart === after.windowStart &&
@@ -281,6 +285,20 @@ function replayOperation(
   };
 }
 
+function baselineAfter(
+  state: FieldState,
+  operation: TextFieldOperation,
+): FieldState {
+  if (operation.kind !== "textSelect") return state;
+  return {
+    windowStart: state.windowStart,
+    value: {
+      ...state.value,
+      selectionEnd: operation.selectionEnd - state.windowStart,
+    },
+  };
+}
+
 /** The same target's outstanding edits survive snapshots and reconnects. */
 export class TextFieldMirror {
   private documentToken: string | null = null;
@@ -292,6 +310,10 @@ export class TextFieldMirror {
   private awaitingSnapshot = false;
   private sentBeforeReconnect = 0;
   private predictions = new Map<number, TextFieldEdit>();
+  // Preview states are rebuilt from every page sample. The original
+  // replacement must stay tied to the range the user actually edited.
+  private readonly replacements = new WeakMap<TextFieldEdit, Replacement>();
+  private needsValidation = false;
 
   reset(lastSentSequence: number): void {
     this.documentToken = null;
@@ -301,6 +323,7 @@ export class TextFieldMirror {
     this.base = null;
     this.states = [];
     this.predictions.clear();
+    this.needsValidation = false;
     this.awaitingSnapshot = false;
     this.sentBeforeReconnect = 0;
   }
@@ -327,12 +350,15 @@ export class TextFieldMirror {
     return matched < 0 ? sent.length : matched;
   }
 
-  private reconcileNewSubscription(
+  private rebuildTail(
     snapshot: TextFieldSnapshot,
     changed: boolean,
     initial: TextFieldValue,
+    lastSentSequence: number,
   ): FieldReconciliation {
+    const restarting = this.awaitingSnapshot;
     this.awaitingSnapshot = false;
+    this.needsValidation = false;
     const renumbered = new Map<number, number>();
     const pending: TextFieldOperation[] = [];
     const predictions = new Map<number, TextFieldEdit>();
@@ -342,44 +368,45 @@ export class TextFieldMirror {
     let baseline = replayBaseline(snapshot, initial);
     let editConflict = false;
     let displacedMark = false;
-    const start = changed ? this.pending.length : this.replayStart(snapshot);
+    const start = restarting ? this.replayStart(snapshot) : 0;
+    const firstSeq = restarting ? 1 : this.pending[0].editSeq;
+    const sentThrough = restarting
+      ? this.sentBeforeReconnect
+      : lastSentSequence;
+    let awaitingRead = false;
     for (let index = start; index < this.pending.length; index += 1) {
       const operation = this.pending[index];
-      const before = index === 0 ? this.base : this.states[index - 1];
       const current = { windowStart, value };
       if (
         operation.kind === "textEdit" &&
-        !compatibleEdit(before, baseline, operation)
+        (restarting || operation.editSeq > lastSentSequence) &&
+        !awaitingRead &&
+        !compatibleEdit(this.replacements.get(operation), baseline, operation)
       ) {
         // A page can finish a marked word during loss. Reissuing its commit
         // without the mark would insert the word a second time.
         if (
-          operation.editSeq > this.sentBeforeReconnect &&
-          !alreadyCommitted(this.states[index], current, operation)
+          operation.editSeq > sentThrough &&
+          !alreadyCommitted(this.replacements.get(operation), current)
         ) {
           editConflict = true;
           displacedMark = operation.composing;
         }
         continue;
       }
+      if (operation.kind === "textRead") awaitingRead = true;
       if (operation.kind === "textEdit") displacedMark = false;
-      const editSeq = pending.length + 1;
+      const editSeq = firstSeq + pending.length;
       renumbered.set(operation.editSeq, editSeq);
       const prediction = this.predictions.get(operation.editSeq);
       if (prediction !== undefined)
         predictions.set(editSeq, { ...prediction, editSeq });
-      pending.push({ ...operation, editSeq });
+      pending.push(this.renumber(operation, editSeq));
       value = replayOperation(current, operation, prediction);
-      baseline = {
-        windowStart,
-        value:
-          operation.kind === "textSelect"
-            ? { ...value, selectionEnd: operation.selectionEnd - windowStart }
-            : value,
-      };
+      baseline = baselineAfter({ windowStart, value }, operation);
       states.push({ windowStart, value });
     }
-    this.nextSequence = pending.length + 1;
+    this.nextSequence = firstSeq + pending.length;
     this.pending = pending;
     this.predictions = predictions;
     this.states = states;
@@ -391,6 +418,26 @@ export class TextFieldMirror {
       editConflict,
       displacedMark,
     };
+  }
+
+  private renumber(
+    operation: TextFieldOperation,
+    editSeq: number,
+  ): TextFieldOperation {
+    if (operation.editSeq === editSeq) return operation;
+    if (operation.kind !== "textEdit") return { ...operation, editSeq };
+    const next = { ...operation, editSeq };
+    const replacement = this.replacements.get(operation);
+    if (replacement !== undefined) this.replacements.set(next, replacement);
+    return next;
+  }
+
+  validatePending(
+    snapshot: TextFieldSnapshot,
+    lastSentSequence: number,
+  ): FieldReconciliation | null {
+    if (!this.needsValidation || this.base === null) return null;
+    return this.rebuildTail(snapshot, false, this.base.value, lastSentSequence);
   }
 
   reconcile(
@@ -417,8 +464,11 @@ export class TextFieldMirror {
       this.documentToken = snapshot.documentToken;
       this.targetToken = snapshot.targetToken;
     }
-    if (this.awaitingSnapshot)
-      return this.reconcileNewSubscription(snapshot, changed, initial);
+    this.needsValidation = false;
+    if (this.awaitingSnapshot) {
+      if (changed) this.pending = [];
+      return this.rebuildTail(snapshot, changed, initial, lastSentSequence);
+    }
     if (changed) {
       this.pending = [];
       this.predictions.clear();
@@ -438,12 +488,27 @@ export class TextFieldMirror {
     this.base = { windowStart: snapshot.windowStart, value: initial };
     this.states = [];
     let value = initial;
+    let baseline = replayBaseline(snapshot, initial);
     for (const operation of this.pending) {
-      value = replayOperation(
-        { windowStart: snapshot.windowStart, value },
-        operation,
-        this.predictions.get(operation.editSeq),
-      );
+      if (
+        operation.kind === "textEdit" &&
+        operation.editSeq > lastSentSequence &&
+        !compatibleEdit(this.replacements.get(operation), baseline, operation)
+      ) {
+        // A transient caret move during a hold need not be the final one.
+        // Omit the unsafe preview and decide at send time or on redial.
+        this.needsValidation = true;
+      } else {
+        value = replayOperation(
+          { windowStart: snapshot.windowStart, value },
+          operation,
+          this.predictions.get(operation.editSeq),
+        );
+        baseline = baselineAfter(
+          { windowStart: snapshot.windowStart, value },
+          operation,
+        );
+      }
       this.states.push({ windowStart: snapshot.windowStart, value });
     }
     return {
@@ -522,6 +587,7 @@ export class TextFieldMirror {
     if (this.pending.length === 0) this.base = { windowStart, value: before };
     this.pending.push(edit);
     const applied = applyTextFieldEdit(before, edit);
+    this.rememberReplacement(edit, before, after, windowStart);
     this.recordState(
       {
         ...after,
@@ -557,6 +623,7 @@ export class TextFieldMirror {
     };
     if (this.pending.length === 0) this.base = { windowStart, value };
     this.pending.push(edit);
+    this.rememberReplacement(edit, value, value, windowStart);
     this.recordState(
       { ...value, composingStart: null, composingEnd: null },
       windowStart,
@@ -592,6 +659,21 @@ export class TextFieldMirror {
       windowStart,
     );
     return selection;
+  }
+
+  private rememberReplacement(
+    edit: TextFieldEdit,
+    before: TextFieldValue,
+    after: TextFieldValue,
+    windowStart: number,
+  ): void {
+    this.replacements.set(edit, {
+      range: replacementRange({ windowStart, value: before }, edit),
+      committed:
+        edit.replaceComposing && !edit.composing
+          ? { windowStart, value: after }
+          : null,
+    });
   }
 
   private recordState(value: TextFieldValue, windowStart: number): void {

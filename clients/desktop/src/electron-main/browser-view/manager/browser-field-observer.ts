@@ -440,6 +440,7 @@ export class BrowserFieldObserver {
 
   async apply(
     operation: BrowserCdpTextEditOperation,
+    ensureAllowed: () => void,
   ): Promise<BrowserFieldEditResult> {
     let nativeInputMayHaveBeenSent = false;
     const beforeGeneration = this.generation;
@@ -487,12 +488,14 @@ export class BrowserFieldObserver {
       documentToken: operation.documentToken,
       targetToken: operation.targetToken,
     };
-    const matches = async (): Promise<boolean | null> => {
+    const matches = async (
+      requirePrepared: boolean,
+    ): Promise<boolean | null> => {
       const match = await this.session.sendCommand(
         "Runtime.evaluate",
         {
           contextId: context,
-          expression: `globalThis.traycerFieldReader?.matches(${JSON.stringify(identity)})`,
+          expression: `globalThis.traycerFieldReader?.matches(${JSON.stringify(requirePrepared ? { ...identity, requirePrepared: true } : identity)})`,
           returnByValue: true,
         },
         undefined,
@@ -550,7 +553,7 @@ export class BrowserFieldObserver {
     };
     if (operation.kind === "read") {
       const snapshot = await result(
-        (await matches()) ? "applied" : "target-changed",
+        (await matches(false)) ? "applied" : "target-changed",
       );
       if (
         snapshot.sample !== null &&
@@ -562,9 +565,10 @@ export class BrowserFieldObserver {
       return snapshot;
     }
     if (cancelling) {
-      const matched = await matches();
+      const matched = await matches(false);
       if (matched === false) return refusedBeforeInput();
       if (matched === null) return result("target-changed");
+      ensureAllowed();
       nativeInputMayHaveBeenSent = true;
       await this.session.sendCommand(
         "Input.imeSetComposition",
@@ -578,6 +582,7 @@ export class BrowserFieldObserver {
       return result(current() ? "applied" : "target-changed");
     }
     if (operation.kind === "select") {
+      ensureAllowed();
       const selected = await this.session.sendCommand(
         "Runtime.evaluate",
         {
@@ -603,6 +608,7 @@ export class BrowserFieldObserver {
       deleteAfter: operation.deleteAfter,
       replaceComposing: operation.replaceComposing,
     };
+    ensureAllowed();
     const prepared = await this.session.sendCommand(
       "Runtime.evaluate",
       {
@@ -621,10 +627,11 @@ export class BrowserFieldObserver {
     )
       return result("target-changed");
     if (!prepared.result.value) return refusedBeforeInput();
-    const matched = await matches();
+    const matched = await matches(true);
     if (matched === false) return refusedBeforeInput();
     if (matched === null) return result("target-changed");
     if (operation.composing) {
+      ensureAllowed();
       nativeInputMayHaveBeenSent = true;
       await this.session.sendCommand(
         "Input.imeSetComposition",
@@ -641,6 +648,7 @@ export class BrowserFieldObserver {
       operation.deleteAfter !== 0 ||
       operation.replaceComposing
     ) {
+      ensureAllowed();
       nativeInputMayHaveBeenSent = true;
       await this.session.sendCommand(
         "Input.insertText",

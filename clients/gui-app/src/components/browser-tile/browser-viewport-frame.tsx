@@ -28,12 +28,14 @@ export function BrowserViewportFrame({
   surfaceRef,
   children,
   focusRect,
+  keyboardInputRef,
   onPinchStart,
   registrationId,
 }: {
   readonly viewport: BrowserViewportPresentation;
   readonly surfaceRef: RefObject<HTMLDivElement | null> | null;
   readonly children: ReactNode;
+  readonly keyboardInputRef?: RefObject<HTMLElement | null>;
   readonly onPinchStart?: (pointerId: number, clientTimeMs: number) => void;
   readonly focusRect?: {
     readonly x: number;
@@ -78,9 +80,10 @@ export function BrowserViewportFrame({
       origin.scrollLeft + Math.max(0, width * origin.anchor - origin.x);
     scroll.scrollTop = origin.scrollTop;
   }, [scrollRef, origin, width, height]);
-  const keyboardPanInset = useKeyboardPan({
+  const { keyboardPanInset, panToInput } = useKeyboardPan({
     viewport,
     focusRect,
+    keyboardInputRef,
     frameRef,
     lastTap,
     width,
@@ -89,6 +92,28 @@ export function BrowserViewportFrame({
   return (
     <div
       ref={areaRef}
+      onFocus={(event) => {
+        // The keyboard can already be visible when the host confirms the tap.
+        if (event.target === keyboardInputRef?.current) panToInput();
+      }}
+      onBlurCapture={(event) => {
+        const input = keyboardInputRef?.current;
+        const tap = lastTap.current;
+        if (!input || event.target !== input || tap === null) return;
+        if (event.relatedTarget !== null) {
+          lastTap.current = null;
+          return;
+        }
+        // Committing a composition can synchronously blur and refocus this
+        // same input during a tap. Keep its point through that handoff.
+        queueMicrotask(() => {
+          if (
+            lastTap.current === tap &&
+            input.ownerDocument.activeElement !== input
+          )
+            lastTap.current = null;
+        });
+      }}
       onPointerDownCapture={(event) => {
         if (!viewport.nativeShape || event.pointerType !== "touch") return;
         // A new primary can arrive after capture was lost outside this frame.
@@ -367,12 +392,14 @@ function viewportFrameGeometry(viewport: BrowserViewportPresentation): {
 function useKeyboardPan({
   viewport,
   focusRect,
+  keyboardInputRef,
   frameRef,
   lastTap,
   width,
   height,
 }: {
   readonly viewport: BrowserViewportPresentation;
+  readonly keyboardInputRef: RefObject<HTMLElement | null> | undefined;
   readonly focusRect:
     | {
         readonly x: number;
@@ -386,7 +413,7 @@ function useKeyboardPan({
   readonly lastTap: RefObject<{ x: number; y: number } | null>;
   readonly width: number;
   readonly height: number;
-}): number {
+}): { readonly keyboardPanInset: number; readonly panToInput: () => void } {
   const { scrollRef } = viewport;
   const nativeKeyboardHeight = useSyncExternalStore(
     subscribeNativeKeyboardState,
@@ -394,10 +421,10 @@ function useKeyboardPan({
     () => 0,
   );
   const browserKeyboardInset = useVirtualKeyboardInset();
-  useLayoutEffect(() => {
+  const applied = viewport.controller?.state.applied;
+  const panToInput = useCallback(() => {
     const scroll = scrollRef.current;
     const frame = frameRef.current;
-    const applied = viewport.controller?.state.applied;
     if (
       !viewport.nativeShape ||
       scroll === null ||
@@ -407,6 +434,14 @@ function useKeyboardPan({
     )
       return;
     if (nativeKeyboardHeight === 0 && browserKeyboardInset === 0) return;
+    // The inset is shared by all editors. A remote field can stay focused
+    // even when a different local editor owns the keyboard.
+    if (
+      keyboardInputRef &&
+      (keyboardInputRef.current === null ||
+        keyboardInputRef.current !== frame.ownerDocument.activeElement)
+    )
+      return;
     const point = focusRect ?? lastTap.current;
     if (point === null) return;
     const frameBox = frame.getBoundingClientRect();
@@ -417,18 +452,21 @@ function useKeyboardPan({
       (focusRect?.height ?? 0) * scale,
     );
   }, [
+    applied,
     browserKeyboardInset,
-    viewport.controller?.state.applied,
     focusRect,
-    height,
     frameRef,
+    keyboardInputRef,
     lastTap,
     nativeKeyboardHeight,
     scrollRef,
     viewport.nativeShape,
-    width,
   ]);
-  return viewport.nativeShape ? browserKeyboardInset : 0;
+  useLayoutEffect(panToInput, [panToInput, width, height]);
+  return {
+    keyboardPanInset: viewport.nativeShape ? browserKeyboardInset : 0,
+    panToInput,
+  };
 }
 
 function panFieldIntoView(

@@ -3454,7 +3454,12 @@ describe("BrowserPeekTile quiet stream status", () => {
       expect.objectContaining({ kind: "keyboard", type: "rawKeyDown" }),
     );
     const streamBeforeHold = stream.sentFrames.length;
+    const controls = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
     act(() => stream.emitContinuityStatus("reconnecting", "held"));
+    expect(controls).toHaveProperty("disabled", false);
+    expect(ime).toHaveProperty("disabled", false);
     fireEvent.keyUp(ime, { key: "Enter", code: "Enter" });
     const releases = stream.sentFrames.slice(streamBeforeHold);
     expect(releases).toEqual([
@@ -3472,6 +3477,10 @@ describe("BrowserPeekTile quiet stream status", () => {
     (failure) => {
       renderPeekTile(tile(true, 1));
       const stream = liveStream();
+      const controls = screen.getByRole("button", {
+        name: "Browser screencast controls",
+      });
+      const ime = screen.getByRole("textbox", { name: "Browser IME input" });
       streamStatusToast.mockClear();
       if (failure === "failed frame") {
         act(() =>
@@ -3488,6 +3497,8 @@ describe("BrowserPeekTile quiet stream status", () => {
         act(() => stream.emitStatus("closed"));
       }
       expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
+      expect(controls).toHaveProperty("disabled", true);
+      expect(ime).toHaveProperty("disabled", true);
       expect(client.subscribes).toHaveLength(1);
       expect(streamStatusToast).not.toHaveBeenCalled();
       advance(30_000);
@@ -3620,7 +3631,9 @@ describe("BrowserPeekTile quiet stream status", () => {
     );
 
     expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    const retryButton = screen.getByRole("button", { name: "Retry" });
+    expect(retryButton).toHaveProperty("disabled", true);
+    expect(screen.queryByTestId("browser-crash-retry-spinner")).toBeNull();
     expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
     expect(client.subscribes).toHaveLength(0);
 
@@ -3669,7 +3682,11 @@ describe("BrowserPeekTile quiet stream status", () => {
     );
     expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
     expect(client.subscribes).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const retryButton = screen.getByRole("button", { name: "Retry" });
+    fireEvent.click(retryButton);
+    expect(retryButton).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Retry" })).toBe(retryButton);
+    expect(screen.getByTestId("browser-crash-retry-spinner")).toBeTruthy();
     expect(retryCrashedTab).toHaveBeenCalledExactlyOnceWith(
       PEEK_NODE.sessionId,
       PEEK_NODE.tabId,
@@ -3696,8 +3713,12 @@ describe("BrowserPeekTile quiet stream status", () => {
       </BrowserSessionsContext.Provider>,
     );
     expect(client.subscribes).toHaveLength(0);
+    expect(retryButton).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Retry" })).toBe(retryButton);
+    expect(screen.getByTestId("browser-crash-retry-spinner")).toBeTruthy();
     recovery.resolve();
     await act(() => recovery.promise);
+    expect(screen.queryByTestId("browser-crash-retry-spinner")).toBeNull();
     expect(client.subscribes).toHaveLength(1);
     expect(openTab).not.toHaveBeenCalled();
     rendered.unmount();

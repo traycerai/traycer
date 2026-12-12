@@ -84,6 +84,7 @@ export class BrowserDebugSession {
   private enablePromise: Promise<void> | null = null;
   private attachedBySession = false;
   private listening = false;
+  private listeningDebugger: BrowserViewDebugger | null = null;
   private disposed = false;
   private attachmentGeneration = 0;
   private attachmentEnd = new AbortController();
@@ -106,6 +107,7 @@ export class BrowserDebugSession {
   private fieldEditHandler:
     | ((
         operation: BrowserCdpTextEditOperation,
+        ensureAllowed: () => void,
       ) => Promise<BrowserFieldEditResult>)
     | null = null;
   /** Sets of the override issued so far, numbered from 1 in issue order. */
@@ -291,12 +293,12 @@ export class BrowserDebugSession {
       };
       this.physicalRetireListeners.add(finish);
       try {
-        attachedDebugger = this.liveDebugger();
+        attachedDebugger = this.listeningDebugger ?? this.liveDebugger();
+        if (attachedDebugger !== null) attachedDebugger.on("detach", finish);
         if (attachedDebugger === null || !attachedDebugger.isAttached()) {
           finish();
           return;
         }
-        attachedDebugger.on("detach", finish);
       } catch {
         if (attachmentGone()) finish();
         return;
@@ -398,6 +400,7 @@ export class BrowserDebugSession {
   setFieldEditHandler(
     handler: (
       operation: BrowserCdpTextEditOperation,
+      ensureAllowed: () => void,
     ) => Promise<BrowserFieldEditResult>,
   ): void {
     this.fieldEditHandler = handler;
@@ -441,7 +444,13 @@ export class BrowserDebugSession {
           if (refused !== null) throw new Error(refused);
           if (route.sessionId !== null || this.fieldEditHandler === null)
             return { outcome: "target-changed", sample: null };
-          return this.fieldEditHandler(command.operation);
+          return this.fieldEditHandler(command.operation, () => {
+            this.frameRoutes.requireCurrentTargetRoute(route, false);
+            if (issuedAt !== this.inputResets)
+              throw new Error(INPUT_RESET_MESSAGE);
+            const reason = refusal();
+            if (reason !== null) throw new Error(reason);
+          });
         });
         if (
           !isRecord(outcome) ||
@@ -898,19 +907,17 @@ export class BrowserDebugSession {
     const browserDebugger = this.liveDebugger();
     if (browserDebugger === null || !browserDebugger.isAttached())
       this.notePhysicalAttachmentRetired();
+    // Issue cleanup now, after any pending command and before another lease
+    // can request touch. Waiting for the pending reply could race that lease.
     if (
-      this.touchEmulation &&
+      (this.touchEmulation ||
+        this.touchApplied === true ||
+        this.touchPending !== null) &&
       !this.attachedBySession &&
       browserDebugger !== null &&
       browserDebugger.isAttached()
     ) {
-      void browserDebugger
-        .sendCommand(
-          "Emulation.setTouchEmulationEnabled",
-          { enabled: false },
-          undefined,
-        )
-        .catch(() => undefined);
+      this.queueTouchDisable(browserDebugger);
     }
     this.touchEmulation = false;
     this.touchApplied = null;
@@ -1000,14 +1007,16 @@ export class BrowserDebugSession {
 
   private detachIfUnleased(): void {
     if (this.leases > 0 || this.disposed) return;
-    if (this.bareLeases === 0 && this.touchEmulation && this.isAttached()) {
-      void this.webContents.debugger
-        .sendCommand(
-          "Emulation.setTouchEmulationEnabled",
-          { enabled: false },
-          undefined,
-        )
-        .catch(() => undefined);
+    // A pending disable can fail after this release; queue a final disable
+    // now so a later lease's request follows it on the attachment.
+    if (
+      this.bareLeases === 0 &&
+      (this.touchEmulation ||
+        this.touchApplied === true ||
+        this.touchPending !== null) &&
+      this.isAttached()
+    ) {
+      this.queueTouchDisable(this.webContents.debugger);
     }
     if (this.bareLeases === 0) {
       this.touchEmulation = false;
@@ -1075,6 +1084,20 @@ export class BrowserDebugSession {
     this.claimedSessionIds.clear();
   }
 
+  private queueTouchDisable(browserDebugger: BrowserViewDebugger): void {
+    try {
+      void browserDebugger
+        .sendCommand(
+          "Emulation.setTouchEmulationEnabled",
+          { enabled: false },
+          undefined,
+        )
+        .catch(() => undefined);
+    } catch {
+      // The attachment can disappear between the check and the send.
+    }
+  }
+
   private raceWithDebugSessionEnd<T>(
     work: Promise<T>,
     message: string,
@@ -1098,6 +1121,7 @@ export class BrowserDebugSession {
     const browserDebugger = this.webContents.debugger;
     browserDebugger.on("message", this.messageListener);
     browserDebugger.on("detach", this.detachListener);
+    this.listeningDebugger = browserDebugger;
     this.listening = true;
   }
 
@@ -1116,6 +1140,7 @@ export class BrowserDebugSession {
   private stopListening(): void {
     if (!this.listening) return;
     this.listening = false;
+    this.listeningDebugger = null;
     // A destroyed WebContents took its debugger, and our listeners on it,
     // down with it; there is nothing left to unsubscribe from.
     const browserDebugger = this.liveDebugger();
