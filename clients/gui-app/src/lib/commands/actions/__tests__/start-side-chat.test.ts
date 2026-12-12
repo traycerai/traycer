@@ -506,26 +506,6 @@ describe("startSideChat", () => {
         expect.anything(),
       );
     });
-
-    it("a bare /btw opens the thread on success, not before", () => {
-      const recorder = createChatRecorder();
-      const open = vi.fn();
-      startSideChat(
-        baseArgs({
-          createChat: recorder.createChat,
-          content: EMPTY_CONTENT,
-          thread: { botChatId: BOT_CHAT_ID, open },
-        }),
-      );
-
-      expect(recorder.calls[0].request.initialMessage).toBeNull();
-      expect(open).not.toHaveBeenCalled();
-
-      recorder.calls[0].onSuccess({ chatId: "created-thread" });
-
-      expect(open).toHaveBeenCalledTimes(1);
-      expect(open).toHaveBeenCalledWith("created-thread");
-    });
   });
 
   describe("a bare /btw (empty content)", () => {

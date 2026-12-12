@@ -11,6 +11,7 @@ import type {
   SetChatArchivedRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
 import type { SideConversation } from "@/lib/bots-in-tasks/start-thread";
 import { OLDER_TASK_COMPUTER_NOTICE } from "@/lib/bots-in-tasks/older-computer";
 import {
@@ -1173,6 +1174,68 @@ describe("sideConversationOf", () => {
     });
   });
 
+  it("a thread with no stated kind and only threadOf is a thread of its bot", async () => {
+    const app = await boot("answer");
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, {}, hostId),
+      (hostId) =>
+        chatRow(
+          THREAD_ID,
+          { chatKind: undefined, threadOf: BOT_ID, parentChatId: BOT_ID },
+          hostId,
+        ),
+    ]);
+
+    expect(app.sideConversationOf(THREAD_ID, app.taskHostId)).toEqual({
+      kind: "thread",
+      botChatId: BOT_ID,
+    });
+  });
+
+  it("an archived bot is forked", async () => {
+    const app = await boot("answer");
+    app.putRows([
+      (hostId) => chatRow(BOT_ID, { archived: true, archivedAt: 3 }, hostId),
+    ]);
+
+    expect(app.sideConversationOf(BOT_ID, app.taskHostId)).toEqual({
+      kind: "fork",
+    });
+  });
+
+  it("a bot that is not settled is forked", async () => {
+    const app = await boot("answer");
+    app.putRows([(hostId) => chatRow(BOT_ID, { pendingMove: true }, hostId)]);
+
+    expect(app.sideConversationOf(BOT_ID, app.taskHostId)).toEqual({
+      kind: "fork",
+    });
+  });
+
+  it("a teammate's thread of a teammate's bot is forked", async () => {
+    const app = await boot("answer");
+    app.putRows([
+      (hostId) =>
+        chatRow(BOT_ID, { ownerUserId: "teammate", origin: "foreign" }, hostId),
+      (hostId) =>
+        chatRow(
+          THREAD_ID,
+          {
+            ownerUserId: "teammate",
+            origin: "foreign",
+            chatKind: "thread",
+            threadOf: BOT_ID,
+            parentChatId: BOT_ID,
+          },
+          hostId,
+        ),
+    ]);
+
+    expect(app.sideConversationOf(THREAD_ID, app.taskHostId)).toEqual({
+      kind: "fork",
+    });
+  });
+
   it("a tile on a host other than the bot's is forked", async () => {
     const app = await boot("answer");
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
@@ -1224,8 +1287,10 @@ describe("reportThreadCreateRefusal", () => {
   });
 
   it("handles a task whose chats are still being updated", async () => {
-    const result = await refusal("TASK_UPDATING");
-    expect(result.handled).toBe(true);
+    expect(await refusal("TASK_UPDATING")).toEqual({
+      handled: true,
+      toasts: [TASK_UPDATING_MESSAGE],
+    });
   });
 
   it("leaves any other code to the caller", async () => {
