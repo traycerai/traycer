@@ -2,11 +2,15 @@
  * Features this install has been told about, once each, and the claim that
  * took each one.
  */
-export type FeatureAnnouncementId = "login-import" | "session-import";
+export type FeatureAnnouncementId =
+  | "login-import"
+  | "session-import"
+  | "permission-modes-removed";
 
 const FEATURE_ANNOUNCEMENT_IDS: ReadonlyArray<FeatureAnnouncementId> = [
   "login-import",
   "session-import",
+  "permission-modes-removed",
 ];
 
 export type ConsumedAnnouncements = Readonly<

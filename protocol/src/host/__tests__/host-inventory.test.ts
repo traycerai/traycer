@@ -13,9 +13,11 @@ import {
   hostInventorySubscribeServerFrameSchemaV10,
   hostInventorySubscribeServerFrameSchemaV11,
   hostInventorySubscribeServerFrameSchemaV12,
+  hostInventorySubscribeServerFrameSchemaV13,
   hostInventorySubscribeV10,
   hostInventorySubscribeV11,
   hostInventorySubscribeV12,
+  hostInventorySubscribeV13,
 } from "../host-inventory";
 import { hostStreamRpcRegistry } from "../registry";
 import { HOST_LIST_ITEM_GOLDEN_FIXTURE } from "../__fixtures__/host-status-golden-fixture";
@@ -48,12 +50,34 @@ function snapshot(hosts: readonly object[]) {
 }
 
 describe("host.hostInventory.subscribe minors", () => {
-  it("registers 1.2 as the latest minor with 1.0 and 1.1 still installed", () => {
+  it("an @1.2 snapshot refuses a row carrying pqPublicKey", () => {
+    expect(
+      hostInventorySubscribeServerFrameSchemaV12.safeParse(
+        snapshot([{ ...HOST_LIST_ITEM_GOLDEN_FIXTURE, pqPublicKey: null }]),
+      ).success,
+    ).toBe(false);
+  });
+
+  it("an @1.3 snapshot carries pqPublicKey, a string or null, and an absent field", () => {
+    for (const row of [
+      { ...HOST_LIST_ITEM_GOLDEN_FIXTURE, pqPublicKey: "pq-k" },
+      { ...HOST_LIST_ITEM_GOLDEN_FIXTURE, pqPublicKey: null },
+      HOST_LIST_ITEM_GOLDEN_FIXTURE,
+    ]) {
+      expect(
+        hostInventorySubscribeServerFrameSchemaV13.safeParse(snapshot([row]))
+          .success,
+      ).toBe(true);
+    }
+  });
+
+  it("registers 1.3 as the latest minor with 1.0, 1.1 and 1.2 still installed", () => {
     const line = hostStreamRpcRegistry["host.hostInventory.subscribe"][1];
-    expect(line.latestMinor).toBe(2);
+    expect(line.latestMinor).toBe(3);
     expect(line.versions[0].contract).toBe(hostInventorySubscribeV10);
     expect(line.versions[1].contract).toBe(hostInventorySubscribeV11);
     expect(line.versions[2].contract).toBe(hostInventorySubscribeV12);
+    expect(line.versions[3].contract).toBe(hostInventorySubscribeV13);
   });
 
   it("only 1.2 carries a team's own computer: 1.0 and 1.1 refuse a machine row", () => {
@@ -156,14 +180,14 @@ describe("host.hostInventory.subscribe against the released baseline", () => {
     expect(current.schemas["1.0"]).toEqual(released.schemas["1.0"]);
   });
 
-  it("stays on major 1 and adds 1.1 and 1.2 as new installed minors", () => {
+  it("stays on major 1 and adds 1.1, 1.2 and 1.3 as new installed minors", () => {
     const current = live.stream[METHOD];
     expect(current.canonical.major).toBe(
       baseline.stream[METHOD].canonical.major,
     );
     expect(baseline.stream[METHOD].majors["1"].installedMinors).toEqual([0]);
-    expect(current.majors["1"].installedMinors).toEqual([0, 1, 2]);
-    expect(current.majors["1"].latestMinor).toBe(2);
+    expect(current.majors["1"].installedMinors).toEqual([0, 1, 2, 3]);
+    expect(current.majors["1"].latestMinor).toBe(3);
   });
 
   it("does not let the 1.1 row leak into the 1.0 frame schema", () => {
@@ -179,5 +203,15 @@ describe("host.hostInventory.subscribe against the released baseline", () => {
     expect(JSON.stringify(current.schemas["1.0"])).not.toContain('"machine"');
     expect(JSON.stringify(current.schemas["1.1"])).not.toContain('"machine"');
     expect(JSON.stringify(current.schemas["1.2"])).toContain('"machine"');
+  });
+
+  it("does not let pqPublicKey leak into the 1.0, 1.1 or 1.2 frame schemas, and 1.3 carries it", () => {
+    const current = live.stream[METHOD];
+    for (const minor of ["1.0", "1.1", "1.2"]) {
+      expect(JSON.stringify(current.schemas[minor])).not.toContain(
+        "pqPublicKey",
+      );
+    }
+    expect(JSON.stringify(current.schemas["1.3"])).toContain("pqPublicKey");
   });
 });

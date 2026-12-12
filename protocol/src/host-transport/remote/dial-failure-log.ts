@@ -47,6 +47,17 @@ export interface DialFailure {
   readonly retryInMs: number;
 }
 
+/**
+ * Who started the dial, what the directory said about that computer, and
+ * which session instance this is. Read at log time. None of these is part
+ * of the cause, so a change here does not defeat the throttle.
+ */
+export interface DialFailureAttribution {
+  readonly initiator: string;
+  readonly directoryVerdict: string;
+  readonly sessionInstance: string;
+}
+
 export interface DialFailureLogOptions {
   /** Names the session in every line, e.g. `remote session (host 1aa90d38)`. */
   readonly label: string;
@@ -57,6 +68,11 @@ export interface DialFailureLogOptions {
   readonly warn: (message: string) => void;
   /** Info sink (the recovery line). Injectable for tests. */
   readonly info: (message: string) => void;
+  /**
+   * Live attribution. Absent answers `unspecified` / `unknown` / `unspecified`,
+   * so a construction that has not been wired still prints the three fields.
+   */
+  readonly attribution?: () => DialFailureAttribution;
 }
 
 export class DialFailureLog {
@@ -85,10 +101,11 @@ export class DialFailureLog {
       return;
     }
     const context = failure.context === "" ? "" : ` (${failure.context})`;
+    const attribution = this.attributionSuffix();
     this.options.warn(
       causeChanged
-        ? `[remote-session] ${this.options.label} is down: ${failure.cause}${context} - retrying in ${failure.retryInMs}ms`
-        : `[remote-session] ${this.options.label} is still down after ${this.consecutiveFailures} consecutive failures over ${secondsSince(this.firstFailureAt, now)}s: ${failure.cause}${context} - retrying in ${failure.retryInMs}ms (${this.suppressedSinceLastLog} identical failures not logged)`,
+        ? `[remote-session] ${this.options.label} is down: ${failure.cause}${context} - retrying in ${failure.retryInMs}ms${attribution}`
+        : `[remote-session] ${this.options.label} is still down after ${this.consecutiveFailures} consecutive failures over ${secondsSince(this.firstFailureAt, now)}s: ${failure.cause}${context} - retrying in ${failure.retryInMs}ms (${this.suppressedSinceLastLog} identical failures not logged)${attribution}`,
     );
     this.lastCause = failure.cause;
     this.lastLoggedAt = now;
@@ -108,7 +125,7 @@ export class DialFailureLog {
     }
     const now = this.options.now();
     this.options.warn(
-      `[remote-session] ${this.options.label} closed while still down after ${this.consecutiveFailures} consecutive failures over ${secondsSince(this.firstFailureAt, now)}s - the retry loop has ended`,
+      `[remote-session] ${this.options.label} closed while still down after ${this.consecutiveFailures} consecutive failures over ${secondsSince(this.firstFailureAt, now)}s - the retry loop has ended${this.attributionSuffix()}`,
     );
     this.reset();
   }
@@ -123,7 +140,7 @@ export class DialFailureLog {
     }
     const now = this.options.now();
     this.options.info(
-      `[remote-session] ${this.options.label} recovered after ${this.consecutiveFailures} consecutive failures over ${secondsSince(this.firstFailureAt, now)}s`,
+      `[remote-session] ${this.options.label} recovered after ${this.consecutiveFailures} consecutive failures over ${secondsSince(this.firstFailureAt, now)}s${this.attributionSuffix()}`,
     );
     this.reset();
   }
@@ -135,6 +152,59 @@ export class DialFailureLog {
     this.lastLoggedAt = 0;
     this.suppressedSinceLastLog = 0;
   }
+
+  private attributionSuffix(): string {
+    const raw = this.options.attribution?.() ?? {
+      initiator: "unspecified",
+      directoryVerdict: "unknown",
+      sessionInstance: "unspecified",
+    };
+    return ` initiator=${dialTraceToken(raw.initiator, DIAL_INITIATOR_TOKENS)} verdict=${dialTraceToken(raw.directoryVerdict, DIAL_VERDICT_TOKENS)} session=${dialSessionToken(raw.sessionInstance)}`;
+  }
+}
+
+const DIAL_INITIATOR_TOKENS = new Set([
+  "unspecified",
+  "explicit-open",
+  "other-origin-copy-delta",
+  "host-stream",
+  "host-messenger",
+  "pool",
+]);
+
+const DIAL_VERDICT_TOKENS = new Set([
+  "unknown",
+  "directory-unread",
+  "unlisted",
+  "reachable",
+  "indeterminate",
+  "offline",
+  "offline-fuse",
+]);
+
+/**
+ * A client-side id for one session instance. Dial failures happen before
+ * `attach_ack`, so the announced session id is not available yet.
+ */
+export function mintDialSessionInstance(): string {
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj !== undefined && typeof cryptoObj.randomUUID === "function") {
+    return cryptoObj.randomUUID().replaceAll("-", "").slice(0, 16);
+  }
+  dialSessionFallback += 1;
+  return `s${dialSessionFallback.toString(16)}`;
+}
+
+let dialSessionFallback = 0;
+
+function dialTraceToken(value: string, allowed: ReadonlySet<string>): string {
+  return allowed.has(value) ? value : "redacted";
+}
+
+function dialSessionToken(value: string): string {
+  if (/^[a-f0-9]{8,32}$/.test(value)) return value;
+  if (/^s[0-9a-f]{1,8}$/.test(value)) return value;
+  return "redacted";
 }
 
 function secondsSince(startMs: number, nowMs: number): number {

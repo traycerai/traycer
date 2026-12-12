@@ -3,6 +3,7 @@ import {
   desktopLandingDraftIsDelivered,
   desktopLandingSends,
   landingDraftClearApplied,
+  useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
 import { loggableDesktopStateIpcError } from "@traycer-clients/shared/platform/desktop-state-fault";
 import {
@@ -1380,6 +1381,28 @@ export function retireDesktopDraftRunSelection(
     });
 }
 
+function retireDesktopDraftOnHost(
+  draft: LandingDraftTab,
+  hostId: string | null,
+): boolean {
+  const target =
+    hostId !== null &&
+    (draft.origin === "replica" ||
+      (draft.ownerHostId !== null && draft.ownerHostId !== hostId))
+      ? { hostId, retract: true as const }
+      : hostId;
+  return recordDesktopLandingDraftRetirement(draft.id, target, false);
+}
+
+function desktopRetractionPending(draftId: string): boolean {
+  if (!desktopLandingSends()) return false;
+  const deliveries = useLandingSendStamps.getState().view?.deliveries ?? [];
+  return deliveries.some(
+    (delivery) =>
+      delivery.draftId === draftId && delivery.deleteTarget?.retract === true,
+  );
+}
+
 function retireRemovedLandingDraft(
   draft: LandingDraftTab,
   routeHostDelete: boolean,
@@ -1390,7 +1413,10 @@ function retireRemovedLandingDraft(
     routeDelete && draft.adoption.state === "adopted"
       ? draft.adoption.hostId
       : null;
-  if (!retireLandingDraft(draft.id, hostId)) return false;
+  const retired = desktopLandingSends()
+    ? retireDesktopDraftOnHost(draft, hostId)
+    : retireLandingDraft(draft.id, hostId);
+  if (!retired) return false;
   if (!routeDelete && !desktopLandingSends())
     completeLandingDraftDelete(draft.id);
   if (routeHostDelete) retireDesktopDraftRunSelection(draft);
@@ -1434,7 +1460,8 @@ function destroyLandingDraft(
   if (
     routeHostDelete &&
     !retireAfterLaunch &&
-    closing.adoption.state === "adopted"
+    closing.adoption.state === "adopted" &&
+    !desktopRetractionPending(id)
   ) {
     notifyDraftLocalDelete(id, null);
   }
@@ -3505,12 +3532,17 @@ export function deleteLandingDraftOnHost(
   const { drafts, activeDraftId } = useLandingDraftStore.getState();
   const closing = drafts.find((d) => d.id === draftId);
   if (closing === undefined) return;
-  if (!retireLandingDraft(draftId, hostId)) return;
+  if (
+    !(desktopLandingSends()
+      ? retireDesktopDraftOnHost(closing, hostId)
+      : retireLandingDraft(draftId, hostId))
+  )
+    return;
   retireDesktopDraftRunSelection(closing);
   pruneRecoveryDraft(draftId);
   draftRuntimeRegistry.close(draftId);
   // Routed while the row still exists; the receipt names the host.
-  notifyDraftLocalDelete(draftId, null);
+  if (!desktopRetractionPending(draftId)) notifyDraftLocalDelete(draftId, null);
   useLandingDraftStore.setState({
     drafts: drafts.filter((d) => d.id !== draftId),
     activeDraftId: activeDraftId === draftId ? null : activeDraftId,

@@ -664,6 +664,8 @@ interface StreamAccumulator {
 export class ChunkReassembler {
   private readonly accumulators = new Map<number, StreamAccumulator>();
   private readonly maxMessageBytes: number;
+  /** Inflated body bytes of the message `accept` most recently completed. */
+  private lastCompletedBodyBytes = 0;
 
   /** `maxMessageBytes` shrinks the accumulation cap for tests; `undefined` = {@link MAX_MUX_MESSAGE_BYTES}. */
   constructor(maxMessageBytes: number | undefined) {
@@ -789,6 +791,19 @@ export class ChunkReassembler {
     return this.accumulators.size;
   }
 
+  /** Plaintext bytes of one in-flight chunk sequence, or 0 when that stream has none. */
+  inFlightPlaintextBytes(streamId: number): number {
+    return this.accumulators.get(streamId)?.totalLength ?? 0;
+  }
+
+  /**
+   * Inflated body bytes of the message `accept` just completed.
+   * Read straight after a non-null `accept`; a later `accept` replaces it.
+   */
+  completedPlaintextBytes(): number {
+    return this.lastCompletedBodyBytes;
+  }
+
   /**
    * Plaintext bytes held across every in-flight reassembly on this peer.
    *
@@ -819,6 +834,7 @@ export class ChunkReassembler {
     body: Uint8Array,
   ): ReassembledMessage {
     const decoded = decodeMuxMessageBody(body);
+    this.lastCompletedBodyBytes = body.length;
     return { type, streamId, json: decoded.json, binary: decoded.binary };
   }
 }

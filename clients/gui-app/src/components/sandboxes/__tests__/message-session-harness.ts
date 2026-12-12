@@ -95,6 +95,7 @@ export function createMessageSessionHarness(input: {
           activeTurn: null,
           pendingApprovals: [],
           pendingInterviews: [],
+          pendingRequests: [],
           worktreeBinding: null,
           missingWorktreePaths: [],
           pendingFileEditApprovals: [],

@@ -360,6 +360,7 @@ export function emitChatSnapshot(
           },
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: {
         entries: [
           {

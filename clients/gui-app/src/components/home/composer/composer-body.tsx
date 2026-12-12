@@ -156,6 +156,7 @@ export function ComposerBody({
     dictation: dictationControl,
     dictationPreparing,
     settingsLocked: isSubmitting,
+    settingsPending: false,
     createProfileHostId: hostId,
     runTargetHostId: hostId,
     terminalLoginSurface,

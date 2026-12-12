@@ -24,6 +24,7 @@ import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { appLogger } from "@/lib/logger";
+import { noteDialInitiator } from "@traycer-clients/shared/host-transport/remote/dial-initiator";
 import { UNNAMED_HOST_LABEL } from "@/hooks/agent/use-host-reachability";
 import {
   deriveHostScopeStatus,
@@ -1008,6 +1009,7 @@ async function requestActivation(
 ): Promise<ActivationOutcome> {
   const current = notice === null ? () => true : notice.current;
   if (!current()) return "declined";
+  noteDialInitiator(hostId, "explicit-open");
   let result: ActivateResult;
   try {
     result = await authority.activate(hostId);

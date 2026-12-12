@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { describe, expect, it, vi } from "vitest";
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
@@ -33,6 +34,7 @@ function remoteEntry(
   overrides: Partial<RemoteHostDirectoryEntry>,
 ): RemoteHostDirectoryEntry {
   return {
+    ...keylessDirectoryPq,
     hostId: "host-a",
     label: "Host A",
     kind: "remote",

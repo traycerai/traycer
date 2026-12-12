@@ -1,10 +1,25 @@
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import {
+  HostTransportFailureError,
+  markMayHaveReachedHost,
+  markRequestNotSent,
+  SESSION_CLOSE_REQUEST_ID,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
+import {
+  acceptHostPqKeyForPendingDial,
+  firstHostPqRead,
+  admittedHostKeyIdentity,
+  admittedHostKeySuite,
+  observeHostPqKeySignals,
+  sameHostStaticKey,
+} from "../../host-client/host-key-pin";
 import type { TimerHandle } from "../timer-handle";
 import type { RequestOfMethod, ResponseOfMethod } from "../host-messenger";
 import type { ReconnectAllOptions } from "../host-stream-client";
 import { REMOTE_SESSION_LINGER_MS } from "./config";
 import type { IRemoteSession } from "./remote-session";
+import { createInertStreamSession } from "../ws-stream-client";
 
 /**
  * Get-or-create cache for the client's persistent remote (E2E) session,
@@ -46,6 +61,7 @@ export interface RemoteSessionIdentity {
   readonly hostId: string;
   readonly userId: string;
   readonly hostPublicKey: string;
+  readonly hostPqPublicKey: string | null;
   readonly relayAttachUrl: string;
   /**
    * What this consumer needs a session to do with an `UNAUTHORIZED` fatal.
@@ -201,6 +217,7 @@ interface CacheEntry {
    * forward itself, since nothing sweeps again after it is released.
    */
   superseded: boolean;
+  keyRetired: boolean;
   /**
    * Tears down this entry's readiness wiring (its `onClosed` and
    * `subscribeAvailabilityRecovered` subscriptions). Held per entry because
@@ -278,6 +295,20 @@ export function resetRemoteSessionReadinessListenersForTest(): void {
 const KEY_SEPARATOR = "\u0000";
 
 const entriesByKey = new Map<string, CacheEntry>();
+// A displaced held relay entry is no longer leasable, but its holders can
+// still send on it, so every retirement must reach it until its last release.
+const displacedEntries = new Map<CacheEntry, string>();
+
+/** Every entry a retirement must reach: the cached ones and the displaced. */
+function retirableEntries(): Array<[string, CacheEntry]> {
+  return [
+    ...entriesByKey,
+    ...[...displacedEntries].map(([entry, key]): [string, CacheEntry] => [
+      key,
+      entry,
+    ]),
+  ];
+}
 
 /**
  * The map key, and nothing else: every consumer that needs an identity FIELD
@@ -288,7 +319,13 @@ export function remoteSessionCacheKey(identity: RemoteSessionIdentity): string {
   return [
     identity.hostId,
     identity.userId,
-    identity.hostPublicKey,
+    identity.openAuth === "pool-bearer"
+      ? "pool"
+      : admittedHostKeyIdentity(
+          identity.hostId,
+          identity.hostPublicKey,
+          identity.hostPqPublicKey,
+        ),
     identity.relayAttachUrl,
     identity.authRecovery,
     identity.authEpoch,
@@ -323,6 +360,22 @@ export interface RemoteSessionAcquirePolicy {
   readonly proactiveWakeEligible: boolean;
 }
 
+function suiteMatchesIdentity(entry: CacheEntry): boolean {
+  if (entry.identity.openAuth === "pool-bearer") return true;
+  const suite = entry.session.noiseSuite();
+  return (
+    suite !== null &&
+    suite ===
+      admittedHostKeySuite(
+        entry.identity.hostId,
+        entry.identity.hostPublicKey,
+        entry.identity.hostPqPublicKey,
+      )
+  );
+}
+
+export class UnusableRemoteIdentityError extends Error {}
+
 export function acquireRemoteSession<
   RpcRegistry extends VersionedRpcRegistry,
   StreamRegistry extends VersionedStreamRpcRegistry,
@@ -331,11 +384,31 @@ export function acquireRemoteSession<
   policy: RemoteSessionAcquirePolicy,
   createSession: (
     hasObserver: () => boolean,
+    identityCurrent: () => boolean,
   ) => IRemoteSession<RpcRegistry, StreamRegistry>,
 ): IRemoteSession<RpcRegistry, StreamRegistry> {
+  if (
+    identity.openAuth !== "pool-bearer" &&
+    !acceptHostPqKeyForPendingDial(
+      identity.hostId,
+      identity.hostPublicKey,
+      identity.hostPqPublicKey,
+    )
+  ) {
+    throw new UnusableRemoteIdentityError("remote host identity is unusable");
+  }
   const key = remoteSessionCacheKey(identity);
   let entry = entriesByKey.get(key);
-  if (entry !== undefined && (entry.superseded || entry.session.isClosed())) {
+  const wrongSuite =
+    entry !== undefined &&
+    entry.identity.openAuth !== "pool-bearer" &&
+    (entry.session.isReady() || entry.session.noiseSuite() !== null) &&
+    (firstHostPqRead(identity.hostId, identity.hostPublicKey) !== null ||
+      !suiteMatchesIdentity(entry));
+  if (
+    entry !== undefined &&
+    (entry.superseded || entry.session.isClosed() || wrongSuite)
+  ) {
     // Two states a NEW acquirer must never adopt:
     //
     // Closed: a terminally-closed session (a session-level fatal closes it in
@@ -356,17 +429,35 @@ export function acquireRemoteSession<
     // last one lets go (see `release`), so a late release can never touch
     // the successor's refCount, and the evicted entry's still-pending linger
     // timer (if any) finds itself superseded and does nothing.
-    if (entry.lingerTimer !== null) {
-      clearTimeout(entry.lingerTimer);
+    if (wrongSuite) {
+      retireEntries([[key, entry]]);
+    } else {
+      if (entry.lingerTimer !== null) clearTimeout(entry.lingerTimer);
+      if (
+        entry.refCount > 0 &&
+        entry.identity.openAuth !== "pool-bearer" &&
+        !entry.session.isClosed()
+      ) {
+        displacedEntries.set(entry, key);
+      }
+      entry.disposeReadinessWiring();
+      entriesByKey.delete(key);
+      // No holder will release an evicted free entry, so it closes here: a
+      // sweep can mark one superseded before its own close reaches it.
+      if (entry.refCount === 0) entry.session.close();
     }
-    entry.disposeReadinessWiring();
-    entriesByKey.delete(key);
-    entry = undefined;
+    entry = entriesByKey.get(key);
     notifyReadinessChanged();
   }
+  const fresh = entry === undefined;
   if (entry === undefined) {
+    // `identityCurrent` is the supersession mark alone: a held superseded
+    // entry stays open until its release, or until its renewal is withheld,
+    // but must dial nothing more, while a current entry keeps dialing through
+    // its keep-warm linger.
     const session = createSession(
       () => entry !== undefined && !entry.superseded && entry.refCount > 0,
+      () => entry !== undefined && !entry.superseded,
     );
     const created: CacheEntry = {
       session,
@@ -376,6 +467,7 @@ export function acquireRemoteSession<
       borrowCount: 0,
       lingerTimer: null,
       superseded: false,
+      keyRetired: false,
       disposeReadinessWiring: () => undefined,
     };
     // This session's two readiness edges, wired ONCE per entry rather than
@@ -384,9 +476,13 @@ export function acquireRemoteSession<
     // terminal close. Wired BEFORE the sweep below, whose `close()` calls
     // fire listeners synchronously - an entry that could be closed before it
     // was wired would never report its own death.
-    const offRecovered = session.subscribeAvailabilityRecovered(
-      notifyReadinessChanged,
-    );
+    const offRecovered = session.subscribeAvailabilityRecovered(() => {
+      if (session.isReady() && !suiteMatchesIdentity(created)) {
+        retireEntries([[key, created]]);
+        return;
+      }
+      notifyReadinessChanged();
+    });
     const offClosed = session.onClosed(notifyReadinessChanged);
     // The DOWN edge, and the reason this trio is not a pair. Both wirings
     // above point UP - a session becoming ready, and a session dying - so a
@@ -417,7 +513,6 @@ export function acquireRemoteSession<
     // live, never-closable socket. The sweep already excludes `currentKey`,
     // so it never closes the entry it is sweeping on behalf of.
     entriesByKey.set(key, entry);
-    closeSupersededIdentities(identity, key);
   }
   if (entry.lingerTimer !== null) {
     // Warm hit: the entry was lingering at refCount 0. Adopting it cancels
@@ -441,6 +536,17 @@ export function acquireRemoteSession<
     // property the push-replaces-poll note above relies on).
     notifyReadinessChanged();
   }
+  if (fresh) {
+    // Swept only once this caller holds the new entry. An acquire never
+    // adopts an entry closed or superseded before it took its reference. A
+    // listener this sweep runs can supersede or retire the new entry; it has
+    // never started, so it closes here and reaches the caller already
+    // closed, with `terminalFatal` null, and dials nothing. One superseded
+    // or retired later reaches its holder as any held session's
+    // supersession or close.
+    closeSupersededIdentities(identity, key);
+    if (entry.superseded) entry.session.close();
+  }
 
   // Sound: a given cache key is only ever populated - and read back - by
   // callers building the session from this app's one production registry
@@ -463,11 +569,12 @@ export function acquireRemoteSession<
       return;
     }
     if (entriesByKey.get(key) !== entry) {
-      // Displaced from the map while still held (the eviction branch in
-      // `acquireRemoteSession` - closed or superseded - is the only path
-      // that removes a held entry). Nothing will ever hand this entry out
-      // again and no sweep or timer can see it, so the last holder closes
-      // it here. Idempotent when the session was already closed.
+      // Removed from the map while still held: evicted by a later acquire
+      // (closed or superseded), or retired. Nothing will ever hand this
+      // entry out again and no sweep or timer can see it, so the last holder
+      // closes it here, with no linger. Idempotent when the session was
+      // already closed.
+      displacedEntries.delete(entry);
       entry.disposeReadinessWiring();
       entry.session.close();
       notifyReadinessChanged();
@@ -528,21 +635,20 @@ export function acquireRemoteSession<
   };
 
   return {
-    start: () => session.start(),
+    start: () => {
+      if (!entry.keyRetired) session.start();
+    },
     isClosed: () => session.isClosed(),
-    isReady: () => session.isReady(),
-    // Guarded like `wake` and `forceReconnect` below, and deliberately NOT
-    // like `isReady` above, even though all three only READ. What separates
-    // them is what the answer is FOR: `isReady` reports a fact about a
-    // connection to whoever asks, while this predicate is the gate on a forced
-    // redial - a stale view answering "silent" makes a Retry drop a session
-    // this consumer no longer holds. A released view is not silent; it has no
-    // standing to say anything about the session at all.
+    isReady: () =>
+      !entry.keyRetired && suiteMatchesIdentity(entry) && session.isReady(),
+    // Unlike readiness, silence gates a forced redial. A released or
+    // superseded holder has no standing to command the shared session.
     isSilentFor: (ms) =>
       released || entry.superseded || session.isClosed()
         ? false
         : session.isSilentFor(ms),
     terminalFatal: () => session.terminalFatal(),
+    noiseSuite: () => session.noiseSuite(),
     sendUnary: (
       method,
       params,
@@ -552,34 +658,76 @@ export function acquireRemoteSession<
       responseTimeoutMs,
       replayMustBeKeyed,
       versionSelection,
-    ) =>
-      session.sendUnary(
-        method,
-        params,
-        idempotencyKey,
-        abortSignal,
-        callerAgentId,
-        responseTimeoutMs,
-        replayMustBeKeyed,
-        versionSelection,
-      ),
-    subscribe: (method, params) => session.subscribe(method, params),
+    ) => {
+      if (entry.keyRetired) {
+        return Promise.reject(
+          markRequestNotSent(
+            new HostTransportFailureError({
+              code: "RPC_ERROR",
+              message: "Remote session is closed",
+              requestId: SESSION_CLOSE_REQUEST_ID,
+              method,
+              fatalDetails: null,
+            }),
+          ),
+        );
+      }
+      return session
+        .sendUnary(
+          method,
+          params,
+          idempotencyKey,
+          abortSignal,
+          callerAgentId,
+          responseTimeoutMs,
+          replayMustBeKeyed,
+          versionSelection,
+        )
+        .then((result) => {
+          if (entry.keyRetired) {
+            const error = new HostTransportFailureError({
+              code: "RPC_ERROR",
+              message: "Remote session is closed",
+              requestId: SESSION_CLOSE_REQUEST_ID,
+              method,
+              fatalDetails: null,
+            });
+            markMayHaveReachedHost(error);
+            throw error;
+          }
+          return result;
+        });
+    },
+    subscribe: (method, params) =>
+      entry.keyRetired
+        ? createInertStreamSession("unknown")
+        : session.subscribe(method, params),
     subscribeAtVersion: (method, schemaVersion, params) =>
-      session.subscribeAtVersion(method, schemaVersion, params),
+      entry.keyRetired
+        ? createInertStreamSession("unknown")
+        : session.subscribeAtVersion(method, schemaVersion, params),
     subscribeWithParamsProvider: (method, paramsProvider) =>
-      session.subscribeWithParamsProvider(method, paramsProvider),
+      entry.keyRetired
+        ? createInertStreamSession("unknown")
+        : session.subscribeWithParamsProvider(method, paramsProvider),
     subscribeWithParamsProviderAtVersion: (
       method,
       schemaVersion,
       paramsProvider,
     ) =>
-      session.subscribeWithParamsProviderAtVersion(
-        method,
-        schemaVersion,
-        paramsProvider,
-      ),
-    notifyBearerRotated: () => session.notifyBearerRotated(),
-    notifyCloudVerdictChanged: () => session.notifyCloudVerdictChanged(),
+      entry.keyRetired
+        ? createInertStreamSession("unknown")
+        : session.subscribeWithParamsProviderAtVersion(
+            method,
+            schemaVersion,
+            paramsProvider,
+          ),
+    notifyBearerRotated: () => {
+      if (!entry.keyRetired) session.notifyBearerRotated();
+    },
+    notifyCloudVerdictChanged: () => {
+      if (!entry.keyRetired) session.notifyCloudVerdictChanged();
+    },
     wake: (reason, probe) => {
       // Only a LIVE reference may accelerate a session. A view whose `close()`
       // already ran is a stale callback - a discarded render, a disposed
@@ -623,7 +771,7 @@ export function acquireRemoteSession<
     getMethodUpgradeGuidance: (method) =>
       session.getMethodUpgradeGuidance?.(method) ?? null,
     getReadyPoolStreamHandshake: () =>
-      released || entry.superseded
+      released || entry.superseded || !suiteMatchesIdentity(entry)
         ? null
         : (session.getReadyPoolStreamHandshake?.() ?? null),
     subscribeMethodSupport: (listener) =>
@@ -658,79 +806,132 @@ export function acquireRemoteSession<
  * key), so lingering buys nothing and costs an authenticated relay socket held
  * open for the rest of the window on top of the false liveness evidence.
  *
- * A session a consumer still HOLDS is not torn out from under it - that is not
- * this function's call - but it is still marked {@link CacheEntry.superseded},
- * because this is the only sweep there will ever be: supersession is detected
- * on the NEWER identity's cache miss, which has already happened by the time
- * that consumer releases. Without the mark, the release path would linger an
- * obsolete ready session for the full window and keep answering for the host.
- *
- * THE DELIBERATE ASYMMETRY WITH {@link retireAllRemoteSessions}, stated here so
- * the two are not "unified" by a later reader who notices they nearly match.
- * That one force-closes held entries; this one does not, and the difference is
- * a difference in what the holder is about to do rather than in how thorough
- * each sweep feels like being.
- *
- * Supersession is TRIGGERED BY an acquire of the newer identity - the render
- * layer has already rebuilt its transport, so a holder of the old entry is a
- * consumer on its way out, and its release is imminent. Waiting for it costs a
- * moment and takes the session down at the point its owner is finished with it.
- *
- * An authorization boundary has no such acquire behind it and no such release
- * ahead of it: the holder is an open tab that will keep holding, and what it
- * can still SEND over an already-attached socket is the whole problem. Waiting
- * there means not enforcing.
+ * A session held by a consumer normally closes on release. An old-suite
+ * session is closed immediately when a key becomes known, so it cannot outlive
+ * the identity upgrade even while a consumer still holds its lease.
+ * Ordinary supersession expects the old owner's release, and until then the
+ * marked session asks for no grant; an authorization boundary does not wait,
+ * so retireAllRemoteSessions closes held entries instead.
  */
 function closeSupersededIdentities(
   identity: RemoteSessionIdentity,
   currentKey: string,
 ): void {
-  for (const [key, entry] of [...entriesByKey]) {
-    if (key === currentKey) {
-      continue;
-    }
-    if (entry.identity.hostId !== identity.hostId) {
+  const snapshot = [...entriesByKey];
+  // Until this host's first stored-K read settles, no K offered under its S
+  // has been compared with the store, so none of them retires or supersedes
+  // another: the K that settles retires the losers (the key-signal observer).
+  const keysAwaitRead =
+    identity.openAuth !== "pool-bearer" &&
+    firstHostPqRead(identity.hostId, identity.hostPublicKey) !== null;
+  const keyChanges = snapshot.filter(([key, entry]) => {
+    const suite = entry.session.noiseSuite();
+    return (
+      !keysAwaitRead &&
+      key !== currentKey &&
+      identity.hostPqPublicKey !== null &&
+      identity.openAuth !== "pool-bearer" &&
+      entry.identity.openAuth !== "pool-bearer" &&
+      entry.identity.hostId === identity.hostId &&
+      sameHostStaticKey(
+        identity.hostId,
+        entry.identity.hostPublicKey,
+        identity.hostPublicKey,
+      ) &&
+      (entry.identity.hostPqPublicKey !== identity.hostPqPublicKey ||
+        (suite !== null &&
+          suite !==
+            admittedHostKeySuite(
+              identity.hostId,
+              identity.hostPublicKey,
+              identity.hostPqPublicKey,
+            )))
+    );
+  });
+  const parallelToAcquirer = (entry: CacheEntry): boolean =>
+    // Same user, same physical identity AND the same auth context. A key
+    // other than `currentKey` therefore differs ONLY in `authRecovery` - the
+    // deliberate one-shot/durable split, both current, neither superseding
+    // the other.
+    //
+    // Every one of those equalities has to hold for that reasoning to apply.
+    // Two entries from DIFFERENT auth contexts are not parallel: the older
+    // one belongs to a signed-out session whose credential lease is gone.
+    // Leaving it current would reproduce, through the auth dimension,
+    // exactly what supersession fixes for a rotated key -
+    // `hasReadyRemoteSession` matches on `hostId` alone, so the retired
+    // entry would report the host Online and pass its scope gate while the
+    // live context is still dialing or has already failed, and would hold
+    // an obsolete authenticated connection open for the rest of the window.
+    //
+    // A different USER is that same retirement one dimension over. This
+    // process has a single signed-in user at a time, so an entry under
+    // another `userId` was necessarily built by a sign-in that has since
+    // ended - never a live parallel context. `userId` sits in THIS guard
+    // rather than the host skip so the verdict does not ride on the epoch
+    // label alone: even if two contexts' epoch labels ever read equal, the
+    // user mismatch still retires the entry.
+    //
+    // While the first stored-K read is pending, it may also differ in K
+    // alone; see `keysAwaitRead`.
+    entry.identity.userId === identity.userId &&
+    (identity.openAuth === "pool-bearer" ||
+      admittedHostKeyIdentity(
+        identity.hostId,
+        entry.identity.hostPublicKey,
+        entry.identity.hostPqPublicKey,
+      ) ===
+        admittedHostKeyIdentity(
+          identity.hostId,
+          identity.hostPublicKey,
+          identity.hostPqPublicKey,
+        ) ||
+      (keysAwaitRead &&
+        entry.identity.openAuth !== "pool-bearer" &&
+        sameHostStaticKey(
+          identity.hostId,
+          entry.identity.hostPublicKey,
+          identity.hostPublicKey,
+        ))) &&
+    entry.identity.relayAttachUrl === identity.relayAttachUrl &&
+    entry.identity.authEpoch === identity.authEpoch &&
+    entry.identity.openAuth === identity.openAuth;
+  const superseded = snapshot.filter(
+    ([key, entry]) =>
+      key !== currentKey &&
       // A different host: an independent session, and not ours to judge.
-      continue;
-    }
-    if (
-      entry.identity.userId === identity.userId &&
-      entry.identity.hostPublicKey === identity.hostPublicKey &&
-      entry.identity.relayAttachUrl === identity.relayAttachUrl &&
-      entry.identity.authEpoch === identity.authEpoch &&
-      entry.identity.openAuth === identity.openAuth
-    ) {
-      // Same user, same physical identity AND the same auth context.
-      // `key !== currentKey` therefore means it differs ONLY in `authRecovery`
-      // - the deliberate one-shot/durable split, both current, neither
-      // superseding the other.
-      //
-      // Every one of those equalities has to hold for that reasoning to apply.
-      // Two entries from DIFFERENT auth contexts are not parallel: the older
-      // one belongs to a signed-out session whose credential lease is gone.
-      // Leaving it current would reproduce, through the auth dimension,
-      // exactly what supersession fixes for a rotated key -
-      // `hasReadyRemoteSession` matches on `hostId` alone, so the retired
-      // entry would report the host Online and pass its scope gate while the
-      // live context is still dialing or has already failed, and would hold
-      // an obsolete authenticated connection open for the rest of the window.
-      //
-      // A different USER is that same retirement one dimension over. This
-      // process has a single signed-in user at a time, so an entry under
-      // another `userId` was necessarily built by a sign-in that has since
-      // ended - never a live parallel context. `userId` sits in THIS guard
-      // rather than the skip above so the verdict does not ride on the epoch
-      // label alone: even if two contexts' epoch labels ever read equal, the
-      // user mismatch still retires the entry.
-      continue;
-    }
+      entry.identity.hostId === identity.hostId &&
+      !keyChanges.some(([changed]) => changed === key) &&
+      !parallelToAcquirer(entry),
+  );
+  for (const [, entry] of superseded) entry.superseded = true;
+  // A held pool session keeps its legs until its release: it parks on no
+  // relay and dials no grant.
+  withdrawQueuedLegs([
+    ...superseded.filter(
+      ([, entry]) =>
+        entry.identity.openAuth !== "pool-bearer" || entry.refCount === 0,
+    ),
+    ...keyChanges,
+  ]);
+  // A held relay entry stays open for its holder, so a leg of it that has
+  // started but not been admitted is ended too: parked on the old route, it
+  // would keep reporting the host absent. An admitted session keeps its
+  // release.
+  for (const [, entry] of superseded) {
+    if (entry.refCount > 0 && entry.identity.openAuth !== "pool-bearer")
+      entry.session.withdrawUnadmittedLeg?.();
+  }
+  retireEntries(keyChanges);
+  for (const [key, entry] of superseded) {
+    if (entriesByKey.get(key) !== entry) continue;
     // The MARK alone changes this host's answer: a superseded entry stops
     // counting for `hasReadyRemoteSession` whether or not it can be closed
     // yet, so the notify belongs here and not only on the close path below.
     entry.superseded = true;
     notifyReadinessChanged();
     if (entry.refCount > 0) {
-      // Still held. `release` closes it the moment its last consumer lets go.
+      // Other superseded sessions close when their last consumer releases.
       continue;
     }
     if (entry.lingerTimer !== null) {
@@ -744,59 +945,87 @@ function closeSupersededIdentities(
 }
 
 /**
- * THE AUTH BOUNDARY'S SWEEP: force-closes EVERY cached session, including ones
- * a consumer still holds.
+ * Marks a batch about to be superseded or retired, held or lingering, and
+ * withdraws every leg in it still queued for a dial slot, before any of it
+ * closes: a close can free a slot, and the gate hands it on at once, so a
+ * later entry's queued socket would otherwise dial its stale grant.
  *
- * Called when the client's authorization to reach these hosts ends - sign-out,
- * a cross-user transition, a same-user re-sign-in that mints a fresh lease, and
- * a terminal server verdict that demotes a verified session to `unverified`.
- *
- * WHY IT DOES NOT STOP AT `refCount > 0`, which is the one thing to understand
- * here and the thing this function used to get wrong. Everywhere else in this
- * module a held entry is marked {@link CacheEntry.superseded} and left to close
- * at its release - see {@link closeSupersededIdentities}, which still works
- * exactly that way and deliberately so. That rule rests on a premise:
- * release-on-let-go assumes the HOLDER'S OWN LIFECYCLE will end the session
- * soon, which is true of the thing supersession is about - a render rebuilding
- * its transport onto a new identity, already in flight by the time the sweep
- * runs.
- *
- * An authorization boundary breaks that premise in both directions:
- *
- *  - A holder is an OPEN TAB, and it holds its reference for as long as the tab
- *    is open. There is no imminent release to wait for.
- *  - The acquired view's `sendUnary` / `subscribe` delegate straight through to
- *    the shared session, so the mark alone changes only what surfaces that ASK
- *    {@link hasReadyRemoteSession} can see. It changes nothing about what a
- *    bound tab can still SEND, which it does over an already-attached socket
- *    bounded only by the relay's client-leg deadline.
- *
- * Marking a held entry and walking away therefore left the account's data
- * flowing after the act whose entire meaning was that access ends. Closing is
- * the enforcement; the mark is only bookkeeping.
- *
- * NOR IS THE LEASE ENOUGH, which is what the old premise really leaned on
- * ("sign-out releases the credential, so these sessions cannot mint again
- * anyway"). Two holes: an already-attached session does not mint again, and the
- * demotion path deliberately RETAINS the live bearer and `RequestContext` so
- * the local, disk-served plane keeps working - so nothing is released and
- * nothing re-keys, since the cache key's `authEpoch` is the identity of the
- * bearer SOURCE OBJECT, which an in-place rotation does not change.
- * `CreateRemoteTransportOptions.cloudAuthorized` does not cover it either: it
- * is read per ATTACH, so it refuses the next grant and says nothing about a
- * connection that already has one.
- *
- * Closing under a live consumer is not a new state for that consumer to handle:
- * a session-level fatal already closes a session in place beneath every holder,
- * and each holder's later `release()` finds its entry displaced from the map and
- * closes it again idempotently.
- *
- * LOCAL HOST SESSIONS ARE UNTOUCHED, by construction rather than by a filter:
- * this cache holds `RemoteSession`s only, so a sweep of it cannot reach the
- * local plane that `unverified` exists to keep serving.
+ * In two passes. Settling a withdrawn leg tells its streams, whose handlers
+ * may release a view and so close an entry of the batch; the first pass
+ * therefore only dequeues, and runs no listener, so every queued socket of
+ * the batch is gone before any handler runs.
+ */
+function withdrawQueuedLegs(batch: ReadonlyArray<[string, CacheEntry]>): void {
+  for (const [, entry] of batch) {
+    entry.superseded = true;
+    try {
+      entry.session.dequeueUndialedLeg?.();
+    } catch (error) {
+      console.error("[remote-session] dequeuing a leg failed", error);
+    }
+  }
+  for (const [, entry] of batch) {
+    try {
+      entry.session.withdrawUndialedLeg?.();
+    } catch (error) {
+      console.error("[remote-session] withdrawing a queued leg failed", error);
+    }
+  }
+}
+
+function retireEntries(retired: Array<[string, CacheEntry]>): void {
+  for (const [key, entry] of retired) {
+    displacedEntries.delete(entry);
+    entry.superseded = true;
+    entry.keyRetired = true;
+    if (entry.lingerTimer !== null) clearTimeout(entry.lingerTimer);
+    entry.lingerTimer = null;
+    if (entriesByKey.get(key) === entry) entriesByKey.delete(key);
+  }
+  for (const [, entry] of retired) {
+    entry.disposeReadinessWiring();
+  }
+  withdrawQueuedLegs(retired);
+  for (const [, entry] of retired) {
+    try {
+      entry.session.close();
+    } catch (error) {
+      console.error("[remote-session] closing retired session failed", error);
+    }
+  }
+  if (retired.length > 0) notifyReadinessChanged();
+}
+
+// A K this process now holds retires every session for that `(hostId, S)`
+// built without it, keyless or on another K; a conflict retires them all.
+// Held views are closed too: none of them may dial again.
+observeHostPqKeySignals((signal) => {
+  retireEntries(
+    retirableEntries().filter(
+      ([, entry]) =>
+        entry.identity.openAuth !== "pool-bearer" &&
+        entry.identity.hostId === signal.hostId &&
+        sameHostStaticKey(
+          signal.hostId,
+          entry.identity.hostPublicKey,
+          signal.publicKey,
+        ) &&
+        (signal.kind === "conflict" ||
+          entry.identity.hostPqPublicKey !== signal.pqPublicKey),
+    ),
+  );
+});
+
+/**
+ * Retires every remote session when the authorization context ends. A held
+ * tab can otherwise continue sending on an attached socket indefinitely;
+ * marking it superseded or waiting for its credential lease does not close it.
+ * The cache contains remote sessions only, so local host access is unaffected.
  */
 export function retireAllRemoteSessions(): void {
-  for (const [key, entry] of [...entriesByKey]) {
+  const retired = retirableEntries();
+  withdrawQueuedLegs(retired);
+  for (const [key, entry] of retired) {
     retireEntry(key, entry);
   }
 }
@@ -804,8 +1033,8 @@ export function retireAllRemoteSessions(): void {
 /**
  * {@link retireAllRemoteSessions} for one authorization boundary in a process
  * that holds sessions for one account at a time: every entry NOT opened for
- * `userId` is retired - held or lingering in its keep-warm - and `userId`'s
- * own are left alone. `null` retires them all.
+ * `userId` is retired - held, displaced while held, or lingering in its
+ * keep-warm - and `userId`'s own are left alone. `null` retires them all.
  *
  * The keep-warm linger is the reason a process needs this at sign-out even
  * when every consumer has already let go: a released entry stays connected
@@ -818,13 +1047,14 @@ export function retireAllRemoteSessions(): void {
 export function retireRemoteSessionsExcept(
   userId: string | null,
 ): readonly string[] {
-  const retiredHostIds: string[] = [];
-  for (const [key, entry] of [...entriesByKey]) {
-    if (userId !== null && entry.identity.userId === userId) continue;
-    retiredHostIds.push(entry.identity.hostId);
+  const retired = retirableEntries().filter(
+    ([, entry]) => userId === null || entry.identity.userId !== userId,
+  );
+  withdrawQueuedLegs(retired);
+  for (const [key, entry] of retired) {
     retireEntry(key, entry);
   }
-  return retiredHostIds;
+  return retired.map(([, entry]) => entry.identity.hostId);
 }
 
 function retireEntry(key: string, entry: CacheEntry): void {
@@ -840,8 +1070,10 @@ function retireEntry(key: string, entry: CacheEntry): void {
   // Delete BEFORE closing, exactly as `closeSupersededIdentities` does:
   // `close()` fires `onClosed` listeners synchronously, and a listener that
   // re-enters `acquireRemoteSession` for this key must take a clean miss
-  // rather than adopt the corpse this loop is in the middle of retiring.
-  entriesByKey.delete(key);
+  // rather than adopt the corpse this loop is in the middle of retiring. A
+  // displaced entry's key already names its successor, which stays.
+  if (entriesByKey.get(key) === entry) entriesByKey.delete(key);
+  displacedEntries.delete(entry);
   entry.disposeReadinessWiring();
   entry.session.close();
   notifyReadinessChanged();
@@ -973,6 +1205,7 @@ export function hasReadyRemoteSession(hostId: string): boolean {
     if (
       entry.identity.hostId === hostId &&
       !entry.superseded &&
+      suiteMatchesIdentity(entry) &&
       entry.session.isReady()
     ) {
       return true;
@@ -998,6 +1231,7 @@ export function readyRemoteSessionServes(
       entry.identity.hostId === hostId &&
       entry.identity.userId === userId &&
       !entry.superseded &&
+      suiteMatchesIdentity(entry) &&
       entry.session.isReady() &&
       methods.every(
         (method) => entry.session.getMethodSupport(method) === "supported",
@@ -1012,7 +1246,8 @@ export function readyRemoteSessionServes(
 /** Read the exact pool identity a new acquire would use, without dialing. */
 export function readReadyPoolSessionHandshake(identity: RemoteSessionIdentity) {
   const entry = entriesByKey.get(remoteSessionCacheKey(identity));
-  if (entry === undefined || entry.superseded) return null;
+  if (entry === undefined || entry.superseded || !suiteMatchesIdentity(entry))
+    return null;
   return entry.session.getReadyPoolStreamHandshake?.() ?? null;
 }
 
@@ -1240,6 +1475,7 @@ function findBorrowableEntry(hostId: string): CacheEntry | null {
       entry.lingerTimer === null &&
       entry.refCount > 0 &&
       !entry.session.isClosed() &&
+      suiteMatchesIdentity(entry) &&
       entry.session.isReady()
     ) {
       return entry;

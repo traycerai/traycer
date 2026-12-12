@@ -224,7 +224,10 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 // reaction to one of the person's messages. No reader floor, for 1.19's
 // reason. A person's own reaction is a user row whose content is one
 // `personReaction` node, which every reader already keeps.
-export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 20 } as const;
+// 1.21 carries the request stamp (`request`) on a tool call, an approval and
+// a file change block, and the `request.*` chat-event types. No reader floor: an
+// older reader keeps the raw block and event and re-emits them verbatim.
+export const CHAT_SYNC_SCHEMA_VERSION = { major: 1, minor: 21 } as const;
 
 export type ChatSyncSchemaVersion = typeof CHAT_SYNC_SCHEMA_VERSION;
 

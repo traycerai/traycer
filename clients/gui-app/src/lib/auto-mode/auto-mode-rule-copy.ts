@@ -8,6 +8,7 @@
  */
 import type { AutoJudgeTier } from "@traycer/protocol/host/auto-mode/contracts";
 import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
+import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
 
 /**
  * A word that is only title-cased: "Push" or "A", not "API", "GitHub" or
@@ -61,8 +62,10 @@ export function autoJudgeTierLine(tier: AutoJudgeTier | null): string | null {
       return "Sent to you because you didn't ask for this exact action.";
     case "hard":
       return "Always sent to you.";
+    // The rule's chip beside the line already says one of the person's
+    // rules sent it.
     case "policy":
-      return "Sent to you by one of your rules.";
+      return null;
     case "unsure":
       return "The judge wasn't sure.";
     case null:
@@ -219,6 +222,23 @@ export function autoModeRuleDraftText(input: {
   if (workspace.branch !== null) text = `${text} on branch ${workspace.branch}`;
   if (workspace.remote !== null) text = `In ${workspace.remote}: ${text}`;
   return text;
+}
+
+/**
+ * Settings opened on the Rules tab with the drafted "allow" rule
+ * ({@link autoModeRuleDraftText}) for an action the judge sent to a person.
+ */
+export function allowRuleDraftSettings(input: {
+  readonly ruleName: string;
+  readonly action: string;
+  readonly workspace: AutoModeRuleDraftWorkspace;
+}): TabHostSettingsOpts {
+  return {
+    section: "permissions",
+    tab: "rules",
+    draft: { section: "allow", text: autoModeRuleDraftText(input) },
+    resetToGeneral: false,
+  };
 }
 
 function collapseWhitespace(text: string): string {

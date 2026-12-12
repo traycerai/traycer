@@ -9,9 +9,11 @@ import {
 import {
   openChatEventSchema,
   openChatEventSchemaPreProviderSelection,
+  openChatEventSchemaPreRequest,
   openMessageSchema,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
+  openMessageSchemaPreRequest,
   openMessageSchemaPrePersonReaction,
   openMessageSchemaPreSandboxSetupProposal,
   openMessageSchemaPreSandbox,
@@ -823,7 +825,7 @@ export const chatTranscriptWindowSchemaPreProviderSelection = lazySchema(() =>
     rowContext: z.record(z.string(), transcriptRowContextSchema).optional(),
   }),
 );
-/** Provider dispatch provenance first rides chat.subscribe@1.44. */
+/** The live tail: rows with the `chat.subscribe@1.54` request stamp. */
 export const chatTranscriptWindowSchema = lazySchema(() =>
   chatTranscriptWindowSchemaPreProviderSelection.extend({
     messages: z.array(messageSchema),
@@ -893,7 +895,7 @@ export const openChatTranscriptWindowSchemaPreFeedbackDraft = lazySchema(() =>
 export const openChatTranscriptWindowSchemaPreFeedbackOrigin = lazySchema(() =>
   openChatTranscriptWindowSchemaPreProviderSelection.extend({
     messages: z.array(openMessageSchemaPreFeedbackOrigin),
-    events: z.array(openChatEventSchema),
+    events: z.array(openChatEventSchemaPreRequest),
   }),
 );
 /**
@@ -933,10 +935,17 @@ export const openChatTranscriptWindowSchemaPrePersonReaction = lazySchema(() =>
     messages: z.array(openMessageSchemaPrePersonReaction),
   }),
 );
-/** The live tail: `chat.subscribe@1.53` adds the bot's reaction stamp on a tool call. */
-export const openChatTranscriptWindowSchema = lazySchema(() =>
+/** The tail `chat.subscribe@1.53` ships: the bot's reaction stamp on a tool call, and no request stamp. */
+export const openChatTranscriptWindowSchemaPreRequest = lazySchema(() =>
   openChatTranscriptWindowSchemaPreQuotedPerson.extend({
+    messages: z.array(openMessageSchemaPreRequest),
+  }),
+);
+/** The live tail: `chat.subscribe@1.54` adds the request stamp and the `request.*` events. */
+export const openChatTranscriptWindowSchema = lazySchema(() =>
+  openChatTranscriptWindowSchemaPreRequest.extend({
     messages: z.array(openMessageSchema),
+    events: z.array(openChatEventSchema),
   }),
 );
 export type OpenChatTranscriptWindow = z.infer<
@@ -1301,7 +1310,7 @@ export const chatRangeResponseSchemaPreProviderSelection = lazySchema(() =>
     truncatedAtOrdinal: z.number().int().nonnegative().optional(),
   }),
 );
-/** Provider dispatch provenance first rides chat.subscribe@1.44. */
+/** The live range response: rows with the `chat.subscribe@1.54` request stamp. */
 export const chatRangeResponseSchema = lazySchema(() =>
   chatRangeResponseSchemaPreProviderSelection.extend({
     messages: z.array(messageSchema),
@@ -1388,7 +1397,7 @@ export const openChatRangeResponseSchemaPreProviderSelection = lazySchema(() =>
 export const openChatRangeResponseSchemaPreFeedbackOrigin = lazySchema(() =>
   openChatRangeResponseSchemaPreProviderSelection.extend({
     messages: z.array(openMessageSchemaPreFeedbackOrigin),
-    events: z.array(openChatEventSchema),
+    events: z.array(openChatEventSchemaPreRequest),
   }),
 );
 /**
@@ -1428,10 +1437,17 @@ export const openChatRangeResponseSchemaPrePersonReaction = lazySchema(() =>
     messages: z.array(openMessageSchemaPrePersonReaction),
   }),
 );
-/** The live range response: `chat.subscribe@1.53` adds the bot's reaction stamp on a tool call. */
-export const openChatRangeResponseSchema = lazySchema(() =>
+/** The range response `chat.subscribe@1.53` ships: the bot's reaction stamp on a tool call, and no request stamp. */
+export const openChatRangeResponseSchemaPreRequest = lazySchema(() =>
   openChatRangeResponseSchemaPreQuotedPerson.extend({
+    messages: z.array(openMessageSchemaPreRequest),
+  }),
+);
+/** The live range response: `chat.subscribe@1.54` adds the request stamp and the `request.*` events. */
+export const openChatRangeResponseSchema = lazySchema(() =>
+  openChatRangeResponseSchemaPreRequest.extend({
     messages: z.array(openMessageSchema),
+    events: z.array(openChatEventSchema),
   }),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;

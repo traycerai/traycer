@@ -36,6 +36,8 @@ const PRIVATE_COLLECTION_DECISIONS = {
   handoffCaptureRoots:
     "temporary post-disposal custody until async draft handoff settles",
   surfaceVisibility: "one scalar per mounted surface in the fixed store charge",
+  attendingSurfaces:
+    "one id per mounted surface attending the chat; removed when it unmounts",
   stagingRevisionByRestoredAction:
     "scalar sidecar bounded by outstanding restore actions",
   hydrationRequestMarks: "at most eight outstanding range requests",

@@ -90,8 +90,13 @@ export interface CanvasFrameEvents {
     panel: CanvasPanelControls,
   ) => ReactNode;
   readonly renderCommentDraft?: () => ReactNode;
-  /** The independent commenting-mode control. */
-  readonly renderToolbarControls?: () => ReactNode;
+  /**
+   * The independent commenting-mode control, for the canvas or for the board
+   * a full screen header shows.
+   */
+  readonly renderToolbarControls?: (
+    fullscreenBoard: string | null,
+  ) => ReactNode;
 }
 const NO_PERMISSIONS = [] as const;
 const noop = (): void => undefined;

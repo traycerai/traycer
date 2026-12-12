@@ -26,6 +26,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -955,9 +956,21 @@ export const ChatTimeline = memo(function ChatTimeline({
           className={cn(
             // The Legend List node is the sole scroll owner. It deliberately uses
             // the app-wide thin, transparent-track scrollbar theme from index.css.
-            "h-full overflow-x-hidden overflow-y-auto overscroll-y-contain [overflow-anchor:none]",
+            // Its gutter is always reserved, and the lower surfaces overlay
+            // reserves the same one, so the transcript's column and the message
+            // box's share both edges whether or not the transcript scrolls.
+            "h-full overflow-x-hidden overflow-y-auto overscroll-y-contain [overflow-anchor:none] [scrollbar-gutter:stable]",
+            // The message box overlays the list's foot. A scroll that brings
+            // something into view (a jump to a card, a focused control)
+            // stops above it rather than under it.
+            "scroll-pb-(--transcript-end-inset)",
             className,
           )}
+          style={
+            {
+              "--transcript-end-inset": `${contentInsetEndAdjustment}px`,
+            } as CSSProperties
+          }
           {...TRANSCRIPT_LAYOUT_PASSIVE}
           ListHeaderComponent={
             alignAtEnd ? CHAT_TIMELINE_LIST_HEADER : listHeader
@@ -1214,8 +1227,10 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
       data-row-key={rowKey}
       data-navigation-highlighted={highlightRow ? "true" : undefined}
       className={cn(
-        "mx-auto w-full rounded-lg transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
-        "px-6",
+        // The message box's column, as a bot's row has it: the reading width
+        // caps the content box inside the box's own 1rem gutter, so the
+        // transcript and the message box share both edges at any width.
+        "mx-auto box-content w-[calc(100%-2rem)] rounded-lg px-4 transition-[background-color,box-shadow] duration-300 [contain:layout_paint_style] [.traycer-panel-resizing_&:not([data-panel-resize-visible])]:[content-visibility:hidden]",
         // The gap BELOW a row, which a split turn's inner boundaries must not
         // have: each part's own `py-1` meets its neighbour's for exactly the
         // `gap-2` the turn has between items when it is drawn whole.

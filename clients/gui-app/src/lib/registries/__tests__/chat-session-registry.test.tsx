@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import {
   afterAll,
   afterEach,
@@ -366,6 +367,7 @@ function ownableTeamSandbox(): RemoteHostDirectoryEntry {
 
 function remoteTarget(publicKey: string): RemoteHostDirectoryEntry {
   return {
+    ...keylessDirectoryPq,
     hostId: REMOTE_HOST_ID,
     label: REMOTE_HOST_ID,
     kind: "remote",
@@ -1317,6 +1319,7 @@ const PROBE_NAMES = [
   "interviewSettlementActionsProtocolSupported",
   "autoPermissionModeProtocolSupported",
   "ultracodeProtocolSupported",
+  "requestsProtocolSupported",
   "queuePauseReasonProtocolSupported",
   "managedCommandsOpenOnlyProtocolSupported",
   "queuedSteerRestartConfirmationSupported",
@@ -1344,6 +1347,7 @@ const STORE_READS: Record<
   autoPermissionModeProtocolSupported: (s) =>
     s.autoPermissionModeProtocolSupported,
   ultracodeProtocolSupported: (s) => s.ultracodeProtocolSupported,
+  requestsProtocolSupported: (s) => s.requestsProtocolSupported,
   queuePauseReasonProtocolSupported: (s) => s.queuePauseReasonProtocolSupported,
   managedCommandsOpenOnlyProtocolSupported: (s) => s.managedCommandsOpenOnly,
   queuedSteerRestartConfirmationSupported: (s) =>

@@ -295,13 +295,14 @@ describe("taskSearchResults", () => {
   });
 
   it("matches teammate bot and thread titles without manufacturing message hits", () => {
+    const ownWords = messages("user", "own-bot");
     const result = setup(
       [bot("own-bot", { title: "Teammate phrase" })],
       [],
       [teammateBot()],
     )("teammate", {
       ...titlesOnly(false),
-      ownWords: messages("user", "own-bot"),
+      ownWords,
     });
 
     expect(
@@ -314,10 +315,10 @@ describe("taskSearchResults", () => {
       [
         "own-bot",
         "bot",
-        expect.objectContaining({
+        {
           source: "own-words",
-          match: expect.objectContaining({ chatId: "own-bot" }),
-        }),
+          match: ownWords[0],
+        },
       ],
       ["task-search:teammate:teammate-bot", "teammate-bot", null],
       [

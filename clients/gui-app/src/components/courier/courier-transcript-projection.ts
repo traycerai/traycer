@@ -1,7 +1,11 @@
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
+import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
+import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
+import { isRepeatWaitingOnRequest } from "@/lib/chat/denied-command-attempts";
 import type {
+  ApprovalSegment,
   ChatMessage,
   InterviewSegment,
   MessageSegment,
@@ -26,7 +30,8 @@ export interface CourierTranscriptInput {
  * agent's own prose.
  *
  * Kept:
- * - the person's own messages, as written;
+ * - the person's own messages, as written, and their answers to the agent's
+ *   requests (the message Traycer delivered each answer in);
  * - each send the agent or one of its subagents addressed to the person that
  *   finished cleanly, as a text segment under the send's own segment id;
  * - artifact cards and tool calls stamped with an artifact, including the
@@ -35,9 +40,14 @@ export interface CourierTranscriptInput {
  * - the settled routing card (its error and the notice it absorbs), the error
  *   a failed turn ended on, and the error row a failed send's notification
  *   points at;
- * - a decided approval, as its own segment, for its settled card;
+ * - the host's unchecked-command warning;
+ * - a decided approval, as its own segment, for its settled card, except a
+ *   repeat that only waits on a request another card carries;
  * - a question the person answered or skipped, as its own segment, for its
- *   settled card.
+ *   settled card;
+ * - a tool call stamped with a request (a question raised for the person),
+ *   and a file change stamped with one (an edit's permission), open or
+ *   settled, drawn by the request card.
  *
  * Dropped: everything else, including every plain text the agent wrote,
  * reasoning, subagent cards, every other tool call, a question or an approval
@@ -113,7 +123,12 @@ function projectRow(
   row: ChatMessage,
   decision: RowDecision,
 ): ChatMessage | null {
-  if (row.role === "user") return row.agentSenderInfo === null ? row : null;
+  if (row.role === "user") {
+    return row.agentSenderInfo === null ||
+      requestIdOfAnswerMessage(row.id) !== null
+      ? row
+      : null;
+  }
   if (row.role !== "assistant") return null;
   const segments = row.segments.flatMap((segment) =>
     projectSegment(segment, row),
@@ -169,21 +184,41 @@ function projectSegment(
     case "interview":
       return isSettledQuestion(segment) ? [segment] : [];
     case "approval":
-      return segment.decision === null ? [] : [segment];
+      return isDecidedApproval(segment) ? [segment] : [];
+    case "file_change":
+      return segment.request === undefined ? [] : [segment];
     case "error":
       return isSettledCardPart(row, segment.id) || isShownError(row, segment.id)
         ? [segment]
         : [];
     case "provider_notice":
-      return isSettledCardPart(row, segment.id) ? [segment] : [];
+      return isShownNotice(row, segment.id) ? [segment] : [];
     default:
       return [];
   }
 }
 
+/**
+ * The host's shell-gate warning that a command ran unchecked
+ * (`shellGateUncheckedNotice`, block id `shell-gate-unchecked:<callId>`). A
+ * safety warning, so it stays in the bot layout like a request card.
+ */
+function isShownNotice(row: ChatMessage, segmentId: string): boolean {
+  return (
+    isSettledCardPart(row, segmentId) || isUncheckedCommandNotice(segmentId)
+  );
+}
+
+/** Decided, and not a repeat that only waits on another card's request. */
+function isDecidedApproval(segment: ApprovalSegment): boolean {
+  return segment.decision !== null && !isRepeatWaitingOnRequest(segment);
+}
+
 function projectToolSegment(
   segment: ToolSegment,
 ): ReadonlyArray<MessageSegment> {
+  // A question the agent raised for the person, open or settled: its own card.
+  if (segment.request !== undefined) return [segment];
   const send = segment.agentMessageSend;
   if (send?.receiverAgentId === COURIER_PERSON_RECIPIENT) {
     return finishedCleanly(segment)

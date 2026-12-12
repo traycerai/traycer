@@ -1,3 +1,4 @@
+import { keylessSessionPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -43,6 +44,7 @@ function fakeSession(): FakeSession {
     start: vi.fn(),
     isClosed: () => false,
     isReady: () => true,
+    noiseSuite: () => 1,
     // Structural member: this fake models readiness, never silence.
     isSilentFor: () => false,
     sendUnary: ((method: string) => {
@@ -95,9 +97,10 @@ const FLEET_TEST_POLICY: RemoteSessionAcquirePolicy = {
 
 function remoteIdentity(hostId: string): RemoteSessionIdentity {
   return {
+    ...keylessSessionPq,
     hostId,
     userId: "user-1",
-    hostPublicKey: `pubkey-${hostId}`,
+    hostPublicKey: "11".repeat(32),
     relayAttachUrl: `wss://relay.test/attach-${hostId}`,
     authRecovery: "revalidate",
     authEpoch: "lease-1",

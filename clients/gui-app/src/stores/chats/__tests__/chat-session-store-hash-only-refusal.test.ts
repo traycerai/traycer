@@ -394,6 +394,7 @@ function emitOwnerSnapshot(
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -1838,6 +1839,7 @@ describe("chat session store - hash-only refusal (T5)", () => {
           pendingApprovals: state.pendingApprovals,
           pendingFileEditApprovals: state.pendingFileEditApprovals,
           pendingInterviews: state.pendingInterviews,
+          pendingRequests: state.pendingRequests,
           backgroundItems: state.backgroundItems,
           managedCommands: state.managedCommands,
         }) +

@@ -11,6 +11,9 @@ import { useRegionShown } from "@/lib/layout-overrides";
 import { useRegionGhost } from "@/components/layout-editor/use-layout-region";
 import { BrowserSessionRow } from "./segments/browser-session-row";
 import { StampedSandboxSetupProposal } from "@/components/sandbox-setup/stamped-sandbox-setup-proposal";
+import { RequestPermissionCard } from "./segments/request-permission-card";
+import { RequestQuestionCard } from "./segments/request-question-card";
+import { RequestSecretCard } from "./segments/request-secret-card";
 import { chatFindSegmentUnitId } from "@/components/chat/chat-find";
 import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
 import { useTranscriptQueuePauseReasonSupport } from "@/components/chat/use-transcript-queue-pause-reason-support";
@@ -93,14 +96,16 @@ import {
 import {
   CourierBubbleActions,
   CourierBubbleLine,
-  useCopyTextEntry,
 } from "@/components/courier/courier-bubble-actions";
+import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
 import type { ChatMessageForkAction } from "./chat-message";
 import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery-retry-action";
 import { ActivityGroupSegment } from "./segments/activity-group-segment";
-import { ResolvedApprovalSegment } from "./segments/approval-segment";
+import { DecidedApprovalLine } from "./segments/approval-segment";
+import { isUncheckedCommandNotice } from "./segments/unchecked-command-notice";
+import { UncheckedCommandLine } from "./segments/unchecked-command-line";
 import { ArtifactCardSegment } from "./segments/artifact-card-segment";
 import { CommandSegment } from "./segments/command-segment";
 import { CompactionSegment } from "./segments/compaction-segment";
@@ -327,11 +332,22 @@ function turnPartView(
   };
 }
 
-/** A bot's conversation stacks a turn's bubbles and cards 8px apart. */
+/**
+ * A bot's conversation stacks a turn's bubbles and cards 8px apart. Every item
+ * spans the column, as the message box does; a bubble keeps to its side
+ * inside its own row.
+ */
+/**
+ * A run of history rows (settled requests, activity groups) reads as one
+ * list: two such rows side by side sit 2px apart, not the turn's gap.
+ */
+const HISTORY_RUN =
+  "[&>:is([data-activity-group],:has(>[data-request-line]))+:is([data-activity-group],:has(>[data-request-line]))]:-mt-1.5";
+
 function assistantTurnClassName(courierSkin: boolean): string {
   return courierSkin
-    ? "flex w-full max-w-none flex-col items-start gap-2 @container"
-    : "flex w-full max-w-none flex-col gap-2 py-1 @container";
+    ? cn("flex w-full max-w-none flex-col gap-2 @container", HISTORY_RUN)
+    : cn("flex w-full max-w-none flex-col gap-2 py-1 @container", HISTORY_RUN);
 }
 
 export function AssistantMessageBody({
@@ -1706,25 +1722,31 @@ export interface AssistantSegmentProps {
 }
 
 function ApprovalSegmentCard({
-  findUnitId,
   segment,
 }: {
-  findUnitId: string;
   segment: Extract<MessageSegment, { kind: "approval" }>;
 }) {
+  if (segment.request !== undefined) {
+    return (
+      <RequestPermissionCard
+        subject={{ kind: "tool", segment }}
+        stamp={segment.request}
+        forChild={null}
+      />
+    );
+  }
   // Pending approvals are routed to the composer-slot queue by the timeline
   // builder; this is reached only for resolved decisions.
   if (segment.decision === null) return null;
   return (
-    <ResolvedApprovalSegment
+    <DecidedApprovalLine
       toolName={segment.toolName}
       description={segment.description}
       inputSummary={segment.inputSummary}
       inputDetail={segment.inputDetail}
       decision={segment.decision}
-      variant="card"
-      headerFindUnitId={findUnitId}
       initiallyOpen={false}
+      findUnitId={chatFindSegmentUnitId(segment.id)}
     />
   );
 }
@@ -1828,6 +1850,21 @@ export function AssistantSegment({
             findUnitId={findUnitId}
           />
         );
+      if (segment.request !== undefined && segment.request.secret !== null)
+        return (
+          <RequestSecretCard
+            stamp={segment.request}
+            secret={segment.request.secret}
+            askedAt={segment.startedAt}
+          />
+        );
+      if (segment.request !== undefined)
+        return (
+          <RequestQuestionCard
+            stamp={segment.request}
+            askedAt={segment.startedAt}
+          />
+        );
       const isBackgroundRunning = backgroundToolBlockIds.has(segment.id);
       return (
         <ToolSegment
@@ -1861,6 +1898,18 @@ export function AssistantSegment({
       );
     }
     case "file_change":
+      if (segment.request !== undefined)
+        return (
+          <RequestPermissionCard
+            subject={{
+              kind: "fileEdit",
+              paths: segment.request.paths,
+              operation: segment.operation,
+            }}
+            stamp={segment.request.stamp}
+            forChild={null}
+          />
+        );
       return (
         <FileChangeSegment
           segment={segment}
@@ -1922,7 +1971,7 @@ export function AssistantSegment({
         />
       );
     case "approval":
-      return <ApprovalSegmentCard segment={segment} findUnitId={findUnitId} />;
+      return <ApprovalSegmentCard segment={segment} />;
     case "artifact_operation":
       return (
         <ArtifactCardSegment
@@ -1969,6 +2018,9 @@ export function AssistantSegment({
         />
       );
     case "provider_notice":
+      if (isUncheckedCommandNotice(segment.id)) {
+        return <UncheckedCommandLine message={segment.message} />;
+      }
       // Every notice kind is the one hairline divider, `fallback_wait_resumed`
       // included (clutter cuts, 2026-09-27): "Resumed on Surya 2 after the
       // limit reset" reads the way the applied notice does, with its details

@@ -317,7 +317,11 @@ function EpicTabExistenceProbe(props: { readonly run: ReconcileSeed }) {
         // per-run freshness now - the old separate attempt counter is gone.
         cacheKeyIdentity: props.run.identity,
       }),
-      enabled: true,
+      // Asked only once cloud absence names an epic. An empty or still-loading
+      // absence set has nothing to exempt, and the apply below still waits
+      // for both answers before it closes anything.
+      enabled:
+        confirmedAbsentEpicIds !== null && confirmedAbsentEpicIds.size > 0,
     })),
     combine: (
       results: ReadonlyArray<UseQueryResult<ListTasksResponse>>,

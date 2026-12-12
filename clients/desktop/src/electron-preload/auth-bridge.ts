@@ -1,8 +1,4 @@
 import { invokeRunnerHost } from "./runner-host-invoke";
-import type {
-  RendererAccountRetirement,
-  RendererAccountRetirementStatus,
-} from "@traycer-clients/shared/auth/account-retirement";
 import {
   type SandboxSetupBuildCalls,
   type SandboxSetupBuildReturn,
@@ -856,25 +852,10 @@ export interface AuthSessionBridgeSurface {
   ): Disposable;
   onPresentation(handler: Listener<DesktopAuthPresentation>): Disposable;
   onAccountRetired(handler: Listener<DesktopAccountRetirement>): Disposable;
-  readAccountRetirements(): Promise<
-    readonly RendererAccountRetirementStatus[] | null
-  >;
-  acknowledgeAccountRetirements(
-    receipts: readonly RendererAccountRetirement[],
-  ): Promise<void>;
 }
 
 export function buildAuthSessionBridge(): AuthSessionBridgeSurface {
   return {
-    readAccountRetirements: () =>
-      invokeRunnerHost<readonly RendererAccountRetirementStatus[] | null>(
-        RunnerHostInvoke.authSessionReadAccountRetirements,
-      ),
-    acknowledgeAccountRetirements: (receipts) =>
-      invokeRunnerHost<void>(
-        RunnerHostInvoke.authSessionAcknowledgeAccountRetirements,
-        receipts,
-      ),
     restoreLocal: (expected) =>
       invokeRunnerHost(
         RunnerHostInvoke.authSessionRestoreLocal,

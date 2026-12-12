@@ -120,15 +120,25 @@ function press(target: Element, view: Window & typeof globalThis): void {
 }
 
 describe("<CanvasArtifactEditor /> pressed", () => {
-  it("takes the focus and has the canvas page let go, for a press on its canvas", () => {
+  // The page lets go of what it held to the box pressed in, whose keys reach
+  // the editor's listeners; focusing the page's window alone would leave them
+  // on a board's frame.
+  it("takes the focus and leaves the canvas page's on the box pressed in, for a press on its canvas", () => {
     const { view, pane } = mountEditor();
-    // jsdom has no window focus of its own.
-    const letGo = vi.spyOn(view, "focus").mockImplementation(() => undefined);
+    const box = pane.closest<HTMLElement>("[tabindex='-1']");
+    if (box === null) throw new Error("no box around the canvas pane");
+    // Shown, as the layer does once it is measured: a hidden box takes no focus.
+    box.style.display = "block";
+    const held = view.document.createElement("button");
+    pane.append(held);
+    held.focus();
+    expect(view.document.activeElement).toBe(held);
 
     press(pane, view);
 
-    expect(document.activeElement).toBe(surface());
-    expect(letGo).toHaveBeenCalledTimes(1);
+    // The app's own focus then names the frame hosting the page in jsdom, so
+    // it is the page's focus that shows where the keyboard went.
+    expect(view.document.activeElement).toBe(box);
   });
 
   it("takes the focus alone where the canvas is in the app's page", () => {

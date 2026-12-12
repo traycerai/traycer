@@ -25,10 +25,10 @@ import type {
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 
 /**
- * The six whole-set snapshot slices the windowed (and legacy) chat snapshot
+ * The whole-set snapshot slices the windowed (and legacy) chat snapshot
  * copies wholesale. Charged, not bounded: truncating queue / approvals /
- * interviews / background / commands would drop in-flight work the user can
- * see. The accountant's job is to see them; shrinking their *content* is out
+ * interviews / requests / background / commands would drop in-flight work
+ * the user can see. The accountant's job is to see them; shrinking their *content* is out
  * of scope.
  */
 export interface ChatWholeSetSlices {
@@ -36,6 +36,7 @@ export interface ChatWholeSetSlices {
   readonly pendingApprovals: unknown;
   readonly pendingFileEditApprovals: unknown;
   readonly pendingInterviews: unknown;
+  readonly pendingRequests: unknown;
   readonly backgroundItems: unknown;
   readonly managedCommands: unknown;
 }
@@ -116,6 +117,7 @@ export function chatWholeSetSliceBytes(slices: ChatWholeSetSlices): number {
     sliceBytes(slices.pendingApprovals) +
     sliceBytes(slices.pendingFileEditApprovals) +
     sliceBytes(slices.pendingInterviews) +
+    sliceBytes(slices.pendingRequests) +
     sliceBytes(slices.backgroundItems) +
     sliceBytes(slices.managedCommands)
   );
@@ -126,7 +128,7 @@ export function chatWholeSetSliceBytes(slices: ChatWholeSetSlices): number {
  *
  * Every transcript publish re-settles the session's charge, and most publishes
  * move none of these slices - a skeleton chunk, an index echo, a range answer.
- * Re-serializing all six each time was a `JSON.stringify` of the whole managed
+ * Re-serializing every slice each time was a `JSON.stringify` of the whole managed
  * command list (hundreds of entries on a long chat) per publish, producing a
  * throwaway string only to measure it.
  *

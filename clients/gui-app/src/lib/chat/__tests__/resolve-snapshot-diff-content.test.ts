@@ -43,6 +43,7 @@ function fileChangeBlock(args: {
     additions: 1,
     deletions: 1,
     reason: "snapshot",
+    request: null,
     status: "completed",
     timestamp: 1,
   };

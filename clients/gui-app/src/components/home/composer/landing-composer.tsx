@@ -824,6 +824,7 @@ function ComputerLandingComposer(
   useComposerPickerItems({
     pickerStore,
     hostClient,
+    settingsPending: false,
     harnessId,
     profileId,
     mentionRoots,

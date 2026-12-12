@@ -1,3 +1,4 @@
+import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   hostListItemToDirectoryEntry,
   type RemoteHostFetcher,
@@ -95,7 +96,18 @@ export function buildDefaultRemoteFetcher(
         if (era.identity === null) return { kind: "signed-out" };
         return awaitingVerdict ? { kind: "not-asked" } : { kind: "failed" };
       }
-      const entries = response.hosts.map((item) =>
+      const current = (): boolean => {
+        const live = auth.currentAuthEra();
+        return (
+          live.identity === era.identity &&
+          live.credentialGeneration === era.credentialGeneration
+        );
+      };
+      const pinned = await applyHostKeyPinsGuarded(response.hosts, current);
+      if (!current()) throw new SupersededAuthEraError();
+      pinned.notify();
+      if (!current()) throw new SupersededAuthEraError();
+      const entries = pinned.hosts.map((item) =>
         hostListItemToDirectoryEntry(item, runnerHost.relayBaseUrl),
       );
       // Asked of THIS response object, the one the person is about to see:

@@ -332,6 +332,9 @@ describe("TaskPanelBotsTab task search", () => {
     const heard = vi.fn<(key: string) => void>();
     render(
       <div
+        role="toolbar"
+        aria-label="Panel host"
+        tabIndex={-1}
         onKeyDown={(event) => {
           heard(event.key);
         }}

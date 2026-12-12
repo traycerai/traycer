@@ -65,6 +65,10 @@ vi.mock("../../browser-sessions/browser-sessions-transport", async () => {
         | null,
     ): string | null =>
       entry === null ? null : JSON.stringify([entry.kind, entry.hostId]),
+    // One entry never changes here, so its route never does either.
+    browserSessionsTransportKey: (
+      entry: import("@traycer-clients/shared/host-client/host-directory").HostDirectoryEntry,
+    ): string => entry.hostId,
     createBrowserSessionsHostDirectory: () => ({
       peek: () => LOCAL_HOST_ENTRY,
       subscribe: () => (): void => undefined,
