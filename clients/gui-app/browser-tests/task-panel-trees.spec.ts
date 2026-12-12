@@ -47,6 +47,20 @@ async function openTree(
     ),
   ).toBeVisible();
   await nextFrames(page, 4);
+  if (view === "artifacts") {
+    await unfold(page, PLAN, TICKET);
+    await unfold(page, TICKET, SUB);
+  } else {
+    await unfold(page, BOT, WORKER);
+    await unfold(page, BOT_DOCS, WORKER_DOCS);
+  }
+}
+
+/** Unfolds `id` when the tree draws it folded, so its children show. */
+async function unfold(page: Page, id: string, child: string): Promise<void> {
+  if ((await row(page, child).count()) > 0) return;
+  await chevronOf(page, id).tap();
+  await expect(row(page, child)).toBeVisible();
 }
 
 function row(page: Page, id: string): Locator {

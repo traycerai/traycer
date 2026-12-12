@@ -29,7 +29,11 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+import type {
+  ArtifactProjection,
+  TreeNode,
+  TreeSlice,
+} from "@/stores/epics/open-epic/types";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -345,6 +349,61 @@ const THREAD_CHATS = {
 const SEEDED_ARTIFACTS = WITH_TREE
   ? [...ARTIFACTS, ...TREE_ARTIFACTS]
   : ARTIFACTS;
+const SEEDED_CHATS = {
+  "task-panel-tabs-bot": chatProjection("task-panel-tabs-bot", {
+    title: "Release helper",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    chatKind: "bot",
+    createdAt: NOW - 120_000,
+    updatedAt: NOW - 60_000,
+  }),
+  ...(WITH_TREE ? TREE_CHATS : {}),
+  ...(WITH_THREAD ? THREAD_CHATS : {}),
+};
+
+/** The tree the Agents and Artifacts panels draw: artifacts and chats by parent. */
+function treeOf(): TreeSlice {
+  const nodes: TreeNode[] = [
+    ...SEEDED_ARTIFACTS.filter(
+      (entry) => entry.relativePath?.startsWith("skills/") !== true,
+    ).map((entry) => ({
+      id: entry.id,
+      parentId: entry.parentId,
+      title: entry.title,
+      type: entry.kind,
+      status: null,
+      createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
+    })),
+    ...Object.values(SEEDED_CHATS).map((entry) => ({
+      id: entry.id,
+      parentId: entry.parentId,
+      title: entry.title,
+      type: "chat" as const,
+      status: null,
+      createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
+    })),
+  ];
+  const childrenByParent: Record<string, string[]> = {};
+  const rootIds: string[] = [];
+  for (const entry of nodes) {
+    if (entry.parentId === null) {
+      rootIds.push(entry.id);
+      continue;
+    }
+    childrenByParent[entry.parentId] = [
+      ...(childrenByParent[entry.parentId] ?? []),
+      entry.id,
+    ];
+  }
+  return {
+    rootIds,
+    childrenByParent,
+    nodeById: Object.fromEntries(nodes.map((entry) => [entry.id, entry])),
+  };
+}
 
 SESSION.store.setState({
   artifacts: {
@@ -354,26 +413,10 @@ SESSION.store.setState({
     ),
   },
   chats: {
-    allIds: [
-      "task-panel-tabs-bot",
-      ...(WITH_TREE ? Object.keys(TREE_CHATS) : []),
-      ...(WITH_THREAD
-        ? ["task-panel-tabs-thread", "task-panel-tabs-agent"]
-        : []),
-    ],
-    byId: {
-      "task-panel-tabs-bot": chatProjection("task-panel-tabs-bot", {
-        title: "Release helper",
-        hostId: HOST_ID,
-        userId: OWNER_ID,
-        chatKind: "bot",
-        createdAt: NOW - 120_000,
-        updatedAt: NOW - 60_000,
-      }),
-      ...(WITH_TREE ? TREE_CHATS : {}),
-      ...(WITH_THREAD ? THREAD_CHATS : {}),
-    },
+    allIds: Object.keys(SEEDED_CHATS),
+    byId: SEEDED_CHATS,
   },
+  tree: treeOf(),
 });
 
 const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
