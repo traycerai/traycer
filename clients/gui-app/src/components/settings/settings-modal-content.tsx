@@ -51,6 +51,7 @@ import { useApplyRequestedSandboxesConfiguration } from "@/hooks/sandboxes/use-a
 import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
+import { useSkillReviewEndsWithSkills } from "@/stores/tabs/settings-open-intent-store";
 import "./settings-search.css";
 
 export interface SettingsModalContentProps {
@@ -75,6 +76,7 @@ export function SettingsModalContent(
   const section: SettingsSectionId = isSettingsSectionVisible(shown)
     ? shown
     : "general";
+  useSkillReviewEndsWithSkills(section);
   const held = useOpenSettingsHost();
   const content = (
     <SettingsDensityContext.Provider value="compact">

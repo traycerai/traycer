@@ -1,0 +1,282 @@
+import { act, screen, waitFor } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
+import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  armSkillReviewOpenIntent,
+  resetSettingsOpenIntentForTests,
+  useSettingsOpenIntentStore,
+} from "@/stores/tabs/settings-open-intent-store";
+import {
+  byBot,
+  listedSkill,
+  mountSkillsPage,
+  SkillStoreShell,
+  unmountSkillsPage,
+  waitingChange,
+  type ListedSkill,
+} from "./skill-store-test-support";
+
+vi.mock("@/components/diff/diff-content-primitive", async () => {
+  const { DiffStandIn, DiffFrameStandIn } = await import("./diff-stand-in");
+  return {
+    DiffContentFrame: DiffFrameStandIn,
+    DiffContentPrimitive: DiffStandIn,
+  };
+});
+
+const ENVIRONMENT_ID = "env-a";
+const CHANGED = "This changed while you were looking.";
+
+interface PendingList {
+  readonly generation: number;
+  release(): void;
+}
+
+const pendingLists: PendingList[] = [];
+let listGeneration = 0;
+let listCalls = 0;
+let holdLists = false;
+
+function skillWith(waiting: ListedSkill["waiting"]): ListedSkill {
+  return listedSkill({
+    skillId: "notes",
+    shared: "v1",
+    inUse: {
+      version: "v1",
+      name: "notes",
+      description: null,
+      places: [{ kind: "environment" }],
+      changedAt: 1_000,
+      usedInstead: null,
+    },
+    waiting,
+  });
+}
+
+const CHANGE = waitingChange({
+  version: "w1",
+  name: "notes",
+  at: 1_000,
+  by: byBot("Scribe"),
+});
+
+function shellWith(waiting: ListedSkill["waiting"]): SkillStoreShell {
+  const shell = new SkillStoreShell();
+  shell.skills = [skillWith(waiting)];
+  shell.addVersion("v1", { "SKILL.md": "old line\n" }, {});
+  shell.addVersion("w1", { "SKILL.md": "new line\n" }, { name: "notes" });
+  return shell;
+}
+
+function answeredList(skills: readonly ListedSkill[]): SkillsRequestResult {
+  return {
+    kind: "answered",
+    status: 200,
+    text: JSON.stringify({ skills }),
+  };
+}
+
+/**
+ * List answers are fixed when the call starts. A read already in flight keeps
+ * the list it asked for, and one that starts afterwards sees the list now.
+ */
+function holdSnapshots(harness: TeamPageHarness, shell: SkillStoreShell): void {
+  const skillsRequest = vi.spyOn(harness.auth, "skillsRequest");
+  skillsRequest.mockImplementation(async (route, body) => {
+    if (route !== "list") return shell.request(route, body);
+    const skills = shell.skills.map((skill) => ({
+      ...skill,
+      waiting: [...skill.waiting],
+    }));
+    const generation = listGeneration;
+    listCalls += 1;
+    if (!holdLists) return answeredList(skills);
+    return new Promise((resolve) => {
+      pendingLists.push({
+        generation,
+        release: () => resolve(answeredList(skills)),
+      });
+    });
+  });
+}
+
+async function releaseGeneration(generation: number): Promise<void> {
+  const ready = pendingLists.filter((call) => call.generation === generation);
+  await act(async () => {
+    for (const call of ready) {
+      pendingLists.splice(pendingLists.indexOf(call), 1);
+      call.release();
+    }
+    await Promise.resolve();
+  });
+}
+
+function armNotes(): void {
+  armSkillReviewOpenIntent({
+    environmentId: ENVIRONMENT_ID,
+    skillId: "notes",
+    version: "w1",
+  });
+}
+
+async function openDeleted(user: UserEvent): Promise<void> {
+  await user.click(screen.getByRole("tab", { name: "Deleted" }));
+  expect(await screen.findByText("Nothing deleted.")).toBeTruthy();
+}
+
+afterEach(() => {
+  holdLists = false;
+  for (const call of pendingLists.splice(0)) call.release();
+  listGeneration = 0;
+  listCalls = 0;
+  unmountSkillsPage();
+  resetSettingsOpenIntentForTests();
+  useSettingsEnvironmentPickStore.setState({ pick: null, acts: 0 });
+});
+
+describe("a review opened from the bell onto the Skills page", () => {
+  it("opens the review from Deleted when that version is still waiting", async () => {
+    const user = userEvent.setup();
+    mountSkillsPage(shellWith([CHANGE]), "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    await openDeleted(user);
+
+    act(() => armNotes());
+
+    expect(
+      screen
+        .getByRole("tab", { name: /^Skills/ })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    const review = await screen.findByRole("dialog", { name: "notes" });
+    expect(review).toBeTruthy();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+
+  it("says the change went away when Deleted was open and the version is gone", async () => {
+    const user = userEvent.setup();
+    const shell = shellWith([CHANGE]);
+    mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    await openDeleted(user);
+    shell.skills = [skillWith([])];
+
+    act(() => armNotes());
+
+    expect(
+      screen
+        .getByRole("tab", { name: /^Skills/ })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(await screen.findByText(CHANGED)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("opens nothing when the confirmation read fails", async () => {
+    const user = userEvent.setup();
+    const shell = shellWith([CHANGE]);
+    mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    await openDeleted(user);
+    shell.failing.set("list", { kind: "no_response" });
+
+    act(() => armNotes());
+
+    await waitFor(() =>
+      expect(useSettingsOpenIntentStore.getState().intent).toBeNull(),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+
+  it("does not open a review from a list read that was already in flight", async () => {
+    const user = userEvent.setup();
+    const shell = shellWith([CHANGE]);
+    const mounted = mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    await openDeleted(user);
+    holdSnapshots(mounted.harness, shell);
+    holdLists = true;
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(listCalls).toBe(1));
+    shell.skills = [skillWith([])];
+    listGeneration = 1;
+
+    act(() => armNotes());
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await releaseGeneration(0);
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(listCalls).toBeGreaterThan(1);
+    await releaseGeneration(1);
+    expect(await screen.findByText(CHANGED)).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("does not open the review after leaving Skills while the confirmation is still out", async () => {
+    const user = userEvent.setup();
+    const shell = shellWith([CHANGE]);
+    const mounted = mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    await openDeleted(user);
+    const release = shell.hold("list");
+    const before = shell.callsTo("list").length;
+
+    act(() => armNotes());
+    await waitFor(() =>
+      expect(shell.callsTo("list").length).toBeGreaterThan(before),
+    );
+    await user.click(screen.getByRole("tab", { name: "Built-in" }));
+    release();
+    await waitFor(() =>
+      expect(mounted.harness.queryClient.isFetching()).toBe(0),
+    );
+    await user.click(screen.getByRole("tab", { name: /^Skills/ }));
+    await waitFor(() =>
+      expect(mounted.harness.queryClient.isFetching()).toBe(0),
+    );
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+    expect(
+      screen.getByRole("searchbox", { name: "Search skills" }),
+    ).toBeTruthy();
+  });
+
+  it("drops the open when another person is signed in before it is confirmed", async () => {
+    const user = userEvent.setup();
+    const shell = shellWith([CHANGE]);
+    const mounted = mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    await openDeleted(user);
+    const before = shell.callsTo("list").length;
+
+    act(() => {
+      armNotes();
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "user-b",
+          userName: "B",
+          email: "b@example.test",
+        },
+        contextMetadata: { userId: "user-b", username: "b" },
+      });
+    });
+    await waitFor(() =>
+      expect(shell.callsTo("list").length).toBeGreaterThan(before),
+    );
+    await waitFor(() =>
+      expect(mounted.harness.queryClient.isFetching()).toBe(0),
+    );
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+});

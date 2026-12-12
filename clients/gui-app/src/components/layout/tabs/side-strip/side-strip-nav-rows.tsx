@@ -198,7 +198,8 @@ function InboxNavRow(props: {
     contentHandlers,
     popoverProps,
   } = useNotificationCenter();
-  // Tasks, as the Needs you header counts them; the drawer lists requests.
+  // Tasks, as the Needs you header counts them, and skill changes waiting
+  // for a decision; the drawer lists requests.
   const needsYouCount = useNotificationsNeedsYouCount();
   const attentionCount = bellState.kind === "attention" ? bellState.count : 0;
   const pill = inboxPillOf({

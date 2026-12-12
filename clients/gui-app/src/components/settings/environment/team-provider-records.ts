@@ -24,12 +24,9 @@ import {
   useCloudProviderKeyScope,
 } from "@/hooks/providers/use-cloud-provider-api-key-query";
 import { useRereadConfigurationOnFocus } from "@/hooks/environment/use-reread-configuration-on-focus";
+import { useWindowAttended } from "@/hooks/ui/use-window-attended";
 import { useAuthService } from "@/lib/host";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
-import {
-  isDocumentVisible,
-  subscribeDocumentVisibility,
-} from "@/lib/dom/document-visibility";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -140,11 +137,7 @@ export function useTeamProviderRecordsRead(): TeamProviderRecords | null {
   const authorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
-  const attended = useSyncExternalStore(
-    subscribeAttention,
-    windowAttended,
-    windowAttended,
-  );
+  const attended = useWindowAttended();
   useRereadConfigurationOnFocus(environmentId);
   const shared = cloudProviderRecordsQuery(auth, scope, authorized);
   const list = useQuery({
@@ -226,20 +219,5 @@ export function useTeamProviderRecordsRead(): TeamProviderRecords | null {
     reread,
     current,
     ask,
-  };
-}
-
-function windowAttended(): boolean {
-  return isDocumentVisible() && document.hasFocus();
-}
-
-function subscribeAttention(listener: () => void): () => void {
-  const unsubscribe = subscribeDocumentVisibility(listener);
-  window.addEventListener("focus", listener);
-  window.addEventListener("blur", listener);
-  return () => {
-    unsubscribe();
-    window.removeEventListener("focus", listener);
-    window.removeEventListener("blur", listener);
   };
 }

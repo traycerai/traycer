@@ -35,6 +35,24 @@ export class SkillStoreUnreachableError extends Error {
   }
 }
 
+/**
+ * The store refused a read because the person is no longer admitted to the
+ * environment it names: they left the team or were removed. The bell drops
+ * that configuration's requests rather than keep its last answer.
+ */
+export class SkillStoreNotAdmittedError extends Error {
+  constructor() {
+    super();
+    this.name = "SkillStoreNotAdmittedError";
+  }
+}
+
+/** The environment's own refusal codes, which the store answers a person who may not read it. */
+const NOT_ADMITTED_CODES: ReadonlySet<string> = new Set([
+  "environment_not_found",
+  "environment_action_forbidden",
+]);
+
 /** The refusals the app can explain, each with the line its notice shows under the first. */
 const EXPLAINED_REFUSALS: ReadonlyMap<string, string> = new Map([
   ["skill_reviewer_only", "Only an admin can do this."],
@@ -114,6 +132,11 @@ export async function readSkillStore<T>(
   schema: z.ZodType<T>,
 ): Promise<T> {
   const answer = await callSkillStore(caller, route, fields);
+  if (
+    answer.status !== 200 &&
+    NOT_ADMITTED_CODES.has(errorBodyCode(answer.body) ?? "")
+  )
+    throw new SkillStoreNotAdmittedError();
   const parsed = answer.status === 200 ? schema.safeParse(answer.body) : null;
   if (parsed === null || !parsed.success) throw new Error();
   return parsed.data;

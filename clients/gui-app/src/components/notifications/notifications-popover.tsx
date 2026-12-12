@@ -31,6 +31,13 @@ import {
   useRecentFeedItems,
 } from "@/hooks/notifications/use-notification-feed-items";
 import { NeedsYouItem } from "@/components/notifications/needs-you-item";
+import { SkillReviewItem } from "@/components/notifications/skill-review-item";
+import { openSkillReview } from "@/components/settings/environment/open-environment-page";
+import {
+  skillReviewFeedId,
+  useSkillReviewRequests,
+  type SkillReviewRequest,
+} from "@/stores/notifications/skill-review-requests-store";
 import {
   useNeedsYouItems,
   type NeedsYouItem as NeedsYouItemData,
@@ -102,9 +109,11 @@ const VARIANT_CHROME: Readonly<
 
 interface NotificationsPopoverProps {
   /**
-   * `center` is the bell's notification center. `inbox` is the strip's
-   * Notifications drawer: titled "Notifications", filling the drawer's height, with the Needs you
-   * group on top and its rows left out of the sections below.
+   * `center` is the bell's notification center, whose Needs you group holds
+   * skill requests alone: its prompts stay among the rows below. `inbox` is
+   * the strip's Notifications drawer: titled "Notifications", filling the
+   * drawer's height, with the prompts in the Needs you group on top and their
+   * rows left out of the sections below.
    */
   readonly variant: "center" | "inbox";
   readonly onNavigate: () => void;
@@ -330,6 +339,9 @@ export function NotificationsPopover(
   const chrome = VARIANT_CHROME[variant];
   const allNeedsYouItems = useNeedsYouItems();
   const needsYouItems = inbox ? allNeedsYouItems : NO_NEEDS_YOU_ITEMS;
+  // No notification row stands for a skill request, so the center draws
+  // them under Needs you too, where the drawer draws its prompts.
+  const skillRequests = useSkillReviewRequests();
   const allAttentionIds = useAttentionNotificationIds();
   const allRecentIds = useRecentNotificationIds();
   const attentionIds = useWithoutNeedsYouRows(allAttentionIds, needsYouItems);
@@ -425,10 +437,11 @@ export function NotificationsPopover(
   const orderedFeedIds = useMemo(
     () => [
       ...needsYouItems.map((item) => item.row.feedId),
+      ...skillRequests.map(skillReviewFeedId),
       ...attentionIds,
       ...recentIds,
     ],
-    [needsYouItems, attentionIds, recentIds],
+    [needsYouItems, skillRequests, attentionIds, recentIds],
   );
   const {
     scrollRef: feedScrollRef,
@@ -601,6 +614,18 @@ export function NotificationsPopover(
     [categories, toggleCategory],
   );
 
+  const handleReview = useCallback(
+    (request: SkillReviewRequest) => {
+      onNavigate();
+      openSkillReview(request.configurationId, {
+        environmentId: request.environmentId,
+        skillId: request.skill.skillId,
+        version: request.change.version,
+      });
+    },
+    [onNavigate],
+  );
+
   // Alerts, not the host's Notifications page: what a person reaches for from
   // the bell is which kinds interrupt them, and that is this device's setting.
   const handleOpenSettings = useCallback(() => {
@@ -617,6 +642,7 @@ export function NotificationsPopover(
   const isFiltered =
     unreadOnly || categories.size < ALL_NOTIFICATION_CATEGORIES.size;
   const isEmpty = fullOccurrenceOrder.length === 0;
+  const nothingToShow = isEmpty && skillRequests.length === 0;
   const isRecentFilteredEmpty =
     !isEmpty && recentIds.length === 0 && isFiltered;
 
@@ -692,7 +718,7 @@ export function NotificationsPopover(
 
         <OriginUnavailableBanner />
         <NotificationFeedStatusBanner
-          isEmpty={isEmpty}
+          isEmpty={nothingToShow}
           presentation={feedStatus}
         />
 
@@ -712,15 +738,18 @@ export function NotificationsPopover(
               {newArrivalCount === 1 ? "" : "s"}
             </button>
           )}
-          <NotificationsFeedContent isEmpty={isEmpty} presentation={feedStatus}>
+          <NotificationsFeedContent
+            isEmpty={nothingToShow}
+            presentation={feedStatus}
+          >
             <NotificationsFeedSections
               needsYou={
-                needsYouItems.length === 0 ? null : (
-                  <NeedsYouGroup
-                    items={needsYouItems}
-                    onActivate={handleActivate}
-                  />
-                )
+                <NeedsYouGroup
+                  items={needsYouItems}
+                  skillRequests={skillRequests}
+                  onActivate={handleActivate}
+                  onReview={handleReview}
+                />
               }
               attentionLabel={chrome.attentionLabel}
               attentionIds={attentionIds}
@@ -772,8 +801,8 @@ export function NotificationsPopover(
 }
 
 interface NotificationsFeedSectionsProps {
-  /** The Notifications drawer's Needs you group, above everything else. */
-  readonly needsYou: ReactNode | null;
+  /** The Needs you group, above everything else. */
+  readonly needsYou: ReactNode;
   readonly attentionLabel: string;
   readonly attentionIds: ReadonlyArray<string>;
   readonly recentIds: ReadonlyArray<string>;
@@ -1242,15 +1271,23 @@ function useWithoutNeedsYouRows(
   }, [feedIds, items]);
 }
 
-/** The Notifications drawer's first group: every prompt waiting on the person. */
+/**
+ * The first group: every prompt waiting on the person in the Notifications
+ * drawer, and in the drawer and the center alike each skill change waiting
+ * for their decision. Not drawn while nothing waits.
+ */
 function NeedsYouGroup(props: {
   readonly items: ReadonlyArray<NeedsYouItemData>;
+  readonly skillRequests: readonly SkillReviewRequest[];
   readonly onActivate: (row: MergedNotificationRow) => void;
+  readonly onReview: (request: SkillReviewRequest) => void;
 }): ReactNode {
+  const count = props.items.length + props.skillRequests.length;
+  if (count === 0) return null;
   return (
     <section data-testid="needs-you-group" className="flex flex-col px-4 pt-3">
       <div className="sticky top-0 z-20 -mx-4 mb-1 bg-popover px-4 py-1 text-overline font-semibold uppercase tracking-wide text-warning-foreground">
-        Needs you · {props.items.length}
+        Needs you · {count}
       </div>
       <div className="-mx-2 flex flex-col">
         {props.items.map((item) => (
@@ -1258,6 +1295,13 @@ function NeedsYouGroup(props: {
             key={item.row.feedId}
             item={item}
             onActivate={props.onActivate}
+          />
+        ))}
+        {props.skillRequests.map((request) => (
+          <SkillReviewItem
+            key={skillReviewFeedId(request)}
+            request={request}
+            onReview={props.onReview}
           />
         ))}
       </div>

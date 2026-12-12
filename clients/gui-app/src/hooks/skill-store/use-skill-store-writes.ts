@@ -1,6 +1,8 @@
 import {
+  matchQuery,
   useQueryClient,
   type MutationKey,
+  type Query,
   type UseMutateFunction,
   type UseMutationResult,
 } from "@tanstack/react-query";
@@ -14,7 +16,11 @@ import {
 } from "@/hooks/use-write-press";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { SupersededAuthEraError } from "@/lib/auth/auth-service";
-import { skillStoreMutationKeys, skillStoreQueryKeys } from "@/lib/query-keys";
+import {
+  isSkillListOf,
+  skillStoreMutationKeys,
+  skillStoreQueryKeys,
+} from "@/lib/query-keys";
 import {
   skillName,
   type ListedSkill,
@@ -23,7 +29,10 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import { writeSkillStore } from "@/lib/skill-store/skill-store-call";
 import { sayChangedWhileLooking } from "@/lib/skill-store/skill-store-words";
-import { useSkillStoreViewer } from "./use-skill-store-reads";
+import {
+  useSkillStoreViewer,
+  type SkillListAnswer,
+} from "./use-skill-store-reads";
 
 /**
  * How a write ended. `stale`: it came too late (someone else decided,
@@ -40,6 +49,11 @@ interface SkillWrite {
   readonly failure: string;
   /** What the app says once it is written; null for an answer this write cannot give. */
   readonly notice: (answer: SkillWritten) => string | null;
+}
+
+/** A decision: it settles exactly the waiting versions its operation names as replaced. */
+interface SettlingWrite extends SkillWrite {
+  readonly settles: readonly string[];
 }
 
 /**
@@ -64,7 +78,7 @@ function useSkillStoreWrite<TVariables>(
   environmentId: string,
   skillId: string,
   mutationKey: MutationKey,
-  describe: (variables: TVariables) => SkillWrite,
+  describe: (variables: TVariables) => SkillWrite | SettlingWrite,
 ): UseMutationResult<SkillWriteResult, Error, TVariables> {
   const { auth, userId } = useSkillStoreViewer();
   const queryClient = useQueryClient();
@@ -106,13 +120,44 @@ function useSkillStoreWrite<TVariables>(
       if (error instanceof SupersededAuthEraError) return;
       toastFromAuthError(error, describe(variables).failure);
     },
-    onSettled: () =>
+    // Mutation-level, so it runs for the press that sent the write even when
+    // the control that sent it, a review, has closed. A press runs with its
+    // own options (`usePressCapturedMutation`), so `describe` here is the one
+    // that built the operation sent.
+    onSettled: async (result, _error, variables) => {
+      const isList = (query: Query): boolean =>
+        isSkillListOf(userId, query.queryKey);
+      // A list read already on its way left before the write and may still
+      // hold what the write changed. It is dropped, so none answers after it.
+      await queryClient.cancelQueries({ predicate: isList });
+      // A decision's versions leave every list this person holds at once,
+      // so the bell's item and the strip's line go now, whatever reads next.
+      const described = describe(variables);
+      if (result?.kind === "written" && "settles" in described)
+        queryClient.setQueriesData<SkillListAnswer>(
+          { predicate: isList },
+          (list) => withoutSettled(list, skillId, described.settles),
+        );
       // The write may have landed even when nothing came back. Read again;
       // do not send it a second time. A transport failure of this read
-      // leaves what was already shown.
-      queryClient.invalidateQueries({
-        queryKey: skillStoreQueryKeys.changing(userId, environmentId),
-      }),
+      // leaves what was already shown. The write waits for this
+      // configuration's reads alone.
+      const changing = skillStoreQueryKeys.changing(userId, environmentId);
+      const reread = queryClient.invalidateQueries({ queryKey: changing });
+      // Every other list a screen shows is read again too, since the drop may
+      // have taken the read one was waiting on, without holding the write.
+      void queryClient.invalidateQueries({
+        predicate: (query) =>
+          isList(query) && !matchQuery({ queryKey: changing }, query),
+      });
+      // The bell's items come from every configuration's list, and the same
+      // change shows in a team's list and in Personal: a new round reads them
+      // all, joining the reads just started here.
+      void queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.reviewRounds(userId),
+      });
+      return reread;
+    },
   });
   // The control's disabled state arrives on the next paint. A second press
   // in that gap, or from another control on the same skill, reads the write
@@ -299,12 +344,14 @@ export function useSkillSettle(
     skillStoreMutationKeys.write(skill.skillId, "settle"),
     (settlement: SkillSettlement) => {
       const accept = settlement.choice === "accept";
+      const replaced = skill.waiting.map((waiting) => waiting.version);
       return {
+        settles: replaced,
         operation: {
           kind: "reconcile",
           skillId: skill.skillId,
           base: skill.shared,
-          replaced: skill.waiting.map((waiting) => waiting.version),
+          replaced,
           result: settledResult(skill, settlement),
           reason: accept ? "Accepted" : "Declined",
         },
@@ -315,6 +362,29 @@ export function useSkillSettle(
       };
     },
   );
+}
+
+/** `list` without the settled versions of `skillId`'s waiting changes; another version on it still waits. */
+function withoutSettled(
+  list: SkillListAnswer | undefined,
+  skillId: string,
+  settled: readonly string[],
+): SkillListAnswer | undefined {
+  if (list === undefined || list === null) return list;
+  return {
+    skills: list.skills.flatMap((skill): ListedSkill[] => {
+      if (skill.skillId !== skillId) return [skill];
+      const waiting = skill.waiting.filter(
+        (change) => !settled.includes(change.version),
+      );
+      if (skill.inUse !== null) return [{ ...skill, waiting }];
+      // A new skill that only waited is not listed once nothing waits on it.
+      const [first, ...rest] = waiting;
+      return waiting.length === 0
+        ? []
+        : [{ ...skill, waiting: [first, ...rest] }];
+    }),
+  };
 }
 
 function settledResult(

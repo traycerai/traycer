@@ -1,5 +1,8 @@
 import type { AppIconBadgeCountSource } from "@traycer-clients/shared/platform/runner-host";
-import type { NotificationBellState } from "@/stores/notifications/merged-notifications";
+import {
+  notificationBellAccessibleLabel,
+  type NotificationBellState,
+} from "@/stores/notifications/merged-notifications";
 
 /** The one mark the bell wears. */
 export type BellMark = "needsYou" | "attention" | "unknown" | "quietDot" | null;
@@ -27,10 +30,26 @@ export function bellMarkOf(
 }
 
 /**
+ * The bell's name for a screen reader, on every surface that draws it:
+ * the amber count when that is its mark, else what its state says.
+ */
+export function bellAccessibleLabel(
+  state: NotificationBellState,
+  needsYou: number,
+): string {
+  if (bellMarkOf(state, needsYou) !== "needsYou")
+    return notificationBellAccessibleLabel(state);
+  const needs = needsYou === 1 ? "1 needs" : `${needsYou} need`;
+  return state.kind === "unknown"
+    ? `Notifications, ${needs} you, status unavailable`
+    : `Notifications, ${needs} you`;
+}
+
+/**
  * The number on the app icon: the number the app's own surface draws for
  * `source`. `"bell"` follows `bellMarkOf`, so it cannot drift from the header
  * bell: its amber or red count, and nothing for a dot. `"attention"` is the
- * phone's Notifications row, which draws the red count alone.
+ * red count alone, as the phone's app icon has always counted it.
  */
 export function appIconBadgeCount(
   source: AppIconBadgeCountSource,
