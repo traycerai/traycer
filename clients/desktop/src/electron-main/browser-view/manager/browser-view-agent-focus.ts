@@ -35,6 +35,7 @@ import {
   BrowserInputTurn,
   inheritInputDeadline,
   remainingInputTime,
+  waitForInputBudget,
 } from "./browser-input-turn";
 
 /**
@@ -502,16 +503,23 @@ export class BrowserViewAgentFocus {
         ? { kind: "cdpDispatchPointerEvent", ok: true }
         : { kind: "cdpDispatchMouseEvent", ok: true };
     }
+    const kind = inputKind(command);
+    const needsFocusedGuest = kind === "key" || kind === "field";
     const window = this.windowFocus(entry.identity.lifecycleWindowId);
     if (window === null || !this.ensureHost(window)) {
+      if (needsFocusedGuest) {
+        const refused = refusal();
+        return refused === null
+          ? notSent(command)
+          : inputRefused(command, refused);
+      }
       // A window whose page runs the guard never gets an unguarded input. A
       // press needs the guard's marker to be read as injected: Electron
       // reports it with no sign of who sent it, so one sent without it would
       // read as the person's.
       if (
         this.guards.has(entry.identity.lifecycleWindowId) ||
-        inputKind(command) === "press" ||
-        inputKind(command) === "field"
+        kind === "press"
       ) {
         return notSent(command);
       }
@@ -530,19 +538,20 @@ export class BrowserViewAgentFocus {
     const personRevision = window.personRevision;
     const beforeMove = (): string | null => {
       if (!this.isLive(window, entry)) return NOT_SENT_MESSAGE;
+      if (session.inputResetCount() !== issuedAt)
+        return "The tab's input was reset before this was sent.";
       this.resolveOwner(window);
       return (
         refusal() ??
         (remainingInputTime(refusal) <= 0 ||
-        (inputKind(command) === "field" &&
-          window.personRevision !== personRevision)
+        (needsFocusedGuest && window.personRevision !== personRevision)
           ? NOT_SENT_MESSAGE
           : null)
       );
     };
     const checked = (): string | null =>
       beforeMove() ??
-      (inputKind(command) === "field" && this.focusedTile(window) !== entry
+      (needsFocusedGuest && this.focusedTile(window) !== entry
         ? NOT_SENT_MESSAGE
         : null);
     inheritInputDeadline(refusal, checked);
@@ -579,10 +588,17 @@ export class BrowserViewAgentFocus {
       const refusedBeforePrepare = beforeMove();
       if (refusedBeforePrepare !== null)
         return inputRefused(command, refusedBeforePrepare);
-      await this.prepare(window, entry, session);
+      const prepared = await this.prepare(
+        window,
+        entry,
+        session,
+        refusal,
+        beforeMove,
+      );
       const refusedAfterPrepare = beforeMove();
       if (refusedAfterPrepare !== null)
         return inputRefused(command, refusedAfterPrepare);
+      if (!prepared) return notSent(command);
       return await this.bracketed(
         window,
         entry,
@@ -1079,23 +1095,35 @@ export class BrowserViewAgentFocus {
     window: WindowFocus,
     entry: BrowserViewEntry,
     session: BrowserDebugSession,
-  ): Promise<void> {
+    budget: object,
+    beforeMove: () => string | null,
+  ): Promise<boolean> {
     const tab = this.tabFor(entry);
     if (session.isReady()) {
-      try {
-        await Promise.all([
-          this.emulateTab(entry, tab, session),
-          ensureFocusedFrame(tab, session),
-        ]);
-      } catch (error) {
-        // Tried again on the tab's next input.
+      const results = await Promise.allSettled([
+        this.emulateTab(entry, tab, session),
+        ensureFocusedFrame(
+          tab,
+          session,
+          budget,
+          window.pageEnded.signal,
+          beforeMove,
+        ),
+      ]);
+      for (const result of results) {
+        if (result.status !== "rejected") continue;
         log.warn("[browser-view] agent tab focus setup failed", {
-          error: describeLogError(error),
+          error: describeLogError(result.reason),
         });
       }
+      const frame = results[1];
+      if (frame?.status === "fulfilled" && frame.value === false) return false;
     }
+    if (beforeMove() !== null) return false;
     await this.holdOwnerTile(this.resolveOwner(window), entry);
+    if (beforeMove() !== null) return false;
     await this.syncEmulation(window);
+    return beforeMove() === null;
   }
 
   /** The guard's emulation is on the tab's page, sent on `session`'s current attachment. */
@@ -2449,7 +2477,7 @@ export class BrowserViewAgentFocus {
         work.push(this.unemulateTab(entry, tab));
       }
     }
-    await Promise.all(work).catch(() => undefined);
+    await Promise.allSettled(work);
   }
 
   private windowFocus(windowId: string): WindowFocus | null {
@@ -2899,23 +2927,47 @@ function liftFocusEmulation(page: {
 async function ensureFocusedFrame(
   tab: TabFocus,
   session: BrowserDebugSession,
-): Promise<void> {
+  budget: object,
+  signal: AbortSignal,
+  beforeMove: () => string | null,
+): Promise<boolean> {
   const attachment = session.attachment();
   const known =
     tab.focusWorld?.attachment === attachment ? tab.focusWorld.contextId : null;
-  if (known !== null && (await evaluateIn(session, known))) return;
-  const tree = await session.sendCommand("Page.getFrameTree", {}, undefined);
-  const frameId = readMainFrameId(tree);
-  if (frameId === null) return;
-  const world = await session.sendCommand(
-    "Page.createIsolatedWorld",
-    { frameId, worldName: FOCUS_WORLD_NAME },
-    undefined,
+  if (beforeMove() !== null) return false;
+  if (known !== null && (await evaluateIn(session, known)))
+    return beforeMove() === null;
+  if (beforeMove() !== null || session.attachment() !== attachment)
+    return false;
+  const tree = await waitForInputBudget(budget, signal, () =>
+    session.sendCommand("Page.getFrameTree", {}, undefined),
   );
-  const contextId = readNumberField(world, "executionContextId");
-  if (contextId === null) return;
+  if (
+    tree.kind === "expired" ||
+    beforeMove() !== null ||
+    session.attachment() !== attachment
+  )
+    return false;
+  const frameId = readMainFrameId(tree.value);
+  if (frameId === null) return true;
+  const world = await waitForInputBudget(budget, signal, () =>
+    session.sendCommand(
+      "Page.createIsolatedWorld",
+      { frameId, worldName: FOCUS_WORLD_NAME },
+      undefined,
+    ),
+  );
+  if (
+    world.kind === "expired" ||
+    beforeMove() !== null ||
+    session.attachment() !== attachment
+  )
+    return false;
+  const contextId = readNumberField(world.value, "executionContextId");
+  if (contextId === null) return true;
   tab.focusWorld = { attachment, contextId };
   await evaluateIn(session, contextId);
+  return beforeMove() === null;
 }
 
 /** False when the context is gone with its document. */
@@ -2924,7 +2976,7 @@ async function evaluateIn(
   contextId: number,
 ): Promise<boolean> {
   try {
-    await session.sendCommand(
+    await session.sendMutatingCommand(
       "Runtime.evaluate",
       { expression: ENSURE_FOCUSED_FRAME, contextId },
       undefined,

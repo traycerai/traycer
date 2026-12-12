@@ -71,6 +71,8 @@ function readyMirroredField() {
 function reconnectWithField(
   mounted: MountedController,
   targetToken: string,
+  text: string,
+  selectionStart: number,
 ): () => void {
   const { controller } = mounted;
   controller.noteStreamLost(true);
@@ -83,9 +85,9 @@ function reconnectWithField(
   controller.noteTextField(
     field({
       targetToken,
-      text: "",
-      selectionStart: 0,
-      selectionEnd: 0,
+      text,
+      selectionStart,
+      selectionEnd: selectionStart,
       sampleSeq: 0,
     }),
   );
@@ -94,6 +96,31 @@ function reconnectWithField(
     const run = controller.noteFrameArrived(2, FRAME_METADATA);
     controller.notePresentedFrame({ sequence: 2, run });
   };
+}
+
+function typeCodeLessCharacter(
+  mounted: MountedController,
+  input: {
+    key: string;
+    shiftKey: boolean;
+    repeat: boolean;
+    value: string;
+  },
+): void {
+  const { controller, imeInput } = mounted;
+  const { key, shiftKey, repeat, value } = input;
+  fireEvent.keyDown(imeInput, { key, code: "", shiftKey, repeat });
+  const beforeInput = new InputEvent("beforeinput", {
+    bubbles: true,
+    cancelable: true,
+    inputType: "insertText",
+    data: key,
+  });
+  fireEvent(imeInput, beforeInput);
+  controller.handleBeforeInput(beforeInput);
+  imeInput.value = value;
+  imeInput.setSelectionRange(value.length, value.length);
+  fireEvent(imeInput, insert(key, "insertText"));
 }
 
 function nativeTouchDown() {
@@ -678,7 +705,7 @@ describe("remote text field mirror", () => {
     fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
     expect(sent.slice(beforeHeldActions)).toEqual([]);
 
-    const paintResume = reconnectWithField(mounted, "field-1");
+    const paintResume = reconnectWithField(mounted, "field-1", "", 0);
     expect(
       sent.filter((frame) => frame.kind === "keyboard" && frame.armEpoch === 2),
     ).toEqual([]);
@@ -720,7 +747,7 @@ describe("remote text field mirror", () => {
     fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
     expect(sent.slice(beforeRelease)).toEqual([]);
 
-    const paintResume = reconnectWithField(mounted, "field-1");
+    const paintResume = reconnectWithField(mounted, "field-1", "", 0);
     expect(
       sent.filter((frame) => frame.kind === "keyboard" && frame.armEpoch === 2),
     ).toEqual([]);
@@ -742,7 +769,7 @@ describe("remote text field mirror", () => {
       repeat: true,
     });
 
-    const paintResume = reconnectWithField(mounted, "field-1");
+    const paintResume = reconnectWithField(mounted, "field-1", "", 0);
     expect(
       sent.filter((frame) => frame.kind === "keyboard" && frame.armEpoch === 2),
     ).toEqual([]);
@@ -788,7 +815,7 @@ describe("remote text field mirror", () => {
     });
     fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
 
-    const paintResume = reconnectWithField(mounted, "field-2");
+    const paintResume = reconnectWithField(mounted, "field-2", "", 0);
     expect(
       sent.filter((frame) => frame.kind === "keyboard" && frame.armEpoch === 2),
     ).toEqual([]);
@@ -1196,41 +1223,111 @@ describe("remote text field mirror", () => {
     ).toBe(false);
   });
 
-  it("pairs a code-less shifted key release when the reported key changes case during a pending read", () => {
-    const { controller, imeInput, sent } = readyMirroredField();
+  it.each(["before", "after"] as const)(
+    "keeps the real code-less release glyph when the read ack comes %s keyup",
+    (ackOrder) => {
+      const mounted = readyMirroredField();
+      const { controller, imeInput, sent } = mounted;
+      controller.noteTextField(
+        field({
+          text: "",
+          selectionStart: 0,
+          selectionEnd: 0,
+          sampleSeq: 1,
+        }),
+      );
+      typeCodeLessCharacter(mounted, {
+        key: "A",
+        shiftKey: true,
+        repeat: false,
+        value: "A",
+      });
+
+      const acknowledgeRead = () => {
+        controller.noteTextField(
+          field({
+            text: "A",
+            selectionStart: 1,
+            selectionEnd: 1,
+            sampleSeq: 2,
+            appliedSeq: 1,
+          }),
+        );
+      };
+      if (ackOrder === "before") acknowledgeRead();
+      fireEvent.keyUp(imeInput, { key: "a", code: "", shiftKey: false });
+
+      const initialFrames = sent.filter(
+        (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
+      );
+      expect(initialFrames).toMatchObject([
+        {
+          kind: "keyboard",
+          type: "rawKeyDown",
+          code: "",
+          key: "A",
+          modifiers: 8,
+        },
+        {
+          kind: "keyboard",
+          type: "char",
+          code: "",
+          key: "A",
+          modifiers: 8,
+        },
+        { kind: "textRead", editSeq: 1 },
+        {
+          kind: "keyboard",
+          type: "keyUp",
+          code: "",
+          key: "a",
+          modifiers: 0,
+        },
+      ]);
+
+      const beforeHeldPair = sent.length;
+      if (ackOrder === "after") acknowledgeRead();
+      controller.noteStreamHeld();
+      typeCodeLessCharacter(mounted, {
+        key: "A",
+        shiftKey: true,
+        repeat: false,
+        value: "AA",
+      });
+      fireEvent.keyUp(imeInput, { key: "A", code: "", shiftKey: true });
+      expect(sent.slice(beforeHeldPair)).toEqual([]);
+
+      controller.noteTextField(
+        field({
+          targetToken: "field-2",
+          text: "other",
+          selectionStart: 5,
+          selectionEnd: 5,
+          sampleSeq: 3,
+          appliedSeq: 1,
+        }),
+      );
+      controller.noteStreamResumed();
+      expect(
+        sent.slice(beforeHeldPair).filter((frame) => frame.kind === "keyboard"),
+      ).toEqual([]);
+    },
+  );
+
+  it("keeps an owed changed-glyph release through a hold and same-arm field change", () => {
+    const mounted = readyMirroredField();
+    const { controller, imeInput, sent } = mounted;
     controller.noteTextField(
       field({ text: "", selectionStart: 0, selectionEnd: 0, sampleSeq: 1 }),
     );
-
-    fireEvent.keyDown(imeInput, {
+    typeCodeLessCharacter(mounted, {
       key: "A",
-      code: "",
       shiftKey: true,
+      repeat: false,
+      value: "A",
     });
-    const beforeInput = new InputEvent("beforeinput", {
-      bubbles: true,
-      cancelable: true,
-      inputType: "insertText",
-      data: "A",
-    });
-    fireEvent(imeInput, beforeInput);
-    controller.handleBeforeInput(beforeInput);
-    imeInput.value = "A";
-    imeInput.setSelectionRange(1, 1);
-    fireEvent(imeInput, insert("A", "insertText"));
-    fireEvent.keyUp(imeInput, { key: "a", code: "", shiftKey: false });
-
     expect(sent.filter((frame) => frame.kind === "textRead")).toMatchObject([
       { kind: "textRead", editSeq: 1 },
-    ]);
-    expect(
-      sent
-        .filter((frame) => frame.kind === "keyboard")
-        .map((frame) => [frame.type, frame.key]),
-    ).toEqual([
-      ["rawKeyDown", "A"],
-      ["char", "A"],
-      ["keyUp", "A"],
     ]);
 
     controller.noteTextField(
@@ -1238,16 +1335,118 @@ describe("remote text field mirror", () => {
         text: "A",
         selectionStart: 1,
         selectionEnd: 1,
+        appliedSeq: 1,
         sampleSeq: 2,
+      }),
+    );
+    controller.noteStreamHeld();
+    const beforeRelease = sent.length;
+    fireEvent.keyUp(imeInput, { key: "a", code: "", shiftKey: false });
+    expect(sent.slice(beforeRelease)).toEqual([]);
+
+    controller.noteTextField(
+      field({
+        targetToken: "field-2",
+        text: "other",
+        selectionStart: 5,
+        selectionEnd: 5,
+        sampleSeq: 3,
         appliedSeq: 1,
       }),
     );
-    expect(sent.filter((frame) => frame.kind === "textRead")).toHaveLength(1);
+    controller.noteStreamResumed();
+
+    const releases = sent.filter(
+      (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
+    );
+    expect(releases).toMatchObject([
+      { kind: "keyboard", type: "keyUp", code: "", key: "a", modifiers: 0 },
+    ]);
+    expect(releases).toHaveLength(1);
+    expect(releases[0]).not.toHaveProperty("castSequence");
+  });
+
+  it("resumes a code-less changed-Shift repeat with its unstamped release", () => {
+    const mounted = readyMirroredField();
+    const { controller, imeInput, sent } = mounted;
+    controller.notePresentedFrame(presentedAt(1));
+    controller.noteTextField(
+      field({ text: "", selectionStart: 0, selectionEnd: 0, sampleSeq: 1 }),
+    );
+    typeCodeLessCharacter(mounted, {
+      key: "A",
+      shiftKey: true,
+      repeat: false,
+      value: "A",
+    });
+    controller.noteTextField(
+      field({
+        text: "A",
+        selectionStart: 1,
+        selectionEnd: 1,
+        appliedSeq: 1,
+        sampleSeq: 2,
+      }),
+    );
+
+    controller.noteStreamHeld();
+    typeCodeLessCharacter(mounted, {
+      key: "a",
+      shiftKey: false,
+      repeat: true,
+      value: "Aa",
+    });
+    fireEvent.keyUp(imeInput, { key: "A", code: "", shiftKey: true });
+    const beforeReconnect = sent.length;
+
+    const paintResume = reconnectWithField(mounted, "field-1", "A", 1);
     expect(
-      sent.flatMap((frame) =>
-        frame.kind === "keyboard" && frame.type === "keyUp" ? [frame.key] : [],
-      ),
-    ).toEqual(["A"]);
+      sent
+        .slice(beforeReconnect)
+        .filter(
+          (frame) =>
+            (frame.kind === "keyboard" || frame.kind === "textRead") &&
+            frame.armEpoch === 2,
+        ),
+    ).toEqual([]);
+    paintResume();
+
+    const resumed = sent
+      .slice(beforeReconnect)
+      .filter(
+        (frame) =>
+          (frame.kind === "keyboard" || frame.kind === "textRead") &&
+          frame.armEpoch === 2,
+      );
+    expect(resumed).toMatchObject([
+      {
+        kind: "keyboard",
+        type: "rawKeyDown",
+        code: "",
+        key: "a",
+        modifiers: 0,
+        autoRepeat: true,
+        castSequence: 2,
+      },
+      {
+        kind: "keyboard",
+        type: "char",
+        code: "",
+        key: "a",
+        modifiers: 0,
+        autoRepeat: true,
+        castSequence: 2,
+      },
+      { kind: "textRead", editSeq: 1 },
+      {
+        kind: "keyboard",
+        type: "keyUp",
+        code: "",
+        key: "A",
+        modifiers: 8,
+      },
+    ]);
+    expect(resumed[3]).not.toHaveProperty("castSequence");
   });
 
   it("holds an identified physical key that starts composition and commits it once", () => {

@@ -1,7 +1,7 @@
 import {
   BROWSER_FIELD_READER_BINDING,
   BROWSER_FIELD_READER_SOURCE,
-  BROWSER_FIELD_READER_READ,
+  BROWSER_FIELD_READER_OBSERVE,
   BROWSER_FIELD_READER_START,
   BROWSER_FIELD_READER_STOP,
   BROWSER_FIELD_READER_WORLD,
@@ -19,8 +19,12 @@ import {
   BrowserInputTurn,
   inheritInputDeadline,
   remainingInputTime,
+  waitForInputBudget,
 } from "./browser-input-turn";
 
+// One initial observation and one edit can each outlive a superseding
+// activation. Allow their replacements without accumulating abandoned CDP calls.
+const MAX_PENDING_OBSERVATIONS = 4;
 const FINAL_READER_STOP_TIMEOUT_MS = 1_000;
 
 interface FieldSubscriber {
@@ -67,6 +71,9 @@ export class BrowserFieldObserver {
   private installed = false;
   private running = false;
   private navigating = false;
+  private initialObservation: AbortController | null = null;
+  private pendingObservations = 0;
+  private refreshOnSettlement = false;
   private readonly starts = new Set<ReaderStart>();
   private readonly stops = new Map<string, Promise<void>>();
 
@@ -132,6 +139,7 @@ export class BrowserFieldObserver {
           return;
         }
         const hadEnabled = this.hasEnabledSubscriber();
+        if (subscriber.enabled) this.initialObservation?.abort();
         subscriber.enabled = enabled;
         subscriber.observationGeneration = enabled
           ? observationGeneration
@@ -150,6 +158,7 @@ export class BrowserFieldObserver {
       release: () => {
         const hadEnabled = this.hasEnabledSubscriber();
         if (!this.subscribers.delete(subscriber)) return;
+        if (subscriber.enabled) this.initialObservation?.abort();
         const hasEnabled = this.hasEnabledSubscriber();
         if (hadEnabled !== hasEnabled) {
           this.controlGeneration += 1;
@@ -411,36 +420,91 @@ export class BrowserFieldObserver {
     return stopped;
   }
 
+  private async observe(
+    context: number,
+  ): Promise<BrowserFieldReaderSample | null> {
+    if (this.pendingObservations >= MAX_PENDING_OBSERVATIONS) return null;
+    this.pendingObservations += 1;
+    try {
+      // Logical lease renewal can abandon a live debugger command. Count it
+      // until its actual reply or physical retirement, even after our deadline.
+      const response = await this.session.sendMutatingCommand(
+        "Runtime.evaluate",
+        {
+          contextId: context,
+          expression: BROWSER_FIELD_READER_OBSERVE,
+          awaitPromise: true,
+          returnByValue: true,
+        },
+        undefined,
+      );
+      if (
+        !isRecord(response) ||
+        response.exceptionDetails !== undefined ||
+        !isRecord(response.result)
+      )
+        return null;
+      const sample = browserFieldReaderSampleSchema.safeParse(
+        response.result.value,
+      );
+      if (!sample.success)
+        throw new Error("The field reader returned an invalid sample");
+      return sample.data;
+    } finally {
+      this.pendingObservations -= 1;
+      if (this.refreshOnSettlement) {
+        this.refreshOnSettlement = false;
+        if (this.hasEnabledSubscriber()) this.schedule();
+      }
+    }
+  }
+
   private async publishCurrent(
     context: number,
     generation: number,
   ): Promise<void> {
+    // A superseded activation can still have a promise inside Chromium.
+    // Coalesce backpressure into one fresh observation for the current recipients.
+    this.refreshOnSettlement =
+      this.pendingObservations >= MAX_PENDING_OBSERVATIONS;
+    if (this.refreshOnSettlement) return;
     const recipients = [...this.subscribers]
       .filter((subscriber) => subscriber.enabled)
       .map((subscriber) => ({ subscriber, activation: subscriber.activation }));
-    const result = await this.session.sendCommand(
-      "Runtime.evaluate",
-      {
-        contextId: context,
-        expression: BROWSER_FIELD_READER_READ,
-        returnByValue: true,
-      },
-      undefined,
-    );
-    if (generation !== this.generation || this.context !== context) return;
-    if (!isRecord(result) || !isRecord(result.result))
-      throw new Error("The field reader returned an invalid sample");
-    const sample = browserFieldReaderSampleSchema.safeParse(
-      result.result.value,
-    );
-    if (!sample.success)
-      throw new Error("The field reader returned an invalid sample");
+    const observation = new AbortController();
+    this.initialObservation = observation;
+    let sample: BrowserFieldReaderSample;
+    try {
+      const result = await waitForInputBudget(
+        observation,
+        observation.signal,
+        () => this.observe(context),
+      );
+      if (
+        generation !== this.generation ||
+        this.context !== context ||
+        observation.signal.aborted
+      )
+        return;
+      if (result.kind === "expired") {
+        // A single unanswered command must not strand a working reader.
+        // The next pass waits for the next tick or parks at the raw-call cap.
+        this.schedule();
+        return;
+      }
+      if (result.value === null)
+        throw new Error("The initial field observation is unavailable");
+      sample = result.value;
+    } finally {
+      if (this.initialObservation === observation)
+        this.initialObservation = null;
+    }
     for (const { subscriber, activation } of recipients) {
       if (
         this.subscribers.has(subscriber) &&
         subscriber.activation === activation
       )
-        this.deliverRead(subscriber, sample.data);
+        this.deliverRead(subscriber, sample);
     }
   }
 
@@ -490,17 +554,21 @@ export class BrowserFieldObserver {
     let nativeInputMayHaveBeenSent = false;
     const beforeGeneration = this.generation;
     const beforeControl = this.controlGeneration;
-    let release!: () => void;
-    const invalidation = new Promise<void>((resolve) => {
-      release = resolve;
-      this.invalidated.add(resolve);
-    });
+    const waiting = new AbortController();
+    const cancel = (): void => waiting.abort();
+    this.invalidated.add(cancel);
+    let ready: { kind: "completed"; value: void } | { kind: "expired" };
     try {
-      await Promise.race([this.work, invalidation]);
+      ready = await waitForInputBudget(
+        ensureAllowed,
+        waiting.signal,
+        () => this.work,
+      );
     } finally {
-      this.invalidated.delete(release);
+      this.invalidated.delete(cancel);
     }
     if (
+      ready.kind === "expired" ||
       beforeGeneration !== this.generation ||
       beforeControl !== this.controlGeneration
     )
@@ -536,7 +604,7 @@ export class BrowserFieldObserver {
     const matches = async (
       requirePrepared: boolean,
     ): Promise<boolean | null> => {
-      const match = await this.session.sendCommand(
+      const match = await this.session.sendMutatingCommand(
         "Runtime.evaluate",
         {
           contextId: context,
@@ -558,31 +626,33 @@ export class BrowserFieldObserver {
     const result = async (
       outcome: "applied" | "target-changed",
     ): Promise<BrowserFieldEditResult> => {
-      if (!current()) return { outcome: "target-changed", sample: null };
-      if (!this.hasEnabledSubscriber()) return { outcome, sample: null };
-      const response = await this.session.sendCommand(
-        "Runtime.evaluate",
-        {
-          contextId: context,
-          expression: BROWSER_FIELD_READER_READ,
-          returnByValue: true,
-        },
-        undefined,
-      );
-      if (
-        !current() ||
-        !this.hasEnabledSubscriber() ||
-        !isRecord(response) ||
-        response.exceptionDetails !== undefined ||
-        !isRecord(response.result)
-      )
-        return { outcome: "target-changed", sample: null };
-      const sample = browserFieldReaderSampleSchema.safeParse(
-        response.result.value,
-      );
-      if (!sample.success)
-        throw new Error("The field reader returned an invalid sample");
-      return { outcome, sample: sample.data };
+      const unavailable = {
+        outcome: operation.kind === "read" ? "target-changed" : outcome,
+        sample: null,
+      } as const;
+      if (!current() || !this.hasEnabledSubscriber()) return unavailable;
+      const observation = new AbortController();
+      const invalidate = (): void => observation.abort();
+      this.invalidated.add(invalidate);
+      try {
+        ensureAllowed();
+        const result = await waitForInputBudget(
+          ensureAllowed,
+          observation.signal,
+          () => this.observe(context),
+        );
+        if (!current() || result.kind === "expired" || result.value === null)
+          return unavailable;
+        ensureAllowed();
+        return { outcome, sample: result.value };
+      } catch (error) {
+        // Input has settled. A missing observation cannot undo its effect.
+        if (operation.kind !== "read" && outcome === "applied")
+          return unavailable;
+        throw error;
+      } finally {
+        this.invalidated.delete(invalidate);
+      }
     };
     const refusedBeforeInput = async (): Promise<BrowserFieldEditResult> => {
       const refused = await result("target-changed");
@@ -597,9 +667,10 @@ export class BrowserFieldObserver {
       return refused;
     };
     if (operation.kind === "read") {
-      const snapshot = await result(
-        (await matches(false)) ? "applied" : "target-changed",
-      );
+      ensureAllowed();
+      const matched = await matches(false);
+      ensureAllowed();
+      const snapshot = await result(matched ? "applied" : "target-changed");
       if (
         snapshot.sample !== null &&
         (snapshot.sample.documentToken !== identity.documentToken ||
@@ -615,7 +686,7 @@ export class BrowserFieldObserver {
       if (matched === null) return result("target-changed");
       ensureAllowed();
       nativeInputMayHaveBeenSent = true;
-      await this.session.sendCommand(
+      await this.session.sendMutatingCommand(
         "Input.imeSetComposition",
         {
           text: "",
@@ -628,7 +699,7 @@ export class BrowserFieldObserver {
     }
     if (operation.kind === "select") {
       ensureAllowed();
-      const selected = await this.session.sendCommand(
+      const selected = await this.session.sendMutatingCommand(
         "Runtime.evaluate",
         {
           contextId: context,
@@ -654,7 +725,7 @@ export class BrowserFieldObserver {
       replaceComposing: operation.replaceComposing,
     };
     ensureAllowed();
-    const prepared = await this.session.sendCommand(
+    const prepared = await this.session.sendMutatingCommand(
       "Runtime.evaluate",
       {
         contextId: context,
@@ -678,7 +749,7 @@ export class BrowserFieldObserver {
     if (operation.composing) {
       ensureAllowed();
       nativeInputMayHaveBeenSent = true;
-      await this.session.sendCommand(
+      await this.session.sendMutatingCommand(
         "Input.imeSetComposition",
         {
           text: operation.text,
@@ -695,7 +766,7 @@ export class BrowserFieldObserver {
     ) {
       ensureAllowed();
       nativeInputMayHaveBeenSent = true;
-      await this.session.sendCommand(
+      await this.session.sendMutatingCommand(
         "Input.insertText",
         { text: operation.text },
         undefined,
@@ -709,6 +780,8 @@ export class BrowserFieldObserver {
   }
 
   private signalInvalidated(): void {
+    this.refreshOnSettlement = false;
+    this.initialObservation?.abort();
     for (const resolve of this.invalidated) resolve();
     this.invalidated.clear();
   }

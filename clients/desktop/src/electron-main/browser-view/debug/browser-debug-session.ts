@@ -73,6 +73,7 @@ export class BrowserDebugSession {
     (params: Record<string, unknown>) => void
   >();
   private readonly physicalRetireListeners = new Set<() => void>();
+  private readonly mutationRetireListeners = new Set<() => void>();
   private readonly messageListener = (...args: unknown[]) => {
     this.handleDebuggerMessage(args);
   };
@@ -228,8 +229,7 @@ export class BrowserDebugSession {
     this.fileChooser.reset();
     this.renewing = true;
     try {
-      browserDebugger.detach();
-      this.notePhysicalAttachmentRetired();
+      this.detachOwnedDebugger(browserDebugger);
     } catch (err) {
       log.warn("[browser-view] debugger detach for renewal failed", {
         error: describeLogError(err),
@@ -340,6 +340,17 @@ export class BrowserDebugSession {
     for (const listener of Array.from(this.physicalRetireListeners)) listener();
   }
 
+  private retireMutations(listeners: readonly (() => void)[]): void {
+    for (const listener of listeners) listener();
+  }
+
+  private detachOwnedDebugger(browserDebugger: BrowserViewDebugger): void {
+    const pending = Array.from(this.mutationRetireListeners);
+    browserDebugger.detach();
+    this.retireMutations(pending);
+    this.notePhysicalAttachmentRetired();
+  }
+
   /** Internal desktop consumers share this attachment owner. */
   async sendCommand(
     method: string,
@@ -354,6 +365,55 @@ export class BrowserDebugSession {
         this.webContents.debugger.sendCommand(method, params, sessionId),
         "Browser debugger detached during command",
       );
+    } finally {
+      this.stopListeningIfIdle();
+    }
+  }
+
+  /** A mutator remains live until its raw answer or physical attachment end. */
+  async sendMutatingCommand(
+    method: string,
+    params: Record<string, unknown>,
+    sessionId: string | undefined,
+  ): Promise<unknown> {
+    if (!this.isReady()) throw new Error("Browser debugger is not ready.");
+    const browserDebugger = this.webContents.debugger;
+    try {
+      return await new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = (complete: () => void): void => {
+          if (settled) return;
+          settled = true;
+          this.mutationRetireListeners.delete(retired);
+          try {
+            browserDebugger.off("detach", onDetach);
+          } catch {
+            // A destroyed guest has already removed its listeners.
+          }
+          complete();
+        };
+        const retired = (): void =>
+          finish(() =>
+            reject(new Error("Browser debugger detached during command")),
+          );
+        const onDetach = (): void => {
+          try {
+            if (!browserDebugger.isAttached()) retired();
+          } catch {
+            // An unverified detach is not proof that this command is gone.
+          }
+        };
+        this.mutationRetireListeners.add(retired);
+        try {
+          browserDebugger.on("detach", onDetach);
+          void browserDebugger.sendCommand(method, params, sessionId).then(
+            (value) => finish(() => resolve(value)),
+            (error: unknown) => finish(() => reject(error)),
+          );
+        } catch (error) {
+          finish(() => reject(error));
+        }
+      });
     } finally {
       this.stopListeningIfIdle();
     }
@@ -893,8 +953,7 @@ export class BrowserDebugSession {
         this.stopListening();
         if (this.attachedBySession && browserDebugger.isAttached()) {
           try {
-            browserDebugger.detach();
-            this.notePhysicalAttachmentRetired();
+            this.detachOwnedDebugger(browserDebugger);
           } catch (detachErr) {
             log.warn("[browser-view] debugger detach after enable failed", {
               error: describeLogError(detachErr),
@@ -913,8 +972,10 @@ export class BrowserDebugSession {
     this.disposed = true;
     this.enablePromise = null;
     const browserDebugger = this.liveDebugger();
-    if (browserDebugger === null || !browserDebugger.isAttached())
+    if (browserDebugger === null || !browserDebugger.isAttached()) {
+      this.retireMutations(Array.from(this.mutationRetireListeners));
       this.notePhysicalAttachmentRetired();
+    }
     // Issue cleanup now, after any pending command and before another lease
     // can request touch. Waiting for the pending reply could race that lease.
     if (
@@ -947,8 +1008,7 @@ export class BrowserDebugSession {
       browserDebugger.isAttached()
     ) {
       try {
-        browserDebugger.detach();
-        this.notePhysicalAttachmentRetired();
+        this.detachOwnedDebugger(browserDebugger);
       } catch (err) {
         log.warn("[browser-view] debugger detach failed", {
           error: describeLogError(err),
@@ -1003,6 +1063,7 @@ export class BrowserDebugSession {
     if (this.disposed) throw new Error("Browser debug session is disposed");
     const browserDebugger = this.webContents.debugger;
     if (!browserDebugger.isAttached()) {
+      this.retireMutations(Array.from(this.mutationRetireListeners));
       this.notePhysicalAttachmentRetired();
       this.resetDetachedState();
       // A fresh attachment intercepts nothing, whatever the last one held.
@@ -1054,6 +1115,7 @@ export class BrowserDebugSession {
     this.stopListening();
     this.resetDetachedState();
     if (browserDebugger === null || !attached) {
+      this.retireMutations(Array.from(this.mutationRetireListeners));
       this.notePhysicalAttachmentRetired();
       return;
     }
@@ -1062,8 +1124,7 @@ export class BrowserDebugSession {
       return;
     }
     try {
-      browserDebugger.detach();
-      this.notePhysicalAttachmentRetired();
+      this.detachOwnedDebugger(browserDebugger);
     } catch (err) {
       log.warn("[browser-view] debugger detach failed", {
         error: describeLogError(err),

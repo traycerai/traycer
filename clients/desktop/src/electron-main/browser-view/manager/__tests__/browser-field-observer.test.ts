@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserCdpTextEditOperation } from "@traycer/protocol/host/browser/cdp-contracts";
 import {
   BROWSER_FIELD_READER_BINDING,
-  BROWSER_FIELD_READER_READ,
+  BROWSER_FIELD_READER_OBSERVE,
   BROWSER_FIELD_READER_SOURCE,
   BROWSER_FIELD_READER_START,
   BROWSER_FIELD_READER_STOP,
@@ -319,7 +319,7 @@ describe("BrowserFieldObserver", () => {
 
       const readsBeforeRepeat = runtimeExpressionCount(
         h.webContents.debugger.commands,
-        BROWSER_FIELD_READER_READ,
+        BROWSER_FIELD_READER_OBSERVE,
       );
       h.webContents.debugger.deferResponse("Runtime.evaluate", undefined);
       deferredReadPending = true;
@@ -328,7 +328,7 @@ describe("BrowserFieldObserver", () => {
         () =>
           runtimeExpressionCount(
             h.webContents.debugger.commands,
-            BROWSER_FIELD_READER_READ,
+            BROWSER_FIELD_READER_OBSERVE,
           ) > readsBeforeRepeat,
       );
       emitSample(h.webContents.debugger, 40, {
@@ -347,7 +347,7 @@ describe("BrowserFieldObserver", () => {
         text: "fresh snapshot for second capture",
       };
       h.webContents.debugger.responses.set(
-        `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
         { result: { value: freshSnapshot } },
       );
       h.webContents.debugger.resolveResponse("Runtime.evaluate", undefined, {
@@ -363,7 +363,7 @@ describe("BrowserFieldObserver", () => {
         () =>
           runtimeExpressionCount(
             h.webContents.debugger.commands,
-            BROWSER_FIELD_READER_READ,
+            BROWSER_FIELD_READER_OBSERVE,
           ) >
           readsBeforeRepeat + 1,
       );
@@ -384,7 +384,7 @@ describe("BrowserFieldObserver", () => {
 
       const readsBeforeToggle = runtimeExpressionCount(
         h.webContents.debugger.commands,
-        BROWSER_FIELD_READER_READ,
+        BROWSER_FIELD_READER_OBSERVE,
       );
       h.webContents.debugger.deferResponse("Runtime.evaluate", undefined);
       deferredReadPending = true;
@@ -393,7 +393,7 @@ describe("BrowserFieldObserver", () => {
         () =>
           runtimeExpressionCount(
             h.webContents.debugger.commands,
-            BROWSER_FIELD_READER_READ,
+            BROWSER_FIELD_READER_OBSERVE,
           ) > readsBeforeToggle,
       );
       second.subscription.setEnabled(false, 1);
@@ -409,14 +409,14 @@ describe("BrowserFieldObserver", () => {
       deferredReadPending = false;
       expect(second.samples.at(-1)).toEqual(newestSnapshot);
       h.webContents.debugger.responses.set(
-        `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
         { result: { value: afterReenable } },
       );
       await h.webContents.debugger.until(
         () =>
           runtimeExpressionCount(
             h.webContents.debugger.commands,
-            BROWSER_FIELD_READER_READ,
+            BROWSER_FIELD_READER_OBSERVE,
           ) >
           readsBeforeToggle + 1,
       );
@@ -461,7 +461,7 @@ describe("BrowserFieldObserver", () => {
         result: { value: true },
       });
       h.webContents.debugger.responses.set(
-        `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
         { result: { value: sample } },
       );
       h.webContents.debugger.deferResponseForExpression(
@@ -736,7 +736,7 @@ describe("BrowserFieldObserver", () => {
       });
       const afterEdit = { ...sample, sampleSeq: 1, text: "edited contents" };
       h.webContents.debugger.responses.set(
-        `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
         { result: { value: afterEdit } },
       );
 
@@ -883,11 +883,11 @@ describe("BrowserFieldObserver", () => {
       };
       const readsBeforeEnable = runtimeExpressionCount(
         h.webContents.debugger.commands,
-        BROWSER_FIELD_READER_READ,
+        BROWSER_FIELD_READER_OBSERVE,
       );
       h.webContents.debugger.deferResponseForExpression(
         "Runtime.evaluate",
-        BROWSER_FIELD_READER_READ,
+        BROWSER_FIELD_READER_OBSERVE,
         undefined,
       );
       deferredReadPending = true;
@@ -896,7 +896,7 @@ describe("BrowserFieldObserver", () => {
         () =>
           runtimeExpressionCount(
             h.webContents.debugger.commands,
-            BROWSER_FIELD_READER_READ,
+            BROWSER_FIELD_READER_OBSERVE,
           ) > readsBeforeEnable,
       );
 
@@ -909,7 +909,7 @@ describe("BrowserFieldObserver", () => {
 
       h.webContents.debugger.resolveResponseForExpression(
         "Runtime.evaluate",
-        BROWSER_FIELD_READER_READ,
+        BROWSER_FIELD_READER_OBSERVE,
         undefined,
         { result: { value: initialSnapshot } },
       );
@@ -922,7 +922,7 @@ describe("BrowserFieldObserver", () => {
       if (deferredReadPending) {
         h.webContents.debugger.resolveResponseForExpression(
           "Runtime.evaluate",
-          BROWSER_FIELD_READER_READ,
+          BROWSER_FIELD_READER_OBSERVE,
           undefined,
           { result: { value: sample } },
         );
@@ -943,11 +943,11 @@ describe("BrowserFieldObserver", () => {
       await reader.waitForSamples(1);
       const readsBeforeRepeat = runtimeExpressionCount(
         h.webContents.debugger.commands,
-        BROWSER_FIELD_READER_READ,
+        BROWSER_FIELD_READER_OBSERVE,
       );
       h.webContents.debugger.deferResponseForExpression(
         "Runtime.evaluate",
-        BROWSER_FIELD_READER_READ,
+        BROWSER_FIELD_READER_OBSERVE,
         undefined,
       );
       deferredReadPending = true;
@@ -956,7 +956,7 @@ describe("BrowserFieldObserver", () => {
         () =>
           runtimeExpressionCount(
             h.webContents.debugger.commands,
-            BROWSER_FIELD_READER_READ,
+            BROWSER_FIELD_READER_OBSERVE,
           ) > readsBeforeRepeat,
       );
 
@@ -971,13 +971,13 @@ describe("BrowserFieldObserver", () => {
         text: "snapshot for replacement generation",
       };
       h.webContents.debugger.responses.set(
-        `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
         { result: { value: freshRead } },
       );
       reader.subscription.setEnabled(true, 2);
       h.webContents.debugger.resolveResponseForExpression(
         "Runtime.evaluate",
-        BROWSER_FIELD_READER_READ,
+        BROWSER_FIELD_READER_OBSERVE,
         undefined,
         { result: { value: staleRead } },
       );
@@ -986,7 +986,7 @@ describe("BrowserFieldObserver", () => {
         () =>
           runtimeExpressionCount(
             h.webContents.debugger.commands,
-            BROWSER_FIELD_READER_READ,
+            BROWSER_FIELD_READER_OBSERVE,
           ) >
           readsBeforeRepeat + 1,
       );
@@ -997,7 +997,7 @@ describe("BrowserFieldObserver", () => {
       if (deferredReadPending) {
         h.webContents.debugger.resolveResponseForExpression(
           "Runtime.evaluate",
-          BROWSER_FIELD_READER_READ,
+          BROWSER_FIELD_READER_OBSERVE,
           undefined,
           { result: { value: sample } },
         );
@@ -1017,11 +1017,11 @@ describe("BrowserFieldObserver", () => {
       await reader.waitForSamples(1);
       const readsBeforeReplacement = runtimeExpressionCount(
         h.webContents.debugger.commands,
-        BROWSER_FIELD_READER_READ,
+        BROWSER_FIELD_READER_OBSERVE,
       );
       h.webContents.debugger.deferResponseForExpression(
         "Runtime.evaluate",
-        BROWSER_FIELD_READER_READ,
+        BROWSER_FIELD_READER_OBSERVE,
         undefined,
       );
       deferredReadPending = true;
@@ -1030,7 +1030,7 @@ describe("BrowserFieldObserver", () => {
         () =>
           runtimeExpressionCount(
             h.webContents.debugger.commands,
-            BROWSER_FIELD_READER_READ,
+            BROWSER_FIELD_READER_OBSERVE,
           ) > readsBeforeReplacement,
       );
 
@@ -1052,14 +1052,14 @@ describe("BrowserFieldObserver", () => {
         text: "clean current document read",
       };
       h.webContents.debugger.responses.set(
-        `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
         { result: { value: cleanRead } },
       );
       emitSample(h.webContents.debugger, 60, lateOldDocument);
       expect(reader.samples).toEqual([sample]);
       h.webContents.debugger.resolveResponseForExpression(
         "Runtime.evaluate",
-        BROWSER_FIELD_READER_READ,
+        BROWSER_FIELD_READER_OBSERVE,
         undefined,
         { result: { value: firstRead } },
       );
@@ -1069,7 +1069,7 @@ describe("BrowserFieldObserver", () => {
         () =>
           runtimeExpressionCount(
             h.webContents.debugger.commands,
-            BROWSER_FIELD_READER_READ,
+            BROWSER_FIELD_READER_OBSERVE,
           ) >
           readsBeforeReplacement + 1,
       );
@@ -1080,7 +1080,7 @@ describe("BrowserFieldObserver", () => {
       if (deferredReadPending) {
         h.webContents.debugger.resolveResponseForExpression(
           "Runtime.evaluate",
-          BROWSER_FIELD_READER_READ,
+          BROWSER_FIELD_READER_OBSERVE,
           undefined,
           { result: { value: sample } },
         );
@@ -1106,7 +1106,7 @@ describe("BrowserFieldObserver", () => {
     try {
       await expect(reader.ready).resolves.toBe(true);
       h.webContents.debugger.responses.set(
-        `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
         { result: { value: noTarget } },
       );
       reader.subscription.setEnabled(true, 8);
@@ -1152,7 +1152,7 @@ describe("BrowserFieldObserver", () => {
       expect(
         runtimeExpressionCount(
           h.webContents.debugger.commands,
-          BROWSER_FIELD_READER_READ,
+          BROWSER_FIELD_READER_OBSERVE,
         ),
       ).toBe(0);
       expect(
@@ -1186,7 +1186,7 @@ describe("BrowserFieldObserver", () => {
 
       const readsBeforeRenewal = runtimeExpressionCount(
         h.webContents.debugger.commands,
-        BROWSER_FIELD_READER_READ,
+        BROWSER_FIELD_READER_OBSERVE,
       );
       h.webContents.debugger.responses.set("Page.createIsolatedWorld", {
         executionContextId: 42,
@@ -1206,11 +1206,11 @@ describe("BrowserFieldObserver", () => {
             (command) =>
               command.method === "Runtime.evaluate" &&
               command.params.contextId === 42 &&
-              command.params.expression === BROWSER_FIELD_READER_READ,
+              command.params.expression === BROWSER_FIELD_READER_OBSERVE,
           ) &&
           runtimeExpressionCount(
             h.webContents.debugger.commands,
-            BROWSER_FIELD_READER_READ,
+            BROWSER_FIELD_READER_OBSERVE,
           ) > readsBeforeRenewal,
       );
       const samplesBeforeStaleRenewalBinding = reader.samples.length;
@@ -1419,7 +1419,7 @@ describe("BrowserFieldObserver", () => {
       expect(
         runtimeExpressionCount(
           h.webContents.debugger.commands,
-          BROWSER_FIELD_READER_READ,
+          BROWSER_FIELD_READER_OBSERVE,
         ),
       ).toBe(0);
     } finally {
@@ -1972,7 +1972,7 @@ describe("BrowserFieldObserver", () => {
       await reader.waitForSamples(1);
       const readsBeforeNavigation = runtimeExpressionCount(
         h.webContents.debugger.commands,
-        BROWSER_FIELD_READER_READ,
+        BROWSER_FIELD_READER_OBSERVE,
       );
 
       h.observer.navigationStarted();
@@ -2000,7 +2000,7 @@ describe("BrowserFieldObserver", () => {
       expect(
         runtimeExpressionCount(
           h.webContents.debugger.commands,
-          BROWSER_FIELD_READER_READ,
+          BROWSER_FIELD_READER_OBSERVE,
         ),
       ).toBe(readsBeforeNavigation);
       expect(
@@ -2028,7 +2028,7 @@ describe("BrowserFieldObserver", () => {
         () =>
           runtimeExpressionCount(
             h.webContents.debugger.commands,
-            BROWSER_FIELD_READER_READ,
+            BROWSER_FIELD_READER_OBSERVE,
           ) > 0,
       );
       await reader.waitForFailure();
@@ -2110,6 +2110,78 @@ describe("BrowserFieldObserver", () => {
     }
   });
 
+  it("returns on-time post-edit samples in increasing sequence order", async () => {
+    const h = setup(66);
+    const reader = subscribe(h.observer);
+    try {
+      await expect(reader.ready).resolves.toBe(true);
+      reader.subscription.setEnabled(true, 1);
+      await reader.waitForSamples(1);
+      h.session.setFieldEditHandler((operation, ensureAllowed) =>
+        h.observer.apply(operation, ensureAllowed),
+      );
+      h.webContents.debugger.responses.set("Runtime.evaluate:prepareEdit(", {
+        result: { value: true },
+      });
+      h.webContents.debugger.responses.set("Runtime.evaluate:matches(", {
+        result: { value: true },
+      });
+      const firstSample = { ...sample, sampleSeq: 1, text: "first result" };
+      const secondSample = { ...sample, sampleSeq: 2, text: "second result" };
+      h.webContents.debugger.responses.set(
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
+        { result: { value: firstSample } },
+      );
+
+      const firstResult = await h.session.dispatch(ROOT_TARGET, {
+        kind: "cdpApplyTextEdit",
+        operation: {
+          kind: "edit",
+          documentToken: sample.documentToken,
+          targetToken: sample.targetToken ?? "",
+          deleteBefore: 1,
+          deleteAfter: 0,
+          replaceComposing: false,
+          text: "first",
+          composing: false,
+        },
+      });
+      expect(firstResult).toEqual({
+        kind: "cdpApplyTextEdit",
+        ok: true,
+        outcome: "applied",
+        sample: firstSample,
+      });
+
+      h.webContents.debugger.responses.set(
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
+        { result: { value: secondSample } },
+      );
+      const secondResult = await h.session.dispatch(ROOT_TARGET, {
+        kind: "cdpApplyTextEdit",
+        operation: {
+          kind: "edit",
+          documentToken: sample.documentToken,
+          targetToken: sample.targetToken ?? "",
+          deleteBefore: 1,
+          deleteAfter: 0,
+          replaceComposing: false,
+          text: "second",
+          composing: false,
+        },
+      });
+      expect(secondResult).toEqual({
+        kind: "cdpApplyTextEdit",
+        ok: true,
+        outcome: "applied",
+        sample: secondSample,
+      });
+    } finally {
+      reader.subscription.release();
+      h.session.dispose();
+    }
+  });
+
   it("returns a fresh unchanged field snapshot for a matching read without mutating the page", async () => {
     const h = setup(57);
     const reader = subscribe(h.observer);
@@ -2125,7 +2197,7 @@ describe("BrowserFieldObserver", () => {
         result: { value: true },
       });
       h.webContents.debugger.responses.set(
-        `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
         { result: { value: unchangedSnapshot } },
       );
       const commandStart = h.webContents.debugger.commands.length;
@@ -2153,8 +2225,9 @@ describe("BrowserFieldObserver", () => {
       ]);
       expect(commands.map((command) => command.params.expression)).toEqual([
         expect.stringContaining("matches("),
-        BROWSER_FIELD_READER_READ,
+        BROWSER_FIELD_READER_OBSERVE,
       ]);
+      expect(commands[1]?.params.awaitPromise).toBe(true);
       expect(String(commands[0]?.params.expression)).not.toContain(
         "requirePrepared",
       );
@@ -2167,6 +2240,608 @@ describe("BrowserFieldObserver", () => {
         ),
       ).toBe(false);
     } finally {
+      reader.subscription.release();
+      h.session.dispose();
+    }
+  });
+
+  it("expires a read waiting for observer work before sending reconciliation CDP", async () => {
+    vi.useFakeTimers();
+    const h = setup(78);
+    const reader = subscribe(h.observer);
+    let deferredStartPending = false;
+    try {
+      await expect(reader.ready).resolves.toBe(true);
+      h.webContents.debugger.deferResponseForExpression(
+        "Runtime.evaluate",
+        BROWSER_FIELD_READER_START,
+        undefined,
+      );
+      deferredStartPending = true;
+      const commandStart = h.webContents.debugger.commands.length;
+      reader.subscription.setEnabled(true, 1);
+      await h.webContents.debugger.until(() =>
+        h.webContents.debugger.commands
+          .slice(commandStart)
+          .some(
+            (command) =>
+              command.method === "Runtime.evaluate" &&
+              command.params.expression === BROWSER_FIELD_READER_START,
+          ),
+      );
+
+      const pendingRead = h.observer.apply(
+        {
+          kind: "read",
+          documentToken: sample.documentToken,
+          targetToken: sample.targetToken ?? "",
+        },
+        () => {},
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(pendingRead).resolves.toEqual({
+        outcome: "target-changed",
+        sample: null,
+      });
+      expect(
+        h.webContents.debugger.commands
+          .slice(commandStart)
+          .some((command) =>
+            String(command.params.expression).includes("matches("),
+          ),
+      ).toBe(false);
+      expect(
+        h.webContents.debugger.commands
+          .slice(commandStart)
+          .some(
+            (command) =>
+              command.method === "Runtime.evaluate" &&
+              command.params.expression === BROWSER_FIELD_READER_OBSERVE,
+          ),
+      ).toBe(false);
+
+      h.webContents.debugger.resolveResponseForExpression(
+        "Runtime.evaluate",
+        BROWSER_FIELD_READER_START,
+        undefined,
+        { result: { value: true } },
+      );
+      deferredStartPending = false;
+      await reader.waitForSamples(1);
+    } finally {
+      if (deferredStartPending) {
+        h.webContents.debugger.resolveResponseForExpression(
+          "Runtime.evaluate",
+          BROWSER_FIELD_READER_START,
+          undefined,
+          { result: { value: true } },
+        );
+      }
+      vi.useRealTimers();
+      reader.subscription.release();
+      h.session.dispose();
+    }
+  });
+
+  it("expires reconciliation guards before and after matches without exposing a sample", async () => {
+    for (const phase of ["before matches", "after matches"] as const) {
+      const h = setup(74);
+      const reader = subscribe(h.observer);
+      let refusal: string | null = null;
+      let deferredMatchesPending = false;
+      try {
+        await expect(reader.ready).resolves.toBe(true);
+        reader.subscription.setEnabled(true, 1);
+        await reader.waitForSamples(1);
+        h.session.setFieldEditHandler((operation, ensureAllowed) =>
+          h.observer.apply(operation, ensureAllowed),
+        );
+        h.webContents.debugger.responses.set("Runtime.evaluate:matches(", {
+          result: { value: true },
+        });
+        h.webContents.debugger.responses.set(
+          `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
+          { result: { value: sample } },
+        );
+        if (phase === "after matches") {
+          h.webContents.debugger.deferResponseForExpression(
+            "Runtime.evaluate",
+            "matches(",
+            undefined,
+          );
+          deferredMatchesPending = true;
+        } else {
+          refusal = "the read expired before reconciliation";
+        }
+        const commandStart = h.webContents.debugger.commands.length;
+        const pending = h.session.dispatchAround(
+          ROOT_TARGET,
+          {
+            kind: "cdpApplyTextEdit",
+            operation: {
+              kind: "read",
+              documentToken: sample.documentToken,
+              targetToken: sample.targetToken ?? "",
+            },
+          },
+          h.session.inputResetCount(),
+          (send) => send(),
+          () => refusal,
+        );
+        if (phase === "after matches") {
+          await h.webContents.debugger.until(() =>
+            h.webContents.debugger.commands
+              .slice(commandStart)
+              .some(
+                (command) =>
+                  command.method === "Runtime.evaluate" &&
+                  String(command.params.expression).includes("matches("),
+              ),
+          );
+          refusal = "the read expired after reconciliation";
+          h.webContents.debugger.resolveResponseForExpression(
+            "Runtime.evaluate",
+            "matches(",
+            undefined,
+            { result: { value: true } },
+          );
+          deferredMatchesPending = false;
+        }
+        await expect(pending).resolves.toMatchObject({
+          kind: "cdpApplyTextEdit",
+          ok: false,
+          error: { kind: "cdp_error" },
+        });
+        const commands = h.webContents.debugger.commands.slice(commandStart);
+        expect(
+          commands.some(
+            (command) =>
+              command.params.expression === BROWSER_FIELD_READER_OBSERVE,
+          ),
+        ).toBe(false);
+        if (phase === "before matches") {
+          expect(
+            commands.some((command) =>
+              String(command.params.expression).includes("matches("),
+            ),
+          ).toBe(false);
+        }
+      } finally {
+        if (deferredMatchesPending) {
+          h.webContents.debugger.resolveResponseForExpression(
+            "Runtime.evaluate",
+            "matches(",
+            undefined,
+            { result: { value: true } },
+          );
+        }
+        reader.subscription.release();
+        h.session.dispose();
+      }
+    }
+  });
+
+  it("returns an applied edit without a late sample and accepts a later live read", async () => {
+    vi.useFakeTimers();
+    const h = setup(75);
+    const reader = subscribe(h.observer);
+    let deferredObservationPending = false;
+    try {
+      await expect(reader.ready).resolves.toBe(true);
+      reader.subscription.setEnabled(true, 1);
+      await reader.waitForSamples(1);
+      h.session.setFieldEditHandler((operation, ensureAllowed) =>
+        h.observer.apply(operation, ensureAllowed),
+      );
+      h.webContents.debugger.responses.set("Runtime.evaluate:prepareEdit(", {
+        result: { value: true },
+      });
+      h.webContents.debugger.responses.set("Runtime.evaluate:matches(", {
+        result: { value: true },
+      });
+      h.webContents.debugger.deferResponseForExpression(
+        "Runtime.evaluate",
+        BROWSER_FIELD_READER_OBSERVE,
+        undefined,
+      );
+      deferredObservationPending = true;
+      const commandStart = h.webContents.debugger.commands.length;
+      const pendingEdit = h.session.dispatch(ROOT_TARGET, {
+        kind: "cdpApplyTextEdit",
+        operation: {
+          kind: "edit",
+          documentToken: sample.documentToken,
+          targetToken: sample.targetToken ?? "",
+          deleteBefore: 1,
+          deleteAfter: 0,
+          replaceComposing: false,
+          text: "updated",
+          composing: false,
+        },
+      });
+      await h.webContents.debugger.until(() =>
+        h.webContents.debugger.commands
+          .slice(commandStart)
+          .some(
+            (command) =>
+              command.method === "Runtime.evaluate" &&
+              command.params.expression === BROWSER_FIELD_READER_OBSERVE,
+          ),
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(pendingEdit).resolves.toEqual({
+        kind: "cdpApplyTextEdit",
+        ok: true,
+        outcome: "applied",
+        sample: null,
+      });
+
+      const lateSample = { ...sample, sampleSeq: 2, text: "late response" };
+      h.webContents.debugger.resolveResponseForExpression(
+        "Runtime.evaluate",
+        BROWSER_FIELD_READER_OBSERVE,
+        undefined,
+        { result: { value: lateSample } },
+      );
+      deferredObservationPending = false;
+      const lateSampleCount = reader.samples.length;
+
+      const currentSample = {
+        ...sample,
+        sampleSeq: 3,
+        text: "current response",
+      };
+      h.webContents.debugger.responses.set(
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
+        { result: { value: currentSample } },
+      );
+      await expect(
+        h.session.dispatch(ROOT_TARGET, {
+          kind: "cdpApplyTextEdit",
+          operation: {
+            kind: "read",
+            documentToken: sample.documentToken,
+            targetToken: sample.targetToken ?? "",
+          },
+        }),
+      ).resolves.toEqual({
+        kind: "cdpApplyTextEdit",
+        ok: true,
+        outcome: "applied",
+        sample: currentSample,
+      });
+      expect(reader.samples).toHaveLength(lateSampleCount);
+    } finally {
+      if (deferredObservationPending) {
+        h.webContents.debugger.resolveResponseForExpression(
+          "Runtime.evaluate",
+          BROWSER_FIELD_READER_OBSERVE,
+          undefined,
+          { result: { value: sample } },
+        );
+      }
+      vi.useRealTimers();
+      reader.subscription.release();
+      h.session.dispose();
+    }
+  });
+
+  it("recovers the initial observation while its first response is still missing", async () => {
+    vi.useFakeTimers();
+    const h = setup(76);
+    const reader = subscribe(h.observer);
+    let deferredObservationPending = false;
+    try {
+      await expect(reader.ready).resolves.toBe(true);
+      h.webContents.debugger.deferResponseForExpression(
+        "Runtime.evaluate",
+        BROWSER_FIELD_READER_OBSERVE,
+        undefined,
+      );
+      deferredObservationPending = true;
+      reader.subscription.setEnabled(true, 1);
+      await h.webContents.debugger.until(() =>
+        h.webContents.debugger.commands.some(
+          (command) =>
+            command.method === "Runtime.evaluate" &&
+            command.params.contextId === 76 &&
+            command.params.expression === BROWSER_FIELD_READER_OBSERVE,
+        ),
+      );
+      const currentSample = {
+        ...sample,
+        sampleSeq: 1,
+        text: "current activation",
+      };
+      h.webContents.debugger.responses.set(
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
+        { result: { value: currentSample } },
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      await h.webContents.debugger.until(
+        () =>
+          runtimeExpressionCount(
+            h.webContents.debugger.commands,
+            BROWSER_FIELD_READER_OBSERVE,
+          ) >= 2,
+      );
+      await reader.waitForSamples(1);
+      expect(reader.failures).toEqual([]);
+      expect(reader.readinessNotifications).toEqual([true]);
+      expect(reader.samples).toEqual([currentSample]);
+
+      h.webContents.debugger.resolveResponseForExpression(
+        "Runtime.evaluate",
+        BROWSER_FIELD_READER_OBSERVE,
+        undefined,
+        {
+          result: { value: { ...sample, sampleSeq: 0, text: "late initial" } },
+        },
+      );
+      deferredObservationPending = false;
+      const nextSample = { ...currentSample, sampleSeq: 2 };
+      h.webContents.debugger.responses.set(
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
+        { result: { value: nextSample } },
+      );
+      reader.subscription.setEnabled(true, 2);
+      await reader.waitForSamples(2);
+      expect(reader.samples).toEqual([currentSample, nextSample]);
+    } finally {
+      if (deferredObservationPending) {
+        h.webContents.debugger.resolveResponseForExpression(
+          "Runtime.evaluate",
+          BROWSER_FIELD_READER_OBSERVE,
+          undefined,
+          { result: { value: sample } },
+        );
+      }
+      vi.useRealTimers();
+      reader.subscription.release();
+      h.session.dispose();
+    }
+  });
+
+  it("recovers the current activation after four stale observations settle", async () => {
+    vi.useFakeTimers();
+    const firstContext = 81;
+    const h = setup(firstContext);
+    const reader = subscribe(h.observer);
+    const queuedObservations: Array<{
+      context: number;
+      promise: Promise<unknown>;
+      resolve: (response: unknown) => void;
+    }> = [];
+    const pendingObservations = new Map<number, (response: unknown) => void>();
+    const queueObservation = (context: number): void => {
+      let resolve!: (response: unknown) => void;
+      const promise = new Promise<unknown>((resolveResponse) => {
+        resolve = resolveResponse;
+      });
+      queuedObservations.push({ context, promise, resolve });
+    };
+    h.webContents.debugger.onSendCommand = (command) => {
+      if (
+        command.method !== "Runtime.evaluate" ||
+        command.params.expression !== BROWSER_FIELD_READER_OBSERVE
+      )
+        return;
+      const queued = queuedObservations.shift();
+      if (queued === undefined) return;
+      pendingObservations.set(queued.context, queued.resolve);
+      h.webContents.debugger.responses.set(
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
+        queued.promise,
+      );
+    };
+    const settleObservation = (
+      context: number,
+      value: BrowserFieldReaderSample,
+    ): void => {
+      const resolve = pendingObservations.get(context);
+      if (resolve === undefined)
+        throw new Error(`No observation is pending for context ${context}`);
+      pendingObservations.delete(context);
+      resolve({ result: { value } });
+    };
+    try {
+      await expect(reader.ready).resolves.toBe(true);
+      const waitForObservation = async (context: number): Promise<void> => {
+        await h.webContents.debugger.until(() =>
+          h.webContents.debugger.commands.some(
+            (command) =>
+              command.method === "Runtime.evaluate" &&
+              command.params.contextId === context &&
+              command.params.expression === BROWSER_FIELD_READER_OBSERVE,
+          ),
+        );
+      };
+      queueObservation(firstContext);
+      reader.subscription.setEnabled(true, 1);
+      await waitForObservation(firstContext);
+
+      for (const context of [82, 83, 84, 85]) {
+        h.observer.navigationStarted();
+        h.webContents.debugger.responses.set("Page.createIsolatedWorld", {
+          executionContextId: context,
+        });
+        queueObservation(context);
+        if (context === 85) {
+          h.webContents.debugger.responses.set(
+            `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
+            {
+              result: {
+                value: {
+                  ...sample,
+                  documentToken: "document-e5",
+                  targetToken: "target-e5",
+                  sampleSeq: 0,
+                  text: "current activation",
+                },
+              },
+            },
+          );
+        }
+        h.observer.navigationSettled();
+        if (context < 85) await waitForObservation(context);
+      }
+
+      expect(reader.readinessNotifications).toEqual([true]);
+      expect(reader.failures).toEqual([]);
+      expect(
+        h.webContents.debugger.commands.some(
+          (command) =>
+            command.method === "Runtime.evaluate" &&
+            command.params.contextId === 85 &&
+            command.params.expression === BROWSER_FIELD_READER_OBSERVE,
+        ),
+      ).toBe(false);
+
+      settleObservation(firstContext, {
+        ...sample,
+        documentToken: "document-e1",
+        targetToken: "target-e1",
+        sampleSeq: 0,
+        text: "stale activation e1",
+      });
+
+      await h.webContents.debugger.until(() =>
+        h.webContents.debugger.commands.some(
+          (command) =>
+            command.method === "Runtime.evaluate" &&
+            command.params.contextId === 85 &&
+            command.params.expression === BROWSER_FIELD_READER_OBSERVE,
+        ),
+      );
+      for (const context of [82, 83, 84]) {
+        const staleEpoch = context - 80;
+        settleObservation(context, {
+          ...sample,
+          documentToken: `document-e${staleEpoch}`,
+          targetToken: `target-e${staleEpoch}`,
+          sampleSeq: 0,
+          text: `stale activation e${staleEpoch}`,
+        });
+      }
+      const currentSample = {
+        ...sample,
+        documentToken: "document-e5",
+        targetToken: "target-e5",
+        sampleSeq: 0,
+        text: "current activation",
+      };
+      settleObservation(85, currentSample);
+      await reader.waitForSamples(1);
+      expect(reader.readinessNotifications).toEqual([true]);
+      expect(reader.failures).toEqual([]);
+      expect(reader.samples).toEqual([currentSample]);
+    } finally {
+      for (const resolve of pendingObservations.values())
+        resolve({ result: { value: sample } });
+      h.webContents.debugger.onSendCommand = null;
+      vi.useRealTimers();
+      reader.subscription.release();
+      h.session.dispose();
+    }
+  });
+
+  it("keeps a pending native edit fenced across logical reset and stale detach", async () => {
+    vi.useFakeTimers();
+    const h = setup(77);
+    h.webContents.debugger.attach("1.3");
+    const reader = subscribe(h.observer);
+    let inputPending = false;
+    try {
+      await expect(reader.ready).resolves.toBe(true);
+      reader.subscription.setEnabled(true, 1);
+      await reader.waitForSamples(1);
+      h.webContents.debugger.responses.set("Runtime.evaluate:prepareEdit(", {
+        result: { value: true },
+      });
+      h.webContents.debugger.responses.set("Runtime.evaluate:matches(", {
+        result: { value: true },
+      });
+      h.webContents.debugger.deferResponse("Input.insertText", undefined);
+      inputPending = true;
+      const commandStart = h.webContents.debugger.commands.length;
+      const pendingInsert = h.observer.apply(
+        {
+          kind: "edit",
+          documentToken: sample.documentToken,
+          targetToken: sample.targetToken ?? "",
+          deleteBefore: 1,
+          deleteAfter: 0,
+          replaceComposing: false,
+          text: "completed by Chromium",
+          composing: false,
+        },
+        () => {},
+      );
+      await h.webContents.debugger.until(() =>
+        h.webContents.debugger.commands
+          .slice(commandStart)
+          .some((command) => command.method === "Input.insertText"),
+      );
+
+      h.observer.navigationStarted();
+      const isAttached = vi
+        .spyOn(h.webContents.debugger, "isAttached")
+        .mockReturnValue(true);
+      try {
+        h.webContents.debugger.emitDetach("stale detach");
+      } finally {
+        isAttached.mockRestore();
+        h.webContents.debugger.attached = true;
+      }
+      let queuedSettled = false;
+      const queuedEdit = h.observer.apply(
+        {
+          kind: "edit",
+          documentToken: sample.documentToken,
+          targetToken: sample.targetToken ?? "",
+          deleteBefore: 1,
+          deleteAfter: 0,
+          replaceComposing: false,
+          text: "must wait for raw settlement",
+          composing: false,
+        },
+        () => {},
+      );
+      void queuedEdit.then(() => {
+        queuedSettled = true;
+      });
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(queuedSettled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(queuedEdit).resolves.toEqual({
+        outcome: "target-changed",
+        sample: null,
+      });
+      expect(
+        h.webContents.debugger.commands
+          .slice(commandStart)
+          .filter((command) => command.method === "Input.insertText"),
+      ).toHaveLength(1);
+
+      h.webContents.debugger.resolveResponse("Input.insertText", undefined, {});
+      inputPending = false;
+      await expect(pendingInsert).resolves.toEqual({
+        outcome: "target-changed",
+        sample: null,
+      });
+      expect(
+        h.webContents.debugger.commands
+          .slice(commandStart)
+          .filter((command) => command.method === "Input.insertText"),
+      ).toHaveLength(1);
+    } finally {
+      if (inputPending)
+        h.webContents.debugger.resolveResponse(
+          "Input.insertText",
+          undefined,
+          {},
+        );
+      vi.useRealTimers();
       reader.subscription.release();
       h.session.dispose();
     }
@@ -2191,7 +2866,7 @@ describe("BrowserFieldObserver", () => {
           result: { value: false },
         });
         h.webContents.debugger.responses.set(
-          `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+          `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
           { result: { value: current } },
         );
 
@@ -2244,7 +2919,7 @@ describe("BrowserFieldObserver", () => {
         result: { value: true },
       });
       h.webContents.debugger.responses.set(
-        `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
         { result: { value: changedFocus } },
       );
 
@@ -2320,7 +2995,7 @@ describe("BrowserFieldObserver", () => {
         result: { value: true },
       });
       h.webContents.debugger.responses.set(
-        `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
         { result: { value: afterSelect } },
       );
       await expect(
@@ -2349,7 +3024,7 @@ describe("BrowserFieldObserver", () => {
         selectionEnd: 11,
       };
       h.webContents.debugger.responses.set(
-        `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
         { result: { value: afterDeleteInsert } },
       );
       h.webContents.debugger.responses.set("Runtime.evaluate:prepareEdit(", {
@@ -2393,7 +3068,7 @@ describe("BrowserFieldObserver", () => {
         text: secret,
       });
       expect(h.webContents.debugger.commands.at(-1)?.params.expression).toBe(
-        BROWSER_FIELD_READER_READ,
+        BROWSER_FIELD_READER_OBSERVE,
       );
 
       h.webContents.debugger.responses.set("Runtime.evaluate:prepareEdit(", {
@@ -2409,7 +3084,7 @@ describe("BrowserFieldObserver", () => {
         selectionEnd: 10,
       };
       h.webContents.debugger.responses.set(
-        `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+        `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
         { result: { value: afterComposition } },
       );
       await expect(
@@ -2626,7 +3301,7 @@ describe("BrowserFieldObserver", () => {
           });
         }
         h.webContents.debugger.responses.set(
-          `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+          `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
           { result: { value: postRefusalSample } },
         );
         const commandStart = h.webContents.debugger.commands.length;
@@ -2804,12 +3479,12 @@ describe("BrowserFieldObserver", () => {
         }
         if (scenario === "missing-snapshot") {
           h.webContents.debugger.responses.set(
-            `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+            `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
             { result: { value: null } },
           );
         } else {
           h.webContents.debugger.responses.set(
-            `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+            `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
             { result: { value: sample } },
           );
         }
@@ -2949,7 +3624,7 @@ describe("BrowserFieldObserver", () => {
           result: { value: true },
         });
         h.webContents.debugger.responses.set(
-          `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
+          `Runtime.evaluate:${BROWSER_FIELD_READER_OBSERVE}`,
           { result: { value: postInputSample } },
         );
 
@@ -2958,13 +3633,11 @@ describe("BrowserFieldObserver", () => {
           operation: composingEdit("target-1", "private composing text"),
         });
         if (postInputSample === null) {
-          expect(result).toMatchObject({
+          expect(result).toEqual({
             kind: "cdpApplyTextEdit",
-            ok: false,
-            error: {
-              kind: "cdp_error",
-              message: "The field edit could not be applied.",
-            },
+            ok: true,
+            outcome: "applied",
+            sample: null,
           });
         } else {
           expect(result).toEqual({

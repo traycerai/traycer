@@ -135,6 +135,22 @@ function keyReleaseIdentity(code: string, key: string): string {
   return code === "" ? `key:${key}` : `code:${code}`;
 }
 
+// A code-less repeat or release can report a different glyph after Shift
+// changes. Keep the matched press identity local, outside the wire frame.
+interface ResolvedKey {
+  readonly kind: "key";
+  readonly identity: string;
+  readonly frame: ScreencastKeyboardInput;
+}
+
+type ControllerInput =
+  | ResolvedKey
+  | Exclude<ScreencastInputFrame, ScreencastKeyboardInput>;
+
+function wireFrame(input: ControllerInput): ScreencastInputFrame {
+  return input.kind === "key" ? input.frame : input;
+}
+
 export type ScreencastDialog = Extract<
   BrowserScreencastServerFrame,
   { readonly kind: "dialogOpened" }
@@ -465,7 +481,7 @@ type ArmReset = "disarm" | "displaced" | "reconnect";
 type HeldFieldAction =
   | { readonly kind: "edit"; readonly seq: number }
   | { readonly kind: "wait"; readonly seq: number }
-  | { readonly kind: "input"; readonly frame: ScreencastInputFrame };
+  | { readonly kind: "input"; readonly input: ControllerInput };
 
 type PressImeFocus = "current" | (() => void) | null;
 
@@ -1029,26 +1045,31 @@ export function createScreencastController(options: {
   };
 
   const sendWireInput = (
-    frame: ScreencastInputFrame,
+    input: ControllerInput,
     channel: BrowserInputChannelLabel | null,
   ): void => {
-    if (options.readInputHeld?.() === true && !maySendWhileHeld(frame)) return;
-    sendAllowedWireInput(frame, channel);
+    if (
+      options.readInputHeld?.() === true &&
+      !maySendWhileHeld(wireFrame(input))
+    )
+      return;
+    sendAllowedWireInput(input, channel);
   };
 
-  const trackSentKey = (frame: ScreencastInputFrame): void => {
-    if (frame.kind !== "keyboard") return;
-    const identity = keyReleaseIdentity(frame.code, frame.key);
+  const trackSentKey = (input: ControllerInput): void => {
+    if (input.kind !== "key") return;
+    const { frame, identity } = input;
     if (frame.type === "rawKeyDown") sentKeyDowns.add(identity);
     else if (frame.type === "keyUp") sentKeyDowns.delete(identity);
   };
 
   const sendAllowedWireInput = (
-    frame: ScreencastInputFrame,
+    input: ControllerInput,
     channel: BrowserInputChannelLabel | null,
   ): void => {
     if (!inputEnabled || activeArmEpoch === null) return;
-    trackSentKey(frame);
+    trackSentKey(input);
+    const frame = wireFrame(input);
     if (isPointerPressStart(frame)) {
       textTargetLost = false;
       setPendingKey(null);
@@ -1173,37 +1194,36 @@ export function createScreencastController(options: {
     sendLiveWheel,
   );
 
-  const releaseWaitsForDown = (frame: ScreencastInputFrame): boolean => {
-    if (frame.kind !== "keyboard" || frame.type !== "keyUp") return false;
+  const releaseWaitsForDown = (input: ControllerInput): boolean => {
+    if (input.kind !== "key" || input.frame.type !== "keyUp") return false;
     if (isMirroring() && transportHeld()) return true;
-    const identity = keyReleaseIdentity(frame.code, frame.key);
     return heldFieldActions.some(
       (action) =>
         action.kind === "input" &&
-        action.frame.kind === "keyboard" &&
-        action.frame.type === "rawKeyDown" &&
-        keyReleaseIdentity(action.frame.code, action.frame.key) === identity,
+        action.input.kind === "key" &&
+        action.input.frame.type === "rawKeyDown" &&
+        action.input.identity === input.identity,
     );
   };
 
   // A pending wheel and the discrete input that follows it have to take the
   // same ordered paths. Once a wheel's own animation frame sends it, that
   // continuous input remains droppable.
-  const sendInput = (frame: ScreencastInputFrame): void => {
+  const sendInput = (input: ControllerInput): void => {
     if (!inputEnabled) return;
     // A keyup can arrive outside the textarea after focus moved.
-    const waitForDown = releaseWaitsForDown(frame);
-    if (!waitForDown && isReadRelease(frame)) {
-      sendWireInput(frame, null);
+    const waitForDown = releaseWaitsForDown(input);
+    if (!waitForDown && isReadRelease(input)) {
+      sendWireInput(input, null);
       return;
     }
     if (
       waitForDown ||
-      ((frame.kind === "keyboard" || frame.kind === "insertText") &&
+      ((input.kind === "key" || input.kind === "insertText") &&
         fieldIsFocused() &&
         shouldBufferFieldAction())
     ) {
-      heldFieldActions.push({ kind: "input", frame });
+      heldFieldActions.push({ kind: "input", input });
       return;
     }
     moveInput.flush();
@@ -1211,13 +1231,13 @@ export function createScreencastController(options: {
     const wheel = wheelInput.take();
     if (wheel !== null) sendWireInput(wheel, "input-reliable");
     sendWireInput(
-      frame,
-      frame.kind === "textEdit" ||
-        (frame.kind === "keyboard" &&
+      input,
+      input.kind === "textEdit" ||
+        (input.kind === "key" &&
           textField?.mode === "mirrored" &&
           isCoarsePointer())
         ? null
-        : inputTransportLabel(frame),
+        : inputTransportLabel(wireFrame(input)),
     );
   };
 
@@ -1253,10 +1273,10 @@ export function createScreencastController(options: {
     fieldIsFocused() &&
     (isMirroring() ? fieldOutputBlocked() : transportHeld());
 
-  const isReadRelease = (frame: ScreencastInputFrame): boolean =>
-    frame.kind === "keyboard" &&
-    frame.type === "keyUp" &&
-    sentKeyDowns.has(keyReleaseIdentity(frame.code, frame.key)) &&
+  const isReadRelease = (input: ControllerInput): boolean =>
+    input.kind === "key" &&
+    input.frame.type === "keyUp" &&
+    sentKeyDowns.has(input.identity) &&
     !fieldTransportBlocked() &&
     fieldReadPending();
 
@@ -1267,7 +1287,7 @@ export function createScreencastController(options: {
       captureMode === "jpeg" &&
       presentedCastSequence() === null);
 
-  const isNavigationFrame = (frame: ScreencastInputFrame): boolean =>
+  const isNavigationFrame = (frame: ControllerInput): boolean =>
     frame.kind === "navigate" ||
     frame.kind === "goBack" ||
     frame.kind === "goForward" ||
@@ -1275,7 +1295,7 @@ export function createScreencastController(options: {
 
   const hasQueuedNavigation = (): boolean =>
     heldFieldActions.some(
-      (action) => action.kind === "input" && isNavigationFrame(action.frame),
+      (action) => action.kind === "input" && isNavigationFrame(action.input),
     );
 
   const dropHeldFieldActions = (): void => {
@@ -1283,9 +1303,9 @@ export function createScreencastController(options: {
     const owed = new Set(sentKeyDowns);
     heldFieldActions = heldFieldActions.filter((action) => {
       if (action.kind !== "input") return false;
-      const { frame } = action;
-      if (frame.kind !== "keyboard") return isNavigationFrame(frame);
-      const identity = keyReleaseIdentity(frame.code, frame.key);
+      const { input } = action;
+      if (input.kind !== "key") return isNavigationFrame(input);
+      const { frame, identity } = input;
       if (frame.type === "rawKeyDown" && !owed.has(identity))
         forwardedKeyDowns.delete(identity);
       return frame.type === "keyUp" && owed.delete(identity);
@@ -1293,10 +1313,8 @@ export function createScreencastController(options: {
     restampResumedKeys = false;
   };
 
-  const needsResumedStamp = (
-    frame: ScreencastInputFrame,
-  ): frame is ScreencastKeyboardInput =>
-    restampResumedKeys && frame.kind === "keyboard" && frame.type !== "keyUp";
+  const needsResumedStamp = (input: ControllerInput): input is ResolvedKey =>
+    restampResumedKeys && input.kind === "key" && input.frame.type !== "keyUp";
 
   const flushHeldFieldActions = (
     pendingBySequence: ReadonlyMap<number, TextFieldOperation>,
@@ -1306,8 +1324,8 @@ export function createScreencastController(options: {
     heldFieldActions = [];
     for (const [index, action] of held.entries()) {
       if (fieldOutputBlocked()) {
-        if (action.kind === "input" && isReadRelease(action.frame)) {
-          sendWireInput(action.frame, null);
+        if (action.kind === "input" && isReadRelease(action.input)) {
+          sendWireInput(action.input, null);
           continue;
         }
         heldFieldActions.push(...held.slice(index));
@@ -1319,19 +1337,22 @@ export function createScreencastController(options: {
           return false;
         }
       } else if (action.kind === "input") {
-        let frame = action.frame;
-        if (needsResumedStamp(frame)) {
+        let input = action.input;
+        if (needsResumedStamp(input)) {
           const sequence = presentedCastSequence();
           if (captureMode === "jpeg" && sequence === null) {
             heldFieldActions.push(...held.slice(index));
             return false;
           }
-          frame = {
-            ...frame,
-            castSequence: captureMode === "video" ? undefined : sequence,
+          input = {
+            ...input,
+            frame: {
+              ...input.frame,
+              castSequence: captureMode === "video" ? undefined : sequence,
+            },
           };
         }
-        sendInput(frame);
+        sendInput(input);
       } else {
         const edit = pendingBySequence.get(action.seq);
         if (edit !== undefined) sendEdit(edit);
@@ -1890,10 +1911,8 @@ export function createScreencastController(options: {
     // Repeats share one release, even if the first down went to the old arm.
     const queuedKeys = new Set<string>();
     heldFieldActions = heldFieldActions.filter((action) => {
-      if (action.kind !== "input") return true;
-      const { frame } = action;
-      if (frame.kind !== "keyboard") return true;
-      const identity = keyReleaseIdentity(frame.code, frame.key);
+      if (action.kind !== "input" || action.input.kind !== "key") return true;
+      const { frame, identity } = action.input;
       if (frame.type === "keyUp") return queuedKeys.delete(identity);
       if (frame.type === "rawKeyDown") queuedKeys.add(identity);
       return true;
@@ -2115,7 +2134,8 @@ export function createScreencastController(options: {
       if (!textTargetLost) forwardKeyDown(entry.identity, entry.down);
       return;
     }
-    if (forwardedKeyDowns.delete(entry.identity)) sendInput(entry.frame);
+    if (forwardedKeyDowns.delete(entry.identity))
+      sendInput({ kind: "key", identity: entry.identity, frame: entry.frame });
   };
 
   /** Sends a queued tap, and says whether it still pointed where it was aimed. */
@@ -2945,7 +2965,7 @@ export function createScreencastController(options: {
         (fieldOutputBlocked() && fieldMirror.unacknowledged().length !== 0))
     ) {
       invalidateLegacyTextTarget("displaced");
-      heldFieldActions.push({ kind: "input", frame });
+      heldFieldActions.push({ kind: "input", input: frame });
       return;
     }
     if (options.readInputHeld?.() === true) return;
@@ -2966,7 +2986,7 @@ export function createScreencastController(options: {
     for (const [identity, { frame }] of forwardedKeyDowns) {
       if (codeLessOnly && frame.code !== "") continue;
       forwardedKeyDowns.delete(identity);
-      sendInput(releaseOf(frame));
+      sendInput({ kind: "key", identity, frame: releaseOf(frame) });
     }
   };
 
@@ -3859,7 +3879,7 @@ export function createScreencastController(options: {
 
   const forwardKeyDown = (identity: string, down: ForwardedKeyDown): void => {
     forwardedKeyDowns.set(identity, down);
-    sendInput(down.frame);
+    sendInput({ kind: "key", identity, frame: down.frame });
   };
 
   const heldKeyIdentity = (
@@ -3910,7 +3930,7 @@ export function createScreencastController(options: {
     )
       heldFieldActions.push({ kind: "wait", seq: lastSentEditSeq });
     forwardKeyDown(key.identity, key.down);
-    sendInput(key.char);
+    sendInput({ kind: "key", identity: key.identity, frame: key.char });
     const input = keyInput();
     const before = beforeMirrorInput ?? mirrorValue;
     if (isMirroring() && input !== null && before !== null) {
@@ -4117,7 +4137,11 @@ export function createScreencastController(options: {
     event: KeyReleaseEvent,
     source: "ime" | "ime-refused" | "outside",
   ): boolean => {
-    if (activeArmEpoch === null) return holdKeyUp(event);
+    if (
+      activeArmEpoch === null &&
+      (source !== "ime" || !shouldHoldFieldInput())
+    )
+      return holdKeyUp(event);
     const code = screencastKeyCode(event);
     const identity =
       source === "outside"
@@ -4129,13 +4153,16 @@ export function createScreencastController(options: {
     if (held === undefined) return false;
     forwardedKeyDowns.delete(identity);
     sendInput({
-      kind: "keyboard",
-      type: "keyUp",
-      code,
-      // Metadata can arrive mid-press. Keep that press's platform while still
-      // reflecting modifiers released before this key.
-      ...screencastHistoryKey(event, isMac(), held.hostIsMac),
-      autoRepeat: event.repeat,
+      kind: "key",
+      identity,
+      frame: {
+        kind: "keyboard",
+        type: "keyUp",
+        code,
+        // Keep the original platform and the release event's current modifiers.
+        ...screencastHistoryKey(event, isMac(), held.hostIsMac),
+        autoRepeat: event.repeat,
+      },
     });
     return true;
   };
@@ -4144,14 +4171,7 @@ export function createScreencastController(options: {
     event: ReactKeyboardEvent<ScreencastTextControl>,
   ): void => {
     if (shouldHoldFieldInput()) {
-      const identity = heldKeyIdentity(screencastKeyCode(event), event, true);
-      if (pendingKey?.identity === identity) flushPendingKey();
-      const down = forwardedKeyDowns.get(identity);
-      if (down !== undefined) {
-        forwardedKeyDowns.delete(identity);
-        sendInput(releaseOf(down.frame));
-        event.preventDefault();
-      }
+      if (sendOwedKeyUp(event, "ime")) event.preventDefault();
       return;
     }
     // A key's text comes before its keyup. One with no code is known by its
@@ -4185,9 +4205,9 @@ export function createScreencastController(options: {
       repeat: false,
     };
     if (shouldHoldFieldInput()) {
-      const { down } = prepareKeyDown(key, typedStamp());
-      sendInput(down.frame);
-      sendInput(releaseOf(down.frame));
+      const { identity, down } = prepareKeyDown(key, typedStamp());
+      sendInput({ kind: "key", identity, frame: down.frame });
+      sendInput({ kind: "key", identity, frame: releaseOf(down.frame) });
       return;
     }
     if (activeArmEpoch === null) {
