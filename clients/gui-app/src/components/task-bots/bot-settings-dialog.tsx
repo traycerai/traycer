@@ -3,10 +3,16 @@ import { useMutation } from "@tanstack/react-query";
 import { Laptop } from "lucide-react";
 import { useStore } from "zustand";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { CHAT_MEMORY_MAX_BYTES } from "@traycer/protocol/host/epic/chat-memory";
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
+import { BotChannelsSection } from "@/components/task-bots/bot-channels/bot-channels-section";
+import {
+  useBotChannelsForm,
+  type BotChannelsForm,
+} from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { MascotEditor } from "@/components/task-bots/mascot-editor";
@@ -20,7 +26,6 @@ import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { chatMaxModeContextForToolbar } from "@/components/home/data/model-max-mode";
 import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-toolbar-store";
 import { HarnessModelPicker } from "@/components/home/pickers/harness-model-picker";
-import { SlackMark } from "@/components/icons/slack-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -36,6 +41,7 @@ import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { connectorBotKeyOf } from "@/hooks/bot-connectors/connector-bot-key";
 import { useChatRunSettings } from "@/hooks/chats/use-chat-run-settings-query";
 import { SET_CHAT_ARCHIVED_METHOD } from "@/hooks/epic/use-chat-archive-support";
 import { useEpicChatMemory } from "@/hooks/epic/use-epic-chat-memory-query";
@@ -73,7 +79,6 @@ import {
   savedChatAppearance,
 } from "@/lib/task-bots/mascot-mark";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { useBotSlackStore } from "@/stores/task-bots/bot-slack-store";
 
 /**
  * The bot settings dialog for the task this surface shows. Mounted once per
@@ -119,17 +124,25 @@ function BotSettingsDialog(props: {
   const onOpenChange = (open: boolean) => {
     if (!open) closeBotSettings();
   };
-  // Every read and write here goes to the host that owns the chat.
+  const formProps: BotSettingsFormProps = {
+    epicId: props.epicId,
+    viewTabId,
+    chat,
+    hostId,
+    boxes: sheet ? SHEET_FORM_BOXES : DIALOG_FORM_BOXES,
+    connectors: null,
+  };
+  // A bot whose record names no owner has no key the server knows it by, so
+  // it has no connector settings to draw.
+  const bot = connectorBotKeyOf(props.epicId, chat);
+  // Every host read and write here goes to the host that owns the chat.
   const form = (
     <TabHostContext.Provider value={hostId}>
-      <BotSettingsForm
-        key={chat.id}
-        epicId={props.epicId}
-        viewTabId={viewTabId}
-        chat={chat}
-        hostId={hostId}
-        boxes={sheet ? SHEET_FORM_BOXES : DIALOG_FORM_BOXES}
-      />
+      {bot === null ? (
+        <BotSettingsForm key={chat.id} {...formProps} />
+      ) : (
+        <BotSettingsFormWithConnectors key={chat.id} {...formProps} bot={bot} />
+      )}
     </TabHostContext.Provider>
   );
   if (sheet) {
@@ -183,19 +196,84 @@ const SHEET_FORM_BOXES: FormBoxes = {
   footer: "flex-row items-center justify-end",
 };
 
-function BotSettingsForm(props: {
+/**
+ * The bot's connector sections, each a form whose edits wait for this
+ * dialog's Save: Save sends their writes with the dialog's own and stays off
+ * while any of them blocks it.
+ */
+interface BotConnectorForms {
+  readonly channels: BotChannelsForm;
+}
+
+interface BotSettingsFormProps {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly chat: ChatProjection;
   readonly hostId: string;
   readonly boxes: FormBoxes;
+  /** Null for a bot the server has no key for. */
+  readonly connectors: BotConnectorForms | null;
+}
+
+function connectorWritesOf(
+  connectors: BotConnectorForms | null,
+): ReadonlyArray<FieldWrite> {
+  return connectors === null ? [] : connectors.channels.writes;
+}
+
+/** Save is off while a field holds what it cannot send. */
+function isSaveBlocked(state: {
+  readonly nameTaken: boolean;
+  readonly memoryOverBy: number;
+  readonly runsOnPickPending: boolean;
+  readonly connectors: BotConnectorForms | null;
+}): boolean {
+  return (
+    state.nameTaken ||
+    state.memoryOverBy > 0 ||
+    state.runsOnPickPending ||
+    (state.connectors !== null && state.connectors.channels.saveBlocked)
+  );
+}
+
+function ConnectorSections(props: {
+  readonly connectors: BotConnectorForms | null;
+  readonly saving: boolean;
 }): ReactNode {
-  const { epicId, viewTabId, chat, hostId } = props;
+  if (props.connectors === null) return null;
+  return (
+    <BotChannelsSection
+      form={props.connectors.channels}
+      disabled={props.saving}
+    />
+  );
+}
+
+/** The owner-only writes also need an editor role on the task. */
+function useCanWriteOwn(chat: ChatProjection): boolean {
+  const canEditTask = isEditableRole(useEpicPermissionRole());
+  return chat.ownedByViewer && canEditTask;
+}
+
+/** The form with the connector sections of a bot the server knows by `bot`. */
+function BotSettingsFormWithConnectors(
+  props: BotSettingsFormProps & { readonly bot: ConnectorBotKey },
+): ReactNode {
+  const { bot, ...formProps } = props;
+  const channels = useBotChannelsForm({
+    bot,
+    botName: props.chat.title,
+    canEdit: useCanWriteOwn(props.chat),
+  });
+  return <BotSettingsForm {...formProps} connectors={{ channels }} />;
+}
+
+function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
+  const { epicId, viewTabId, chat, hostId, connectors } = props;
   const appearance = chat.appearance ?? null;
   const ownsChat = chat.ownedByViewer;
   const canEditTask = isEditableRole(useEpicPermissionRole());
-  // The owner-only writes also need an editor role on the task.
-  const canWriteOwn = ownsChat && canEditTask;
+  const canWriteOwn = useCanWriteOwn(chat);
   const ownerClient = useTabHostClient();
   const appearanceSupported = useHostSupportsMethod(
     hostId,
@@ -314,6 +392,7 @@ function BotSettingsForm(props: {
           }).then((answer) => answer.updated),
       });
     }
+    writes.push(...connectorWritesOf(connectors));
     saveFields.mutate(writes);
   };
 
@@ -355,7 +434,7 @@ function BotSettingsForm(props: {
           onChange={setRunSettings}
           onPickPendingChange={setRunsOnPickPending}
         />
-        <SlackField chatId={chat.id} botName={shownName} disabled={ownLocked} />
+        <ConnectorSections connectors={connectors} saving={saving} />
         <UnsavedNotice
           fields={unsaved.filter((field) => field !== NAME_FIELD)}
         />
@@ -366,7 +445,12 @@ function BotSettingsForm(props: {
             epicId={epicId}
             chat={chat}
             hostId={hostId}
-            saveDisabled={nameTaken || memory.overBy > 0 || runsOnPickPending}
+            saveDisabled={isSaveBlocked({
+              nameTaken,
+              memoryOverBy: memory.overBy,
+              runsOnPickPending,
+              connectors,
+            })}
             saving={saving}
             onSave={save}
           />
@@ -819,53 +903,6 @@ function RunsOnPicker(props: {
       profileAdmission={null}
       embedding={null}
     />
-  );
-}
-
-/**
- * Connecting Slack is not built yet, and the control says so before it is
- * pressed: pressing it only notes, on this device, that the person wants it.
- */
-function SlackField(props: {
-  readonly chatId: string;
-  readonly botName: string;
-  readonly disabled: boolean;
-}): ReactNode {
-  const wanted = useBotSlackStore((state) =>
-    Object.hasOwn(state.wanted, props.chatId),
-  );
-  const markWanted = useBotSlackStore((state) => state.markWanted);
-  const labelId = useId();
-  return (
-    <div className="flex flex-col gap-1.5">
-      <span id={labelId} className="text-ui-sm font-medium text-foreground">
-        Slack
-      </span>
-      <div
-        role="group"
-        aria-labelledby={labelId}
-        className="flex items-center gap-2"
-      >
-        <span className="flex items-center gap-2 text-ui-sm text-muted-foreground">
-          <SlackMark className="size-3.5" />
-          {wanted ? "Noted. Not available yet." : "Not available yet."}
-        </span>
-        {wanted ? null : (
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            disabled={props.disabled}
-            onClick={() => markWanted(props.chatId)}
-          >
-            I want this
-          </Button>
-        )}
-      </div>
-      <FieldCaption>
-        {`Once connected, people can message ${props.botName} from a Slack channel, and each conversation shows here as a thread.`}
-      </FieldCaption>
-    </div>
   );
 }
 

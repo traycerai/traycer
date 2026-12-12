@@ -71,10 +71,11 @@ async function readAllChannelPages(
       scopeKind: "channel",
     };
     if (cursor !== null) query.cursor = cursor;
-    const answer = await sendBotConnectorCall(client, {
-      op: "options.list",
-      query,
-    });
+    const answer = await sendBotConnectorCall(
+      client,
+      { op: "options.list", query },
+      null,
+    );
     for (const option of answer.page.options) {
       if (seen.has(option.key)) continue;
       seen.add(option.key);
