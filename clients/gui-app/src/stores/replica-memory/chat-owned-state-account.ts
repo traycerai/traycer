@@ -220,6 +220,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   worktreeBinding: true,
   missingWorktreePaths: true,
   opencodeLineHeld: true,
+  retirementHold: true,
   thinkingTokens: true,
 } as const satisfies Readonly<Record<ChatSessionDataKey, true | string>>;
 
