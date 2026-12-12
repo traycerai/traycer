@@ -1175,8 +1175,21 @@ describe("the outer sheet clipper anchors to the owning view tab", () => {
 });
 
 describe("persistent browser guest host", () => {
-  it("acknowledges a remote-holder viewport from the measured guest size immediately", () => {
+  it("acknowledges a remote-holder viewport from the measured guest size immediately", async () => {
     const bridge = new FakeBrowserViewBridge({});
+    let resolveReport: () => void = () => undefined;
+    const reported = new Promise<void>((resolve) => {
+      resolveReport = resolve;
+    });
+    const reportGuestViewportResult =
+      bridge.reportGuestViewportResult.bind(bridge);
+    vi.spyOn(bridge, "reportGuestViewportResult").mockImplementation(
+      (input) => {
+        const result = reportGuestViewportResult(input);
+        resolveReport();
+        return result;
+      },
+    );
     startHost(bridge, NOOP_ACTIVATE);
     bridge.emitGuestMountRequested(mountRequest(REGISTRATION_A, PARTITION_A));
     const owner = Symbol("tile");
@@ -1209,6 +1222,7 @@ describe("persistent browser guest host", () => {
       remoteHolder: true,
     });
 
+    await reported;
     expect(bridge.guestViewportResultCalls).toEqual([
       expect.objectContaining({
         requestId: "remote-viewport",
