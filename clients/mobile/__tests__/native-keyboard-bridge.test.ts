@@ -19,9 +19,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { KeyboardInfo } from "@capacitor/keyboard";
 
-const { publishState } = vi.hoisted(() => ({ publishState: vi.fn() }));
+const { publishSnapshot } = vi.hoisted(() => ({ publishSnapshot: vi.fn() }));
 vi.mock("@traycer-clients/gui-app", () => ({
-  setNativeKeyboardState: publishState,
+  setNativeKeyboardSnapshot: publishSnapshot,
 }));
 
 import { startNativeKeyboardBridge } from "../src/web/native-keyboard-bridge";
@@ -82,7 +82,7 @@ describe("startNativeKeyboardBridge", () => {
   beforeEach(() => {
     document.documentElement.style.removeProperty("--keyboard-inset");
     document.documentElement.classList.remove("traycer-native-keyboard");
-    publishState.mockClear();
+    publishSnapshot.mockClear();
   });
 
   afterEach(() => {
@@ -95,12 +95,32 @@ describe("startNativeKeyboardBridge", () => {
     // safe-height tokens glide with the keyboard rather than jump after it.
     plugin.show("keyboardWillShow", KEYBOARD_PX);
     expect(inset()).toBe("336px");
+    expect(publishSnapshot).toHaveBeenNthCalledWith(
+      1,
+      { open: true, transitioning: true },
+      KEYBOARD_PX,
+    );
     plugin.show("keyboardDidShow", KEYBOARD_PX);
     expect(inset()).toBe("336px");
+    expect(publishSnapshot).toHaveBeenNthCalledWith(
+      2,
+      { open: true, transitioning: false },
+      KEYBOARD_PX,
+    );
     plugin.hide("keyboardWillHide");
     expect(inset()).toBe("0px");
+    expect(publishSnapshot).toHaveBeenNthCalledWith(
+      3,
+      { open: false, transitioning: true },
+      0,
+    );
     plugin.hide("keyboardDidHide");
     expect(inset()).toBe("0px");
+    expect(publishSnapshot).toHaveBeenNthCalledWith(
+      4,
+      { open: false, transitioning: false },
+      0,
+    );
   });
 
   it("clears the inset when the hide pair arrives in reverse order", () => {
@@ -127,11 +147,11 @@ describe("startNativeKeyboardBridge", () => {
     const plugin = startBridge(true);
     raiseKeyboard(plugin);
     plugin.hide("keyboardDidHide");
-    publishState.mockClear();
+    publishSnapshot.mockClear();
 
     plugin.hide("keyboardWillHide");
 
-    expect(publishState).not.toHaveBeenCalled();
+    expect(publishSnapshot).not.toHaveBeenCalled();
   });
 
   it("rests at the settled height when didShow corrects willShow", () => {
@@ -152,10 +172,10 @@ describe("startNativeKeyboardBridge", () => {
     vi.advanceTimersByTime(700);
 
     expect(inset()).toBe("0px");
-    expect(publishState).toHaveBeenLastCalledWith({
-      open: false,
-      transitioning: false,
-    });
+    expect(publishSnapshot).toHaveBeenLastCalledWith(
+      { open: false, transitioning: false },
+      0,
+    );
   });
 
   it("ignores a keyboardDidShow that lands after a hide was already declared", () => {
@@ -172,10 +192,10 @@ describe("startNativeKeyboardBridge", () => {
     vi.advanceTimersByTime(700);
 
     expect(inset()).toBe("0px");
-    expect(publishState).toHaveBeenLastCalledWith({
-      open: false,
-      transitioning: false,
-    });
+    expect(publishSnapshot).toHaveBeenLastCalledWith(
+      { open: false, transitioning: false },
+      0,
+    );
   });
 
   it("writes no inset on a shell whose webview resizes itself", () => {
@@ -187,9 +207,9 @@ describe("startNativeKeyboardBridge", () => {
     expect(
       document.documentElement.classList.contains("traycer-native-keyboard"),
     ).toBe(false);
-    expect(publishState).toHaveBeenLastCalledWith({
-      open: true,
-      transitioning: false,
-    });
+    expect(publishSnapshot).toHaveBeenLastCalledWith(
+      { open: true, transitioning: false },
+      KEYBOARD_PX,
+    );
   });
 });

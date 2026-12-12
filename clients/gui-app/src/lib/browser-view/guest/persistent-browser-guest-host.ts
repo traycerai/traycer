@@ -288,6 +288,7 @@ interface GuestRecord {
   drawHoldId: string | null;
   /** Chromium drops this guest's keys and scrolls; they are taken here instead. */
   inputHeld: boolean;
+  dialogInputHeld: boolean;
   /** Made at the first hold; keys are taken here only while one lasts. */
   keyCatcher: HTMLElement | null;
   /** The catcher's focus as main last heard it. */
@@ -307,6 +308,21 @@ interface RunningHost {
 }
 
 const guests = new Map<string, GuestRecord>();
+const takeoverHolds = new Map<string, Set<string>>();
+
+export function setBrowserGuestTakeoverHeld(
+  registrationId: string,
+  owner: string,
+  held: boolean,
+): void {
+  const owners = takeoverHolds.get(registrationId) ?? new Set<string>();
+  if (held) owners.add(owner);
+  else owners.delete(owner);
+  if (owners.size === 0) takeoverHolds.delete(registrationId);
+  else takeoverHolds.set(registrationId, owners);
+  const guest = guests.get(registrationId);
+  if (guest !== undefined) syncInputHeld(guest);
+}
 const placements = new Map<string, PlacementRecord>();
 const viewportListeners = new Set<() => void>();
 const overlayListeners = new Set<() => void>();
@@ -559,6 +575,7 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
     retainedSize: null,
     drawHoldId: null,
     inputHeld: false,
+    dialogInputHeld: false,
     keyCatcher: null,
     catcherFocused: false,
     overlayObserver: new MutationObserver(() => {
@@ -582,6 +599,7 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
   guest.overlayObserver.observe(overlay, { childList: true, subtree: true });
   guest.sizeObserver.observe(webview);
   guests.set(request.registrationId, guest);
+  syncInputHeld(guest);
   wrapper.addEventListener(
     "pointerdown",
     (event) => {
@@ -629,10 +647,17 @@ function handleMount(request: BrowserViewGuestMountRequested): void {
 function handleInputHeld(change: BrowserViewGuestInputHeld): void {
   const guest = guests.get(change.registrationId);
   if (guest === undefined) return;
-  guest.inputHeld = change.held;
+  guest.dialogInputHeld = change.held;
+  syncInputHeld(guest);
+}
+
+function syncInputHeld(guest: GuestRecord): void {
+  const held = guest.dialogInputHeld || takeoverHolds.has(guest.registrationId);
+  if (guest.inputHeld === held) return;
+  guest.inputHeld = held;
   // Over a guest whose input is held, the wrapper gets the pointer.
-  guest.webview.style.pointerEvents = change.held ? "none" : "";
-  if (!change.held) {
+  guest.webview.style.pointerEvents = held ? "none" : "";
+  if (!held) {
     handKeysBack(guest);
     return;
   }
@@ -703,6 +728,13 @@ function handKeysBack(guest: GuestRecord): void {
 }
 
 function reportHeldInput(report: BrowserViewGuestHeldInputReport): void {
+  if (
+    takeoverHolds.has(report.registrationId) &&
+    (report.kind === "key" ||
+      report.kind === "pointer" ||
+      report.kind === "wheel")
+  )
+    return;
   void running?.bridge.reportGuestHeldInput(report).catch(() => undefined);
 }
 

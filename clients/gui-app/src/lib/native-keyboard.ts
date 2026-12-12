@@ -15,11 +15,10 @@
  * authoritative source in that mode, and they arrive BEFORE the animation
  * starts, which the measured inset never could.
  *
- * Deliberately height-free: the plugin's keyboard height is published as the
- * `--keyboard-inset` CSS variable instead, which the shell's safe-height tokens
- * animate with the keyboard, and which `readNativeKeyboardInsetPx` reads for
- * code that needs it as a number. The two are written together, the inset
- * first, so a listener here always reads the height that matches the state.
+ * The shell publishes the keyboard's physical height separately from its
+ * layout inset: Android resizes the webview, while iOS subtracts the inset
+ * from the shell. Viewport consumers use the former to reconstruct the
+ * keyboard-free size; layout consumers use the latter to avoid double inset.
  */
 export interface NativeKeyboardState {
   /** Keyboard is up (or animating up). Flips on will-show/will-hide. */
@@ -33,14 +32,37 @@ export interface NativeKeyboardState {
 }
 
 let state: NativeKeyboardState = { open: false, transitioning: false };
+let keyboardHeight = 0;
 const listeners = new Set<() => void>();
 
-/** Fed exclusively by the native shell's keyboard bridge. */
+/** Height reported by the native keyboard, including on shells that resize. */
+export function setNativeKeyboardHeight(height: number): void {
+  setNativeKeyboardSnapshot(state, height);
+}
+
+export function readNativeKeyboardHeight(): number {
+  return keyboardHeight;
+}
+
+/** Update the open and transition state without changing its height. */
 export function setNativeKeyboardState(next: NativeKeyboardState): void {
-  if (next.open === state.open && next.transitioning === state.transitioning) {
+  setNativeKeyboardSnapshot(next, keyboardHeight);
+}
+
+/** Publish keyboard state and height as one observation. */
+export function setNativeKeyboardSnapshot(
+  next: NativeKeyboardState,
+  height: number,
+): void {
+  const nextHeight = Number.isFinite(height) ? Math.max(0, height) : 0;
+  if (
+    next.open === state.open &&
+    next.transitioning === state.transitioning &&
+    nextHeight === keyboardHeight
+  )
     return;
-  }
   state = next;
+  keyboardHeight = nextHeight;
   // Iterated over a copy so a listener unsubscribing mid-notify is safe.
   for (const listener of [...listeners]) listener();
 }

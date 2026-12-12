@@ -94,6 +94,17 @@ export interface PreparedBrowserTabOpen extends PendingBrowserTabRequest {
 }
 
 export interface BrowserSessionsState {
+  readonly supportsNativeBrowserShape?: boolean;
+  readonly takeOverTab?: (
+    sessionId: string,
+    tabId: string,
+    viewerId: string,
+  ) => void;
+  readonly releaseTab?: (
+    sessionId: string,
+    tabId: string,
+    viewerId: string,
+  ) => void;
   readonly viewports: Readonly<Partial<Record<string, BrowserViewportState>>>;
   readonly setViewport: (
     sessionId: string,
@@ -104,7 +115,7 @@ export interface BrowserSessionsState {
     readonly sessionId: string;
     readonly tabId: string;
     readonly viewerId: string;
-    readonly geometry: BrowserViewportGeometry;
+    readonly geometry: BrowserViewportGeometry & { readonly touch?: boolean };
     readonly claim: boolean;
   }) => void;
   readonly hostId: string | null;
@@ -824,6 +835,7 @@ function createBrowserSessionsCoordinator(args: {
         | "canMaterializeElectron"
         | "remoteDesktopAcceptance"
         | "remoteDesktopPlacementPending"
+        | "supportsNativeBrowserShape"
         | "reopenTabHere"
         | "connectionGeneration"
         | "errorMessage"
@@ -1059,7 +1071,46 @@ function createBrowserSessionsCoordinator(args: {
       hasBinaryPayload: false,
       ...identity,
       ...geometry,
-      touch: false,
+      touch: geometry.touch ?? false,
+    });
+  };
+
+  const takeOverTab = (
+    sessionId: string,
+    tabId: string,
+    viewerId: string,
+  ): void => {
+    if (
+      session === null ||
+      lifecycle !== "live" ||
+      coordinator.state.supportsNativeBrowserShape !== true
+    )
+      return;
+    session.send({
+      kind: "takeOverTab",
+      hasBinaryPayload: false,
+      sessionId,
+      tabId,
+      viewerId,
+    });
+  };
+  const releaseTab = (
+    sessionId: string,
+    tabId: string,
+    viewerId: string,
+  ): void => {
+    if (
+      session === null ||
+      lifecycle !== "live" ||
+      coordinator.state.supportsNativeBrowserShape !== true
+    )
+      return;
+    session.send({
+      kind: "releaseTab",
+      hasBinaryPayload: false,
+      sessionId,
+      tabId,
+      viewerId,
     });
   };
 
@@ -1137,6 +1188,7 @@ function createBrowserSessionsCoordinator(args: {
       continuity,
       remoteDesktopPlacementPending,
       supportsReopenTabHere,
+      supportsNativeBrowserShape,
     } = status;
     const wasLive = lifecycle === "live" || heldLiveCycle;
     heldLiveCycle = false;
@@ -1177,6 +1229,7 @@ function createBrowserSessionsCoordinator(args: {
       inventoryReady: next === "live" && coordinator.state.inventoryReady,
       remoteDesktopAcceptance: nextAcceptance,
       remoteDesktopPlacementPending: nextPlacementPending,
+      supportsNativeBrowserShape: supportsNativeBrowserShape === true,
       reopenTabHere:
         next === "live" && supportsReopenTabHere ? reopenTabHere : null,
       canMaterializeElectron: canMaterializeElectronTab(
@@ -1293,6 +1346,7 @@ function createBrowserSessionsCoordinator(args: {
       items: [],
       lifecycle: "connecting",
       inventoryReady: false,
+      supportsNativeBrowserShape: false,
       remoteDesktopAcceptance: null,
       remoteDesktopPlacementPending: false,
       reopenTabHere: null,
@@ -1350,6 +1404,7 @@ function createBrowserSessionsCoordinator(args: {
       hostId: args.owner.hostId,
       lifecycle: "connecting",
       inventoryReady: false,
+      supportsNativeBrowserShape: false,
       remoteDesktopAcceptance: null,
       remoteDesktopPlacementPending: false,
       reopenTabHere: null,
@@ -1365,6 +1420,8 @@ function createBrowserSessionsCoordinator(args: {
       viewports: {},
       setViewport,
       reportViewport,
+      takeOverTab,
+      releaseTab,
       errorMessage: null,
       retry: restart,
       openTab,

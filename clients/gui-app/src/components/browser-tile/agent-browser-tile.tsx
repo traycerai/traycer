@@ -3,8 +3,18 @@ import { hostNameFromLabel } from "@/lib/host/host-name";
 import type { NestedFocusProvenance } from "@/lib/epic-nested-focus-navigation";
 import { useBrowserViewport } from "./use-browser-viewport";
 import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
-import { BrowserViewportFrame } from "./browser-viewport-frame";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  BrowserReleaseButton,
+  BrowserViewportFrame,
+} from "./browser-viewport-frame";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import type {
   BrowserSessionProfileKind,
@@ -49,6 +59,7 @@ import { isSameBrowserViewTile } from "@/lib/browser-view/tiles/browser-view-key
 import {
   focusBrowserGuest,
   focusBrowserGuestOnceShown,
+  setBrowserGuestTakeoverHeld,
 } from "@/lib/browser-view/guest/persistent-browser-guest-host";
 import { resolveTileOverlay } from "@/components/epic-canvas/renderers/resolve-tile-overlay";
 import type {
@@ -71,6 +82,22 @@ import { useRunnerHost } from "@/providers/use-runner-host";
 import { DEFAULT_BROWSER_TILE_URL } from "@/lib/browser-view/browser-tile-defaults";
 import { samePageKey } from "@/lib/links/normalize-url";
 import { handlePrimaryFocus } from "@/lib/focus/primary-focus-coordinator";
+
+function useGuestOwnershipHold(
+  registrationId: string,
+  instanceId: string,
+  visible: boolean,
+  watchOnly: boolean,
+): void {
+  useLayoutEffect(() => {
+    setBrowserGuestTakeoverHeld(
+      registrationId,
+      instanceId,
+      visible && watchOnly,
+    );
+    return () => setBrowserGuestTakeoverHeld(registrationId, instanceId, false);
+  }, [registrationId, instanceId, visible, watchOnly]);
+}
 
 interface ElectronTabSurfaceNode {
   readonly instanceId: string;
@@ -283,6 +310,12 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     registrationId: props.binding.registrationId,
   });
   const claimViewport = viewport.claim;
+  useGuestOwnershipHold(
+    registrationId,
+    props.node.instanceId,
+    visible,
+    viewport.watchOnly,
+  );
   const [surfaceAttachment, setSurfaceAttachment] =
     useState<SurfaceAttachmentState | null>(null);
   const surfaceLeaseRef = useRef<ElectronTabSurfaceLease | null>(null);
@@ -463,7 +496,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
   // to the front hands focus to the guest without anyone using it - so the
   // claim waits for a press, key or scroll in the guest, never for focus.
   useEffect(() => {
-    if (browserView === null) return;
+    if (browserView === null || viewport.nativeShape) return;
     const subscription = browserView.onTileInteracted((interactedTile) => {
       if (!isSameBrowserViewTile(interactedTile, tileKey)) return;
       claimViewport();
@@ -471,7 +504,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     return () => {
       subscription.dispose();
     };
-  }, [browserView, tileKey, claimViewport]);
+  }, [browserView, tileKey, claimViewport, viewport.nativeShape]);
 
   useEffect(() => {
     if (browserView === null) return;
@@ -726,6 +759,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
       <BrowserTileToolbar
         controller={{
           ...chromeController,
+          disabled: viewport.watchOnly,
           computerName: remoteComputerName,
           viewport: viewport.controller,
         }}
@@ -736,7 +770,15 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
         }}
       />
       <BrowserViewportToolbar controller={viewport.controller} />
-      <BrowserViewportFrame viewport={viewport} surfaceRef={surfaceRef}>
+      <BrowserReleaseButton
+        shown={viewport.canRelease}
+        onRelease={viewport.release}
+      />
+      <BrowserViewportFrame
+        viewport={viewport}
+        surfaceRef={surfaceRef}
+        registrationId={registrationId}
+      >
         <ElectronTabSurfaceBaseLayer
           showStartPage={showStartPage}
           visible={visible}
