@@ -18,6 +18,12 @@ import {
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { MobileHeaderChatContext } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
+import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+} from "@/components/ui/dropdown-menu";
 import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
 import { Toaster } from "@/components/ui/sonner";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
@@ -91,6 +97,15 @@ const HISTORY: HistoryParam =
   HISTORY_PARAM === "folded" || HISTORY_PARAM === "none"
     ? HISTORY_PARAM
     : "unfolded";
+
+const PARAMS = new URLSearchParams(window.location.search);
+/** `?empty`: the chat's host lists no message yet, as for a new bot. */
+const EMPTY = PARAMS.has("empty");
+/** `?header=bot`: this tile is the one the phone's header is drawn for. */
+const HEADER_CHAT = PARAMS.get("header") === "bot" ? "chat-old-chat-eye" : null;
+/** `?menu`: the task menu's Detailed view row, drawn open beside the tile. */
+const MENU = PARAMS.has("menu");
+const TILE_INSTANCE_ID = "inst-old-chat-eye";
 
 /** When the new message was accepted: after every old exchange. */
 const NEW_AT = Date.UTC(2026, 11, 12, 9, 0);
@@ -239,10 +254,12 @@ function sendRows(text: string): Chat["messages"] {
   ];
 }
 
-let transcript: Chat["messages"] = [
-  ...oldMessages(),
-  ...(HISTORY === "folded" ? sendRows("Now add a tag to it") : []),
-];
+let transcript: Chat["messages"] = EMPTY
+  ? []
+  : [
+      ...oldMessages(),
+      ...(HISTORY === "folded" ? sendRows("Now add a tag to it") : []),
+    ];
 
 let liveCallbacks: ChatStreamCallbacks | null = null;
 
@@ -509,18 +526,34 @@ const rootRoute = createRootRoute({
                   <EpicSessionContext value={SESSION}>
                     <TabHostProvider hostId={HOST_ID}>
                       <div className="flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
-                        <ChatTile
-                          node={{
-                            id: CHAT_ID,
-                            instanceId: "inst-old-chat-eye",
-                            type: "chat",
-                            name: "An old bot",
-                            hostId: HOST_ID,
-                          }}
-                          viewTabId="tab-old-chat-eye"
-                          tileId="pane-old-chat-eye"
-                          isActive
-                        />
+                        <MobileHeaderChatContext value={HEADER_CHAT}>
+                          <ChatTile
+                            node={{
+                              id: CHAT_ID,
+                              instanceId: TILE_INSTANCE_ID,
+                              type: "chat",
+                              name: "An old bot",
+                              hostId: HOST_ID,
+                            }}
+                            viewTabId="tab-old-chat-eye"
+                            tileId="pane-old-chat-eye"
+                            isActive
+                          />
+                        </MobileHeaderChatContext>
+                        {MENU ? (
+                          <DropdownMenu open>
+                            <DropdownMenuContent>
+                              <DetailedViewMenuItem
+                                chat={{
+                                  chatId: CHAT_ID,
+                                  hostId: HOST_ID,
+                                  instanceId: TILE_INSTANCE_ID,
+                                }}
+                                onSwitched={null}
+                              />
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        ) : null}
                       </div>
                       <Toaster />
                     </TabHostProvider>

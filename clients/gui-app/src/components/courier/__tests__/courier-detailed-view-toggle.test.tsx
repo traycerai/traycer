@@ -60,13 +60,14 @@ afterEach(() => {
 
 /** The toggle for `BOT`, in a tile whose header is for `headerChat`. */
 function mountToggle(headerChat: string | null): void {
-  mountToggleFor(headerChat, undefined);
+  mountToggleFor(headerChat, undefined, true);
 }
 
 /** The toggle for `BOT` whose host states `oldHistory` for it. */
 function mountToggleFor(
   headerChat: string | null,
   oldHistory: ChatOldHistory | undefined,
+  hasMessages: boolean,
 ): void {
   const chats = [BOT, OTHER_BOT].map((id) =>
     chatProjection(id, {
@@ -83,7 +84,7 @@ function mountToggleFor(
   render(
     <EpicSessionContext value={handle}>
       <MobileHeaderChatContext value={headerChat}>
-        <CourierDetailedViewToggle chatId={BOT} hasMessages />
+        <CourierDetailedViewToggle chatId={BOT} hasMessages={hasMessages} />
       </MobileHeaderChatContext>
     </EpicSessionContext>,
   );
@@ -156,14 +157,14 @@ describe("the Detailed view eye", () => {
     it("is not drawn while nothing has been sent since the update", () => {
       setCourierDetailedView(BOT, false);
 
-      mountToggleFor(null, UNFOLDED);
+      mountToggleFor(null, UNFOLDED, true);
 
       expect(toggle()).toBeNull();
     });
 
     it("is drawn as the pill when the chat is kept in Detailed view, and gone once the person leaves it", () => {
       setCourierDetailedView(BOT, true);
-      mountToggleFor(null, UNFOLDED);
+      mountToggleFor(null, UNFOLDED, true);
       expect(toggle()?.getAttribute("aria-label")).toBe("Leave detailed view");
 
       fireEvent.click(screen.getByTestId("courier-detailed-view-toggle"));
@@ -174,9 +175,20 @@ describe("the Detailed view eye", () => {
     it("is drawn once her first message has folded the old conversation", () => {
       setCourierDetailedView(BOT, false);
 
-      mountToggleFor(null, FOLDED);
+      mountToggleFor(null, FOLDED, true);
 
       expect(toggle()?.getAttribute("aria-label")).toBe("Detailed view");
     });
+  });
+
+  it("is drawn as the pill in Detailed view before the chat holds a message, and not as the eye", () => {
+    setCourierDetailedView(BOT, true);
+    mountToggleFor(null, undefined, false);
+    expect(toggle()?.getAttribute("aria-label")).toBe("Leave detailed view");
+    cleanup();
+
+    setCourierDetailedView(BOT, false);
+    mountToggleFor(null, undefined, false);
+    expect(toggle()).toBeNull();
   });
 });

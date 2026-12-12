@@ -99,7 +99,7 @@ function renderItem(): void {
   }
   render(
     <DetailedViewMenuItem
-      chat={{ chatId: THREAD_ID, hostId: HOST_ID }}
+      chat={{ chatId: THREAD_ID, hostId: HOST_ID, instanceId: "thread-tile" }}
       onSwitched={null}
     />,
     {
@@ -135,6 +135,15 @@ describe("the task menu's Detailed view for a thread started on its own", () => 
     expect(
       screen.queryByRole("menuitem", { name: "Detailed view" }),
     ).toBeNull();
+  });
+
+  it("keeps the way out for a thread with nothing in it that is in Detailed view", () => {
+    setCourierDetailedView(THREAD_ID, true);
+    renderItem();
+    publish([]);
+    expect(
+      screen.queryByRole("menuitem", { name: "Leave detailed view" }),
+    ).not.toBeNull();
   });
 
   it("is offered for a thread with a send to the person", () => {
@@ -206,7 +215,11 @@ describe("the task menu's Detailed view for an old bot chat", () => {
         <DropdownMenu open>
           <DropdownMenuContent>
             <DetailedViewMenuItem
-              chat={{ chatId: OLD_BOT, hostId: HOST_ID }}
+              chat={{
+                chatId: OLD_BOT,
+                hostId: HOST_ID,
+                instanceId: "old-bot-tile",
+              }}
               onSwitched={null}
             />
           </DropdownMenuContent>
@@ -254,9 +267,12 @@ describe("the task menu's Detailed view for an old bot chat", () => {
 describe("the task menu's Detailed view for a new bot", () => {
   const NEW_BOT = "new-bot";
 
-  /** The session the bot's open tile holds, as the registry keeps it. */
-  function openSession(): ChatSessionStoreHandle {
-    return __getChatSessionRegistryForTests().acquire(
+  // The empty-transcript rule reads the session the tile's own binding
+  // selected; the browser spec (`courier-old-chat-eye.spec.ts`) drives it with
+  // the real chat tile. Here: what is not known for this tile is not empty.
+  it("is offered for a tile that has selected no session, even where the chat's shared session is empty", () => {
+    setCourierDetailedView(NEW_BOT, false);
+    const session = __getChatSessionRegistryForTests().acquire(
       {
         epicId: EPIC_ID,
         chatId: NEW_BOT,
@@ -284,9 +300,9 @@ describe("the task menu's Detailed view for a new bot", () => {
           }),
         }),
     );
-  }
-
-  function renderNewBot(): void {
+    act(() => {
+      session.store.setState({ snapshotLoaded: true });
+    });
     warmEpic(EPIC_ID, [
       chatProjection(NEW_BOT, {
         chatKind: "bot",
@@ -301,62 +317,17 @@ describe("the task menu's Detailed view for a new bot", () => {
         <DropdownMenu open>
           <DropdownMenuContent>
             <DetailedViewMenuItem
-              chat={{ chatId: NEW_BOT, hostId: HOST_ID }}
+              chat={{
+                chatId: NEW_BOT,
+                hostId: HOST_ID,
+                instanceId: "new-bot-tile",
+              }}
               onSwitched={null}
             />
           </DropdownMenuContent>
         </DropdownMenu>
       </EpicSessionContext.Provider>,
     );
-  }
-
-  it("is not offered while its loaded transcript is empty, and comes with the first message", () => {
-    setCourierDetailedView(NEW_BOT, false);
-    const session = openSession();
-    act(() => {
-      session.store.setState({ snapshotLoaded: true });
-    });
-
-    renderNewBot();
-    expect(screen.queryByRole("menuitem")).toBeNull();
-
-    act(() => {
-      session.store.setState({
-        messages: [
-          messageSchema.parse({
-            role: "user",
-            messageId: "message-1",
-            sender: { type: "user", userId: "owner-1" },
-            message: {
-              kind: "user",
-              content: {
-                type: "doc",
-                content: [
-                  {
-                    type: "paragraph",
-                    content: [{ type: "text", text: "Hello" }],
-                  },
-                ],
-              },
-              browserAnnotations: [],
-            },
-            timestamp: 1,
-            sessionAnchor: null,
-          }),
-        ],
-      });
-    });
-
-    expect(
-      screen.queryByRole("menuitem", { name: "Detailed view" }),
-    ).not.toBeNull();
-  });
-
-  it("is offered before its transcript has loaded", () => {
-    setCourierDetailedView(NEW_BOT, false);
-    openSession();
-
-    renderNewBot();
 
     expect(
       screen.queryByRole("menuitem", { name: "Detailed view" }),

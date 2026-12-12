@@ -31,12 +31,17 @@ const NEW_ROW = "Now add a tag to it";
 async function openOldChat(
   page: Page,
   history: "unfolded" | "folded" | "none",
-  waitFor: string,
+  waitFor: string | null,
+  extra: string = "",
 ): Promise<void> {
-  await page.goto(`${fixture("courier-old-chat-eye")}?history=${history}`);
+  await page.goto(
+    `${fixture("courier-old-chat-eye")}?history=${history}${extra}`,
+  );
   await expect(page.getByTestId("chat-tile")).toBeVisible();
   await page.waitForFunction(() => window.__eyeProbe?.ready === true);
-  await expect(page.getByText(waitFor, { exact: true })).toBeVisible();
+  if (waitFor !== null) {
+    await expect(page.getByText(waitFor, { exact: true })).toBeVisible();
+  }
 }
 
 async function shot(
@@ -154,4 +159,48 @@ test("folded: the eye is there", async ({ page }, testInfo) => {
   await expect(eye(page)).toHaveAttribute("aria-label", "Detailed view");
   await expect(page.getByText("Noted: Now add a tag to it")).toBeVisible();
   await shot(page, testInfo, "folded-default");
+});
+
+test("folded, in the tile the phone's header is for: no eye and no top inset", async ({
+  page,
+}, testInfo) => {
+  await openOldChat(page, "folded", NEW_ROW, "&header=bot");
+
+  await expect(eye(page)).toHaveCount(0);
+  await expect.poll(() => paneTopPadding(page)).toBe(0);
+  await shot(page, testInfo, "folded-under-header");
+});
+
+test.describe("the task menu's Detailed view row, read from the tile's own session", () => {
+  const MENU = "&empty&menu";
+  const item = (page: Page, name: string) =>
+    page.getByRole("menuitem", { name });
+
+  test("a new bot with nothing in it offers no way in, and the first message brings it", async ({
+    page,
+  }, testInfo) => {
+    await openOldChat(page, "folded", null, MENU);
+    await expect(page.getByTestId("chat-tile")).toBeVisible();
+    await expect(item(page, "Detailed view")).toHaveCount(0);
+    await shot(page, testInfo, "menu-empty-bot");
+
+    await page.evaluate(() =>
+      window.__eyeProbe?.hostRecordsSend("Now add a tag to it"),
+    );
+
+    await expect(item(page, "Detailed view")).toBeVisible();
+  });
+
+  test("a new bot kept in Detailed view still offers the way out", async ({
+    page,
+  }) => {
+    await openOldChat(page, "folded", null, MENU);
+    await page.evaluate(() => window.__eyeProbe?.chooseView(true));
+
+    await expect(item(page, "Leave detailed view")).toBeVisible();
+    await expect(eye(page)).toHaveAttribute(
+      "aria-label",
+      "Leave detailed view",
+    );
+  });
 });

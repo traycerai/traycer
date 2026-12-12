@@ -23,13 +23,7 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import {
-  __getChatSessionRegistryForTests,
-  disposeAllChatSessions,
-} from "@/lib/registries/chat-session-registry";
-import { createChatSessionStore } from "@/stores/chats/chat-session-store";
-import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
-import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import {
   setCourierDetailedView,
   useCourierDetailedView,
@@ -82,8 +76,6 @@ const BOT_ID = "drawer-escape-bot";
 const WORKER_ID = "drawer-escape-worker";
 // A bot made before bots in tasks that nothing has been sent in since.
 const OLD_BOT_ID = "drawer-escape-old-bot";
-// A new bot whose session has loaded with no row in it.
-const EMPTY_BOT_ID = "drawer-escape-empty-bot";
 
 let queryClient: QueryClient;
 let tabId = "";
@@ -108,13 +100,6 @@ function warmTask(): void {
       chatKind: "bot",
       createdAt: 1,
       oldHistory: { version: 1, state: "unfolded" },
-    }),
-    chatProjection(EMPTY_BOT_ID, {
-      title: "Empty bot",
-      userId: "drawer-escape-owner",
-      hostId: HOST_ID,
-      chatKind: "bot",
-      createdAt: 1,
     }),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -141,7 +126,11 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
 }
 
 function renderOpenDrawer(
-  frontChat: { readonly chatId: string; readonly hostId: string } | null,
+  frontChat: {
+    readonly chatId: string;
+    readonly hostId: string;
+    readonly instanceId: string;
+  } | null,
 ): void {
   useMobileTaskPanelStore.getState().setOpen(tabId, true);
   render(
@@ -222,7 +211,11 @@ describe("the phone's task drawer menu for the chat behind it", () => {
     act(() => {
       setCourierDetailedView(BOT_ID, false);
     });
-    renderOpenDrawer({ chatId: BOT_ID, hostId: HOST_ID });
+    renderOpenDrawer({
+      chatId: BOT_ID,
+      hostId: HOST_ID,
+      instanceId: "drawer-escape-tile",
+    });
     await user.click(await screen.findByTestId("task-panel-more"));
     await user.click(
       await screen.findByRole("menuitem", { name: "Detailed view" }),
@@ -238,7 +231,11 @@ describe("the phone's task drawer menu for the chat behind it", () => {
     act(() => {
       setCourierDetailedView(BOT_ID, true);
     });
-    renderOpenDrawer({ chatId: BOT_ID, hostId: HOST_ID });
+    renderOpenDrawer({
+      chatId: BOT_ID,
+      hostId: HOST_ID,
+      instanceId: "drawer-escape-tile",
+    });
     await user.click(await screen.findByTestId("task-panel-more"));
     await user.click(
       await screen.findByRole("menuitem", { name: "Leave detailed view" }),
@@ -272,7 +269,11 @@ describe("the phone's task drawer menu for the chat behind it", () => {
   }
 
   it("offers no Detailed view, and no stray separator, for a worker chat in front", async () => {
-    renderOpenDrawer({ chatId: WORKER_ID, hostId: HOST_ID });
+    renderOpenDrawer({
+      chatId: WORKER_ID,
+      hostId: HOST_ID,
+      instanceId: "drawer-escape-tile",
+    });
     await expectMenuWithoutDetailedView();
   });
 
@@ -280,46 +281,11 @@ describe("the phone's task drawer menu for the chat behind it", () => {
     act(() => {
       setCourierDetailedView(OLD_BOT_ID, false);
     });
-    renderOpenDrawer({ chatId: OLD_BOT_ID, hostId: HOST_ID });
-    await expectMenuWithoutDetailedView();
-  });
-
-  it("offers no Detailed view, and no stray separator, for a new bot whose transcript is empty", async () => {
-    act(() => {
-      setCourierDetailedView(EMPTY_BOT_ID, false);
+    renderOpenDrawer({
+      chatId: OLD_BOT_ID,
+      hostId: HOST_ID,
+      instanceId: "drawer-escape-tile",
     });
-    const session = __getChatSessionRegistryForTests().acquire(
-      {
-        epicId: EPIC_ID,
-        chatId: EMPTY_BOT_ID,
-        hostId: HOST_ID,
-        scopeKey: "drawer-escape",
-      },
-      (epicId, chatId) =>
-        createChatSessionStore({
-          environment: CHAT_STORE_TEST_ENVIRONMENT,
-          hostId: HOST_ID,
-          epicId,
-          chatId,
-          userId: null,
-          onAuthError: null,
-          onProviderAuthError: null,
-          wakeTransport: null,
-          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-          streamClientFactory: () => ({
-            sendAction: () => undefined,
-            sameTurnSteeringProtocolSupported: () => true,
-            draftBlobBridgeSupported: () => true,
-            requestTranscriptRange: () => undefined,
-            requestResnapshot: () => undefined,
-            close: () => undefined,
-          }),
-        }),
-    );
-    act(() => {
-      session.store.setState({ snapshotLoaded: true });
-    });
-    renderOpenDrawer({ chatId: EMPTY_BOT_ID, hostId: HOST_ID });
     await expectMenuWithoutDetailedView();
   });
 });
