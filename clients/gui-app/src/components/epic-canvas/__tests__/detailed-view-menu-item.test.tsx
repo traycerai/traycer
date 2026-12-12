@@ -16,6 +16,13 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
+  __getChatSessionRegistryForTests,
+  disposeAllChatSessions,
+} from "@/lib/registries/chat-session-registry";
+import { createChatSessionStore } from "@/stores/chats/chat-session-store";
+import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
@@ -36,6 +43,7 @@ const THREAD_ID = "thread";
 
 afterEach(() => {
   cleanup();
+  disposeAllChatSessions();
   coolAllEpics();
 });
 
@@ -229,6 +237,95 @@ describe("the task menu's Detailed view for an old bot chat", () => {
       messageId: "message-1",
       at: 1,
     });
+
+    expect(
+      screen.queryByRole("menuitem", { name: "Detailed view" }),
+    ).not.toBeNull();
+  });
+});
+
+describe("the task menu's Detailed view for a new bot", () => {
+  const NEW_BOT = "new-bot";
+
+  /** The session the bot's open tile holds, as the registry keeps it. */
+  function openSession(): ReturnType<
+    ReturnType<typeof __getChatSessionRegistryForTests>["acquire"]
+  > {
+    return __getChatSessionRegistryForTests().acquire(
+      {
+        epicId: EPIC_ID,
+        chatId: NEW_BOT,
+        hostId: HOST_ID,
+        scopeKey: "detailed-view-item",
+      },
+      (epicId, chatId) =>
+        createChatSessionStore({
+          environment: CHAT_STORE_TEST_ENVIRONMENT,
+          hostId: HOST_ID,
+          epicId,
+          chatId,
+          userId: null,
+          onAuthError: null,
+          onProviderAuthError: null,
+          wakeTransport: null,
+          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+          streamClientFactory: () => ({
+            sendAction: () => undefined,
+            sameTurnSteeringProtocolSupported: () => true,
+            draftBlobBridgeSupported: () => true,
+            requestTranscriptRange: () => undefined,
+            requestResnapshot: () => undefined,
+            close: () => undefined,
+          }),
+        }),
+    );
+  }
+
+  function renderNewBot(): void {
+    warmEpic(EPIC_ID, [
+      chatProjection(NEW_BOT, {
+        chatKind: "bot",
+        hostId: HOST_ID,
+        createdAt: 1,
+      }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    render(
+      <EpicSessionContext.Provider value={handle}>
+        <DropdownMenu open>
+          <DropdownMenuContent>
+            <DetailedViewMenuItem chat={{ chatId: NEW_BOT, hostId: HOST_ID }} />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </EpicSessionContext.Provider>,
+    );
+  }
+
+  it("is not offered while its loaded transcript is empty, and comes with the first message", () => {
+    setCourierDetailedView(NEW_BOT, false);
+    const session = openSession();
+    act(() => {
+      session.store.setState({ snapshotLoaded: true });
+    });
+
+    renderNewBot();
+    expect(screen.queryByRole("menuitem")).toBeNull();
+
+    act(() => {
+      session.store.setState({ messages: [makeMessage(0, "user")] });
+    });
+
+    expect(
+      screen.queryByRole("menuitem", { name: "Detailed view" }),
+    ).not.toBeNull();
+  });
+
+  it("is offered before its transcript has loaded", () => {
+    setCourierDetailedView(NEW_BOT, false);
+    openSession();
+
+    renderNewBot();
 
     expect(
       screen.queryByRole("menuitem", { name: "Detailed view" }),
