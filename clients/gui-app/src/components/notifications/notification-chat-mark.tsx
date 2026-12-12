@@ -14,6 +14,12 @@ import type { NotificationPayload } from "@/lib/notifications/payload";
 export interface NotificationChat {
   readonly epicId: string;
   readonly chatId: string;
+  /**
+   * The host that serves the chat, where the notification names it (a chat
+   * notification's own binding), else `null`. Never the host that sent the
+   * notification, which can be another one.
+   */
+  readonly hostId: string | null;
 }
 
 /**
@@ -26,14 +32,20 @@ export function notificationChatOf(
   if (payload === null) return null;
   switch (payload.kind) {
     case "chat":
+      if (payload.chatId === undefined) return null;
+      return {
+        epicId: payload.epicId,
+        chatId: payload.chatId,
+        hostId: payload.hostId ?? null,
+      };
     case "approval":
       if (payload.epicId === undefined || payload.chatId === undefined) {
         return null;
       }
-      return { epicId: payload.epicId, chatId: payload.chatId };
+      return { epicId: payload.epicId, chatId: payload.chatId, hostId: null };
     case "interview":
     case "feedbackDraft":
-      return { epicId: payload.epicId, chatId: payload.chatId };
+      return { epicId: payload.epicId, chatId: payload.chatId, hostId: null };
     case "artifact":
     case "browserSession":
     case "epic":
@@ -58,6 +70,7 @@ export function notificationChatMarkKind(
   return taskChatMarkKind(handle.store.getState(), {
     chatId: chat.chatId,
     ownerUserId: null,
+    hostId: chat.hostId,
   });
 }
 
@@ -70,6 +83,7 @@ function useNotificationChatMarkKind(
 ): TaskChatMarkKind | null {
   const epicId = chat?.epicId ?? null;
   const chatId = chat?.chatId ?? null;
+  const hostId = chat?.hostId ?? null;
   const subscribe = useCallback(
     (onChange: () => void) => {
       const registry = getOpenEpicRegistry();
@@ -96,8 +110,8 @@ function useNotificationChatMarkKind(
     () =>
       epicId === null || chatId === null
         ? null
-        : notificationChatMarkKind({ epicId, chatId }),
-    [epicId, chatId],
+        : notificationChatMarkKind({ epicId, chatId, hostId }),
+    [epicId, chatId, hostId],
   );
   return useSyncExternalStore(subscribe, read, read);
 }
@@ -145,7 +159,11 @@ export function NotificationChatMark(props: {
     >
       <EpicSessionContext.Provider value={handle}>
         <TaskChatMark
-          chat={{ chatId: props.chat.chatId, ownerUserId: null }}
+          chat={{
+            chatId: props.chat.chatId,
+            ownerUserId: null,
+            hostId: props.chat.hostId,
+          }}
           className={props.className}
           fallback={props.fallback}
         />
