@@ -4,7 +4,13 @@ import type {
   ChatSearchMessageHit,
   ChatSearchMessageMatch,
 } from "@traycer/protocol/host/chat-search/schemas";
-import { ChevronRightIcon, CornerDownRight, Lock } from "lucide-react";
+import { ChevronRightIcon, Lock } from "lucide-react";
+import { WorkerMark } from "@/components/task-bots/worker-mark";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import { taskChatMarkKind } from "@/components/task-bots/task-chat-mark";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { ChatSearchExpandedRows } from "@/components/chat-search/chat-search-expanded-rows";
 import {
   ChatSearchCenteredSnippet,
@@ -360,20 +366,50 @@ function SearchResultRow(props: RowProps): ReactNode {
     case "teammate-thread":
       return <TeammateResultRow {...props} subject={subject} />;
     case "other":
-      return (
-        <ResultRowView
-          {...props}
-          lead={null}
-          title={titleOf(subject)}
-          kindLabel={KIND_LABEL[subject.titleKind]}
-          line={null}
-          lineNamesKind={false}
-          openable
-          notice={null}
-          lineWraps={false}
-        />
-      );
+      return <OtherResultRow {...props} subject={subject} />;
   }
+}
+
+/**
+ * A chat of the task the panel lists under no bot: the mark its tab wears, or
+ * the lock when it is read-only or set aside, as the panel's own rows show;
+ * no mark for a chat the task does not place.
+ */
+function OtherResultRow(
+  props: RowProps & {
+    readonly subject: Extract<TaskSearchSubject, { readonly kind: "other" }>;
+  },
+): ReactNode {
+  const { subject } = props;
+  const hostId = useMaybeEpicStore(
+    (state) => chatRow(state.chats.byId, subject.chatId)?.hostId ?? null,
+    null,
+  );
+  const chat = { chatId: subject.chatId, ownerUserId: null, hostId };
+  const placed = useMaybeEpicStore(
+    (state) => taskChatMarkKind(state, chat) !== null,
+    false,
+  );
+  const powers = useChatRowPowers(subject.chatId, hostId);
+  const mark =
+    powers === "full" ? (
+      <TaskChatMark chat={chat} className="size-3.5" fallback={null} />
+    ) : (
+      <Lock className="size-3.5" aria-hidden />
+    );
+  return (
+    <ResultRowView
+      {...props}
+      lead={placed ? mark : null}
+      title={titleOf(subject)}
+      kindLabel={KIND_LABEL[subject.titleKind]}
+      line={null}
+      lineNamesKind={false}
+      openable
+      notice={null}
+      lineWraps={false}
+    />
+  );
 }
 
 function ThreadResultRow(
@@ -438,9 +474,12 @@ function ownLead(
     );
   }
   if (powers !== "full") return <Lock className="size-3.5" aria-hidden />;
+  // The marks the tabs wear: the thread mark, and an agent's worker mark.
   return subject.kind === "thread" ? (
-    <CornerDownRight className="size-3.5" aria-hidden />
-  ) : null;
+    <ThreadMark className="size-3.5" />
+  ) : (
+    <WorkerMark className="size-3.5" />
+  );
 }
 
 /** What a result is called as a thing, for its accessible name. */

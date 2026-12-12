@@ -2,17 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useMobileHeaderChatId } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 import { hasStatedOrKeptRole } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
-import {
-  censusOf,
-  classifiableChat,
-  settledTaskChatRole,
-  type TaskChatRole,
-} from "@/lib/bots-in-tasks";
 import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   isTailHydrated,
@@ -21,31 +16,6 @@ import {
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
-
-/**
- * This task chat's role by `settledTaskChatRole`, or `null` when the task
- * holds no such chat.
- */
-function taskChatRoleOf(s: OpenEpicState, chatId: string): TaskChatRole | null {
-  if (!Object.hasOwn(s.chats.byId, chatId)) return null;
-  const chat = s.chats.byId[chatId];
-  const parentId = chat.parentId;
-  // Classification reads the census only for this chat's parent, so a
-  // census of that one id answers as the whole task's would.
-  const census = censusOf({
-    chatIds:
-      parentId !== null && Object.hasOwn(s.chats.byId, parentId)
-        ? [parentId]
-        : [],
-    artifactIds:
-      parentId !== null &&
-      (Object.hasOwn(s.artifacts.byId, parentId) ||
-        Object.hasOwn(s.deletedArtifacts.byId, parentId))
-        ? [parentId]
-        : [],
-  });
-  return settledTaskChatRole(classifiableChat(chat), census);
-}
 
 /**
  * Whether this task's GUI chat is drawn as a conversation: a bot's chat or a
@@ -57,7 +27,7 @@ export function useIsCourierChat(chatId: string): boolean {
   const createdHere = useChatCreatedHere(chatId);
   const laneHostId = useEpicSessionHostId();
   return useMaybeEpicStore((s) => {
-    const role = taskChatRoleOf(s, chatId);
+    const role = taskChatRole(s, chatId);
     if (role !== "bot" && role !== "thread") return false;
     const chat = Object.hasOwn(s.chats.byId, chatId)
       ? s.chats.byId[chatId]
@@ -86,10 +56,7 @@ export function useIsCourierChat(chatId: string): boolean {
  * message box drawn with no task open.
  */
 export function useIsCourierThread(chatId: string): boolean {
-  return useMaybeEpicStore(
-    (s) => taskChatRoleOf(s, chatId) === "thread",
-    false,
-  );
+  return useMaybeEpicStore((s) => taskChatRole(s, chatId) === "thread", false);
 }
 
 /**
@@ -98,7 +65,7 @@ export function useIsCourierThread(chatId: string): boolean {
  */
 export function useCourierNarrowPlaceholder(chatId: string): string | null {
   return useMaybeEpicStore((s) => {
-    const role = taskChatRoleOf(s, chatId);
+    const role = taskChatRole(s, chatId);
     if (role === "thread") return "Reply in this thread…";
     if (role !== "bot") return null;
     const title = s.chats.byId[chatId].title;
@@ -231,7 +198,7 @@ export function useMarkCourierChatSeen(input: {
     ? null
     : newestMessageAt(input.messages);
   const updatedAt = useEpicStore((s) => {
-    const role = taskChatRoleOf(s, chatId);
+    const role = taskChatRole(s, chatId);
     return role === "bot" || role === "thread"
       ? s.chats.byId[chatId].updatedAt
       : null;

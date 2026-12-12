@@ -767,6 +767,139 @@ describe("TaskPanelBotsTab task search", () => {
     ).toBeTruthy();
   });
 
+  it("leads an agent result with the worker glyph and a thread result with the thread glyph", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.type(searchInput(), "e");
+    const results = within(
+      await screen.findByRole("region", { name: "Results" }),
+    );
+    const agent = results.getByRole("button", {
+      name: /^Agent of Needle helper:\s*Omega runner$/,
+    });
+    expect(agent.querySelector(".lucide-bot-message-square")).not.toBeNull();
+    const thread = results.getByRole("button", {
+      name: /^Thread of Needle helper:\s*Zeta review$/,
+    });
+    expect(thread.querySelector(".lucide-messages-square")).not.toBeNull();
+    expect(thread.querySelector(".lucide-bot-message-square")).toBeNull();
+  });
+
+  describe("the other chats' lead", () => {
+    const LONE_THREAD = "task-search-lone-thread";
+    const LONE_AGENT = "task-search-lone-agent";
+    const ART_CHAT = "task-search-art-chat";
+    const FAR_AGENT = "task-search-far-thread";
+
+    /** Archived chats and an artifact's chat, which the Bots list places under no bot, each hit by a message. */
+    async function otherChatResults(): Promise<HTMLElement> {
+      const user = userEvent.setup();
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+      const { chats } = handle.store.getState();
+      const added = [
+        chatProjection(LONE_THREAD, {
+          title: "Lone thread",
+          userId: OWNER_ID,
+          hostId: HOST_ID,
+          chatKind: "thread",
+          threadOf: BOT_ID,
+          archivedAt: 9,
+        }),
+        chatProjection(LONE_AGENT, {
+          title: "Lone agent",
+          userId: OWNER_ID,
+          hostId: HOST_ID,
+          chatKind: "agent",
+          parentId: BOT_ID,
+          archivedAt: 9,
+        }),
+        chatProjection(ART_CHAT, {
+          title: "Artifact chat",
+          userId: OWNER_ID,
+          hostId: HOST_ID,
+          parentId: "art-1",
+        }),
+        chatProjection(FAR_AGENT, {
+          title: "Far agent",
+          userId: OWNER_ID,
+          hostId: OTHER_HOST_ID,
+          parentId: BOT_ID,
+          archivedAt: 9,
+        }),
+      ];
+      act(() => {
+        handle.store.setState({
+          chats: {
+            byId: {
+              ...chats.byId,
+              ...Object.fromEntries(added.map((row) => [row.id, row])),
+            },
+            allIds: [...chats.allIds, ...added.map((row) => row.id)],
+          },
+          artifacts: {
+            allIds: ["art-1"],
+            byId: {
+              "art-1": {
+                id: "art-1",
+                kind: "spec",
+                title: "Spec",
+                folderName: "spec",
+                parentId: null,
+                artifactRoomId: null,
+                createdAt: 0,
+                updatedAt: 0,
+                status: null,
+                createdManually: false,
+              },
+            },
+          },
+        });
+      });
+      const hit = (row: (typeof added)[number]): ChatSearchMessageMatch => ({
+        ...messageMatch(row.id, "assistant", "the matching passage"),
+        title: row.title,
+      });
+      // A thread is searched in the person's own words, any other chat in all text.
+      setMessageMatchesByTiers(
+        added.filter((row) => row.threadOf !== undefined).map(hit),
+        added.filter((row) => row.threadOf === undefined).map(hit),
+      );
+      renderPanel();
+      await user.type(searchInput(), "passage");
+      return screen.findByRole("region", {
+        name: "Other chats in this task",
+      });
+    }
+
+    function row(region: HTMLElement, title: string): HTMLElement {
+      return within(region).getByRole("button", { name: new RegExp(title) });
+    }
+
+    it("leads a thread with the thread mark and an agent with the worker mark", async () => {
+      const region = await otherChatResults();
+      expect(
+        row(region, "Lone thread").querySelector('[data-testid="thread-mark"]'),
+      ).not.toBeNull();
+      expect(
+        row(region, "Lone agent").querySelector('[data-testid="worker-mark"]'),
+      ).not.toBeNull();
+    });
+
+    it("leads an artifact's chat with no mark", async () => {
+      const region = await otherChatResults();
+      const lead = row(region, "Artifact chat").firstElementChild;
+      expect(lead?.querySelector("svg")).toBeNull();
+    });
+
+    it("leads an agent that states no kind, on another computer, with the lock", async () => {
+      const region = await otherChatResults();
+      const far = row(region, "Far agent");
+      expect(far.querySelector(".lucide-lock")).not.toBeNull();
+      expect(far.querySelector('[data-testid="worker-mark"]')).toBeNull();
+    });
+  });
+
   it("clears the query on a sidebar reveal request so the bot's row is back", async () => {
     const user = userEvent.setup();
     renderPanel();
@@ -790,7 +923,7 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
     const user = userEvent.setup();
     renderPanel();
     await user.type(searchInput(), text);
-    return await screen.findByTestId("task-panel-bots-search-result");
+    return screen.findByTestId("task-panel-bots-search-result");
   }
 
   it("marks a teammate's not-updated bot Not updated yet, and says the notice once, with the collaborator's name, as the tooltip on focus", async () => {

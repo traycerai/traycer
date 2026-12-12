@@ -39,6 +39,7 @@ import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 // test targets the bar's own composition (the title it reads).
 vi.mock("@/components/epic-canvas/canvas/tab-strip", () => ({
   TabIcon: () => <span data-testid="tab-icon" />,
+  WorkerTabIcon: () => <span data-testid="tab-icon" />,
   TabStrip: () => null,
 }));
 vi.mock("@/components/epic-canvas/canvas/use-thread-tab-title", () => ({

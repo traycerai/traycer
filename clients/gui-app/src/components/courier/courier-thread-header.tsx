@@ -1,12 +1,6 @@
 import type { ReactNode } from "react";
-import {
-  Bell,
-  ChevronRight,
-  Eye,
-  MessagesSquare,
-  MoreHorizontal,
-  X,
-} from "lucide-react";
+import { Bell, ChevronRight, Eye, MoreHorizontal, X } from "lucide-react";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { useShallow } from "zustand/react/shallow";
 import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
@@ -106,10 +100,7 @@ export function CourierThreadHeader(props: {
         className="size-3.5 shrink-0 text-muted-foreground"
         aria-hidden
       />
-      <MessagesSquare
-        className="size-3.5 shrink-0 text-muted-foreground"
-        aria-hidden
-      />
+      <ThreadMark className="size-3.5" />
       <b className="min-w-0 flex-1 truncate font-semibold text-foreground">
         {threadDisplayTitle(facts.title, anchorText)}
       </b>
