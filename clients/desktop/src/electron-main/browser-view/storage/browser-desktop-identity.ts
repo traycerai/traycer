@@ -5,16 +5,32 @@ import {
   sign as cryptoSign,
 } from "node:crypto";
 import { randomUUID } from "node:crypto";
-import { stat } from "node:fs/promises";
-import { join } from "node:path";
-import { z } from "zod";
-import { canonicalDesktopIdentityAttestBytes } from "@traycer/protocol/host/browser/contracts";
-import { describeLogError, log } from "../../app/logger";
+import { constants, type Stats } from "node:fs";
 import {
-  createJsonFileStore,
-  type StrictJsonFileStore,
-} from "../../app/json-file-store";
+  link,
+  lstat,
+  mkdir,
+  open,
+  unlink,
+  type FileHandle,
+} from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { z } from "zod";
+import {
+  canonicalDesktopIdentityAttestBytes,
+  canonicalHybridDesktopIdentityAttestBytes,
+} from "@traycer/protocol/host/browser/contracts";
+import {
+  generateMlDsa65KeyPair,
+  ML_DSA_65_PUBLIC_KEY_BYTES,
+  ML_DSA_65_SECRET_KEY_BYTES,
+  signMlDsa65,
+  verifyMlDsa65,
+} from "@traycer/protocol/crypto/ml-dsa65";
+import { describeLogError, log } from "../../app/logger";
+import { createJsonFileStore } from "../../app/json-file-store";
 import { isKeystoreAvailable } from "./browser-saved-logins";
+import { syncDirectory } from "../../app/durable-file-write";
 
 /**
  * This installation's browser identity (browser-security-hardening H09): one
@@ -33,6 +49,8 @@ import { isKeystoreAvailable } from "./browser-saved-logins";
  * the absence of a key, that keeps the host's encrypted slice sealed.
  */
 const DESKTOP_IDENTITY_FILE_NAME = "browser-desktop-identity.json";
+const DESKTOP_HYBRID_IDENTITY_FILE_NAME =
+  "browser-desktop-hybrid-identity.json";
 
 const recordSchema = z.strictObject({
   version: z.literal(1),
@@ -58,6 +76,15 @@ const recordSchema = z.strictObject({
 });
 type DesktopIdentityRecord = z.infer<typeof recordSchema>;
 
+const hybridRecordSchema = z.strictObject({
+  version: z.literal(1),
+  classicalPublicKey: z.string(),
+  publicKey: z.base64().length(2604),
+  wrappedPrivateKey: z.string(),
+  encrypted: z.boolean(),
+});
+type HybridIdentityRecord = z.infer<typeof hybridRecordSchema>;
+
 /** What the host's `desktopIdentityAttest` frame carries. */
 export type DesktopIdentityAttestation = {
   readonly publicKey: string;
@@ -74,7 +101,11 @@ export type DesktopIdentityAttestation = {
   readonly jarEligible: boolean;
 };
 
-let store: StrictJsonFileStore<DesktopIdentityRecord | null> | null = null;
+export type DesktopHybridIdentityAttestation = DesktopIdentityAttestation & {
+  readonly mlDsaPublicKey: string;
+  readonly mlDsaSignature: string;
+};
+
 /**
  * The load, memoised as a PROMISE rather than as its result: two hosts - a
  * co-located one and a relay one - can challenge this desktop in the same tick,
@@ -83,39 +114,142 @@ let store: StrictJsonFileStore<DesktopIdentityRecord | null> | null = null;
  * machine, and the loser would be refused over the relay for good.
  */
 let identity: Promise<DesktopIdentityRecord | null> | null = null;
+let hybridIdentity: Promise<HybridIdentityRecord | null> | null = null;
 
 export function browserDesktopIdentityFilePath(): string {
   return join(app.getPath("userData"), DESKTOP_IDENTITY_FILE_NAME);
 }
 
-/**
- * Does the identity file exist at all? See {@link mintIdentity} for why the
- * question cannot be answered from `load()`.
- *
- * ENOENT is the ONLY answer that means "absent". Any other errno means the
- * path is there and this process could not look at it, which is not a reason
- * to mint over it, so it answers `true` and fails closed.
- */
-async function identityFileExists(): Promise<boolean> {
+export function browserDesktopHybridIdentityFilePath(): string {
+  return join(app.getPath("userData"), DESKTOP_HYBRID_IDENTITY_FILE_NAME);
+}
+
+/** Bound identity reads and refuse nonregular or replaced directory entries. */
+const MAX_IDENTITY_FILE_BYTES = 128 * 1024;
+type IdentityFileRead =
+  | { readonly kind: "missing" }
+  | { readonly kind: "unreadable" }
+  | { readonly kind: "data"; readonly value: unknown };
+
+async function openCheckedIdentityFile(
+  path: string,
+  before: Stats,
+  access: number,
+): Promise<FileHandle> {
+  if (!before.isFile())
+    throw new Error("identity record is not a regular file");
+  const flags =
+    access |
+    (process.platform === "win32"
+      ? 0
+      : (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  const handle = await open(path, flags);
   try {
-    await stat(browserDesktopIdentityFilePath());
-    return true;
-  } catch (cause) {
-    const code: unknown =
-      typeof cause === "object" && cause !== null && "code" in cause
-        ? (cause as { readonly code: unknown }).code
-        : null;
-    return code !== "ENOENT";
+    const actual = await handle.stat();
+    if (
+      !actual.isFile() ||
+      actual.dev !== before.dev ||
+      actual.ino !== before.ino
+    )
+      throw new Error("identity record changed during open");
+    return handle;
+  } catch (error) {
+    await handle.close();
+    throw error;
   }
 }
 
-function identityStore(): StrictJsonFileStore<DesktopIdentityRecord | null> {
-  store ??= createJsonFileStore<DesktopIdentityRecord | null>(
-    browserDesktopIdentityFilePath(),
-    null,
-    (value) => recordSchema.safeParse(value).data ?? null,
-  );
-  return store;
+async function readIdentityFile(path: string): Promise<IdentityFileRead> {
+  let before: Stats;
+  try {
+    before = await lstat(path);
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error
+        ? error.code
+        : null;
+    return code === "ENOENT" ? { kind: "missing" } : { kind: "unreadable" };
+  }
+  let handle: FileHandle | null = null;
+  try {
+    handle = await openCheckedIdentityFile(path, before, constants.O_RDONLY);
+    const bytes = Buffer.alloc(MAX_IDENTITY_FILE_BYTES + 1);
+    let used = 0;
+    while (used < bytes.length) {
+      const read = await handle.read(bytes, used, bytes.length - used, used);
+      if (read.bytesRead === 0) break;
+      used += read.bytesRead;
+    }
+    if (used > MAX_IDENTITY_FILE_BYTES) return { kind: "unreadable" };
+    return {
+      kind: "data",
+      value: JSON.parse(bytes.subarray(0, used).toString("utf8")),
+    };
+  } catch {
+    return { kind: "unreadable" };
+  } finally {
+    await handle?.close();
+  }
+}
+
+/** Publish without ever replacing an entry that appeared after the read. */
+async function publishIdentityIfAbsent(
+  path: string,
+  record: unknown,
+): Promise<void> {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await syncDirectory(dirname(dirname(path)));
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    const handle = await open(temporary, "wx", 0o600);
+    try {
+      await handle.writeFile(JSON.stringify(record, null, 2), "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    try {
+      await link(temporary, path);
+    } catch (error) {
+      const code =
+        typeof error === "object" && error !== null && "code" in error
+          ? error.code
+          : null;
+      if (
+        code !== "EPERM" &&
+        code !== "ENOTSUP" &&
+        code !== "EXDEV" &&
+        code !== "ENOSYS"
+      )
+        throw error;
+      // Some supported filesystems cannot link. Preserve the existing atomic
+      // store path there; it cannot exclude a concurrent entry after this check.
+      if ((await readIdentityFile(path)).kind !== "missing") throw error;
+      await createJsonFileStore<unknown>(
+        path,
+        null,
+        (value) => value,
+      ).saveStrict(record);
+      return;
+    }
+    if (process.platform === "win32") {
+      const before = await lstat(path);
+      const published = await openCheckedIdentityFile(
+        path,
+        before,
+        constants.O_RDWR,
+      );
+      try {
+        await published.sync();
+      } finally {
+        await published.close();
+      }
+    }
+    await unlink(temporary);
+    await syncDirectory(dirname(path));
+  } finally {
+    await unlink(temporary).catch(() => undefined);
+  }
 }
 
 /**
@@ -157,15 +291,11 @@ function loadOrMintIdentity(): Promise<DesktopIdentityRecord | null> {
  * `null` only when the keystore claims it can encrypt and then fails to.
  */
 async function mintIdentity(): Promise<DesktopIdentityRecord | null> {
-  const existing = await identityStore().load();
-  if (existing !== null) return existing;
-  // `load()` cannot tell "no identity yet" from "the identity file could not
-  // be read": `createJsonFileStore.load()` catches every error and answers the
-  // fallback. Minting on that answer would write a NEW keypair over an
-  // existing one on a transient EACCES/EBUSY/EMFILE, and every host that had
-  // pinned the old public key would then refuse this desktop. So an existing
-  // file is checked for directly, and its presence refuses the mint.
-  if (await identityFileExists()) {
+  const file = await readIdentityFile(browserDesktopIdentityFilePath());
+  if (file.kind === "data")
+    return recordSchema.safeParse(file.value).data ?? null;
+  // A present but unreadable record is not authority to mint another key.
+  if (file.kind !== "missing") {
     log.warn(
       "[browser-view] a desktop identity file exists but could not be read; refusing to mint over it",
     );
@@ -197,7 +327,7 @@ async function mintIdentity(): Promise<DesktopIdentityRecord | null> {
   // Durable first: an identity that attested but was never written would be
   // re-minted on the next launch, and the host would refuse the new key over
   // the relay for the rest of that host's life.
-  await identityStore().saveStrict(record);
+  await publishIdentityIfAbsent(browserDesktopIdentityFilePath(), record);
   log.info("[browser-view] minted this installation's browser identity");
   return record;
 }
@@ -263,8 +393,141 @@ export async function attestDesktopIdentity(input: {
   }
 }
 
+function canonicalBase64(value: string, bytes: number): Buffer | null {
+  const decoded = Buffer.from(value, "base64");
+  return decoded.length === bytes && decoded.toString("base64") === value
+    ? decoded
+    : null;
+}
+
+async function loadOrMintHybridIdentity(
+  classicalPublicKey: string,
+): Promise<HybridIdentityRecord | null> {
+  hybridIdentity ??= (async () => {
+    const file = await readIdentityFile(browserDesktopHybridIdentityFilePath());
+    if (file.kind === "data")
+      return hybridRecordSchema.safeParse(file.value).data ?? null;
+    if (file.kind !== "missing") return null;
+    const pair = generateMlDsa65KeyPair();
+    const encrypted = isKeystoreAvailable();
+    const secret = Buffer.from(pair.secretKey).toString("base64");
+    let wrappedPrivateKey = secret;
+    if (encrypted) {
+      try {
+        wrappedPrivateKey = safeStorage
+          .encryptString(secret)
+          .toString("base64");
+      } catch {
+        log.warn("[browser-view] hybrid desktop identity key wrap failed");
+        return null;
+      }
+    }
+    const record: HybridIdentityRecord = {
+      version: 1,
+      classicalPublicKey,
+      publicKey: Buffer.from(pair.publicKey).toString("base64"),
+      wrappedPrivateKey,
+      encrypted,
+    };
+    await publishIdentityIfAbsent(
+      browserDesktopHybridIdentityFilePath(),
+      record,
+    );
+    return record;
+  })().then(
+    (record) => {
+      if (record === null) hybridIdentity = null;
+      return record;
+    },
+    (error: unknown) => {
+      hybridIdentity = null;
+      throw error;
+    },
+  );
+  const record = await hybridIdentity;
+  return record?.classicalPublicKey === classicalPublicKey ? record : null;
+}
+
+/** Sign the same host-bound challenge with the persisted classical and PQ keys. */
+export async function attestHybridDesktopIdentity(input: {
+  readonly hostId: string;
+  readonly nonce: string;
+}): Promise<DesktopHybridIdentityAttestation | null> {
+  try {
+    const classical = await loadOrMintIdentity();
+    if (classical === null) return null;
+    const hybrid = await loadOrMintHybridIdentity(classical.publicKey);
+    if (hybrid === null) return null;
+    const publicKey = canonicalBase64(
+      hybrid.publicKey,
+      ML_DSA_65_PUBLIC_KEY_BYTES,
+    );
+    const secretText = hybrid.encrypted
+      ? safeStorage.decryptString(
+          Buffer.from(hybrid.wrappedPrivateKey, "base64"),
+        )
+      : hybrid.wrappedPrivateKey;
+    const secretKey = canonicalBase64(secretText, ML_DSA_65_SECRET_KEY_BYTES);
+    if (publicKey === null || secretKey === null) return null;
+
+    // A prior rename may have succeeded before a sync failed. Sync again before
+    // answering so a retry cannot publish an identity whose write is uncertain.
+    for (const path of [
+      browserDesktopIdentityFilePath(),
+      browserDesktopHybridIdentityFilePath(),
+    ]) {
+      const before = await lstat(path);
+      const handle = await openCheckedIdentityFile(
+        path,
+        before,
+        process.platform === "win32" ? constants.O_RDWR : constants.O_RDONLY,
+      );
+      try {
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+    }
+    await syncDirectory(app.getPath("userData"));
+
+    const bytes = canonicalHybridDesktopIdentityAttestBytes({
+      ...input,
+      publicKey: classical.publicKey,
+      mlDsaPublicKey: hybrid.publicKey,
+    });
+    const pqSignature = signMlDsa65(bytes, Uint8Array.from(secretKey));
+    if (!verifyMlDsa65(pqSignature, bytes, Uint8Array.from(publicKey)))
+      return null;
+    const privateText = classical.encrypted
+      ? safeStorage.decryptString(
+          Buffer.from(classical.wrappedPrivateKey, "base64"),
+        )
+      : classical.wrappedPrivateKey;
+    const signature = cryptoSign(
+      null,
+      bytes,
+      createPrivateKey({
+        key: Buffer.from(privateText, "base64"),
+        format: "der",
+        type: "pkcs8",
+      }),
+    ).toString("base64");
+    return {
+      publicKey: classical.publicKey,
+      keystoreId: classical.keystoreId,
+      signature,
+      jarEligible: isKeystoreAvailable(),
+      mlDsaPublicKey: hybrid.publicKey,
+      mlDsaSignature: Buffer.from(pqSignature).toString("base64"),
+    };
+  } catch {
+    log.warn("[browser-view] hybrid desktop identity attestation failed");
+    return null;
+  }
+}
+
 /** TEST-TEARDOWN ONLY: the memo above is module-global state. */
 export function resetDesktopIdentityForTests(): void {
-  store = null;
   identity = null;
+  hybridIdentity = null;
 }

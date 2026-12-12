@@ -1233,6 +1233,24 @@ export function canonicalDesktopIdentityAttestBytes(input: {
   );
 }
 
+/** The bytes both keys sign when binding an ML-DSA identity to the desktop. */
+export function canonicalHybridDesktopIdentityAttestBytes(input: {
+  readonly hostId: string;
+  readonly nonce: string;
+  readonly publicKey: string;
+  readonly mlDsaPublicKey: string;
+}): Uint8Array {
+  return new TextEncoder().encode(
+    JSON.stringify({
+      domain: "traycer-desktop-identity-attest-v2",
+      hostId: input.hostId,
+      nonce: input.nonce,
+      publicKey: input.publicKey,
+      mlDsaPublicKey: input.mlDsaPublicKey,
+    }),
+  );
+}
+
 const browserCdpResultFrameV20Schema = lazySchema(() =>
   z
     .object({
@@ -2209,11 +2227,25 @@ const browserSessionsServerFrameV27Arms = [
   ),
 ] as const;
 
-/** The live `browser.sessions` server line, `@2.7`. */
-export const browserSessionsServerFrameSchema = lazySchema(() =>
+/** The frozen `browser.sessions` server line, `@2.7`. */
+export const browserSessionsServerFrameV27Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserSessionsServerFrameV26Schema.options,
     ...browserSessionsServerFrameV27Arms,
+  ]),
+);
+
+/** A hybrid challenge is sent only on a negotiated 2.8 stream. */
+export const browserSessionsServerFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserSessionsServerFrameV27Schema.options,
+    z
+      .object({
+        kind: z.literal("desktopIdentityHybridChallenge"),
+        ...requestFrameFields,
+        nonce: z.base64().max(64),
+      })
+      .strict(),
   ]),
 );
 export type BrowserSessionsServerFrame = z.infer<
@@ -2371,8 +2403,8 @@ export type BrowserSessionsClientFrameV26 = z.infer<
 // (`writerId`). A 2.6 peer's strict arms reject those keys, so a sender
 // projects with `projectBrowserSessionsClientFrameToV26`, which drops them.
 
-/** The live `browser.sessions` client line, `@2.7`. */
-export const browserSessionsClientFrameSchema = lazySchema(() =>
+/** The frozen `browser.sessions` client line, `@2.7`. */
+export const browserSessionsClientFrameV27Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z
       .object({
@@ -2417,6 +2449,27 @@ export const browserSessionsClientFrameSchema = lazySchema(() =>
       browserSessionsRemotePartitionCookiesDeltaFrameV26Schema,
       browserSessionsForgetRemotePartitionCookiesFrameV26Schema,
     ]),
+  ]),
+);
+export const browserSessionsClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserSessionsClientFrameV27Schema.options,
+    z
+      .object({
+        kind: z.literal("desktopIdentityHybridAttest"),
+        ...requestFrameFields,
+        publicKey: z.base64().max(128),
+        keystoreId: z.string().max(64),
+        signature: z.base64().max(128),
+        // 1,952 bytes end in one pad byte; the final sextet's low two bits
+        // must be zero. The 3,309-byte signature has no padding.
+        mlDsaPublicKey: z
+          .base64()
+          .regex(/^[A-Za-z0-9+/]{2602}[AEIMQUYcgkosw048]=$/),
+        mlDsaSignature: z.base64().regex(/^[A-Za-z0-9+/]{4412}$/),
+        jarEligible: z.boolean(),
+      })
+      .strict(),
   ]),
 );
 export type BrowserSessionsClientFrame = z.infer<
@@ -2518,6 +2571,7 @@ export function projectBrowserSessionsServerFrameToV26(
   frame: BrowserSessionsServerFrame,
 ): BrowserSessionsServerFrameV26 | null {
   switch (frame.kind) {
+    case "desktopIdentityHybridChallenge":
     case "remotePartitionRemovalApplied":
     case "primaryProfileRemovalApplied":
       return null;
@@ -2580,6 +2634,7 @@ export function projectBrowserSessionsClientFrameToV25(
   frame: BrowserSessionsClientFrame,
 ): BrowserSessionsClientFrameV25 | null {
   const v26 = projectBrowserSessionsClientFrameToV26(frame);
+  if (v26 === null) return null;
   switch (v26.kind) {
     case "remotePartitionCookiesSnapshot":
     case "remotePartitionCookiesDelta":
@@ -2623,8 +2678,10 @@ export function projectBrowserPrimaryProfileDeltaToV26(
  */
 export function projectBrowserSessionsClientFrameToV26(
   frame: BrowserSessionsClientFrame,
-): BrowserSessionsClientFrameV26 {
+): BrowserSessionsClientFrameV26 | null {
   switch (frame.kind) {
+    case "desktopIdentityHybridAttest":
+      return null;
     case "primaryProfileDelta":
       return projectBrowserPrimaryProfileDeltaToV26(frame);
     case "remotePartitionCookiesDelta":
@@ -2804,6 +2861,7 @@ export const BROWSER_SESSIONS_JAR_SERVER_FRAME_KINDS = [
   "storeKeyWrapRequest",
   "storeKeyUnwrapRequest",
   "desktopIdentityChallenge",
+  "desktopIdentityHybridChallenge",
   "primaryProfileCaptureAck",
   "primaryProfileForgetLedgerAck",
   // 2.3: native capture, input reset, dialog control and the stale-guest
@@ -3017,6 +3075,14 @@ export const browserSessionsV26 = defineStreamRpcContract({
 export const browserSessionsV27 = defineStreamRpcContract({
   method: "browser.sessions",
   schemaVersion: { major: 2, minor: 7 } as const,
+  openRequestSchema: browserSessionsOpenRequestSchema,
+  serverFrameSchema: browserSessionsServerFrameV27Schema,
+  clientFrameSchema: browserSessionsClientFrameV27Schema,
+});
+
+export const browserSessionsV28 = defineStreamRpcContract({
+  method: "browser.sessions",
+  schemaVersion: { major: 2, minor: 8 } as const,
   openRequestSchema: browserSessionsOpenRequestSchema,
   serverFrameSchema: browserSessionsServerFrameSchema,
   clientFrameSchema: browserSessionsClientFrameSchema,

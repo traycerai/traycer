@@ -32,6 +32,7 @@ type KeysPassedToAFrozenLineThatItLacks =
         | "primaryProfileDelta"
         | "remotePartitionCookiesDelta"
         | "forgetRemotePartitionCookies"
+        | "desktopIdentityHybridAttest"
       >
     >
   | LiveOnlyKeyPathsOfFrames<

@@ -1097,7 +1097,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     stream.close();
   });
 
-  it("subscribes at @2.7 with scope: independent against a host serving both majors", () => {
+  it("subscribes at the latest browser.sessions minor with scope: independent against a host serving both majors", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);
     const stream = new BrowserSessionsStreamClient({
@@ -1112,10 +1112,69 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 7 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 8 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
+  });
+
+  it.each([0, 1, 2, 3, 4, 5, 6, 7])(
+    "withholds a hybrid identity challenge from a negotiated v2.%i stream",
+    (minor) => {
+      const { factory, sockets } = makeFactory();
+      const client = makeClient(factory);
+      const received: BrowserSessionsServerFrame[] = [];
+      const stream = new BrowserSessionsStreamClient({
+        wsStreamClient: client,
+        scope: { kind: "independent" },
+        callbacks: {
+          onServerFrame: (frame) => received.push(frame),
+          onConnectionStatus: () => undefined,
+        },
+      });
+      completeHandshakeAtBrowserSessionsMinor(sockets[0], minor);
+
+      sockets[0].fireText({
+        kind: "desktopIdentityHybridChallenge",
+        hasBinaryPayload: false,
+        requestId: `hybrid-v${minor}`,
+        nonce: "bm9uY2U=",
+      });
+
+      expect(received).toEqual([]);
+      stream.close();
+    },
+  );
+
+  it("withholds legacy identity challenges at v2.8 while preserving them at v2.7", () => {
+    for (const [minor, expected] of [
+      [7, true],
+      [8, false],
+    ] as const) {
+      const { factory, sockets } = makeFactory();
+      const client = makeClient(factory);
+      const received: BrowserSessionsServerFrame[] = [];
+      const stream = new BrowserSessionsStreamClient({
+        wsStreamClient: client,
+        scope: { kind: "independent" },
+        callbacks: {
+          onServerFrame: (frame) => received.push(frame),
+          onConnectionStatus: () => undefined,
+        },
+      });
+      completeHandshakeAtBrowserSessionsMinor(sockets[0], minor);
+      sockets[0].fireText({
+        kind: "desktopIdentityChallenge",
+        hasBinaryPayload: false,
+        requestId: `legacy-v${minor}`,
+        nonce: "bm9uY2U=",
+      });
+
+      expect(received.map((frame) => frame.kind)).toEqual(
+        expected ? ["desktopIdentityChallenge"] : [],
+      );
+      stream.close();
+    }
   });
 });
 
@@ -1138,7 +1197,7 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 7 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 8 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });

@@ -52,7 +52,10 @@ import type {
   BrowserPrimaryUnansweredRemoval,
 } from "../browser-view/storage/browser-primary-unanswered-removals";
 import type { BrowserPrimaryProfileCaptureResult } from "../browser-view/storage/browser-storage-state";
-import type { DesktopIdentityAttestation } from "../browser-view/storage/browser-desktop-identity";
+import type {
+  DesktopIdentityAttestation,
+  DesktopHybridIdentityAttestation,
+} from "../browser-view/storage/browser-desktop-identity";
 import {
   createElectronTabs,
   type BrowserSessionsNativeCapturePort,
@@ -215,6 +218,10 @@ export interface BrowserSessionsJarPort {
     readonly hostId: string;
     readonly nonce: string;
   }): Promise<DesktopIdentityAttestation | null>;
+  attestHybridDesktopIdentity(input: {
+    readonly hostId: string;
+    readonly nonce: string;
+  }): Promise<DesktopHybridIdentityAttestation | null>;
   /** `userId`'s digest for `hostId`, or `null` while it is not `primary`'s. */
   readForgetLedger(userId: string, hostId: string): BrowserForgetLedger | null;
   /**
@@ -2390,7 +2397,13 @@ class BrowserSessionsStream {
         return;
       case "desktopIdentityChallenge":
         if (!this.openedJarAuthorized) return;
+        if (this.client?.supportsHybridIdentity() === true) return;
         this.answerIdentityChallenge(frame.requestId, frame.nonce);
+        return;
+      case "desktopIdentityHybridChallenge":
+        if (!this.openedJarAuthorized) return;
+        if (this.client?.supportsHybridIdentity() !== true) return;
+        this.answerHybridIdentityChallenge(frame.requestId, frame.nonce);
         return;
       case "primaryProfileForgetLedgerAck":
         if (!this.hearsForgetLedger) return;
@@ -3403,6 +3416,37 @@ class BrowserSessionsStream {
    * `jarEligible: false`, so it can be given native tabs while the host keeps
    * the encrypted slice to itself.
    */
+  private answerHybridIdentityChallenge(
+    requestId: string,
+    nonce: string,
+  ): void {
+    const generation = this.generation;
+    const connectionId = this.connectionId;
+    const current = (): boolean =>
+      !this.disposed &&
+      generation === this.generation &&
+      connectionId === this.connectionId;
+    void this.deps.jar
+      .attestHybridDesktopIdentity({ hostId: this.hostId, nonce })
+      .then((attestation) => {
+        if (!current()) return;
+        if (attestation === null) {
+          this.notifyPreparationsUnavailable();
+          return;
+        }
+        this.sendClientFrame({
+          kind: "desktopIdentityHybridAttest",
+          hasBinaryPayload: false,
+          requestId,
+          ...attestation,
+        });
+        if (this.openedLocally === true) this.reportDevToolsPort();
+      })
+      .catch(() => {
+        if (current()) this.notifyPreparationsUnavailable();
+      });
+  }
+
   private answerIdentityChallenge(requestId: string, nonce: string): void {
     const generation = this.generation;
     // The challenge belongs to the socket it arrived on. A reconnect while

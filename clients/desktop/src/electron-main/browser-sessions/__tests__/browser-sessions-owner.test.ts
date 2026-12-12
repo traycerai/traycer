@@ -135,6 +135,14 @@ function desktopIdentityChallenge(
   };
 }
 
+function emitLegacyIdentityChallenge(
+  session: FakeStreamSession,
+  requestId: string,
+): void {
+  session.negotiatedSchemaVersion = { major: 2, minor: 7 };
+  session.emit(desktopIdentityChallenge(requestId), null);
+}
+
 function deferred<T>() {
   const controls: {
     resolve: (value: T) => void;
@@ -159,6 +167,12 @@ const DESKTOP_IDENTITY_FIXTURE = {
   keystoreId: "fixture-keystore-id",
   signature: "fixture-signature",
   jarEligible: true,
+};
+
+const HYBRID_DESKTOP_IDENTITY_FIXTURE = {
+  ...DESKTOP_IDENTITY_FIXTURE,
+  mlDsaPublicKey: Buffer.alloc(1952, 0x11).toString("base64"),
+  mlDsaSignature: Buffer.alloc(3309, 0x22).toString("base64"),
 };
 
 function observedProfileFrame(): BrowserSessionsServerFrame {
@@ -1205,6 +1219,7 @@ describe("the browser.sessions jar plane lives in main", () => {
 
   it("signs a desktop identity challenge in main, with no IPC hop", async () => {
     const session = await openLiveStream(harness, registry, "window-1");
+    session.negotiatedSchemaVersion = { major: 2, minor: 7 };
 
     session.emit(
       {
@@ -1228,6 +1243,102 @@ describe("the browser.sessions jar plane lives in main", () => {
     // renderer could be asked to answer on.
     expect(renderedFrameKinds(harness.emitted)).toEqual(["snapshot"]);
   });
+
+  it("uses the hybrid signer only for a v2.8 hybrid challenge and keeps the answer in main", async () => {
+    const session = await openLiveStream(harness, registry, "window-1");
+    session.negotiatedSchemaVersion = { major: 2, minor: 8 };
+    const hybridSigner = vi.fn(() =>
+      Promise.resolve(HYBRID_DESKTOP_IDENTITY_FIXTURE),
+    );
+    Object.assign(harness.jar.port, {
+      attestHybridDesktopIdentity: hybridSigner,
+    });
+
+    session.emit(
+      {
+        kind: "desktopIdentityHybridChallenge",
+        hasBinaryPayload: false,
+        requestId: "hybrid-challenge-1",
+        nonce: "bm9uY2U=",
+      },
+      null,
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(hybridSigner).toHaveBeenCalledWith({
+      hostId: "host-1",
+      nonce: "bm9uY2U=",
+    });
+    expect(harness.jar.attested).toEqual([]);
+    expect(session.framesOfKind("desktopIdentityHybridAttest")).toEqual([
+      {
+        kind: "desktopIdentityHybridAttest",
+        hasBinaryPayload: false,
+        requestId: "hybrid-challenge-1",
+        ...HYBRID_DESKTOP_IDENTITY_FIXTURE,
+      },
+    ]);
+    expect(session.framesOfKind("desktopIdentityAttest")).toEqual([]);
+    expect(renderedFrameKinds(harness.emitted)).toEqual(["snapshot"]);
+  });
+
+  it("ignores a legacy identity challenge on negotiated v2.8", async () => {
+    const session = await openLiveStream(harness, registry, "window-1");
+    session.negotiatedSchemaVersion = { major: 2, minor: 8 };
+    const legacySigner = vi.spyOn(harness.jar.port, "attestDesktopIdentity");
+    const hybridSigner = vi.spyOn(
+      harness.jar.port,
+      "attestHybridDesktopIdentity",
+    );
+
+    session.emit(
+      {
+        kind: "desktopIdentityChallenge",
+        hasBinaryPayload: false,
+        requestId: "legacy-on-v28",
+        nonce: "bm9uY2U=",
+      },
+      null,
+    );
+    await settle();
+
+    expect(legacySigner).not.toHaveBeenCalled();
+    expect(hybridSigner).not.toHaveBeenCalled();
+    expect(session.framesOfKind("desktopIdentityAttest")).toHaveLength(0);
+    expect(session.framesOfKind("desktopIdentityHybridAttest")).toHaveLength(0);
+  });
+
+  it.each([0, 1, 2, 3, 4, 5, 6, 7])(
+    "ignores a hybrid identity challenge on negotiated v2.%i",
+    async (minor) => {
+      const session = await openLiveStream(harness, registry, "window-1");
+      session.negotiatedSchemaVersion = { major: 2, minor };
+      const legacySigner = vi.spyOn(harness.jar.port, "attestDesktopIdentity");
+      const hybridSigner = vi.spyOn(
+        harness.jar.port,
+        "attestHybridDesktopIdentity",
+      );
+
+      session.emit(
+        {
+          kind: "desktopIdentityHybridChallenge",
+          hasBinaryPayload: false,
+          requestId: `hybrid-on-v${minor}`,
+          nonce: "bm9uY2U=",
+        },
+        null,
+      );
+      await settle();
+
+      expect(legacySigner).not.toHaveBeenCalled();
+      expect(hybridSigner).not.toHaveBeenCalled();
+      expect(session.framesOfKind("desktopIdentityAttest")).toHaveLength(0);
+      expect(session.framesOfKind("desktopIdentityHybridAttest")).toHaveLength(
+        0,
+      );
+    },
+  );
 
   it("answers the store-key handshake in main", async () => {
     const session = await openLiveStream(harness, registry, "window-1");
@@ -1490,7 +1601,7 @@ describe("the browser.sessions jar plane lives in main", () => {
 
   it("declares the stale-guest release route after readiness and ahead of the identity attest", async () => {
     const session = await openLiveStream(harness, registry, "window-1");
-    session.emit(desktopIdentityChallenge("challenge-1"), null);
+    emitLegacyIdentityChallenge(session, "challenge-1");
     await vi.waitFor(() =>
       expect(session.framesOfKind("desktopIdentityAttest")).toHaveLength(1),
     );
@@ -2964,7 +3075,7 @@ describe("desktop DevTools port reports", () => {
 
     expect(reads).toBe(0);
     expect(session.framesOfKind("desktopDevToolsPort")).toEqual([]);
-    session.emit(desktopIdentityChallenge("challenge-1"), null);
+    emitLegacyIdentityChallenge(session, "challenge-1");
     await vi.waitFor(() =>
       expect(session.framesOfKind("desktopDevToolsPort")).toHaveLength(1),
     );
@@ -2995,7 +3106,7 @@ describe("desktop DevTools port reports", () => {
     };
     const registry = new BrowserSessionsRegistry(harness.deps);
     const session = await openLiveStream(harness, registry, "window-reconnect");
-    session.emit(desktopIdentityChallenge("challenge-initial"), null);
+    emitLegacyIdentityChallenge(session, "challenge-initial");
     await vi.waitFor(() =>
       expect(session.framesOfKind("desktopDevToolsPort")).toHaveLength(1),
     );
@@ -3005,7 +3116,7 @@ describe("desktop DevTools port reports", () => {
     session.emit(snapshotFrame(), null);
     await settle();
     expect(session.framesOfKind("desktopDevToolsPort")).toHaveLength(1);
-    session.emit(desktopIdentityChallenge("challenge-2"), null);
+    emitLegacyIdentityChallenge(session, "challenge-2");
     await vi.waitFor(() =>
       expect(session.framesOfKind("desktopDevToolsPort")).toHaveLength(2),
     );
@@ -3024,7 +3135,7 @@ describe("desktop DevTools port reports", () => {
     harness.deps = { ...harness.deps, readDevToolsPort: async () => null };
     const registry = new BrowserSessionsRegistry(harness.deps);
     const local = await openLiveStream(harness, registry, "window-null-port");
-    local.emit(desktopIdentityChallenge("challenge-null"), null);
+    emitLegacyIdentityChallenge(local, "challenge-null");
     await settle();
     expect(local.framesOfKind("desktopDevToolsPort")).toEqual([]);
     expect(local.framesOfKind("desktopIdentityAttest")).toHaveLength(1);
@@ -3044,7 +3155,7 @@ describe("desktop DevTools port reports", () => {
     harness.jar.port.attestDesktopIdentity = async () => null;
     const registry = new BrowserSessionsRegistry(harness.deps);
     const session = await openLiveStream(harness, registry, "window-no-attest");
-    session.emit(desktopIdentityChallenge("challenge-no-attest"), null);
+    emitLegacyIdentityChallenge(session, "challenge-no-attest");
     await settle();
 
     expect(reads).toBe(0);
@@ -3071,7 +3182,7 @@ describe("desktop DevTools port reports", () => {
       registry,
       "window-attest-old",
     );
-    session.emit(desktopIdentityChallenge("challenge-A"), null);
+    emitLegacyIdentityChallenge(session, "challenge-A");
 
     session.emitStatus("reconnecting");
     session.emitStatus("open");
@@ -3111,7 +3222,7 @@ describe("desktop DevTools port reports", () => {
     );
     if (releaseOld === null)
       throw new Error("expected the first preparation to be held");
-    session.emit(desktopIdentityChallenge("challenge-A"), null);
+    emitLegacyIdentityChallenge(session, "challenge-A");
 
     session.emitStatus("reconnecting");
     session.emitStatus("open");
@@ -3134,7 +3245,7 @@ describe("desktop DevTools port reports", () => {
 
     pending.reject(new Error("fixture identity signing failure"));
     await pending.promise.catch(() => undefined);
-    session.emit(desktopIdentityChallenge("challenge-B"), null);
+    emitLegacyIdentityChallenge(session, "challenge-B");
     await vi.waitFor(() =>
       expect(session.framesOfKind("desktopIdentityAttest")).toHaveLength(1),
     );
@@ -3175,7 +3286,7 @@ describe("desktop DevTools port reports", () => {
       "window-remote",
       remoteHostId,
     );
-    remote.emit(desktopIdentityChallenge("challenge-remote"), null);
+    emitLegacyIdentityChallenge(remote, "challenge-remote");
     await settle();
     expect(reads).toBe(0);
     expect(remote.framesOfKind("desktopDevToolsPort")).toEqual([]);
@@ -3203,7 +3314,7 @@ describe("desktop DevTools port reports", () => {
     const registry = new BrowserSessionsRegistry(harness.deps);
     const session = await openLiveStream(harness, registry, "window-replaced");
     expect(reads).toBe(0);
-    session.emit(desktopIdentityChallenge("challenge-old"), null);
+    emitLegacyIdentityChallenge(session, "challenge-old");
     await settle();
     expect(reads).toBe(1);
 
@@ -3211,7 +3322,7 @@ describe("desktop DevTools port reports", () => {
     session.emitStatus("open");
     session.emit(snapshotFrame(), null);
     await settle();
-    session.emit(desktopIdentityChallenge("challenge-new"), null);
+    emitLegacyIdentityChallenge(session, "challenge-new");
     await settle();
     expect(reads).toBe(2);
     if (oldRead.resolve === null)
@@ -3237,7 +3348,7 @@ describe("desktop DevTools port reports", () => {
     };
     const registry = new BrowserSessionsRegistry(harness.deps);
     const session = await openLiveStream(harness, registry, "window-closed");
-    session.emit(desktopIdentityChallenge("challenge-close"), null);
+    emitLegacyIdentityChallenge(session, "challenge-close");
     await settle();
 
     session.emitStatus("closed");
