@@ -225,7 +225,6 @@ describe("the last rail panel shown cannot be switched off (T3)", () => {
     "railBots",
     "railTerminals",
     "railThreads",
-    "railSkills",
     "railBrowsers",
     "railGitDiff",
     "railFileTree",

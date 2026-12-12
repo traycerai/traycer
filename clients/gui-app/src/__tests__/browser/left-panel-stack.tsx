@@ -29,7 +29,7 @@ import "@/index.css";
  * The real rail (`orientation="horizontal"`, the task panel's icon row) above
  * the real sidebar body, inside the real `RootDndProvider`, over a rail whose
  * first stack holds four: Agents, Artifacts, Sharing and Git Diff (Bots leads
- * the rail, Threads and Skills follow the stack).
+ * the rail, Threads follows the stack).
  * The body draws its sections through the loading definitions, which are the
  * real section headers - the drag source - over skeleton bodies, so no epic
  * session is needed.
@@ -64,7 +64,6 @@ const SEEDED_RAIL: ReadonlyArray<RailEntry> = [
   { kind: "panel", id: "railSharing" },
   { kind: "panel", id: "railGitDiff" },
   { kind: "panel", id: "railThreads" },
-  { kind: "panel", id: "railSkills" },
   { kind: "panel", id: "railTerminals" },
   { kind: "panel", id: "railBrowsers" },
   // Seeded like the rest, and never drawn: this machine runs no simulator and

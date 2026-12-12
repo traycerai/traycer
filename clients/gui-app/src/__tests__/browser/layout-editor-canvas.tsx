@@ -528,8 +528,8 @@ declare global {
   }
 }
 
-// After the shipped Agents, Threads and Skills panels, before Terminals.
-const RAIL_DIVIDER_INDEX = 6;
+// After the shipped Agents and Threads panels, before Terminals.
+const RAIL_DIVIDER_INDEX = 5;
 
 function readVariant(): CanvasVariant {
   const params = new URLSearchParams(window.location.search);

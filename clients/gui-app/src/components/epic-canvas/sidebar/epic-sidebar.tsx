@@ -578,10 +578,6 @@ const botsRailSlots = (
 const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   bots: botsRailSlots(BotsRailBody),
   threads: botsRailSlots(ThreadsRailBody),
-  skills: {
-    live: emptyLoadingSlots(GenericLoadingPanelBody),
-    loading: emptyLoadingSlots(GenericLoadingPanelBody),
-  },
   chats: {
     live: {
       Body: ChatsPanelBody,

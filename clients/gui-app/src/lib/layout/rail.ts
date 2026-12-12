@@ -45,15 +45,13 @@ export type RailEntry =
  * The order is also where `normalizeRail` puts a panel a stored rail never
  * named: after its nearest canonical predecessor the rail does name. So Bots,
  * first, arrives at the top of any stored rail, and Artifacts sits ahead of
- * Agents so that Threads and Skills follow Agents wherever the person moved
- * Artifacts.
+ * Agents so that Threads follows Agents wherever the person moved Artifacts.
  */
 export const RAIL_REGION_IDS: ReadonlyArray<RailRegionId> = [
   "railBots",
   "railArtifacts",
   "railAgents",
   "railThreads",
-  "railSkills",
   "railTerminals",
   "railBrowsers",
   "railSimulators",
@@ -75,7 +73,6 @@ const PANEL_BY_RAIL_REGION: Readonly<Record<RailRegionId, LeftPanelId>> = {
   railBots: "bots",
   railAgents: "chats",
   railThreads: "threads",
-  railSkills: "skills",
   railArtifacts: "artifacts",
   railTerminals: "terminals",
   railBrowsers: "browsers",
@@ -97,7 +94,6 @@ export const RAIL_REGION_BY_PANEL: Readonly<Record<LeftPanelId, RailRegionId>> =
     bots: "railBots",
     chats: "railAgents",
     threads: "railThreads",
-    skills: "railSkills",
     artifacts: "railArtifacts",
     terminals: "railTerminals",
     browsers: "railBrowsers",

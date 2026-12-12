@@ -40,7 +40,6 @@ export type RailRegionId =
   | "railBots"
   | "railAgents"
   | "railThreads"
-  | "railSkills"
   | "railTerminals"
   | "railBrowsers"
   | "railSimulators"

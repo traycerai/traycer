@@ -343,7 +343,6 @@ const SAMPLE_PANEL_BODIES: Readonly<Record<LeftPanelId, () => ReactNode>> = {
   bots: sampleEmptyBody("bots"),
   chats: SampleAgentsBody,
   threads: sampleEmptyBody("threads"),
-  skills: sampleEmptyBody("skills"),
   artifacts: SampleArtifactsBody,
   terminals: sampleEmptyBody("terminals"),
   browsers: sampleEmptyBody("browsers"),

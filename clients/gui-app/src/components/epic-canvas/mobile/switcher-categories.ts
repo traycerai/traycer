@@ -18,9 +18,9 @@ import type {
  *   order, behind the bar's trailing "More" entry. On the desktop that switch
  *   removes the icon; on the phone it only demotes the chip.
  *
- * Every panel the sheet has a list for is always on one of the two. Bots,
- * Threads and Skills are not among them: the task panel's drawer is where a
- * phone shows those. The desktop rail's presence rules
+ * Every panel the sheet has a list for is always on one of the two. Bots and
+ * Threads are not among them: the task panel's drawer is where a phone shows
+ * those. The desktop rail's presence rules
  * (Pull requests only with PRs, Comments only with a revealed thread) do NOT
  * apply here: `Auto` reads as shown. The sheet is the only surface that lists
  * a panel's contents on a phone - the PR panel's host picker is how PRs on
@@ -34,11 +34,7 @@ export interface SwitcherCategories {
   readonly more: ReadonlyArray<LeftPanelMetadataDefinition>;
 }
 
-const TASK_PANEL_VIEW_IDS: ReadonlyArray<LeftPanelId> = [
-  "bots",
-  "threads",
-  "skills",
-];
+const TASK_PANEL_VIEW_IDS: ReadonlyArray<LeftPanelId> = ["bots", "threads"];
 
 export function switcherCategories(
   rail: ReadonlyArray<RailEntry>,

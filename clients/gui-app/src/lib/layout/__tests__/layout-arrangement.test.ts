@@ -138,7 +138,7 @@ function idsOf(rail: ReadonlyArray<RailEntry>): ReadonlyArray<string> {
     .filter(
       (entry) =>
         entry.kind !== "panel" ||
-        !["railBots", "railThreads", "railSkills"].includes(entry.id),
+        !["railBots", "railThreads"].includes(entry.id),
     )
     .map((entry) => entry.id);
 }
@@ -157,14 +157,13 @@ function withRail(rail: ReadonlyArray<RailEntry>): LayoutArrangement {
 }
 
 describe("the shipped rail (L-155, L-166)", () => {
-  it("is the thirteen panels in order, with three stacks and no dividers", () => {
+  it("is the twelve panels in order, with three stacks and no dividers", () => {
     expect(idsOfAll(SHIPPED_DEFAULT_RAIL)).toEqual([
       "railBots",
       "stack:railBots+railArtifacts",
       "railArtifacts",
       "railAgents",
       "railThreads",
-      "railSkills",
       "railTerminals",
       "stack:railTerminals+railBrowsers+railSimulators",
       "railBrowsers",
@@ -204,13 +203,12 @@ describe("the shipped rail (L-155, L-166)", () => {
     expect(added.rail[3]).toEqual(divider("divider:1"));
   });
 
-  it("reads back as the thirteen panel ids", () => {
+  it("reads back as the twelve panel ids", () => {
     expect(panelIdsOf(SHIPPED_DEFAULT_RAIL)).toEqual([
       "bots",
       "artifacts",
       "chats",
       "threads",
-      "skills",
       "terminals",
       "browsers",
       "simulators",
@@ -240,7 +238,7 @@ describe("the panels a rail draws", () => {
 });
 
 describe("new rail members in an arranged rail", () => {
-  it("adds Bots first and Threads then Skills after an Agents stack run", () => {
+  it("adds Bots first and Threads after an Agents stack run", () => {
     const arranged: ReadonlyArray<RailEntry> = [
       panel("railArtifacts"),
       panel("railAgents"),
@@ -263,7 +261,6 @@ describe("new rail members in an arranged rail", () => {
       "stack:railAgents+railTerminals",
       "railTerminals",
       "railThreads",
-      "railSkills",
       "divider:1",
       "railBrowsers",
       "railSimulators",
@@ -473,7 +470,6 @@ describe("normalizeRail", () => {
       "railAgents",
       "railArtifacts",
       "railThreads",
-      "railSkills",
       "railTerminals",
       "railBrowsers",
       "railSimulators",
@@ -507,7 +503,6 @@ describe("normalizeRail", () => {
       "chats",
       "artifacts",
       "threads",
-      "skills",
       "terminals",
       "browsers",
       "simulators",
@@ -1150,7 +1145,7 @@ describe("resolvePersistedArrangement", () => {
     // piling up at the end. The stored divider survives with its id.
     expect(
       arrangement.rail.filter((entry) => entry.kind === "panel"),
-    ).toHaveLength(13);
+    ).toHaveLength(12);
     expect(idsOf(arrangement.rail)).toEqual([
       "railArtifacts",
       "railAgents",
@@ -2123,7 +2118,6 @@ describe("the last shown rail panel (T3)", () => {
     railBots: { shown: "hidden" },
     railArtifacts: { shown: "hidden" },
     railThreads: { shown: "hidden" },
-    railSkills: { shown: "hidden" },
     railTerminals: { shown: "hidden" },
     railBrowsers: { shown: "hidden" },
     railGitDiff: { shown: "hidden" },

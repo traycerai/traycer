@@ -31,7 +31,7 @@ describe("switcherCategories", () => {
     const result = ids(switcherCategories(DEFAULT_RAIL, {}));
     expect(result.bar).toEqual(
       visibleRailPanelIds(DEFAULT_RAIL, () => true).filter(
-        (id) => !["bots", "threads", "skills"].includes(id),
+        (id) => !["bots", "threads"].includes(id),
       ),
     );
     expect(result.bar).toContain("pull-requests");
@@ -43,7 +43,7 @@ describe("switcherCategories", () => {
     const reversed = [...LEFT_PANEL_IDS].reverse();
     const result = ids(switcherCategories(railFromPanelIdOrder(reversed), {}));
     expect(result.bar).toEqual(
-      reversed.filter((id) => !["bots", "threads", "skills"].includes(id)),
+      reversed.filter((id) => !["bots", "threads"].includes(id)),
     );
   });
 
@@ -95,7 +95,7 @@ describe("switcherCategories", () => {
     ]);
     expect(result.more).toEqual(["chats"]);
     expect([...result.bar, ...result.more]).toHaveLength(
-      LEFT_PANEL_IDS.length - 3,
+      LEFT_PANEL_IDS.length - 2,
     );
   });
 
@@ -107,7 +107,7 @@ describe("switcherCategories", () => {
       const result = ids(switcherCategories(DEFAULT_RAIL, overrides));
       expect([...result.bar, ...result.more].sort()).toEqual(
         LEFT_PANEL_IDS.filter(
-          (panelId) => !["bots", "threads", "skills"].includes(panelId),
+          (panelId) => !["bots", "threads"].includes(panelId),
         ).sort(),
       );
     }

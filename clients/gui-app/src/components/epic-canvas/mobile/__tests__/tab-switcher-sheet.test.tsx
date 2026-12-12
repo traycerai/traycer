@@ -163,10 +163,7 @@ describe("<TabSwitcherSheet />", () => {
     renderSheet(true, () => {});
     expect(tabIds()).toEqual(
       reversed
-        .filter(
-          (panelId) =>
-            panelId !== "bots" && panelId !== "threads" && panelId !== "skills",
-        )
+        .filter((panelId) => panelId !== "bots" && panelId !== "threads")
         .map((panelId) => `mobile-switcher-tab-${panelId}`),
     );
   });

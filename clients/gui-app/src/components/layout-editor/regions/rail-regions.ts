@@ -81,11 +81,6 @@ export const RAIL_THREADS_REGION: LayoutRegion<"railThreads"> = {
   ),
 };
 
-export const RAIL_SKILLS_REGION: LayoutRegion<"railSkills"> = {
-  id: "railSkills",
-  ...railRegionBase("railSkills", ["skills", "abilities", "playbooks"], null),
-};
-
 export const RAIL_TERMINALS_REGION: LayoutRegion<"railTerminals"> = {
   id: "railTerminals",
   ...railRegionBase("railTerminals", ["terminals", "shell", "console"], null),

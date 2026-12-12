@@ -58,7 +58,6 @@ test("expanded: the rail row, the task's header, and a Close that collapses", as
     /^Bots/,
     /^Agents$/,
     /^Threads$/,
-    /^Skills$/,
     /^Terminals/,
     /^Git Diff/,
   ]) {

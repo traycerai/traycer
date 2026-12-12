@@ -607,7 +607,6 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
         "comments",
         "chats",
         "threads",
-        "skills",
         "artifacts",
         "terminals",
         "browsers",
@@ -657,7 +656,6 @@ describe("migrating a version-0 launch (no layout record) off the legacy setting
       "artifacts",
       "terminals",
       "threads",
-      "skills",
       "browsers",
       "simulators",
       "git-diff",
@@ -917,7 +915,6 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
       "simulators",
       "chats",
       "threads",
-      "skills",
       "artifacts",
       "git-diff",
       "pull-requests",
@@ -1365,7 +1362,7 @@ describe("the defaults that changed for a new install only", () => {
     const migrated = migrateLayoutPersistedState(
       {
         basePreset: "default",
-        overrides: { railSkills: { shown: "hidden" } },
+        overrides: { railThreads: { shown: "hidden" } },
         arrangement: { ...DEFAULT_ARRANGEMENT, rail: ARRANGED_V10_RAIL },
       },
       10,
@@ -1382,7 +1379,6 @@ describe("the defaults that changed for a new install only", () => {
       },
       { kind: "panel", id: "railTerminals" },
       { kind: "panel", id: "railThreads" },
-      { kind: "panel", id: "railSkills" },
       { kind: "divider", id: "divider:1" },
       { kind: "panel", id: "railBrowsers" },
       { kind: "panel", id: "railSimulators" },
@@ -1392,7 +1388,7 @@ describe("the defaults that changed for a new install only", () => {
       { kind: "panel", id: "railSharing" },
       { kind: "panel", id: "railComments" },
     ]);
-    expect(migrated.overrides.railSkills).toEqual({ shown: "hidden" });
+    expect(migrated.overrides.railThreads).toEqual({ shown: "hidden" });
   });
 
   it("migrates an arranged version-10 record once: a second launch reads the same state at version 11", async () => {

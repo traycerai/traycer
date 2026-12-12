@@ -91,7 +91,6 @@ function resolveOverrides(
     railBots: railPatch(stored.railBots),
     railAgents: railPatch(stored.railAgents),
     railThreads: railPatch(stored.railThreads),
-    railSkills: railPatch(stored.railSkills),
     railTerminals: railPatch(stored.railTerminals),
     railBrowsers: railPatch(stored.railBrowsers),
     railSimulators: autoRailPatch(stored.railSimulators),

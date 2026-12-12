@@ -301,7 +301,6 @@ function SwitcherCategoryBody(props: SwitcherCategoryBodyProps) {
     // (`switcherCategories`), so it never draws one.
     case "bots":
     case "threads":
-    case "skills":
       return null;
   }
 }
