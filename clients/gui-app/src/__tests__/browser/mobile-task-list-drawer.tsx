@@ -67,7 +67,7 @@ import "@/index.css";
  * through the real settings store and theme applier.
  *
  * `?hosts=N` (1 to 6, default 6) lists fewer hosts; `?tasks=N` (default 14)
- * opens fewer tasks. `?group=1` puts three tasks in the "Work" group
+ * opens fewer tasks. `?group=1` (low in the list) or `?group=high` (under the open task) puts three tasks in the "Work" group
  * (`fixture-group`). `?app=1` is the installed mobile app: `isMobileApp()` is
  * true and the drawer is the app's own `MobileNavDrawerSurface`, whose panel is
  * `mobile-nav-drawer`, not the Sheet.
@@ -92,10 +92,15 @@ function countParam(name: string, fallback: number, max: number): number {
 
 const HOST_COUNT = countParam("hosts", 6, 6);
 const TASK_COUNT = countParam("tasks", 14, 14);
-const GROUPED = params.get("group") === "1";
+const GROUP_PARAM = params.get("group");
+const GROUPED = GROUP_PARAM === "1" || GROUP_PARAM === "high";
 const GROUP_ID = "fixture-group";
-/** The tasks `?group=1` puts in the group: low in the list, where the editor under its label would reach a keyboard. */
-const GROUPED_TASKS = [6, 7, 8];
+/**
+ * The tasks `?group=1` puts in the group: low in the list, where the editor
+ * under its label would reach a keyboard. `?group=high` puts them right under
+ * the open task, where there is room below the label for the whole editor.
+ */
+const GROUPED_TASKS = GROUP_PARAM === "high" ? [1, 2, 3] : [6, 7, 8];
 
 const LOCAL_HOST: LocalHostSnapshot = {
   hostId: "fixture-host-workstation",

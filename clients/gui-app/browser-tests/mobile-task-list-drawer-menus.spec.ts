@@ -105,10 +105,22 @@ function defineCardTests(mode: Mode, phone: Phone): void {
   }
 }
 
+/** Where a press near the screen's left edge leaves the least room for a submenu. */
+function edgePressX(phone: Phone): number {
+  return phone.width === 360 ? 71 : 86;
+}
+
+async function expectSubmenuOnScreen(page: Page, phone: Phone): Promise<void> {
+  await expect(page.getByRole("menu")).toHaveCount(2);
+  await nextFrames(page, 4);
+  expectOnScreen(await page.getByRole("menu").last().boundingBox(), phone);
+}
+
 function defineMenuTests(mode: Mode, phone: Phone): void {
   for (const [where, dx] of [
     ["the row's centre", null],
     ["x=100", 100],
+    [`the narrowest press point, x=${String(edgePressX(phone))}`, edgePressX(phone)],
   ] as const) {
     test(`a row's menu opened at ${where} is wholly on screen, and so is its Add to group submenu`, async ({
       page,
@@ -122,10 +134,7 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
       expectOnScreen(await menu.boundingBox(), phone);
 
       await page.getByRole("menuitem", { name: "Add to group" }).hover();
-      await expect(page.getByRole("menu")).toHaveCount(2);
-      const sub = page.getByRole("menu").last();
-      await nextFrames(page, 4);
-      expectOnScreen(await sub.boundingBox(), phone);
+      await expectSubmenuOnScreen(page, phone);
     });
   }
 
@@ -148,6 +157,85 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
       await expect(page.getByTestId("mobile-task-list")).toBeVisible();
       expect((await tabsState(page)).active).toBe(before.active);
     });
+
+    test("a menu held open near the left edge keeps its Add to group submenu on screen", async ({
+      page,
+    }) => {
+      await openDrawer(page, mode, null);
+      const point = await titlePoint(page, OTHER_TASK, edgePressX(phone));
+      const finger = await holdFinger(page, point, 900);
+      await expect(page.getByRole("menu").first()).toBeVisible();
+      await finger.lift();
+      await nextFrames(page, 10);
+      await page.getByRole("menuitem", { name: "Add to group" }).tap();
+      await expectSubmenuOnScreen(page, phone);
+    });
+  });
+}
+
+/**
+ * A browser's keyboard, as the page sees it: a visual viewport 310px shorter
+ * than the window. The page's `visualViewport` is replaced before it loads by
+ * an object with the fields the placement reads (width, height, offsets, scale)
+ * and the resize event, since Chromium on a desktop cannot shrink it for real.
+ */
+const FAKE_VISUAL_VIEWPORT = `
+  const fake = new EventTarget();
+  Object.assign(fake, {
+    width: window.innerWidth,
+    height: window.innerHeight,
+    offsetLeft: 0,
+    offsetTop: 0,
+    pageLeft: 0,
+    pageTop: 0,
+    scale: 1,
+  });
+  Object.defineProperty(window, "visualViewport", {
+    value: fake,
+    configurable: true,
+  });
+  window.__setVisualViewportHeight = (height) => {
+    fake.height = height;
+    fake.dispatchEvent(new Event("resize"));
+  };
+`;
+
+function defineBrowserKeyboardTest(mode: Mode, phone: Phone): void {
+  test("a group's editor in a browser is not squeezed by a keyboard that shrinks the visual viewport", async ({
+    page,
+  }) => {
+    await page.addInitScript(FAKE_VISUAL_VIEWPORT);
+    await openDrawer(page, mode, "group=high");
+    await page
+      .getByTestId("side-tab-group-label-fixture-group")
+      .click({ button: "right" });
+    const editor = page.locator('[data-slot="popover-content"]');
+    await expect(editor).toBeVisible();
+    await nextFrames(page, 6);
+    const natural = (await editor.boundingBox())?.height ?? 0;
+
+    const reduced = phone.height - KEYBOARD_PX;
+    await page.evaluate(
+      `window.__setVisualViewportHeight(${String(reduced)})`,
+    );
+    await nextFrames(page, 10);
+
+    // Room below the label for the whole editor: it keeps its height, and
+    // nothing in it scrolls.
+    const box = await editor.boundingBox();
+    expect(box).not.toBeNull();
+    if (box === null) return;
+    expect(box.height).toBeGreaterThanOrEqual(natural - 1);
+    expect(
+      await editor.evaluate((el) => el.scrollHeight <= el.clientHeight + 1),
+    ).toBe(true);
+    const buttons = editor.getByRole("button");
+    for (let index = 0; index < (await buttons.count()); index += 1) {
+      const buttonBox = await buttons.nth(index).boundingBox();
+      expect(buttonBox).not.toBeNull();
+      if (buttonBox === null) continue;
+      expect(buttonBox.y + buttonBox.height).toBeLessThanOrEqual(reduced);
+    }
   });
 }
 
@@ -198,6 +286,7 @@ for (const mode of MODES) {
       });
       defineMenuTests(mode, phone);
       defineKeyboardTest(mode, phone);
+      if (!mode.app) defineBrowserKeyboardTest(mode, phone);
     });
   }
 }
