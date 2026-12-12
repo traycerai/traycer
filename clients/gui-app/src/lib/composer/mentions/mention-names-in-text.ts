@@ -57,28 +57,23 @@ export function mentionNamesInText(
 }
 
 /**
- * The tasks the mentions in `text` belong to, each once: a scoped token's
- * task, and every id a task token may resolve to, so a line that names a
- * record follows its rename.
+ * The tasks the mentions in `text` belong to, each once: every task the
+ * writer asks a name of while it reads `text` with none found, which is every
+ * task it could find a name in, so a line follows the rename of whatever it
+ * names.
  */
 export function mentionedEpicIds(text: string): ReadonlyArray<string> {
   if (!text.includes("@")) return [];
   const ids = new Set<string>();
-  scanLine(text, {
-    free: () => undefined,
-    literal: () => undefined,
-    token: (token) => {
-      if (token.kind !== "record" || token.id === null) return;
-      if (token.record.scoped) {
-        if (token.scope !== null && token.record.names !== "none") {
-          ids.add(token.scope);
-        }
-        return;
-      }
-      if (token.record.names !== "task") return;
-      for (const id of idCandidates(token.id, ANY_CLOSER)) ids.add(id);
-    },
-  });
+  const asked = (epicId: string): null => {
+    ids.add(epicId);
+    return null;
+  };
+  mentionNamesInText(
+    text,
+    { chatTitle: asked, artifactTitle: asked, taskTitle: asked },
+    "kept",
+  );
   return [...ids];
 }
 
@@ -276,6 +271,8 @@ function scanLine(text: string, sink: LineSink): void {
   const flushFree = (end: number): void => {
     if (end > freeStart) sink.free(freeStart, end);
   };
+  const nextAngleClose = nextIndexOf(text, ">");
+  const nextLineBreak = nextIndexOf(text, "\n");
   while (at < length) {
     const char = text[at];
     if (isWhitespace(char)) {
@@ -314,7 +311,12 @@ function scanLine(text: string, sink: LineSink): void {
     }
     if (char === "]" && text[at + 1] === "(") {
       flushFree(at + 1);
-      const end = linkDestinationEnd(text, at + 1);
+      const end = linkDestinationEnd(
+        text,
+        at + 1,
+        nextAngleClose,
+        nextLineBreak,
+      );
       sink.literal(at + 1, end);
       at = end;
       freeStart = at;
@@ -355,6 +357,19 @@ function failedRecordEnd(text: string, at: number): number | null {
     partsEnd += 1;
   }
   return partsEnd;
+}
+
+/**
+ * The index of `char` at or after `from`, or -1; asked with `from` never
+ * going back, it reads each part of `text` once however often it is asked.
+ */
+function nextIndexOf(text: string, char: string): (from: number) => number {
+  let found = -2;
+  return (from) => {
+    if (found === -1 || found >= from) return found;
+    found = text.indexOf(char, from);
+    return found;
+  };
 }
 
 /** Where the whitespace-delimited word that `start` is in ends. */
@@ -425,11 +440,24 @@ function schemeStartBefore(
 
 /**
  * A link destination `(…)` from its `(` to the `)` that balances it, past a
- * backslash-escaped bracket, or to the first space.
+ * backslash-escaped bracket, or to the first space; one written `(<…>)` is
+ * read to its first `>` whatever it holds but a line break.
  */
-function linkDestinationEnd(text: string, open: number): number {
+function linkDestinationEnd(
+  text: string,
+  open: number,
+  nextAngleClose: (from: number) => number,
+  nextLineBreak: (from: number) => number,
+): number {
   let depth = 1;
   let end = open + 1;
+  if (text[end] === "<") {
+    const close = nextAngleClose(end + 1);
+    const lineBreak = nextLineBreak(end + 1);
+    if (close !== -1 && (lineBreak === -1 || close < lineBreak)) {
+      end = close + 1;
+    }
+  }
   while (end < text.length && !isWhitespace(text[end])) {
     const char = text[end];
     if (char === "\\") {
@@ -464,8 +492,20 @@ function readToken(text: string, at: number): Token | null {
   return readRecordToken(text, at, body, RECORD_KINDS[kind]);
 }
 
+/**
+ * Whether the word goes on at `at` (`@git:working-treehouse`), so the token
+ * before it is no token; punctuation or a mark ends it.
+ */
+function continuesWord(text: string, at: number): boolean {
+  const char = text[at];
+  return isAsciiLetter(char) || isDigit(char) || char === "-";
+}
+
 function readGitToken(text: string, at: number, body: number): Token | null {
-  if (text.startsWith("working-tree", body)) {
+  if (
+    text.startsWith("working-tree", body) &&
+    !continuesWord(text, body + "working-tree".length)
+  ) {
     return {
       kind: "named",
       start: at,
@@ -478,7 +518,11 @@ function readGitToken(text: string, at: number, body: number): Token | null {
     let hashEnd = hashStart;
     while (hashEnd < text.length && isHex(text[hashEnd])) hashEnd += 1;
     const hashLength = hashEnd - hashStart;
-    if (hashLength < MIN_COMMIT_CHARS || hashLength > MAX_COMMIT_CHARS) {
+    if (
+      hashLength < MIN_COMMIT_CHARS ||
+      hashLength > MAX_COMMIT_CHARS ||
+      continuesWord(text, hashEnd)
+    ) {
       return null;
     }
     return {
@@ -550,13 +594,13 @@ function readRecordToken(
   let scope: string | null = null;
   let readable = true;
   if (record.scoped) {
-    const scopePart = readRecordPart(text, body);
+    const scopePart = readRecordPart(text, body, false);
     if (scopePart === null || text[scopePart.end] !== "/") return null;
     readable = scopePart.ascii;
     scope = scopePart.ascii ? text.slice(body, scopePart.end) : null;
     idStart = scopePart.end + 1;
   }
-  const idPart = readRecordPart(text, idStart);
+  const idPart = readRecordPart(text, idStart, true);
   if (idPart === null) return null;
   const idReadable = readable && idPart.ascii;
   return {
@@ -573,11 +617,14 @@ function readRecordToken(
  * A record token's part from `start`: a run of id characters, read whole, or
  * a run in another script, which may hold ASCII letters and digits but no
  * other ASCII. `null` for no part, for an id run with nothing but `.` and `_`,
- * and for a part past the cap once its trailing `.` and `_` are set aside.
+ * and for a part past the cap. An id's trailing `.` and `_` may be the
+ * sentence's, so they are set aside before its cap (`trailingMayBeText`); a
+ * task's, followed by its `/`, are its own.
  */
 function readRecordPart(
   text: string,
   start: number,
+  trailingMayBeText: boolean,
 ): { readonly end: number; readonly ascii: boolean } | null {
   let end = start;
   if (isIdChar(text[start])) {
@@ -586,6 +633,8 @@ function readRecordPart(
     while (core > start && (text[core - 1] === "." || text[core - 1] === "_")) {
       core -= 1;
     }
+    if (core === start) return null;
+    if (!trailingMayBeText) core = end;
     const coreLength = core - start;
     return coreLength === 0 || coreLength > MAX_ID_CHARS
       ? null
@@ -596,16 +645,17 @@ function readRecordPart(
   return length === 0 || length > MAX_ID_CHARS ? null : { end, ascii: false };
 }
 
+const PUNCTUATION = /\p{P}/u;
+
 /**
  * A character of a record part in another script: any character outside
- * ASCII but a space or the sentence's punctuation, or an ASCII letter or digit.
+ * ASCII but a space or punctuation (`—`, `…`, `，`), or an ASCII letter or
+ * digit.
  */
 function isOtherScriptPartChar(char: string): boolean {
   if (isAsciiLetter(char) || isDigit(char)) return true;
   return (
-    char.charCodeAt(0) > 0x7f &&
-    !isWhitespace(char) &&
-    !CLOSING_PUNCTUATION.has(char)
+    char.charCodeAt(0) > 0x7f && !isWhitespace(char) && !PUNCTUATION.test(char)
   );
 }
 
@@ -616,22 +666,14 @@ function trailingUnderscores(run: string): string {
   return run.slice(start);
 }
 
-/** Every partial closing run, for a caller that does not know what is open. */
-const ANY_CLOSER = null;
-
 /**
  * The ids a run may name, in the order they are tried. The run as written
  * first; then the run cut before each `.` from its end, since what follows
  * one is the sentence's (`b.`, `b...and`). Before each of these, when the run
  * ends in a `_` run that closes emphasis opened before the token (`closer`),
- * the same run without it (`_@chat:t/b_`, `_@chat:t/b_.`). With
- * `ANY_CLOSER`, every such shortening, so a subscription holds whatever the
- * writer may pick.
+ * the same run without it (`_@chat:t/b_`, `_@chat:t/b_.`).
  */
-function idCandidates(
-  run: string,
-  closer: string | null,
-): ReadonlyArray<string> {
+function idCandidates(run: string, closer: string): ReadonlyArray<string> {
   const candidates: string[] = [];
   const add = (id: string): void => {
     if (
@@ -646,17 +688,7 @@ function idCandidates(
   const addWithCloser = (prefix: string, exactFirst: boolean): void => {
     const underscores = trailingUnderscores(prefix).length;
     const shortened: string[] = [];
-    if (closer === null) {
-      // Only shortenings that fit the cap, at most the candidates' number.
-      const fewest = Math.max(1, prefix.length - MAX_ID_CHARS);
-      for (
-        let take = fewest;
-        take <= underscores && shortened.length < MAX_ID_CANDIDATES;
-        take += 1
-      ) {
-        shortened.push(prefix.slice(0, prefix.length - take));
-      }
-    } else if (
+    if (
       closer.length > 0 &&
       underscores >= closer.length &&
       prefix.length - closer.length <= MAX_ID_CHARS
