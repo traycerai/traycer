@@ -18,6 +18,10 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
+import {
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
   mountFixturePage,
@@ -80,9 +84,13 @@ const BOTS: ReadonlyArray<TaskBotSummary> = [
     chat: ownBotRow(),
     state: { kind: "idle" },
     threads: [],
-    archivedThreadIds: [],
+    archivedThreadIds: ["teammate-rows-archived-thread"],
   },
 ];
+
+useLeftPanelStore
+  .getState()
+  .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);
 
 function theirRow(
   chatId: string,

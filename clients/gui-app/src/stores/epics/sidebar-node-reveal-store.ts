@@ -10,6 +10,8 @@ import { create } from "zustand";
 export interface SidebarNodeRevealRequest {
   readonly nodeId: string;
   readonly nonce: number;
+  /** A Bots reveal must not be consumed by the same chat in the Workers tree. */
+  readonly destination?: "bots";
 }
 
 interface SidebarNodeRevealState {
@@ -32,6 +34,21 @@ export function requestSidebarNodeReveal(
   viewTabId: string,
   nodeId: string,
 ): void {
+  requestNodeReveal(viewTabId, nodeId, false);
+}
+
+export function requestSidebarBotNodeReveal(
+  viewTabId: string,
+  nodeId: string,
+): void {
+  requestNodeReveal(viewTabId, nodeId, true);
+}
+
+function requestNodeReveal(
+  viewTabId: string,
+  nodeId: string,
+  bots: boolean,
+): void {
   useSidebarNodeRevealStore.setState((state) => {
     const previous =
       state.requestsByViewTabId[viewTabId] ??
@@ -40,7 +57,9 @@ export function requestSidebarNodeReveal(
     return {
       requestsByViewTabId: {
         ...state.requestsByViewTabId,
-        [viewTabId]: { nodeId, nonce },
+        [viewTabId]: bots
+          ? { nodeId, nonce, destination: "bots" }
+          : { nodeId, nonce },
       },
     };
   });

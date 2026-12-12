@@ -762,7 +762,9 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   const allRootIds = usePanelRootIds(panelId, comparator);
   const { filterMatchIds, filterVisibleIds } = props;
   const tree = useEpicTreeIndex();
-  const revealRequest = useSidebarNodeRevealRequest(tabId);
+  const pendingReveal = useSidebarNodeRevealRequest(tabId);
+  const revealRequest =
+    pendingReveal?.destination === "bots" ? null : pendingReveal;
   const ancestorIdsOfReveal = useAncestorIds(revealRequest?.nodeId ?? null);
   // Bulk selection owns the header outright (`LeftPanelSectionHeader` returns
   // the selection actions before it ever considers the search row), so while

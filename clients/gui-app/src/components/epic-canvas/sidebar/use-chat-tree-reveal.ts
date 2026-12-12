@@ -23,7 +23,8 @@ export function useChatTreeReveal(
   api: ChatTreeVirtualApi,
   tabId: string,
 ): void {
-  const request = useSidebarNodeRevealRequest(tabId);
+  const pending = useSidebarNodeRevealRequest(tabId);
+  const request = pending?.destination === "bots" ? null : pending;
   const {
     virtualizer,
     model,

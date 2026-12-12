@@ -10,6 +10,7 @@ import {
   getTaskPanelChatDragId,
   type EpicCanvasTaskPanelChatDragData,
 } from "@/components/epic-canvas/dnd/dnd";
+import { useVirtualRowPin } from "@/components/epic-canvas/sidebar/virtual-row-pins";
 import { useDragSourceDisabled } from "@/components/epic-canvas/dnd/use-drag-source-disabled";
 import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import type { TaskChatRow } from "./task-bots-model";
@@ -78,6 +79,7 @@ export function useTaskPanelChatDrag(input: {
     disabled: dragDisabled,
     data,
   });
+  useVirtualRowPin(`${rowKind}:${chat.id}`, isDragging);
   const pointerDown: unknown = listeners?.onPointerDown;
   const onPointerDown =
     typeof pointerDown === "function"

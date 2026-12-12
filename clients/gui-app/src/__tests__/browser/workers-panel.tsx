@@ -25,6 +25,9 @@ import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
+import { applyRail, currentLayoutArrangement } from "@/lib/layout/rail-view";
+import { stackRailPanels } from "@/lib/layout/layout-arrangement";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
@@ -59,6 +62,8 @@ interface WorkersPanelProbe {
   readonly unfold: (chatId: string) => void;
   readonly width: (px: number) => void;
   readonly reveal: (chatId: string) => void;
+  readonly hideBots: () => void;
+  readonly activePanel: () => string | null;
 }
 
 declare global {
@@ -70,6 +75,8 @@ declare global {
 const EPIC_ID = "workers-panel-epic";
 const HOST_ID = "workers-panel-host";
 const NOW = Date.now();
+const STACKED =
+  new URLSearchParams(window.location.search).get("stacked") === "1";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -353,27 +360,48 @@ const BASE_CHATS = [
 // `?long=1` gives the first bot 120 more workers and the second one a last
 // worker far below them, for a reveal that has to scroll.
 const LONG = new URLSearchParams(window.location.search).get("long") === "1";
-const CHATS = LONG
-  ? [
-      ...BASE_CHATS,
-      ...Array.from({ length: 120 }, (_, index) =>
+const STACKED_BOTS = Array.from({ length: 120 }, (_, index) => {
+  const botId = `wp-stack-bot-${String(index).padStart(3, "0")}`;
+  return [
+    chat({
+      id: botId,
+      title: `Stacked bot ${String(index).padStart(3, "0")}`,
+      kind: "bot",
+      parentId: null,
+      age: 20_000 + index * 1_000,
+    }),
+    chat({
+      id: `wp-stack-agent-${String(index).padStart(3, "0")}`,
+      title: `Stacked worker ${String(index).padStart(3, "0")}`,
+      kind: "agent",
+      parentId: botId,
+      age: 20_500 + index * 1_000,
+    }),
+  ];
+}).flat();
+const LONG_CHATS =
+  LONG && !STACKED
+    ? [
+        ...BASE_CHATS,
+        ...Array.from({ length: 120 }, (_, index) =>
+          chat({
+            id: `wp-extra-${String(index)}`,
+            title: `Extra worker ${String(index)}`,
+            kind: "agent",
+            parentId: "wp-release-bot",
+            age: 20_000 + index * 10,
+          }),
+        ),
         chat({
-          id: `wp-extra-${String(index)}`,
-          title: `Extra worker ${String(index)}`,
+          id: "wp-late",
+          title: "Late worker",
           kind: "agent",
-          parentId: "wp-release-bot",
-          age: 20_000 + index * 10,
+          parentId: "wp-docs-bot",
+          age: 99_000,
         }),
-      ),
-      chat({
-        id: "wp-late",
-        title: "Late worker",
-        kind: "agent",
-        parentId: "wp-docs-bot",
-        age: 99_000,
-      }),
-    ]
-  : BASE_CHATS;
+      ]
+    : BASE_CHATS;
+const CHATS = STACKED ? [...BASE_CHATS, ...STACKED_BOTS] : LONG_CHATS;
 
 const WORKING = new Set([
   "wp-changelog",
@@ -381,6 +409,12 @@ const WORKING = new Set([
   "wp-deps",
   "wp-api-ref",
   "wp-screens",
+  ...(STACKED
+    ? Array.from(
+        { length: 120 },
+        (_, index) => `wp-stack-agent-${String(index).padStart(3, "0")}`,
+      )
+    : []),
 ]);
 
 useAgentActivityStore.setState((state) => {
@@ -514,6 +548,16 @@ const BROWSER_CATALOG = {
 const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 // The header's chip and title read the task's tab from the strip's own store.
 useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
+if (STACKED) {
+  applyRail(
+    stackRailPanels(currentLayoutArrangement(), "chats", "bots", "stack").rail,
+  );
+  useLeftPanelStore.setState({
+    activePanelIdByTabId: { [VIEW_TAB_ID]: "bots" },
+    mainCollapsedByTabId: { [VIEW_TAB_ID]: false },
+    panelSectionCollapsedByPanelId: { bots: false, chats: false },
+  });
+}
 
 export function Column(): ReactNode {
   useEffect(() => {
@@ -522,6 +566,13 @@ export function Column(): ReactNode {
       reveal: (chatId) => {
         revealChatInTaskPanel(SESSION, VIEW_TAB_ID, chatId);
       },
+      hideBots: () => {
+        useLayoutStore
+          .getState()
+          .setRegionValues("railBots", { shown: "hidden" });
+      },
+      activePanel: () =>
+        useLeftPanelStore.getState().activePanelIdByTabId[VIEW_TAB_ID] ?? null,
       front: (chatId) => {
         const chatRecord = CHATS.find((entry) => entry.id === chatId);
         if (chatRecord === undefined) return;

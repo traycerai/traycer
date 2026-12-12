@@ -38,6 +38,7 @@ import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   archivedTaskBots,
   botGroup,
+  hasArchivedTaskBots,
   needsYouByChat,
   summarizeTaskBots,
   taskAgentsOutsideBots,
@@ -378,14 +379,35 @@ export function useOpenTaskAgentsOutsideBots(
 }
 
 /** The open task's archived bots, each with its archived threads and agents. */
-export function useArchivedTaskBots(): ReadonlyArray<ArchivedTaskBot> {
+export function useArchivedTaskBots(
+  enabled: boolean,
+): ReadonlyArray<ArchivedTaskBot> {
   const rows = useOpenTaskChatRows();
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   return useMemo(
     () =>
-      archivedTaskBots({
+      enabled
+        ? archivedTaskBots({
+            chats: rows,
+            artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+            uncheckedChatIds,
+          })
+        : [],
+    [artifacts, deletedArtifacts, enabled, rows, uncheckedChatIds],
+  );
+}
+
+/** Whether the menu has archived bots to offer. */
+export function useHasArchivedTaskBots(): boolean {
+  const rows = useOpenTaskChatRows();
+  const artifacts = useEpicStore((state) => state.artifacts);
+  const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
+  const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
+  return useMemo(
+    () =>
+      hasArchivedTaskBots({
         chats: rows,
         artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
         uncheckedChatIds,

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { LazyMotion, domMax } from "motion/react";
 import type { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   HostRuntimeProvider,
@@ -10,6 +11,9 @@ import {
   type MessengerFactory,
 } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+
+const emptyDirectoryFetcher: RemoteHostFetcher = () =>
+  Promise.resolve({ kind: "hosts", entries: [] });
 
 /** The query client, runner host and host runtime around a tree page's own providers. */
 export function FixtureProviders(props: {
@@ -26,7 +30,7 @@ export function FixtureProviders(props: {
           messengerFactory={props.messengerFactory}
           invalidator={null}
           requestId={null}
-          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
+          remoteFetcher={emptyDirectoryFetcher}
           fallback={<div data-fixture-runtime-fallback />}
         >
           <LazyMotion features={domMax}>

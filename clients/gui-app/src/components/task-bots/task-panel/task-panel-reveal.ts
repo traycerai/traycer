@@ -15,7 +15,10 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
+import {
+  requestSidebarBotNodeReveal,
+  requestSidebarNodeReveal,
+} from "@/stores/epics/sidebar-node-reveal-store";
 import {
   railPanelForTaskPanelView,
   useTaskPanelStore,
@@ -129,7 +132,8 @@ function revealInDrawer(
   view: TaskPanelView,
   nodeId: string,
 ): void {
-  requestSidebarNodeReveal(tabId, nodeId);
+  if (view === "bots") requestSidebarBotNodeReveal(tabId, nodeId);
+  else requestSidebarNodeReveal(tabId, nodeId);
   useTaskPanelStore.getState().showView(tabId, view);
   useLeftPanelStore.getState().setMainCollapsed(tabId, false);
 }
@@ -139,6 +143,7 @@ function revealOnRail(
   panelId: LeftPanelId,
   nodeId: string,
 ): void {
-  requestSidebarNodeReveal(tabId, nodeId);
+  if (panelId === "bots") requestSidebarBotNodeReveal(tabId, nodeId);
+  else requestSidebarNodeReveal(tabId, nodeId);
   useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
 }
