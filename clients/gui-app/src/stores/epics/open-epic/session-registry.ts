@@ -1861,6 +1861,10 @@ export class OpenEpicSessionRegistry {
         } else {
           claim.stop();
           claim.stop = () => undefined;
+          // Unplaced, the claim is open to any editor again, and a
+          // replacement's placement gets its own deadline.
+          claim.handle = null;
+          claim.deadline = null;
           const next = this.peek(live.epicId);
           if (next && next !== live && next.userId === state.userId)
             this.installClaim(state, claim, next);

@@ -29,7 +29,7 @@ import {
 import { captureTimeouts } from "@/lib/registries/test-support/captured-timeouts";
 import { describe, expect, it, vi } from "vitest";
 import { journalKeys } from "@/lib/persist/test-support/held-body-journal-reader";
-import { waitFor } from "@testing-library/react";
+import { act, waitFor } from "@testing-library/react";
 
 installHeldBodyJournalSuiteHooks();
 
@@ -209,6 +209,89 @@ describe("words kept on the device and restored where they were typed", () => {
           1,
         ),
       );
+    } finally {
+      vi.doUnmock(
+        "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay",
+      );
+      vi.restoreAllMocks();
+    }
+  }, 20_000);
+
+  it("a placement lost with its worker is not withdrawn at once by the replacement a Retry builds", async () => {
+    const name = nextName();
+    await storeMarkerForNextOpen(name);
+
+    let refusals = 0;
+    let clock = 1_000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    vi.doMock(
+      "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay",
+      async (importOriginal) => {
+        const actual =
+          await importOriginal<
+            typeof import("@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay")
+          >();
+        return {
+          ...actual,
+          stageBodyObligation: (
+            input: Parameters<typeof actual.stageBodyObligation>[0],
+          ) => {
+            if (input.edits.length > 0) {
+              refusals += 1;
+              throw new Error("test refuses the placement");
+            }
+            return actual.stageBodyObligation(input);
+          },
+        };
+      },
+    );
+    // Held: the registry's own waits of the opening bound and of zero. A
+    // placement that starts past its deadline schedules the zero wait.
+    const held = (suite.timeouts ??= captureTimeouts(
+      [RESTORE_HOLD_MS, 0],
+      "open-epic/session-registry.ts",
+    ));
+    const takeStarted = Promise.withResolvers<{
+      readonly take: Promise<readonly { readonly artifactId: string }[]>;
+    }>();
+    try {
+      const { world, release } = await startWorldWhileJournalHeld(
+        {
+          name,
+          userId: FIRST_ACCOUNT,
+          observeHeldBodyTake: (take) => takeStarted.resolve({ take }),
+          tapWorkerFatals: true,
+        },
+        () => suite.locks.holdQueries(),
+      );
+      const { take } = await takeStarted.promise;
+      // The opening bound passed without the held words. The late take now
+      // starts its placement, which the runtime refuses.
+      release();
+      await take;
+      await waitFor(() => expect(refusals).toBeGreaterThan(0));
+      await Promise.all(
+        world.rig.transportSpy.workers.map((worker) => worker.flush()),
+      );
+      expect(world.occurrences(world.rig.snapshot().shown ?? [], WORDS)).toBe(
+        0,
+      );
+
+      // The worker dies with the placement unfinished and the person's Retry
+      // comes after the claim's own deadline.
+      const sessionsBefore = world.rig.transportSpy.sessions.length;
+      const fatal = world.rig.workerFatals.at(-1);
+      if (fatal === undefined) throw new Error("expected the window's worker");
+      act(() => fatal());
+      clock += RESTORE_HOLD_MS + 1_000;
+      act(() => world.retryTask());
+      await world.rig.replacementPoolSeeds(sessionsBefore, line(), undefined);
+      // The replacement's placement holds a full, fresh deadline and no
+      // withdrawal is waiting to run.
+      await waitFor(() =>
+        expect(held.pending(RESTORE_HOLD_MS)).toBeGreaterThan(0),
+      );
+      expect(held.pending(0)).toBe(0);
     } finally {
       vi.doUnmock(
         "@/stores/epics/open-epic/runtime/worker/stage-artifact-body-replay",
