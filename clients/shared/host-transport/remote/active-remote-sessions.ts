@@ -1,5 +1,6 @@
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import {
+  HostRequestAbortedError,
   HostTransportFailureError,
   markMayHaveReachedHost,
   markRequestNotSent,
@@ -673,6 +674,14 @@ export function acquireRemoteSession<
       versionSelection,
     ) => {
       if (released || entry.keyRetired) {
+        if (abortSignal?.aborted) {
+          throw new HostRequestAbortedError({
+            message: "Remote unary was aborted before it was sent",
+            requestId: SESSION_CLOSE_REQUEST_ID,
+            method,
+            mayHaveDispatched: false,
+          });
+        }
         throw markRequestNotSent(
           new HostTransportFailureError({
             code: "RPC_ERROR",

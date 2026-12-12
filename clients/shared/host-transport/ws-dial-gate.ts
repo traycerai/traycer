@@ -223,8 +223,8 @@ export function createDialGate(): DialGate {
     return connectingByPriority.background < MAX_BACKGROUND_CONNECTING;
   }
 
-  function takeNext(): QueueEntry | null {
-    for (const priority of DRAIN_ORDER) {
+  function takeNext(priorities: readonly DialPriority[]): QueueEntry | null {
+    for (const priority of priorities) {
       if (!canAdmit(priority)) continue;
       const queue = queues[priority];
       while (queue.length > 0) {
@@ -237,7 +237,7 @@ export function createDialGate(): DialGate {
     return null;
   }
 
-  function pump(): void {
+  function pump(priorities: readonly DialPriority[]): void {
     if (pumping) return;
     pumping = true;
     try {
@@ -246,7 +246,7 @@ export function createDialGate(): DialGate {
         // "nothing queued": background at its reserve with free total capacity
         // stops the loop and waits for a RELEASE to re-enter it. Every release
         // pumps, so there is no path that leaves an admissible entry parked.
-        const entry = takeNext();
+        const entry = takeNext(priorities);
         if (entry === null) return;
         entry.started = true;
         connectingByPriority[entry.priority] += 1;
@@ -288,7 +288,7 @@ export function createDialGate(): DialGate {
       // Deferred so `start` can never run inside the caller's constructor,
       // before the caller has finished wiring up the ticket it is about to
       // release.
-      queueMicrotask(pump);
+      queueMicrotask(() => pump(DRAIN_ORDER));
       return {
         granted,
         setPriority(next): void {
@@ -300,7 +300,7 @@ export function createDialGate(): DialGate {
           previous.splice(index, 1);
           entry.priority = next;
           queues[next].push(entry);
-          queueMicrotask(pump);
+          queueMicrotask(() => pump(DRAIN_ORDER));
         },
         cancel(): boolean {
           if (entry.started || entry.cancelled) return false;
@@ -314,13 +314,12 @@ export function createDialGate(): DialGate {
           if (!entry.started || entry.released) return;
           entry.released = true;
           connectingByPriority[entry.priority] -= 1;
-          // Let a batch teardown cancel its queued dials before a socket
-          // closed in the same turn hands them a slot.
-          if (
-            !pumping &&
-            (queues.interactive.length || queues.background.length)
-          ) {
-            queueMicrotask(pump);
+          // Preserve immediate handoff to a waiting user. A feed's teardown
+          // must be able to withdraw the rest of its batch in this turn.
+          if (!pumping) {
+            if (queues.interactive.length) pump(["interactive"]);
+            if (queues.background.length)
+              queueMicrotask(() => pump(DRAIN_ORDER));
           }
         },
       };
