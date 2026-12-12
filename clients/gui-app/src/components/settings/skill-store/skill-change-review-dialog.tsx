@@ -152,8 +152,7 @@ export function SkillChangeReviewDialog(props: {
 }
 
 /**
- * A change made where the skill is not frozen is already in use there, and a
- * decision settles every change waiting on the skill, not only this one.
+ * A decision settles every change waiting on the skill, not only this one.
  * Accepting a live proposal of a skill that was removed brings it back.
  */
 function DecisionNotes(props: {
@@ -163,12 +162,11 @@ function DecisionNotes(props: {
   readonly restores: boolean;
 }): ReactNode {
   const otherCount = props.skill.waiting.length - 1;
-  // Traycer's update is only filed: it is in use nowhere until accepted, even
-  // on a skill that is not frozen.
-  const inUseWhereMade = !props.skill.frozen && !props.change.by.traycer;
   return (
     <>
-      {inUseWhereMade ? (
+      {/* Traycer's update waits even on a skill that is not frozen: it is only
+          filed, and in use nowhere until accepted. */}
+      {!props.skill.frozen && !props.change.by.traycer ? (
         <p className="text-muted-foreground">
           {alreadyInUseLine(props.change.environment)}
         </p>
