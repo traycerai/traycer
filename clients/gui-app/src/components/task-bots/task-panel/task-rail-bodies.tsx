@@ -94,11 +94,15 @@ export function BotsRailCount(): ReactNode {
   return <RailHeaderCount count={bots.length + teammateBots.length} />;
 }
 
-/** The Bots header's add control, gone with the list while folded. */
+/**
+ * The Bots header's add control, which belongs to the list: gone while the
+ * section is folded or a search's results stand in for the list.
+ */
 export function BotsRailAdd(props: RailBodyProps): ReactNode {
   const addBot = addBotAction;
   const folded = use(PanelSectionFoldedContext);
-  if (addBot === null || folded) return null;
+  const searching = use(TaskBotsSearchingContext)?.searching === true;
+  if (addBot === null || folded || searching) return null;
   return (
     <RailHeaderAdd
       label="Add a bot"
