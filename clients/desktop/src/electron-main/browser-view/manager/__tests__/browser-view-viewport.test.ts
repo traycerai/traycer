@@ -518,11 +518,12 @@ describe("BrowserViewViewport", () => {
     remote.viewport.holdZoomForNavigation(remote.entry);
     expect(remote.entry.webContents.getZoomFactor()).toBe(1);
 
+    const localWebContents = new ZoomScaledReadbackWebContents(remoteSize);
     const local = createUnacknowledgedViewport(
       remoteSize,
       () => false,
       true,
-      null,
+      localWebContents,
     );
     await local.viewport.apply(local.entry, {
       ...viewportInput(),
