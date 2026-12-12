@@ -373,7 +373,7 @@ export function ConnectorProposalLive(props: {
         });
       } catch (error) {
         if (connectorReadMissing(error)) {
-          retireConnectorServicesRead({
+          await retireConnectorServicesRead({
             client: context.client,
             auth: captured.auth,
             cloud: captured.cloud,
