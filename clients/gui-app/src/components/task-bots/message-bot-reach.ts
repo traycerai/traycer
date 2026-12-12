@@ -62,8 +62,8 @@ export function currentOwnBot(
 /**
  * Whether the message box of the task's bot `botId` would take what is put in
  * it, read now from the bot's current row. Its chat tile closes its box by
- * the same reads, made here on every session of the chat this app holds,
- * whichever tab owns it:
+ * the same reads, made here on the sessions of the chat that something holds
+ * now (a mounted tab's included), not on ones only kept warm:
  * - the chat's powers in the task (an older computer's bot is not open);
  * - its own host's answer to a person's write: a refusal, or an answer that
  *   it is an agent's chat (`answersAsAgent`, `chatReadOnlyReasonAnswered`);
@@ -71,7 +71,8 @@ export function currentOwnBot(
  * - a published copy: a tab of the bot open as one, or its computer known to
  *   refuse the task's store, for which the canvas shows that copy even in a
  *   live tab.
- * A bot nothing has refused stays eligible, its chat open or not.
+ * One held session that takes the message is enough; a bot with none held
+ * and nothing refused stays eligible.
  */
 export function botTakesMessageNow(
   taskId: string,
@@ -95,8 +96,10 @@ export function botTakesMessageNow(
   if (readHostRefusesEpicStore(bot.hostId, taskId)) return false;
   const hostId = bot.hostId ?? sessionHostId;
   if (hasPublishedTab(taskId, bot.id, hostId)) return false;
+  const held = heldBotSessions(taskId, [bot], sessionHostId);
+  if (held.length === 0) return true;
   const statedAgent = statedKindOn(state, chat, laneHostId) === "agent";
-  return botSessions(taskId, bot.id, hostId).every((session) => {
+  return held.some((session) => {
     if (session.readOnlyPool === true) return false;
     const conversation = session.store.getState();
     const answer = conversation.personWrite;
@@ -113,21 +116,25 @@ export function botTakesMessageNow(
 }
 
 /**
- * Every session of the task's chat `chatId` this app holds on `hostId` or
- * read from the pool, whether keyed by the chat or by a tab of it.
+ * The sessions of the task's `bots` that something holds now, each read from
+ * its bot's host or from the pool, in one pass over the registry.
  */
-export function botSessions(
+export function heldBotSessions(
   taskId: string,
-  chatId: string,
-  hostId: string,
+  bots: ReadonlyArray<TaskChatRow>,
+  sessionHostId: string,
 ): ReadonlyArray<ChatSessionStoreHandle> {
-  const registry = getChatSessionRegistry();
-  const hostIds = hostId === POOL_HOST_ID ? [hostId] : [hostId, POOL_HOST_ID];
-  return hostIds.flatMap((id) =>
-    registry
-      .listHandlesForHost(taskId, id)
-      .filter((session) => session.chatId === chatId),
+  if (bots.length === 0) return [];
+  const hostOf = new Map(
+    bots.map((bot) => [bot.id, bot.hostId ?? sessionHostId]),
   );
+  return getChatSessionRegistry()
+    .listHeldSessionsOfChats(taskId, new Set(hostOf.keys()))
+    .filter(
+      ({ hostId, session }) =>
+        hostId === POOL_HOST_ID || hostId === hostOf.get(session.chatId),
+    )
+    .map(({ session }) => session);
 }
 
 /** Whether a tab of the task shows the chat `chatId` of `hostId` as its published copy. */

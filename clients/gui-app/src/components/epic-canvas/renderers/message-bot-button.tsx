@@ -1,7 +1,6 @@
 import {
   useCallback,
   useMemo,
-  useReducer,
   useRef,
   useSyncExternalStore,
   type ReactNode,
@@ -18,8 +17,8 @@ import {
   type MessageBotTargets,
 } from "@/components/task-bots/message-bot-about-chat";
 import {
-  botSessions,
   botTakesMessageNow,
+  heldBotSessions,
 } from "@/components/task-bots/message-bot-reach";
 import type { TaskChatRow } from "@/components/task-bots/task-panel/task-bots-model";
 import { openBotWithMention } from "@/components/task-bots/task-panel/task-panel-open";
@@ -58,9 +57,12 @@ export function MessageBotButton(props: {
   const { epicId, chatId } = props;
   const handle = useMaybeOpenEpicHandle();
   const sessionHostId = useEpicSessionHostId();
-  const targets = useMessageBotTargets(handle, epicId, chatId, sessionHostId);
-  // A bot that stopped taking messages since the last render is read again.
-  const [, reread] = useReducer((count: number) => count + 1, 0);
+  const { targets, recheck } = useMessageBotTargets(
+    handle,
+    epicId,
+    chatId,
+    sessionHostId,
+  );
   // The menu's pick, run once the menu is gone: while it is open the rest of
   // the page is hidden from focus, so the bot's message box could not take
   // the caret. Until the menu's own close has run, a pick also keeps that
@@ -96,7 +98,8 @@ export function MessageBotButton(props: {
     const opened =
       mention !== null &&
       openBotWithMention(epicId, botId, sessionHostId, mention);
-    if (!opened) reread();
+    // A bot that refused is read again, and the default chosen again.
+    if (!opened) recheck();
     return opened;
   };
   return (
@@ -200,7 +203,10 @@ function useMessageBotTargets(
   taskId: string,
   chatId: string,
   sessionHostId: string | null,
-): MessageBotTargets | null {
+): {
+  readonly targets: MessageBotTargets | null;
+  readonly recheck: () => void;
+} {
   const chats = useTaskSlice(handle, selectChats);
   const artifacts = useTaskSlice(handle, selectArtifacts);
   const deletedArtifacts = useTaskSlice(handle, selectDeletedArtifacts);
@@ -216,7 +222,7 @@ function useMessageBotTargets(
     reachSource === null ? readNoReach : reachSource.read,
     reachSource === null ? readNoReach : reachSource.read,
   );
-  return useMemo(() => {
+  const targets = useMemo(() => {
     if (chats === null || artifacts === null || deletedArtifacts === null) {
       return null;
     }
@@ -228,6 +234,10 @@ function useMessageBotTargets(
       (bot) => writable.has(bot.id),
     );
   }, [artifacts, chatId, chats, deletedArtifacts, reach]);
+  const recheck = useCallback(() => {
+    reachSource?.recheck();
+  }, [reachSource]);
+  return { targets, recheck };
 }
 
 const selectChats = (state: OpenEpicState): OpenEpicState["chats"] =>
@@ -266,10 +276,11 @@ function useTaskSlice<T>(
 /**
  * The ids of the task's bots whose message box takes a message now, as one
  * string, kept up to date: read again only when something
- * {@link botTakesMessageNow} reads has changed - the task's records, a
+ * {@link botTakesMessageNow} reads has changed - the task's bots, a
  * computer's handshake, version or refusal of the task's store, the task's
  * tabs, the sessions held of its bots or what one of those says of a
- * person's write - and otherwise answered from the last read.
+ * person's write - when a subscriber joins, and on {@link recheck}; answered
+ * from the last read otherwise.
  */
 function createBotReachSource(
   handle: OpenEpicStoreHandle,
@@ -278,10 +289,16 @@ function createBotReachSource(
 ): {
   readonly subscribe: (onChange: () => void) => () => void;
   readonly read: () => string;
+  readonly recheck: () => void;
 } {
   let version = 0;
   let cached: { readonly version: number; readonly value: string } | null =
     null;
+  const listeners = new Set<() => void>();
+  const changed = (): void => {
+    version += 1;
+    for (const listener of listeners) listener();
+  };
   const read = (): string => {
     if (cached !== null && cached.version === version) return cached.value;
     const value = taskBotRows(handle.store.getState())
@@ -291,21 +308,30 @@ function createBotReachSource(
     cached = { version, value };
     return value;
   };
+  let unwatch: (() => void) | null = null;
   const subscribe = (onChange: () => void): (() => void) => {
-    const changed = (): void => {
-      version += 1;
-      onChange();
+    listeners.add(onChange);
+    // What changed before this subscriber joined (a sibling's session taken
+    // in its mount) is not in the last read.
+    version += 1;
+    unwatch ??= watchBotReach(handle, taskId, sessionHostId, changed);
+    return () => {
+      listeners.delete(onChange);
+      if (listeners.size > 0) return;
+      unwatch?.();
+      unwatch = null;
     };
-    const watches = watchBotReach(handle, taskId, sessionHostId, changed);
-    return watches;
   };
-  return { subscribe, read };
+  return { subscribe, read, recheck: changed };
 }
 
 /**
  * Calls `onChange` on a change to anything {@link botTakesMessageNow} reads
- * for the task's bots. The per-computer and per-session watches are bound
- * again only when the bots' computers or the sessions held of them change.
+ * for the task's bots: their rows as bots (not a worker's title), the task's
+ * chat-update result, a computer's handshake, row or refusal of the task's
+ * store, the task's tabs, and the sessions of its bots something holds, with
+ * what each says of a person's write. The per-computer and per-session
+ * watches are bound again only when those computers or sessions change.
  */
 function watchBotReach(
   handle: OpenEpicStoreHandle,
@@ -313,11 +339,31 @@ function watchBotReach(
   sessionHostId: string,
   onChange: () => void,
 ): () => void {
+  let bots: ReadonlyArray<TaskChatRow> = [];
+  let botsKey = "";
   let hostKey = "";
   let hostWatches: Array<() => void> = [];
   let sessions: ReadonlyArray<ChatSessionStoreHandle> = [];
   let sessionWatches: Array<() => void> = [];
-  const bindHosts = (bots: ReadonlyArray<TaskChatRow>): void => {
+  const readBots = (): boolean => {
+    const next = taskBotRows(handle.store.getState());
+    const key = next
+      .map((bot) =>
+        [
+          bot.id,
+          bot.hostId ?? "",
+          bot.userId ?? "",
+          bot.ownedByViewer ? "own" : "",
+          bot.pendingMove ? "moving" : "",
+        ].join("\u0000"),
+      )
+      .join("\n");
+    if (key === botsKey) return false;
+    bots = next;
+    botsKey = key;
+    return true;
+  };
+  const bindHosts = (): void => {
     const hostIds = [
       ...new Set(bots.map((bot) => bot.hostId ?? sessionHostId)),
     ].sort();
@@ -330,15 +376,13 @@ function watchBotReach(
       subscribeHostRowChanged(hostId, onChange),
     ]);
   };
-  const bindSessions = (bots: ReadonlyArray<TaskChatRow>): void => {
-    const next = bots.flatMap((bot) =>
-      botSessions(taskId, bot.id, bot.hostId ?? sessionHostId),
-    );
+  const bindSessions = (): boolean => {
+    const next = heldBotSessions(taskId, bots, sessionHostId);
     if (
       next.length === sessions.length &&
       next.every((session, index) => session === sessions[index])
     ) {
-      return;
+      return false;
     }
     sessions = next;
     for (const unwatch of sessionWatches) unwatch();
@@ -352,29 +396,27 @@ function watchBotReach(
         }
       }),
     );
+    return true;
   };
-  const bind = (): void => {
-    const bots = taskBotRows(handle.store.getState());
-    bindHosts(bots);
-    bindSessions(bots);
-  };
-  bind();
+  readBots();
+  bindHosts();
+  bindSessions();
   const unwatchTask = handle.store.subscribe((now, before) => {
-    if (
-      now.chats === before.chats &&
-      now.chatMigration === before.chatMigration &&
-      now.artifacts === before.artifacts &&
-      now.deletedArtifacts === before.deletedArtifacts
-    ) {
-      return;
+    const migrated = now.chatMigration !== before.chatMigration;
+    const recordsChanged =
+      now.chats !== before.chats ||
+      now.artifacts !== before.artifacts ||
+      now.deletedArtifacts !== before.deletedArtifacts;
+    if (!migrated && !recordsChanged) return;
+    const botsChanged = recordsChanged && readBots();
+    if (botsChanged) {
+      bindHosts();
+      bindSessions();
     }
-    bind();
-    onChange();
+    if (migrated || botsChanged) onChange();
   });
   const unwatchSessions = getChatSessionRegistry().subscribe(() => {
-    const before = sessions;
-    bind();
-    if (sessions !== before) onChange();
+    if (bindSessions()) onChange();
   });
   const unwatchManifests = subscribeNegotiatedManifests(onChange);
   const unwatchTabs = useEpicCanvasStore.subscribe((now, before) => {
