@@ -267,7 +267,7 @@ function NeedsApproval(props: {
   return (
     <section
       aria-label="Needs approval"
-      className="flex flex-col rounded-lg border border-border/60 bg-foreground/3 pb-1"
+      className="flex min-w-0 flex-col rounded-lg border border-border/60 bg-foreground/3 pb-1"
     >
       <div className="flex items-center gap-2 px-3 pt-2 pb-1 text-ui-sm font-medium">
         Needs approval
@@ -320,7 +320,7 @@ function WaitingLineRow(props: {
   const age = useCompactRelativeTime(props.change.at);
   const name = skillName(props.skill);
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5">
       <span className="flex min-w-0 max-w-full flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
         {/* A new skill that only waits has no skill to open, only its change. */}
         {props.skill.inUse === null ? (
@@ -354,14 +354,17 @@ function WaitingLineRow(props: {
           Review
         </Button>
       ) : (
-        <span className="flex shrink-0 items-center gap-2">
-          <span className="text-ui-xs text-muted-foreground">
+        <span className="flex max-w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          {/* Bounded by the pane. The words wrap, and View stays a whole
+              control instead of running past a 146px edge. */}
+          <span className="min-w-0 text-ui-xs text-muted-foreground wrap-anywhere">
             {WAITING_FOR_AN_ADMIN}
           </span>
           <Button
             type="button"
             variant="ghost"
             size="sm"
+            className="shrink-0"
             onClick={props.onOpenReview}
           >
             View

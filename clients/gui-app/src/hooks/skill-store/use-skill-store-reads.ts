@@ -27,6 +27,7 @@ import {
 } from "@/lib/skill-store/skill-store-answers";
 import {
   readSkillStore,
+  SkillStoreUnreachableError,
   type SkillStoreAuth,
 } from "@/lib/skill-store/skill-store-call";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -58,11 +59,16 @@ export function useSkillStoreViewer(): SkillStoreViewer {
  */
 type SkillStoreFreshness = "changing" | "opened" | "fixed";
 
-/** One read of the store as the person signed in; `read` is null while there is nothing to read. */
+/**
+ * One read of the store as the person signed in. `read` is null while there
+ * is nothing to read. `failedAnswer` is an answer stored as data that is
+ * still a failure, so a sign-in move asks again; null when every failure throws.
+ */
 function useSkillStoreRead<T>(
   keyFor: (userId: string | null) => QueryKey,
   read: ((auth: SkillStoreAuth, userId: string) => Promise<T>) | null,
   freshness: SkillStoreFreshness,
+  failedAnswer: ((answer: T) => boolean) | null,
 ): UseQueryResult<T> {
   const { auth, userId } = useSkillStoreViewer();
   return useQuery(
@@ -72,7 +78,7 @@ function useSkillStoreRead<T>(
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions({
       queryKey: keyFor(userId),
-      meta: signInReadMeta(userId, null),
+      meta: signInReadMeta(userId, failedAnswer),
       queryFn: () => {
         if (auth === null || userId === null || read === null)
           throw new Error();
@@ -130,6 +136,7 @@ export function useSkillListQuery(
             skillListSchema,
           ),
     "changing",
+    null,
   );
 }
 
@@ -149,24 +156,37 @@ export function useDeletedSkillsQuery(
       return answer.skills;
     },
     "changing",
+    null,
   );
 }
 
-/** One skill's versions, oldest first. */
+/**
+ * One skill's versions, oldest first. `null` is a refusal that replaced
+ * them: the server refused, or the read was for an account that is no longer
+ * signed in. Only a read that succeeds puts versions back. A transport
+ * failure throws, so the stored answer, versions or that refusal, stays.
+ */
 export function useSkillHistoryQuery(
   environmentId: string,
   skillId: string,
-): UseQueryResult<SkillHistory> {
+): UseQueryResult<SkillHistory | null> {
   return useSkillStoreRead(
     (userId) => skillStoreQueryKeys.history(userId, environmentId, skillId),
-    (auth, userId) =>
-      readSkillStore(
-        { auth, environmentId, userId },
-        "history",
-        { skillId },
-        skillHistorySchema,
-      ),
+    async (auth, userId) => {
+      try {
+        return await readSkillStore(
+          { auth, environmentId, userId },
+          "history",
+          { skillId },
+          skillHistorySchema,
+        );
+      } catch (error) {
+        if (error instanceof SkillStoreUnreachableError) throw error;
+        return null;
+      }
+    },
     "changing",
+    (answer) => answer === null,
   );
 }
 
@@ -189,6 +209,7 @@ export function useSkillVersionQuery(
             skillVersionSchema,
           ),
     "opened",
+    null,
   );
 }
 
@@ -265,6 +286,7 @@ export function useSkillFileTextQuery(
           return textOf(decodeBase64(read.content));
         },
     "fixed",
+    null,
   );
 }
 

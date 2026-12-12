@@ -94,7 +94,7 @@ export function SkillDialog(props: {
           onClose={props.onClose}
         />
         {waiting === undefined ? null : (
-          <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/60 bg-foreground/3 py-1.5 ps-4 pe-3">
+          <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/60 bg-foreground/3 py-1.5 ps-4 pe-3">
             <p className="min-w-0 flex-1 wrap-anywhere">
               {waitingLine(authorName(waiting.by), waiting.gone)}
             </p>
@@ -107,19 +107,20 @@ export function SkillDialog(props: {
                 Review
               </Button>
             ) : (
-              <>
-                <span className="shrink-0 text-ui-xs text-muted-foreground wrap-anywhere">
+              <span className="flex max-w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="min-w-0 text-ui-xs text-muted-foreground wrap-anywhere">
                   {WAITING_FOR_AN_ADMIN}
                 </span>
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
+                  className="shrink-0"
                   onClick={() => props.onReview(waiting)}
                 >
                   View
                 </Button>
-              </>
+              </span>
             )}
           </div>
         )}

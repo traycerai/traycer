@@ -1,7 +1,5 @@
 import { useState, type ReactNode } from "react";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
-import { SupersededAuthEraError } from "@/lib/auth/auth-service";
-import { SkillStoreUnreachableError } from "@/lib/skill-store/skill-store-call";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,16 +28,12 @@ export function SkillHistoryTab(props: {
     props.skill.skillId,
   );
   const [chosenVersion, setChosenVersion] = useState<string | null>(null);
-  // A transport failure has no new answer, and neither does a read overtaken
-  // by another account, so the history already shown stays. A refusal the
-  // server actually gave is an answer: the cached names and reasons go. A
-  // cold read, with nothing loaded, still offers Retry.
-  const definitiveRefusal =
-    history.isError &&
-    !(history.error instanceof SkillStoreUnreachableError) &&
-    !(history.error instanceof SupersededAuthEraError);
-  if (history.data === undefined || definitiveRefusal) {
-    if (history.isError)
+  // Null is a refusal stored in place of the versions, so a later transport
+  // failure has nothing authorized to put back, including after this tab
+  // remounts. A transport failure of a read that had versions leaves them.
+  // A cold read, with nothing stored, still offers Retry.
+  if (history.data === null || history.data === undefined) {
+    if (history.data === null || history.isError)
       return (
         <div className="px-5 py-4">
           <TeamReadFailed

@@ -13,11 +13,12 @@ import { placeChipWords } from "@/lib/skill-store/skill-store-words";
  * for the environment whose settings are open: a team's or a person's own.
  * Extra places stay in the accessible name, beside the visible "+N", and only
  * when there is more than one place. A single place's tooltip is a
- * description, not another name. Only the header chip is a tab stop: a list
- * row is already one button, and a stop inside it would be a second. Hover
- * still opens the same tooltip in both places. The header's dialog sends its
- * opening focus to the panel, so landing on this chip does not raise the
- * tooltip over the Escape that closes the dialog.
+ * description, not another name. The list chip takes no tab index: the row is
+ * already a button, and a focusable descendant would take the click. The
+ * header chip is a tab stop. Hover still opens the same tooltip in both
+ * places. The header's dialog sends its opening focus to the panel, so
+ * landing on this chip does not raise the tooltip over the Escape that
+ * closes the dialog.
  */
 export function SkillPlaceChip(props: {
   readonly places: SkillInUse["places"];
@@ -38,7 +39,7 @@ export function SkillPlaceChip(props: {
           column shows the border and none of the words. */}
       <Badge
         variant="muted"
-        tabIndex={props.keyboard ? 0 : -1}
+        tabIndex={props.keyboard ? 0 : undefined}
         className="max-w-full min-w-0 shrink"
       >
         <span className="min-w-0 truncate">{words.text}</span>
