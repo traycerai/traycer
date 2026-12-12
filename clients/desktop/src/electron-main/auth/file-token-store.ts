@@ -30,6 +30,7 @@ import {
   type SignInFileChange,
 } from "@traycer/protocol/config/credentials-mutation";
 import { isDiskFullSignInError } from "@traycer-clients/shared/auth/sign-in-storage";
+import { resolveWatchPath } from "@traycer-clients/shared/platform/watch-path";
 import {
   credentialAccountHash,
   runInitGate,
@@ -292,7 +293,7 @@ export class FileTokenStore {
     }
     try {
       const watcher = this.watchImpl(
-        this.credentialsDir,
+        resolveWatchPath(this.credentialsDir),
         (_event, filename) => {
           if (filename === null) {
             this.scheduleWatchUpdate(true);
