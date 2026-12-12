@@ -36,8 +36,6 @@ describe("mentionNamesInText", () => {
     ["a terminal", "@terminal:e1/t1", "@terminal"],
     ["a bot", "@bot:e1", "@bot"],
     ["a browser tab", "@browser-tab:Docs", "@tab"],
-    ["a file", "@src/app/main.ts", "@main.ts"],
-    ["a folder", "@src/lib/", "@lib"],
     ["a GitHub pull request", "@github-pr:acme/widgets#12", "@widgets#12"],
     ["a git branch", "@git:branch:feature/x", "@feature/x"],
     ["a git commit", "@git:commit:0123456789abcdef", "@0123456"],
@@ -49,11 +47,21 @@ describe("mentionNamesInText", () => {
   it("keeps the text and spacing around each token", () => {
     expect(
       mentionNamesInText(
-        "see @chat:e1/c1 and  @src/app/main.ts, ok",
+        "see @chat:e1/c1 and  @git:commit:0123456, ok",
         LOOKUP,
         null,
       ),
-    ).toBe("see @Release helper and  @main.ts, ok");
+    ).toBe("see @Release helper and  @0123456, ok");
+  });
+
+  it.each([
+    "bump @types/node",
+    "@src/app/main.ts",
+    "@src/lib/",
+    "@src/app.ts.",
+    "@src/a(1)",
+  ])("leaves the word %s as written", (text) => {
+    expect(mentionNamesInText(text, LOOKUP, null)).toBe(text);
   });
 
   it("returns text without a mention unchanged", () => {
@@ -77,21 +85,21 @@ describe("mentionNamesInText: punctuation after a token", () => {
     ],
     ["an unknown chat", "@chat:e2/c9,", "@agent,"],
     ["a task", "@epic:t1!", "@Task one!"],
-    ["a file's full stop", "@src/app.ts.", "@app.ts."],
-    ["a file's own closing bracket", "@src/a(1)", "@a(1)"],
-    ["a pull request", "@github-pr:acme/widgets#12,", "@widgets#12,"],
+    ["a pull request", "@github-pr:acme/widgets#12, ok", "@widgets#12, ok"],
+    ["a known task", "@epic:e1;", "@Launch;"],
+    ["a git branch", "@git:branch:release-1.2.", "@release-1.2."],
   ])("keeps %s as text after the name", (_what, text, read) => {
     expect(mentionNamesInText(text, LOOKUP, null)).toBe(read);
   });
 });
 
 describe("mentionNamesInText: outside", () => {
-  it("rewrites the text around a name and never the name", () => {
+  it("rewrites the text around a name and never the name or an unread word", () => {
     expect(
-      mentionNamesInText("**ask** @chat:e1/c3", LOOKUP, (part) =>
+      mentionNamesInText("**ask** @chat:e1/c3 about @my_file", LOOKUP, (part) =>
         part.replace(/[*_`~]/g, ""),
       ),
-    ).toBe("ask @release_helper");
+    ).toBe("ask @release_helper about @my_file");
   });
 });
 
