@@ -122,6 +122,7 @@ function LeftPanelSectionTitle(props: {
           <Subtitle epicId={props.epicId} tabId={props.tabId} />
         )
       }
+      iconGivesWay
     />
   );
 }

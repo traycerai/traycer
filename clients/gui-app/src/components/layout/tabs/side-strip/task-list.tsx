@@ -412,10 +412,7 @@ function TaskListSectionHeader(props: {
     : STRIP_SECTION_HEADER_BOX;
   return (
     <div
-      className={cn(
-        "@container flex shrink-0 items-center gap-1 ps-1.5 pe-1",
-        box.row,
-      )}
+      className={cn("flex shrink-0 items-center gap-1 ps-1.5 pe-1", box.row)}
     >
       <button
         type="button"

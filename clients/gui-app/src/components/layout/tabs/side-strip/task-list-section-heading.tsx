@@ -56,6 +56,9 @@ export function TaskListSectionHeading(props: {
         </>
       }
       subtitle={null}
+      // The list is narrower than the sidebar, and the icon is how a
+      // section reads at a glance there.
+      iconGivesWay={false}
     />
   );
 }
