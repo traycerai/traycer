@@ -14,6 +14,7 @@ export {
 } from "@/stores/replica-memory/retention-profile";
 export {
   setNativeKeyboardHeight,
+  setNativeKeyboardSnapshot,
   setNativeKeyboardState,
 } from "@/lib/native-keyboard";
 export {

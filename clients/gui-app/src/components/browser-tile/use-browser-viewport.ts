@@ -116,6 +116,26 @@ interface ViewportFailure {
   readonly connectionGeneration: number;
 }
 
+interface NativeWidthMeasurement {
+  readonly width: number;
+  readonly height: number;
+  readonly keyboardHeight: number;
+  readonly transitioning: boolean;
+}
+
+function sameNativeWidthMeasurement(
+  left: NativeWidthMeasurement | null,
+  right: NativeWidthMeasurement,
+): boolean {
+  return (
+    left !== null &&
+    left.width === right.width &&
+    left.height === right.height &&
+    left.keyboardHeight === right.keyboardHeight &&
+    left.transitioning === right.transitioning
+  );
+}
+
 /** The host owns layout; this hook owns only this surface's presentation. */
 export function useBrowserViewport(input: {
   readonly hostId: string;
@@ -160,6 +180,7 @@ export function useBrowserViewport(input: {
     (BrowserViewportGeometry & { readonly touch?: boolean }) | null
   >(null);
   const heldWidthRef = useRef(false);
+  const coarseHeightsRef = useRef(new Map<number, number>());
   const lastShapeReportRef = useRef<{
     readonly generation: number | undefined;
     readonly viewerId: string;
@@ -187,6 +208,13 @@ export function useBrowserViewport(input: {
     setPreviewScale(null);
     setPreviewOrigin(null);
   }
+
+  useEffect(() => {
+    geometryRef.current = null;
+    heldWidthRef.current = false;
+    coarseHeightsRef.current.clear();
+    lastShapeReportRef.current = null;
+  }, [viewerId, input.sessionId, input.tabId]);
 
   useEffect(() => {
     // Activation can precede the first nonzero measurement. Keep it pending
@@ -273,7 +301,7 @@ export function useBrowserViewport(input: {
         : null;
     let lastWidth: number | null = lastGeometry?.width ?? null;
     let timer: number | null = null;
-    let webEditableFocused = isEditableElement(document.activeElement);
+    let pendingNativeMeasurement: NativeWidthMeasurement | null = null;
     const emit = (
       geometry: BrowserViewportGeometry & { readonly touch: boolean },
     ): void => {
@@ -285,6 +313,8 @@ export function useBrowserViewport(input: {
         viewerId,
         geometry,
       };
+      if (geometry.touch)
+        coarseHeightsRef.current.set(geometry.width, geometry.height);
       report?.({
         sessionId: input.sessionId,
         tabId: input.tabId,
@@ -293,36 +323,22 @@ export function useBrowserViewport(input: {
         claim: false,
       });
     };
-    const measure = (): void => {
+    const applyMeasurement = (): void => {
       const width = element.clientWidth - (expanded ? 48 : 0);
       const height = element.clientHeight - (expanded ? 48 : 0);
       if (width <= 0 || height <= 0) return;
       const measuredWidth = Math.max(1, Math.round(width / input.pageZoom));
       if (
-        shouldWaitForKeyboardFreeWidth({
-          coarsePointer,
-          previous: geometryRef.current,
-          measuredWidth,
-          webEditableFocused,
-        })
+        coarsePointer &&
+        isMobileApp() &&
+        getNativeKeyboardState().transitioning
       ) {
         heldWidthRef.current = true;
-        const retainedHeight = geometryRef.current?.height;
-        const displayedHeight =
-          retainedHeight === undefined
-            ? height
-            : retainedHeight * input.pageZoom;
-        setArea((current) =>
-          current.width === width && current.height === displayedHeight
-            ? current
-            : { width, height: displayedHeight },
-        );
         return;
       }
       heldWidthRef.current = false;
       const fullHeight = measuredViewportHeight({
-        previous: geometryRef.current,
-        measuredWidth,
+        knownHeight: coarseHeightsRef.current.get(measuredWidth),
         height,
         pageZoom: input.pageZoom,
         coarsePointer,
@@ -340,8 +356,7 @@ export function useBrowserViewport(input: {
       };
       geometryRef.current = geometry;
       if (coarsePointer) {
-        if (shouldReportCoarseViewport(lastWidth, lastGeometry, geometry))
-          emit(geometry);
+        if (lastWidth !== geometry.width) emit(geometry);
         return;
       }
       if (lastGeometry === null) {
@@ -359,6 +374,43 @@ export function useBrowserViewport(input: {
           emit(geometry);
       }, 250);
     };
+    const measure = (): void => {
+      const width = element.clientWidth - (expanded ? 48 : 0);
+      if (width <= 0) return;
+      const measuredWidth = Math.max(1, Math.round(width / input.pageZoom));
+      const keyboard = getNativeKeyboardState();
+      const previousWidth = lastWidth ?? geometryRef.current?.width ?? null;
+      if (
+        coarsePointer &&
+        isMobileApp() &&
+        (keyboard.transitioning ||
+          (keyboard.open && measuredWidth !== previousWidth))
+      ) {
+        heldWidthRef.current = true;
+        const pending = {
+          width,
+          height: element.clientHeight,
+          keyboardHeight: readNativeKeyboardHeight(),
+          transitioning: keyboard.transitioning,
+        };
+        if (sameNativeWidthMeasurement(pendingNativeMeasurement, pending))
+          return;
+        pendingNativeMeasurement = pending;
+        if (timer !== null) window.clearTimeout(timer);
+        timer = null;
+        if (!keyboard.transitioning)
+          timer = window.setTimeout(() => {
+            timer = null;
+            pendingNativeMeasurement = null;
+            applyMeasurement();
+          }, 350);
+        return;
+      }
+      window.clearTimeout(timer ?? undefined);
+      timer = null;
+      pendingNativeMeasurement = null;
+      applyMeasurement();
+    };
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     measure();
@@ -368,20 +420,10 @@ export function useBrowserViewport(input: {
       const unsubscribeViewport = subscribeToViewportChanges(measure);
       const virtualKeyboard = readWebVirtualKeyboard();
       virtualKeyboard?.target.addEventListener("geometrychange", measure);
-      const onFocusChange = (event: FocusEvent): void => {
-        webEditableFocused = isEditableElement(
-          event.type === "focusout" ? event.relatedTarget : event.target,
-        );
-        measure();
-      };
-      document.addEventListener("focusin", onFocusChange);
-      document.addEventListener("focusout", onFocusChange);
       unsubscribeKeyboard = () => {
         unsubscribeNative();
         unsubscribeViewport();
         virtualKeyboard?.target.removeEventListener("geometrychange", measure);
-        document.removeEventListener("focusin", onFocusChange);
-        document.removeEventListener("focusout", onFocusChange);
       };
     }
     return () => {
@@ -641,34 +683,33 @@ export function useBrowserViewport(input: {
 }
 
 function measuredViewportHeight(input: {
-  readonly previous:
-    | (BrowserViewportGeometry & { readonly touch?: boolean })
-    | null;
-  readonly measuredWidth: number;
+  readonly knownHeight: number | undefined;
   readonly height: number;
   readonly pageZoom: number;
   readonly coarsePointer: boolean;
 }): number {
   if (!input.coarsePointer) return input.height;
-  const previous = input.previous;
-  if (previous?.touch === true && previous.width === input.measuredWidth) {
-    const original = previous.height * input.pageZoom;
-    return isMobileApp() ? original : Math.max(original, input.height);
-  }
-  return input.height;
-}
-
-function isEditableElement(value: EventTarget | null): boolean {
-  return (
-    value instanceof HTMLInputElement ||
-    value instanceof HTMLTextAreaElement ||
-    (value instanceof HTMLElement && value.isContentEditable)
-  );
+  if (input.knownHeight !== undefined)
+    return input.knownHeight * input.pageZoom;
+  if (isMobileApp())
+    return (
+      input.height +
+      (getNativeKeyboardState().open ? readNativeKeyboardHeight() : 0)
+    );
+  const keyboard = readWebVirtualKeyboard();
+  if (
+    keyboard === null ||
+    keyboard.overlaysContent ||
+    readVirtualKeyboardInset() > 0
+  )
+    return input.height;
+  return input.height + keyboard.height;
 }
 
 function readWebVirtualKeyboard(): {
   readonly target: EventTarget;
   readonly height: number;
+  readonly overlaysContent: boolean;
 } | null {
   if ("virtualKeyboard" in navigator) {
     const keyboard = navigator.virtualKeyboard;
@@ -682,37 +723,14 @@ function readWebVirtualKeyboard(): {
       typeof bounds.height !== "number"
     )
       return null;
-    return { target: keyboard, height: bounds.height };
+    return {
+      target: keyboard,
+      height: bounds.height,
+      overlaysContent:
+        "overlaysContent" in keyboard && keyboard.overlaysContent === true,
+    };
   }
   return null;
-}
-
-function shouldWaitForKeyboardFreeWidth(input: {
-  readonly coarsePointer: boolean;
-  readonly previous: BrowserViewportGeometry | null;
-  readonly measuredWidth: number;
-  readonly webEditableFocused: boolean;
-}): boolean {
-  if (!input.coarsePointer || input.previous?.width === input.measuredWidth)
-    return false;
-  const native = getNativeKeyboardState();
-  if (native.open || native.transitioning || readNativeKeyboardHeight() > 0)
-    return true;
-  if (isMobileApp() || input.previous === null) return false;
-  if (readVirtualKeyboardInset() > 0) return true;
-  const keyboard = readWebVirtualKeyboard();
-  return keyboard === null ? input.webEditableFocused : keyboard.height > 0;
-}
-
-function shouldReportCoarseViewport(
-  lastWidth: number | null,
-  last: BrowserViewportGeometry | null,
-  next: BrowserViewportGeometry,
-): boolean {
-  return (
-    lastWidth !== next.width ||
-    (!isMobileApp() && last !== null && next.height > last.height)
-  );
 }
 
 function viewportOwnership(

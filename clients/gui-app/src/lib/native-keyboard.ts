@@ -37,22 +37,32 @@ const listeners = new Set<() => void>();
 
 /** Height reported by the native keyboard, including on shells that resize. */
 export function setNativeKeyboardHeight(height: number): void {
-  const next = Number.isFinite(height) ? Math.max(0, height) : 0;
-  if (keyboardHeight === next) return;
-  keyboardHeight = next;
-  for (const listener of [...listeners]) listener();
+  setNativeKeyboardSnapshot(state, height);
 }
 
 export function readNativeKeyboardHeight(): number {
   return keyboardHeight;
 }
 
-/** Fed exclusively by the native shell's keyboard bridge. */
+/** Update the open and transition state without changing its height. */
 export function setNativeKeyboardState(next: NativeKeyboardState): void {
-  if (next.open === state.open && next.transitioning === state.transitioning) {
+  setNativeKeyboardSnapshot(next, keyboardHeight);
+}
+
+/** Publish keyboard state and height as one observation. */
+export function setNativeKeyboardSnapshot(
+  next: NativeKeyboardState,
+  height: number,
+): void {
+  const nextHeight = Number.isFinite(height) ? Math.max(0, height) : 0;
+  if (
+    next.open === state.open &&
+    next.transitioning === state.transitioning &&
+    nextHeight === keyboardHeight
+  )
     return;
-  }
   state = next;
+  keyboardHeight = nextHeight;
   // Iterated over a copy so a listener unsubscribing mid-notify is safe.
   for (const listener of [...listeners]) listener();
 }

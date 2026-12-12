@@ -12,10 +12,7 @@ import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
 import { setMobileApp } from "@/lib/mobile-app";
-import {
-  setNativeKeyboardHeight,
-  setNativeKeyboardState,
-} from "@/lib/native-keyboard";
+import { setNativeKeyboardSnapshot } from "@/lib/native-keyboard";
 import { BrowserViewportToolbar } from "../browser-viewport-toolbar";
 import { BrowserViewportHandles } from "../browser-viewport-handles";
 import { BrowserViewportFrame } from "../browser-viewport-frame";
@@ -580,16 +577,14 @@ afterEach(() => {
   viewportResizeObservers.length = 0;
   pointerSnapshot.coarse = false;
   setMobileApp(false);
-  setNativeKeyboardHeight(0);
-  setNativeKeyboardState({ open: false, transitioning: false });
+  setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
 describe("useBrowserViewport", () => {
-  it("reports the first coarse phone-web box then only grows its height at a fixed width", () => {
-    vi.useFakeTimers();
+  it("keeps coarse phone-web shape stable across same-width height changes", () => {
     pointerSnapshot.coarse = true;
     let width = 640;
     let height = 280;
@@ -628,20 +623,23 @@ describe("useBrowserViewport", () => {
 
     height = 480;
     act(() => triggerLastViewportResize());
-    expect(reportViewport).toHaveBeenCalledTimes(2);
-    expect(reportViewport.mock.calls[1]?.[0].geometry.height).toBe(480);
+    expect(reportViewport).toHaveBeenCalledTimes(1);
 
     height = 350;
     act(() => triggerLastViewportResize());
-    expect(reportViewport).toHaveBeenCalledTimes(2);
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+
+    height = 600;
+    act(() => triggerLastViewportResize());
+    expect(reportViewport).toHaveBeenCalledTimes(1);
 
     width = 700;
-    height = 280;
+    height = 600;
     act(() => triggerLastViewportResize());
-    expect(reportViewport).toHaveBeenCalledTimes(3);
-    expect(reportViewport.mock.calls[2]?.[0].geometry).toMatchObject({
+    expect(reportViewport).toHaveBeenCalledTimes(2);
+    expect(reportViewport.mock.calls[1]?.[0].geometry).toMatchObject({
       width: 700,
-      height: 280,
+      height: 600,
       touch: true,
     });
   });
@@ -698,14 +696,13 @@ describe("useBrowserViewport", () => {
     });
   });
 
-  it("waits for native keyboard close and stable geometry before reporting a width change", () => {
+  it("reports initial native geometry once after keyboard transition and layout settle while the keyboard remains open", async () => {
     vi.useFakeTimers();
     pointerSnapshot.coarse = true;
     setMobileApp(true);
-    let width = 640;
-    let height = 500;
-    setNativeKeyboardState({ open: true, transitioning: true });
-    setNativeKeyboardHeight(300);
+    const width = 640;
+    let height = 300;
+    setNativeKeyboardSnapshot({ open: true, transitioning: true }, 300);
     vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
       () => width,
@@ -736,43 +733,131 @@ describe("useBrowserViewport", () => {
     );
     expect(reportViewport).not.toHaveBeenCalled();
 
-    height = 800;
+    height = 500;
     act(() => {
-      setNativeKeyboardState({ open: false, transitioning: true });
-      setNativeKeyboardHeight(0);
+      triggerLastViewportResize();
     });
     expect(reportViewport).not.toHaveBeenCalled();
-    act(() => setNativeKeyboardState({ open: false, transitioning: false }));
+    act(() =>
+      setNativeKeyboardSnapshot({ open: true, transitioning: false }, 300),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(349);
+    });
+    expect(reportViewport).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
     expect(reportViewport).toHaveBeenCalledTimes(1);
     expect(reportViewport.mock.calls[0]?.[0].geometry).toMatchObject({
       width: 640,
       height: 800,
     });
 
-    act(() => {
-      setNativeKeyboardState({ open: true, transitioning: true });
-      setNativeKeyboardHeight(300);
-    });
+    height = 520;
+    act(() => triggerLastViewportResize());
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+    expect(reportViewport.mock.calls[0]?.[0].geometry.height).toBe(800);
+  });
+
+  it("settles native rotation once while the keyboard stays open, including no-event and late-event changes", async () => {
+    vi.useFakeTimers();
+    pointerSnapshot.coarse = true;
+    setMobileApp(true);
+    let width = 640;
+    let height = 800;
+    setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
+    vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+      () => width,
+    );
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      () => height,
+    );
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    render(
+      measuredViewportTree(
+        new QueryClient(),
+        sessionsState(
+          vi.fn<BrowserSessionsState["setViewport"]>(() => Promise.resolve()),
+          { ...viewportState(), touch: true },
+          reportViewport,
+          true,
+        ),
+        {
+          activity: { visible: true, focused: false },
+          probe: {
+            instanceId: "keyboard-rotation",
+            pageZoom: 1,
+            registrationId: null,
+            visible: true,
+          },
+        },
+      ),
+    );
+    expect(reportViewport).toHaveBeenCalledTimes(1);
+
+    setNativeKeyboardSnapshot({ open: true, transitioning: true }, 300);
     width = 700;
+    height = 350;
+    act(() => {
+      triggerLastViewportResize();
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(1);
     height = 500;
     act(() => triggerLastViewportResize());
     expect(reportViewport).toHaveBeenCalledTimes(1);
-
-    height = 800;
-    act(() => {
-      setNativeKeyboardState({ open: false, transitioning: true });
-      setNativeKeyboardHeight(0);
+    act(() =>
+      setNativeKeyboardSnapshot({ open: true, transitioning: false }, 300),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(349);
     });
     expect(reportViewport).toHaveBeenCalledTimes(1);
-    act(() => setNativeKeyboardState({ open: false, transitioning: false }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
     expect(reportViewport).toHaveBeenCalledTimes(2);
     expect(reportViewport.mock.calls[1]?.[0].geometry).toMatchObject({
       width: 700,
       height: 800,
     });
+
+    // A stable open keyboard may rotate without another plugin event; its
+    // bounded width settle still reports once, after the pane finishes sizing.
+    width = 760;
+    height = 520;
+    act(() => triggerLastViewportResize());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(349);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(reportViewport).toHaveBeenCalledTimes(3);
+    expect(reportViewport.mock.calls[2]?.[0].geometry).toMatchObject({
+      width: 760,
+      height: 820,
+    });
+
+    // Late will/did notifications must not publish an interim pane shape.
+    act(() =>
+      setNativeKeyboardSnapshot({ open: true, transitioning: true }, 300),
+    );
+    height = 470;
+    act(() => triggerLastViewportResize());
+    act(() =>
+      setNativeKeyboardSnapshot({ open: true, transitioning: false }, 300),
+    );
+    expect(reportViewport).toHaveBeenCalledTimes(3);
+    expect(reportViewport.mock.calls[2]?.[0].geometry).toMatchObject({
+      width: 760,
+      height: 820,
+    });
   });
 
-  it("holds a phone-web width change while an editable field indicates the keyboard", () => {
+  it("reports a stable web width change without waiting indefinitely for an editable field to blur", () => {
     vi.useFakeTimers();
     pointerSnapshot.coarse = true;
     let width = 640;
@@ -809,27 +894,26 @@ describe("useBrowserViewport", () => {
       screen.getByRole("textbox", { name: "Editable browser field" }),
     );
     width = 700;
+    height = 800;
+    act(() => triggerLastViewportResize());
+    expect(reportViewport).toHaveBeenCalledTimes(2);
+    expect(reportViewport.mock.calls[1]?.[0].geometry).toMatchObject({
+      width: 700,
+      height: 800,
+    });
+
+    // A keyboard open/close or browser chrome resize at the same width does
+    // not change the page shape after it has been established for that width.
     height = 500;
     act(() => triggerLastViewportResize());
-    expect(reportViewport).toHaveBeenCalledTimes(1);
+    expect(reportViewport).toHaveBeenCalledTimes(2);
 
     fireEvent.blur(
       screen.getByRole("textbox", { name: "Editable browser field" }),
     );
-    expect(reportViewport).toHaveBeenCalledTimes(2);
-    expect(reportViewport.mock.calls[1]?.[0].geometry).toMatchObject({
-      width: 700,
-      height: 500,
-    });
-
     height = 800;
     act(() => triggerLastViewportResize());
-    expect(reportViewport).toHaveBeenCalledTimes(3);
-    expect(reportViewport.mock.calls[2]?.[0].geometry.height).toBe(800);
-
-    height = 450;
-    act(() => triggerLastViewportResize());
-    expect(reportViewport).toHaveBeenCalledTimes(3);
+    expect(reportViewport).toHaveBeenCalledTimes(2);
   });
 
   it("validates an invalid resize before claiming the measured Fit viewport", async () => {
@@ -1674,7 +1758,7 @@ describe("useBrowserViewport", () => {
     ["focused field rectangle", { x: 10, y: 600, width: 30, height: 50 }, null],
     ["last tap", null, { clientX: 200, clientY: 600 }],
   ] as const)("pans the keyboard to the %s", (_name, focusRect, tap) => {
-    setNativeKeyboardHeight(0);
+    setNativeKeyboardSnapshot({ open: false, transitioning: false }, 0);
     vi.stubGlobal("ResizeObserver", ControllableViewportResizeObserver);
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
@@ -1717,7 +1801,9 @@ describe("useBrowserViewport", () => {
         buttons: 1,
       });
 
-    act(() => setNativeKeyboardHeight(200));
+    act(() =>
+      setNativeKeyboardSnapshot({ open: true, transitioning: false }, 200),
+    );
 
     expect(scroll.scrollTop).toBeGreaterThan(0);
   });

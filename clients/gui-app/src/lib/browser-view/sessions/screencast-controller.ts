@@ -1049,6 +1049,10 @@ export function createScreencastController(options: {
       sendWireInput(frame, "input-lossy");
     },
   );
+  const touchMoveInput = rafCoalescer(
+    (_pending, next) => next,
+    (frame) => sendWireInput(frame, null),
+  );
   const sendWheel = (
     frame: ScreencastPointerInput,
     channel: BrowserInputChannelLabel,
@@ -1081,6 +1085,7 @@ export function createScreencastController(options: {
   // continuous input remains droppable.
   const sendInput = (frame: ScreencastInputFrame): void => {
     moveInput.flush();
+    touchMoveInput.flush();
     const wheel = wheelInput.take();
     if (wheel !== null) sendWireInput(wheel, "input-reliable");
     sendWireInput(frame, inputTransportLabel(frame));
@@ -1154,6 +1159,7 @@ export function createScreencastController(options: {
     pointerDowns.clear();
     pointerClickCount = null;
     moveInput.cancel();
+    touchMoveInput.cancel();
     wheelInput.cancel();
     releaseCapturedPointer();
   };
@@ -2782,7 +2788,7 @@ export function createScreencastController(options: {
       ) {
         pendingInput[pendingInput.length - 1] = { kind: "touch", frame };
       } else pendingInput.push({ kind: "touch", frame });
-    } else if (frame.type === "touchMove") moveInput.schedule(frame);
+    } else if (frame.type === "touchMove") touchMoveInput.schedule(frame);
     else sendInput(frame);
   };
 
@@ -3873,9 +3879,8 @@ function inputTransportLabel(
     return frame.castSequence === undefined ? "input-reliable" : null;
   }
   if (frame.kind !== "pointer") return null;
-  return frame.type === "move" ||
-    frame.type === "wheel" ||
-    frame.type === "touchMove"
+  if (frame.type.startsWith("touch")) return null;
+  return frame.type === "move" || frame.type === "wheel"
     ? "input-lossy"
     : "input-reliable";
 }
