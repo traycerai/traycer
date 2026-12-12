@@ -9,6 +9,7 @@ import {
 import {
   QueryClient,
   QueryClientProvider,
+  type QueryFunctionContext,
   queryOptions,
   useQuery,
 } from "@tanstack/react-query";
@@ -24,6 +25,7 @@ import {
 } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   hostRpcRegistry,
   type HostRpcRegistry,
@@ -73,6 +75,7 @@ import {
 
 interface OrganizationFixtureState {
   organization: OrganizationContextValue | null;
+  taskRecordClient: HostClient<HostRpcRegistry> | null;
   readonly listeners: Set<() => void>;
   loadTaskContext: Mock<() => Promise<GetTaskContextsResponse>>;
   taskContextRequestSignal: AbortSignal | null;
@@ -91,11 +94,19 @@ vi.mock("@/lib/commands/actions/new-epic", () => ({
 }));
 const organizationState = vi.hoisted((): OrganizationFixtureState => ({
   organization: null,
+  taskRecordClient: null,
   listeners: new Set(),
   loadTaskContext: vi.fn<() => Promise<GetTaskContextsResponse>>(),
   taskContextRequestSignal: null,
   onTaskContextRequest: null,
 }));
+vi.mock("@/lib/host", async (load) => {
+  const actual = await load<typeof import("@/lib/host")>();
+  return {
+    ...actual,
+    useHostClient: () => organizationState.taskRecordClient,
+  };
+});
 vi.mock("@/hooks/organization/organization-context", async (load) => {
   const actual =
     await load<typeof import("@/hooks/organization/organization-context")>();
@@ -119,64 +130,75 @@ vi.mock("@/hooks/organization/organization-context", async (load) => {
   };
 });
 vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
-  useEpicGetTaskContexts: (
+  useEpicGetTaskContextsForClient: (
+    client: HostClient<HostRpcRegistry> | null,
     taskIds: readonly string[],
     userId: string | null,
     options: UseEpicGetTaskContextsOptions,
-  ): EpicTaskContexts => {
-    const query = useQuery(
-      queryOptions({
-        queryKey: hostQueryKeys.epicTaskContexts(
-          "host-1",
-          userId ?? "unknown-user",
-          taskIds,
-        ),
-        queryFn: async ({ signal, queryKey }) => {
-          const loss = singleTaskReadLoss(queryKey);
-          organizationState.taskContextRequestSignal = signal;
-          organizationState.onTaskContextRequest?.();
-          return markTaskContextAnswer(
-            loss,
-            await organizationState.loadTaskContext(),
-          );
-        },
-        enabled: options.enabled && userId !== null,
-        retry: false,
-      }),
-    );
-    // The query cache holds the wire response, as the real hook's does, so
-    // readers that scan other surfaces' cached batches see the real shape.
-    const tasksById = new Map<string, HistoryListedTask>();
-    for (const [taskId, resolution] of Object.entries(
-      query.data?.tasks ?? {},
-    )) {
-      if (isFoundTaskContext(resolution))
-        tasksById.set(taskId, { ...resolution.task, listedByPeerId: "host-1" });
-    }
-    return {
-      tasksById,
-      resolutionsById: new Map(),
-      pendingTaskIds: new Set<string>(),
-      localHomedTaskIds: new Set(query.data?.localHomedTaskIds ?? []),
-      homeAnsweredTaskIds: new Set<string>(),
-      taskIdsWithHomeAnswer: new Set(
-        Object.entries(query.data?.tasks ?? {}).flatMap(
-          ([taskId, resolution]) =>
-            resolution.status === "confirmed-absent" ||
-            (isFoundTaskContext(resolution) &&
-              query.data?.localHomedTaskIds !== undefined)
-              ? [taskId]
-              : [],
-        ),
-      ),
-      isFetching: query.isFetching,
-      isPending: query.isPending,
-      error: query.error,
-      refetch: () => Promise.resolve(),
-      refetchBatches: [],
-    };
-  },
+  ): EpicTaskContexts =>
+    useTaskContextsQuery(
+      client?.getActiveHostId() ?? "unknown-host",
+      taskIds,
+      userId,
+      options,
+    ),
 }));
+
+async function requestTaskContext({
+  signal,
+  queryKey,
+}: QueryFunctionContext): Promise<GetTaskContextsResponse> {
+  const loss = singleTaskReadLoss(queryKey);
+  organizationState.taskContextRequestSignal = signal;
+  organizationState.onTaskContextRequest?.();
+  return markTaskContextAnswer(loss, await organizationState.loadTaskContext());
+}
+
+function useTaskContextsQuery(
+  hostId: string,
+  taskIds: readonly string[],
+  userId: string | null,
+  options: UseEpicGetTaskContextsOptions,
+): EpicTaskContexts {
+  const query = useQuery(
+    queryOptions({
+      queryKey: hostQueryKeys.epicTaskContexts(
+        hostId,
+        userId ?? "unknown-user",
+        taskIds,
+      ),
+      queryFn: requestTaskContext,
+      enabled: options.enabled && userId !== null,
+      retry: false,
+    }),
+  );
+  const tasksById = new Map<string, HistoryListedTask>();
+  for (const [taskId, resolution] of Object.entries(query.data?.tasks ?? {})) {
+    if (isFoundTaskContext(resolution))
+      tasksById.set(taskId, { ...resolution.task, listedByPeerId: hostId });
+  }
+  return {
+    tasksById,
+    resolutionsById: new Map(),
+    pendingTaskIds: new Set<string>(),
+    localHomedTaskIds: new Set(query.data?.localHomedTaskIds ?? []),
+    homeAnsweredTaskIds: new Set<string>(),
+    taskIdsWithHomeAnswer: new Set(
+      Object.entries(query.data?.tasks ?? {}).flatMap(([taskId, resolution]) =>
+        resolution.status === "confirmed-absent" ||
+        (isFoundTaskContext(resolution) &&
+          query.data?.localHomedTaskIds !== undefined)
+          ? [taskId]
+          : [],
+      ),
+    ),
+    isFetching: query.isFetching,
+    isPending: query.isPending,
+    error: query.error,
+    refetch: () => Promise.resolve(),
+    refetchBatches: [],
+  };
+}
 
 const TAB: HeaderTab = {
   kind: "epic",
@@ -232,6 +254,21 @@ const organizationClient = new HostClient<HostRpcRegistry>({
     handlers: {},
   }),
 });
+const poolOrganizationClient = new HostClient<HostRpcRegistry>({
+  registry: hostRpcRegistry,
+  invalidator: { invalidateHostScope: () => undefined },
+  messenger: new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => "pool-request-1",
+    handlers: {},
+  }),
+});
+vi.spyOn(poolOrganizationClient, "getActiveHostId").mockReturnValue(
+  POOL_HOST_ID,
+);
+vi.spyOn(poolOrganizationClient, "getRequestContextUserId").mockReturnValue(
+  "user-1",
+);
 const activeHostId = vi
   .spyOn(organizationClient, "getActiveHostId")
   .mockReturnValue("host-1");
@@ -396,6 +433,7 @@ describe("tab appearance and grouping controls", () => {
       status: "signed-in",
       contextMetadata: { userId: "user-1", username: "user-1" },
     });
+    organizationState.taskRecordClient = organizationClient;
     organizationState.loadTaskContext.mockReset();
     organizationState.taskContextRequestSignal = null;
     organizationState.onTaskContextRequest = null;
@@ -404,6 +442,7 @@ describe("tab appearance and grouping controls", () => {
 
   afterEach(() => {
     organizationState.organization = null;
+    organizationState.taskRecordClient = null;
     organizationState.onTaskContextRequest = null;
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
     useTaskLossRegister.setState({ byUserId: {} });
@@ -1082,6 +1121,180 @@ describe("tab appearance and grouping controls", () => {
         expect(organizationState.taskContextRequestSignal?.aborted).toBe(false);
       },
     );
+
+    function usePoolOrganizationWithComputerTaskContext(): void {
+      activeHostId.mockReturnValue("host-1");
+      organizationState.taskRecordClient = organizationClient;
+      organizationState.organization = {
+        ...organizationFixture(accountView([])),
+        client: poolOrganizationClient,
+      };
+    }
+
+    it("withdraws Labels when computer C's settled owner answer loses its grant on C", async () => {
+      usePoolOrganizationWithComputerTaskContext();
+      const scope = { hostId: "host-1", userId: "user-1" } as const;
+      const requestStarted = Promise.withResolvers<void>();
+      const ownAnswer = Promise.withResolvers<GetTaskContextsResponse>();
+      organizationState.onTaskContextRequest = () => requestStarted.resolve();
+      organizationState.loadTaskContext.mockReturnValue(ownAnswer.promise);
+
+      renderMenu(false);
+      await requestStarted.promise;
+      await settleOwnTaskContextResponse(
+        ownAnswer.resolve,
+        ownAnswer.promise,
+        localHomeFoundResponse(),
+      );
+
+      expect(labelsCanEdit()).toBe(true);
+      expect(
+        findCachedTaskContext(queryClient, scope, "epic-a")?.task.epic
+          ?.permission?.role,
+      ).toBe("owner");
+
+      act(() => recordTaskLoss(scope, ["epic-a"], "denied"));
+
+      expect(labelsCanEdit()).toBe(false);
+      expect(findCachedTaskContext(queryClient, scope, "epic-a")).toBeNull();
+    });
+
+    it("keeps computer C's cached stand-in when only the pool organization scope loses access", async () => {
+      usePoolOrganizationWithComputerTaskContext();
+      const computerScope = { hostId: "host-1", userId: "user-1" } as const;
+      const presentationKey = openTaskContextReadKey(
+        computerScope.hostId,
+        computerScope.userId,
+        "epic-a",
+      );
+      const granted = taskContextsResponse(
+        personalTaskContextScenarios(["epic-a"]),
+      );
+      queryClient.setQueryData(presentationKey, granted);
+      const requestStarted = Promise.withResolvers<void>();
+      const ownAnswer = Promise.withResolvers<GetTaskContextsResponse>();
+      organizationState.onTaskContextRequest = () => requestStarted.resolve();
+      organizationState.loadTaskContext.mockReturnValue(ownAnswer.promise);
+
+      renderMenu(false);
+      await requestStarted.promise;
+      const ownKey = hostQueryKeys.epicTaskContexts(
+        computerScope.hostId,
+        computerScope.userId,
+        ["epic-a"],
+      );
+      expect(ownKey).not.toEqual(presentationKey);
+      expect(queryClient.getQueryState(ownKey)?.fetchStatus).toBe("fetching");
+      expect(labelsCanEdit()).toBe(true);
+
+      act(() =>
+        recordTaskLoss(
+          { hostId: POOL_HOST_ID, userId: computerScope.userId },
+          ["epic-a"],
+          "denied",
+        ),
+      );
+
+      expect(labelsCanEdit()).toBe(true);
+      expect(
+        findCachedTaskContext(queryClient, computerScope, "epic-a")?.task.epic
+          ?.permission?.role,
+      ).toBe("owner");
+      expect(
+        taskLossFor(
+          useTaskLossRegister.getState(),
+          computerScope.userId,
+          computerScope.hostId,
+          "epic-a",
+        ),
+      ).toBeNull();
+
+      await settleOwnTaskContextResponse(
+        ownAnswer.resolve,
+        ownAnswer.promise,
+        localHomeFoundResponse(),
+      );
+      expect(labelsCanEdit()).toBe(true);
+    });
+
+    it("accepts computer C's grant after an all-host recheck signal", async () => {
+      usePoolOrganizationWithComputerTaskContext();
+      const scope = { hostId: "host-1", userId: "user-1" } as const;
+      act(() =>
+        recordTaskLoss(
+          { hostId: null, userId: scope.userId },
+          ["epic-a"],
+          "recheck",
+        ),
+      );
+      const requestStarted = Promise.withResolvers<void>();
+      const ownAnswer = Promise.withResolvers<GetTaskContextsResponse>();
+      organizationState.onTaskContextRequest = () => requestStarted.resolve();
+      organizationState.loadTaskContext.mockReturnValue(ownAnswer.promise);
+
+      renderMenu(false);
+      await requestStarted.promise;
+      const ownKey = hostQueryKeys.epicTaskContexts(
+        scope.hostId,
+        scope.userId,
+        ["epic-a"],
+      );
+      expect(queryClient.getQueryState(ownKey)?.fetchStatus).toBe("fetching");
+      expect(singleTaskReadLoss(ownKey)?.loss).toBe("recheck");
+
+      await settleOwnTaskContextResponse(
+        ownAnswer.resolve,
+        ownAnswer.promise,
+        localHomeFoundResponse(),
+      );
+
+      expect(
+        taskLossFor(
+          useTaskLossRegister.getState(),
+          scope.userId,
+          scope.hostId,
+          "epic-a",
+        ),
+      ).toEqual(expect.objectContaining({ loss: "recheck", hostId: null }));
+      expect(
+        findCachedTaskContext(queryClient, scope, "epic-a")?.task.epic
+          ?.permission?.role,
+      ).toBe("owner");
+      expect(labelsCanEdit()).toBe(true);
+    });
+
+    it("retries the computer C task-context query when the organization client addresses the pool", async () => {
+      usePoolOrganizationWithComputerTaskContext();
+      const retryStarted = Promise.withResolvers<void>();
+      const recovery = Promise.withResolvers<GetTaskContextsResponse>();
+      organizationState.loadTaskContext
+        .mockRejectedValueOnce(new Error("task context failed"))
+        .mockReturnValueOnce(recovery.promise);
+      const refetchQueries = vi.spyOn(queryClient, "refetchQueries");
+      renderMenu(false);
+
+      const retry = await screen.findByRole("menuitem", {
+        name: /Couldn't load task organization\. Retry/i,
+      });
+      organizationState.onTaskContextRequest = () => retryStarted.resolve();
+      fireEvent.click(retry);
+
+      expect(refetchQueries).toHaveBeenCalledWith({
+        queryKey: hostQueryKeys.epicTaskContexts("host-1", "user-1", [
+          "epic-a",
+        ]),
+        exact: true,
+        type: "active",
+      });
+      await retryStarted.promise;
+      await settleOwnTaskContextResponse(
+        recovery.resolve,
+        recovery.promise,
+        localHomeFoundResponse(),
+      );
+      expect(labelsCanEdit()).toBe(true);
+      refetchQueries.mockRestore();
+    });
 
     it("stands in with nothing while the client has no active host", () => {
       activeHostId.mockReturnValue(null);

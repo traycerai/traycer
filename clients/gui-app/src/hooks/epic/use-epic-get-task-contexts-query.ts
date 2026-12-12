@@ -1,4 +1,6 @@
 import { useMemo } from "react";
+import { singleTaskReadLoss } from "@/lib/cloud-epic-tasks-query/cache";
+import { unansweredLoss } from "@/lib/epics/open-task-pin-reading";
 import type { UseQueryResult } from "@tanstack/react-query";
 import {
   GET_TASK_CONTEXTS_MAX_IDS,
@@ -15,6 +17,7 @@ import { useHostQueries } from "@/hooks/host/use-host-queries";
 import {
   TASK_CONTEXT_TITLE_STALE_TIME_MS,
   foundTaskContextRows,
+  foundForTask,
   taskContextHomeAnswers,
 } from "@/lib/epics/host-task-reads";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
@@ -80,6 +83,8 @@ type CombinedTaskContexts = Omit<EpicTaskContexts, "refetchBatches"> & {
 
 export interface UseEpicGetTaskContextsOptions {
   readonly hostId?: string | null | undefined;
+  /** A menu reopens the addressed task's lookup if a later loss withdrew it. */
+  readonly menu?: "labels" | "pin" | undefined;
   /**
    * Whether this caller may SPEND the account's cloud capability on the batch.
    *
@@ -162,6 +167,18 @@ export function useEpicGetTaskContextsForClient(
     options: {
       enabled: options.enabled && userId !== null && taskIds.length > 0,
       staleTime: TASK_CONTEXT_TITLE_STALE_TIME_MS,
+      refetchOnMount: (query) => {
+        if (options.menu === undefined || taskIds.length !== 1) return true;
+        const { data } = query.state;
+        const loss = unansweredLoss(data, singleTaskReadLoss(query.queryKey));
+        if (loss !== null) return loss.loss === "gone" ? false : "always";
+        if (
+          options.menu === "pin" &&
+          !foundForTask(data?.tasks[taskIds[0]], taskIds[0])
+        )
+          return "always";
+        return true;
+      },
     },
     combine: (results) => combineTaskContextResults(results, requests, hostId),
   });

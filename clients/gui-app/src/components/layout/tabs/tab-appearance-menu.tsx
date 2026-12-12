@@ -1,8 +1,3 @@
-import { unansweredLoss } from "@/lib/epics/open-task-pin-reading";
-import {
-  taskLossFor,
-  useTaskLossRegister,
-} from "@/stores/epics/task-loss-register-store";
 import {
   useOrganization,
   type OrganizationContextValue,
@@ -18,7 +13,10 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { TaskOrganizationMenu } from "@/components/organization/task-organization-menu";
-import { useEpicGetTaskContexts } from "@/hooks/epic/use-epic-get-task-contexts-query";
+import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
+import { useHostClient } from "@/lib/host";
+import { useOwnAnswerWithdrawn } from "@/hooks/epic/use-own-answer-withdrawn";
+import { useEpicGetTaskContextsForClient } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -177,8 +175,9 @@ export function TabColorPicker(props: {
 }
 
 export function TabAppearanceMenu(props: { readonly tab: HeaderTab }) {
-  if (props.tab.kind !== "epic") return null;
-  return <EpicOrganizationMenu tab={props.tab} />;
+  const organization = useOrganization();
+  if (props.tab.kind !== "epic" || organization === null) return null;
+  return <EpicOrganizationMenu tab={props.tab} organization={organization} />;
 }
 /**
  * Every task tab's organization menu, whatever its task's cloud lookup says.
@@ -192,18 +191,20 @@ export function TabAppearanceMenu(props: { readonly tab: HeaderTab }) {
  */
 function EpicOrganizationMenu(props: {
   readonly tab: Extract<HeaderTab, { kind: "epic" }>;
+  readonly organization: OrganizationContextValue;
 }) {
   const epicId = props.tab.epicId;
-  const organization = useOrganization();
+  const { organization } = props;
   const context = useTabTaskContext(epicId, organization);
   const task = context.task;
-  if (organization === null) return null;
   // A lookup that FAILED is worth a retry; one that has not answered yet, or
   // answered local-homed, is not an error and must not displace the menu.
   if (task === undefined && context.error !== null && !context.localHomed)
     return (
       <OrganizationContextRetryMenu
-        organization={organization}
+        client={context.client}
+        hostId={context.hostId}
+        userId={organization.userId}
         taskId={epicId}
         isFetching={context.isFetching}
       />
@@ -241,16 +242,18 @@ function EpicOrganizationMenu(props: {
  */
 function useTabTaskContext(
   epicId: string,
-  organization: OrganizationContextValue | null,
+  organization: OrganizationContextValue,
 ) {
-  const userId = organization?.userId ?? null;
+  const { userId } = organization;
   const queryClient = useQueryClient();
-  const contexts = useEpicGetTaskContexts([epicId], userId, {
-    enabled: organization?.supported ?? false,
+  // The organization may live on the pool while a computer answers this
+  // task. Use the task requester for its evidence, stand-in and retry.
+  const client = useTaskRecordRequester(useHostClient());
+  const hostId = useRequesterHostId(client);
+  const contexts = useEpicGetTaskContextsForClient(client, [epicId], userId, {
+    enabled: organization.supported,
+    menu: "labels",
   });
-  // Only the host this tab's own lookup asks, as the retry item below keys it:
-  // another host's batch can disagree about whether the task is local-homed.
-  const hostId = useRequesterHostId(organization?.client ?? null);
   const withdrawn = useOwnAnswerWithdrawn(userId, hostId, epicId);
   // The strip's batch is another cache entry that can land at any time while
   // the own lookup is pending, so the stand-in is read through the change
@@ -285,6 +288,8 @@ function useTabTaskContext(
     !withdrawn &&
     (answered === undefined || answered.epic?.light?.id === epicId);
   return {
+    client,
+    hostId,
     task: ownAnswerAllowed ? (answered ?? standInTask) : standInTask,
     localHomed:
       (ownAnswerAllowed && contexts.localHomedTaskIds.has(epicId)) ||
@@ -294,48 +299,15 @@ function useTabTaskContext(
   };
 }
 
-/** A chip can revoke editing after the menu settles. A regrant can have
- * identical fields, so observe the dispatch evidence on the cached response
- * while a loss is outstanding, independently of the projected task. */
-function useOwnAnswerWithdrawn(
-  userId: string | null,
-  hostId: string | null,
-  epicId: string,
-): boolean {
-  const queryClient = useQueryClient();
-  const loss = useTaskLossRegister((state) =>
-    taskLossFor(state, userId, hostId, epicId),
-  );
-  const subscribe = useCallback(
-    (notify: () => void) => {
-      if (loss === null || loss.loss === "gone" || userId === null)
-        return () => undefined;
-      return subscribeToTaskContextsCaches(
-        queryClient,
-        { userId, hostId },
-        epicId,
-        notify,
-      );
-    },
-    [loss, userId, hostId, epicId, queryClient],
-  );
-  return useSyncExternalStore(subscribe, () => {
-    if (loss === null || userId === null) return false;
-    const answer = queryClient.getQueryData(
-      hostQueryKeys.epicTaskContexts(hostId, userId, [epicId]),
-    );
-    return unansweredLoss(answer, loss) !== null;
-  });
-}
-
 function OrganizationContextRetryMenu(props: {
-  readonly organization: OrganizationContextValue;
+  readonly client: OrganizationContextValue["client"];
+  readonly hostId: string | null;
+  readonly userId: string | null;
   readonly taskId: string;
   readonly isFetching: boolean;
 }) {
   const queryClient = useQueryClient();
-  const { client, userId } = props.organization;
-  const hostId = useRequesterHostId(client);
+  const { client, userId, hostId } = props;
   return (
     <ContextMenuItem
       disabled={props.isFetching}

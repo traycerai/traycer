@@ -954,6 +954,10 @@ describe("a presentation read still waiting for its first answer when a task is 
     };
   }
 
+  function denied(taskId: string): GetTaskContextsResponse {
+    return { tasks: { [taskId]: { status: "unknown", reason: "denied" } } };
+  }
+
   function titleOf(response: GetTaskContextsResponse): string | undefined {
     const resolution = response.tasks[TASK];
     return isFoundTaskContext(resolution)
@@ -962,18 +966,26 @@ describe("a presentation read still waiting for its first answer when a task is 
   }
 
   it.each([
-    ["every host of the account", null, [HOST_A, HOST_B], []],
-    ["the one host it was learned on", HOST_A, [HOST_A], [HOST_B]],
+    ["tagged", null, [HOST_A, HOST_B], []],
+    ["tagged", HOST_A, [HOST_A], [HOST_B]],
+    ["untagged", null, [HOST_A, HOST_B], []],
+    ["untagged", HOST_A, [HOST_A], [HOST_B]],
   ] as const)(
-    "supersedes it with a new request when access may be lost on %s, and never publishes the answer it replaced",
-    async (_label, scopeHostId, superseded, untouched) => {
+    "supersedes %s reads in scope %s without publishing the replaced answer",
+    async (keyStyle, scopeHostId, superseded, untouched) => {
       const queryClient = new QueryClient();
       const recorder = recordPublications(queryClient);
-      const keyOf = (host: string) => openTaskContextReadKey(host, USER, TASK);
+      const keyOf = (host: string, userId: string, taskId: string) =>
+        keyStyle === "tagged"
+          ? openTaskContextReadKey(host, userId, taskId)
+          : hostQueryKeys.epicTaskContexts(host, userId, [taskId]);
       const reads = new Map(
         [HOST_A, HOST_B].map((host) => [
           host,
-          heldRead<GetTaskContextsResponse>(queryClient, keyOf(host)),
+          heldRead<GetTaskContextsResponse>(
+            queryClient,
+            keyOf(host, USER, TASK),
+          ),
         ]),
       );
       const readFor = (host: typeof HOST_A | typeof HOST_B) => {
@@ -984,11 +996,11 @@ describe("a presentation read still waiting for its first answer when a task is 
       };
       const otherTask = heldRead<GetTaskContextsResponse>(
         queryClient,
-        openTaskContextReadKey(HOST_A, USER, "task-other"),
+        keyOf(HOST_A, USER, "task-other"),
       );
       const otherAccount = heldRead<GetTaskContextsResponse>(
         queryClient,
-        openTaskContextReadKey(HOST_A, "user-other", TASK),
+        keyOf(HOST_A, "user-other", TASK),
       );
       await Promise.all([
         ...[...reads.values()].map((read) => read.sent(1)),
@@ -1002,8 +1014,9 @@ describe("a presentation read still waiting for its first answer when a task is 
         [TASK],
       );
       for (const host of superseded) {
-        // The request sent before the signal is replaced by one sent after.
-        await readFor(host).sent(2);
+        // Recheck dispatches the replacement synchronously. Check that before
+        // waiting on any signals so a missing request fails immediately.
+        expect(readFor(host).asked).toHaveLength(2);
       }
       for (const host of untouched) {
         expect(readFor(host).asked).toHaveLength(1);
@@ -1011,44 +1024,40 @@ describe("a presentation read still waiting for its first answer when a task is 
       expect(otherTask.asked).toHaveLength(1);
       expect(otherAccount.asked).toHaveLength(1);
 
-      // The replaced requests answer late, with a `found`; the new ones answer
-      // with the current one; reads the signal did not concern answer once.
+      // The old owner reply arrives only after access was rechecked; the new
+      // lower-role answer must be the one published for the task.
       for (const host of superseded) {
-        readFor(host).asked[0]?.(foundTitled(TASK, "stale"));
-      }
-      for (const host of superseded) {
-        readFor(host).asked[1]?.(foundTitled(TASK, "current"));
+        readFor(host).asked[0]?.(foundTitled(TASK, "owner-before-recheck"));
+        readFor(host).asked[1]?.(denied(TASK));
       }
       for (const host of untouched) {
         readFor(host).asked[0]?.(foundTitled(TASK, "untouched"));
       }
       otherTask.asked[0]?.(foundTitled("task-other", "other"));
       otherAccount.asked[0]?.(foundTitled(TASK, "theirs"));
-      await recorder.published(
-        openTaskContextReadKey(HOST_A, USER, "task-other"),
-        1,
-      );
-      await recorder.published(
-        openTaskContextReadKey(HOST_A, "user-other", TASK),
-        1,
-      );
+      await recorder.published(keyOf(HOST_A, USER, "task-other"), 1);
+      await recorder.published(keyOf(HOST_A, "user-other", TASK), 1);
       for (const host of superseded) {
-        await recorder.published(keyOf(host), 1);
+        await recorder.published(keyOf(host, USER, TASK), 1);
       }
       for (const host of untouched) {
-        await recorder.published(keyOf(host), 1);
+        await recorder.published(keyOf(host, USER, TASK), 1);
       }
       recorder.unsubscribe();
 
       for (const host of superseded) {
-        expect(titles(recorder, keyOf(host))).toEqual(["current"]);
+        expect(
+          recorder.dataFor<GetTaskContextsResponse>(keyOf(host, USER, TASK)),
+        ).toEqual([denied(TASK)]);
       }
       for (const host of untouched) {
-        expect(titles(recorder, keyOf(host))).toEqual(["untouched"]);
+        expect(titles(recorder, keyOf(host, USER, TASK))).toEqual([
+          "untouched",
+        ]);
       }
-      expect(
-        titles(recorder, openTaskContextReadKey(HOST_A, "user-other", TASK)),
-      ).toEqual(["theirs"]);
+      expect(titles(recorder, keyOf(HOST_A, "user-other", TASK))).toEqual([
+        "theirs",
+      ]);
       for (const read of [...reads.values(), otherTask, otherAccount]) {
         read.stop();
       }

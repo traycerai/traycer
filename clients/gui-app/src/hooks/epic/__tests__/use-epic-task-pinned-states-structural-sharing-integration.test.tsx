@@ -1457,6 +1457,75 @@ describe("a task the account has lost after the pin controls and the list read i
     },
   );
 
+  describe("with task ids recreated inline", () => {
+    useControlledTime();
+
+    it("withdraws only the settled denied task and stays quiet on an unrelated rerender", async () => {
+      signIn(USER_ID);
+      world["epic-a"] = { pinned: true };
+      world["epic-b"] = { pinned: false };
+      const queryClient = newQueryClient();
+      const answered = observeTaskAnswer(queryClient, "epic-a", "found");
+      const view = renderHook(
+        (props: { readonly revision: number }) => {
+          const taskIds = ["epic-a", "epic-b"];
+          const userId = useAuthStore((state) => state.contextMetadata?.userId);
+          return {
+            revision: props.revision,
+            pins: useEpicTaskPinnedStates(taskIds),
+            retry: useRetryUnansweredTaskPinReading(taskIds),
+            list: useHostTaskListRead(HOST_ID, taskIds, userId ?? null),
+          };
+        },
+        { initialProps: { revision: 0 }, wrapper: makeWrapper(queryClient) },
+      );
+      await act(async () => {
+        await answered;
+      });
+      await elapse(0);
+
+      expect(asked()).toEqual([["epic-a", "epic-b"]]);
+      expect(view.result.current.list?.tasks["epic-a"]?.status).toBe("found");
+      expect(view.result.current.pins.get("epic-a")).toMatchObject({
+        pinned: true,
+        pinnedKnown: true,
+      });
+      expect(view.result.current.list?.tasks["epic-b"]?.status).toBe("found");
+      expect(view.result.current.pins.get("epic-b")).toMatchObject({
+        pinned: false,
+        pinnedKnown: true,
+      });
+
+      act(() => {
+        recordTaskLoss(
+          { hostId: HOST_ID, userId: USER_ID },
+          ["epic-a"],
+          "denied",
+        );
+      });
+
+      expect(view.result.current.list?.tasks["epic-a"]).toEqual(DENIED);
+      expect(view.result.current.pins.get("epic-a")).toEqual(WITHDRAWN);
+      expect(view.result.current.list?.tasks["epic-b"]?.status).toBe("found");
+      expect(view.result.current.pins.get("epic-b")).toMatchObject({
+        pinned: false,
+        pinnedKnown: true,
+      });
+
+      view.rerender({ revision: 1 });
+
+      expect(view.result.current.list?.tasks["epic-a"]).toEqual(DENIED);
+      expect(view.result.current.pins.get("epic-a")).toEqual(WITHDRAWN);
+      expect(view.result.current.list?.tasks["epic-b"]?.status).toBe("found");
+      expect(view.result.current.pins.get("epic-b")).toMatchObject({
+        pinned: false,
+        pinnedKnown: true,
+      });
+      expect(queryClient.isFetching()).toBe(0);
+      expect(asked()).toEqual([["epic-a", "epic-b"]]);
+    });
+  });
+
   it("withdraws a task only for the account and host that lost it", async () => {
     const view = await renderRead();
 

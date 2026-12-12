@@ -155,7 +155,7 @@ export function recheckTaskContextAnswers(
         taskId,
       ),
     );
-  // A chip or open-task read still waiting for its first answer holds nothing yet:
+  // A singleton lookup waiting for its first answer holds nothing yet:
   // it is cancelled and read again too, so the answer that counts is sent
   // after the signal (invalidating alone keeps a first read in flight).
   const ownLookups = queryClient.getQueryCache().findAll({
@@ -213,7 +213,7 @@ function singleTaskLookupReadsAny(
   taskIds: ReadonlySet<string>,
 ): boolean {
   const taskId =
-    query.queryKey[5] === OPEN_TASK_READ_TAG
+    query.queryKey.length === 5 || query.queryKey[5] === OPEN_TASK_READ_TAG
       ? singleTaskContextId(query.queryKey)
       : taskReferenceLookupTaskId(query.queryKey);
   return (

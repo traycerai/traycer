@@ -5,7 +5,7 @@ import {
   QueryClientProvider,
   QueryObserver,
 } from "@tanstack/react-query";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import {
   GET_TASK_CONTEXTS_MAX_IDS,
   type GetTaskContextsResponse,
@@ -25,6 +25,10 @@ import {
 } from "@/hooks/epic/use-open-task-context-reads";
 import { hostQueryKeys, queryKeys } from "@/lib/query-keys";
 import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
+import {
+  countedRead,
+  recordPublications,
+} from "@/lib/test-support/held-query-reads";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /** The host the window is on, as the retry hook reads it: moved by the test. */
@@ -994,49 +998,62 @@ describe("useRetryUnansweredTaskPinReading", () => {
     stop();
   });
 
-  it("does not refetch anything once the query already answered the epic", async () => {
-    useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-
-    const answeredKey = openTaskContextReadKey(HOST_ID, USER_ID, "epic-a");
-    let fetches = 0;
-    const observer = new QueryObserver<GetTaskContextsResponse>(queryClient, {
-      queryKey: answeredKey,
-      queryFn: () => {
-        fetches += 1;
-        return Promise.resolve(
-          taskContexts(
-            { first: { status: "found", task: listTaskLight("epic-a", true) } },
-            undefined,
+  it.each([
+    ["task's map key", "epic-a", 0],
+    ["a different map key", "first", 1],
+  ] as const)(
+    "handles a found row under %s with the expected retry behavior",
+    async (_label, resultKey, expectedRefetches) => {
+      useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const answeredKey = openTaskContextReadKey(HOST_ID, USER_ID, "epic-a");
+      const recorder = recordPublications(queryClient);
+      const read = countedRead<GetTaskContextsResponse>(
+        queryClient,
+        answeredKey,
+        (call) =>
+          Promise.resolve(
+            taskContexts(
+              {
+                [call === 1 ? resultKey : "epic-a"]: {
+                  status: "found",
+                  task: listTaskLight("epic-a", true),
+                },
+              },
+              undefined,
+            ),
           ),
-        );
-      },
-    });
-    const stop = observer.subscribe(() => undefined);
-    await waitFor(() => {
-      expect(observer.getCurrentResult().isFetching).toBe(false);
-    });
-    expect(fetches).toBe(1);
+        Infinity,
+      );
+      const { result, unmount } = renderHook(
+        () => useRetryUnansweredTaskPinReading(["epic-a"]),
+        { wrapper: wrapper(queryClient) },
+      );
+      let restoreRefetchSpy = (): void => undefined;
+      try {
+        await read.sent(1);
+        await recorder.published(answeredKey, 1);
+        const refetchQueries = vi.spyOn(queryClient, "refetchQueries");
+        restoreRefetchSpy = () => refetchQueries.mockRestore();
 
-    const { result } = renderHook(
-      () => useRetryUnansweredTaskPinReading(["epic-a"]),
-      {
-        wrapper: wrapper(queryClient),
-      },
-    );
+        act(() => result.current("epic-a"));
+        expect(refetchQueries).toHaveBeenCalledTimes(expectedRefetches);
+        expect(read.fetches()).toBe(1 + expectedRefetches);
 
-    result.current("epic-a");
-
-    // Nothing to refetch - give any stray microtask a chance to land, then
-    // confirm the count never moved.
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(fetches).toBe(1);
-
-    stop();
-  });
+        if (expectedRefetches === 1) {
+          await recorder.published(answeredKey, 2);
+        }
+        expect(read.fetches()).toBe(1 + expectedRefetches);
+      } finally {
+        restoreRefetchSpy();
+        unmount();
+        read.stop();
+        recorder.unsubscribe();
+      }
+    },
+  );
 
   it("is a no-op with no signed-in user id", () => {
     const queryClient = new QueryClient({

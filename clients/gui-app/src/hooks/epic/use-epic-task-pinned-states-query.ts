@@ -11,7 +11,11 @@ import {
   POOL_HOST_ID,
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
-import { isTeamComputer } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { readAppServingDecision } from "@/lib/host/app-serving-decision";
+import {
+  accountWideAnswerer,
+  isTeamComputer,
+} from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   useQueries,
   useQuery,
@@ -21,6 +25,7 @@ import {
 } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { type GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import { useOwnAnswerWithdrawn } from "./use-own-answer-withdrawn";
 import { foundForTask } from "@/lib/epics/host-task-reads";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import {
@@ -49,6 +54,7 @@ import {
   LIST_CLOUD_TASKS_REQUEST,
 } from "@/lib/cloud-epic-tasks-query/query";
 import {
+  getEpicSessionHostId,
   useLocalHomedOpenEpicHostIds,
   useLocalHomedOpenEpicIds,
 } from "@/lib/registries/epic-session-registry";
@@ -175,29 +181,40 @@ export function useComputerTaskPinReading(
   );
   const ids = useMemo(() => [epicId], [epicId]);
   const client = useHostClientForHostId(hostId);
+  const localReading =
+    existingReading?.home === "local" && existingReading.hostId === hostId
+      ? existingReading
+      : null;
+  const localPinKnown = localReading?.pinnedKnown;
   const context = useEpicGetTaskContextsForClient(client, ids, userId, {
     enabled: userId !== null,
+    menu: localPinKnown ? undefined : "pin",
   });
+  const withdrawn = useOwnAnswerWithdrawn(userId, hostId, epicId);
   const host = client?.getActiveHost() ?? null;
-  return host === null
-    ? null
-    : taskPinFromComputerContext(epicId, host, context, existingReading);
+  if (host === null) return null;
+  // A local-session reading belongs to the owning computer independently
+  // of whether this viewer can still see the cloud answer.
+  if (localPinKnown) return localReading;
+  const row = context.tasksById.get(epicId);
+  if (withdrawn || (row !== undefined && row.epic?.light?.id !== epicId)) {
+    return {
+      home: localReading?.home,
+      hostId: host.hostId,
+      pinned: false,
+      pinnedKnown: false,
+    };
+  }
+  return taskPinFromComputerContext(epicId, host, context, localReading);
 }
 
 function taskPinFromComputerContext(
   epicId: string,
   host: HostDirectoryEntry,
   context: EpicTaskContexts,
-  existingReading: TaskPinnedState | null,
+  localReading: TaskPinnedState | null,
 ): TaskPinnedState | null {
   const { hostId } = host;
-  const localReading =
-    existingReading?.home === "local" && existingReading.hostId === hostId
-      ? existingReading
-      : null;
-  // The local-home reading is already addressed to the owning host and
-  // remains available when the cloud verdict is withdrawn.
-  if (localReading?.pinnedKnown === true) return localReading;
   const row = context.tasksById.get(epicId);
   const local = context.localHomedTaskIds.has(epicId);
   const readsViewerPin =
@@ -664,6 +681,19 @@ export function useRetryUnansweredTaskPinReading(
         return;
       }
       if (hostId === null || !idsRef.current.includes(epicId)) return;
+      // The computer menu mounts its own singleton. Only that requester
+      // can answer it, so don't also retry the window's presentation key.
+      const sessionHost = getEpicSessionHostId(epicId);
+      if (
+        sessionHost !== null &&
+        sessionHost !== POOL_HOST_ID &&
+        accountWideAnswerer(
+          "epic.listTasks",
+          null,
+          readAppServingDecision(),
+        ) === "pool"
+      )
+        return;
       const queryKey = openTaskContextReadKey(hostId, userId, epicId);
       const answer =
         queryClient.getQueryData<GetTaskContextsResponse>(queryKey);

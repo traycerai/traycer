@@ -25,9 +25,14 @@ const RETRY_DELAYS_MS = [5_000, 15_000, 45_000, 60_000] as const;
 /** The serving host's current answers for the tasks this list displays. */
 export function useHostTaskListRead(
   hostId: string,
-  taskIds: readonly string[],
+  requestedIds: readonly string[],
   userId: string | null,
 ): TaskListContexts | undefined {
+  // An inline array must not re-project a withdrawn answer on every render.
+  const taskIds = useStableValue(
+    requestedIds,
+    (a, b) => a.length === b.length && a.every((id, index) => id === b[index]),
+  );
   const client = useHostClientForHostId(hostId);
   const queryClient = useQueryClient();
   const {
