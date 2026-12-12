@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import {
   createsLiveGreetings,
   liveGreetingState,
@@ -7,17 +8,33 @@ import {
 
 type Row = Parameters<typeof liveGreetingState>[0]["messages"][number];
 
+function senderOf(agentId: string): Row["agentSenderInfo"] {
+  return { agentId, senderTitle: null, expectReply: false, responseId: null };
+}
+
 const GREETING: Row = {
   id: botGreetingMessageId("chat-1"),
   role: "user",
   runState: null,
+  agentSenderInfo: senderOf(TRAYCER_SYSTEM_SENDER_AGENT_ID),
 };
-const PERSON: Row = { id: "person-1", role: "user", runState: null };
-const ENDED_TURN: Row = { id: "turn-1", role: "assistant", runState: null };
+const PERSON: Row = {
+  id: "person-1",
+  role: "user",
+  runState: null,
+  agentSenderInfo: null,
+};
+const ENDED_TURN: Row = {
+  id: "turn-1",
+  role: "assistant",
+  runState: null,
+  agentSenderInfo: null,
+};
 const RUNNING_TURN: Row = {
   id: "turn-2",
   role: "assistant",
   runState: "running",
+  agentSenderInfo: null,
 };
 
 describe("liveGreetingState", () => {
@@ -42,6 +59,21 @@ describe("liveGreetingState", () => {
   ] as const)("%s reads as %s", (_case, messages, working, expected) => {
     expect(liveGreetingState({ messages, working })).toBe(expected);
   });
+});
+
+describe("a row under the greeting's reserved id", () => {
+  it.each([
+    ["another agent", senderOf("agent-7")],
+    ["no sender", null],
+  ] as const)(
+    "from %s is an ordinary row: the greeting is absent",
+    (_who, sender) => {
+      const forged: Row = { ...GREETING, agentSenderInfo: sender };
+      expect(liveGreetingState({ messages: [forged], working: false })).toBe(
+        "absent",
+      );
+    },
+  );
 });
 
 describe("createsLiveGreetings", () => {

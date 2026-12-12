@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import {
   botGreetingMessageId,
   COURIER_PERSON_RECIPIENT,
@@ -367,7 +368,7 @@ describe("projectCourierTranscript: a new bot's greeting turn", () => {
     failure: null,
     hostTimestamp: null,
   };
-  const NOTICE: MessageSegment = {
+  const UNCHECKED_WARNING: MessageSegment = {
     id: "shell-gate-unchecked:c1",
     kind: "provider_notice",
     status: "completed",
@@ -389,6 +390,12 @@ describe("projectCourierTranscript: a new bot's greeting turn", () => {
         ...makeMessage(0, "user"),
         id: botGreetingMessageId("chat-1"),
         content: "Greet the person.",
+        agentSenderInfo: {
+          agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+          senderTitle: null,
+          expectReply: false,
+          responseId: null,
+        },
       },
       {
         ...makeMessage(1, "assistant"),
@@ -406,8 +413,27 @@ describe("projectCourierTranscript: a new bot's greeting turn", () => {
     ];
   }
 
-  it("drops the greeting row and a greeting turn that carries only an error or a notice, and keeps the same error in a later turn", () => {
-    expect(drawn(greetingChat([FAILED, NOTICE]))).toEqual([
+  it("drops the greeting row and a greeting turn that carries only an error, and keeps the same error in a later turn", () => {
+    expect(drawn(greetingChat([FAILED]))).toEqual([
+      "person: hello",
+      "failed: error",
+    ]);
+  });
+
+  it("keeps the unchecked-command warning of a failed greeting turn and drops its error", () => {
+    expect(drawn(greetingChat([FAILED, UNCHECKED_WARNING]))).toEqual([
+      "shell-gate-unchecked:c1: provider_notice",
+      "person: hello",
+      "failed: error",
+    ]);
+  });
+
+  it("treats a row under the greeting's reserved id that Traycer did not send as an ordinary row, dropping nothing for it", () => {
+    const [greeting, ...rest] = greetingChat([FAILED]);
+
+    expect(drawn([{ ...greeting, agentSenderInfo: null }, ...rest])).toEqual([
+      "person: Greet the person.",
+      "failed: error",
       "person: hello",
       "failed: error",
     ]);

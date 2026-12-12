@@ -51,7 +51,25 @@ describe("a chat's recorded greeting mode", () => {
     expect(store.readChatGreeting("current")?.mode).toBe("live");
   });
 
-  it("markChatGreetingFixed turns a live greeting fixed and nothing turns it live again", async () => {
+  it("keeps the host's answer apart from the mode this device asked for, and reads a missing answer as not known", async () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        state: {
+          byChatId: {
+            old: {
+              taskId: "task-1",
+              script: "bot",
+              mode: "live",
+              at: 1,
+              recordedAt: 2,
+              opensInTabId: null,
+            },
+          },
+        },
+        version: CURRENT_PERSIST_VERSION,
+      }),
+    );
     const store = await loadStore();
     store.recordChatGreeting({
       chatId: "chat-1",
@@ -61,18 +79,23 @@ describe("a chat's recorded greeting mode", () => {
       at: 1,
       opensInTabId: null,
     });
+    expect(store.readChatGreeting("old")?.greetingStarted).toBeNull();
+    expect(store.readChatGreeting("chat-1")?.greetingStarted).toBeNull();
 
-    store.markChatGreetingFixed("chat-1");
-    expect(store.readChatGreeting("chat-1")?.mode).toBe("fixed");
+    store.recordChatGreetingStarted("chat-1", false);
+    expect(store.readChatGreeting("chat-1")).toMatchObject({
+      mode: "live",
+      greetingStarted: false,
+    });
 
-    store.markChatGreetingFixed("chat-1");
-    expect(store.readChatGreeting("chat-1")?.mode).toBe("fixed");
+    store.recordChatGreetingStarted("chat-1", true);
+    expect(store.readChatGreeting("chat-1")?.greetingStarted).toBe(true);
   });
 
-  it("markChatGreetingFixed records nothing for a chat with no greeting", async () => {
+  it("recordChatGreetingStarted records nothing for a chat with no greeting", async () => {
     const store = await loadStore();
 
-    store.markChatGreetingFixed("chat-none");
+    store.recordChatGreetingStarted("chat-none", true);
 
     expect(store.readChatGreeting("chat-none")).toBeNull();
   });
