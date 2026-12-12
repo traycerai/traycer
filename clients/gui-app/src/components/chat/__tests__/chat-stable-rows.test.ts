@@ -43,6 +43,35 @@ function rebuildArray(
 }
 
 describe("computeStableChatTimelineRows", () => {
+  it("treats an attribution-only external sender update as a changed row", () => {
+    const externalMessage: NonNullable<ChatMessage["externalMessage"]> = {
+      sender: { displayName: "Ada", provider: "slack" },
+      replyable: true,
+      late: false,
+    };
+    const original: ChatMessage = {
+      ...makeMessage(0, "user"),
+      externalMessage,
+    };
+    const state = computeStableChatTimelineRows(
+      [original],
+      EMPTY_STABLE_CHAT_TIMELINE_ROWS_STATE,
+    );
+    expect(computeStableChatTimelineRows([{ ...original }], state)).toBe(state);
+
+    const reattributed: ChatMessage = {
+      ...original,
+      externalMessage: {
+        ...externalMessage,
+        sender: { displayName: "Grace", provider: "slack" },
+      },
+    };
+    const next = computeStableChatTimelineRows([reattributed], state);
+
+    expect(next.result[0]).toBe(reattributed);
+    expect(next.result[0]).not.toBe(original);
+  });
+
   it("reuses previous message object references when tracked fields are unchanged, even if the array is rebuilt", () => {
     const first = makeMessage(0, "user");
     const second = makeMessage(1, "assistant");

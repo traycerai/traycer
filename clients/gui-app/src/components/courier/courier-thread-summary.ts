@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { externalSenderName } from "@/components/chat/external-sender-label";
 import {
   courierSegmentTime,
   projectCourierTranscript,
@@ -34,6 +35,22 @@ export function courierThreadSummary(
   })) {
     if (row.role === "user") {
       count += 1;
+      const external = row.externalMessage;
+      if (external !== undefined) {
+        // Admission time, not the vendor clock: the chip's instant is where
+        // the row sits in the thread, and a late event must not rewind it.
+        newest = {
+          author: "external",
+          sender: {
+            userId: "",
+            name: externalSenderName(external.sender),
+            avatarUrl: null,
+          },
+          text: row.content,
+          at: row.createdAt,
+        };
+        continue;
+      }
       // A user row names its sender only when another person wrote it.
       const userId = row.senderUserId;
       newest = {

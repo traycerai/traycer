@@ -471,6 +471,7 @@ function ActivityChildRow(props: ActivityChildRowProps) {
           inputDetail={segment.inputDetail}
           error={segment.error}
           agentMessageSend={segment.agentMessageSend}
+          externalReply={segment.externalReply}
           managedCommand={segment.managedCommand}
           agentMessageReceipt={segment.agentMessageReceipt}
           agentMessageDelivery={segment.agentMessageDelivery}

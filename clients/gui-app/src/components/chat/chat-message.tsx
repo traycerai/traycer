@@ -314,7 +314,11 @@ function ChatMessageImpl(props: ChatMessageProps) {
         messageAlignmentClass(message),
       )}
     >
-      {message.agentSenderInfo === null && !courierSkin ? overline : null}
+      {message.agentSenderInfo === null &&
+      message.externalMessage === undefined &&
+      !courierSkin
+        ? overline
+        : null}
       <UserMessageBody message={message} actions={userActions} />
       {/* Mounted for the row's life, so a change of status - "Sending" to
           "Setting up" - is announced; the visible status above is not a live
