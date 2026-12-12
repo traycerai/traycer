@@ -608,3 +608,126 @@ describe("connector service actions", () => {
     },
   );
 });
+
+const directStartCases = [
+  {
+    provider: "linear",
+    origin: "https://linear.app",
+    foreignOrigin: "https://gitlab.com",
+    url: "https://linear.app/oauth/authorize?state=linear",
+  },
+  {
+    provider: "gitlab",
+    origin: "https://gitlab.com",
+    foreignOrigin: "https://linear.app",
+    url: "https://gitlab.com/oauth/authorize?state=gitlab",
+  },
+  {
+    provider: "jira",
+    origin: "https://auth.atlassian.com",
+    foreignOrigin: "https://identity.pagerduty.com",
+    url: "https://auth.atlassian.com/authorize?state=jira",
+  },
+  {
+    provider: "pagerduty",
+    origin: "https://identity.pagerduty.com",
+    foreignOrigin: "https://auth.atlassian.com",
+    url: "https://identity.pagerduty.com/oauth/authorize?state=pagerduty",
+  },
+  {
+    provider: "discord",
+    origin: "https://discord.com",
+    foreignOrigin: "https://login.microsoftonline.com",
+    url: "https://discord.com/oauth2/authorize?state=discord",
+  },
+  {
+    provider: "teams",
+    origin: "https://login.microsoftonline.com",
+    foreignOrigin: "https://discord.com",
+    url: "https://login.microsoftonline.com/tenant-id/v2.0/adminconsent?state=teams",
+  },
+] as const;
+
+describe("direct connector starts", () => {
+  it.each(directStartCases)(
+    "posts the rendered snapshot to $provider and accepts its pinned origin",
+    async ({ provider, url }) => {
+      const { cloud, requests } = cloudReturning({ url });
+
+      await expect(
+        startConfigurationConnectorInstall(
+          cloud,
+          ENVIRONMENT_ID,
+          provider,
+          serviceSnapshot,
+        ),
+      ).resolves.toEqual({ url });
+
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.method).toBe("POST");
+      expect(requestPath(requests[0]?.url)).toBe(
+        `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/${provider}/start`,
+      );
+      expect(requests[0]?.body).toEqual({
+        actionSnapshot: serviceSnapshot,
+      });
+    },
+  );
+
+  it.each(directStartCases)(
+    "rejects a $provider start URL on another provider's origin",
+    async ({ provider, foreignOrigin }) => {
+      const url = `${foreignOrigin}/oauth/authorize?state=foreign`;
+      const { cloud, requests } = cloudReturning({ url });
+
+      const failure = await startConfigurationConnectorInstall(
+        cloud,
+        ENVIRONMENT_ID,
+        provider,
+        serviceSnapshot,
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+      expect(failure).toBeInstanceOf(EnvironmentCloudError);
+      expect(failure).toMatchObject({
+        kind: "invalid",
+        message: "Couldn't connect. Try again.",
+      });
+      expect(requests).toHaveLength(1);
+      expect(requestPath(requests[0]?.url)).toBe(
+        `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/${provider}/start`,
+      );
+      expect(requests[0]?.body).toEqual({
+        actionSnapshot: serviceSnapshot,
+      });
+    },
+  );
+
+  it.each(directStartCases)(
+    "rejects a hostile origin for $provider",
+    async ({ provider }) => {
+      const { cloud, requests } = cloudReturning({
+        url: "https://oauth.attacker.example/authorize?state=hostile",
+      });
+
+      const failure = await startConfigurationConnectorInstall(
+        cloud,
+        ENVIRONMENT_ID,
+        provider,
+        serviceSnapshot,
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+      expect(failure).toBeInstanceOf(EnvironmentCloudError);
+      expect(failure).toMatchObject({ kind: "invalid" });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.body).toEqual({
+        actionSnapshot: serviceSnapshot,
+      });
+    },
+  );
+});

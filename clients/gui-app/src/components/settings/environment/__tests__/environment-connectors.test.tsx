@@ -24,7 +24,10 @@ import userEvent from "@testing-library/user-event";
 import { notifyManager, queryOptions, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { describe, expect, it, vi } from "vitest";
-import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
+import {
+  CONNECTOR_CATALOGUE,
+  CONNECTOR_SERVICE_ONLY_CATALOGUE,
+} from "@traycer/protocol/environment/connector-catalogue";
 import { HOST_METHOD_POLL_TABLE } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -3166,4 +3169,1048 @@ describe("Guarded catalogue writes from the combined list", () => {
       ).toHaveProperty("disabled", true),
     );
   });
+});
+
+const DIRECT_SERVICE_SNAPSHOT = {
+  tools: {
+    serverId: SELECTED_TOOLS_SERVER_ID,
+    updatedAt: "2026-12-12T09:10:00.000Z",
+  },
+  install: null,
+} as const;
+
+const directRowCases = [
+  {
+    catalogueId: "atlassian",
+    provider: "jira",
+    origin: "https://auth.atlassian.com",
+  },
+  {
+    catalogueId: "linear",
+    provider: "linear",
+    origin: "https://linear.app",
+  },
+] as const;
+
+describe("mapped direct connector starts from an environment row", () => {
+  it.each(directRowCases)(
+    "maps $catalogueId to $provider and sends the rendered action snapshot",
+    async ({ catalogueId, provider, origin }) => {
+      negotiateMethods(ALL_METHODS);
+      openConnectorAuthorization.mockResolvedValue(undefined);
+      const entry = CONNECTOR_CATALOGUE.find(
+        (candidate) => candidate.id === catalogueId,
+      );
+      if (entry === undefined)
+        throw new Error(`${catalogueId} is missing from the catalogue.`);
+      const declaration = declaredServer({
+        serverId: SELECTED_TOOLS_SERVER_ID,
+        name: entry.id,
+        url: entry.url,
+        credential: {
+          kind: "oauth",
+          secretId: null,
+          secretName: null,
+          owned: false,
+        },
+      });
+      const harness = mountSignedInTeamPage(
+        poolSource("editor"),
+        handlers({
+          servers: () => [declaration],
+          hostServers: [],
+        }),
+      );
+      harness.cloudResponses.set(
+        "GET /api/v3/environments/env-a/mcp-servers",
+        () => ({
+          status: 200,
+          text: JSON.stringify({
+            servers: [oauthAuthnServer(declaration, "CONNECTED", true)],
+          }),
+        }),
+      );
+      harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+        status: 200,
+        text: JSON.stringify({
+          connectors: [
+            {
+              catalogueId,
+              tools: {
+                status: "connected",
+                serverId: SELECTED_TOOLS_SERVER_ID,
+              },
+              events: { status: "disconnected", installs: [] },
+              actionSnapshot: DIRECT_SERVICE_SNAPSHOT,
+            },
+          ],
+        }),
+      }));
+      const authorizationUrl = `${origin}/oauth/authorize?state=${provider}`;
+      harness.cloudResponses.set(
+        `POST /api/v3/environments/env-a/connector-installs/${provider}/start`,
+        () => ({
+          status: 200,
+          text: JSON.stringify({ url: authorizationUrl }),
+        }),
+      );
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      const row = (await screen.findAllByRole("listitem")).find((candidate) =>
+        candidate.textContent.includes(entry.name),
+      );
+      if (row === undefined)
+        throw new Error(`${entry.name} catalogue row was not rendered.`);
+      const requestStart = harness.cloudRequests.length;
+      await userEvent.click(
+        within(row).getByRole("button", { name: "Connect" }),
+      );
+
+      await waitFor(() =>
+        expect(openConnectorAuthorization).toHaveBeenCalledWith(
+          authorizationUrl,
+          "auth",
+          null,
+        ),
+      );
+      const writes = authnWritesSince(harness, requestStart);
+      expect(writes.map(({ method, path }) => ({ method, path }))).toEqual([
+        {
+          method: "POST",
+          path: `/api/v3/environments/env-a/connector-installs/${provider}/start`,
+        },
+      ]);
+      expect(writes[0]?.body).toEqual({
+        actionSnapshot: DIRECT_SERVICE_SNAPSHOT,
+      });
+    },
+  );
+
+  it("does not open a Jira authorization URL returned on GitLab's origin", async () => {
+    negotiateMethods(ALL_METHODS);
+    const entry = CONNECTOR_CATALOGUE.find(
+      (candidate) => candidate.id === "atlassian",
+    );
+    if (entry === undefined)
+      throw new Error("Atlassian is missing from the catalogue.");
+    const declaration = declaredServer({
+      serverId: SELECTED_TOOLS_SERVER_ID,
+      name: entry.id,
+      url: entry.url,
+      credential: {
+        kind: "oauth",
+        secretId: null,
+        secretName: null,
+        owned: false,
+      },
+    });
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [declaration], hostServers: [] }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/mcp-servers",
+      () => ({
+        status: 200,
+        text: JSON.stringify({
+          servers: [oauthAuthnServer(declaration, "CONNECTED", true)],
+        }),
+      }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          {
+            catalogueId: "atlassian",
+            tools: {
+              status: "connected",
+              serverId: SELECTED_TOOLS_SERVER_ID,
+            },
+            events: { status: "disconnected", installs: [] },
+            actionSnapshot: DIRECT_SERVICE_SNAPSHOT,
+          },
+        ],
+      }),
+    }));
+    harness.cloudResponses.set(
+      "POST /api/v3/environments/env-a/connector-installs/jira/start",
+      () => ({
+        status: 200,
+        text: JSON.stringify({
+          url: "https://gitlab.com/oauth/authorize?state=wrong-provider",
+        }),
+      }),
+    );
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const row = (await screen.findAllByRole("listitem")).find((candidate) =>
+      candidate.textContent.includes(entry.name),
+    );
+    if (row === undefined)
+      throw new Error("Atlassian catalogue row was not rendered.");
+    const requestStart = harness.cloudRequests.length;
+    await userEvent.click(within(row).getByRole("button", { name: "Connect" }));
+
+    await waitFor(() =>
+      expect(within(row).getByRole("button", { name: "Connect" })).toBeTruthy(),
+    );
+    expect(openConnectorAuthorization).not.toHaveBeenCalled();
+    expect(authnWritesSince(harness, requestStart)).toEqual([
+      {
+        method: "POST",
+        path: "/api/v3/environments/env-a/connector-installs/jira/start",
+        body: { actionSnapshot: DIRECT_SERVICE_SNAPSHOT },
+      },
+    ]);
+  });
+});
+
+const serviceOnlyCases = [
+  {
+    catalogueId: "discord",
+    provider: "discord",
+    origin: "https://discord.com",
+    installKey: "dd0a1111-2222-4333-8444-555566667777",
+  },
+  {
+    catalogueId: "teams",
+    provider: "teams",
+    origin: "https://login.microsoftonline.com",
+    installKey: "ee0a1111-2222-4333-8444-555566667777",
+  },
+] as const;
+
+describe("environment-scoped service-only connector rows", () => {
+  it.each(serviceOnlyCases)(
+    "$catalogueId starts with the rendered empty snapshot and disconnects with the returned install version",
+    async ({ catalogueId, provider, origin, installKey }) => {
+      negotiateMethods(ALL_METHODS);
+      openConnectorAuthorization.mockResolvedValue(undefined);
+      const entry = CONNECTOR_SERVICE_ONLY_CATALOGUE.find(
+        (candidate) => candidate.id === catalogueId,
+      );
+      if (entry === undefined)
+        throw new Error(
+          `${catalogueId} is missing from the service catalogue.`,
+        );
+      const emptySnapshot = { tools: null, install: null } as const;
+      const installedSnapshot = {
+        tools: null,
+        install: {
+          installKey,
+          ownershipGeneration: "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b",
+          credentialRevision: 7,
+        },
+      } as const;
+      let installed = false;
+      const harness = mountSignedInTeamPage(
+        poolSource("editor"),
+        handlers({ servers: () => [], hostServers: [] }),
+      );
+      harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+        status: 200,
+        text: JSON.stringify({
+          connectors: [
+            {
+              catalogueId,
+              tools: null,
+              events: installed
+                ? {
+                    status: "connected",
+                    installs: [
+                      {
+                        id: installKey,
+                        environmentId: "env-a",
+                        provider,
+                        vendorAccountId: null,
+                        vendorAccountLabel: null,
+                        botAddress: null,
+                        status: "connected",
+                        statusReason: null,
+                      },
+                    ],
+                  }
+                : { status: "disconnected", installs: [] },
+              actionSnapshot: installed ? installedSnapshot : emptySnapshot,
+            },
+          ],
+        }),
+      }));
+      const startUrl =
+        provider === "teams"
+          ? `${origin}/tenant-id/v2.0/adminconsent?state=teams`
+          : `${origin}/oauth2/authorize?state=discord`;
+      harness.cloudResponses.set(
+        `POST /api/v3/environments/env-a/connector-installs/${provider}/start`,
+        (request) => {
+          expect(request.body).toEqual({ actionSnapshot: emptySnapshot });
+          installed = true;
+          return { status: 200, text: JSON.stringify({ url: startUrl }) };
+        },
+      );
+      harness.cloudResponses.set(
+        `POST /api/v3/environments/env-a/connector-services/${catalogueId}/disconnect`,
+        (request) => {
+          expect(request.body).toEqual({ actionSnapshot: installedSnapshot });
+          installed = false;
+          return {
+            status: 200,
+            text: JSON.stringify({ status: "disconnected" }),
+          };
+        },
+      );
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      const rowText = await screen.findByText(entry.name, { exact: true });
+      const row = rowText.closest("li");
+      if (row === null)
+        throw new Error(`${entry.name} environment row was not rendered.`);
+      const requestStart = harness.cloudRequests.length;
+      await userEvent.click(
+        within(row).getByRole("button", { name: "Connect" }),
+      );
+
+      await waitFor(() =>
+        expect(openConnectorAuthorization).toHaveBeenCalledWith(
+          startUrl,
+          "auth",
+          null,
+        ),
+      );
+      await waitFor(() =>
+        expect(
+          within(row).getByRole("button", { name: "Disconnect" }),
+        ).toBeTruthy(),
+      );
+      const startWrite = authnWritesSince(harness, requestStart).find(
+        (write) =>
+          write.path ===
+          `/api/v3/environments/env-a/connector-installs/${provider}/start`,
+      );
+      expect(startWrite).toEqual({
+        method: "POST",
+        path: `/api/v3/environments/env-a/connector-installs/${provider}/start`,
+        body: { actionSnapshot: emptySnapshot },
+      });
+      await userEvent.click(
+        within(row).getByRole("button", { name: "Disconnect" }),
+      );
+
+      await waitFor(() =>
+        expect(
+          authnWritesSince(harness, requestStart).some(
+            (write) =>
+              write.path ===
+                `/api/v3/environments/env-a/connector-services/${catalogueId}/disconnect` &&
+              JSON.stringify(write.body) ===
+                JSON.stringify({ actionSnapshot: installedSnapshot }),
+          ),
+        ).toBe(true),
+      );
+      expect(
+        authnWritesSince(harness, requestStart).filter(
+          (write) =>
+            write.path ===
+            `/api/v3/environments/env-a/connector-services/${catalogueId}/disconnect`,
+        ),
+      ).toHaveLength(1);
+      expect(
+        authnWritesSince(harness, requestStart).some((write) =>
+          write.path.endsWith("/mcp-servers"),
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it("hides absent direct-event providers while retaining an independent tools connector", async () => {
+    negotiateMethods(ALL_METHODS);
+    const entry = CONNECTOR_CATALOGUE.find(
+      (candidate) => candidate.id === "github",
+    );
+    if (entry === undefined)
+      throw new Error("GitHub is missing from the catalogue.");
+    const declaration = declaredServer({
+      serverId: SELECTED_TOOLS_SERVER_ID,
+      name: entry.id,
+      url: entry.url,
+      credential: {
+        kind: "oauth",
+        secretId: null,
+        secretName: null,
+        owned: false,
+      },
+    });
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [declaration], hostServers: [] }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/mcp-servers",
+      () => ({
+        status: 200,
+        text: JSON.stringify({
+          servers: [oauthAuthnServer(declaration, "CONNECTED", true)],
+        }),
+      }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          {
+            catalogueId: "github",
+            tools: {
+              status: "connected",
+              serverId: SELECTED_TOOLS_SERVER_ID,
+            },
+            events: null,
+            actionSnapshot: GITHUB_ACTION_SNAPSHOT,
+          },
+        ],
+      }),
+    }));
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", { name: "Remove GitHub" });
+    expect(screen.queryByText("Discord", { exact: true })).toBeNull();
+    expect(screen.queryByText("Teams", { exact: true })).toBeNull();
+    const github = serverRow("GitHub");
+    expect(
+      within(github).getByRole("button", { name: "Disconnect" }),
+    ).toBeTruthy();
+    expect(
+      within(github).getByRole("button", { name: "Remove GitHub" }),
+    ).toBeTruthy();
+    expect(
+      harness.cloudRequests.some(
+        (request) =>
+          request.method === "POST" &&
+          new URL(request.url).pathname.includes(
+            "/connector-installs/discord/start",
+          ),
+      ),
+    ).toBe(false);
+  });
+});
+
+const awaitingApprovalDirectCases = [
+  { catalogueId: "linear", provider: "linear", origin: "https://linear.app" },
+  { catalogueId: "gitlab", provider: "gitlab", origin: "https://gitlab.com" },
+  {
+    catalogueId: "atlassian",
+    provider: "jira",
+    origin: "https://auth.atlassian.com",
+  },
+  {
+    catalogueId: "pagerduty",
+    provider: "pagerduty",
+    origin: "https://identity.pagerduty.com",
+  },
+  {
+    catalogueId: "discord",
+    provider: "discord",
+    origin: "https://discord.com",
+  },
+  {
+    catalogueId: "teams",
+    provider: "teams",
+    origin: "https://login.microsoftonline.com",
+  },
+] as const;
+
+describe("explicit retry of pending direct installs", () => {
+  it.each(awaitingApprovalDirectCases)(
+    "starts $provider again only after a user press, carrying its current rendered version",
+    async ({ catalogueId, provider, origin }) => {
+      negotiateMethods(ALL_METHODS);
+      openConnectorAuthorization.mockResolvedValue(undefined);
+      const entry =
+        CONNECTOR_CATALOGUE.find((candidate) => candidate.id === catalogueId) ??
+        CONNECTOR_SERVICE_ONLY_CATALOGUE.find(
+          (candidate) => candidate.id === catalogueId,
+        );
+      if (entry === undefined)
+        throw new Error(`${catalogueId} is missing from the catalogue.`);
+      const installKey =
+        catalogueId === "discord"
+          ? "dd0a1111-2222-4333-8444-555566667777"
+          : "ee0a1111-2222-4333-8444-555566667777";
+      const serviceOnly = provider === "discord" || provider === "teams";
+      const actionSnapshot = {
+        tools: serviceOnly
+          ? null
+          : {
+              serverId: SELECTED_TOOLS_SERVER_ID,
+              updatedAt: "2026-12-12T09:11:00.000Z",
+            },
+        install: {
+          installKey,
+          ownershipGeneration: "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b",
+          credentialRevision: 8,
+        },
+      } as const;
+      const declaration = declaredServer({
+        serverId: SELECTED_TOOLS_SERVER_ID,
+        name: entry.id,
+        url: "url" in entry ? entry.url : null,
+        credential: {
+          kind: "oauth",
+          secretId: null,
+          secretName: null,
+          owned: false,
+        },
+      });
+      const harness = mountSignedInTeamPage(
+        poolSource("editor"),
+        handlers({
+          servers: () => (serviceOnly ? [] : [declaration]),
+          hostServers: [],
+        }),
+      );
+      harness.cloudResponses.set(
+        "GET /api/v3/environments/env-a/mcp-servers",
+        () => ({
+          status: 200,
+          text: JSON.stringify({
+            servers: serviceOnly
+              ? []
+              : [oauthAuthnServer(declaration, "CONNECTED", true)],
+          }),
+        }),
+      );
+      harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+        status: 200,
+        text: JSON.stringify({
+          connectors: [
+            {
+              catalogueId,
+              tools: serviceOnly
+                ? null
+                : {
+                    status: "connected",
+                    serverId: SELECTED_TOOLS_SERVER_ID,
+                  },
+              events: {
+                status: "awaiting_approval",
+                installs: [
+                  {
+                    id: installKey,
+                    environmentId: "env-a",
+                    provider,
+                    vendorAccountId: null,
+                    vendorAccountLabel: null,
+                    botAddress: null,
+                    status: "awaiting_approval",
+                    statusReason: "approval is still pending",
+                  },
+                ],
+              },
+              actionSnapshot,
+            },
+          ],
+        }),
+      }));
+      const authorizationUrl =
+        provider === "teams"
+          ? `${origin}/tenant-id/v2.0/adminconsent?state=retry`
+          : `${origin}/oauth/authorize?state=retry`;
+      harness.cloudResponses.set(
+        `POST /api/v3/environments/env-a/connector-installs/${provider}/start`,
+        () => ({
+          status: 200,
+          text: JSON.stringify({ url: authorizationUrl }),
+        }),
+      );
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      const rowText = await screen.findByText(entry.name, { exact: true });
+      const row = rowText.closest("li");
+      if (row === null) throw new Error(`${entry.name} row was not rendered.`);
+      expect(within(row).getByRole("button", { name: "Connect" })).toBeTruthy();
+      expect(within(row).queryByText("Connected")).toBeNull();
+      const requestStart = harness.cloudRequests.length;
+      await userEvent.click(
+        within(row).getByRole("button", { name: "Connect" }),
+      );
+
+      await waitFor(() =>
+        expect(openConnectorAuthorization).toHaveBeenCalledWith(
+          authorizationUrl,
+          "auth",
+          null,
+        ),
+      );
+      const starts = authnWritesSince(harness, requestStart).filter(
+        (write) =>
+          write.path ===
+          `/api/v3/environments/env-a/connector-installs/${provider}/start`,
+      );
+      expect(starts).toHaveLength(1);
+      expect(starts[0]?.body).toEqual({ actionSnapshot });
+      expect(
+        authnWritesSince(harness, requestStart).some((write) =>
+          write.path.includes("/mcp-servers/"),
+        ),
+      ).toBe(false);
+    },
+  );
+});
+
+describe("Slack consent for incomplete direct service rows", () => {
+  it("starts combined Slack consent when events are already connected but tools are absent", async () => {
+    negotiateMethods(ALL_METHODS);
+    openConnectorAuthorization.mockResolvedValue(undefined);
+    const installKey = "99999999-9999-4999-8999-999999999999";
+    const snapshot = {
+      tools: null,
+      install: {
+        installKey,
+        ownershipGeneration: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        credentialRevision: 4,
+      },
+    } as const;
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          {
+            catalogueId: "slack",
+            tools: { status: "disconnected", serverId: null },
+            events: {
+              status: "connected",
+              installs: [
+                {
+                  id: installKey,
+                  environmentId: "env-a",
+                  provider: "slack",
+                  vendorAccountId: null,
+                  vendorAccountLabel: null,
+                  botAddress: null,
+                  status: "connected",
+                  statusReason: null,
+                },
+              ],
+            },
+            actionSnapshot: snapshot,
+          },
+        ],
+      }),
+    }));
+    const url = "https://slack.com/oauth/v2/authorize?scope=commands";
+    harness.cloudResponses.set(
+      "POST /api/v3/environments/env-a/connector-installs/slack/start",
+      () => ({ status: 200, text: JSON.stringify({ url }) }),
+    );
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const rowText = await screen.findByText("Slack", { exact: true });
+    const row = rowText.closest("li");
+    if (row === null) throw new Error("Slack row was not rendered.");
+    expect(within(row).getByRole("button", { name: "Connect" })).toBeTruthy();
+    await userEvent.click(within(row).getByRole("button", { name: "Connect" }));
+
+    await waitFor(() =>
+      expect(openConnectorAuthorization).toHaveBeenCalledWith(
+        url,
+        "auth",
+        null,
+      ),
+    );
+    expect(
+      authnWritesSince(harness, 0).filter((write) =>
+        write.path.endsWith("/connector-installs/slack/start"),
+      ),
+    ).toEqual([
+      {
+        method: "POST",
+        path: "/api/v3/environments/env-a/connector-installs/slack/start",
+        body: { actionSnapshot: snapshot },
+      },
+    ]);
+    expect(
+      authnWritesSince(harness, 0).some((write) =>
+        write.path.endsWith("/mcp-servers"),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("Slack with tools only", () => {
+  it("disconnects tools through the MCP endpoint when direct events are hidden", async () => {
+    negotiateMethods(ALL_METHODS);
+    const entry = CONNECTOR_CATALOGUE.find(
+      (candidate) => candidate.id === "slack",
+    );
+    if (entry === undefined)
+      throw new Error("Slack is missing from the catalogue.");
+    const declaration = declaredServer({
+      serverId: SELECTED_TOOLS_SERVER_ID,
+      name: entry.id,
+      url: entry.url,
+      credential: {
+        kind: "oauth",
+        secretId: null,
+        secretName: null,
+        owned: false,
+      },
+    });
+    const actionSnapshot = {
+      tools: {
+        serverId: SELECTED_TOOLS_SERVER_ID,
+        updatedAt: "2026-12-12T09:21:00.000Z",
+      },
+      install: null,
+    } as const;
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [declaration], hostServers: [] }),
+    );
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/mcp-servers",
+      () => ({
+        status: 200,
+        text: JSON.stringify({
+          servers: [oauthAuthnServer(declaration, "CONNECTED", true)],
+        }),
+      }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          {
+            catalogueId: "slack",
+            tools: {
+              status: "connected",
+              serverId: SELECTED_TOOLS_SERVER_ID,
+            },
+            events: null,
+            actionSnapshot,
+          },
+        ],
+      }),
+    }));
+    const disconnectPath = `/api/v3/environments/env-a/mcp-servers/${SELECTED_TOOLS_SERVER_ID}/disconnect`;
+    harness.cloudResponses.set(`POST ${disconnectPath}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        server: oauthAuthnServer(declaration, "DISCONNECTED", false),
+      }),
+    }));
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", { name: "Remove Slack" });
+    const row = serverRow("Slack");
+    await userEvent.click(
+      within(row).getByRole("button", { name: "Disconnect" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        authnWritesSince(harness, 0).filter(
+          (write) => write.path === disconnectPath,
+        ),
+      ).toHaveLength(1),
+    );
+    expect(
+      authnWritesSince(harness, 0).find(
+        (write) => write.path === disconnectPath,
+      )?.body,
+    ).toEqual({ catalogueId: "slack", actionSnapshot });
+    expect(
+      authnWritesSince(harness, 0).some(
+        (write) =>
+          write.path ===
+          "/api/v3/environments/env-a/connector-services/slack/disconnect",
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("direct provider write conflicts", () => {
+  it("refreshes after a Jira start conflict and never resends without another press", async () => {
+    negotiateMethods(ALL_METHODS);
+    openConnectorAuthorization.mockResolvedValue(undefined);
+    const entry = CONNECTOR_CATALOGUE.find(
+      (candidate) => candidate.id === "atlassian",
+    );
+    if (entry === undefined)
+      throw new Error("Atlassian is missing from the catalogue.");
+    const firstSnapshot = {
+      tools: null,
+      install: null,
+    } as const;
+    const freshSnapshot = {
+      tools: null,
+      install: {
+        installKey: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        ownershipGeneration: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+        credentialRevision: 12,
+      },
+    } as const;
+    let refreshed = false;
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [], hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          {
+            catalogueId: "atlassian",
+            tools: null,
+            events: refreshed
+              ? {
+                  status: "awaiting_approval",
+                  installs: [
+                    {
+                      id: freshSnapshot.install.installKey,
+                      environmentId: "env-a",
+                      provider: "jira",
+                      vendorAccountId: null,
+                      vendorAccountLabel: null,
+                      botAddress: null,
+                      status: "awaiting_approval",
+                      statusReason: "approval pending",
+                    },
+                  ],
+                }
+              : { status: "disconnected", installs: [] },
+            actionSnapshot: refreshed ? freshSnapshot : firstSnapshot,
+          },
+        ],
+      }),
+    }));
+    const startPath =
+      "/api/v3/environments/env-a/connector-installs/jira/start";
+    harness.cloudResponses.set(`POST ${startPath}`, () => {
+      const attempts = authnWritesSince(harness, 0).filter(
+        (write) => write.path === startPath,
+      );
+      if (attempts.length === 1) {
+        refreshed = true;
+        return {
+          status: 409,
+          text: JSON.stringify({ code: "revision_conflict" }),
+        };
+      }
+      return {
+        status: 200,
+        text: JSON.stringify({
+          url: "https://auth.atlassian.com/oauth/authorize?state=retry",
+        }),
+      };
+    });
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await screen.findByText(entry.name, { exact: true });
+    const row = serverRow(entry.name);
+    await userEvent.click(within(row).getByRole("button", { name: "Connect" }));
+    await screen.findByText("Couldn't connect. Try again.");
+
+    const writesAfterConflict = authnWritesSince(harness, 0).filter(
+      (write) => write.path === startPath,
+    );
+    expect(writesAfterConflict).toHaveLength(1);
+    expect(writesAfterConflict[0]?.body).toEqual({
+      actionSnapshot: firstSnapshot,
+    });
+    expect(openConnectorAuthorization).not.toHaveBeenCalled();
+
+    await waitFor(() => {
+      expect(
+        within(serverRow(entry.name)).getByRole("button", { name: "Connect" }),
+      ).toBeTruthy();
+    });
+    await userEvent.click(
+      within(serverRow(entry.name)).getByRole("button", { name: "Connect" }),
+    );
+    await waitFor(() =>
+      expect(openConnectorAuthorization).toHaveBeenCalledWith(
+        "https://auth.atlassian.com/oauth/authorize?state=retry",
+        "auth",
+        null,
+      ),
+    );
+
+    const starts = authnWritesSince(harness, 0).filter(
+      (write) => write.path === startPath,
+    );
+    expect(starts).toHaveLength(2);
+    expect(starts.map((write) => write.body)).toEqual([
+      { actionSnapshot: firstSnapshot },
+      { actionSnapshot: freshSnapshot },
+    ]);
+  });
+});
+
+describe("direct provider continuation after tools OAuth", () => {
+  it.each([
+    {
+      label: "matching",
+      selectedServerId: SELECTED_TOOLS_SERVER_ID,
+      expected: true,
+    },
+    {
+      label: "mismatched",
+      selectedServerId: "550e8400-e29b-41d4-a716-446655440001",
+      expected: false,
+    },
+  ])(
+    "uses the fresh Jira row only when the returned tools server still matches ($label)",
+    async ({ selectedServerId, expected }) => {
+      negotiateMethods(ALL_METHODS);
+      connectorHandOver.mockClear();
+      openConnectorAuthorization.mockResolvedValue(undefined);
+      const catalogueEntry = CONNECTOR_CATALOGUE.find(
+        (candidate) => candidate.id === "atlassian",
+      );
+      if (catalogueEntry === undefined)
+        throw new Error("Atlassian is missing from the catalogue.");
+      const declaration = declaredServer({
+        serverId: SELECTED_TOOLS_SERVER_ID,
+        name: catalogueEntry.id,
+        url: catalogueEntry.url,
+        credential: {
+          kind: "oauth",
+          secretId: null,
+          secretName: null,
+          owned: false,
+        },
+      });
+      const firstSnapshot = {
+        tools: {
+          serverId: SELECTED_TOOLS_SERVER_ID,
+          updatedAt: "2026-12-12T09:30:00.000Z",
+        },
+        install: null,
+      } as const;
+      const returnedSnapshot = {
+        tools: {
+          serverId: selectedServerId,
+          updatedAt: "2026-12-12T09:31:00.000Z",
+        },
+        install: null,
+      } as const;
+      let toolsConnected = false;
+      const harness = mountSignedInTeamPage(
+        poolSource("editor"),
+        handlers({ servers: () => [declaration], hostServers: [] }),
+      );
+      harness.cloudResponses.set(
+        "GET /api/v3/environments/env-a/mcp-servers",
+        () => ({
+          status: 200,
+          text: JSON.stringify({
+            servers: [
+              oauthAuthnServer(
+                declaration,
+                toolsConnected ? "CONNECTED" : "DISCONNECTED",
+                toolsConnected,
+              ),
+            ],
+          }),
+        }),
+      );
+      harness.cloudResponses.set("GET " + CONNECTOR_SERVICES_PATH, () => ({
+        status: 200,
+        text: JSON.stringify({
+          connectors: [
+            {
+              catalogueId: "atlassian",
+              tools: {
+                status: toolsConnected ? "connected" : "disconnected",
+                serverId: toolsConnected
+                  ? selectedServerId
+                  : SELECTED_TOOLS_SERVER_ID,
+              },
+              events: { status: "disconnected", installs: [] },
+              actionSnapshot: toolsConnected ? returnedSnapshot : firstSnapshot,
+            },
+          ],
+        }),
+      }));
+      const toolsConnectPath =
+        "/api/v3/environments/env-a/mcp-servers/" +
+        SELECTED_TOOLS_SERVER_ID +
+        "/connect";
+      harness.cloudResponses.set("POST " + toolsConnectPath, () => {
+        toolsConnected = true;
+        return {
+          status: 200,
+          text: JSON.stringify({
+            server: oauthAuthnServer(declaration, "CONNECTING", false),
+            authorizationUrl:
+              "https://auth.atlassian.com/authorize?state=tools",
+          }),
+        };
+      });
+      const directStartPath =
+        "/api/v3/environments/env-a/connector-installs/jira/start";
+      harness.cloudResponses.set("POST " + directStartPath, () => ({
+        status: 200,
+        text: JSON.stringify({
+          url: "https://auth.atlassian.com/oauth/authorize?state=events",
+        }),
+      }));
+
+      render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+      await screen.findByText(catalogueEntry.name, { exact: true });
+      const row = serverRow("Atlassian (Jira, Confluence)");
+      await userEvent.click(
+        within(row).getByRole("button", { name: "Connect" }),
+      );
+
+      await waitFor(() =>
+        expect(openConnectorAuthorization).toHaveBeenCalledWith(
+          "https://auth.atlassian.com/authorize?state=tools",
+          "auth",
+          null,
+        ),
+      );
+      await waitFor(() =>
+        expect(connectorHandOver).toHaveBeenCalledWith("env-a"),
+      );
+
+      if (expected) {
+        await waitFor(() =>
+          expect(
+            authnWritesSince(harness, 0).filter(
+              (write) => write.path === directStartPath,
+            ),
+          ).toHaveLength(1),
+        );
+        expect(
+          authnWritesSince(harness, 0).find(
+            (write) => write.path === directStartPath,
+          )?.body,
+        ).toEqual({ actionSnapshot: returnedSnapshot });
+        expect(openConnectorAuthorization).toHaveBeenCalledWith(
+          "https://auth.atlassian.com/oauth/authorize?state=events",
+          "auth",
+          null,
+        );
+        expect(connectorViewer.id).toBe("team-test-user");
+      } else {
+        await screen.findByText("Couldn't connect. Try again.");
+        expect(
+          authnWritesSince(harness, 0).filter(
+            (write) => write.path === directStartPath,
+          ),
+        ).toHaveLength(0);
+        expect(openConnectorAuthorization).toHaveBeenCalledTimes(1);
+      }
+      expect(
+        authnWritesSince(harness, 0).filter(
+          (write) => write.path === toolsConnectPath,
+        ),
+      ).toHaveLength(1);
+    },
+  );
 });

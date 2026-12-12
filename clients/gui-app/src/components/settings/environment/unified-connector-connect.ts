@@ -168,9 +168,6 @@ export function unifiedConnectStep(
     return { kind: "start", provider: "slack" };
   }
   const provider = directProvider(service);
-  if (provider !== null && service.events?.status === "awaiting_approval") {
-    return { kind: "start", provider };
-  }
   const next = nextAfterTools(service);
   if (service.tools !== null && service.tools.status === "disconnected") {
     return { kind: "tools", serverId: service.tools.serverId, next };
@@ -597,7 +594,11 @@ async function performUnifiedConnect(
       item.tools?.serverId === tools.serverId &&
       item.tools.status === "connected",
   );
-  if (row === undefined || directProvider(row) !== step.next) {
+  if (
+    row === undefined ||
+    row.events?.status !== "disconnected" ||
+    directProvider(row) !== step.next
+  ) {
     await refreshCapturedServices(attempt);
     refuse();
   }

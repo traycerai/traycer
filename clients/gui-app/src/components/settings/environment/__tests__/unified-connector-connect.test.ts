@@ -1237,6 +1237,205 @@ describe("connectUnifiedConnectorService", () => {
     expect(trace.some((line) => line.startsWith("open"))).toBe(false);
   });
 
+  it("does not automatically retry Jira after tools connect when the fresh row is awaiting approval", async () => {
+    const trace: string[] = [];
+    let serviceReads = 0;
+    const awaitingSnapshot: ConnectorServiceActionSnapshot = {
+      tools: {
+        serverId: SERVER_ID,
+        updatedAt: "2026-12-12T00:03:00.000Z",
+      },
+      install: {
+        installKey: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        ownershipGeneration: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+        credentialRevision: 14,
+      },
+    };
+    const awaitingRow = {
+      catalogueId: "atlassian",
+      tools: { status: "connected", serverId: SERVER_ID },
+      events: {
+        status: "awaiting_approval",
+        installs: [
+          {
+            id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            environmentId: ENVIRONMENT_ID,
+            provider: "jira",
+            vendorAccountId: null,
+            vendorAccountLabel: null,
+            botAddress: null,
+            status: "awaiting_approval",
+            statusReason: "approval pending",
+          },
+        ],
+      },
+      actionSnapshot: awaitingSnapshot,
+    };
+    const initialRow = {
+      catalogueId: "atlassian",
+      tools: { status: "disconnected", serverId: SERVER_ID },
+      events: { status: "disconnected", installs: [] },
+      actionSnapshot: SNAPSHOT,
+    };
+    const jiraStartPath =
+      "/api/v3/environments/" +
+      ENVIRONMENT_ID +
+      "/connector-installs/jira/start";
+    const cloud = cloudFor((request) => {
+      const listed = listedOrNull(request);
+      if (listed !== null) return listed;
+      if (request.path === SERVICES_PATH && request.method === "GET") {
+        serviceReads += 1;
+        return {
+          status: 200,
+          body: {
+            connectors: [serviceReads === 1 ? initialRow : awaitingRow],
+          },
+        };
+      }
+      if (request.path === CONNECT_PATH && request.method === "POST") {
+        expect(request.body).toEqual({
+          catalogueId: "atlassian",
+          actionSnapshot: SNAPSHOT,
+        });
+        return {
+          status: 200,
+          body: { server: mcpServer(), authorizationUrl: null },
+        };
+      }
+      if (request.path === jiraStartPath && request.method === "POST") {
+        expect(request.body).toEqual({ actionSnapshot: awaitingSnapshot });
+        return {
+          status: 200,
+          body: {
+            url: "https://auth.atlassian.com/oauth/authorize?state=manual",
+          },
+        };
+      }
+      return { status: 500, body: {} };
+    }, trace);
+    const spies = bindRecordingRuntime(cloud, trace);
+
+    await expect(
+      connectUnifiedConnectorService(
+        renderedInput(
+          "atlassian",
+          SNAPSHOT,
+          () => true,
+          () => true,
+        ),
+      ),
+    ).rejects.toThrow("Couldn't connect. Try again.");
+
+    expect(trace.filter((line) => line.startsWith("POST"))).toEqual([
+      "POST " + CONNECT_PATH,
+    ]);
+    expect(spies.watchReturn).not.toHaveBeenCalled();
+    expect(trace.some((line) => line.startsWith("open "))).toBe(false);
+
+    // The row is still awaiting approval. A new user press may retry it using
+    // that row's current rendered snapshot.
+    await connectUnifiedConnectorService(
+      renderedInput(
+        "atlassian",
+        awaitingSnapshot,
+        () => true,
+        () => true,
+      ),
+    );
+
+    expect(
+      trace.filter((line) => line === "POST " + jiraStartPath),
+    ).toHaveLength(1);
+    expect(trace.filter((line) => line.startsWith("POST"))).toEqual([
+      "POST " + CONNECT_PATH,
+      "POST " + jiraStartPath,
+    ]);
+    expect(trace).toContain(
+      "open https://auth.atlassian.com/oauth/authorize?state=manual",
+    );
+  });
+
+  it("chooses tools before a pending Jira retry when tools are disconnected", async () => {
+    const trace: string[] = [];
+    const pendingSnapshot: ConnectorServiceActionSnapshot = {
+      tools: {
+        serverId: SERVER_ID,
+        updatedAt: "2026-12-12T00:04:00.000Z",
+      },
+      install: {
+        installKey: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        ownershipGeneration: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+        credentialRevision: 14,
+      },
+    };
+    const pendingRow = {
+      catalogueId: "atlassian",
+      tools: { status: "disconnected", serverId: SERVER_ID },
+      events: {
+        status: "awaiting_approval",
+        installs: [
+          {
+            id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            environmentId: ENVIRONMENT_ID,
+            provider: "jira",
+            vendorAccountId: null,
+            vendorAccountLabel: null,
+            botAddress: null,
+            status: "awaiting_approval",
+            statusReason: "approval pending",
+          },
+        ],
+      },
+      actionSnapshot: pendingSnapshot,
+    };
+    const jiraStartPath =
+      "/api/v3/environments/" +
+      ENVIRONMENT_ID +
+      "/connector-installs/jira/start";
+    const cloud = cloudFor((request) => {
+      const listed = listedOrNull(request);
+      if (listed !== null) return listed;
+      if (request.path === SERVICES_PATH && request.method === "GET") {
+        return { status: 200, body: { connectors: [pendingRow] } };
+      }
+      if (request.path === CONNECT_PATH && request.method === "POST") {
+        expect(request.body).toEqual({
+          catalogueId: "atlassian",
+          actionSnapshot: pendingSnapshot,
+        });
+        return {
+          status: 200,
+          body: { server: mcpServer(), authorizationUrl: null },
+        };
+      }
+      if (request.path === jiraStartPath && request.method === "POST") {
+        return {
+          status: 200,
+          body: {
+            url: "https://auth.atlassian.com/oauth/authorize?state=wrong",
+          },
+        };
+      }
+      return { status: 500, body: {} };
+    }, trace);
+    unbind = bindUnifiedConnectorConnectRuntime(() => runtimeFor(cloud, trace));
+
+    await connectUnifiedConnectorService(
+      renderedInput(
+        "atlassian",
+        pendingSnapshot,
+        () => true,
+        () => true,
+      ),
+    );
+
+    expect(trace.filter((line) => line.startsWith("POST"))).toEqual([
+      "POST " + CONNECT_PATH,
+    ]);
+    expect(trace.some((line) => line.startsWith("open "))).toBe(false);
+  });
+
   it("does not refuse the write's own refresh when current ends but lifetime holds", async () => {
     const trace: string[] = [];
     let current = true;
