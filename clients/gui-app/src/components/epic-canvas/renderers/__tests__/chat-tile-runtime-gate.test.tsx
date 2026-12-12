@@ -164,7 +164,6 @@ function session(
     fatalClose: null,
     connectionStatus: "connecting",
     retries: null,
-    reloadStartedAt: null,
     onRetry: vi.fn(),
     ...overrides,
   };
@@ -456,8 +455,16 @@ describe("<ChatTilePreContent />: the calm waits", () => {
       <ChatTilePreContent
         chatId="chat-1"
         testId={TEST_ID}
-        frame={frame}
-        session={session({ reloadStartedAt })}
+        frame={frameFor(
+          {
+            startedAt: reloadStartedAt,
+            attemptsBefore: 0,
+            inheritsStreak: false,
+          },
+          "reachable",
+          vi.fn(),
+        )}
+        session={session({})}
       />,
     );
 

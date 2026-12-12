@@ -2328,6 +2328,8 @@ export interface ChatSessionState {
    * would hand both a redial as a side effect.
    */
   retryFromUser: () => void;
+  /** Reopen an owner proof stream while keeping its cached transcript readable. */
+  retryKeepingTranscript: () => void;
   /**
    * Stops this session's transport waiting out its backoff and re-dials now.
    *
@@ -5588,23 +5590,6 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
     };
 
-    const stopDisplacedRecovery = desktopLandingSends()
-      ? useLandingSendStamps.subscribe(({ view }, previous) => {
-          if (
-            view?.displacedDraftRevision ===
-            previous.view?.displacedDraftRevision
-          )
-            return;
-          queueMicrotask(() => {
-            if (!disposed && get().snapshotLoaded) {
-              restoreDisplacedChatDrafts();
-              restorePendingDraftTakes();
-              reviewResumedDraftTakes();
-            }
-          });
-        })
-      : null;
-
     /**
      * The authoritative-snapshot fold, shared by BOTH lines.
      *
@@ -8579,9 +8564,6 @@ export function createChatSessionStoreWithNotificationDependencies(
         );
       }
     };
-    const unsubscribeSweptObserver = useWorktreeIntentStagingStore.subscribe(
-      observeSweptForLiveConsumers,
-    );
 
     /**
      * Retire a settled action's sweep evidence.
@@ -11920,6 +11902,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     const retryStream = (
       handshake: PoolChatStreamHandshake | undefined,
       background: boolean,
+      keepTranscript: boolean,
     ): void => {
       if (disposed) return;
       const prior = get();
@@ -11939,16 +11922,17 @@ export function createChatSessionStoreWithNotificationDependencies(
         fatalClose: null,
         poolCopyRefusal: null,
         poolStreamHandshake: handshake ?? null,
-        snapshotLoaded: false,
+        snapshotLoaded: keepTranscript && prior.snapshotLoaded,
         poolSnapshotSubscriptionId: null,
         poolChatIdentityMismatch: false,
         // A LATER pre-snapshot wait begins here, and the tile's anchor
         // describes one that already ended. Stamped only when a snapshot
         // had landed: a retry before the first one is still the same wait,
         // whose clock the tile owns (see `preSnapshotReloadStartedAt`).
-        preSnapshotReloadStartedAt: prior.snapshotLoaded
-          ? Date.now()
-          : prior.preSnapshotReloadStartedAt,
+        preSnapshotReloadStartedAt:
+          prior.snapshotLoaded && !keepTranscript
+            ? Date.now()
+            : prior.preSnapshotReloadStartedAt,
       });
       try {
         streamClient = createStreamClient(
@@ -12012,6 +11996,28 @@ export function createChatSessionStoreWithNotificationDependencies(
       memory.accountant.release(BUDGET_PLANE_IDS.chatWindows, holderId);
       throw cause;
     }
+
+    // A failed initial stream build never returns a store or runs dispose.
+    // Subscribe to renderer-wide stores only once that build has succeeded.
+    const unsubscribeSweptObserver = useWorktreeIntentStagingStore.subscribe(
+      observeSweptForLiveConsumers,
+    );
+    const stopDisplacedRecovery = desktopLandingSends()
+      ? useLandingSendStamps.subscribe(({ view }, previous) => {
+          if (
+            view?.displacedDraftRevision ===
+            previous.view?.displacedDraftRevision
+          )
+            return;
+          queueMicrotask(() => {
+            if (!disposed && get().snapshotLoaded) {
+              restoreDisplacedChatDrafts();
+              restorePendingDraftTakes();
+              reviewResumedDraftTakes();
+            }
+          });
+        })
+      : null;
 
     return {
       epicId: options.epicId,
@@ -12217,11 +12223,13 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (options.transportSilentFor?.(SESSION_SILENCE_TIMEOUT_MS) === true) {
           get().wake();
         }
-        retryStream(undefined, false);
+        retryStream(undefined, false, false);
       },
       retry: () =>
-        retryStream(undefined, notificationAttempt?.mayNotify === false),
-      retryPoolStream: (handshake) => retryStream(handshake, true),
+        retryStream(undefined, notificationAttempt?.mayNotify === false, false),
+      retryKeepingTranscript: () =>
+        retryStream(undefined, notificationAttempt?.mayNotify === false, true),
+      retryPoolStream: (handshake) => retryStream(handshake, true, false),
       refreshMissingWorktreePaths: (update) => {
         if (disposed) return;
         // Skip the write (and the re-render) when the on-focus recompute matches

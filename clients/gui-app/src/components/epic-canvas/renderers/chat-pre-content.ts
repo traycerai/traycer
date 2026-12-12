@@ -139,9 +139,16 @@ export interface ChatLoadWait {
 
 /** What `ChatTile` hands both pre-content bodies from above its handle branch. */
 export interface ChatTilePreContentFrame {
-  readonly wait: ChatLoadWait;
+  /** Null until the occurrence has shown a wait. */
+  readonly wait: ChatLoadWait | null;
   /** Begins a new wait at Try again, given the streak's count at the click. */
   readonly restartWait: (attemptsNow: number) => void;
+  /** The reader's peer even before its session has been acquired. */
+  readonly servingHostId?: string;
+  /** Re-requests acquisition when the tile has no session store. */
+  readonly retryAcquisition?: ((beginWait: () => void) => void) | undefined;
+  readonly waitingForRecord?: boolean;
+  readonly originalComputerRetry?: ChatOriginalComputerRetry | null;
   /**
    * The reachability the tile's strip is drawn from. Handed down rather than
    * read again, because `useHostReachability` keeps its starting deadline in
@@ -157,6 +164,20 @@ export interface ChatTilePreContentFrame {
    * chat is not loading, so the body narrates no offline host of its own.
    */
   readonly sandboxFooter: boolean;
+}
+
+export interface ChatOriginalComputerRetry {
+  readonly hostId: string;
+  readonly retryProbe: () => void;
+  readonly attempt: ChatOriginalComputerRetryAttempt | null;
+  readonly setAttempt: (
+    attempt: ChatOriginalComputerRetryAttempt | null,
+  ) => void;
+}
+
+export interface ChatOriginalComputerRetryAttempt {
+  readonly viewer: string;
+  readonly deadline: number;
 }
 
 /**
@@ -279,6 +300,8 @@ export interface ChatPreContentInput {
   readonly chatKind: ChatTitleKind;
   /** `null` while the tile has no session handle: no store, no stream. */
   readonly session: ChatPreContentSession | null;
+  readonly canRetryWithoutHandle?: boolean;
+  readonly waitingForRecord?: boolean;
   readonly lease: HostLeaseSnapshot | null;
   readonly reachabilityStatus: HostReachabilityStatus;
   readonly hostKind: HostReachabilityHostKind;
@@ -467,7 +490,6 @@ export interface ChatPreContentView {
   /** A card for the arms that offer a choice, plain words for a calm wait. */
   readonly layout: "card" | "plain";
   readonly offersHostUpdate: boolean;
-  /** Never without a handle: there is no store to retry. */
   readonly offersTryAgain: boolean;
   /** Only where something failed or ran out of time. */
   readonly offersReport: boolean;
@@ -490,35 +512,9 @@ export function describeChatPreContent(
     case "failed-host-update":
       return failedView(kind, fatalCloseOf(input), hasHandle, input.chatKind);
     case "host-gone":
-      return {
-        kind,
-        headline: tileDeadMessage(deadStateOf(input), "agent", input.hostLabel),
-        detail: hostGoneDetail(axes, input, host),
-        settled: false,
-        spinner: false,
-        layout: "plain",
-        offersHostUpdate: false,
-        offersTryAgain: hasHandle,
-        offersReport: true,
-        code,
-      };
+      return hostGoneView(input, axes, host, code);
     case "taking-too-long":
-      return {
-        kind,
-        headline: input.hostBehindClient
-          ? HOST_UPDATE_SKEW_COPY.title
-          : `This ${chatNoun(input.chatKind)} hasn't loaded yet.`,
-        detail: takingTooLongDetail(axes, input, host),
-        settled: false,
-        // Loading continues underneath, unless the store is closed with
-        // nothing retrying it, or there is no store at all.
-        spinner: hasHandle && axes.evidence !== "stalled-closed",
-        layout: "card",
-        offersHostUpdate: input.hostBehindClient,
-        offersTryAgain: hasHandle,
-        offersReport: true,
-        code,
-      };
+      return stalledView(input, axes, host, code);
     case "waiting-for-host":
       return {
         kind,
@@ -554,6 +550,57 @@ export function describeChatPreContent(
         code,
       };
   }
+}
+
+function hostGoneView(
+  input: ChatPreContentInput,
+  axes: ChatPreContentAxes,
+  host: string,
+  code: string | null,
+): ChatPreContentView {
+  const dead = deadStateOf(input);
+  return {
+    kind: "host-gone",
+    headline: tileDeadMessage(dead, "agent", input.hostLabel),
+    detail: hostGoneDetail(axes, input, host),
+    settled: false,
+    spinner: false,
+    layout: "plain",
+    offersHostUpdate: false,
+    offersTryAgain:
+      input.session !== null ||
+      (input.canRetryWithoutHandle === true &&
+        axes.elapsed === "overdue" &&
+        dead.reason === "offline"),
+    offersReport: true,
+    code,
+  };
+}
+
+function stalledView(
+  input: ChatPreContentInput,
+  axes: ChatPreContentAxes,
+  host: string,
+  code: string | null,
+): ChatPreContentView {
+  const hasHandle = input.session !== null;
+  return {
+    kind: "taking-too-long",
+    headline: input.hostBehindClient
+      ? HOST_UPDATE_SKEW_COPY.title
+      : `This ${chatNoun(input.chatKind)} hasn't loaded yet.`,
+    detail:
+      !hasHandle && input.waitingForRecord === true
+        ? "Waiting for chat information."
+        : takingTooLongDetail(axes, input, host),
+    settled: false,
+    spinner: hasHandle && axes.evidence !== "stalled-closed",
+    layout: "card",
+    offersHostUpdate: input.hostBehindClient,
+    offersTryAgain: hasHandle || input.canRetryWithoutHandle === true,
+    offersReport: true,
+    code,
+  };
 }
 
 /** Arms 1 and 2, worded from the fatal close. */
