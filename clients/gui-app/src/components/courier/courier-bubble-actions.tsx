@@ -46,15 +46,15 @@ const LINE =
   "flex max-w-full min-w-0 shrink-0 items-center gap-2 px-1 text-ui-xs text-muted-foreground";
 
 /**
- * Where the pill sits on its bubble's bottom edge. `centred` straddles the
- * edge: 12px over the bubble, its bottom inset less the 1px the last line's
- * descent reaches into it, and 14px in the gap under it, which reaches 6px
- * into the empty top of a card 8px below. `inside` keeps most of it over the
- * bubble and hangs 7px into that gap, clear of the card but over the bottom
- * of the bubble's last line and its time.
+ * Where the 24px pill sits on its bubble's bottom edge. `centred` straddles
+ * the edge, 12px over the bubble's 13px border and bottom inset, so clear of
+ * its last line, and 12px in the gap under it, over no more than the empty top
+ * of a card 8px below. `inside` keeps most of it over the bubble and hangs 7px
+ * into that gap, clear of the card but over the bottom of the bubble's last
+ * line and its time.
  */
 const EDGE_PLACEMENTS = {
-  centred: "-bottom-3.5",
+  centred: "-bottom-3",
   inside: "-bottom-1.75",
 } as const;
 
@@ -103,7 +103,8 @@ export function CourierBubbleLine(props: {
               OPEN_ON_TAP,
             )
           : cn(
-              "absolute z-10 flex items-center rounded-full border border-input bg-background shadow-xs",
+              // Its outline drawn inside, so the pill is as tall as its buttons.
+              "absolute z-10 flex items-center rounded-full bg-background px-0.5 shadow-xs ring-1 ring-input ring-inset",
               // Clear of the bubble's rounded corner, on its straight edge.
               end ? "right-5" : "left-5",
               EDGE_PLACEMENTS[EDGE_PLACEMENT],
