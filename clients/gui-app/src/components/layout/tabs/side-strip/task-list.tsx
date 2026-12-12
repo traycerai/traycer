@@ -83,7 +83,6 @@ import {
 } from "./task-list-grouping";
 import { FactoryExplainerDialog, TaskListEmptyCard } from "./task-list-empty";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
-import { useMobileStripForm } from "@/components/layout/tabs/mobile-strip-form-context";
 import { TaskListFoldMark, TaskListFoldMarkWords } from "./task-list-row";
 import { TaskListTabItem } from "./task-list-tab-item";
 import { useTaskListRows, type TaskListTabRow } from "./task-list-tab-rows";
@@ -230,18 +229,18 @@ export function TaskList(props: {
   // list is open, so the toggle there only opens it.
   const inDrawer = useTaskListInDrawer();
   const panelShown = !inDrawer && !panelCollapsed;
-  // The phone shell (its drawer, or its expanded strip) opens its task panel
-  // on the task's bots, whichever view it showed last; the desktop column
-  // comes back on the panel it had open.
-  const phoneShell = inDrawer || useMobileStripForm() !== null;
+  // The phone's drawer opens on the task's bots, whichever view it showed
+  // last; the desktop column comes back on the panel it had open. The drawer
+  // is the only place the phone shell draws this list: its strip draws its
+  // own rows (`SideStripRowList`).
   const onTogglePanel = useCallback(() => {
     if (activeTabId === null) return;
-    if (phoneShell && !panelShown && activeEpicId !== null) {
+    if (inDrawer && activeEpicId !== null) {
       showTaskPanel(activeEpicId, "bots", null);
       return;
     }
     useLeftPanelStore.getState().toggleMainCollapsed(activeTabId);
-  }, [activeEpicId, activeTabId, panelShown, phoneShell]);
+  }, [activeEpicId, activeTabId, inDrawer]);
   const handlers = useSideStripHandlers(controller);
   const setScrollerNode = useStripScroller({
     axis: VERTICAL_STRIP_AXIS,
