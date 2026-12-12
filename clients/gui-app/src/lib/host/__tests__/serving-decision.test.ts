@@ -1,4 +1,5 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
+import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { poolHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -13,12 +14,19 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedStreamMethodVersions,
+  resetNegotiatedStreamVersions,
+} from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { CURRENT_TEAM_COMPUTER_METHODS } from "@traycer-clients/shared/test-fixtures/account-wide-manifest";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { queryClient } from "@/lib/query-client";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
-import { readHostServingDecision } from "@/lib/host/serving-decision";
+import {
+  readHostServingDecision,
+  useHostServingDecision,
+} from "@/lib/host/serving-decision";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
@@ -264,5 +272,68 @@ describe("app serving decision uses the cached team binding", () => {
     } finally {
       client.dispose();
     }
+  });
+});
+
+describe("useHostServingDecision across a stream re-handshake", () => {
+  const FEED = "host.notifications.feed.subscribe";
+
+  afterEach(() => {
+    useSelectionAuthorityStore.getState().reset();
+    resetNegotiatedStreamVersions();
+  });
+
+  function mountDecision() {
+    useSelectionAuthorityStore.setState({
+      servingPeer: { kind: "computer", hostId: teamComputer.hostId },
+    });
+    recordNegotiatedStreamMethodVersions(
+      teamComputer.hostId,
+      new Map([[FEED, { major: 1, minor: 9 }]]),
+    );
+    let renders = 0;
+    const hook = renderHook(() => {
+      renders += 1;
+      return useHostServingDecision((hostId) =>
+        hostId === teamComputer.hostId ? teamComputer : null,
+      );
+    });
+    return { hook, renders: () => renders };
+  }
+
+  it("hands back the same decision, with no render, when the same versions are recorded again", () => {
+    const { hook, renders } = mountDecision();
+    const decision = hook.result.current;
+    const rendersBefore = renders();
+
+    act(() => {
+      recordNegotiatedStreamMethodVersions(
+        teamComputer.hostId,
+        new Map([[FEED, { major: 1, minor: 9 }]]),
+      );
+    });
+
+    expect(hook.result.current).toBe(decision);
+    expect(renders()).toBe(rendersBefore);
+    hook.unmount();
+  });
+
+  it("hands back a new decision when a version moves", () => {
+    const { hook } = mountDecision();
+    const decision = hook.result.current;
+
+    act(() => {
+      recordNegotiatedStreamMethodVersions(
+        teamComputer.hostId,
+        new Map([[FEED, { major: 1, minor: 10 }]]),
+      );
+    });
+
+    expect(hook.result.current).not.toBe(decision);
+    expect(hook.result.current.servingPeerStreamMethods?.get(FEED)).toEqual({
+      major: 1,
+      minor: 10,
+    });
+    hook.unmount();
   });
 });
