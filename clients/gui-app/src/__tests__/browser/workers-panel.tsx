@@ -237,13 +237,15 @@ window.__cloudListProbe = {
   refetch: () => {
     void queryClient.invalidateQueries();
   },
-  // A tree with no layout cannot serve a reveal: the request waits.
+  // A hidden tab hides the whole column, scroller included, so the tree has
+  // no layout and a reveal waits; showing it again gives the tree its layout.
   hideTree: (hidden) => {
-    const region = document.querySelector(
-      '[data-testid="epic-chat-tree-region"]',
+    const column = document.querySelector(
+      '[data-testid="epic-sidebar-column"]',
     );
-    if (region instanceof HTMLElement)
-      region.style.display = hidden ? "none" : "";
+    if (column instanceof HTMLElement) {
+      column.style.display = hidden ? "none" : "";
+    }
   },
 };
 
