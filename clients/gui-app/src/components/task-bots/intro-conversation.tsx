@@ -1,4 +1,4 @@
-import { use, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { use, useMemo, useRef, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import {
   COURIER_BOT_OUTLINE,
@@ -19,10 +19,7 @@ import { cn } from "@/lib/utils";
 import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import {
-  markChatGreetingFixed,
-  useChatGreeting,
-} from "@/stores/task-bots/chat-greeting-store";
+import { useChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import { BotMascot } from "./bot-mascot";
 import { chatRow } from "./chat-rows";
 import { FactoryBadge } from "./factory-badge";
@@ -118,13 +115,7 @@ function NewBotWaiting(props: { readonly chatId: string }): ReactNode {
  */
 function NewBotIntro(props: { readonly greeting: NewBotGreeting }): ReactNode {
   const readingWidth = useReadingWidthStyle();
-  const { composerKey, liveGreetingFailed } = props.greeting;
-  // In place of a live greeting that reached the person with nothing: from
-  // now on this chat greets with the fixed greeting, above its first message
-  // too.
-  useEffect(() => {
-    if (liveGreetingFailed) markChatGreetingFixed(composerKey);
-  }, [composerKey, liveGreetingFailed]);
+  const { composerKey } = props.greeting;
   const nameBot = useNameNewBot(composerKey);
   const naming = useRef(false);
   // The choice goes in the box at once and is sent once the bot is named
@@ -173,7 +164,8 @@ export function ChatGreetingHeader(props: {
   const outer = use(ChatTimelineHeaderContext);
   const recorded = useChatGreeting(props.chatId);
   // A live greeting is the bot's own first message; only the fixed one is
-  // drawn above the conversation.
+  // drawn above the conversation, and only in a chat with no greeting row
+  // (`hasMessages` says so for the caller).
   const greeting = recorded?.mode === "fixed" ? recorded : null;
   const script = greeting === null ? null : greeting.script;
   const at = greeting === null ? null : greeting.at;

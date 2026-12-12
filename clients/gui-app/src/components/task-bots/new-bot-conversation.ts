@@ -28,8 +28,6 @@ export interface NewBotGreeting {
   readonly kind: "intro" | "waiting";
   readonly composerKey: string;
   readonly at: number;
-  /** Its live greeting ended with nothing for the person. */
-  readonly liveGreetingFailed: boolean;
 }
 
 /** What the conversation knows of the chat's live greeting and its turn. */
@@ -40,7 +38,7 @@ export interface LiveGreetingView {
 }
 
 export const LiveGreetingContext = createContext<LiveGreetingView>({
-  state: "none",
+  state: "absent",
   working: false,
 });
 
@@ -48,7 +46,9 @@ export const LiveGreetingContext = createContext<LiveGreetingView>({
  * The empty chat below, when it greets: a task's top-level bot drawn as a
  * conversation. `null` for every other empty transcript. A bot whose turn is
  * under way waits for it; a fixed greeting is never followed by a live one,
- * because a live greeting's row is in the chat from its creation.
+ * because a live greeting's row is in the chat from its creation, and an
+ * ended greeting that reached the person with nothing leaves the chat empty,
+ * which shows the fixed greeting.
  */
 export function useNewBotGreeting(): NewBotGreeting | null {
   const skin = useCourierSkin();
@@ -60,14 +60,16 @@ export function useNewBotGreeting(): NewBotGreeting | null {
   );
   const recorded = useChatGreeting(chatId ?? "");
   if (!skin || chatId === null || createdAt === null) return null;
+  // With a greeting row in the chat its transcript alone decides; without
+  // one, a running turn (a brief another bot sent) or a greeting this device
+  // was told started.
   const waiting =
     live.state === "working" ||
-    (live.state === "none" && (live.working || recorded?.mode === "live"));
+    (live.state === "absent" && (live.working || recorded?.mode === "live"));
   return {
     kind: waiting ? "waiting" : "intro",
     composerKey: chatId,
     at: createdAt,
-    liveGreetingFailed: live.state === "ended",
   };
 }
 
@@ -91,7 +93,6 @@ export function useLoadingNewBotGreeting(
     kind: greeting.mode === "live" ? "waiting" : "intro",
     composerKey: chatId,
     at: createdAt,
-    liveGreetingFailed: false,
   };
 }
 

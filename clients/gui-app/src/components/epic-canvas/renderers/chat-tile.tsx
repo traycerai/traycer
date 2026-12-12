@@ -6578,10 +6578,10 @@ export function ChatSessionMessagesSurface(
                     <LiveGreetingContext value={liveGreeting}>
                       <ChatGreetingHeader
                         chatId={props.node.id}
-                        // A live greeting under way or ended with nothing for
-                        // the person leaves the chat empty for the person.
+                        // A chat with a greeting row draws no fixed greeting
+                        // above it: its transcript alone says how it greeted.
                         hasMessages={
-                          liveGreetingStateNow === "none" &&
+                          liveGreetingStateNow === "absent" &&
                           courierHasMessages(
                             props.messages,
                             props.transcriptWindow,

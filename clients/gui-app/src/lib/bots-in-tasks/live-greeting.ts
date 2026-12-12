@@ -84,14 +84,16 @@ export function liveGreetingAsk(
 }
 
 /**
- * Where a top-level bot's live greeting stands, read from its transcript so
- * every device agrees:
- * - `none`: the chat has no greeting turn, or the person has written since.
+ * Where a top-level bot's live greeting stands, read from its transcript
+ * alone, so every device agrees and the create's answer matters only until
+ * the first snapshot:
+ * - `absent`: the chat has no greeting row. What this device recorded decides.
  * - `working`: the greeting is queued or running.
  * - `ended`: it ended and the person has not written. The bots view shows
  *   the fixed greeting only when nothing from it reached them.
+ * - `answered`: the person has written since (a message or an answer).
  */
-export type LiveGreetingState = "none" | "working" | "ended";
+export type LiveGreetingState = "absent" | "working" | "ended" | "answered";
 
 export function liveGreetingState(input: {
   readonly messages: ReadonlyArray<
@@ -104,9 +106,9 @@ export function liveGreetingState(input: {
   const at = messages.findIndex(
     (message) => message.role === "user" && isBotGreetingMessageId(message.id),
   );
-  if (at === -1) return "none";
+  if (at === -1) return "absent";
   const after = messages.slice(at + 1);
-  if (after.some((message) => message.role === "user")) return "none";
+  if (after.some((message) => message.role === "user")) return "answered";
   if (input.working || after.length === 0) return "working";
   return after.every((message) => message.runState === null)
     ? "ended"
