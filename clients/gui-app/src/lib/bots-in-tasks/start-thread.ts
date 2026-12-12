@@ -293,6 +293,7 @@ export function createBotThread(
         anchor === null || anchor.at === null ? null : Math.round(anchor.at),
     },
     liveGreeting: null,
+    unsettled: null,
     // The host gives a thread its bot's folders.
     workspaceMode: null,
     failure: "Couldn't create the thread.",
@@ -441,6 +442,30 @@ export function reportThreadCreateRefusal(
 }
 
 /**
+ * A bot create per task whose outcome was lost (no answer, or a failure that
+ * does not say nothing was written), by its chat id: the next "+" sends it
+ * again rather than a new one.
+ */
+const unsettledBotCreates = new Map<string, string>();
+
+/**
+ * Profile refusals a host answers before it writes anything: a create carrying
+ * a live greeting's settings that meets one is sent again without them, the
+ * way a bot was added before greetings, by a host whose handler predates
+ * dropping them itself.
+ */
+const PRECOMMIT_PROFILE_REFUSALS: ReadonlySet<string> = new Set([
+  "signed-out-by-person",
+  "removed-by-person",
+  "host-left-environment",
+  "profile-account-changed",
+  "PROFILE_NOT_FOUND",
+  "PROFILE_DISABLED",
+  "PROFILE_NOT_READY",
+  "PROFILE_NOT_INHERITED",
+]);
+
+/**
  * New bots this window added, by chat id: their greeting is drawn while their
  * conversation loads. Never read to decide whether a bot is unused.
  */
@@ -482,7 +507,16 @@ export function createTaskBot(taskId: string): boolean {
   });
   if (reused) return true;
   const hostId = handle.hostId;
-  const chatId = uuidv4();
+  // A create whose outcome was lost is sent again under its own id, which the
+  // host answers idempotently, rather than adding a second bot.
+  const unsettledId = unsettledBotCreates.get(taskId) ?? null;
+  // One whose row has arrived was made: it is the task's like any other bot.
+  const chatId =
+    unsettledId === null ||
+    Object.hasOwn(handle.store.getState().chats.byId, unsettledId)
+      ? uuidv4()
+      : unsettledId;
+  unsettledBotCreates.delete(taskId);
   // The bot greets with a turn of its own where its computer can start one;
   // anywhere else, and when no model is known yet, with the fixed greeting.
   const liveGreeting =
@@ -513,9 +547,15 @@ export function createTaskBot(taskId: string): boolean {
     workspaceMode: (client) => taskWorkspaceMode(client, taskId),
     failure: "Couldn't add the bot.",
     failed: () => {
+      unsettledBotCreates.delete(taskId);
       forgetChatGreeting(chatId);
     },
+    // The greeting's record stays, so the bot opens here if its row arrives.
+    unsettled: () => {
+      unsettledBotCreates.set(taskId, chatId);
+    },
     created: (ownerUserId, greetingStarted) => {
+      unsettledBotCreates.delete(taskId);
       recordChatGreetingStarted(chatId, greetingStarted);
       freshBots.add(chatId);
       markChatGreetingOpened(chatId);
@@ -604,6 +644,11 @@ function sendTaskChatCreate(input: {
     | null;
   readonly failure: string;
   readonly failed: () => void;
+  /**
+   * The create's outcome is unknown: no answer, or a failure that does not
+   * say nothing was written. `null` reads it as a failure.
+   */
+  readonly unsettled: (() => void) | null;
   /** `greetingStarted`: the host started the live greeting that was asked for. */
   readonly created: (
     ownerUserId: string | null,
@@ -685,6 +730,18 @@ function sendTaskChatCreate(input: {
         return;
       }
       const hostError = toHostRpcError(error, "epic.createChat");
+      if (
+        input.liveGreeting !== null &&
+        PRECOMMIT_PROFILE_REFUSALS.has(hostError.code)
+      ) {
+        sendTaskChatCreate({ ...input, liveGreeting: null });
+        return;
+      }
+      if (input.unsettled !== null && hostError.code === "RPC_ERROR") {
+        input.unsettled();
+        toastFromHostErrorWithDetail(hostError, input.failure);
+        return;
+      }
       input.failed();
       // The refusals only a thread meets: an older computer, a store with no
       // column for a thread's origin, a task still being updated. Expected,

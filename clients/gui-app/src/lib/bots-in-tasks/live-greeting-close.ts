@@ -1,9 +1,7 @@
-import { getHostBindingSnapshot } from "@/lib/host/runtime";
-import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { isBotGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
-import { appLogger } from "@/lib/logger";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import type { EpicCanvasState } from "@/stores/epics/canvas/types";
-import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
 import { storedGreetingAwaitsPerson } from "./bot-greeting-row";
 
 /**
@@ -34,22 +32,49 @@ export function stopGreetingsOfClosedBots(
   }
 }
 
+/** How long a closed bot's loading session is watched for its greeting. */
+const CLOSED_GREETING_WATCH_MS = 10_000;
+
+/**
+ * Stops bot `chatId`'s greeting turn, and only it: the stop names the
+ * greeting's own turn, which the host refuses for any other turn
+ * (`TURN_MISMATCH`), so a later job or the person's message is never cut.
+ * A session still loading is watched until its snapshot says; one that goes
+ * away first leaves the greeting to its 45 s cap.
+ */
 function stopGreetingOf(taskId: string, chatId: string, hostId: string): void {
   const session = getChatSessionRegistry().peek(taskId, chatId, hostId);
   if (session === null) return;
-  const state = session.store.getState();
-  if (!state.snapshotLoaded) return;
-  if (
-    chatActivityIndicator(state) !== "turn" ||
-    !storedGreetingAwaitsPerson(state.messages)
-  ) {
-    return;
-  }
-  const client = resolveNamedHostClient(getHostBindingSnapshot(), hostId);
-  if (client === null) return;
-  client
-    .request("agent.stop", { epicId: taskId, agentId: chatId, cascade: false })
-    .catch((error: unknown) => {
-      appLogger.error("Couldn't stop a closed bot's greeting", {}, error);
-    });
+  const decided = (): boolean => {
+    const state = session.store.getState();
+    if (!state.snapshotLoaded) return false;
+    if (greetingTurnToStop(state)) state.stopTurn();
+    return true;
+  };
+  if (decided()) return;
+  let unsubscribe: () => void = () => undefined;
+  let timer: number | null = null;
+  const stopWatching = (): void => {
+    unsubscribe();
+    if (timer !== null) window.clearTimeout(timer);
+  };
+  unsubscribe = session.store.subscribe(() => {
+    if (decided()) stopWatching();
+  });
+  timer = window.setTimeout(stopWatching, CLOSED_GREETING_WATCH_MS);
+}
+
+/**
+ * Whether the running turn is the greeting's own and the person has nothing
+ * of theirs in the chat, on its way to it or queued.
+ */
+function greetingTurnToStop(state: ChatSessionState): boolean {
+  const turn = state.activeTurn;
+  return (
+    turn !== null &&
+    isBotGreetingMessageId(turn.userMessageId) &&
+    state.pendingUserMessages.length === 0 &&
+    state.queue.items.length === 0 &&
+    storedGreetingAwaitsPerson(state.messages)
+  );
 }
