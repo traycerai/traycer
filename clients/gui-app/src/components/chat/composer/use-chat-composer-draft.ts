@@ -279,25 +279,18 @@ function shouldSyncDraft(
  * (`chat-composer-focus-request.ts`): the caret goes to the end of the draft,
  * once the editor exists and can hold focus. A frame at a time while it
  * cannot (its tab still coming forward, a menu still closing), until it does
- * or the ask lapses.
+ * or the ask is dropped. Hears only asks for this chat, so no other
+ * composer renders for one.
  */
 function useTakeChatComposerFocusRequest(
   address: ChatDraftAddress,
   editorRef: RefObject<ComposerPromptEditorHandle | null>,
   editorReadyTick: number,
 ): void {
-  const [askCount, setAskCount] = useState(0);
-  useEffect(
-    () =>
-      subscribeChatComposerFocusRequests(() => {
-        setAskCount((count) => count + 1);
-      }),
-    [],
-  );
   useEffect(() => {
-    if (!chatComposerFocusRequested(address)) return;
     let frame = 0;
     const attempt = (): void => {
+      window.cancelAnimationFrame(frame);
       if (!chatComposerFocusRequested(address)) return;
       const editor = editorRef.current;
       if (editor !== null && editor.isReady()) {
@@ -310,8 +303,10 @@ function useTakeChatComposerFocusRequest(
       frame = window.requestAnimationFrame(attempt);
     };
     attempt();
+    const unsubscribe = subscribeChatComposerFocusRequests(address, attempt);
     return () => {
+      unsubscribe();
       window.cancelAnimationFrame(frame);
     };
-  }, [address, askCount, editorReadyTick, editorRef]);
+  }, [address, editorReadyTick, editorRef]);
 }

@@ -9,6 +9,7 @@ import {
 import {
   botTakesMessageNow,
   botTileRef,
+  currentOwnBot,
 } from "@/components/task-bots/message-bot-reach";
 import { requestChatComposerFocus } from "@/lib/composer/chat-composer-focus-request";
 import {
@@ -115,20 +116,25 @@ export function openBotWithDraft(
 }
 
 /**
- * {@link openBotTab}, with `mention` added to the end of the bot's message box,
- * the caret after it and the box focused once it shows: what was typed there
- * stays, and a draft that already ends with the same chip is left as it is.
- * Nothing is sent. Writes and opens nothing, and answers `false`, for a bot
- * whose message box would not take it now ({@link botTakesMessageNow}), such
- * as one that would open as its read-only published copy.
+ * {@link openBotTab}, with `mention` added to the end of the message box of
+ * the task's bot `botId`, the caret after it and the box focused once it
+ * shows: what was typed there stays, and a draft that already ends with the
+ * same chip is left as it is. Nothing is sent. The bot is read as it is now,
+ * so one archived, moved or no longer the person's since it was offered is
+ * not written to. Writes and opens nothing, and answers `false`, for a bot
+ * whose message box would not take it ({@link botTakesMessageNow}), such as
+ * one that would open as its read-only published copy.
  */
 export function openBotWithMention(
   taskId: string,
-  bot: TaskChatRow,
+  botId: string,
   sessionHostId: string,
   mention: JsonContent,
 ): boolean {
-  if (!botTakesMessageNow(taskId, bot, sessionHostId)) return false;
+  const bot = currentOwnBot(taskId, botId);
+  if (bot === null || !botTakesMessageNow(taskId, botId, sessionHostId)) {
+    return false;
+  }
   const address = { epicId: taskId, chatId: bot.id };
   const next = appendMentionToDraftContent(
     readComposerDraftSnapshot(address).content,
