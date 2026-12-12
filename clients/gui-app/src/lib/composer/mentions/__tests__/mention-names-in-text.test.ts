@@ -13,7 +13,9 @@ const LOOKUP: MentionNameLookup = {
         ? "Second helper"
         : epicId === "e1" && chatId === "c3"
           ? "release_helper"
-          : null,
+          : epicId === "e1" && chatId === "c9_"
+            ? "Ends_in_underscore"
+            : null,
   artifactTitle: (epicId, artifactId) =>
     epicId === "e1" && artifactId === "a1" ? "Launch spec" : null,
   taskTitle: (epicId) =>
@@ -41,7 +43,7 @@ describe("mentionNamesInText", () => {
     ["a git commit", "@git:commit:0123456789abcdef", "@0123456"],
     ["the working tree", "@git:working-tree", "@uncommitted changes"],
   ])("reads %s as its name", (_what, token, name) => {
-    expect(mentionNamesInText(token, LOOKUP, null)).toBe(name);
+    expect(mentionNamesInText(token, LOOKUP, "kept")).toBe(name);
   });
 
   it("keeps the text and spacing around each token", () => {
@@ -49,7 +51,7 @@ describe("mentionNamesInText", () => {
       mentionNamesInText(
         "see @chat:e1/c1 and  @git:commit:0123456, ok",
         LOOKUP,
-        null,
+        "kept",
       ),
     ).toBe("see @Release helper and  @0123456, ok");
   });
@@ -61,14 +63,14 @@ describe("mentionNamesInText", () => {
     "@src/app.ts.",
     "@src/a(1)",
   ])("leaves the word %s as written", (text) => {
-    expect(mentionNamesInText(text, LOOKUP, null)).toBe(text);
+    expect(mentionNamesInText(text, LOOKUP, "kept")).toBe(text);
   });
 
   it("returns text without a mention unchanged", () => {
-    expect(mentionNamesInText("nothing here", LOOKUP, null)).toBe(
+    expect(mentionNamesInText("nothing here", LOOKUP, "kept")).toBe(
       "nothing here",
     );
-    expect(mentionNamesInText("write to a@b.com", LOOKUP, null)).toBe(
+    expect(mentionNamesInText("write to a@b.com", LOOKUP, "kept")).toBe(
       "write to a@b.com",
     );
   });
@@ -89,35 +91,33 @@ describe("mentionNamesInText: punctuation after a token", () => {
     ["a known task", "@epic:e1;", "@Launch;"],
     ["a git branch", "@git:branch:release-1.2.", "@release-1.2."],
   ])("keeps %s as text after the name", (_what, text, read) => {
-    expect(mentionNamesInText(text, LOOKUP, null)).toBe(read);
+    expect(mentionNamesInText(text, LOOKUP, "kept")).toBe(read);
   });
 });
 
 describe("mentionNamesInText: outside", () => {
-  const stripMarks = (part: string): string => part.replace(/[*_`~]/g, "");
-
   it("rewrites the text around a name and an unread word, never the name", () => {
     expect(
       mentionNamesInText(
         "**ask** @chat:e1/c3 about @my_file",
         LOOKUP,
-        stripMarks,
+        "dropped",
       ),
-    ).toBe("ask @release_helper about @myfile");
+    ).toBe("ask @release_helper about @my_file");
   });
 
   it("rewrites an unread word's marks, and with no rewrite leaves it as written", () => {
-    expect(mentionNamesInText("**ping @alice**", LOOKUP, stripMarks)).toBe(
+    expect(mentionNamesInText("**ping @alice**", LOOKUP, "dropped")).toBe(
       "ping @alice",
     );
-    expect(mentionNamesInText("**ping @alice**", LOOKUP, null)).toBe(
+    expect(mentionNamesInText("**ping @alice**", LOOKUP, "kept")).toBe(
       "**ping @alice**",
     );
   });
 
   it("takes a git token's closing marks as text", () => {
     expect(
-      mentionNamesInText("**bold** @git:branch:feat/x**", LOOKUP, stripMarks),
+      mentionNamesInText("**bold** @git:branch:feat/x**", LOOKUP, "dropped"),
     ).toBe("bold @feat/x");
   });
 });
@@ -132,7 +132,62 @@ describe("mentionNamesInText: a possessive after a token", () => {
     ],
     ["an unknown chat", "@chat:e2/c9's plan", "@agent's plan"],
   ])("writes %s back after the name", (_what, text, read) => {
-    expect(mentionNamesInText(text, LOOKUP, null)).toBe(read);
+    expect(mentionNamesInText(text, LOOKUP, "kept")).toBe(read);
+  });
+});
+
+describe("mentionNamesInText: a token inside marks and brackets", () => {
+  it.each([
+    ["a bracket", "(@chat:e1/c1)", "(@Release helper)", "(@Release helper)"],
+    ["bold", "**@chat:e1/c1**", "**@Release helper**", "@Release helper"],
+    ["emphasis", "_@chat:e1/c1_", "_@Release helper_", "@Release helper"],
+    [
+      "double underscores",
+      "__ask @chat:e1/c1__",
+      "__ask @Release helper__",
+      "ask @Release helper",
+    ],
+    ["backticks", "`@chat:e1/c1`", "`@Release helper`", "@Release helper"],
+    [
+      "backticks in a bracket",
+      "(`@chat:e1/c1`)",
+      "(`@Release helper`)",
+      "(@Release helper)",
+    ],
+  ])("reads a token in %s", (_what, text, kept, dropped) => {
+    expect(mentionNamesInText(text, LOOKUP, "kept")).toBe(kept);
+    expect(mentionNamesInText(text, LOOKUP, "dropped")).toBe(dropped);
+  });
+
+  it("resolves an id that really ends in an underscore whole", () => {
+    expect(
+      mentionNamesInText(
+        "id ends in underscore @chat:e1/c9_ ok",
+        LOOKUP,
+        "kept",
+      ),
+    ).toBe("id ends in underscore @Ends_in_underscore ok");
+  });
+
+  it.each([
+    [
+      "a path's underscore",
+      "see @src/release_helper.ts",
+      "see @src/release_helper.ts",
+    ],
+    [
+      "a path's underscore in bold",
+      "**see @src/release_helper.ts**",
+      "see @src/release_helper.ts",
+    ],
+    ["a URL's underscore", "see @https://x.com/a_b", "see @https://x.com/a_b"],
+    [
+      "a package name in backticks",
+      "`npm i @my_org/my_pkg`",
+      "npm i @my_org/my_pkg",
+    ],
+  ])("keeps %s when marks are dropped", (_what, text, dropped) => {
+    expect(mentionNamesInText(text, LOOKUP, "dropped")).toBe(dropped);
   });
 });
 
@@ -141,6 +196,10 @@ describe("mentionedEpicIds", () => {
     expect(
       mentionedEpicIds("@chat:e1/c1 @epic:e1 @spec:e2/a1 @src/main.ts"),
     ).toEqual(["e1", "e2"]);
+  });
+
+  it("finds a task whose token sits inside marks", () => {
+    expect(mentionedEpicIds("**@chat:e1/c1**")).toContain("e1");
   });
 
   it("finds a task whose token ends in sentence punctuation", () => {
