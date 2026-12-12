@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 
 // In a bot's conversation every bubble, the person's and the bot's, shows its
 // send time inside it, at the bottom-right. Whether it shares the last line of
@@ -19,6 +19,7 @@ declare global {
 }
 
 interface Box {
+  readonly left: number;
   readonly top: number;
   readonly bottom: number;
   readonly height: number;
@@ -36,6 +37,7 @@ async function boxOf(target: Locator): Promise<Box> {
   const found = await target.boundingBox();
   if (found === null) throw new Error("the element has no box");
   return {
+    left: found.x,
     top: found.y,
     bottom: found.y + found.height,
     height: found.height,
@@ -519,27 +521,35 @@ test.describe("phone 390 wide, times hidden", () => {
   }) => {
     await open(page, "?timestamps=hidden");
     await settledRowHeights(page);
-    await page.getByTestId("chat-messages-scroll").evaluate((node) => {
-      node.scrollTop = 0;
-    });
-    await nextFrames(page, 10);
+    const list = page.getByTestId("chat-messages-scroll");
     const last = page.locator("[data-row-key]").last();
     const reading = page
       .locator("[data-row-key]")
       .filter({ hasText: "Sure, on it." });
+
+    // A reader's own wheel: a script's scrollTop on a list pinned to its end
+    // is taken back by the list's follow latch.
+    const frame = await boxOf(list);
+    await page.mouse.move(frame.left + 100, frame.top + frame.height / 2);
+    await wheelsDelivered(page, [{ deltaX: 0, deltaY: -3000 }], 0);
+    // The last row is out of view, below the list's frame, or unmounted.
+    await expect
+      .poll(async () =>
+        (await last.count()) === 0
+          ? true
+          : (await boxOf(last)).top > frame.bottom,
+      )
+      .toBe(true);
     await expect(reading).toBeVisible();
-    // The last row is out of view, below the list's frame.
-    const frame = await boxOf(page.getByTestId("chat-messages-scroll"));
-    expect(await last.count()).toBeLessThanOrEqual(1);
-    if ((await last.count()) === 1) {
-      expect((await boxOf(last)).top).toBeGreaterThan(frame.bottom);
-    }
     const before = (await boxOf(reading)).top;
 
     await page.evaluate(() => {
       window.__bubbleTime?.accept();
     });
-    await nextFrames(page, 15);
+    await expect(page.getByText("Sending…")).toHaveCount(0);
+    // The row that carried the status may be unmounted: a short window with
+    // nothing to await, in which a release that jumps what is read would show.
+    await nextFrames(page, 5);
 
     expect(Math.abs((await boxOf(reading)).top - before)).toBeLessThanOrEqual(
       1,
