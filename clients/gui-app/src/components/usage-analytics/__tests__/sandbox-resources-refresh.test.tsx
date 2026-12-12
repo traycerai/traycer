@@ -133,7 +133,117 @@ async function advance(ms: number): Promise<void> {
   });
 }
 
+type ResourceWindow =
+  | { readonly kind: "hours"; readonly hours: number }
+  | { readonly kind: "calendar"; readonly days: number };
+
+async function firstRequest(input: {
+  readonly window: ResourceWindow;
+  readonly timezone: string;
+  readonly now: string;
+}): Promise<HostSandboxResourcesRequest> {
+  vi.setSystemTime(new Date(input.now));
+  const handler = vi
+    .fn<
+      (
+        request: HostSandboxResourcesRequest,
+      ) => Promise<HostSandboxResourcesResponse>
+    >()
+    .mockResolvedValue(answer);
+  const { requester, wrapper, settle } = fixture(handler);
+  renderHook(
+    () =>
+      useSandboxResourcesQuery({
+        client: requester,
+        scope: { kind: "owner", owner: { kind: "mine" } },
+        window: input.window,
+        timezone: input.timezone,
+        enabled: true,
+      }),
+    { wrapper },
+  );
+  await settle(1);
+  const call = handler.mock.calls.at(0);
+  if (call === undefined) throw new Error("Expected a resource request");
+  return call[0];
+}
+
 describe("sandbox resource refresh", () => {
+  it("uses Sydney midnight when the runner zone is west of UTC", async () => {
+    const request = await firstRequest({
+      window: { kind: "calendar", days: 1 },
+      timezone: "Australia/Sydney",
+      now: "2025-04-12T13:58:00Z",
+    });
+    expect(request.timezone).toBe("Australia/Sydney");
+    expect(request.fromAtMs).toBe(Date.parse("2025-04-11T14:00:00Z"));
+  });
+  it("uses Los Angeles midnight when the runner zone is east of UTC", async () => {
+    const request = await firstRequest({
+      window: { kind: "calendar", days: 1 },
+      timezone: "America/Los_Angeles",
+      now: "2026-12-12T07:45:00Z",
+    });
+    expect(request.timezone).toBe("America/Los_Angeles");
+    expect(request.fromAtMs).toBe(Date.parse("2026-12-11T08:00:00Z"));
+  });
+  it("uses local midnight six calendar days back across spring-forward", async () => {
+    const request = await firstRequest({
+      window: { kind: "calendar", days: 7 },
+      timezone: "America/New_York",
+      now: "2026-03-10T12:00:00Z",
+    });
+    const start = Date.parse("2026-03-04T05:00:00Z");
+    expect(request.timezone).toBe("America/New_York");
+    expect(request.fromAtMs).toBe(start);
+    expect(request.fromAtMs).not.toBe(
+      Date.parse("2026-03-10T12:00:00Z") - 6 * 86_400_000,
+    );
+  });
+  it("keeps the query timezone paired with the calendar start at the five-minute tick", async () => {
+    vi.setSystemTime(new Date("2025-04-12T13:58:00Z"));
+    const handler = vi
+      .fn<
+        (
+          request: HostSandboxResourcesRequest,
+        ) => Promise<HostSandboxResourcesResponse>
+      >()
+      .mockResolvedValue(answer);
+    const { requester, wrapper, settle } = fixture(handler);
+    renderHook(
+      () =>
+        useSandboxResourcesQuery({
+          client: requester,
+          scope: { kind: "owner", owner: { kind: "mine" } },
+          window: { kind: "calendar", days: 7 },
+          timezone: "Australia/Sydney",
+          enabled: true,
+        }),
+      { wrapper },
+    );
+    await settle(1);
+    expect(handler.mock.calls[0]?.[0]).toMatchObject({
+      timezone: "Australia/Sydney",
+      fromAtMs: Date.parse("2025-04-05T13:00:00Z"),
+    });
+    await advance(300_000);
+    await settle(2);
+    expect(handler.mock.calls[1]?.[0]).toMatchObject({
+      timezone: "Australia/Sydney",
+      fromAtMs: Date.parse("2025-04-06T14:00:00Z"),
+    });
+  });
+  it("keeps hours windows as rolling durations", async () => {
+    const now = Date.parse("2026-12-12T12:00:00Z");
+    const request = await firstRequest({
+      window: { kind: "hours", hours: 36 },
+      timezone: "Asia/Beirut",
+      now: "2026-12-12T12:00:00Z",
+    });
+    expect(request.timezone).toBe("Asia/Beirut");
+    expect(request.fromAtMs).toBe(now - 36 * 3_600_000);
+    expect(request.toAtMs).toBe(now);
+  });
   it.each([
     ["America/Los_Angeles", "2026-12-12T12:00:00Z", "2026-12-06T08:00:00Z"],
     ["Australia/Sydney", "2025-04-12T12:00:00Z", "2025-04-05T13:00:00Z"],
