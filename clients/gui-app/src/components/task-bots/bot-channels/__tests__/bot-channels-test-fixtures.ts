@@ -94,6 +94,12 @@ interface ServerState {
   audienceUpdateFailure: BotConnectorSettingsFailure | null;
   /** Holds the bindings read until it settles. */
   bindingsGate: Promise<void> | null;
+  /** Holds each options read until it settles. */
+  optionsGate: Promise<void> | null;
+  /** When set, the options list has a second page holding these. */
+  moreOptions: Array<{ key: string; label: string }> | null;
+  /** Holds each channels.update until it settles. */
+  channelUpdateGate: Promise<void> | null;
   /** Holds each removal until it settles. */
   removeGate: Promise<void> | null;
   /** How many requests had been received when a removal was answered. */
@@ -124,6 +130,8 @@ class FakeClient implements BotConnectorSettingsClient {
     request: BotConnectorSettingsRequest,
   ) => Promise<BotConnectorSettingsResult>;
   credential = 0;
+  /** The identity the client lives under, when it is not the store's. */
+  identityOverride: string | null = null;
 
   constructor(
     respond: (
@@ -135,16 +143,16 @@ class FakeClient implements BotConnectorSettingsClient {
 
   signIn(): BotConnectorSignIn | null {
     const { status, contextMetadata } = useAuthStore.getState();
-    const identity = contextMetadata?.userId ?? null;
+    const identity = this.identityOverride ?? contextMetadata?.userId ?? null;
     if (status !== "signed-in" || identity === null) return null;
     return { identity, session: signInSession, credential: this.credential };
   }
 
   send(
     request: BotConnectorSettingsRequest,
-    origin: BotConnectorSignIn | null,
+    origin: BotConnectorSignIn,
   ): Promise<BotConnectorSettingsResult> {
-    if (origin !== null && !sameSignIn(this.signIn(), origin)) {
+    if (!sameSignIn(this.signIn(), origin)) {
       return Promise.resolve({ kind: "unauthorized" });
     }
     return this.#respond(request);
@@ -157,6 +165,8 @@ export interface Server {
   readonly client: BotConnectorSettingsClient;
   /** Another client instance for this same server, as a replaced session has. */
   readonly newClient: () => BotConnectorSettingsClient;
+  /** Moves `client`'s live sign-in to another account ahead of the auth store. */
+  readonly moveClientIdentity: (identity: string | null) => void;
 }
 
 /** Slack holds (or retires) the handle the write names, unless told to fail. */
@@ -178,6 +188,36 @@ function answerChannelUpdate(
   return { kind: "ok", answer: { op: "channels.update", channel } };
 }
 
+/** The first page, which points at a second while `moreOptions` holds one. */
+function answerOptions(
+  state: ServerState,
+  secondPage: boolean,
+): BotConnectorSettingsResult {
+  return {
+    kind: "ok",
+    answer: {
+      op: "options.list",
+      page: {
+        options: secondPage ? (state.moreOptions ?? []) : state.options,
+        nextCursor: !secondPage && state.moreOptions !== null ? "page-2" : null,
+      },
+    },
+  };
+}
+
+/** Stores the row at a newer version, unless told to fail. */
+function answerBindingUpdate(
+  state: ServerState,
+  binding: ConnectorBindingWrite,
+): BotConnectorSettingsResult {
+  if (state.bindingUpdateFailure !== null) return state.bindingUpdateFailure;
+  const updated = { ...binding, updatedAt: LATER };
+  state.bindings = state.bindings.map((stored) =>
+    stored.id === updated.id ? updated : stored,
+  );
+  return { kind: "ok", answer: { op: "bindings.update", binding: updated } };
+}
+
 export function createServer(init: Partial<ServerState>): Server {
   const state: ServerState = {
     channels: [DISABLED_SLACK],
@@ -194,6 +234,9 @@ export function createServer(init: Partial<ServerState>): Server {
     audienceFailure: null,
     audienceUpdateFailure: null,
     bindingsGate: null,
+    optionsGate: null,
+    moreOptions: null,
+    channelUpdateGate: null,
     removeGate: null,
     removalAnsweredAt: null,
     ...init,
@@ -218,13 +261,7 @@ export function createServer(init: Partial<ServerState>): Server {
           }
         );
       case "options.list":
-        return {
-          kind: "ok",
-          answer: {
-            op: "options.list",
-            page: { options: state.options, nextCursor: null },
-          },
-        };
+        return answerOptions(state, request.query.cursor !== undefined);
       case "audience.get":
         return (
           state.audienceFailure ?? {
@@ -252,19 +289,8 @@ export function createServer(init: Partial<ServerState>): Server {
           kind: "ok",
           answer: { op: "bindings.create", binding: request.binding },
         };
-      case "bindings.update": {
-        if (state.bindingUpdateFailure !== null) {
-          return state.bindingUpdateFailure;
-        }
-        const updated = { ...request.binding, updatedAt: LATER };
-        state.bindings = state.bindings.map((stored) =>
-          stored.id === updated.id ? updated : stored,
-        );
-        return {
-          kind: "ok",
-          answer: { op: "bindings.update", binding: updated },
-        };
-      }
+      case "bindings.update":
+        return answerBindingUpdate(state, request.binding);
       case "bindings.remove":
         state.bindings = state.bindings.filter(
           (stored) => stored.id !== request.query.bindingId,
@@ -276,8 +302,17 @@ export function createServer(init: Partial<ServerState>): Server {
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> => {
     requests.push(request);
-    if (request.op === "bindings.list" && state.bindingsGate !== null) {
-      await state.bindingsGate;
+    if (request.op === "bindings.list") {
+      // The answer is what the server held when the read was asked.
+      const asked = answer(request);
+      if (state.bindingsGate !== null) await state.bindingsGate;
+      return asked;
+    }
+    if (request.op === "options.list" && state.optionsGate !== null) {
+      await state.optionsGate;
+    }
+    if (request.op === "channels.update" && state.channelUpdateGate !== null) {
+      await state.channelUpdateGate;
     }
     if (request.op === "bindings.remove") {
       if (state.removeGate !== null) await state.removeGate;
@@ -285,11 +320,15 @@ export function createServer(init: Partial<ServerState>): Server {
     }
     return answer(request);
   };
+  const client = new FakeClient(respond);
   return {
     state,
     requests,
-    client: new FakeClient(respond),
+    client,
     newClient: () => new FakeClient(respond),
+    moveClientIdentity: (identity) => {
+      client.identityOverride = identity;
+    },
   };
 }
 

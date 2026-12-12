@@ -21,7 +21,7 @@ import {
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
-  writeSignIn,
+  liveSignIn,
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
@@ -170,6 +170,7 @@ export function useBotChannelsForm(args: {
 }): BotChannelsForm {
   const { bot } = args;
   const viewer = useBotConnectorViewer();
+  const canEdit = mayEdit(args.canEdit, viewer);
   const queryClient = useQueryClient();
   const channels = useBotChannelsQuery(bot);
   const slack = connectedSlack(channels.data);
@@ -210,7 +211,7 @@ export function useBotChannelsForm(args: {
     update: updateLater,
   };
   const writes =
-    args.canEdit && !channels.isError
+    canEdit && !channels.isError
       ? sectionWrites({
           context,
           slack,
@@ -233,7 +234,7 @@ export function useBotChannelsForm(args: {
 
   return {
     bot,
-    canEdit: args.canEdit,
+    canEdit,
     channels,
     slack,
     options,
@@ -284,6 +285,14 @@ export function useBotChannelsForm(args: {
     writes,
     saveBlocked: unread || hasInvalidPick(handle.rename, rows),
   };
+}
+
+/**
+ * Edits wait for a sign-in the client and the signed-in viewer agree on, so
+ * none is made for one account while the other is drawn.
+ */
+function mayEdit(canEdit: boolean, viewer: BotConnectorViewer): boolean {
+  return canEdit && viewer.ready;
 }
 
 /** Names the bot, the viewer and the client's session a draft belongs to. */
@@ -528,11 +537,7 @@ function sectionWrites(args: {
 }
 
 function channelsKey(context: WriteContext): readonly unknown[] {
-  return botConnectorQueryKeys.channels(
-    context.viewer.client,
-    context.viewer.userId,
-    context.bot,
-  );
+  return botConnectorQueryKeys.channels(context.viewer, context.bot);
 }
 
 /** A rename of the live handle; Connect and Disconnect act outside Save. */
@@ -556,7 +561,7 @@ async function writeHandle(
   handle: string,
 ): Promise<boolean> {
   const { viewer, queryClient, bot } = context;
-  const origin = writeSignIn(viewer.client, viewer.signIn);
+  const origin = liveSignIn(viewer.client, viewer.signIn);
   if (origin === null) return false;
   try {
     const answer = await sendBotConnectorCall(
@@ -626,8 +631,8 @@ async function writeAudience(
   read: ConnectorBotAudienceResponse,
 ): Promise<boolean> {
   const { viewer, queryClient, bot } = context;
-  const key = botConnectorQueryKeys.audience(viewer.client, viewer.userId, bot);
-  const origin = writeSignIn(viewer.client, viewer.signIn);
+  const key = botConnectorQueryKeys.audience(viewer, bot);
+  const origin = liveSignIn(viewer.client, viewer.signIn);
   if (origin === null) return false;
   try {
     const answer = await sendBotConnectorCall(
@@ -691,7 +696,7 @@ function channelWrites(
     {
       field: CHANNELS_FIELD,
       write: async () => {
-        const origin = writeSignIn(viewer.client, viewer.signIn);
+        const origin = liveSignIn(viewer.client, viewer.signIn);
         if (origin === null) return false;
         const removed = await Promise.all(
           stored.removals.map((call) => landed(call, origin)),
@@ -700,11 +705,7 @@ function channelWrites(
           later.map((call) => landed(call, origin)),
         );
         await queryClient.invalidateQueries({
-          queryKey: botConnectorQueryKeys.bindings(
-            viewer.client,
-            viewer.userId,
-            bot,
-          ),
+          queryKey: botConnectorQueryKeys.bindings(viewer, bot),
         });
         return [...removed, ...rest].every(Boolean);
       },
@@ -733,7 +734,7 @@ function holdAnswer(
 ): void {
   const { viewer, queryClient, bot } = context;
   queryClient.setQueryData<ReadonlyArray<ConnectorBindingRead>>(
-    botConnectorQueryKeys.bindings(viewer.client, viewer.userId, bot),
+    botConnectorQueryKeys.bindings(viewer, bot),
     (current) => (current === undefined ? current : change(current)),
   );
 }

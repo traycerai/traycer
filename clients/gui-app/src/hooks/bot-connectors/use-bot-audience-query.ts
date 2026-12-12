@@ -7,7 +7,7 @@ import type { ConnectorBotAudienceResponse } from "@traycer/protocol/environment
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   retryBotConnectorRead,
-  sendBotConnectorCall,
+  sendBotConnectorRead,
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
@@ -19,12 +19,12 @@ function botAudienceQueryOptions(
   bot: ConnectorBotKey,
   enabled: boolean,
 ) {
-  const { client, userId } = viewer;
+  const { userId } = viewer;
   return queryOptions<ConnectorBotAudienceResponse>({
-    queryKey: botConnectorQueryKeys.audience(client, userId, bot),
+    queryKey: botConnectorQueryKeys.audience(viewer, bot),
     meta: signInReadMeta(userId, null),
     queryFn: async () =>
-      (await sendBotConnectorCall(client, { op: "audience.get", bot }, null))
+      (await sendBotConnectorRead(viewer, { op: "audience.get", bot }))
         .audience,
     enabled: enabled && viewer.ready,
     retry: retryBotConnectorRead,

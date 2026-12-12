@@ -4,6 +4,7 @@ import type {
   BotConnectorSettingsRequest,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import {
+  liveSignIn,
   useBotConnectorSettingsClient,
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
@@ -43,9 +44,13 @@ const SIGNED_OUT_CLIENT: BotConnectorSettingsClient = {
 export interface BotConnectorViewer {
   readonly client: BotConnectorSettingsClient;
   readonly userId: string | null;
-  /** The client's sign-in as of this render; null while signed out. */
+  /**
+   * The client's sign-in as of this render, while it is `userId`'s; null
+   * while signed out or while the client and the signed-in viewer disagree
+   * (one has moved to another account before the other).
+   */
   readonly signIn: BotConnectorSignIn | null;
-  /** Whether a read may be sent now. */
+  /** Whether a read may be sent, or an edit made, now. */
   readonly ready: boolean;
 }
 
@@ -54,11 +59,14 @@ export function useBotConnectorViewer(): BotConnectorViewer {
   const signedIn = useAuthStore((state) => state.status === "signed-in");
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const live = client ?? SIGNED_OUT_CLIENT;
+  const signIn = live.signIn();
+  const agreed =
+    signedIn && signIn !== null && signIn.identity === userId ? signIn : null;
   return {
     client: live,
     userId,
-    signIn: live.signIn(),
-    ready: client !== null && signedIn && userId !== null,
+    signIn: agreed,
+    ready: client !== null && agreed !== null,
   };
 }
 
@@ -69,16 +77,16 @@ type AnswerFor<Request extends BotConnectorSettingsRequest> = Extract<
 >;
 
 /**
- * Sends one call and answers its `ok` body; any other answer throws a
- * {@link BotConnectorSettingsError}. A write names the sign-in it was made
- * under (`origin`) and is not sent under any other; a read names none.
+ * Sends one call under the sign-in it was started for (`origin`), which it is
+ * never sent outside, and answers its `ok` body; any other answer throws a
+ * {@link BotConnectorSettingsError}.
  */
 export async function sendBotConnectorCall<
   Request extends BotConnectorSettingsRequest,
 >(
   client: BotConnectorSettingsClient,
   request: Request,
-  origin: BotConnectorSignIn | null,
+  origin: BotConnectorSignIn,
 ): Promise<AnswerFor<Request>> {
   const result = await client.send(request, origin);
   if (result.kind !== "ok") throw new BotConnectorSettingsError(result);
@@ -94,4 +102,20 @@ function isAnswerFor<Request extends BotConnectorSettingsRequest>(
   request: Request,
 ): answer is AnswerFor<Request> {
   return answer.op === request.op;
+}
+
+/**
+ * A read for `viewer`, sent only under the session its key names; one asked
+ * after the sign-in moved is refused unsent.
+ */
+export function sendBotConnectorRead<
+  Request extends BotConnectorSettingsRequest,
+>(viewer: BotConnectorViewer, request: Request): Promise<AnswerFor<Request>> {
+  const origin = liveSignIn(viewer.client, viewer.signIn);
+  if (origin === null) {
+    return Promise.reject(
+      new BotConnectorSettingsError({ kind: "unauthorized" }),
+    );
+  }
+  return sendBotConnectorCall(viewer.client, request, origin);
 }

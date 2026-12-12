@@ -10,11 +10,10 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   retryBotConnectorRead,
-  sendBotConnectorCall,
+  sendBotConnectorRead,
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import type { BotConnectorSettingsClient } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { botConnectorQueryKeys } from "@/lib/query-keys";
 
@@ -28,15 +27,15 @@ function slackChannelOptionsQueryOptions(
   bot: ConnectorBotKey,
   installKey: string | null,
 ) {
-  const { client, userId } = viewer;
+  const { userId } = viewer;
   return queryOptions<SlackChannelOptions>({
-    queryKey: botConnectorQueryKeys.options(client, userId, bot, {
+    queryKey: botConnectorQueryKeys.options(viewer, bot, {
       provider: "slack",
       installKey: installKey ?? "",
       scopeKind: "channel",
     }),
     meta: signInReadMeta(userId, null),
-    queryFn: () => readAllChannelPages(client, bot, installKey ?? ""),
+    queryFn: () => readAllChannelPages(viewer, bot, installKey ?? ""),
     enabled: installKey !== null && viewer.ready,
     retry: retryBotConnectorRead,
   });
@@ -56,7 +55,7 @@ export function useSlackChannelOptionsQuery(
 }
 
 async function readAllChannelPages(
-  client: BotConnectorSettingsClient,
+  viewer: BotConnectorViewer,
   bot: ConnectorBotKey,
   installKey: string,
 ): Promise<SlackChannelOptions> {
@@ -71,11 +70,11 @@ async function readAllChannelPages(
       scopeKind: "channel",
     };
     if (cursor !== null) query.cursor = cursor;
-    const answer = await sendBotConnectorCall(
-      client,
-      { op: "options.list", query },
-      null,
-    );
+    // Each page is asked only while the session the key names is current.
+    const answer = await sendBotConnectorRead(viewer, {
+      op: "options.list",
+      query,
+    });
     for (const option of answer.page.options) {
       if (seen.has(option.key)) continue;
       seen.add(option.key);

@@ -26,12 +26,12 @@ export interface BotConnectorSettingsClient {
   /** The sign-in a call would go out under now; null while signed out. */
   signIn(): BotConnectorSignIn | null;
   /**
-   * Sends `request`. With an `origin`, answers `unauthorized` without sending
+   * Sends `request` under `origin`: answers `unauthorized` without sending
    * unless the sign-in is still exactly that one when the call goes out.
    */
   send(
     request: BotConnectorSettingsRequest,
-    origin: BotConnectorSignIn | null,
+    origin: BotConnectorSignIn,
   ): Promise<BotConnectorSettingsResult>;
 }
 
@@ -48,11 +48,11 @@ export function sameSignIn(
 }
 
 /**
- * The sign-in a write starts under: the client's live one, while it is the
- * same person's same session the edit was made in (`drawn`); null otherwise.
- * A refreshed token is the same session; another sign-in is not.
+ * The sign-in a call starts under: the client's live one, while it is the
+ * same person's same session the surface was drawn for (`drawn`); null
+ * otherwise. A refreshed token is the same session; another sign-in is not.
  */
-export function writeSignIn(
+export function liveSignIn(
   client: BotConnectorSettingsClient,
   drawn: BotConnectorSignIn | null,
 ): BotConnectorSignIn | null {
@@ -104,11 +104,11 @@ class SessionBotConnectorSettingsClient implements BotConnectorSettingsClient {
 
   send(
     request: BotConnectorSettingsRequest,
-    origin: BotConnectorSignIn | null,
+    origin: BotConnectorSignIn,
   ): Promise<BotConnectorSettingsResult> {
     // The bearer is read synchronously below, so this check and the call's
     // credential belong to the same sign-in.
-    if (origin !== null && !sameSignIn(this.signIn(), origin)) {
+    if (!sameSignIn(this.signIn(), origin)) {
       return Promise.resolve({ kind: "unauthorized" });
     }
     return this.#auth.botConnectorSettings(request);
