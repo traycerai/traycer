@@ -882,6 +882,41 @@ describe("requestCooperativeShutdown", () => {
     expect(legacyRequest.onWirePayload).not.toHaveProperty("restartCause");
   });
 
+  it("names its own process on the claim and strips it when downgraded to a 1.2 host", async () => {
+    MOCKS.readHostPidMetadata.mockResolvedValue(LIVE_METADATA);
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: LIVE_METADATA,
+    });
+    MOCKS.isProcessAlive.mockReturnValue(true);
+    MOCKS.callHostRpcAtEndpoint.mockResolvedValue({ denied: "busy" });
+
+    await requestCooperativeShutdownReporting(
+      "production",
+      "stop",
+      "shutdown",
+      null,
+    );
+
+    const claim = MOCKS.callHostRpcAtEndpoint.mock.calls[0];
+    expect(claim).toEqual([
+      "lifecycle.claimShutdown",
+      expect.objectContaining({ callerPid: process.pid }),
+      expect.objectContaining({ hostId: LIVE_METADATA.hostId }),
+    ]);
+    const legacyRequest = prepareRequestPayload(
+      hostRpcRegistry["lifecycle.claimShutdown"],
+      { major: 1, minor: 3 },
+      { major: 1, minor: 2 },
+      claim[1],
+      "caller-claim-request",
+      "lifecycle.claimShutdown",
+    );
+    expect(legacyRequest.onWireVersion).toEqual({ major: 1, minor: 2 });
+    expect(legacyRequest.onWirePayload).toMatchObject({ intent: "shutdown" });
+    expect(legacyRequest.onWirePayload).not.toHaveProperty("callerPid");
+  });
+
   it("gives recovery guidance before an exact update can address an unstamped released host", async () => {
     MOCKS.readHostPidMetadata.mockResolvedValue({
       ...LIVE_METADATA,

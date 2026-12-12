@@ -207,41 +207,66 @@ describe("probeHostActivity", () => {
 });
 
 describe("probeHostActivityBusy", () => {
+  it.each([
+    [4242, "http://127.0.0.1:43210/activity?callerPid=4242"],
+    [null, "http://127.0.0.1:43210/activity"],
+  ])("asks for caller pid %s at %s", async (callerPid, url) => {
+    const fetchMock = stubFetchAnswering(jsonResponse(200, { busy: false }));
+
+    await probeHostActivityBusy(WEBSOCKET_URL, callerPid);
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(url);
+  });
+
   it("is false for an explicit busy:false", async () => {
     stubFetchAnswering(jsonResponse(200, { busy: false }));
 
-    await expect(probeHostActivityBusy(WEBSOCKET_URL)).resolves.toBe(false);
+    await expect(probeHostActivityBusy(WEBSOCKET_URL, null)).resolves.toBe(
+      false,
+    );
   });
 
   it("is not changed by a terminalsInUse key beside busy:false", async () => {
     stubFetchAnswering(jsonResponse(200, { busy: false, terminalsInUse: 5 }));
 
-    await expect(probeHostActivityBusy(WEBSOCKET_URL)).resolves.toBe(false);
+    await expect(probeHostActivityBusy(WEBSOCKET_URL, null)).resolves.toBe(
+      false,
+    );
   });
 
   it("is true for busy:true, with or without a terminal count", async () => {
     stubFetchAnswering(jsonResponse(200, { busy: true }));
-    await expect(probeHostActivityBusy(WEBSOCKET_URL)).resolves.toBe(true);
+    await expect(probeHostActivityBusy(WEBSOCKET_URL, null)).resolves.toBe(
+      true,
+    );
 
     stubFetchAnswering(jsonResponse(200, { busy: true, terminalsInUse: 0 }));
-    await expect(probeHostActivityBusy(WEBSOCKET_URL)).resolves.toBe(true);
+    await expect(probeHostActivityBusy(WEBSOCKET_URL, null)).resolves.toBe(
+      true,
+    );
   });
 
   it("is true when the body has no boolean busy", async () => {
     stubFetchAnswering(jsonResponse(200, { terminalsInUse: 0 }));
 
-    await expect(probeHostActivityBusy(WEBSOCKET_URL)).resolves.toBe(true);
+    await expect(probeHostActivityBusy(WEBSOCKET_URL, null)).resolves.toBe(
+      true,
+    );
   });
 
   it("is true for a non-OK response", async () => {
     stubFetchAnswering(jsonResponse(404, { busy: false }));
 
-    await expect(probeHostActivityBusy(WEBSOCKET_URL)).resolves.toBe(true);
+    await expect(probeHostActivityBusy(WEBSOCKET_URL, null)).resolves.toBe(
+      true,
+    );
   });
 
   it("is true when fetch rejects", async () => {
     stubFetchRejecting(new TypeError("fetch failed"));
 
-    await expect(probeHostActivityBusy(WEBSOCKET_URL)).resolves.toBe(true);
+    await expect(probeHostActivityBusy(WEBSOCKET_URL, null)).resolves.toBe(
+      true,
+    );
   });
 });

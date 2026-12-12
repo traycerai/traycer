@@ -499,6 +499,9 @@ async function beginShutdownClaim(
       ttl,
       intent,
       ...(restartCause === undefined ? {} : { restartCause }),
+      // This process's own terminal or one-off command, which the host leaves
+      // out of the claim's busy verdict (@1.3; an older host strips it).
+      callerPid: process.pid,
     };
     const claimed = await retryWindowsHostStopClaim(
       async (deadline) => {

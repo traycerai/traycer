@@ -96,6 +96,21 @@ describe("assertHostNotBusy", () => {
     vi.resetAllMocks();
   });
 
+  it("names its own process to the host it probes", async () => {
+    mocks.readHostPidMetadataEvidenceMock.mockResolvedValue({
+      kind: "read",
+      metadata: VALID_META,
+    });
+    const fetchSpy = stubFetch(async () => jsonResponse({ busy: false }, 200));
+
+    await assertHostNotBusy("production");
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      `http://127.0.0.1:54321/activity?callerPid=${process.pid}`,
+      expect.anything(),
+    );
+  });
+
   it("resolves when a live host reports busy:false", async () => {
     mocks.readHostPidMetadataMock.mockResolvedValue(VALID_META);
     mocks.readHostPidMetadataEvidenceMock.mockResolvedValue({

@@ -21,12 +21,18 @@ export const ACTIVITY_PROBE_TIMEOUT_MS = 1_500;
  * only on an explicit `{ "busy": false }`. Callers must already know the host
  * is live (a stale/absent host has nothing to protect and should not be
  * probed).
+ *
+ * `callerPid` is the asking process's own pid: a host leaves out of its
+ * verdict the terminal or one-off command it supervises that this process
+ * runs in. `null` for a caller outside any (the desktop). A host older than
+ * the parameter ignores it.
  */
 export async function probeHostActivityBusy(
   websocketUrl: string,
+  callerPid: number | null,
 ): Promise<boolean> {
   try {
-    const response = await fetch(toActivityUrl(websocketUrl), {
+    const response = await fetch(toActivityUrl(websocketUrl, callerPid), {
       signal: timeoutSignal(ACTIVITY_PROBE_TIMEOUT_MS),
     });
     if (!response.ok) {
@@ -87,7 +93,7 @@ export async function probeHostActivity(
 ): Promise<HostActivityProbe> {
   let response: Response;
   try {
-    response = await fetch(toActivityUrl(websocketUrl), {
+    response = await fetch(toActivityUrl(websocketUrl, null), {
       signal: timeoutSignal(ACTIVITY_PROBE_TIMEOUT_MS),
     });
   } catch {
@@ -132,7 +138,7 @@ export async function probeHostReachable(
   websocketUrl: string,
 ): Promise<boolean> {
   try {
-    await fetch(toActivityUrl(websocketUrl), {
+    await fetch(toActivityUrl(websocketUrl, null), {
       signal: timeoutSignal(ACTIVITY_PROBE_TIMEOUT_MS),
     });
     return true;
@@ -150,7 +156,7 @@ export async function probeHostReady(
   const budgetMs = Math.floor(Math.min(remainingMs, ACTIVITY_PROBE_TIMEOUT_MS));
   if (budgetMs <= 0) return false;
   try {
-    const response = await fetch(toActivityUrl(websocketUrl), {
+    const response = await fetch(toActivityUrl(websocketUrl, null), {
       redirect: "error",
       signal: timeoutSignal(budgetMs),
     });
@@ -167,10 +173,12 @@ export async function probeHostReady(
   }
 }
 
-// `ws://127.0.0.1:<port>/rpc` -> `http://127.0.0.1:<port>/activity`. The host
-// binds loopback HTTP (not TLS). A malformed URL throws and is caught above as
-// the busy fail-safe (`probeHostActivity`: as unreachable).
-function toActivityUrl(websocketUrl: string): string {
+// `ws://127.0.0.1:<port>/rpc` -> `http://127.0.0.1:<port>/activity`, with
+// `?callerPid=<pid>` when the caller names itself. The host binds loopback
+// HTTP (not TLS). A malformed URL throws and is caught above as the busy
+// fail-safe (`probeHostActivity`: as unreachable).
+function toActivityUrl(websocketUrl: string, callerPid: number | null): string {
   const url = new URL(websocketUrl);
-  return `http://${url.host}/activity`;
+  const query = callerPid === null ? "" : `?callerPid=${callerPid}`;
+  return `http://${url.host}/activity${query}`;
 }

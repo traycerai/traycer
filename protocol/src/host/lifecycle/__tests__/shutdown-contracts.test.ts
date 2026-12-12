@@ -3,15 +3,18 @@ import {
   claimShutdownRequestSchema,
   claimShutdownRequestSchemaV11,
   claimShutdownRequestSchemaV12,
+  claimShutdownRequestSchemaV13,
   releaseShutdownRequestSchema,
   SHUTDOWN_CLAIM_MAX_TTL_MS,
 } from "../schemas";
 import {
   lifecycleClaimShutdownUpgradeV10ToV11,
   lifecycleClaimShutdownUpgradeV11ToV12,
+  lifecycleClaimShutdownUpgradeV12ToV13,
   lifecycleClaimShutdownV10,
   lifecycleClaimShutdownV11,
   lifecycleClaimShutdownV12,
+  lifecycleClaimShutdownV13,
 } from "../contracts";
 import { hostRpcRegistry } from "../../registry";
 
@@ -108,10 +111,51 @@ describe("shutdown lifecycle contracts", () => {
         intent: "restart",
       });
     });
+  });
 
-    it("registers 1.2 as the canonical minor while retaining 1.0 and 1.1 upgrade paths", () => {
+  describe("claimShutdown@1.3 caller pid", () => {
+    const request = {
+      transitionId: "transition-update",
+      ttl: 30_000,
+      intent: "restart",
+      restartCause: "update",
+      callerPid: 4242,
+    } as const;
+
+    it("accepts a positive integer pid and still refuses a cause without a restart", () => {
+      expect(claimShutdownRequestSchemaV13.parse(request)).toEqual(request);
+      for (const callerPid of [0, -1, 1.5]) {
+        expect(
+          claimShutdownRequestSchemaV13.safeParse({ ...request, callerPid })
+            .success,
+        ).toBe(false);
+      }
+      expect(
+        claimShutdownRequestSchemaV13.safeParse({
+          ...request,
+          intent: "shutdown",
+        }).success,
+      ).toBe(false);
+    });
+
+    it("strips the pid for a @1.2 host and upgrades a @1.2 caller without one", () => {
+      expect(claimShutdownRequestSchemaV12.parse(request)).toEqual({
+        transitionId: "transition-update",
+        ttl: 30_000,
+        intent: "restart",
+        restartCause: "update",
+      });
+      const upgraded = lifecycleClaimShutdownUpgradeV12ToV13.upgradeRequest({
+        transitionId: "transition-stop",
+        ttl: 30_000,
+        intent: "shutdown",
+      });
+      expect("callerPid" in upgraded).toBe(false);
+    });
+
+    it("registers 1.3 as the canonical minor while retaining the 1.0 to 1.2 upgrade paths", () => {
       const entry = hostRpcRegistry["lifecycle.claimShutdown"];
-      expect(entry[1].latestMinor).toBe(2);
+      expect(entry[1].latestMinor).toBe(3);
       expect(entry[1].versions[0]?.contract).toBe(lifecycleClaimShutdownV10);
       expect(entry[1].versions[0]?.upgradeFromPreviousVersion).toBeNull();
       expect(entry[1].versions[1]?.contract).toBe(lifecycleClaimShutdownV11);
@@ -121,6 +165,10 @@ describe("shutdown lifecycle contracts", () => {
       expect(entry[1].versions[2]?.contract).toBe(lifecycleClaimShutdownV12);
       expect(entry[1].versions[2]?.upgradeFromPreviousVersion).toBe(
         lifecycleClaimShutdownUpgradeV11ToV12,
+      );
+      expect(entry[1].versions[3]?.contract).toBe(lifecycleClaimShutdownV13);
+      expect(entry[1].versions[3]?.upgradeFromPreviousVersion).toBe(
+        lifecycleClaimShutdownUpgradeV12ToV13,
       );
     });
   });

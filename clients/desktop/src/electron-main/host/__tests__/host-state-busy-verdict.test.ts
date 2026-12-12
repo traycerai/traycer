@@ -120,7 +120,7 @@ describe("probeHostBusyVerdict", () => {
     await expect(
       probeHostBusyVerdict(getHostFsLayout("production")),
     ).resolves.toBe("idle");
-    expect(probeHostActivityBusy).toHaveBeenCalledWith(WEBSOCKET_URL);
+    expect(probeHostActivityBusy).toHaveBeenCalledWith(WEBSOCKET_URL, null);
   });
 
   it("is busy for a LIVE pid whose recorded stamp is not a stamp at all - an unreadable claim is not a mismatch", async () => {
