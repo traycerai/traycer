@@ -31,6 +31,10 @@ import {
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { requestComposerMention } from "@/lib/composer/composer-mention-request";
 import { taskChatOpensPublishedCopy } from "@/lib/bots-in-tasks/open-task-pane";
+import {
+  chatPowersIn,
+  readChatPowersFacts,
+} from "@/lib/bots-in-tasks/use-chat-powers";
 import { subscribeHostOlderThanDataRefusal } from "@/lib/chats/host-older-than-data-refusals";
 import { displayTitle } from "@/lib/display-title";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -111,7 +115,7 @@ export function MessageBotButton(props: {
       if (
         bot === null ||
         mention === null ||
-        !botUsable(epicId, bot, sessionHostId)
+        !botUsable(state, epicId, bot, sessionHostId)
       ) {
         // The bot is no longer one to message: show what is offered now.
         refresh();
@@ -211,24 +215,35 @@ export function MessageBotButton(props: {
 }
 
 /**
- * A bot "Message <bot>" offers: the person's own, and not one the task opens
- * only as its read-only published copy (the decision its tab's opener makes),
- * which has no message box to take the chip.
+ * A message destination must be the person's own. An unchecked bot or a bot
+ * that opens as a published copy has no writable message box for the chip.
  */
 function botUsable(
+  state: Pick<OpenEpicState, "chats" | "chatMigration">,
   taskId: string,
   bot: TaskChatRow,
   sessionHostId: string,
 ): boolean {
-  return (
-    bot.ownedByViewer &&
-    !taskChatOpensPublishedCopy({
+  if (
+    !bot.ownedByViewer ||
+    taskChatOpensPublishedCopy({
       taskId,
       chatId: bot.id,
       ownerHostId: bot.hostId,
       ownerUserId: bot.userId,
       sessionHostId,
     })
+  ) {
+    return false;
+  }
+  const hostId = bot.hostId ?? sessionHostId;
+  return (
+    chatPowersIn(
+      state,
+      { chatId: bot.id, hostId },
+      sessionHostId,
+      readChatPowersFacts(bot.id, hostId, sessionHostId),
+    ) !== "unchecked"
   );
 }
 
@@ -256,6 +271,7 @@ function useMessageBotTargets(
   const chats = useTaskSlice(handle, selectChats);
   const artifacts = useTaskSlice(handle, selectArtifacts);
   const deletedArtifacts = useTaskSlice(handle, selectDeletedArtifacts);
+  const chatMigration = useTaskSlice(handle, selectChatMigration);
   const [version, refresh] = useReducer((count: number) => count + 1, 0);
   const hostKey = useMemo(() => {
     if (chats === null || sessionHostId === null) return "";
@@ -292,19 +308,20 @@ function useMessageBotTargets(
       chats === null ||
       artifacts === null ||
       deletedArtifacts === null ||
+      chatMigration === null ||
       sessionHostId === null
     ) {
       return null;
     }
     if (chatRow(chats.byId, chatId) === null) return null;
-    return messageBotTargets(
-      { chats, artifacts, deletedArtifacts },
-      chatId,
-      (bot) => botUsable(taskId, bot, sessionHostId),
+    const state = { chats, artifacts, deletedArtifacts, chatMigration };
+    return messageBotTargets(state, chatId, (bot) =>
+      botUsable(state, taskId, bot, sessionHostId),
     );
   }, [
     artifacts,
     chatId,
+    chatMigration,
     chats,
     deletedArtifacts,
     sessionHostId,
@@ -329,6 +346,9 @@ const selectArtifacts = (state: OpenEpicState): OpenEpicState["artifacts"] =>
 const selectDeletedArtifacts = (
   state: OpenEpicState,
 ): OpenEpicState["deletedArtifacts"] => state.deletedArtifacts;
+const selectChatMigration = (
+  state: OpenEpicState,
+): OpenEpicState["chatMigration"] => state.chatMigration;
 
 /** One slice of the open task, re-rendering only when that slice changes. */
 function useTaskSlice<T>(

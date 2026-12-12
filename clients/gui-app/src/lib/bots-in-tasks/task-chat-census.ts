@@ -15,7 +15,7 @@ import {
  * Only the main thread's task readers import this module.
  */
 
-type TaskChatsState = Pick<
+export type TaskChatCensusState = Pick<
   OpenEpicState,
   "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
 >;
@@ -78,7 +78,7 @@ interface CachedCensus {
 const censusByChatIds = new WeakMap<readonly string[], CachedCensus>();
 
 /** The open task's chats and artifacts, as the task panel reads its chats. */
-export function taskChatCensus(state: TaskChatsState): TaskChatCensus {
+export function taskChatCensus(state: TaskChatCensusState): TaskChatCensus {
   const chatIds = state.chats.allIds;
   const uncheckedChatIds = uncheckedTaskChatIds(state);
   const cached = censusByChatIds.get(chatIds);
@@ -106,7 +106,7 @@ export function taskChatCensus(state: TaskChatsState): TaskChatCensus {
 
 /** {@link chatTitleKind} of a chat in a task's state; `chat` when it has no row there. */
 export function chatTitleKindIn(
-  state: TaskChatsState,
+  state: TaskChatCensusState,
   chatId: string,
 ): ChatTitleKind {
   if (!Object.hasOwn(state.chats.byId, chatId)) return "chat";
