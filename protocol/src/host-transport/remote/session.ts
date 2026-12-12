@@ -1920,6 +1920,7 @@ export class RemoteSession<
       this.connection?.socket.setQueuedPriority(priority);
     } else if (
       this.backoffTimer !== null ||
+      this.clockParkUnsubscribe !== null ||
       this.feedHostAbsent ||
       (this.phase === "ready" && this.connection?.relinking === false)
     ) {
@@ -7198,10 +7199,10 @@ export class RemoteSession<
     // returns. Assigning the handle first means a re-entrant `close()` finds
     // something to release instead of nulling nothing and leaving the tracker
     // holding a dead session for the life of the page.
-    this.finishDial();
     this.clockParkUnsubscribe = clock.subscribeToRecovery(() => {
       this.resumeFromClockPark();
     });
+    this.finishDial();
     this.reportEvidenceOutcome(this.credentialAttemptId(), "indeterminate");
     // Nothing redials until the clock is corrected: a wait for the streams.
     this.notifyBackoffEntered();
