@@ -73,7 +73,13 @@ function cloudChat(chatId: string): CloudChatSummaryV13 {
 }
 
 function cloud(id: string, depth: number): CloudAgentRow {
-  return { key: id, chat: cloudChat(id), depth, theirs: true };
+  return {
+    key: id,
+    chat: cloudChat(id),
+    depth,
+    theirs: true,
+    unlabelled: false,
+  };
 }
 
 function group(

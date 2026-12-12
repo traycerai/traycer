@@ -118,6 +118,8 @@ export interface ChatScrollProbe {
   readonly reindex: () => void;
   /** Ranges requested from now on wait for `releaseRanges`. */
   readonly holdRanges: () => void;
+  readonly holdOrdinal: (ordinal: number | null) => void;
+  readonly releaseRangesIn: (ms: number) => void;
   /** Answers every held range at once, and stops holding. */
   readonly releaseRanges: () => void;
   /** The host removes this turn's two messages and re-indexes. */

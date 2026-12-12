@@ -15,8 +15,8 @@ import {
  * chats side by side each carry their own. In Detailed view it is a labelled
  * pill, so the person can see which view they are in and how to leave it. A
  * child agent's chat has no conversation, so no eye. Nor does the chat the
- * phone's header is for: its menu holds the same switch, and the eye would
- * sit over the person's own bubbles at the right edge.
+ * phone's header is for: the task's panel drawer holds the same switch, and
+ * the eye would sit over the person's own bubbles at the right edge.
  */
 export function CourierDetailedViewToggle(props: {
   readonly chatId: string;
@@ -25,7 +25,7 @@ export function CourierDetailedViewToggle(props: {
   const { chatId } = props;
   const courierChat = useIsCourierChat(chatId);
   const detailed = useCourierDetailedView(chatId);
-  // The tile the phone's header is drawn for: its menu holds the switch.
+  // The tile the phone's header is drawn for: the panel drawer holds the switch.
   const headerSwitches = useMobileHeaderChatId() === chatId;
   if (!courierChat || !props.hasMessages || headerSwitches) return null;
   if (detailed) {

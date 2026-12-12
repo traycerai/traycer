@@ -55,12 +55,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SoundtrackMenuItems } from "@/components/soundtrack/soundtrack-playback-controls";
 import { FactoryMenuItem } from "@/components/task-bots/factory-offer-dialog";
-import { useListedTask } from "@/components/task-bots/listed-task";
+import { useFactoryOfferShown } from "@/components/task-bots/use-factory-offer-shown";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import type { LeftPanelId } from "@/lib/left-panel-ids";
+import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { cn } from "@/lib/utils";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   horizontalScrollFadeClass,
   useHorizontalScrollEdges,
@@ -72,18 +72,22 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import {
+  railPanelForTaskPanelView,
   TASK_PANEL_TABS,
   useTaskPanelStore,
   useTaskPanelView,
-  useTaskThreadFilter,
   type TaskPanelTab,
   type TaskPanelView,
 } from "@/stores/task-bots/task-panel-store";
 import { TaskPanelAgentsTab } from "./task-panel-agents-tab";
 import { TaskPanelArtifactsTab } from "./task-panel-artifacts-tab";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
-import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
+import {
+  useTaskPanelDrawerClose,
+  useTaskPanelDrawerFrontItems,
+} from "./task-panel-drawer-context";
 import { PanelFooter } from "./task-panel-parts";
+import { useTaskPanelFooterText } from "./task-panel-footer-text";
 import {
   TaskChangesFooter,
   TaskPanelChangesTab,
@@ -492,15 +496,22 @@ type TaskPanelDialog = "usage" | "sweep" | "write-commands";
  * The task's views beyond the six tabs, and the task's own upkeep, in the
  * panel menu board's order: how its changes are syncing, first and read
  * rather than pressed, with outstanding changes and the paused export under it
- * while either applies; then Files, Comments, Sharing and the factory; then
+ * while either applies; then, in the phone's drawer, the Detailed view of the
+ * chat behind it; then Files, Comments, Sharing and the factory; then
  * Usage, worktree cleanup and archived bots; then the music. A status that
  * wants a person to look marks the button too.
+ *
+ * The desktop column draws Files, Comments and Sharing on its rail, so there
+ * the menu is the upkeep alone (`moreRegion` null).
  */
-function TaskPanelMoreMenu(props: {
+export function TaskPanelMoreMenu(props: {
   readonly epicId: string;
   readonly tabId: string;
-  /** The body a chosen view shows in, which takes the focus the menu gives back. */
-  readonly moreRegion: RefObject<HTMLElement | null>;
+  /**
+   * The body a chosen view shows in, which takes the focus the menu gives
+   * back; null where the menu offers no views.
+   */
+  readonly moreRegion: RefObject<HTMLElement | null> | null;
 }): ReactNode {
   // Usage and cleanup read host data the snapshot makes valid, and before it
   // loads the durability legs are unset: "Storage status unknown" for the
@@ -528,14 +539,17 @@ function TaskPanelMoreMenu(props: {
 function TaskPanelMoreMenuBody(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly moreRegion: RefObject<HTMLElement | null>;
+  readonly moreRegion: RefObject<HTMLElement | null> | null;
   readonly snapshotLoaded: boolean;
   readonly status: EpicConnectionStatus;
 }): ReactNode {
   const { epicId, tabId, snapshotLoaded, status } = props;
   const inDrawer = useTaskPanelDrawerClose() !== null;
+  const frontItems = useTaskPanelDrawerFrontItems();
   const showView = useTaskPanelStore((state) => state.showView);
   const placement = useColumnOverlayPlacement("top");
+  const viewsOffered = props.moreRegion !== null;
+  const factoryOffered = useFactoryOfferShown();
   const chose = useRef(false);
   const [dialog, setDialog] = useState<TaskPanelDialog | null>(null);
   const alerting =
@@ -586,7 +600,7 @@ function TaskPanelMoreMenuBody(props: {
             // than crossing the icon row, whose tabs show what they focus.
             if (!chose.current) return;
             chose.current = false;
-            const region = props.moreRegion.current;
+            const region = props.moreRegion?.current ?? null;
             if (region === null) return;
             event.preventDefault();
             region.focus();
@@ -597,8 +611,14 @@ function TaskPanelMoreMenuBody(props: {
             onSelect={() => setDialog("write-commands")}
           />
           {snapshotLoaded ? <EpicDurabilityRemediesMenuItem /> : null}
-          <DropdownMenuSeparator />
-          {MORE_VIEW_ORDER.map((view) => {
+          {/* Drawn only where something follows before the Usage group's own
+              separator: the desktop column offers no views, and the factory
+              item shows only for a task that can become one. */}
+          {viewsOffered || factoryOffered || !snapshotLoaded ? (
+            <DropdownMenuSeparator />
+          ) : null}
+          {frontItems}
+          {(viewsOffered ? MORE_VIEW_ORDER : []).map((view) => {
             const { label, icon: Icon } = MORE_VIEWS[view];
             return (
               <DropdownMenuItem
@@ -665,10 +685,19 @@ function ShowArchivedBotsItem(props: {
   readonly tabId: string;
 }): ReactNode {
   const { epicId, tabId } = props;
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  const overrides = usePanelVisibilityOverrides();
+  // On desktop the archived bots show in Bots, or in Agents' tree, which
+  // shares the archive view, while Bots is switched off.
+  const railPanel = railPanelForTaskPanelView(
+    "bots",
+    (panelId) => overrides[panelId] === false,
+  );
   const showing =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const archivedCount = useArchivedTaskBots().length;
   if (!showing && archivedCount === 0) return null;
+  if (!inDrawer && railPanel === null) return null;
   return (
     <DropdownMenuCheckboxItem
       checked={showing}
@@ -681,7 +710,12 @@ function ShowArchivedBotsItem(props: {
               ? CHAT_ARCHIVE_VISIBILITY.All
               : CHAT_ARCHIVE_VISIBILITY.Unarchived,
           );
-        if (checked) useTaskPanelStore.getState().showView(tabId, "bots");
+        if (!checked) return;
+        if (inDrawer) useTaskPanelStore.getState().showView(tabId, "bots");
+        else if (railPanel !== null)
+          useLeftPanelStore
+            .getState()
+            .setActivePanelIdAndExpand(tabId, railPanel);
       }}
     >
       Show archived bots
@@ -719,50 +753,12 @@ function TaskPanelFooter(props: {
   readonly tabId: string;
   readonly view: TaskPanelView;
 }): ReactNode {
-  const threadFilter = useTaskThreadFilter(props.tabId);
-  const factory = useListedTask(props.epicId).row?.kind === "factory";
-  // The phone shows one tile, so nothing opens beside the chat there.
-  const oneTile = useIsMobileViewport();
+  const text = useTaskPanelFooterText(props.epicId, props.tabId, props.view);
   if (props.view === "changes") {
     return <TaskChangesFooter epicId={props.epicId} />;
   }
-  const text = footerText(
-    props.view,
-    threadFilter === "mine",
-    factory,
-    oneTile,
-  );
   if (text === null) return null;
   return <PanelFooter>{text}</PanelFooter>;
-}
-
-function footerText(
-  view: TaskPanelView,
-  myThreads: boolean,
-  factory: boolean,
-  oneTile: boolean,
-): string | null {
-  switch (view) {
-    case "artifacts":
-      return oneTile
-        ? "What the bots made in this task. Choose one to open it."
-        : "What the bots made in this task. Click one to open it beside the chat.";
-    case "skills":
-      return `What every bot in this ${factory ? "factory" : "task"} knows how to do. ${oneTile ? "Choose" : "Click"} one to read or change it.`;
-    case "threads":
-      return myThreads
-        ? "Threads you follow."
-        : "Every thread in this task, followed or not.";
-    case "open":
-      return "Terminals, browsers and simulators in this task.";
-    case "bots":
-    case "agents":
-    case "changes":
-    case "files":
-    case "comments":
-    case "sharing":
-      return null;
-  }
 }
 
 /**

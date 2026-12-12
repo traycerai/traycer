@@ -22,6 +22,7 @@ import {
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { FactoryBadge } from "./factory-badge";
+import { useFactoryOfferShown } from "./use-factory-offer-shown";
 import {
   useListedTask,
   useNextFactoryBadgeColor,
@@ -61,9 +62,7 @@ export function FactoryOfferDialogMount(props: {
  */
 export function FactoryMenuItem(): ReactNode {
   const handle = useOpenEpicHandle();
-  const { row } = useListedTask(handle.epicId);
-  const hostCanMake = useHostSupportsMethod(handle.hostId, "epic.setTaskKind");
-  if (row === null || !hostCanMake || !factoryOfferApplies(row)) return null;
+  if (!useFactoryOfferShown()) return null;
   return (
     <DropdownMenuItem
       onSelect={() => {

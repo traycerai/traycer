@@ -8,7 +8,7 @@ import {
   SET_ASIDE_REPORT_CONTEXT,
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
-import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { Button } from "@/components/ui/button";
 import { openThread, threadTitleFromText } from "@/lib/bots-in-tasks";
@@ -182,7 +182,7 @@ function ThreadRow(props: {
       chatId: thread.chat.id,
     })?.newest ?? null;
   const inFront = useInFrontOnCanvas([thread.chat.id]);
-  const powers = useChatPowers(thread.chat.id, thread.chat.hostId);
+  const powers = useChatRowPowers(thread.chat.id, thread.chat.hostId);
   const drag = useTaskPanelChatDrag({
     epicId: props.epicId,
     viewTabId: props.tabId,
@@ -225,6 +225,8 @@ function ThreadRow(props: {
   const readOnly = powers !== "full";
   return (
     <PanelRow
+      notice={null}
+      subtitleLines="two"
       drag={drag}
       testId="task-panel-threads-row"
       nodeId={thread.chat.id}

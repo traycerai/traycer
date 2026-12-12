@@ -37,6 +37,7 @@ import type {
   ResolveCloudChatHeadResponse,
 } from "@traycer/protocol/host/epic/cloud-chat";
 import type { CollaboratorEntry } from "@traycer/protocol/host/epic/unary-schemas";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type {
   EnvironmentHostRecordV12,
   EnvironmentListResponse,
@@ -414,6 +415,11 @@ export function runtimeClient(): HostClient<HostRpcRegistry> {
 
 const collaboratorList = vi.hoisted((): { entries: CollaboratorEntry[] } => ({
   entries: [],
+}));
+
+/** The rows the task's `epic.listCloudChats` answers; empty unless a case sets them. */
+const cloudChatList = vi.hoisted((): { rows: CloudChatSummaryV13[] } => ({
+  rows: [],
 }));
 
 const appHost = vi.hoisted(
@@ -1176,7 +1182,7 @@ export function installPublishedChatTileHooks(): void {
           collaborators: collaboratorList.entries,
           collaboratorsAvailable: true,
         }),
-        "epic.listCloudChats": () => ({ chats: [] }),
+        "epic.listCloudChats": () => ({ chats: cloudChatList.rows }),
         "epic.listCloudChatPayloads": () => ({
           outcome: { status: "ok", refs: [] },
         }),
@@ -1271,6 +1277,7 @@ export function installPublishedChatTileHooks(): void {
     fixtureState.accountBinding = null;
     appHost.hostsByEnvironmentId.clear();
     collaboratorList.entries = [];
+    cloudChatList.rows = [];
     useSelectionAuthorityStore.getState().reset();
     realDirectory.entries = null;
     resetNegotiatedManifests();
@@ -2256,6 +2263,7 @@ export function mountPublishedChatCanvas() {
 
 export {
   appHost,
+  cloudChatList,
   collaboratorList,
   environments,
   realDirectory,

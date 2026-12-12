@@ -3,6 +3,7 @@ import { getClientAppVersion } from "@/lib/app-version";
 import {
   hostAppVersionFromDirectoryEntry,
   hostIsBehindClient,
+  hostIsNotBehindClient,
 } from "@/lib/host/version-skew-copy";
 
 /**
@@ -19,6 +20,19 @@ import {
 export function useHostReportsOlderTraycer(hostId: string | null): boolean {
   const entry = useHostDirectoryEntry(hostId);
   return hostIsBehindClient({
+    hostAppVersion: hostAppVersionFromDirectoryEntry(entry),
+    clientAppVersion: getClientAppVersion(),
+  });
+}
+
+/**
+ * Whether the host directory says `hostId` runs a Traycer at least as new as
+ * this app: a version it reported, read. `false` while that says nothing, as
+ * for {@link useHostReportsOlderTraycer}.
+ */
+export function useHostReportsCurrentTraycer(hostId: string | null): boolean {
+  const entry = useHostDirectoryEntry(hostId);
+  return hostIsNotBehindClient({
     hostAppVersion: hostAppVersionFromDirectoryEntry(entry),
     clientAppVersion: getClientAppVersion(),
   });

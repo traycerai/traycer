@@ -1431,7 +1431,8 @@ describe("ChatTimeline row shares", () => {
     if (user.type !== "user" || assistant.type !== "assistant") {
       throw new Error("unexpected action types");
     }
-    user.onEdit();
+    expect(user.onEdit).not.toBeNull();
+    user.onEdit?.();
     user.onDeleteConfirm();
     assistant.fork?.onFork("plain", null);
 

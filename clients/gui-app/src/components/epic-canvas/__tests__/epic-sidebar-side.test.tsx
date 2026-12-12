@@ -217,26 +217,58 @@ describe("<EpicSidebarColumn /> side (S-06)", () => {
     },
   );
 
-  it.each(["left", "right"] as const)(
-    "closes completely when collapsed on the %s: the panel and its handle hide, with nothing standing in for them",
-    (side) => {
-      act(() => {
-        useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
-      });
+  it("puts the collapsed rail at the pane's outer edge on both sides, itself a sheet", () => {
+    act(() => {
+      useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
+    });
 
-      renderColumn(side);
+    renderColumn("left");
+    const leftChildren = [
+      ...screen
+        .getByTestId("column-wrapper")
+        .querySelectorAll<HTMLElement>(":scope > *"),
+    ];
+    expect(leftChildren.map((child) => child.dataset.testid)).toEqual([
+      undefined,
+      "epic-sidebar-column",
+      "epic-sidebar-resize-handle",
+    ]);
+    const [leftCollapsedRail, leftPanel] = leftChildren;
+    expect(leftCollapsedRail.dataset.shellSheet).toBeUndefined();
+    // Flush surface: no pane divider on the collapsed rail either.
+    expect(leftCollapsedRail.className).not.toContain("md:border-e");
+    expect(leftCollapsedRail.className).not.toContain(
+      "md:border-canvas-border",
+    );
+    expect(
+      leftCollapsedRail.querySelector('[data-testid="epic-rail-static-stub"]'),
+    ).not.toBeNull();
+    expect(leftPanel.dataset.shellSheet).toBeUndefined();
+    expect(leftPanel.className).not.toContain("md:border-e");
+    expect(leftPanel.className).not.toContain("md:border-canvas-border");
+    cleanup();
 
-      expect(wrapperChildTestIds()).toHaveLength(2);
-      for (const testId of [
-        "epic-sidebar-column",
-        "epic-sidebar-resize-handle",
-      ]) {
-        expect(screen.getByTestId(testId).classList.contains("hidden")).toBe(
-          true,
-        );
-      }
-    },
-  );
+    renderColumn("right");
+    const rightChildren = [
+      ...screen
+        .getByTestId("column-wrapper")
+        .querySelectorAll<HTMLElement>(":scope > *"),
+    ];
+    expect(rightChildren.map((child) => child.dataset.testid)).toEqual([
+      "epic-sidebar-resize-handle",
+      "epic-sidebar-column",
+      undefined,
+    ]);
+    const rightCollapsedRail = rightChildren[2];
+    expect(rightCollapsedRail.dataset.shellSheet).toBeUndefined();
+    expect(rightCollapsedRail.className).not.toContain("md:border-s");
+    expect(rightCollapsedRail.className).not.toContain(
+      "md:border-canvas-border",
+    );
+    expect(
+      rightCollapsedRail.querySelector('[data-testid="epic-rail-static-stub"]'),
+    ).not.toBeNull();
+  });
 
   function setUpRightDragSurface(): {
     readonly handle: HTMLElement;

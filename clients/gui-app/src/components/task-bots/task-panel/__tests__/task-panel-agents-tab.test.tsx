@@ -16,6 +16,14 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  BRANCH_COMPUTER_METHODS,
+  manifestOf,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type {
   HostNotificationsIndicatorState,
@@ -65,9 +73,20 @@ const answers = vi.hoisted(() => ({
 
 /** What the cloud lists for the task, and the tiles its rows open as. */
 const cloud = vi.hoisted(() => ({
-  result: { data: { chats: [] as CloudChatSummaryV13[] } },
+  result: {
+    data: { chats: [] as CloudChatSummaryV13[] },
+    dataUpdatedAt: 0,
+  },
   cloudRefFor: [] as Array<{ chatId: string; name: string }>,
 }));
+
+const viewport = vi.hoisted(() => ({ mobile: false }));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>();
+  return { ...actual, isMobileViewport: () => viewport.mobile };
+});
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
@@ -297,7 +316,11 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
 }
 
 function setCloudRows(rows: CloudChatSummaryV13[]): void {
-  cloud.result = { data: { chats: rows } };
+  // Fetched after the computer's manifest is first read, whenever that is.
+  cloud.result = {
+    data: { chats: rows },
+    dataUpdatedAt: Date.now() + 60_000,
+  };
 }
 
 function cloudRow(
@@ -397,6 +420,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetNegotiatedManifests();
   disposeAllChatSessions();
   coolAllEpics();
   queryClient.clear();
@@ -806,6 +830,29 @@ describe("the agents only the cloud lists, and the ones under no listed bot", ()
     ).toBeNull();
   });
 
+  it("marks a teammate's agent its computer has not labelled with Not updated yet, under their unlabelled bot", () => {
+    recordNegotiatedHostManifest(
+      HOST,
+      manifestOf(BRANCH_COMPUTER_METHODS, {
+        "epic.listCloudChats": { major: 1, minor: 3 },
+      }),
+    );
+    warmWithOutsideAgents();
+    setCloudRows([
+      cloudRow("their-top", {}),
+      cloudRow("their-unlabelled-agent", { parentChatId: "their-top" }),
+    ]);
+    showAgentsTab();
+
+    const rows = screen.getAllByTestId("task-panel-cloud-agent-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.textContent).toContain("Title of their-unlabelled-agent");
+    expect(
+      within(rows[0]).getByTestId("task-panel-not-updated").textContent,
+    ).toBe("Not updated yet");
+    expect(groupHeadings()).toContainEqual(["Title of their-top", "1"]);
+  });
+
   it("leaves out a team computer's agent, an archived one, and one that states no kind", () => {
     warmWithOutsideAgents();
     setCloudRows([
@@ -865,7 +912,18 @@ describe("the agents only the cloud lists, and the ones under no listed bot", ()
   });
 });
 
+// TaskPanel is the phone drawer's panel, so the reveal that reaches it is the
+// phone's: it shows the Agents view. The desktop column's routing is pinned in
+// `task-panel-reveal-agent.test.ts`.
 describe("Reveal in sidebar on an agent's tile", () => {
+  beforeEach(() => {
+    viewport.mobile = true;
+  });
+
+  afterEach(() => {
+    viewport.mobile = false;
+  });
+
   it("shows the Agents tab and has the row of that agent served, which carries its chat id as its node id", () => {
     warm(twoBotsOneWithAgents());
     showAgentsTab();

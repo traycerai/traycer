@@ -6,32 +6,128 @@
  * The list itself is the app's shared query, answered here by a double; its
  * own suites cover the request, the cache and the retries.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, renderHook } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type {
   HostRpcError,
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
-import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { UseCloudChatListArgs } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  BASE_COMPUTER_METHODS,
+  BRANCH_COMPUTER_METHODS,
+  manifestOf,
+} from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import { useTeammateTaskBots } from "../use-teammate-task-bots";
-
-vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
-  useCloudChatList: vi.fn(),
-}));
 
 type CloudChatListResult = UseQueryResult<
   ResponseOfMethod<HostRpcRegistry, "epic.listCloudChats">,
   HostRpcError
 >;
 
-/** Only what the hook reads of the query: its data and whether it failed. */
+/** Only what the hook reads of the query. */
+type CloudChatListDouble = Pick<
+  CloudChatListResult,
+  "data" | "isError" | "dataUpdatedAt" | "isFetching"
+> & {
+  readonly refetch: (options: { readonly cancelRefetch: boolean }) => void;
+};
+
+const cloudChatList = vi.hoisted(() =>
+  vi.fn<(args: UseCloudChatListArgs) => CloudChatListDouble>(),
+);
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
+  useCloudChatList: cloudChatList,
+}));
+
+/** The clock the suite holds still: the moment the computer's manifest is first read. */
+const NOW = 1_000_000;
+
+const refetch = vi.fn<(options: { readonly cancelRefetch: boolean }) => void>();
+
+/**
+ * Only what the hook reads of the query: its data, whether it failed, and
+ * when the rows were fetched.
+ */
+function listAnswersAt(
+  answer: Pick<CloudChatListResult, "data" | "isError">,
+  fetchedAt: number,
+): void {
+  cloudChatList.mockReturnValue({
+    ...answer,
+    dataUpdatedAt: fetchedAt,
+    isFetching: false,
+    refetch,
+  });
+}
+
+/** The rows were fetched after the manifest was read: they state their kinds. */
 function listAnswers(
   answer: Pick<CloudChatListResult, "data" | "isError">,
 ): void {
-  vi.mocked(useCloudChatList).mockReturnValue(answer as CloudChatListResult);
+  listAnswersAt(answer, NOW + 1);
+}
+
+const EPIC_ID = "task-1";
+const HOST = "host-a";
+/** A computer whose cloud chat list states each chat's kind (1.3 and up). */
+const STATES_KINDS = manifestOf(BRANCH_COMPUTER_METHODS, {
+  "epic.listCloudChats": { major: 1, minor: 3 },
+});
+const NOT_STATING_KINDS = manifestOf(BASE_COMPUTER_METHODS, {
+  "epic.listCloudChats": { major: 1, minor: 2 },
+});
+
+/** The open task's session, on a computer that negotiated `manifest`. */
+function openTask(
+  manifest: ConnectionManifest,
+  artifactIds: ReadonlyArray<string>,
+): void {
+  warmEpic(EPIC_ID, [chatProjection("local-chat", {})]);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  handleHostIds.set(handle, HOST);
+  act(() => {
+    handle.store.setState((state) => ({
+      artifacts: { ...state.artifacts, allIds: artifactIds },
+      snapshotLoaded: true,
+    }));
+    recordNegotiatedHostManifest(HOST, manifest);
+  });
+}
+
+function InOpenTask({ children }: { readonly children: ReactNode }) {
+  return (
+    <EpicSessionContext value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}>
+      {children}
+    </EpicSessionContext>
+  );
+}
+
+function renderBots(epicId: string) {
+  return renderHook(() => useTeammateTaskBots(epicId), {
+    wrapper: InOpenTask,
+  });
 }
 
 function chat(
@@ -57,8 +153,17 @@ function chat(
   };
 }
 
+beforeEach(() => {
+  vi.spyOn(Date, "now").mockReturnValue(NOW);
+  openTask(STATES_KINDS, []);
+});
+
 afterEach(() => {
   cleanup();
+  coolAllEpics();
+  // The computer is forgotten, so the next test reads it for the first time.
+  resetNegotiatedManifests();
+  vi.mocked(Date.now).mockRestore();
   vi.resetAllMocks();
 });
 
@@ -66,7 +171,7 @@ describe("useTeammateTaskBots", () => {
   it("lists nothing while the list has not answered", () => {
     listAnswers({ data: undefined, isError: false });
 
-    const { result } = renderHook(() => useTeammateTaskBots("task-1"));
+    const { result } = renderBots("task-1");
 
     expect(result.current).toEqual([]);
   });
@@ -74,20 +179,117 @@ describe("useTeammateTaskBots", () => {
   it("lists nothing when the list failed, as it does for a task no computer serves (its pool has no cloud chat list)", () => {
     listAnswers({ data: undefined, isError: true });
 
-    const { result } = renderHook(() => useTeammateTaskBots("task-1"));
+    const { result } = renderBots("task-1");
 
     expect(result.current).toEqual([]);
   });
 
   it("lists nothing from an older host's rows, which state no kind", () => {
+    coolAllEpics();
+    openTask(NOT_STATING_KINDS, []);
     listAnswers({
       data: { chats: [chat("bot-a", {}), chat("bot-b", {})] },
       isError: false,
     });
 
-    const { result } = renderHook(() => useTeammateTaskBots("task-1"));
+    const { result } = renderBots("task-1");
 
     expect(result.current).toEqual([]);
+  });
+
+  it("lists a top-level row its computer has not labelled, as a bot marked unlabelled, from a host that states kinds", () => {
+    listAnswers({
+      data: {
+        chats: [chat("top", {}), chat("child", { parentChatId: "top" })],
+      },
+      isError: false,
+    });
+
+    const { result } = renderBots("task-1");
+
+    expect(result.current.map((bot) => bot.chat.identity.chatId)).toEqual([
+      "top",
+    ]);
+    expect(result.current[0]?.unlabelled).toBe(true);
+  });
+
+  it("lists no row by position until the task's snapshot has loaded, then places it", () => {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    act(() => {
+      handle.store.setState({ snapshotLoaded: false });
+    });
+    listAnswers({
+      data: {
+        chats: [
+          chat("top", {}),
+          chat("stated", { chatKind: "bot", createdAt: 300 }),
+        ],
+      },
+      isError: false,
+    });
+
+    const { result } = renderBots("task-1");
+
+    expect(result.current.map((bot) => bot.chat.identity.chatId)).toEqual([
+      "stated",
+    ]);
+
+    act(() => {
+      handle.store.setState({ snapshotLoaded: true });
+    });
+
+    expect(result.current.map((bot) => bot.chat.identity.chatId)).toEqual([
+      "top",
+      "stated",
+    ]);
+  });
+
+  it("lists a row under an artifact that is in neither the live nor the deleted artifacts as a bot", () => {
+    coolAllEpics();
+    openTask(STATES_KINDS, ["artifact-other"]);
+    listAnswers({
+      data: {
+        chats: [chat("under-purged", { parentChatId: "artifact-gone" })],
+      },
+      isError: false,
+    });
+
+    const { result } = renderBots("task-1");
+
+    expect(result.current.map((bot) => bot.chat.identity.chatId)).toEqual([
+      "under-purged",
+    ]);
+  });
+
+  it("lists nothing by position from rows fetched before the computer's manifest was read, and fetches the list again", () => {
+    listAnswersAt({ data: { chats: [chat("top", {})] }, isError: false }, NOW);
+
+    const { result } = renderBots("task-1");
+
+    expect(result.current).toEqual([]);
+    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(refetch).toHaveBeenCalledWith({ cancelRefetch: false });
+  });
+
+  it("keeps an unlabelled row whose parent is one of the task's artifacts out of the list", () => {
+    coolAllEpics();
+    openTask(STATES_KINDS, ["artifact-1"]);
+    listAnswers({
+      data: {
+        chats: [
+          chat("under-artifact", { parentChatId: "artifact-1" }),
+          chat("top", {}),
+        ],
+      },
+      isError: false,
+    });
+
+    const { result } = renderBots("task-1");
+
+    expect(result.current.map((bot) => bot.chat.identity.chatId)).toEqual([
+      "top",
+    ]);
   });
 
   it("lists a teammate's bot, with its thread, from rows that state their kind", () => {
@@ -101,7 +303,7 @@ describe("useTeammateTaskBots", () => {
       isError: false,
     });
 
-    const { result } = renderHook(() => useTeammateTaskBots("task-1"));
+    const { result } = renderBots("task-1");
 
     expect(result.current.map((bot) => bot.chat.identity.chatId)).toEqual([
       "bot-a",
@@ -114,10 +316,10 @@ describe("useTeammateTaskBots", () => {
   it("asks for the open task's list, and only once it has a task", () => {
     listAnswers({ data: undefined, isError: false });
 
-    renderHook(() => useTeammateTaskBots("task-1"));
-    renderHook(() => useTeammateTaskBots(""));
+    renderBots("task-1");
+    renderBots("");
 
-    const calls = vi.mocked(useCloudChatList).mock.calls;
+    const calls = cloudChatList.mock.calls;
     expect(calls[0]?.[0]).toMatchObject({ taskId: "task-1", enabled: true });
     expect(calls[1]?.[0]).toMatchObject({ taskId: "", enabled: false });
   });
@@ -128,9 +330,7 @@ describe("useTeammateTaskBots", () => {
     };
     listAnswers({ data, isError: false });
 
-    const { result, rerender } = renderHook(() =>
-      useTeammateTaskBots("task-1"),
-    );
+    const { result, rerender } = renderBots("task-1");
     const first = result.current;
     rerender();
 

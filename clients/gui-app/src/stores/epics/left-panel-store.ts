@@ -458,6 +458,14 @@ function currentPanelVisibilityOverrides(): PanelVisibilityOverrideById {
   );
 }
 
+/**
+ * Whether the person switched `panelId` off in the layout: it has no rail
+ * icon, so a reveal meant for it lands on a panel that does.
+ */
+export function isLeftPanelSwitchedOff(panelId: LeftPanelId): boolean {
+  return currentPanelVisibilityOverrides()[panelId] === false;
+}
+
 function setPanelRootPending<T>(
   state: RootCreatePendingByPanel<T>,
   epicId: string,
@@ -537,16 +545,16 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       },
 
       setActivePanelIdAndExpand: (tabId, panelId) => {
-        // The task panel offers every view whatever the layout's rail
-        // settings say, so its view and the column always follow.
+        // The phone's task drawer offers every view whatever the layout's
+        // rail settings say, so its view always follows.
         showTaskPanelViewForLeftPanel(tabId, panelId);
-        // The phone's switcher still leaves out a panel the user explicitly
-        // switched off, so that panel never becomes the active one there.
-        // Only an explicit `false` blocks: a presence-gated panel that is
-        // merely absent is not a user decision, and its own reveal path
-        // (`revealCommentsPanel`) makes it visible in the same turn.
-        const switchedOff =
-          currentPanelVisibilityOverrides()[panelId] === false;
+        // A panel the user explicitly switched off never becomes the active
+        // one: it has no rail icon, and the column would fall back to a
+        // different panel than the one asked for. Only an explicit `false`
+        // blocks: a presence-gated panel that is merely absent is not a user
+        // decision, and its own reveal path (`revealCommentsPanel`) makes it
+        // visible in the same turn.
+        const switchedOff = isLeftPanelSwitchedOff(panelId);
         set((state) => {
           const currentPanelId =
             state.activePanelIdByTabId[tabId] ?? DEFAULT_LEFT_PANEL_ID;

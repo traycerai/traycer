@@ -31,6 +31,7 @@ import {
 import {
   openBotTab,
   showTaskPanel,
+  useTaskPanelViewReachable,
 } from "@/components/task-bots/task-panel/task-panel-open";
 import { PanelIconButton } from "@/components/task-bots/task-panel/task-panel-parts";
 import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-chat-indicator-scope";
@@ -372,6 +373,8 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
       isThreadUnread(readState, thread.chat),
   ).length;
   const addBot = addBotAction;
+  const botsReachable = useTaskPanelViewReachable("bots");
+  const threadsReachable = useTaskPanelViewReachable("threads");
   const openPanel = (view: "bots" | "threads"): void => {
     task.onOpen();
     showTaskPanel(task.id, view, null);
@@ -395,26 +398,20 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
             <Plus />
           </PanelIconButton>
         )}
-        <PanelIconButton
-          label="Open the full panel"
-          onClick={() => {
-            openPanel("bots");
-          }}
-        >
-          <Maximize2 />
-        </PanelIconButton>
+        {botsReachable ? (
+          <PanelIconButton
+            label="Open the full panel"
+            onClick={() => {
+              openPanel("bots");
+            }}
+          >
+            <Maximize2 />
+          </PanelIconButton>
+        ) : null}
         <CardCloseButton task={task} />
       </div>
-      {props.loading && bots.length === 0 ? <CardBotRowSkeletons /> : null}
-      {props.unavailable && bots.length === 0 ? (
-        <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
-          Unavailable right now
-        </p>
-      ) : null}
-      {!props.loading && !props.unavailable && bots.length === 0 ? (
-        <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
-          No bots in this task yet.
-        </p>
+      {bots.length === 0 ? (
+        <CardNoBots loading={props.loading} unavailable={props.unavailable} />
       ) : null}
       {shown.map((bot) => {
         const powers = rowChatPowers(
@@ -449,7 +446,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
           />
         );
       })}
-      {more > 0 ? (
+      {more > 0 && botsReachable ? (
         <CardLinkRow
           icon={
             <MoreHorizontal
@@ -465,7 +462,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         />
       ) : null}
       {/* A thread waiting on the person already reads Needs you on its bot's row. */}
-      {unread > 0 ? (
+      {unread > 0 && threadsReachable ? (
         <CardLinkRow
           icon={
             <MessagesSquare
@@ -482,6 +479,28 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
       ) : null}
       <TaskCardStatus epicId={task.id} tabId={task.tabId} />
     </div>
+  );
+}
+
+/** What the card shows in place of its bot rows while it has none. */
+function CardNoBots(props: {
+  readonly loading: boolean;
+  readonly unavailable: boolean;
+}): ReactNode {
+  return (
+    <>
+      {props.loading ? <CardBotRowSkeletons /> : null}
+      {props.unavailable ? (
+        <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
+          Unavailable right now
+        </p>
+      ) : null}
+      {!props.loading && !props.unavailable ? (
+        <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
+          No bots in this task yet.
+        </p>
+      ) : null}
+    </>
   );
 }
 

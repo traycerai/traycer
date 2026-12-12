@@ -10,7 +10,7 @@ import {
   CHAT_POWERS_ROW_LINE,
   SET_ASIDE_REPORT_CONTEXT,
 } from "@/lib/bots-in-tasks/chat-powers";
-import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { cloudChatLastActiveAt } from "@/lib/chats/unified-chat-list";
 import { displayTitle } from "@/lib/display-title";
 import { useSampledNow } from "@/lib/relative-time";
@@ -33,13 +33,12 @@ import type { TaskAgentRow, TaskBotSummary } from "./task-bots-model";
 import { AgentsFilterBar } from "./task-panel-agents-filter";
 import { PanelFoldingGroupHeading } from "./task-panel-fold-heading";
 import { openAgentChat } from "./task-panel-open";
+import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { PanelEmpty, PanelRow } from "./task-panel-parts";
-import { TeammateLine } from "./task-panel-teammate-rows";
+import { NotUpdatedLine, TeammateChatLine } from "./task-panel-teammate-rows";
+import { useNotUpdatedWords } from "./use-not-updated-words";
 import { botStateLine, panelTimeLabel } from "./task-thread-state";
-import {
-  useOpenCloudTaskChat,
-  useTeammateChatLine,
-} from "./use-open-cloud-task-chat";
+import { useOpenCloudTaskChat } from "./use-open-cloud-task-chat";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
 import { useTaskCloudAgents } from "./use-task-cloud-agents";
 import {
@@ -267,7 +266,7 @@ function AgentRow(props: {
   const { agent } = props;
   const { chat } = agent;
   const title = displayTitle(chat.title, "agent");
-  const powers = useChatPowers(chat.id, chat.hostId);
+  const powers = useChatRowPowers(chat.id, chat.hostId);
   const inFront = useInFrontOnCanvas([chat.id]);
   // Set aside: it does not open, and Report is all it offers, as a thread's
   // row in the Threads tab.
@@ -303,6 +302,8 @@ function AgentRow(props: {
   return (
     <NestedRow depth={props.depth} chatId={chat.id} powers={powers}>
       <PanelRow
+        notice={null}
+        subtitleLines="two"
         drag={null}
         testId="task-panel-agent-row"
         nodeId={chat.id}
@@ -354,6 +355,14 @@ function CloudAgentRowView(props: {
   const { agent } = props;
   const title = displayTitle(agent.chat.title ?? "", "agent");
   const inFront = useInFrontOnCanvas([agent.chat.identity.chatId]);
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  const words = useNotUpdatedWords(props.epicId, agent.chat, agent.unlabelled);
+  let subtitle: ReactNode = null;
+  if (words !== null) {
+    subtitle = <NotUpdatedLine words={words} inDrawer={inDrawer} />;
+  } else if (agent.theirs) {
+    subtitle = <TeammateChatLine epicId={props.epicId} chat={agent.chat} />;
+  }
   return (
     <NestedRow
       depth={props.depth}
@@ -361,17 +370,15 @@ function CloudAgentRowView(props: {
       powers={undefined}
     >
       <PanelRow
+        notice={words === null || inDrawer ? null : words.notice}
+        subtitleLines={words !== null && inDrawer ? "all" : "two"}
         drag={null}
         testId="task-panel-cloud-agent-row"
         nodeId={null}
         lead={null}
         title={title}
         bold={false}
-        subtitle={
-          agent.theirs ? (
-            <TheirAgentLine epicId={props.epicId} agent={agent} />
-          ) : null
-        }
+        subtitle={subtitle}
         right={<span>{props.time}</span>}
         active={inFront}
         onClick={() => {
@@ -379,15 +386,5 @@ function CloudAgentRowView(props: {
         }}
       />
     </NestedRow>
-  );
-}
-
-/** The teammate's mark on their agent's row. */
-function TheirAgentLine(props: {
-  readonly epicId: string;
-  readonly agent: CloudAgentRow;
-}): ReactNode {
-  return (
-    <TeammateLine line={useTeammateChatLine(props.epicId, props.agent.chat)} />
   );
 }
