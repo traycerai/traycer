@@ -68,7 +68,12 @@ import {
   TeammateTaskBotsContext,
   useTeammateTaskBots,
 } from "../use-teammate-task-bots";
-import { useOpenTaskBots } from "../use-task-bots";
+import { TaskChatIndicatorScope } from "../task-chat-indicator-scope";
+import {
+  TaskPanelCanvasScreenProvider,
+  useOpenTaskBots,
+  useOpenTaskChatRows,
+} from "../use-task-bots";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
@@ -377,15 +382,20 @@ function FlatAgentsTab(): ReactNode {
   const handle = useOpenEpicHandle();
   const bots = useOpenTaskBots(EPIC_ID);
   const teammateBots = useTeammateTaskBots(EPIC_ID);
+  const chats = useOpenTaskChatRows();
   return (
-    <TeammateTaskBotsContext value={teammateBots}>
-      <TaskPanelAgentsTab
-        epicId={EPIC_ID}
-        tabId={tabId}
-        sessionHostId={handle.hostId}
-        bots={bots}
-      />
-    </TeammateTaskBotsContext>
+    <TaskChatIndicatorScope epicId={EPIC_ID} chats={chats}>
+      <TaskPanelCanvasScreenProvider>
+        <TeammateTaskBotsContext value={teammateBots}>
+          <TaskPanelAgentsTab
+            epicId={EPIC_ID}
+            tabId={tabId}
+            sessionHostId={handle.hostId}
+            bots={bots}
+          />
+        </TeammateTaskBotsContext>
+      </TaskPanelCanvasScreenProvider>
+    </TaskChatIndicatorScope>
   );
 }
 
@@ -476,9 +486,14 @@ describe("the panel's tabs", () => {
 
   it("selects the Agents tab when it is pressed, and the Bots tab again when Bots is", () => {
     warm(twoBotsOneWithAgents());
-    render(<TaskPanel epicId={EPIC_ID} tabId={tabId} />, {
-      wrapper: Providers,
-    });
+    render(
+      <SnapshotLoadingProvider
+        value={{ snapshotLoaded: true, snapshotFetchError: null }}
+      >
+        <TaskPanel epicId={EPIC_ID} tabId={tabId} />
+      </SnapshotLoadingProvider>,
+      { wrapper: Providers },
+    );
     expect(
       screen.getByTestId("task-panel-tab-bots").getAttribute("aria-selected"),
     ).toBe("true");
