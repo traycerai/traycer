@@ -625,6 +625,17 @@ function firePointer(
   fireEvent(element, event);
 }
 
+function finishRowGesture(
+  row: HTMLElement,
+  pointerType: "mouse" | "touch",
+): void {
+  firePointer(row, "pointerup", pointerType);
+  // dnd-kit removes its document click suppressor 50ms after the pointer ends.
+  act(() => {
+    vi.advanceTimersByTime(50);
+  });
+}
+
 function fireBrowserContextMenu(
   element: Element,
   point: ContextMenuPoint,
@@ -983,29 +994,37 @@ describe("sidebar row first-use overlays", () => {
   it("cancels a touch long-press on pointermove: no menu after 700ms", () => {
     vi.useFakeTimers();
     const row = renderTree();
-    firePointer(row, "pointerdown", "touch");
-    firePointer(row, "pointermove", "touch");
-    act(() => {
-      vi.advanceTimersByTime(800);
-    });
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(
-      screen.queryByTestId(`epic-sidebar-context-rename-${ROW_A}`),
-    ).toBeNull();
+    try {
+      firePointer(row, "pointerdown", "touch");
+      firePointer(row, "pointermove", "touch");
+      act(() => {
+        vi.advanceTimersByTime(800);
+      });
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(
+        screen.queryByTestId(`epic-sidebar-context-rename-${ROW_A}`),
+      ).toBeNull();
+    } finally {
+      finishRowGesture(row, "touch");
+    }
   });
 
   it("does not open the context menu on a mouse pointerdown held for 1000ms", () => {
     vi.useFakeTimers();
     const row = renderTree();
-    firePointer(row, "pointerdown", "mouse");
-    act(() => {
-      vi.advanceTimersByTime(1000);
-    });
-    expect(screen.queryByRole("menu")).toBeNull();
-    expect(
-      screen.queryByTestId(`epic-sidebar-context-rename-${ROW_A}`),
-    ).toBeNull();
-    expect(overlayMounted.contextMenu).toBe(0);
+    try {
+      firePointer(row, "pointerdown", "mouse");
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(
+        screen.queryByTestId(`epic-sidebar-context-rename-${ROW_A}`),
+      ).toBeNull();
+      expect(overlayMounted.contextMenu).toBe(0);
+    } finally {
+      finishRowGesture(row, "mouse");
+    }
   });
 
   it("keeps a touch press on a never-touched More button from also arming the row's long-press context menu", () => {
