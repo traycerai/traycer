@@ -144,6 +144,8 @@ interface SendDriver {
   park: (text: string) => void;
   host: {
     accept: (messageId: string) => void;
+    /** The host stores the message at this clock, after the rows before it. */
+    acceptNow: (messageId: string) => void;
     turnStarted: (messageId: string) => void;
     queueAdded: (messageId: string) => void;
     queueRemoved: () => void;
@@ -677,6 +679,26 @@ const driver: SendDriver = {
             browserAnnotations: [],
           },
           timestamp: 250,
+          sessionAnchor: null,
+        },
+      });
+    },
+    acceptNow: (messageId) => {
+      liveCallbacks().onMessageAccepted({
+        kind: "messageAccepted",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        message: {
+          role: "user",
+          messageId,
+          sender: { type: "user", userId: OWNER_ID },
+          message: {
+            kind: "user",
+            content: promptContent(sentTexts.get(messageId) ?? "", false),
+            browserAnnotations: [],
+          },
+          timestamp: Date.now(),
           sessionAnchor: null,
         },
       });

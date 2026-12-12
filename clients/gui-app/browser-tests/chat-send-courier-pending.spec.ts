@@ -368,6 +368,6 @@ async function dropFromHostQueue(page: Page): Promise<void> {
 /** The host stores the message, after its queue let go. */
 async function storeOnHost(page: Page, messageId: string): Promise<void> {
   await page.evaluate((id) => {
-    window.__followDriver?.host.accept(id);
+    window.__followDriver?.host.acceptNow(id);
   }, messageId);
 }
