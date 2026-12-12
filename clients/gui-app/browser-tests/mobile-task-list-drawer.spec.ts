@@ -158,8 +158,9 @@ function defineTests(mode: Mode, phone: Phone): void {
       const menu = page.getByTestId("user-menu-content");
       await expect(menu).toBeVisible();
       // The empty space beside the first section's + : a tap in the list.
+      // By selector: an open menu hides the rest of the page from roles.
       const plus = await page
-        .getByRole("button", { name: /^New (task )?in / })
+        .locator('[data-task-list-section] button[aria-label^="New "]')
         .first()
         .boundingBox();
       expect(plus).not.toBeNull();
