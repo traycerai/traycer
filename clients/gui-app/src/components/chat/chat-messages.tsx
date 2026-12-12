@@ -3223,6 +3223,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const navigationRestoreRecoveryRef = useRef<{
     readonly blockingPins: readonly string[] | null;
   } | null>(null);
+  const resumeSupersededRestoreRef = useRef<() => void>(() => undefined);
   // A restored free-reading chat can briefly report measurable strict-bottom
   // geometry when a hidden task canvas becomes visible, before LegendList has
   // reinflated its rows and applied the saved anchor. Maintenance callbacks in
@@ -3743,7 +3744,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // or starts a newer explicit navigation cancel it directly. Suspended
   // landings stay parked across a collapsed hide: the browser zeroing scrollTop
   // on display:none can emit an unannounced departure while concealed.
-  const cancelUnissuedScrollRequest = useCallback((): void => {
+  const cancelUnissuedScrollRequest = useCallback((): boolean => {
     const pending = pendingScrollRequestLandingRef.current;
     if (
       pending !== null &&
@@ -3751,7 +3752,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       scrollRequestLandingIssuedRef.current !== pending.requestId
     ) {
       settleScrollRequest(pending.requestId, "cancelled");
+      return true;
     }
+    return false;
   }, [settleScrollRequest]);
 
   // Reader input freezes an in-flight native smooth-scroll
@@ -3784,7 +3787,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // atomically. Explicit navigation retires that target when its own loop
       // replaces the restore's.
       if (publishesReaderPosition) {
-        cancelUnissuedScrollRequest();
+        const cancelledRequest = cancelUnissuedScrollRequest();
         // Only a gesture the viewport could answer moved the reader. One it
         // could not - a wheel up while a fresh mount still sits at offset 0 -
         // left them exactly where they already were, which is nowhere they
@@ -3800,6 +3803,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           pendingHydrationRestoreAnchorIdRef.current = null;
           forgetPendingHydrationRestore(identity);
           restorePersistencePendingRef.current = false;
+        } else if (cancelledRequest) {
+          const recovery = navigationRestoreRecoveryRef.current;
+          if (recovery !== null) {
+            // An edge gesture retired the waiting request without moving the
+            // reader. Resume the previous restore after cancelling its command.
+            queueMicrotask(() => {
+              if (
+                transcriptContainerRef.current !== null &&
+                navigationRestoreRecoveryRef.current === recovery
+              ) {
+                resumeSupersededRestoreRef.current();
+              }
+            });
+          }
         }
         // The restore or navigation this ends may have a command the list
         // still holds until its layout settles; it would land after the
@@ -4642,6 +4659,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   >(() => false);
 
   const resumeSupersededRestore = useCallback((): boolean => {
+    if (pendingScrollRequestLandingRef.current !== null) return false;
     if (
       !restorePersistencePendingRef.current ||
       pendingHydrationRestoreAnchorIdRef.current !== null
@@ -4663,6 +4681,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const followLatest = (): void => {
       if (
         navigationRestoreRecoveryRef.current !== recovery ||
+        pendingScrollRequestLandingRef.current !== null ||
         !restorePersistencePendingRef.current ||
         !wasSurfaceVisibleRef.current
       ) {
@@ -4688,7 +4707,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             restoreSourceSnapshotRef.current?.anchorMessageId
               ? (saved.readerAnchorReading ?? null)
               : null,
-          isAborted: () => false,
+          isAborted: () =>
+            navigationRestoreRecoveryRef.current !== recovery ||
+            pendingScrollRequestLandingRef.current !== null,
           onValidated: () => {
             if (navigationRestoreRecoveryRef.current === recovery) {
               navigationRestoreRecoveryRef.current = null;
@@ -4702,6 +4723,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }
     return true;
   }, [identity, scrollToEnd]);
+  useLayoutEffect(() => {
+    resumeSupersededRestoreRef.current = resumeSupersededRestore;
+  }, [resumeSupersededRestore]);
 
   // Explicit navigation (find/minimap/deep-link/restoration) is programmatic,
   // not a gesture. It declares a free-scrolling destination before moving;

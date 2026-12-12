@@ -12463,6 +12463,156 @@ describe("ChatMessages scroll policy", () => {
       }
     });
 
+    it.each(["hydrate", "edge wheel"] as const)(
+      "keeps a newer unhydrated scroll request pending after stale Find recovery: %s",
+      async (outcome) => {
+        installChatFindHighlights();
+        const fixture = makeInterviewFindTranscript(80);
+        const messages = [
+          ...fixture.slice(1, 41),
+          fixture[0],
+          ...fixture.slice(41),
+        ];
+        const key = "stale-find-newer-unhydrated-request";
+        const identity = makeDefaultTestIdentity(key);
+        const saved = messages[10];
+        setLegendListScrollContainerScrollHeightOverride(
+          LEGEND_LIST_HEADER_PX +
+            messages.length * TICKET_13_ROW_HEIGHT_PX +
+            40,
+        );
+        saveChatTabState({
+          identity,
+          mode: "free-scrolling",
+          anchorMessageId: saved.id,
+          anchorRowKey: saved.id,
+          anchorIndex: 10,
+          offset: 24,
+        });
+        let adapter: TileFindAdapter | null = null;
+        const tileFindContext: TileFindContextValue = {
+          tileInstanceId: key,
+          registerAdapter: (registered) => {
+            adapter = registered;
+            return () => {
+              if (adapter === registered) adapter = null;
+            };
+          },
+        };
+        const onScrollRequestSettled = vi.fn();
+        const view = renderChatMessages({
+          messages,
+          scrollStateKey: key,
+          tileFindContext,
+          onScrollRequestSettled,
+        });
+        await settleLegendList();
+        await hideWithCollapsedScrollBox(view.rerenderWith);
+        const list = requireList();
+        const placeRow = list.scrollToIndex.bind(list);
+        const restoreHeld = holdListCommands();
+        const findHeld = holdListCommands();
+        const commands = vi
+          .spyOn(list, "scrollToIndex")
+          .mockImplementation(restoreHeld.hold);
+        try {
+          view.rerenderWith({ visible: true });
+          expect(commands.mock.calls.at(-1)?.[0]).toMatchObject({ index: 10 });
+          commands.mockImplementation(findHeld.hold);
+          commands.mockClear();
+          const getAdapter = (): TileFindAdapter => {
+            if (adapter === null) throw new Error("adapter not registered");
+            return adapter;
+          };
+          await act(async () => {
+            await getAdapter().search({
+              requestId: 1,
+              query: "offscreen interview detail",
+              matchCase: false,
+            });
+          });
+          await advanceLegendListTime(
+            5 * CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+          );
+          expect(commands).toHaveBeenCalledTimes(4);
+          const stale = commands.mock.calls.at(-1)?.[0];
+          if (stale === undefined) throw new Error("find issued no command");
+          expect(stale.index).toBe(40);
+          const remaining = messages.filter(
+            (message) => message.id !== saved.id,
+          );
+          view.rerenderMessages(remaining);
+          await advanceLegendListFrames(2);
+          expect(list.getState().data[39]).toMatchObject({
+            key: "msg-interview-find",
+          });
+          expect(
+            restoreChatTabState(
+              identity,
+              remaining.map((message) => message.id),
+            ).anchorMessageId,
+          ).toBeNull();
+          const requested = {
+            ...makeMessage(900, "user"),
+            id: "late-cross-tile-target",
+          };
+          expect(remaining.some((message) => message.id === requested.id)).toBe(
+            false,
+          );
+          view.rerenderWith({
+            scrollRequest: {
+              kind: "message",
+              messageId: requested.id,
+              blockId: null,
+              requestId: 901,
+            },
+          });
+          expect(onScrollRequestSettled).not.toHaveBeenCalled();
+          act(() => {
+            void placeRow(stale);
+          });
+          commands.mockRestore();
+          act(() => {
+            findHeld.settleAll();
+            restoreHeld.settleAll();
+          });
+          await advanceLegendListFrames(10);
+          expect(onScrollRequestSettled).not.toHaveBeenCalled();
+          if (outcome === "edge wheel") {
+            const node = getScrollNode();
+            await fireScrollTopAndFlush(0);
+            expect(node.scrollTop).toBe(0);
+            expect(onScrollRequestSettled).not.toHaveBeenCalled();
+            expect(peekSavedChatTabState(identity)?.anchorMessageId).toBe(
+              saved.id,
+            );
+            fireEvent.wheel(node, { deltaY: -120 });
+            expect(onScrollRequestSettled).toHaveBeenCalledExactlyOnceWith(
+              901,
+              "cancelled",
+            );
+            await settleLegendList();
+            await settleLegendList();
+            expect(node.dataset.scrollMode).toBe("following-end");
+            return;
+          }
+          view.rerenderMessages([
+            ...remaining.slice(0, 30),
+            requested,
+            ...remaining.slice(30),
+          ]);
+          await settleLegendList();
+          await waitFor(() =>
+            expect(onScrollRequestSettled).toHaveBeenCalledWith(901, "landed"),
+          );
+        } finally {
+          restoreHeld.settleAll();
+          findHeld.settleAll();
+          commands.mockRestore();
+        }
+      },
+    );
+
     // The jsdom scroll container reports a fixed height unless told the
     // content's: a follower can only reach the strict end of a height it knows.
     function contentHeightFor(rowCount: number): number {
