@@ -405,6 +405,7 @@ function TaskListGroups(props: {
   const { rows, facts } = useTaskListRows({
     ...strip,
     introDrafts: NO_DRAFTS,
+    activeItemId: null,
     environments,
     tickedIds,
   });

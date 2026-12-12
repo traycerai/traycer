@@ -50,6 +50,7 @@ import {
   seedSideStripWaitingAgents,
   type SeededSection,
 } from "./side-tab-strip-seed";
+import { seedDraftsAndSystemTabs } from "./draft-tabs-seed";
 import { TaskListInDrawerContext } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -168,6 +169,10 @@ const PHONE_FORM: MobileStripForm | null =
     ? "expanded"
     : null;
 
+/** `?drafts=1`: six stored drafts, plus Settings and History. */
+const DRAFT_TABS =
+  new URLSearchParams(window.location.search).get("drafts") === "1";
+
 function seedScene(): void {
   if (SECTIONS_SCENE) {
     useLayoutStore.setState({
@@ -189,6 +194,7 @@ function seedScene(): void {
   else if (!SECTIONS_SCENE) seedSideStripTabs(false);
   else if (LONG_LIST) seedSideStripLongList();
   else seedSideStripSections(LONG_TITLES);
+  if (DRAFT_TABS) seedDraftsAndSystemTabs();
 }
 const detachRequests: string[] = [];
 

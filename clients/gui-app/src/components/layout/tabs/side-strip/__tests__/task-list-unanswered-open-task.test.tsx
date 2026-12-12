@@ -116,6 +116,7 @@ function sectionKeysOfOpenTask(
     facts: facts.byId,
     localHostById: facts.localHostById,
     introDrafts: [],
+    activeItemId: null,
     environments,
     tickedIds: new Set(environments.map((environment) => environment.id)),
     viewerId: USER_ID,
