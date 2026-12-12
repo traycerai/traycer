@@ -135,6 +135,7 @@ describe("PublishedChatTile - doc-replica fallback", () => {
             startedAt:
               Date.now() +
               (rollback ? CHAT_LOAD_DEADLINE_MS : -CHAT_LOAD_DEADLINE_MS),
+            elapsedStart: 0,
             attemptsBefore: 0,
             inheritsStreak: true,
           },

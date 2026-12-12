@@ -28,7 +28,6 @@ import type { PreSnapshotRetryEvidence } from "@/stores/chats/chat-session-store
 import {
   CHAT_LOAD_DEADLINE_MS,
   chatLoadAttemptsThisWait,
-  chatLoadDeadlineAnchor,
   chatLoadWaitBeganAt,
   chatPreContentElapsed,
   chatPreContentReport,
@@ -41,6 +40,7 @@ import {
   type ChatTilePreContentFrame,
 } from "./chat-pre-content";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
+import { useChatLoadDeadlineAnchor } from "./use-chat-tile-load-wait";
 import { ChatStateLineContext } from "./chat-state-line";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
@@ -191,10 +191,7 @@ function useChatPreContentInput(
   const retries = session?.retries ?? null;
   const waitBeganAt =
     frame.wait === null ? null : chatLoadWaitBeganAt(frame.wait, retries, null);
-  const anchor =
-    frame.wait === null || waitBeganAt === null
-      ? null
-      : chatLoadDeadlineAnchor(frame.wait, waitBeganAt);
+  const anchor = useChatLoadDeadlineAnchor(frame.wait, waitBeganAt);
   // Both deadlines hang off the one anchor. They are evaluated here rather
   // than in the session store, which records instants and never reads a clock
   // to compare against them.

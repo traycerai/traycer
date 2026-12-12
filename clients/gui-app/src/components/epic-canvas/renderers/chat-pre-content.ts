@@ -117,8 +117,8 @@ export interface ChatLoadWait {
    * SESSION stamps that one - see `chatLoadWaitBeganAt`.
    */
   readonly startedAt: number;
-  /** Elapsed time carried over a remount, expressed on the current wall clock. */
-  readonly deadlineAnchor?: number;
+  /** Monotonic start survives clock corrections and changes of reader. */
+  readonly elapsedStart?: number;
   /**
    * Failed attempts the store had already counted when this wait began.
    *
@@ -171,13 +171,6 @@ export interface ChatTilePreContentFrame {
 
 export interface ChatOriginalComputerRetry extends ChatOwnerRetryScope {
   readonly retryProbe: () => void;
-}
-
-export function chatLoadDeadlineAnchor(
-  wait: ChatLoadWait,
-  beganAt: number,
-): number {
-  return Math.min(beganAt, wait.deadlineAnchor ?? beganAt);
 }
 
 /**

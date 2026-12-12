@@ -45,6 +45,7 @@ import type {
   ChatOpenExpectation,
   ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
 
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
@@ -740,11 +741,13 @@ function createChatHandle(args: {
   readonly callbacks: ChatStreamCallbacks;
   readonly callbacksAt: (index: number) => ChatStreamCallbacks;
   readonly sent: ChatSubscribeClientFrame[];
+  readonly rangeRequests: ChatLoadRangeRequest[];
   readonly streamCreations: () => number;
 } {
   const { instanceId, servingHostId, scopeKey, expectedOwnerUserId } = args;
   const callbacksByStream: ChatStreamCallbacks[] = [];
   const sent: ChatSubscribeClientFrame[] = [];
+  const rangeRequests: ChatLoadRangeRequest[] = [];
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: CHAT.hostId,
@@ -768,7 +771,9 @@ function createChatHandle(args: {
         sendAction: (frame) => sent.push(frame),
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => false,
-        requestTranscriptRange: () => undefined,
+        requestTranscriptRange: (request) => {
+          rangeRequests.push(request);
+        },
         requestResnapshot: () => undefined,
         close: () => undefined,
       };
@@ -803,6 +808,7 @@ function createChatHandle(args: {
       return streamCallbacks;
     },
     sent,
+    rangeRequests,
     streamCreations: () => callbacksByStream.length,
   };
 }
@@ -4098,8 +4104,9 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
           retryClosedChatSessions([owner.handle], "wake-resume");
         });
         expect(owner.streamCreations()).toBe(2);
+        const reopened = owner.callbacksAt(1);
         act(() => {
-          owner.callbacksAt(1).onConnectionStatus("open", null, null, null);
+          reopened.onConnectionStatus("open", null, null, null);
           owner.callbacks.onWindowedSnapshot(currentSnapshot);
         });
         expect(refusesInitialBuild()).toBe(true);
@@ -4107,13 +4114,64 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
           1,
         );
 
+        const pendingTail: WindowedChatSnapshot = {
+          ...currentSnapshot,
+          snapshot: {
+            ...currentSnapshot.snapshot,
+            indexRevision: 2,
+            tail: { fromOrdinal: 2, messages: [], events: [] },
+          },
+        };
+        act(() => reopened.onWindowedSnapshot(pendingTail));
+        const request = owner.rangeRequests.at(-1);
+        if (request === undefined) {
+          throw new Error("expected an owner range read");
+        }
+        expect(request).toMatchObject({ epoch: 2, fromOrdinal: 0 });
         act(() => {
-          owner.callbacksAt(1).onWindowedSnapshot(currentSnapshot);
+          reopened.onWindowedSnapshot({
+            ...pendingTail,
+            snapshot: {
+              ...pendingTail.snapshot,
+              indexRevision: 1,
+              queue: { status: "paused", items: [] },
+            },
+          });
         });
-        expect(refusesInitialBuild()).toBe(false);
-        expect(owner.handle.store.getState().pendingUserMessages).toHaveLength(
-          0,
+        const waiting = owner.handle.store.getState();
+        expect(waiting.transcriptWindow.indexRevision).toBe(2);
+        expect(waiting.transcriptBaselineEpoch).not.toBe(
+          waiting.connectionEpoch,
         );
+        expect(refusesInitialBuild()).toBe(true);
+        expect(waiting.pendingUserMessages).toHaveLength(1);
+
+        const { entries } = clickedOwnerPoolSkeleton(currentSnapshot).chunk;
+        const rowIds = entries.map((entry) => entry.rowId);
+        act(() => {
+          reopened.onRange({
+            kind: "range",
+            hasBinaryPayload: false,
+            epicId: currentSnapshot.epicId,
+            chatId: currentSnapshot.chatId,
+            range: {
+              requestId: request.requestId,
+              epoch: request.epoch,
+              fromOrdinal: request.fromOrdinal,
+              rowIds,
+              messages: currentSnapshot.snapshot.tail.messages,
+              events: [],
+              rowContext: {},
+              reachedStart: true,
+              reachedEnd: true,
+            },
+          });
+        });
+        const hydrated = owner.handle.store.getState();
+        expect(hydrated.transcriptBaselineEpoch).toBe(hydrated.connectionEpoch);
+        expect(hydrated.queue.status).toBe("paused");
+        expect(hydrated.pendingUserMessages).toHaveLength(0);
+        expect(refusesInitialBuild()).toBe(false);
 
         seedCanvas([taggedChat], taggedChat.instanceId);
         const live = render(taggedView());

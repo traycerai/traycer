@@ -4948,6 +4948,10 @@ describe("<ChatTile />", () => {
   it.each([19_000, 50_000, 59_000])(
     "keeps the first-load deadline when the owner hands off to the pool at %i ms",
     async (handoffAt) => {
+      const elapsed = vi.spyOn(performance, "now").mockReturnValue(0);
+      onTestFinished(() => {
+        elapsed.mockRestore();
+      });
       poolChatRoutingTestState.enabled = true;
       harness.teardown();
       chatHarness.teardown();
@@ -4968,6 +4972,8 @@ describe("<ChatTile />", () => {
       expect(startedAt).not.toBeNull();
 
       await advanceLegendListTime(handoffAt);
+      elapsed.mockReturnValue(handoffAt);
+      if (handoffAt === 50_000) vi.setSystemTime(Date.now() - 120_000);
       const poolTask = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
       act(() => {
         const snapshot = authority.goCold(HOST_ID);

@@ -25,12 +25,38 @@ export const SubstitutedChatOccurrenceContext = createContext<string | null>(
   null,
 );
 
+// A live reader can hand off without remounting the tile. Sample the two
+// clocks where the timers mount, so the replacement inherits time already
+// spent waiting even if the wall clock moved back during the first read.
+export function useChatLoadDeadlineAnchor(
+  wait: ChatLoadWait | null,
+  beganAt: number | null,
+): number | null {
+  const [mounted] = useState(() => ({
+    wall: Date.now(),
+    elapsed: performance.now(),
+  }));
+  const start = wait?.elapsedStart;
+  if (beganAt === null || start === undefined || start >= mounted.elapsed)
+    return beganAt;
+  return Math.min(beganAt, mounted.wall - Math.floor(mounted.elapsed - start));
+}
+
+function elapsedStartFor(startedAt: number): number {
+  return performance.now() - Math.max(0, Date.now() - startedAt);
+}
+
 function beginEpisode(
   startedAt: number,
   inheritsStreak: boolean,
 ): ChatTileLoadEpisode {
   return {
-    wait: { startedAt, attemptsBefore: 0, inheritsStreak },
+    wait: {
+      startedAt,
+      elapsedStart: elapsedStartFor(startedAt),
+      attemptsBefore: 0,
+      inheritsStreak,
+    },
     loadedReader: null,
     awaitingReader: null,
     refusalBaseline: null,
@@ -67,7 +93,11 @@ function continueEpisode(
   const startedAt = chatLoadWaitBeganAt(episode.wait, retries, null);
   if (startedAt < episode.wait.startedAt) {
     // Preserve the earlier clock even when the next reader has no streak.
-    return { ...episode, wait: { ...episode.wait, startedAt } };
+    const elapsedStart = Math.min(
+      episode.wait.elapsedStart ?? Infinity,
+      elapsedStartFor(startedAt),
+    );
+    return { ...episode, wait: { ...episode.wait, startedAt, elapsedStart } };
   }
   if (
     episode.wait.inheritsStreak ||

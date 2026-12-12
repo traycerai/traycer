@@ -637,6 +637,12 @@ type ChatWindowedSnapshotFrame = Parameters<
   ChatStreamCallbacks["onWindowedSnapshot"]
 >[0];
 
+interface SnapshotProof {
+  readonly chat: Pick<OpenChat, "id" | "hostId" | "userId">;
+  readonly access: ChatAccess;
+  readonly connectionEpoch: number;
+}
+
 /**
  * A chat's own host's answer to a person's write: the kind it has committed
  * (`null`: none) and its refusal (`null`: it takes the write).
@@ -5673,7 +5679,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       frame: ChatSnapshotFrame,
       extra: Partial<ChatSessionState> | null,
       authFailureTurnKey: string | null,
-      snapshotConnectionEpoch: number | null,
+      proof: SnapshotProof | null,
     ): void => {
       if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
         return;
@@ -5751,6 +5757,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       const snapshotDelivery = snapshotMessageDelivery(frame.snapshot);
       const deliveryViewMessageId = deliveryMessageIdOf(snapshotDelivery);
       noteMessageDelivery(snapshotDelivery);
+      // An auxiliary update may have overtaken the accepted transcript
+      // while its tail loaded. Only that transcript establishes a baseline.
+      const transcriptBaselineEpoch =
+        proof?.connectionEpoch ?? get().transcriptBaselineEpoch;
       set((state) => {
         const previousTurnId = snapshotPreviousTurnId(
           state.activeTurn,
@@ -6153,11 +6163,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // on the `open` status because a connection that opens and then
           // never delivers is precisely the failure the gate exists for.
           preSnapshotRetries: null,
-          // Stamped with the CONNECTION, not a per-snapshot counter: a
-          // reconnect's backfill re-baselines transcript consumers, while a
-          // steady-state refresh on this same connection does not.
-          transcriptBaselineEpoch:
-            snapshotConnectionEpoch ?? state.transcriptBaselineEpoch,
+          transcriptBaselineEpoch,
           worktreeBinding: frame.snapshot.worktreeBinding,
           missingWorktreePaths: frame.snapshot.missingWorktreePaths,
           liveAssistantMessage: liveAssistantForTurnStateFrame({
@@ -6184,7 +6190,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           ...extra,
         };
       });
-      acceptOwnerStoreProof(frame.snapshot, snapshotConnectionEpoch);
+      acceptOwnerStoreProof(proof);
       if (opening) restorePendingDraftTakes();
       reviewResumedDraftTakes();
       returnReconciledDraftSends(returnedDraftSends);
@@ -6273,18 +6279,15 @@ export function createChatSessionStoreWithNotificationDependencies(
     };
 
     let provenOwnerUserId: string | null = null;
-    function acceptOwnerStoreProof(
-      snapshot: ChatSnapshotFrame["snapshot"],
-      snapshotConnectionEpoch: number | null,
-    ): void {
+    function acceptOwnerStoreProof(proof: SnapshotProof | null): void {
       if (
         !namedOwner ||
-        snapshotConnectionEpoch !== connectionEpoch ||
+        proof?.connectionEpoch !== connectionEpoch ||
         get().connectionStatus !== "open"
       ) {
         return;
       }
-      const { chat, access } = snapshot;
+      const { chat, access } = proof;
       if (
         chat.id !== options.chatId ||
         chat.hostId !== servingHostId ||
@@ -6329,7 +6332,7 @@ export function createChatSessionStoreWithNotificationDependencies(
      * not rare enough to get wrong.
      */
     let deferredWindowedSnapshot: ChatWindowedSnapshotFrame | null = null;
-    let deferredWindowedSnapshotConnectionEpoch: number | null = null;
+    let deferredWindowedSnapshotProof: SnapshotProof | null = null;
 
     /**
      * The held snapshot's AUX state, advanced by every frame that arrives while
@@ -6372,7 +6375,7 @@ export function createChatSessionStoreWithNotificationDependencies(
 
     const forgetDeferredWindowedSnapshot = (): void => {
       deferredWindowedSnapshot = null;
-      deferredWindowedSnapshotConnectionEpoch = null;
+      deferredWindowedSnapshotProof = null;
       deferredWindowedSnapshotAux = null;
     };
 
@@ -7980,7 +7983,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     const applyOrDeferWindowedSnapshot = (
       frame: ChatWindowedSnapshotFrame,
       window: TranscriptWindow,
-      snapshotConnectionEpoch: number | null,
+      proof: SnapshotProof | null,
       aux: Partial<ChatSessionState>,
     ): void => {
       if (!isTailHydrated(window)) {
@@ -8028,19 +8031,20 @@ export function createChatSessionStoreWithNotificationDependencies(
           transcriptRowContext: records.rowContext,
         }));
         // Re-entry with the frame already held keeps the supersessions
-        // collected since it arrived; a NEW snapshot replaces both, because its
-        // own aux is the newer authority for everything it carries.
+        // collected since it arrived. A straggler can replace the aux while
+        // the accepted transcript's identity and connection still prove the
+        // baseline once its tail is hydrated.
         if (frame !== deferredWindowedSnapshot) {
           deferredWindowedSnapshot = frame;
-          deferredWindowedSnapshotConnectionEpoch = snapshotConnectionEpoch;
-          deferredWindowedSnapshotAux = deferredWindowedSnapshotAuxOf(
-            frame.snapshot,
-          );
+          deferredWindowedSnapshotProof =
+            proof ?? deferredWindowedSnapshotProof;
+          deferredWindowedSnapshotAux = seatedAux;
         }
         return;
       }
       const superseded =
         frame === deferredWindowedSnapshot ? deferredWindowedSnapshotAux : null;
+      const baselineProof = proof ?? deferredWindowedSnapshotProof;
       forgetDeferredWindowedSnapshot();
       // The adapted snapshot's records ARE `hydratedRecords(window)`, so its
       // context has to ride the same apply. Left out, a snapshot would seat
@@ -8060,18 +8064,22 @@ export function createChatSessionStoreWithNotificationDependencies(
         // the hydrated subset, and a failure several user rows back is exactly
         // the shape that falls outside the inline tail.
         frame.snapshot.derived.latestAssistantAuthFailureTurnKey,
-        snapshotConnectionEpoch,
+        baselineProof,
       );
     };
 
     function noteAcceptedWindowedSnapshot(
       snapshot: ChatWindowedSnapshotFrame["snapshot"],
       accepted: boolean,
-    ): number | null {
+    ): SnapshotProof | null {
       if (!accepted) return null;
       // Queue evidence is complete on admission, even while the tail hydrates.
       noteQueueEditContent(snapshot.tail.messages, snapshot.queue);
-      return connectionEpoch;
+      return {
+        chat: snapshot.chat,
+        access: snapshot.access,
+        connectionEpoch,
+      };
     }
 
     const applyLegacyTranscriptEvent = (
@@ -8082,6 +8090,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         return;
       }
       noteQueueEditContent(frame.snapshot.chat.messages, frame.snapshot.queue);
+      const { chat, access } = frame.snapshot;
+      const proof = { chat, access, connectionEpoch };
       if (!windowedLine) {
         // The legacy line's `messages` IS the transcript, so the scan is the
         // whole-transcript answer here and needs no host help.
@@ -8096,7 +8106,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // The host's answer to a person's write lands with the transcript.
           { personWrite: personWriteOf(frame.snapshot) },
           latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
-          connectionEpoch,
+          proof,
         );
         commitLegacyTranscriptBudget();
         return;
@@ -8164,7 +8174,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // A downgrade frame is a LEGACY snapshot - full records - so the
         // scan is again the whole-transcript answer.
         latestAssistantAuthFailureTurnKey(frame.snapshot.chat.messages),
-        connectionEpoch,
+        proof,
       );
       commitLegacyTranscriptBudget();
     };
@@ -9672,7 +9682,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // straggler), and every acceptance mints a new window - so identity IS
         // the acceptance fact, read before the evict below can obscure it.
         const snapshotAccepted = seated !== windowBeforeSnapshot;
-        const snapshotConnectionEpoch = noteAcceptedWindowedSnapshot(
+        const proof = noteAcceptedWindowedSnapshot(
           frame.snapshot,
           snapshotAccepted,
         );
@@ -9782,7 +9792,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // deferral's single `set`) rather than being published here first - a
         // beat of "new spans, old rendered models" reads to the row merge as
         // renderer suppression of a real row.
-        applyOrDeferWindowedSnapshot(frame, window, snapshotConnectionEpoch, {
+        applyOrDeferWindowedSnapshot(frame, window, proof, {
           transcriptWindow: window,
           // The chat's own host's answer to a person's write lands with the
           // transcript it was stated beside, in the same notification.
@@ -10065,7 +10075,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           applyOrDeferWindowedSnapshot(
             deferred,
             window,
-            deferredWindowedSnapshotConnectionEpoch,
+            deferredWindowedSnapshotProof,
             { transcriptWindow: window, ...hydrated },
           );
           // Whatever arrived while the snapshot was held. Only once it is

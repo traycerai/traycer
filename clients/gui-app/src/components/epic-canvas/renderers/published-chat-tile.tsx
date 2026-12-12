@@ -33,12 +33,10 @@ import {
   useBoundedHostLoad,
 } from "@/hooks/host/use-bounded-host-load";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
-import {
-  CHAT_LOAD_DEADLINE_MS,
-  chatLoadDeadlineAnchor,
-} from "./chat-pre-content";
+import { CHAT_LOAD_DEADLINE_MS } from "./chat-pre-content";
 import {
   SubstitutedChatOccurrenceContext,
+  useChatLoadDeadlineAnchor,
   useChatTileLoadWait,
 } from "./use-chat-tile-load-wait";
 import { TileHostLoadState } from "./tile-host-load-state";
@@ -624,9 +622,10 @@ function usePublishedCopyLoad(
   });
   // The copy has its own shorter host budget. A late substitution must not
   // extend the original tab's wait by even that shorter interval.
+  const anchor = useChatLoadDeadlineAnchor(wait, wait?.startedAt ?? null);
   const overdue = useDeadlineReached(
-    copyPending && occurrence !== null && wait !== null
-      ? chatLoadDeadlineAnchor(wait, wait.startedAt) + CHAT_LOAD_DEADLINE_MS
+    copyPending && occurrence !== null && anchor !== null
+      ? anchor + CHAT_LOAD_DEADLINE_MS
       : null,
   );
   const boundedLoad = useBoundedHostLoad({

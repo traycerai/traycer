@@ -27,7 +27,6 @@ const episodes = new Map<
   {
     readonly identity: ChatTileWaitIdentity;
     readonly episode: ChatTileLoadEpisode;
-    readonly elapsedStart: number;
   }
 >();
 
@@ -41,26 +40,14 @@ export function readChatTileLoadEpisode(
     saved.identity.hostId !== identity.hostId
   )
     return null;
-  // A remount cancels the old timer. Reconstruct the remaining interval
-  // from elapsed time too, without changing the original reporting timestamp.
-  const { episode, elapsedStart } = saved;
-  const deadlineAnchor =
-    Date.now() - Math.floor(performance.now() - elapsedStart);
-  return { ...episode, wait: { ...episode.wait, deadlineAnchor } };
+  return saved.episode;
 }
 
 export function recordChatTileLoadEpisode(
   identity: ChatTileWaitIdentity,
   episode: ChatTileLoadEpisode,
 ): void {
-  const previous = episodes.get(identity.instanceId);
-  const start =
-    performance.now() - Math.max(0, Date.now() - episode.wait.startedAt);
-  const elapsedStart =
-    previous?.episode.wait.startedAt === episode.wait.startedAt
-      ? Math.min(previous.elapsedStart, start)
-      : start;
-  episodes.set(identity.instanceId, { identity, episode, elapsedStart });
+  episodes.set(identity.instanceId, { identity, episode });
 }
 
 export function evictChatTileLoadEpisodes(
