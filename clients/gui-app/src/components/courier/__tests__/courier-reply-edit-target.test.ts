@@ -55,6 +55,30 @@ function throughComposer(content: JsonContent): JsonContent {
   return editor.getJSON();
 }
 
+/** The reply as the editor holds it once a mention is put at the end of the quote's last line. */
+function throughComposerWithMention(content: JsonContent): JsonContent {
+  const [quote, ...rest] = throughComposer(content).content ?? [];
+  const lines = quote.content ?? [];
+  const last = lines[lines.length - 1];
+  const mention: JsonContent = {
+    type: "mention",
+    attrs: { id: "src/foo.ts", label: "foo.ts" },
+  };
+  return throughComposer({
+    type: "doc",
+    content: [
+      {
+        ...quote,
+        content: [
+          ...lines.slice(0, -1),
+          { ...last, content: [...(last.content ?? []), mention] },
+        ],
+      },
+      ...rest,
+    ],
+  });
+}
+
 describe("a reply's quote through the composer's editor", () => {
   const original = replyWith("Dana Okafor", "Ship it");
 
@@ -82,5 +106,16 @@ describe("a reply's quote through the composer's editor", () => {
     };
 
     expect(withCourierReplyTarget(plain, plain)).toEqual(plain);
+  });
+
+  it("does not give it back to a quote whose line gained a mention, and keeps the mention", () => {
+    const withMention = throughComposerWithMention(original);
+    expect(JSON.stringify(withMention)).toContain('"mention"');
+
+    const sent = withCourierReplyTarget(original, withMention);
+
+    expect(sent).toEqual(withMention);
+    expect(sent.content?.[0].attrs?.[COURIER_REPLY_TO_ATTR]).toBeUndefined();
+    expect(JSON.stringify(sent)).toContain('"mention"');
   });
 });

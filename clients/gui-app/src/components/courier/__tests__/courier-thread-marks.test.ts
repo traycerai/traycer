@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as requestAnswerLinks from "@/components/chat/segments/request-answer-links";
 import type { SlackUserMessage } from "@traycer/protocol/persistence/epic/schemas";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
@@ -524,5 +525,37 @@ describe("courierThreadMarks, an answer to a request", () => {
 
     expect(marks.group).toBe(false);
     expect(marks.otherPersonRows.size).toBe(0);
+  });
+});
+
+describe("courierThreadMarks, a long turn drawn as many items", () => {
+  const SEGMENTS = 100;
+
+  it("reads each of its segments for a request once, whatever the number of items it is drawn in", () => {
+    const turn = bot(
+      0,
+      START,
+      Array.from({ length: SEGMENTS }, (_unused, index) =>
+        text(`part-${String(index)}`),
+      ),
+    );
+    // One list item for each segment, all of the one message.
+    const items: ReadonlyArray<TranscriptListRow> = turn.segments.map(
+      (_segment, index) => ({
+        kind: "hydrated",
+        key: `${turn.id}:${String(index)}`,
+        ordinal: index,
+        model: turn,
+        part: null,
+      }),
+    );
+    const reads = vi.spyOn(requestAnswerLinks, "requestStampOf");
+    try {
+      courierThreadMarks(items, CONTEXT);
+
+      expect(reads.mock.calls.length).toBeLessThanOrEqual(SEGMENTS);
+    } finally {
+      reads.mockRestore();
+    }
   });
 });

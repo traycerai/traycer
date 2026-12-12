@@ -497,6 +497,41 @@ describe("an edit of a reply, as it is sent", () => {
     expect(sent.content?.[0].attrs?.[COURIER_REPLY_TO_ATTR]).toEqual(QUOTED);
   });
 
+  it("sends a quote whose line gained a mention as edited, mention and all", () => {
+    const original = replyContent(
+      courierReplyQuoteNode({
+        author: "Dana",
+        text: "Ship it",
+        quoted: QUOTED,
+      }),
+    );
+    const [quote, ...rest] = withoutQuotedId(original).content ?? [];
+    const lines = quote.content ?? [];
+    const last = lines[lines.length - 1];
+    const mention: JsonContent = {
+      type: "mention",
+      attrs: { id: "src/foo.ts", label: "foo.ts" },
+    };
+    const edited: JsonContent = {
+      ...original,
+      content: [
+        {
+          ...quote,
+          content: [
+            ...lines.slice(0, -1),
+            { ...last, content: [...(last.content ?? []), mention] },
+          ],
+        },
+        ...rest,
+      ],
+    };
+
+    const sent = sentContentOfEdit(original, edited);
+
+    expect(sent.content?.[0].attrs?.[COURIER_REPLY_TO_ATTR]).toBeUndefined();
+    expect(JSON.stringify(sent)).toContain('"mention"');
+  });
+
   it("sends a quote the edit changed as edited", () => {
     const original = replyContent(
       courierReplyQuoteNode({
