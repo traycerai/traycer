@@ -46,29 +46,27 @@ export async function waitForInputBudget<T>(
     };
     const timer = setTimeout(expire, remaining);
     signal?.addEventListener("abort", expire, { once: true });
-    try {
-      work().then(
-        (value) => {
-          if (settled) return;
-          if (remainingInputTime(budget) <= 0 || signal?.aborted === true) {
-            expire();
-            return;
-          }
-          settled = true;
-          cleanup();
-          resolve({ kind: "completed", value });
-        },
-        (error: unknown) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(error);
-        },
-      );
-    } catch (error) {
+    // The timer may still be waiting in the task queue when a promise
+    // settles. Check the same deadline for both outcomes.
+    const finish = (): boolean => {
+      if (settled) return false;
+      if (remainingInputTime(budget) <= 0 || signal?.aborted === true) {
+        expire();
+        return false;
+      }
       settled = true;
       cleanup();
-      reject(error);
+      return true;
+    };
+    const fail = (error: unknown): void => {
+      if (finish()) reject(error);
+    };
+    try {
+      work().then((value) => {
+        if (finish()) resolve({ kind: "completed", value });
+      }, fail);
+    } catch (error) {
+      fail(error);
     }
   });
 }
