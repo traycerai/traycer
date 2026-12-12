@@ -4,7 +4,10 @@ import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { useShallow } from "zustand/react/shallow";
 import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
 import { CourierThreadEye } from "@/components/courier/courier-detailed-view-toggle";
-import { hasThreadHeader } from "@/components/courier/use-courier-chat";
+import {
+  hasThreadHeader,
+  type TileChatOwner,
+} from "@/components/courier/use-courier-chat";
 import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { Button } from "@/components/ui/button";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -37,11 +40,13 @@ export function CourierThreadHeader(props: {
   readonly chatId: string;
   /** The host the thread's tab is bound to. */
   readonly sessionHostId: string;
+  /** Whose chat the tile shows: a record of anyone else's is another chat. */
+  readonly owner: TileChatOwner;
   readonly hasMessages: boolean;
 }): ReactNode {
-  const { taskId, chatId, sessionHostId } = props;
+  const { taskId, chatId, sessionHostId, owner } = props;
   const facts = useEpicStore(
-    useShallow((s) => threadHeaderFacts(s, chatId, sessionHostId)),
+    useShallow((s) => threadHeaderFacts(s, chatId, sessionHostId, owner)),
   );
   const anchorText = useThreadAnchorText({
     taskId,
@@ -115,8 +120,9 @@ function threadHeaderFacts(
   s: OpenEpicState,
   chatId: string,
   sessionHostId: string,
+  owner: TileChatOwner,
 ): ThreadHeaderFacts | null {
-  if (!hasThreadHeader(s, chatId)) return null;
+  if (!hasThreadHeader(s, chatId, owner)) return null;
   const chats = s.chats.byId;
   const chat = chats[chatId];
   const botChatId = chat.threadOf;

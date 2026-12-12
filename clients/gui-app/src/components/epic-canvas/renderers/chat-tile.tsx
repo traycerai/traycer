@@ -49,6 +49,7 @@ import {
   useDrawnOldHistory,
   courierHasMessages,
   useCourierDetailedViewToggleInset,
+  useHasThreadHeader,
   useMarkCourierChatSeen,
 } from "@/components/courier/use-courier-chat";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
@@ -2175,10 +2176,24 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const courierSkin = useCourierChatSkin(view.node.id);
   const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
   const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
-  const viewToggleInset = useCourierDetailedViewToggleInset(
+  // The tile's own owner, as its title reads it: the live tile's tab names
+  // it, a published copy's cloud row does.
+  const ownerUserId =
+    props.titleOwner?.ownerUserId ??
+    props.cloudChat?.identity.ownerUserId ??
+    null;
+  const tileChatOwner = useMemo(
+    () => ({ hostId: props.ownerHostId ?? null, userId: ownerUserId }),
+    [ownerUserId, props.ownerHostId],
+  );
+  // A thread's header carries its eye, so none floats over it and the pane
+  // keeps no room for one.
+  const threadHeader = useHasThreadHeader(view.node.id, tileChatOwner);
+  const floatingToggleInset = useCourierDetailedViewToggleInset(
     view.node.id,
     hasMessages,
   );
+  const viewToggleInset = threadHeader ? "" : floatingToggleInset;
   useMarkCourierChatSeen({
     chatId: view.node.id,
     visible: view.surfaceVisible,
@@ -2951,6 +2966,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                 taskId={view.currentEpicId}
                 chatId={view.node.id}
                 sessionHostId={hostId}
+                owner={tileChatOwner}
                 hasMessages={hasMessages}
               />
               {/* A flex CONTAINER (not just an item): ChatSessionMessagesSurface's
@@ -3046,10 +3062,12 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                       </CourierJudgingApprovalsContext>
                     </TranscriptQueuePauseReasonSupportContext>
                   </SandboxSetupTaskTranscript>
-                  <CourierDetailedViewToggle
-                    chatId={view.node.id}
-                    hasMessages={hasMessages}
-                  />
+                  {threadHeader ? null : (
+                    <CourierDetailedViewToggle
+                      chatId={view.node.id}
+                      hasMessages={hasMessages}
+                    />
+                  )}
                   {/*
                    * SurfaceActivityProvider narrows catalog/provider query subscriptions
                    * to the one focused pane+tab. A visible split partner keeps rendering
