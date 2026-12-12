@@ -1,4 +1,4 @@
-import { isBotGreetingRow } from "@/lib/bots-in-tasks/bot-greeting-row";
+import { isStoredBotGreeting } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -125,7 +125,7 @@ export function isUnwritten(state: ChatSessionState): boolean {
     state.snapshotLoaded &&
     state.transcriptWindow.rowCount === state.messages.length &&
     state.messages.every(
-      (message) => message.role !== "user" || isBotGreetingRow(message),
+      (message) => message.role !== "user" || isStoredBotGreeting(message),
     ) &&
     state.queue.items.length === 0 &&
     state.pendingUserMessages.length === 0 &&

@@ -3,7 +3,8 @@ import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { appLogger } from "@/lib/logger";
 import type { EpicCanvasState } from "@/stores/epics/canvas/types";
-import { liveGreetingState } from "./bot-greeting-row";
+import { chatActivityIndicator } from "@/stores/chats/chat-run-activity";
+import { storedGreetingAwaitsPerson } from "./bot-greeting-row";
 
 /**
  * The person closed tiles of task `taskId` (`before` → `after`): a bot whose
@@ -39,7 +40,8 @@ function stopGreetingOf(taskId: string, chatId: string, hostId: string): void {
   const state = session.store.getState();
   if (!state.snapshotLoaded) return;
   if (
-    liveGreetingState({ messages: state.messages, working: true }) !== "working"
+    chatActivityIndicator(state) !== "turn" ||
+    !storedGreetingAwaitsPerson(state.messages)
   ) {
     return;
   }
