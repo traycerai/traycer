@@ -1,3 +1,7 @@
+import {
+  OPEN_TASK_READ_TAG,
+  taskContextsKeyAsksFor,
+} from "@/lib/query-keys/host-query-keys";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { accountWideAnswerer } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -75,6 +79,7 @@ export const EPIC_PIN_UNAUTHORIZED_MESSAGE =
   "pin refused: the session holds no cloud verdict";
 
 interface SetEpicPinnedMutationContext {
+  readonly interrupted: Set<Query>;
   readonly hostId: string | null;
   readonly userId: string | null;
 }
@@ -194,8 +199,10 @@ export function useEpicSetPinned() {
           throw new Error(EPIC_PIN_UNAUTHORIZED_MESSAGE);
         }
         const userId = dispatchClient?.getRequestContextUserId() ?? null;
+        const interrupted = new Set<Query>();
         if (userId !== null) {
           await cancelInFlightTaskContextsReads(
+            interrupted,
             queryClient,
             userId,
             variables.epicId,
@@ -209,7 +216,7 @@ export function useEpicSetPinned() {
             variables.pinned,
           );
         }
-        return { hostId, userId };
+        return { hostId, userId, interrupted };
       },
       onSuccess: async (
         _response,
@@ -240,6 +247,7 @@ export function useEpicSetPinned() {
         // that never resolved the epic holds no `found` row, and the patch
         // touches only `found` rows.
         await cancelInFlightTaskContextsReads(
+          ctx.interrupted,
           queryClient,
           ctx.userId,
           variables.epicId,
@@ -270,6 +278,10 @@ export function useEpicSetPinned() {
             : null;
         if (windowContexts !== null) {
           await queryClient.invalidateQueries(windowContexts.filters);
+          for (const query of ctx.interrupted) {
+            if (windowContexts.filters.predicate(query))
+              ctx.interrupted.delete(query);
+          }
           // The computer's context cache can still answer with the old bit.
           // Acknowledgment from the writer is stronger evidence for this pin.
           setEpicPinnedInTaskContextsCaches(
@@ -310,6 +322,12 @@ export function useEpicSetPinned() {
               ? null
               : queryClient.invalidateQueries(contexts.filters),
           ]);
+          if (contexts !== null) {
+            for (const query of ctx.interrupted) {
+              if (contexts.filters.predicate(query))
+                ctx.interrupted.delete(query);
+            }
+          }
           return;
         }
         if (ctx !== undefined && ctx.hostId !== null && ctx.userId !== null) {
@@ -321,6 +339,18 @@ export function useEpicSetPinned() {
           );
         }
         toastFromHostError(error, "Couldn't update pinned task.");
+      },
+      onSettled: (_data, _error, _variables, ctx) => {
+        // A pin patch answers only the pin. Resume any interrupted reads
+        // for home, kind or access after the commit or rollback, even when
+        // the patch marked the old data fresh. Do not recreate a lost key.
+        if (ctx === undefined || ctx.interrupted.size === 0) return;
+        const interrupted = new Set(ctx.interrupted);
+        ctx.interrupted.clear();
+        void queryClient.invalidateQueries(
+          { predicate: (query) => interrupted.has(query) },
+          { cancelRefetch: false },
+        );
       },
     },
   });
@@ -344,7 +374,7 @@ function windowComputerPinContexts(
     filters: {
       predicate: (query: Query) =>
         epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope) &&
-        taskContextsQueryKeyAsksFor(query.queryKey, epicId),
+        taskContextsKeyAsksFor(query.queryKey, epicId),
     },
   };
 }
@@ -474,6 +504,7 @@ function isLocalHomePinExempt(
  * bit straight after its cancel.)
  */
 async function cancelInFlightTaskContextsReads(
+  interrupted: Set<Query>,
   queryClient: QueryClient,
   userId: string,
   epicId: string,
@@ -484,13 +515,19 @@ async function cancelInFlightTaskContextsReads(
       // Only a REFETCH of a query that already holds data. Cancelling a
       // first fetch would strand it pending and idle - a spinner nothing
       // resolves - and it has no cached bit for a late response to overwrite.
-      predicate: (query) =>
-        query.state.data !== undefined &&
-        epicTaskContextsQueryKeyMatchesScope(query.queryKey, {
-          hostId: null,
-          userId,
-        }) &&
-        taskContextsQueryKeyAsksFor(query.queryKey, epicId),
+      predicate: (query) => {
+        if (
+          query.state.data === undefined ||
+          !epicTaskContextsQueryKeyMatchesScope(query.queryKey, {
+            hostId: null,
+            userId,
+          }) ||
+          !taskContextsKeyAsksFor(query.queryKey, epicId)
+        )
+          return false;
+        if (query.queryKey[5] === OPEN_TASK_READ_TAG) interrupted.add(query);
+        return true;
+      },
     },
     { revert: true },
   );
@@ -528,7 +565,7 @@ async function restartInFlightFirstTaskContextsReads(
           hostId: null,
           userId,
         }) &&
-        taskContextsQueryKeyAsksFor(query.queryKey, epicId),
+        taskContextsKeyAsksFor(query.queryKey, epicId),
     }),
   );
   if (firstReads.size === 0) return;
@@ -538,20 +575,6 @@ async function restartInFlightFirstTaskContextsReads(
   // dispatch the cancellation as a query ERROR (and log it).
   await queryClient.cancelQueries(restarted, { revert: true });
   void queryClient.refetchQueries(restarted);
-}
-
-function taskContextsQueryKeyAsksFor(
-  queryKey: readonly unknown[],
-  epicId: string,
-): boolean {
-  const params = queryKey[3];
-  return (
-    params !== null &&
-    typeof params === "object" &&
-    "taskIds" in params &&
-    Array.isArray(params.taskIds) &&
-    params.taskIds.includes(epicId)
-  );
 }
 
 function applyPinnedPatch(

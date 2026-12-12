@@ -260,4 +260,93 @@ describe("wireAvailabilityRecovery", () => {
       expect(h.notify).toHaveBeenLastCalledWith("stall");
     });
   });
+
+  /**
+   * `"unrelated-stream-reconnect"` sits between the two: a reconnect of a
+   * stream that says nothing about task events outranks a stall, and any
+   * ordinary reconnect outranks it. Each case that expects the narrow kind is
+   * paired with one that must stay a stall or become a full reconnect.
+   */
+  describe("carries the unrelated-stream reconnect kind through the cooldown", () => {
+    it("the leading edge delivers the report's own kind", () => {
+      const now = { value: 1_000 };
+      const h = harness(now);
+
+      h.emit("unrelated-stream-reconnect");
+
+      expect(h.notify).toHaveBeenLastCalledWith("unrelated-stream-reconnect");
+    });
+
+    it.each([
+      [
+        "stall",
+        ["stall", "unrelated-stream-reconnect", "stall"],
+        "unrelated-stream-reconnect",
+      ],
+      ["unrelated-stream-reconnect", ["stall", "stall"], "stall"],
+      [
+        "stall",
+        [
+          "unrelated-stream-reconnect",
+          "reconnect",
+          "unrelated-stream-reconnect",
+        ],
+        "reconnect",
+      ],
+      [
+        "reconnect",
+        ["unrelated-stream-reconnect", "stall"],
+        "unrelated-stream-reconnect",
+      ],
+      [
+        "unrelated-stream-reconnect",
+        ["unrelated-stream-reconnect"],
+        "unrelated-stream-reconnect",
+      ],
+    ] as const)(
+      "a window led by %s ends with one catch-up as the widest kind it held back (%j → %s)",
+      (lead, heldBack, expected) => {
+        const now = { value: 1_000 };
+        const h = harness(now);
+
+        h.emit(lead);
+        for (const kind of heldBack) {
+          now.value += 1_000;
+          h.emit(kind);
+        }
+        expect(h.notify).toHaveBeenCalledTimes(1);
+
+        now.value = 12_000;
+        vi.advanceTimersByTime(10_000);
+        expect(h.notify).toHaveBeenCalledTimes(2);
+        expect(h.notify).toHaveBeenLastCalledWith(expected);
+      },
+    );
+
+    it.each([
+      ["unrelated-stream-reconnect", "stall", "unrelated-stream-reconnect"],
+      ["reconnect", "unrelated-stream-reconnect", "reconnect"],
+      ["stall", "stall", "stall"],
+    ] as const)(
+      "a leading edge that supersedes a catch-up owing %s, reported as %s, delivers %s",
+      (owed, leading, expected) => {
+        const now = { value: 1_000 };
+        const h = harness(now);
+
+        // The lead is a stall so that what is owed is held back by the window.
+        h.emit("stall");
+        now.value = 4_000;
+        h.emit(owed);
+        expect(h.notify).toHaveBeenCalledTimes(1);
+
+        now.value = 20_000;
+        h.emit(leading);
+
+        expect(h.notify).toHaveBeenCalledTimes(2);
+        expect(h.notify).toHaveBeenLastCalledWith(expected);
+        vi.runAllTimers();
+        expect(h.notify).toHaveBeenCalledTimes(2);
+      },
+    );
+  });
 });

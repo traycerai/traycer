@@ -13,6 +13,10 @@ import type {
   ListTasksResponse,
   TaskContextResult,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  foundForTask,
+  isTaskContextsResponse,
+} from "@/lib/epics/host-task-reads";
 import { isFoundTaskContext } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   deletedCloudEpicTasksPageEpicIdsForScope,
@@ -25,8 +29,20 @@ import {
   isEpicTaskContextsQueryKey,
   queryKeys,
 } from "@/lib/query-keys";
-import { taskReferenceLookupTaskId } from "@/lib/query-keys/host-query-keys";
 import {
+  noteAnsweredLoss,
+  copyAnsweredLoss,
+  patchPinReading,
+  unansweredLoss,
+} from "@/lib/epics/open-task-pin-reading";
+import {
+  taskReferenceLookupTaskId,
+  taskContextsKeyAsksFor,
+  singleTaskContextId,
+  OPEN_TASK_READ_TAG,
+} from "@/lib/query-keys/host-query-keys";
+import {
+  type TaskLossEntry,
   recordTaskLoss,
   taskLossFor,
   useTaskLossRegister,
@@ -139,30 +155,28 @@ export function recheckTaskContextAnswers(
         taskId,
       ),
     );
-  // A chip's lookup still waiting for its first answer holds nothing yet:
+  // A chip or open-task read still waiting for its first answer holds nothing yet:
   // it is cancelled and read again too, so the answer that counts is sent
   // after the signal (invalidating alone keeps a first read in flight).
   const ownLookups = queryClient.getQueryCache().findAll({
-    predicate: (query) => taskReferenceLookupReadsAny(query, scope, lost),
+    predicate: (query) => singleTaskLookupReadsAny(query, scope, lost),
   });
-  const affected = [
+  const affected = new Set([
     ...queryClient.getQueryCache().findAll({ predicate: holding }),
     ...ownLookups,
-  ];
+  ]);
+  // Cancel before editing the data. Reverting an outstanding refresh
+  // afterwards would restore the answer this signal just withdrew.
+  void queryClient.cancelQueries({ predicate: (query) => affected.has(query) });
   patchMatchingQueries(
     queryClient,
     holding,
     (response: GetTaskContextsResponse) =>
       replaceTaskContexts(response, lost, null),
   );
-  void (async (): Promise<void> => {
-    await queryClient.cancelQueries({
-      predicate: (query) => ownLookups.includes(query),
-    });
-    await queryClient.invalidateQueries({
-      predicate: (query) => affected.includes(query),
-    });
-  })();
+  void queryClient.invalidateQueries({
+    predicate: (query) => affected.has(query),
+  });
 }
 
 /**
@@ -193,17 +207,49 @@ function replaceTaskContexts(
   return { ...response, tasks };
 }
 
-function taskReferenceLookupReadsAny(
+function singleTaskLookupReadsAny(
   query: Query,
   scope: CloudEpicTasksCacheScope,
   taskIds: ReadonlySet<string>,
 ): boolean {
-  const taskId = taskReferenceLookupTaskId(query.queryKey);
+  const taskId =
+    query.queryKey[5] === OPEN_TASK_READ_TAG
+      ? singleTaskContextId(query.queryKey)
+      : taskReferenceLookupTaskId(query.queryKey);
   return (
     taskId !== null &&
     taskIds.has(taskId) &&
     epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope)
   );
+}
+
+/** Capture the exact loss a single, untagged lookup could answer at dispatch.
+ * Chip and strip lookups have their own admission rules. */
+export function singleTaskReadLoss(
+  key: readonly unknown[],
+): TaskLossEntry | null {
+  const userId = key[4];
+  if (key.length !== 5 || typeof userId !== "string") return null;
+  const taskId = singleTaskContextId(key);
+  if (taskId === null) return null;
+  const hostId = typeof key[1] === "string" ? key[1] : null;
+  return taskLossFor(useTaskLossRegister.getState(), userId, hostId, taskId);
+}
+
+/** Only this reply can restore the menu's grant. A shared transport value
+ * might also be held by an older query, so mark a new object. */
+export function markTaskContextAnswer<T>(
+  loss: TaskLossEntry | null,
+  value: T,
+): T {
+  if (loss === null || loss.loss === "gone" || !isTaskContextsResponse(value))
+    return value;
+  const ids = Object.keys(value.tasks);
+  if (ids.length !== 1 || !foundForTask(value.tasks[ids[0]], ids[0]))
+    return value;
+  const answer = { ...value };
+  noteAnsweredLoss(answer, loss);
+  return answer;
 }
 
 /** Preserve unrelated batch answers while admitting scoped task tombstones. */
@@ -433,22 +479,9 @@ export function updateEpicTitleInTaskContextsCaches(
 ): void {
   const normalizedTitle = normalizeEpicTitle(title);
   if (normalizedTitle === null) return;
-  for (const [
-    queryKey,
-    response,
-  ] of queryClient.getQueriesData<GetTaskContextsResponse>({
-    predicate: (query) =>
-      epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope),
-  })) {
-    if (response === undefined) continue;
-    const next = updateEpicTitleInTaskContextsResponse(
-      response,
-      epicId,
-      normalizedTitle,
-    );
-    if (next === response) continue;
-    queryClient.setQueryData<GetTaskContextsResponse>(queryKey, next);
-  }
+  patchContextFields(queryClient, scope, (response) =>
+    updateEpicTitleInTaskContextsResponse(response, epicId, normalizedTitle),
+  );
 }
 
 export interface CachedTaskContext {
@@ -469,11 +502,18 @@ export function findCachedTaskContext(
 ): CachedTaskContext | null {
   const cachedBatches = queryClient.getQueriesData<GetTaskContextsResponse>({
     predicate: (query) =>
-      epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope),
+      epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope) &&
+      taskContextsKeyAsksFor(query.queryKey, taskId),
   });
-  for (const [, response] of cachedBatches) {
+  const losses = useTaskLossRegister.getState();
+  for (const [key, response] of cachedBatches) {
     const resolution = response?.tasks[taskId];
-    if (response === undefined || !isFoundTaskContext(resolution)) continue;
+    if (response === undefined || !foundForTask(resolution, taskId)) continue;
+    // A chip can withdraw this stand-in after publication. A fresh read
+    // can answer that exact loss for its own host and viewer only.
+    const hostId = typeof key[1] === "string" ? key[1] : null;
+    const loss = taskLossFor(losses, scope.userId, hostId, taskId);
+    if (unansweredLoss(response, loss) !== null) continue;
     return {
       task: resolution.task,
       localHomed: response.localHomedTaskIds?.includes(taskId) === true,
@@ -647,11 +687,14 @@ export function subscribeToCachedTaskIds(
 export function subscribeToTaskContextsCaches(
   queryClient: QueryClient,
   scope: CloudEpicTasksCacheScope,
+  taskId: string,
   onChange: () => void,
 ): () => void {
   return subscribeToQueryFamily(
     queryClient,
-    (queryKey) => epicTaskContextsQueryKeyMatchesScope(queryKey, scope),
+    (queryKey) =>
+      epicTaskContextsQueryKeyMatchesScope(queryKey, scope) &&
+      taskContextsKeyAsksFor(queryKey, taskId),
     onChange,
   );
 }
@@ -685,11 +728,10 @@ export function setEpicPinnedInTaskContextsCaches(
   epicId: string,
   pinned: boolean,
 ): void {
-  patchMatchingQueries(
-    queryClient,
-    (query) => epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope),
-    (response: GetTaskContextsResponse) =>
-      setEpicPinnedInTaskContextsResponse(response, epicId, pinned),
+  patchContextFields(queryClient, scope, (response) =>
+    patchPinReading(response, (reading) =>
+      setEpicPinnedInTaskContextsResponse(reading, epicId, pinned),
+    ),
   );
 }
 
@@ -726,6 +768,53 @@ export function setEpicLocalHomeInCloudTaskCaches(
     (response: ListTasksResponse) =>
       setEpicLocalHomeInCloudTasksResponse(response, epicId, localHome),
   );
+}
+
+// A title or pin write says nothing about age, kind, home or access. Keep
+// both the read's timestamp and any owed refresh while patching the data.
+function patchContextFields(
+  client: QueryClient,
+  scope: CloudEpicTasksCacheScope,
+  patch: (response: GetTaskContextsResponse) => GetTaskContextsResponse,
+): void {
+  const queries = client.getQueryCache().findAll({
+    predicate: (query) =>
+      epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope),
+  });
+  for (const query of queries) {
+    const key = query.queryKey;
+    const previous = client.getQueryData<GetTaskContextsResponse>(key);
+    if (previous === undefined) continue;
+    const next = patch(previous);
+    if (next === previous) continue;
+    copyAnsweredLoss(previous, next);
+    if (key[5] !== OPEN_TASK_READ_TAG) {
+      client.setQueryData(key, next);
+      continue;
+    }
+    const state = query.state;
+    if (!state.isInvalidated) {
+      client.setQueryData(key, next, { updatedAt: state.dataUpdatedAt });
+      continue;
+    }
+    // A manual success would reset the retry clock and save a fresh
+    // cancellation snapshot. Keep the failure or invalidation, and if a
+    // refresh is running restart it with the patch in its revert state.
+    const restart = state.fetchStatus !== "idle";
+    notifyManager.batch(() => {
+      if (restart) void query.cancel({ revert: true });
+      query.setState({
+        data: admitTaskContextsWrite(key, next),
+        isInvalidated: true,
+      });
+      if (restart) {
+        void client.refetchQueries({
+          type: "active",
+          predicate: (entry) => entry === query,
+        });
+      }
+    });
+  }
 }
 
 function patchMatchingQueries<TResponse>(

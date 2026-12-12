@@ -2633,6 +2633,56 @@ describe("WsStreamClient", () => {
     vi.useRealTimers();
   });
 
+  // A stream that carries nothing about task events recovers as its own,
+  // narrower kind when its ack follows a failure. Only the supported unrelated
+  // streams do; `epic.subscribe` above stays a full `"reconnect"`.
+  it.each([
+    "notifications.subscribe",
+    "providers.changed",
+    // The ambient probe the run controller opens: nothing selected.
+    "sessionImport.run",
+  ] as const)(
+    "emits the unrelated-stream kind when a %s session re-opens after a drop, and nothing on its first open",
+    async (method) => {
+      vi.useFakeTimers({ shouldAdvanceTime: false });
+      try {
+        const { factory, sockets } = makeFactory();
+        const client = makeClient({
+          factory,
+          authToken: "t",
+          pingIntervalMs: 25_000,
+          pongTimeoutMs: 50_000,
+          initialBackoffMs: 10,
+          maxBackoffMs: 1_000,
+        });
+        const recovered = vi.fn();
+        client.subscribeAvailabilityRecovered(recovered);
+
+        const session =
+          method === "sessionImport.run"
+            ? client.subscribe(method, {
+                selections: [],
+                permissionMode: "supervised",
+              })
+            : client.subscribe(method, {});
+        completeHandshake(sockets[0].socket);
+        expect(recovered).not.toHaveBeenCalled();
+
+        sockets[0].socket.fireClose(1006, "connection-lost", false);
+        vi.advanceTimersByTime(1_000);
+        expect(sockets).toHaveLength(2);
+        completeHandshake(sockets[1].socket);
+
+        expect(recovered).toHaveBeenCalledTimes(1);
+        expect(recovered).toHaveBeenCalledWith("unrelated-stream-reconnect");
+
+        session.close();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("emits availability recovery when a pong lands after a stall-length gap without any drop", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: false });
 

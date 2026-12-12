@@ -1,3 +1,8 @@
+import { unansweredLoss } from "@/lib/epics/open-task-pin-reading";
+import {
+  taskLossFor,
+  useTaskLossRegister,
+} from "@/stores/epics/task-loss-register-store";
 import {
   useOrganization,
   type OrganizationContextValue,
@@ -246,6 +251,7 @@ function useTabTaskContext(
   // Only the host this tab's own lookup asks, as the retry item below keys it:
   // another host's batch can disagree about whether the task is local-homed.
   const hostId = useRequesterHostId(organization?.client ?? null);
+  const withdrawn = useOwnAnswerWithdrawn(userId, hostId, epicId);
   // The strip's batch is another cache entry that can land at any time while
   // the own lookup is pending, so the stand-in is read through the change
   // channel of the batches it scans, one stable value per store.
@@ -254,15 +260,17 @@ function useTabTaskContext(
       ? null
       : findCachedTaskContext(queryClient, { hostId, userId }, epicId);
   const subscribeToBatches = useCallback(
-    (onStoreChange: () => void) =>
-      userId === null || hostId === null
-        ? () => undefined
-        : subscribeToTaskContextsCaches(
-            queryClient,
-            { hostId, userId },
-            onStoreChange,
-          ),
-    [queryClient, hostId, userId],
+    (onStoreChange: () => void) => {
+      if (userId === null || hostId === null || !contexts.isPending)
+        return () => undefined;
+      return subscribeToTaskContextsCaches(
+        queryClient,
+        { hostId, userId },
+        epicId,
+        onStoreChange,
+      );
+    },
+    [queryClient, hostId, userId, epicId, contexts.isPending],
   );
   const standInTask = useSyncExternalStore(
     subscribeToBatches,
@@ -273,15 +281,53 @@ function useTabTaskContext(
     () => readStandIn()?.localHomed === true,
   );
   const answered = contexts.tasksById.get(epicId);
+  const ownAnswerAllowed =
+    !withdrawn &&
+    (answered === undefined || answered.epic?.light?.id === epicId);
   return {
-    task: answered ?? standInTask,
+    task: ownAnswerAllowed ? (answered ?? standInTask) : standInTask,
     localHomed:
-      contexts.localHomedTaskIds.has(epicId) ||
+      (ownAnswerAllowed && contexts.localHomedTaskIds.has(epicId)) ||
       (answered === undefined && standInLocalHomed),
     error: contexts.error,
     isFetching: contexts.isFetching,
   };
 }
+
+/** A chip can revoke editing after the menu settles. A regrant can have
+ * identical fields, so observe the dispatch evidence on the cached response
+ * while a loss is outstanding, independently of the projected task. */
+function useOwnAnswerWithdrawn(
+  userId: string | null,
+  hostId: string | null,
+  epicId: string,
+): boolean {
+  const queryClient = useQueryClient();
+  const loss = useTaskLossRegister((state) =>
+    taskLossFor(state, userId, hostId, epicId),
+  );
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      if (loss === null || loss.loss === "gone" || userId === null)
+        return () => undefined;
+      return subscribeToTaskContextsCaches(
+        queryClient,
+        { userId, hostId },
+        epicId,
+        notify,
+      );
+    },
+    [loss, userId, hostId, epicId, queryClient],
+  );
+  return useSyncExternalStore(subscribe, () => {
+    if (loss === null || userId === null) return false;
+    const answer = queryClient.getQueryData(
+      hostQueryKeys.epicTaskContexts(hostId, userId, [epicId]),
+    );
+    return unansweredLoss(answer, loss) !== null;
+  });
+}
+
 function OrganizationContextRetryMenu(props: {
   readonly organization: OrganizationContextValue;
   readonly taskId: string;

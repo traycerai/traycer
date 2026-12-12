@@ -38,7 +38,12 @@ import {
 import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
 import { stampHostRpcMethod } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { getConditionPollEpisodeCoordinator } from "@/lib/query/condition-poll-episode-coordinator";
-import { admitTaskContextsWrite } from "@/lib/cloud-epic-tasks-query/cache";
+import { carriesAnsweredLoss } from "@/lib/epics/open-task-pin-reading";
+import {
+  singleTaskReadLoss,
+  markTaskContextAnswer,
+  admitTaskContextsWrite,
+} from "@/lib/cloud-epic-tasks-query/cache";
 
 export interface HostRequestSpec<
   Registry extends HostRpcRegistry,
@@ -46,6 +51,19 @@ export interface HostRequestSpec<
 > {
   readonly method: Method;
   readonly params: RequestOfMethod<Registry, Method>;
+  /**
+   * Several cache entries can travel in one RPC. Preserve each entry's
+   * normal host and user scope, preflight, cancellation and error boundary.
+   * A named host remains addressable for cached reads while offline.
+   */
+  readonly batch?: {
+    readonly hostId: string | null;
+    readonly tag: string;
+    readonly dispatch: (
+      client: HostRequester<Registry>,
+      context: QueryFunctionContext,
+    ) => Promise<ResponseOfMethod<Registry, Method>>;
+  };
 }
 
 export interface UseHostQueriesOptions<
@@ -313,20 +331,19 @@ export function hostQueryOptions<
 
   const queryKey: QueryKey = [
     ...queryKeys.hostMethod<Registry, Method>(
-      readiness.hostId,
+      request.batch?.hostId ?? readiness.hostId,
       request.method,
       request.params,
     ),
     ...(args.cacheKeyIdentity === undefined ? [] : [args.cacheKeyIdentity]),
+    ...(request.batch === undefined ? [] : [request.batch.tag]),
   ];
   // Boundary-wrapped like `useHostQueryWithResponseMap`'s request:
   // non-control-flow throws from caller-supplied `mapResponse` are
   // `HostRpcError`, while coordinator control flow is cancellation.
-  const fetcher = ({
-    client: queryClient,
-    signal,
-  }: QueryFunctionContext): Promise<TData> =>
+  const fetcher = (context: QueryFunctionContext): Promise<TData> =>
     withHostQueryErrorBoundary(request.method, async () => {
+      const { client: queryClient, signal } = context;
       // Refused here as dispatch would refuse it, so nothing is sent.
       if (computerNeeded) {
         return Promise.reject<TData>(computerNeededError(request.method));
@@ -337,6 +354,10 @@ export function hostQueryOptions<
         );
       }
       args.preflight?.();
+      const loss =
+        request.method === "epic.getTaskContexts"
+          ? singleTaskReadLoss(queryKey)
+          : null;
       const requirement = args.requiredHostMethodVersion?.(request) ?? null;
       const responseTimeoutMs = args.responseTimeoutMs;
       let response: ResponseOfMethod<Registry, Method>;
@@ -351,6 +372,8 @@ export function hostQueryOptions<
             signal,
           },
         );
+      } else if (requirement === null && request.batch !== undefined) {
+        response = await request.batch.dispatch(client, context);
       } else if (requirement === null) {
         response = await client.requestWithSignal(
           request.method,
@@ -365,7 +388,8 @@ export function hostQueryOptions<
           requirement,
         );
       }
-      return mapResponse({ response, queryClient, queryKey });
+      const mapped = mapResponse({ response, queryClient, queryKey });
+      return loss === null ? mapped : markTaskContextAnswer(loss, mapped);
     });
   const tablePollingOptions = conditionPollCoordinator.pollOptionsFor(
     request.method,
@@ -382,7 +406,8 @@ export function hostQueryOptions<
             const share = baseOptions.structuralSharing;
             let shared: unknown = incoming;
             if (typeof share === "function") shared = share(previous, incoming);
-            else if (share !== false)
+            // A later regrant can have the same bytes as the withdrawn row.
+            else if (share !== false && !carriesAnsweredLoss(incoming))
               shared = replaceEqualDeep(previous, incoming);
             return admitTaskContextsWrite(queryKey, shared);
           },

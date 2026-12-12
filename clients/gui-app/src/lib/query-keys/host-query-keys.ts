@@ -268,34 +268,34 @@ export const hostQueryKeys = {
     ] as const,
 };
 
-/**
- * The params slot of the task list's own read of one host's open tasks
- * (`taskListReadKey`): one entry per host and account, whatever tasks it
- * asks about, so its answer is only ever its own latest.
- */
-const TASK_LIST_READ_PARAMS = { taskList: true } as const;
+export const OPEN_TASK_READ_TAG = "open-task-read";
 
-/**
- * The task list's read of `hostId`'s open tasks for `userId`. Under the
- * method's scope, so whatever invalidates or patches every task-contexts
- * entry (a home change, a rename) reaches it too.
- */
-export function taskListReadKey(hostId: string, userId: string) {
+export function openTaskContextReadKey(
+  hostId: string | null,
+  userId: string,
+  taskId: string,
+) {
+  // Presentation reads can share with each other. The destructive tab
+  // existence check must obtain its own fresh verdict.
   return [
-    ...hostQueryKeys.methodScope(hostId, EPIC_TASK_CONTEXTS_METHOD),
-    TASK_LIST_READ_PARAMS,
-    userId,
+    ...hostQueryKeys.epicTaskContexts(hostId, userId, [taskId]),
+    OPEN_TASK_READ_TAG,
   ] as const;
 }
 
-/** Whether `queryKey` is the task list's read of a host (`taskListReadKey`). */
-export function isTaskListReadKey(queryKey: readonly unknown[]): boolean {
+/** A method-scoped read names the tasks it can answer for. */
+export function taskContextsKeyAsksFor(
+  queryKey: readonly unknown[],
+  taskId: string,
+): boolean {
   const params = queryKey[3];
   return (
     isEpicTaskContextsQueryKey(queryKey) &&
     typeof params === "object" &&
     params !== null &&
-    "taskList" in params
+    "taskIds" in params &&
+    Array.isArray(params.taskIds) &&
+    params.taskIds.includes(taskId)
   );
 }
 
@@ -306,18 +306,23 @@ export const TASK_REFERENCE_LOOKUP_TAG = "task-reference";
 export function taskReferenceLookupTaskId(
   queryKey: readonly unknown[],
 ): string | null {
-  if (
-    !isEpicTaskContextsQueryKey(queryKey) ||
-    queryKey[5] !== TASK_REFERENCE_LOOKUP_TAG
-  ) {
-    return null;
-  }
+  return queryKey[5] === TASK_REFERENCE_LOOKUP_TAG
+    ? singleTaskContextId(queryKey)
+    : null;
+}
+
+export function singleTaskContextId(
+  queryKey: readonly unknown[],
+): string | null {
+  if (!isEpicTaskContextsQueryKey(queryKey)) return null;
   const params = queryKey[3];
   if (params === null || typeof params !== "object" || !("taskIds" in params)) {
     return null;
   }
   const taskIds: unknown = params.taskIds;
-  return Array.isArray(taskIds) && typeof taskIds[0] === "string"
+  return Array.isArray(taskIds) &&
+    taskIds.length === 1 &&
+    typeof taskIds[0] === "string"
     ? taskIds[0]
     : null;
 }

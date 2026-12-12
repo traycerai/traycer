@@ -45,12 +45,25 @@ import { useTabsStore } from "@/stores/tabs/store";
 import type { HeaderTab } from "@/stores/tabs/types";
 import type { OrganizationContextValue } from "@/hooks/organization/organization-context";
 import { organizationViewSource } from "@/__tests__/organization-view-source";
+import {
+  findCachedTaskContext,
+  markTaskContextAnswer,
+  singleTaskReadLoss,
+} from "@/lib/cloud-epic-tasks-query/cache";
 import type {
   EpicTaskContexts,
   UseEpicGetTaskContextsOptions,
 } from "@/hooks/epic/use-epic-get-task-contexts-query";
-import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import {
+  hostQueryKeys,
+  openTaskContextReadKey,
+} from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  recordTaskLoss,
+  taskLossFor,
+  useTaskLossRegister,
+} from "@/stores/epics/task-loss-register-store";
 import type { HistoryListedTask } from "@/lib/history-composition/history-row-peer";
 import {
   directHistoryGrant,
@@ -62,6 +75,8 @@ interface OrganizationFixtureState {
   organization: OrganizationContextValue | null;
   readonly listeners: Set<() => void>;
   loadTaskContext: Mock<() => Promise<GetTaskContextsResponse>>;
+  taskContextRequestSignal: AbortSignal | null;
+  onTaskContextRequest: (() => void) | null;
 }
 
 const navigation = vi.hoisted(() => ({ navigate: vi.fn(), open: vi.fn() }));
@@ -78,6 +93,8 @@ const organizationState = vi.hoisted((): OrganizationFixtureState => ({
   organization: null,
   listeners: new Set(),
   loadTaskContext: vi.fn<() => Promise<GetTaskContextsResponse>>(),
+  taskContextRequestSignal: null,
+  onTaskContextRequest: null,
 }));
 vi.mock("@/hooks/organization/organization-context", async (load) => {
   const actual =
@@ -114,7 +131,15 @@ vi.mock("@/hooks/epic/use-epic-get-task-contexts-query", () => ({
           userId ?? "unknown-user",
           taskIds,
         ),
-        queryFn: organizationState.loadTaskContext,
+        queryFn: async ({ signal, queryKey }) => {
+          const loss = singleTaskReadLoss(queryKey);
+          organizationState.taskContextRequestSignal = signal;
+          organizationState.onTaskContextRequest?.();
+          return markTaskContextAnswer(
+            loss,
+            await organizationState.loadTaskContext(),
+          );
+        },
         enabled: options.enabled && userId !== null,
         retry: false,
       }),
@@ -265,6 +290,23 @@ function labelsCanEdit(): boolean {
   return opened.canEdit;
 }
 
+async function settleOwnTaskContextResponse(
+  resolve: (response: GetTaskContextsResponse) => void,
+  response: Promise<GetTaskContextsResponse>,
+  answer: GetTaskContextsResponse,
+): Promise<void> {
+  try {
+    vi.useFakeTimers();
+    await act(async () => {
+      resolve(answer);
+      await response;
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 /** The provider publishing a new context value, as it does when its view loads. */
 function publishOrganization(next: OrganizationContextValue): void {
   act(() => {
@@ -294,6 +336,19 @@ function taskContextsResponse(
     scenarios.map((scenario) => scenario.taskId),
     scenarios,
   );
+}
+
+function localHomeFoundResponse(): GetTaskContextsResponse {
+  return taskContextsResponse([
+    {
+      kind: "local-home-found",
+      taskId: "epic-a",
+      title: "Alpha",
+      userId: "user-1",
+      recentAt: 1,
+      pinned: false,
+    },
+  ]);
 }
 
 /** A task with no context answer the host can authorize for this account. */
@@ -342,12 +397,16 @@ describe("tab appearance and grouping controls", () => {
       contextMetadata: { userId: "user-1", username: "user-1" },
     });
     organizationState.loadTaskContext.mockReset();
+    organizationState.taskContextRequestSignal = null;
+    organizationState.onTaskContextRequest = null;
   });
   afterEach(() => cleanup());
 
   afterEach(() => {
     organizationState.organization = null;
+    organizationState.onTaskContextRequest = null;
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+    useTaskLossRegister.setState({ byUserId: {} });
     queryClient.clear();
   });
 
@@ -734,6 +793,295 @@ describe("tab appearance and grouping controls", () => {
       expectAccountMenu();
       expect(labelsCanEdit()).toBe(false);
     });
+
+    it.each([
+      ["denied", "before"],
+      ["gone", "before"],
+      ["denied", "during"],
+      ["gone", "during"],
+    ] as const)(
+      "withdraws Labels editability for a chip's %s loss recorded %s the pending lookup, without cancelling it or affecting other scopes",
+      async (loss, timing) => {
+        const key = openTaskContextReadKey("host-1", "user-1", "epic-a");
+        const granted = taskContextsResponse(
+          personalTaskContextScenarios(["epic-a"]),
+        );
+        queryClient.setQueryData(key, granted);
+        const otherHostKey = openTaskContextReadKey(
+          "host-2",
+          "user-1",
+          "epic-a",
+        );
+        const otherAccountKey = openTaskContextReadKey(
+          "host-1",
+          "user-2",
+          "epic-a",
+        );
+        queryClient.setQueryData(otherHostKey, granted);
+        queryClient.setQueryData(otherAccountKey, granted);
+        const started = Promise.withResolvers<void>();
+        const ownLookup = Promise.withResolvers<GetTaskContextsResponse>();
+        organizationState.onTaskContextRequest = () => started.resolve();
+        organizationState.loadTaskContext.mockReturnValue(ownLookup.promise);
+
+        expect(queryClient.getQueryData(key)).toBe(granted);
+        expect(
+          findCachedTaskContext(
+            queryClient,
+            { hostId: "host-1", userId: "user-1" },
+            "epic-a",
+          )?.task.epic?.permission?.role,
+        ).toBe("owner");
+
+        if (timing === "before") {
+          recordTaskLoss(
+            { hostId: "host-1", userId: "user-1" },
+            ["epic-a"],
+            loss,
+          );
+        }
+        renderMenu(false);
+        await started.promise;
+        const ownKey = hostQueryKeys.epicTaskContexts("host-1", "user-1", [
+          "epic-a",
+        ]);
+        expect(queryClient.getQueryState(ownKey)?.fetchStatus).toBe("fetching");
+        expect(queryClient.getQueryState(key)?.status).toBe("success");
+
+        if (timing === "during") {
+          expect(labelsCanEdit()).toBe(true);
+          act(() => {
+            recordTaskLoss(
+              { hostId: "host-1", userId: "user-1" },
+              ["epic-a"],
+              loss,
+            );
+          });
+        }
+
+        expect(
+          findCachedTaskContext(
+            queryClient,
+            { hostId: "host-1", userId: "user-1" },
+            "epic-a",
+          ),
+        ).toBeNull();
+        expect(labelsCanEdit()).toBe(false);
+        expect(organizationState.taskContextRequestSignal?.aborted).toBe(false);
+
+        await act(async () => {
+          ownLookup.resolve({
+            tasks: {
+              "epic-a":
+                loss === "gone"
+                  ? { status: "confirmed-absent" }
+                  : { status: "unknown", reason: "denied" },
+            },
+          });
+          await ownLookup.promise;
+        });
+
+        expect(labelsCanEdit()).toBe(false);
+        expect(organizationState.taskContextRequestSignal?.aborted).toBe(false);
+        expect(
+          taskLossFor(
+            useTaskLossRegister.getState(),
+            "user-1",
+            "host-2",
+            "epic-a",
+          ),
+        ).toBeNull();
+        expect(
+          taskLossFor(
+            useTaskLossRegister.getState(),
+            "user-2",
+            "host-1",
+            "epic-a",
+          ),
+        ).toBeNull();
+        expect(
+          findCachedTaskContext(
+            queryClient,
+            { hostId: "host-2", userId: "user-1" },
+            "epic-a",
+          )?.task.epic?.permission?.role,
+        ).toBe("owner");
+        expect(
+          findCachedTaskContext(
+            queryClient,
+            { hostId: "host-1", userId: "user-2" },
+            "epic-a",
+          )?.task.epic?.permission?.role,
+        ).toBe("owner");
+        expect(queryClient.getQueryData(otherHostKey)).toBe(granted);
+        expect(queryClient.getQueryData(otherAccountKey)).toBe(granted);
+      },
+    );
+
+    it("does not let a pre-denial own reply restore Labels after the chip loses its grant", async () => {
+      const scope = { hostId: "host-1", userId: "user-1" } as const;
+      const presentationKey = openTaskContextReadKey(
+        scope.hostId,
+        scope.userId,
+        "epic-a",
+      );
+      const granted = taskContextsResponse(
+        personalTaskContextScenarios(["epic-a"]),
+      );
+      queryClient.setQueryData(presentationKey, granted);
+      const otherHostKey = openTaskContextReadKey(
+        "host-2",
+        scope.userId,
+        "epic-a",
+      );
+      const otherAccountKey = openTaskContextReadKey(
+        scope.hostId,
+        "user-2",
+        "epic-a",
+      );
+      queryClient.setQueryData(otherHostKey, granted);
+      queryClient.setQueryData(otherAccountKey, granted);
+      const requestStarted = Promise.withResolvers<void>();
+      const oldOwnAnswer = Promise.withResolvers<GetTaskContextsResponse>();
+      organizationState.onTaskContextRequest = () => requestStarted.resolve();
+      organizationState.loadTaskContext.mockReturnValue(oldOwnAnswer.promise);
+
+      expect(
+        taskLossFor(
+          useTaskLossRegister.getState(),
+          "user-1",
+          "host-1",
+          "epic-a",
+        ),
+      ).toBeNull();
+      renderMenu(false);
+      await requestStarted.promise;
+      const ownKey = hostQueryKeys.epicTaskContexts(
+        scope.hostId,
+        scope.userId,
+        ["epic-a"],
+      );
+      expect(ownKey).not.toEqual(presentationKey);
+      expect(queryClient.getQueryState(ownKey)?.fetchStatus).toBe("fetching");
+      expect(singleTaskReadLoss(ownKey)).toBeNull();
+      expect(labelsCanEdit()).toBe(true);
+
+      act(() => recordTaskLoss(scope, ["epic-a"], "denied"));
+      expect(labelsCanEdit()).toBe(false);
+      expect(organizationState.taskContextRequestSignal?.aborted).toBe(false);
+
+      await settleOwnTaskContextResponse(
+        oldOwnAnswer.resolve,
+        oldOwnAnswer.promise,
+        localHomeFoundResponse(),
+      );
+
+      expect(labelsCanEdit()).toBe(false);
+      expect(queryClient.getQueryState(ownKey)?.status).toBe("success");
+      expect(findCachedTaskContext(queryClient, scope, "epic-a")).toBeNull();
+      expect(queryClient.getQueryData(presentationKey)).toBe(granted);
+      expect(
+        taskLossFor(
+          useTaskLossRegister.getState(),
+          "user-1",
+          "host-2",
+          "epic-a",
+        ),
+      ).toBeNull();
+      expect(
+        taskLossFor(
+          useTaskLossRegister.getState(),
+          "user-2",
+          "host-1",
+          "epic-a",
+        ),
+      ).toBeNull();
+      expect(queryClient.getQueryData(otherHostKey)).toBe(granted);
+      expect(queryClient.getQueryData(otherAccountKey)).toBe(granted);
+      expect(organizationState.taskContextRequestSignal?.aborted).toBe(false);
+    });
+
+    it("withdraws Labels editing when a chip denial arrives after its own owner answer settled", async () => {
+      const scope = { hostId: "host-1", userId: "user-1" } as const;
+      const requestStarted = Promise.withResolvers<void>();
+      const ownAnswer = Promise.withResolvers<GetTaskContextsResponse>();
+      organizationState.onTaskContextRequest = () => requestStarted.resolve();
+      organizationState.loadTaskContext.mockReturnValue(ownAnswer.promise);
+      renderMenu(false);
+      await requestStarted.promise;
+      await settleOwnTaskContextResponse(
+        ownAnswer.resolve,
+        ownAnswer.promise,
+        localHomeFoundResponse(),
+      );
+
+      expect(labelsCanEdit()).toBe(true);
+      expect(
+        findCachedTaskContext(queryClient, scope, "epic-a")?.task.epic
+          ?.permission?.role,
+      ).toBe("owner");
+
+      act(() => recordTaskLoss(scope, ["epic-a"], "denied"));
+
+      expect(labelsCanEdit()).toBe(false);
+      expect(findCachedTaskContext(queryClient, scope, "epic-a")).toBeNull();
+      expect(organizationState.taskContextRequestSignal?.aborted).toBe(false);
+    });
+
+    it.each([
+      ["denied", true],
+      ["gone", false],
+    ] as const)(
+      "allows a later own answer to regrant after %s only when the loss is recoverable",
+      async (loss, canEdit) => {
+        const scope = { hostId: "host-1", userId: "user-1" } as const;
+        const presentationKey = openTaskContextReadKey(
+          scope.hostId,
+          scope.userId,
+          "epic-a",
+        );
+        const granted = taskContextsResponse(
+          personalTaskContextScenarios(["epic-a"]),
+        );
+        queryClient.setQueryData(presentationKey, granted);
+        act(() => recordTaskLoss(scope, ["epic-a"], loss));
+        const requestStarted = Promise.withResolvers<void>();
+        const laterOwnAnswer = Promise.withResolvers<GetTaskContextsResponse>();
+        organizationState.onTaskContextRequest = () => requestStarted.resolve();
+        organizationState.loadTaskContext.mockReturnValue(
+          laterOwnAnswer.promise,
+        );
+        renderMenu(false);
+        await requestStarted.promise;
+        const ownKey = hostQueryKeys.epicTaskContexts(
+          scope.hostId,
+          scope.userId,
+          ["epic-a"],
+        );
+        expect(queryClient.getQueryState(ownKey)?.fetchStatus).toBe("fetching");
+        expect(singleTaskReadLoss(ownKey)?.loss).toBe(loss);
+        expect(labelsCanEdit()).toBe(false);
+
+        await settleOwnTaskContextResponse(
+          laterOwnAnswer.resolve,
+          laterOwnAnswer.promise,
+          localHomeFoundResponse(),
+        );
+
+        expect(labelsCanEdit()).toBe(canEdit);
+        if (canEdit) {
+          expect(
+            findCachedTaskContext(queryClient, scope, "epic-a")?.task.epic
+              ?.permission?.role,
+          ).toBe("owner");
+        } else {
+          expect(
+            findCachedTaskContext(queryClient, scope, "epic-a"),
+          ).toBeNull();
+        }
+        expect(organizationState.taskContextRequestSignal?.aborted).toBe(false);
+      },
+    );
 
     it("stands in with nothing while the client has no active host", () => {
       activeHostId.mockReturnValue(null);

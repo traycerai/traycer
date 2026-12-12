@@ -130,7 +130,7 @@ import {
   useSessionImportRunStore,
   type SessionImportRunState,
 } from "@/stores/session-import/session-import-run-store";
-import { sessionImportQueryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, sessionImportQueryKeys } from "@/lib/query-keys";
 import { sessionImportRunV12 } from "@traycer/protocol/host/session-import/run";
 import type { ListGuiHarnessesResponse } from "@traycer/protocol/host/index";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -382,6 +382,53 @@ describe("<SessionImportRunController />", () => {
     expect(currentRun().finalCounts).toBeNull();
     expect(invalidateQueriesMock).toHaveBeenCalledWith({
       queryKey: sessionImportQueryKeys.status("host-a"),
+    });
+  });
+
+  it("marks the host's import status and everything cached for the host stale when an attached run completes", () => {
+    render(<SessionImportRunController />);
+    const probe = requireInstance(0);
+    act(() => {
+      probe.callbacks.onStarted({ attached: true, runId: "run-1", total: 1 });
+    });
+    invalidateQueriesMock.mockClear();
+
+    act(() => {
+      probe.callbacks.onComplete({
+        runId: "run-1",
+        counts: { imported: 1, skippedAlreadyImported: 0, failed: 0 },
+      });
+    });
+
+    // The imported sessions are real tasks and chats, and the Settings entry's
+    // `lastCompleted` moved: both the status read and the host's whole scope.
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(2);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: sessionImportQueryKeys.status("host-a"),
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: hostQueryKeys.scope("host-a"),
+    });
+  });
+
+  it("marks the same two reads stale when the run ended while the connection was down", () => {
+    render(<SessionImportRunController />);
+    const probe = requireInstance(0);
+    act(() => {
+      probe.callbacks.onStarted({ attached: true, runId: "run-1", total: 1 });
+    });
+    invalidateQueriesMock.mockClear();
+
+    act(() => {
+      probe.callbacks.onRunEndedUnseen("run-1");
+    });
+
+    expect(invalidateQueriesMock).toHaveBeenCalledTimes(2);
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: sessionImportQueryKeys.status("host-a"),
+    });
+    expect(invalidateQueriesMock).toHaveBeenCalledWith({
+      queryKey: hostQueryKeys.scope("host-a"),
     });
   });
 

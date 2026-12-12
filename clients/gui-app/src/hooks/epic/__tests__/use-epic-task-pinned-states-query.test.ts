@@ -13,16 +13,26 @@ import {
   type ListTasksResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
-  chunkTaskIds,
   combineLocalPinReadings,
   combineTaskPinnedStateResults,
-  keepAnsweredOverTransientUnknown,
   overlayLocalHomedPinnedStates,
   useRetryUnansweredTaskPinReading,
   type TaskPinnedState,
 } from "@/hooks/epic/use-epic-task-pinned-states-query";
+import {
+  chunkOpenTaskReads,
+  keepAnsweredOverTransientUnknown,
+} from "@/hooks/epic/use-open-task-context-reads";
 import { hostQueryKeys, queryKeys } from "@/lib/query-keys";
+import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+
+/** The host the window is on, as the retry hook reads it: moved by the test. */
+const readiness = vi.hoisted(() => ({ hostId: "host-retry" as string | null }));
+
+vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
+  useReactiveHostReadiness: () => ({ hostId: readiness.hostId }),
+}));
 
 function listTaskLight(epicId: string | null, pinned: boolean): ListTaskLight {
   return {
@@ -60,19 +70,37 @@ function taskContexts(
   return { tasks, localHomedTaskIds };
 }
 
-describe("chunkTaskIds", () => {
+describe("chunkOpenTaskReads", () => {
   it("splits requests that exceed the task-context request limit", () => {
     const taskIds = Array.from(
       { length: GET_TASK_CONTEXTS_MAX_IDS + 1 },
       (_value, index) => `epic-${index}`,
     );
 
-    expect(chunkTaskIds(taskIds)).toEqual([
+    expect(chunkOpenTaskReads(taskIds)).toEqual([
       taskIds.slice(0, GET_TASK_CONTEXTS_MAX_IDS),
       taskIds.slice(GET_TASK_CONTEXTS_MAX_IDS),
     ]);
   });
 });
+
+/**
+ * One read per open task: `results[index]` is the answer for exactly
+ * `requestedTaskIds[index]`, and carries only what the combine reads
+ * (`data`, `status`, `isFetching`). A row enters the map for the task its read
+ * was asked about and no other, whatever else the answer happens to name.
+ */
+const KNOWN = { home: undefined, hostId: null, pinnedKnown: true } as const;
+const UNANSWERED = {
+  pinned: false,
+  home: undefined,
+  hostId: null,
+  pinnedKnown: false,
+} as const;
+
+function settled(data: GetTaskContextsResponse | undefined) {
+  return { data, status: "success", isFetching: false } as const;
+}
 
 describe("combineTaskPinnedStateResults", () => {
   it("returns the shared empty state when no requests are present", () => {
@@ -82,45 +110,33 @@ describe("combineTaskPinnedStateResults", () => {
     expect([...pinnedStates.entries()]).toEqual([]);
   });
 
-  it("merges found rows and skips unrequested or incomplete task entries", () => {
-    // `requestedTaskIds` names only the ids that were actually FOUND here
-    // ("epic-a", "epic-b"), so nothing is left over to become an UNANSWERED
-    // entry - this test's whole point is the found/skip behavior, not the
-    // settled-miss behavior the next `describe` covers.
+  it("merges each task's found row under the task it was asked about", () => {
     const pinnedStates = combineTaskPinnedStateResults(
       [
-        {
-          data: taskContexts(
+        settled(
+          taskContexts(
             {
-              first: { status: "found", task: listTaskLight("epic-a", true) },
-              missing: { status: "unknown", reason: "transport" },
-              incomplete: { status: "found", task: listTaskLight(null, true) },
+              "epic-a": {
+                status: "found",
+                task: listTaskLight("epic-a", true),
+              },
             },
             undefined,
           ),
-          status: "success",
-          isFetching: false,
-          isPlaceholderData: false,
-        },
-        {
-          data: taskContexts(
+        ),
+        settled(
+          taskContexts(
             {
-              second: { status: "found", task: listTaskLight("epic-b", false) },
+              "epic-b": {
+                status: "found",
+                task: listTaskLight("epic-b", false),
+              },
             },
             undefined,
           ),
-          status: "success",
-          isFetching: false,
-          isPlaceholderData: false,
-        },
-        {
-          data: undefined,
-          status: "success",
-          isFetching: false,
-          isPlaceholderData: false,
-        },
+        ),
       ],
-      [["epic-a"], ["epic-b"], []],
+      ["epic-a", "epic-b"],
     );
 
     // The map holds `TaskPinnedState`, not a bare boolean: `home` rides along
@@ -128,100 +144,115 @@ describe("combineTaskPinnedStateResults", () => {
     // No local-home set is supplied here, so `home` is absent for both.
     // `pinnedKnown` is `true` for every resolved task - the host answered.
     expect([...pinnedStates.entries()]).toEqual([
-      [
-        "epic-a",
-        { pinned: true, home: undefined, hostId: null, pinnedKnown: true },
-      ],
-      [
-        "epic-b",
-        { pinned: false, home: undefined, hostId: null, pinnedKnown: true },
-      ],
+      ["epic-a", { pinned: true, ...KNOWN }],
+      ["epic-b", { pinned: false, ...KNOWN }],
     ]);
   });
 
-  it("reads a current answer over an earlier one standing in, which fills only the rest", () => {
+  it("never attributes a different task's row to the requested one, or lets it out of the requested membership", () => {
     const pinnedStates = combineTaskPinnedStateResults(
       [
-        {
-          data: taskContexts(
+        // Asked about epic-a. The answer carries a found row for epic-x under
+        // epic-a's own key, and another one beside it: neither is epic-a's.
+        settled(
+          taskContexts(
             {
-              first: { status: "found", task: listTaskLight("epic-a", true) },
+              "epic-a": {
+                status: "found",
+                task: listTaskLight("epic-x", true),
+              },
+              "epic-y": {
+                status: "found",
+                task: listTaskLight("epic-y", true),
+              },
+            },
+            ["epic-x", "epic-y"],
+          ),
+        ),
+        // Asked about epic-b, and answered for it among others.
+        settled(
+          taskContexts(
+            {
+              "epic-b": {
+                status: "found",
+                task: listTaskLight("epic-b", true),
+              },
+              "epic-a": {
+                status: "found",
+                task: listTaskLight("epic-a", false),
+              },
             },
             undefined,
           ),
-          status: "success",
-          isFetching: false,
-          isPlaceholderData: false,
-        },
-        {
-          data: taskContexts(
-            {
-              first: { status: "found", task: listTaskLight("epic-a", false) },
-              second: { status: "found", task: listTaskLight("epic-b", true) },
-            },
-            undefined,
-          ),
-          status: "success",
-          isFetching: true,
-          isPlaceholderData: true,
-        },
+        ),
       ],
-      [["epic-a"], ["epic-b"]],
+      ["epic-a", "epic-b"],
     );
 
-    expect(pinnedStates.get("epic-a")?.pinned).toBe(true);
-    expect(pinnedStates.get("epic-b")?.pinned).toBe(true);
+    // epic-a's own read settled without answering for it: unanswered, never
+    // epic-x's pin, and neither epic-x nor epic-y entered the map. epic-b's
+    // read named epic-a as well, which is not what it was asked.
+    expect([...pinnedStates.entries()]).toEqual([
+      ["epic-a", UNANSWERED],
+      ["epic-b", { pinned: true, ...KNOWN }],
+    ]);
   });
 
-  it("takes only its own chunk's ids from an answer standing in, and leaves the rest absent", () => {
+  it("skips an incomplete found row and answers nothing for the task it was asked about", () => {
     const pinnedStates = combineTaskPinnedStateResults(
       [
-        {
-          data: taskContexts(
-            {
-              first: { status: "found", task: listTaskLight("epic-a", true) },
-              other: { status: "found", task: listTaskLight("epic-x", true) },
-            },
+        settled(
+          taskContexts(
+            { "epic-a": { status: "found", task: listTaskLight(null, true) } },
             undefined,
           ),
-          status: "success",
-          isFetching: true,
-          isPlaceholderData: true,
-        },
+        ),
       ],
-      [["epic-a", "epic-b"]],
+      ["epic-a"],
     );
 
-    // "epic-b" is still being asked: absent, so its menu keeps loading.
-    expect([...pinnedStates.keys()]).toEqual(["epic-a"]);
+    expect([...pinnedStates.entries()]).toEqual([["epic-a", UNANSWERED]]);
   });
 
   it("marks a row local when the host's localHomedTaskIds names it", () => {
     // The populated arm: `localHomedTaskIds` is a real answer that must flip
-    // `home` to `"local"` for exactly the ids it names.
+    // `home` to `"local"` for exactly the task it names.
     const pinnedStates = combineTaskPinnedStateResults(
       [
-        {
-          data: taskContexts(
+        settled(
+          taskContexts(
             {
-              first: { status: "found", task: listTaskLight("epic-a", true) },
+              "epic-a": {
+                status: "found",
+                task: listTaskLight("epic-a", true),
+              },
             },
             ["epic-a"],
           ),
-          status: "success",
-          isFetching: false,
-          isPlaceholderData: false,
-        },
+        ),
+        settled(
+          taskContexts(
+            {
+              "epic-b": {
+                status: "found",
+                task: listTaskLight("epic-b", true),
+              },
+            },
+            ["epic-a"],
+          ),
+        ),
       ],
-      [["epic-a"]],
+      ["epic-a", "epic-b"],
     );
 
-    expect([...pinnedStates.entries()]).toEqual([
-      [
-        "epic-a",
-        { pinned: true, home: "local", hostId: null, pinnedKnown: true },
-      ],
-    ]);
+    expect(pinnedStates.get("epic-a")).toEqual({
+      pinned: true,
+      home: "local",
+      hostId: null,
+      pinnedKnown: true,
+    });
+    // epic-b's own answer names epic-a, not epic-b, as local-homed.
+    expect(pinnedStates.get("epic-b")).toEqual({ pinned: true, ...KNOWN });
   });
 
   it("treats an EMPTY localHomedTaskIds as a real answer of none, not absence", () => {
@@ -231,101 +262,135 @@ describe("combineTaskPinnedStateResults", () => {
     // second one so it cannot silently start behaving like the first.
     const pinnedStates = combineTaskPinnedStateResults(
       [
-        {
-          data: taskContexts(
+        settled(
+          taskContexts(
             {
-              first: { status: "found", task: listTaskLight("epic-a", true) },
+              "epic-a": {
+                status: "found",
+                task: listTaskLight("epic-a", true),
+              },
             },
             [],
           ),
-          status: "success",
-          isFetching: false,
-          isPlaceholderData: false,
-        },
+        ),
       ],
-      [["epic-a"]],
+      ["epic-a"],
     );
 
     expect([...pinnedStates.entries()]).toEqual([
-      [
-        "epic-a",
-        { pinned: true, home: undefined, hostId: null, pinnedKnown: true },
-      ],
+      ["epic-a", { pinned: true, ...KNOWN }],
     ]);
   });
 });
 
 /**
  * The forever-spinner fix (see the module doc on `combineTaskPinnedStateResults`):
- * a requested id the batch settled WITHOUT resolving now gets an UNANSWERED
+ * a requested task whose read settled WITHOUT resolving it gets an UNANSWERED
  * filler entry (`pinnedKnown: false`) rather than being left absent, so the
  * menu can tell "nobody has answered yet" from "the host answered and this
  * epic just isn't pinned". Absent is reserved for a genuinely in-flight or
- * not-yet-asked id.
+ * not-yet-asked task.
  */
 describe("combineTaskPinnedStateResults - unanswered vs still-in-flight", () => {
-  it("marks a settled miss and an errored chunk unanswered, and leaves in-flight/idle ids absent", () => {
+  it("marks a settled miss, an error and a withheld answer unanswered, and leaves in-flight and idle tasks absent", () => {
     const pinnedStates = combineTaskPinnedStateResults(
       [
-        // Settled successfully, but only "epic-a" of the two requested ids
-        // was found in this chunk's response.
+        settled(
+          taskContexts(
+            {
+              "epic-a": {
+                status: "found",
+                task: listTaskLight("epic-a", true),
+              },
+            },
+            undefined,
+          ),
+        ),
+        // Settled successfully, but the answer says nothing about the task.
+        settled(taskContexts({}, undefined)),
+        // The read itself errored - settled, with no data at all.
+        { data: undefined, status: "error", isFetching: false },
+        // The host could not or would not say: not an answer for the task.
+        settled(
+          taskContexts(
+            { "epic-d": { status: "unknown", reason: "denied" } },
+            undefined,
+          ),
+        ),
+        settled(
+          taskContexts({ "epic-e": { status: "confirmed-absent" } }, undefined),
+        ),
+        // In flight: a first fetch, or a background refetch of a previously
+        // unanswered read. `isFetching` alone is what keeps this out.
+        { data: undefined, status: "pending", isFetching: true },
+        // Never asked at all (disabled, or not yet enabled): pending and not
+        // fetching.
+        { data: undefined, status: "pending", isFetching: false },
+      ],
+      ["epic-a", "epic-b", "epic-c", "epic-d", "epic-e", "epic-f", "epic-g"],
+    );
+
+    expect(pinnedStates.get("epic-a")).toEqual({ pinned: true, ...KNOWN });
+    expect(pinnedStates.get("epic-b")).toEqual(UNANSWERED);
+    expect(pinnedStates.get("epic-c")).toEqual(UNANSWERED);
+    expect(pinnedStates.get("epic-d")).toEqual(UNANSWERED);
+    expect(pinnedStates.get("epic-e")).toEqual(UNANSWERED);
+    // Still in flight, or never asked - absent, so the menu keeps its
+    // spinner for a question that is genuinely still open.
+    expect(pinnedStates.has("epic-f")).toBe(false);
+    expect(pinnedStates.has("epic-g")).toBe(false);
+  });
+
+  it("keeps an answered task's reading while its read is fetching again or failed its latest attempt", () => {
+    const answerFor = (epicId: string, pinned: boolean) =>
+      taskContexts(
+        { [epicId]: { status: "found", task: listTaskLight(epicId, pinned) } },
+        undefined,
+      );
+    const pinnedStates = combineTaskPinnedStateResults(
+      [
+        {
+          data: answerFor("epic-a", true),
+          status: "success",
+          isFetching: true,
+        },
+        {
+          data: answerFor("epic-b", false),
+          status: "error",
+          isFetching: false,
+        },
+        // A read that never answered and is in flight again is still absent.
+        { data: undefined, status: "pending", isFetching: true },
+      ],
+      ["epic-a", "epic-b", "epic-c"],
+    );
+
+    expect(pinnedStates.get("epic-a")).toEqual({ pinned: true, ...KNOWN });
+    expect(pinnedStates.get("epic-b")).toEqual({ pinned: false, ...KNOWN });
+    expect(pinnedStates.has("epic-c")).toBe(false);
+  });
+
+  it("does not turn a task's absence while fetching into unanswered, even when its data answers another task", () => {
+    const pinnedStates = combineTaskPinnedStateResults(
+      [
         {
           data: taskContexts(
             {
-              first: { status: "found", task: listTaskLight("epic-a", true) },
+              "epic-x": {
+                status: "found",
+                task: listTaskLight("epic-x", true),
+              },
             },
             undefined,
           ),
           status: "success",
-          isFetching: false,
-          isPlaceholderData: false,
-        },
-        // A whole chunk errored - settled, with no data at all.
-        {
-          data: undefined,
-          status: "error",
-          isFetching: false,
-          isPlaceholderData: false,
-        },
-        // In flight: a first fetch, or a background refetch of a previously
-        // successful query. `isFetching` alone is what keeps this out.
-        {
-          data: undefined,
-          status: "pending",
           isFetching: true,
-          isPlaceholderData: false,
-        },
-        // Never asked at all (disabled, or not yet enabled): pending and not
-        // fetching.
-        {
-          data: undefined,
-          status: "pending",
-          isFetching: false,
-          isPlaceholderData: false,
         },
       ],
-      [["epic-a", "epic-b"], ["epic-c", "epic-d"], ["epic-e"], ["epic-f"]],
+      ["epic-a"],
     );
 
-    expect(pinnedStates.get("epic-a")).toEqual({
-      pinned: true,
-      home: undefined,
-      hostId: null,
-      pinnedKnown: true,
-    });
-    const unanswered = {
-      pinned: false,
-      home: undefined,
-      hostId: null,
-      pinnedKnown: false,
-    };
-    expect(pinnedStates.get("epic-b")).toEqual(unanswered);
-    expect(pinnedStates.get("epic-c")).toEqual(unanswered);
-    expect(pinnedStates.get("epic-d")).toEqual(unanswered);
-    // Still in flight, or never asked - absent, so the menu keeps its
-    // spinner for a question that is genuinely still open.
-    expect(pinnedStates.has("epic-e")).toBe(false);
-    expect(pinnedStates.has("epic-f")).toBe(false);
+    expect([...pinnedStates.keys()]).toEqual([]);
   });
 });
 
@@ -429,10 +494,10 @@ describe("combineLocalPinReadings", () => {
 });
 
 /**
- * `structuralSharing` for the tab strip's batch. A retry re-asks a WHOLE
- * chunk (up to 50 ids) for the one row that was unanswered, so its response
- * replaces rows that already had an answer - and a TRANSIENT `unknown` for
- * one of those must not demote a `found` reading to "pin state unknown".
+ * `structuralSharing` for one task's read. Anything that asks the host about
+ * a task again (a pin, a rename, a home change) replaces the answer the read
+ * already held - and a TRANSIENT `unknown` for it must not demote a `found`
+ * reading to "pin state unknown".
  * `confirmed-absent` is a real answer (the task is gone) and any NEW `found`
  * wins outright; only `unknown` gets the earlier reading substituted back in.
  */
@@ -804,6 +869,7 @@ describe("useRetryUnansweredTaskPinReading", () => {
   afterEach(() => {
     cleanup();
     useAuthStore.getState().setSignedOut();
+    readiness.hostId = HOST_ID;
   });
 
   function wrapper(
@@ -819,10 +885,8 @@ describe("useRetryUnansweredTaskPinReading", () => {
       defaultOptions: { queries: { retry: false } },
     });
 
-    // This chunk asks for "epic-a" and settles without resolving it.
-    const unansweredKey = hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, [
-      "epic-a",
-    ]);
+    // This read asks for "epic-a" and settles without resolving it.
+    const unansweredKey = openTaskContextReadKey(HOST_ID, USER_ID, "epic-a");
     let unansweredFetches = 0;
     const unansweredObserver = new QueryObserver<GetTaskContextsResponse>(
       queryClient,
@@ -845,11 +909,9 @@ describe("useRetryUnansweredTaskPinReading", () => {
     });
     expect(unansweredFetches).toBe(1);
 
-    // This chunk asks for a DIFFERENT epic ("epic-b") and already answered
+    // This read asks for a DIFFERENT epic ("epic-b") and already answered
     // it - it must not be disturbed by a retry for "epic-a".
-    const answeredKey = hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, [
-      "epic-b",
-    ]);
+    const answeredKey = openTaskContextReadKey(HOST_ID, USER_ID, "epic-b");
     let answeredFetches = 0;
     const answeredObserver = new QueryObserver<GetTaskContextsResponse>(
       queryClient,
@@ -897,7 +959,7 @@ describe("useRetryUnansweredTaskPinReading", () => {
     stopAnswered();
   });
 
-  it("keeps one callback as the ids change, and re-asks the chunk the epic is in now", async () => {
+  it("keeps one callback as the ids change, and re-asks the read of the epic it is called for", async () => {
     useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -909,16 +971,12 @@ describe("useRetryUnansweredTaskPinReading", () => {
     );
     const retry = result.current;
 
-    // "epic-b" opens: the strip now asks for both in one chunk, which settles
-    // without resolving either.
+    // "epic-b" opens: its own read settles without resolving it.
     rerender(["epic-a", "epic-b"]);
     expect(result.current).toBe(retry);
     let fetches = 0;
     const observer = new QueryObserver<GetTaskContextsResponse>(queryClient, {
-      queryKey: hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, [
-        "epic-a",
-        "epic-b",
-      ]),
+      queryKey: openTaskContextReadKey(HOST_ID, USER_ID, "epic-b"),
       queryFn: () => {
         fetches += 1;
         return Promise.resolve(taskContexts({}, undefined));
@@ -942,9 +1000,7 @@ describe("useRetryUnansweredTaskPinReading", () => {
       defaultOptions: { queries: { retry: false } },
     });
 
-    const answeredKey = hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, [
-      "epic-a",
-    ]);
+    const answeredKey = openTaskContextReadKey(HOST_ID, USER_ID, "epic-a");
     let fetches = 0;
     const observer = new QueryObserver<GetTaskContextsResponse>(queryClient, {
       queryKey: answeredKey,
@@ -1067,9 +1123,11 @@ describe("useRetryUnansweredTaskPinReading", () => {
       // one owns it) and also settles without answering it. If routing were
       // removed - both sources checked for every epic - this one would also
       // refetch.
-      const taskContextsKey = hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, [
+      const taskContextsKey = openTaskContextReadKey(
+        HOST_ID,
+        USER_ID,
         "epic-l",
-      ]);
+      );
       let taskContextsFetches = 0;
       const taskContextsObserver = new QueryObserver<GetTaskContextsResponse>(
         queryClient,
@@ -1146,9 +1204,11 @@ describe("useRetryUnansweredTaskPinReading", () => {
       // Deliberately still unanswered for "epic-l2" - if routing were
       // removed and both sources checked unconditionally, this would
       // refetch even though the epic is local-homed and already known.
-      const taskContextsKey = hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, [
+      const taskContextsKey = openTaskContextReadKey(
+        HOST_ID,
+        USER_ID,
         "epic-l2",
-      ]);
+      );
       let taskContextsFetches = 0;
       const taskContextsObserver = new QueryObserver<GetTaskContextsResponse>(
         queryClient,
@@ -1198,9 +1258,11 @@ describe("useRetryUnansweredTaskPinReading", () => {
       });
 
       // "epic-c" is cloud-homed: no pin-reading population anywhere names it.
-      const taskContextsKey = hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, [
+      const taskContextsKey = openTaskContextReadKey(
+        HOST_ID,
+        USER_ID,
         "epic-c",
-      ]);
+      );
       let taskContextsFetches = 0;
       const taskContextsObserver = new QueryObserver<GetTaskContextsResponse>(
         queryClient,
@@ -1271,74 +1333,135 @@ describe("useRetryUnansweredTaskPinReading", () => {
   });
 
   /**
-   * The chunk-exact match (production change 1). Before
-   * this, the cloud arm's predicate matched ANY active `epic.getTaskContexts`
-   * query whose `taskIds` merely CONTAINED the epic - so a retry for the tab
-   * strip's own row also re-spent another surface's title-lookup batch that
-   * happened to ask for the same id among a different set.
+   * The presentation read is one query per host, account and task, with a key
+   * of its own. A retry for the tab strip's row must not re-spend another
+   * surface's lookup that asks for the same id - not a wider title batch, and
+   * not even a lookup of exactly this one task, which has the same ids but is
+   * a different read with a different freshness contract.
    */
-  describe("matches the strip's own chunk exactly", () => {
-    it("refetches the strip's own chunk and leaves another surface's differently-shaped lookup alone", async () => {
+  describe("matches the presentation read of the task exactly", () => {
+    /** An observer whose read settles without resolving anything. */
+    async function settleUnanswered(
+      queryClient: QueryClient,
+      queryKey: readonly unknown[],
+    ) {
+      const state = { fetches: 0 };
+      const observer = new QueryObserver<GetTaskContextsResponse>(queryClient, {
+        queryKey,
+        queryFn: () => {
+          state.fetches += 1;
+          return Promise.resolve(
+            taskContexts(
+              { missing: { status: "unknown", reason: "transport" } },
+              undefined,
+            ),
+          );
+        },
+      });
+      const stop = observer.subscribe(() => undefined);
+      await waitFor(() => {
+        expect(observer.getCurrentResult().isFetching).toBe(false);
+      });
+      expect(state.fetches).toBe(1);
+      return { state, stop };
+    }
+
+    it("refetches the task's own presentation read and leaves other surfaces' lookups of it alone", async () => {
       useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
       const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false } },
       });
-
-      // The strip's own batch for its exact tracked ids.
-      const stripChunkKey = hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, [
-        "epic-x",
-      ]);
-      let stripFetches = 0;
-      const stripObserver = new QueryObserver<GetTaskContextsResponse>(
+      const own = await settleUnanswered(
         queryClient,
-        {
-          queryKey: stripChunkKey,
-          queryFn: () => {
-            stripFetches += 1;
-            return Promise.resolve(
-              taskContexts(
-                { missing: { status: "unknown", reason: "transport" } },
-                undefined,
-              ),
-            );
-          },
-        },
+        openTaskContextReadKey(HOST_ID, USER_ID, "epic-x"),
       );
-      const stopStrip = stripObserver.subscribe(() => undefined);
-      await waitFor(() => {
-        expect(stripObserver.getCurrentResult().isFetching).toBe(false);
-      });
-      expect(stripFetches).toBe(1);
-
-      // A DIFFERENT surface's title lookup - different `taskIds` (it also
-      // asks about "epic-other"), but it CONTAINS "epic-x" and is ALSO
-      // unanswered for it. Pre-fix, `taskContextsQueryAsksFor` matched any
-      // key whose taskIds included the id, so this one matched too.
-      const otherLookupKey = hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, [
-        "epic-other",
-        "epic-x",
-      ]);
-      let otherFetches = 0;
-      const otherObserver = new QueryObserver<GetTaskContextsResponse>(
+      // A title lookup of EXACTLY this task: the same ids as the presentation
+      // read, and unanswered for it too.
+      const titleOfOne = await settleUnanswered(
         queryClient,
-        {
-          queryKey: otherLookupKey,
-          queryFn: () => {
-            otherFetches += 1;
-            return Promise.resolve(
-              taskContexts(
-                { missing: { status: "unknown", reason: "transport" } },
-                undefined,
-              ),
-            );
-          },
-        },
+        hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, ["epic-x"]),
       );
-      const stopOther = otherObserver.subscribe(() => undefined);
+      // A wider surface's lookup that merely contains it.
+      const wider = await settleUnanswered(
+        queryClient,
+        hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, [
+          "epic-other",
+          "epic-x",
+        ]),
+      );
+      // The presentation read of ANOTHER task, also unanswered.
+      const sibling = await settleUnanswered(
+        queryClient,
+        openTaskContextReadKey(HOST_ID, USER_ID, "epic-y"),
+      );
+
+      const { result } = renderHook(
+        () => useRetryUnansweredTaskPinReading(["epic-x", "epic-y"]),
+        { wrapper: wrapper(queryClient) },
+      );
+
+      result.current("epic-x");
+
       await waitFor(() => {
-        expect(otherObserver.getCurrentResult().isFetching).toBe(false);
+        expect(own.state.fetches).toBe(2);
       });
-      expect(otherFetches).toBe(1);
+      expect(titleOfOne.state.fetches).toBe(1);
+      expect(wider.state.fetches).toBe(1);
+      expect(sibling.state.fetches).toBe(1);
+
+      own.stop();
+      titleOfOne.stop();
+      wider.stop();
+      sibling.stop();
+    });
+
+    it("re-asks the one task it is called for, not the other unanswered tasks of the strip", async () => {
+      useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const first = await settleUnanswered(
+        queryClient,
+        openTaskContextReadKey(HOST_ID, USER_ID, "epic-a"),
+      );
+      const second = await settleUnanswered(
+        queryClient,
+        openTaskContextReadKey(HOST_ID, USER_ID, "epic-b"),
+      );
+
+      const { result } = renderHook(
+        () => useRetryUnansweredTaskPinReading(["epic-a", "epic-b"]),
+        { wrapper: wrapper(queryClient) },
+      );
+
+      result.current("epic-b");
+
+      await waitFor(() => {
+        expect(second.state.fetches).toBe(2);
+      });
+      expect(first.state.fetches).toBe(1);
+
+      first.stop();
+      second.stop();
+    });
+
+    it("leaves the same task's read on another host or account alone", async () => {
+      useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const own = await settleUnanswered(
+        queryClient,
+        openTaskContextReadKey(HOST_ID, USER_ID, "epic-x"),
+      );
+      const otherHost = await settleUnanswered(
+        queryClient,
+        openTaskContextReadKey("host-elsewhere", USER_ID, "epic-x"),
+      );
+      const otherAccount = await settleUnanswered(
+        queryClient,
+        openTaskContextReadKey(HOST_ID, "user-elsewhere", "epic-x"),
+      );
 
       const { result } = renderHook(
         () => useRetryUnansweredTaskPinReading(["epic-x"]),
@@ -1348,14 +1471,103 @@ describe("useRetryUnansweredTaskPinReading", () => {
       result.current("epic-x");
 
       await waitFor(() => {
-        expect(stripFetches).toBe(2);
+        expect(own.state.fetches).toBe(2);
       });
-      // The other surface's lookup - same epic id, different chunk - never
-      // refetched.
-      expect(otherFetches).toBe(1);
+      expect(otherHost.state.fetches).toBe(1);
+      expect(otherAccount.state.fetches).toBe(1);
 
-      stopStrip();
-      stopOther();
+      own.stop();
+      otherHost.stop();
+      otherAccount.stop();
+    });
+
+    it("re-asks nothing when the window has no host runtime", async () => {
+      useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const own = await settleUnanswered(
+        queryClient,
+        openTaskContextReadKey(HOST_ID, USER_ID, "epic-x"),
+      );
+      readiness.hostId = null;
+
+      const { result } = renderHook(
+        () => useRetryUnansweredTaskPinReading(["epic-x"]),
+        { wrapper: wrapper(queryClient) },
+      );
+
+      result.current("epic-x");
+
+      // Whatever the call asked of the cache, nothing was started by it.
+      expect(queryClient.isFetching()).toBe(0);
+      expect(own.state.fetches).toBe(1);
+
+      own.stop();
+    });
+
+    it("sends a local-homed epic to its owning host's list and a cloud one to its own presentation read", async () => {
+      useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      // epic-x is local-homed: its owning host's pin-reading list has it, and
+      // the window's presentation read of it is unanswered too.
+      const ownerList = await (async () => {
+        const state = { fetches: 0 };
+        const observer = new QueryObserver<ListTasksResponse>(queryClient, {
+          queryKey: queryKeys.cloudEpicPinReading(
+            HOST_ID,
+            USER_ID,
+            PIN_READING_REQUEST,
+            ["epic-x"],
+          ),
+          queryFn: () => {
+            state.fetches += 1;
+            return Promise.resolve(pinReadingPage([]));
+          },
+        });
+        const stop = observer.subscribe(() => undefined);
+        await waitFor(() => {
+          expect(observer.getCurrentResult().isFetching).toBe(false);
+        });
+        return { state, stop };
+      })();
+      const presentation = await settleUnanswered(
+        queryClient,
+        openTaskContextReadKey(HOST_ID, USER_ID, "epic-x"),
+      );
+      // epic-cloud is cloud-homed: only its presentation read exists.
+      const cloudPresentation = await settleUnanswered(
+        queryClient,
+        openTaskContextReadKey(HOST_ID, USER_ID, "epic-cloud"),
+      );
+
+      const { result } = renderHook(
+        () => useRetryUnansweredTaskPinReading(["epic-x", "epic-cloud"]),
+        { wrapper: wrapper(queryClient) },
+      );
+
+      // The local-homed row is re-asked at its owner and nowhere else.
+      result.current("epic-x");
+      await waitFor(() => {
+        expect(ownerList.state.fetches).toBe(2);
+      });
+      expect(presentation.state.fetches).toBe(1);
+      expect(cloudPresentation.state.fetches).toBe(1);
+
+      // The cloud row is re-asked through its own presentation read, and the
+      // owner's list is not spent on it.
+      result.current("epic-cloud");
+      await waitFor(() => {
+        expect(cloudPresentation.state.fetches).toBe(2);
+      });
+      expect(ownerList.state.fetches).toBe(2);
+      expect(presentation.state.fetches).toBe(1);
+
+      ownerList.stop();
+      presentation.stop();
+      cloudPresentation.stop();
     });
   });
 });

@@ -160,12 +160,13 @@ async function writeFactoryKind(
     );
     if (client === null) return "failed";
     try {
+      const userId = client.getRequestContextUserId();
       await client.request("epic.setTaskKind", {
         epicId: landing.epicId,
         kind: "factory",
         appearance: landing.appearance,
       });
-      invalidateTaskListsAfterKindChange(queryClient, landing.epicId);
+      invalidateTaskListsAfterKindChange(queryClient, landing.epicId, userId);
       return "written";
     } catch (caught) {
       const error = toHostRpcError(caught, "epic.setTaskKind");

@@ -291,7 +291,11 @@ describe("useEpicSetPinned", () => {
       followingVars("epic-1", true),
     );
 
-    expect(context).toEqual({ hostId: "host-1", userId: "user-1" });
+    expect(context).toEqual({
+      hostId: "host-1",
+      userId: "user-1",
+      interrupted: new Set(),
+    });
     expect(pinnedById(queryClient.getQueryData(scopedQueryKey))).toEqual({
       "epic-1": true,
       "epic-other": true,
@@ -544,7 +548,11 @@ describe("useEpicSetPinned", () => {
     const context = await capturedOptions.onMutate?.(
       followingVars("epic-1", true),
     );
-    expect(context).toEqual({ hostId: null, userId: "user-1" });
+    expect(context).toEqual({
+      hostId: null,
+      userId: "user-1",
+      interrupted: new Set(),
+    });
     expect(pinnedById(queryClient.getQueryData(scopedQueryKey))).toEqual({
       "epic-1": false,
     });
@@ -631,7 +639,11 @@ describe("useEpicSetPinned", () => {
       hostId: "host-owning",
     });
 
-    expect(context).toEqual({ hostId: "host-owning", userId: "user-1" });
+    expect(context).toEqual({
+      hostId: "host-owning",
+      userId: "user-1",
+      interrupted: new Set(),
+    });
     expect(pinnedById(queryClient.getQueryData(owningKey))).toEqual({
       "epic-1": true,
     });

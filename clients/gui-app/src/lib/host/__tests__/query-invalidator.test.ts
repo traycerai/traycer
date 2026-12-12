@@ -12,12 +12,28 @@ import {
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  createReleasedHostMemory,
+  type HostInstance,
+  type ReleasedHostMemory,
+} from "@traycer-clients/shared/host-transport/released-sign-on";
+import { noteTaskContextSource } from "@traycer-clients/shared/host-transport/task-context-source";
 import { buildHostKeyRotationSweep } from "@/lib/host/host-key-rotation-sweep";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
 import { appLogger } from "@/lib/logger";
 import { hostRpcRegistry } from "@/lib/host";
 import { hostQueryKeys, queryKeys } from "@/lib/query-keys";
+import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
+import {
+  countedRead,
+  recordPublications,
+} from "@/lib/test-support/held-query-reads";
+import {
+  recordTaskLoss,
+  useTaskLossRegister,
+} from "@/stores/epics/task-loss-register-store";
 import {
   markWorktreeChangedStreamOpen,
   resetWorktreeChangedCoverageForTests,
@@ -892,6 +908,442 @@ describe("createHostQueryInvalidator / what a recovery sweep re-asks", () => {
       answer.resolve({ capabilities: [] });
       infoSpy.mockRestore();
     }
+  });
+});
+
+/**
+ * A settled, clean `found` answer for a task's presentation read, vouched for
+ * by the live local unary session and the current host process that gave it,
+ * is not stranded by an ordinary reconnect: its transport did not drop and the
+ * process behind it is the one that answered. Anything that withdraws the
+ * vouching, or any other kind of read, is re-asked as before. A completion
+ * barrier read in the same sweep says when the sweep has run.
+ */
+describe("createHostQueryInvalidator / settled task-context answers", () => {
+  const TASK_ID = "task-swept";
+  const USER_ID = "user-swept";
+  const stops: Array<() => void> = [];
+  const presentationKey = openTaskContextReadKey(HOST_ID, USER_ID, TASK_ID);
+  /**
+   * The internal kind of a supported stream that has nothing to do with task
+   * events coming back (`notifications.subscribe`, `providers.changed`,
+   * `sessionImport.run`). A reconnect of one proves nothing about the host's
+   * task events, so it may spare a live current answer.
+   */
+  const unrelatedReconnect = {
+    refetchActive: true,
+    recovery: "unrelated-stream-reconnect",
+  } as const;
+  /** Any other session coming back: task events may have been missed. */
+  const fullReconnect = { refetchActive: true, recovery: "reconnect" } as const;
+
+  afterEach(() => {
+    for (const stop of stops.splice(0)) stop();
+  });
+
+  interface Source {
+    readonly hosts: ReleasedHostMemory;
+    readonly owner: HostInstance;
+    readonly session: { isRetired: boolean };
+  }
+
+  function foundAnswer(): GetTaskContextsResponse {
+    return {
+      tasks: {
+        [TASK_ID]: {
+          status: "found",
+          task: {
+            epic: {
+              light: {
+                id: TASK_ID,
+                title: TASK_ID,
+                initialUserPrompt: "",
+                ticketCount: 0,
+                specCount: 0,
+                storyCount: 0,
+                reviewCount: 0,
+                status: "draft",
+                createdAt: 0,
+                updatedAt: 0,
+                createdBy: USER_ID,
+                version: "1.0.0",
+              },
+              permission: null,
+              repos: [],
+              workspaces: [],
+              roomInfo: null,
+            },
+            pinned: false,
+          },
+        },
+      },
+    };
+  }
+
+  function foundAnswerWithInvalidIdentity(
+    identity: "missing" | "different",
+  ): GetTaskContextsResponse {
+    const answer = foundAnswer();
+    const resolution = answer.tasks[TASK_ID];
+    if (resolution.status !== "found")
+      throw new Error("expected a complete found fixture to corrupt");
+    let task = resolution.task;
+    const epic = task.epic;
+    if (epic === undefined || epic === null)
+      throw new Error("expected a complete found fixture to corrupt");
+    if (identity === "missing") {
+      task = { ...task, epic: { ...epic, light: null } };
+    } else {
+      if (epic.light === null)
+        throw new Error("expected a complete found fixture to corrupt");
+      task = {
+        ...task,
+        epic: { ...epic, light: { ...epic.light, id: "task-other" } },
+      };
+    }
+    return {
+      ...answer,
+      tasks: {
+        ...answer.tasks,
+        [TASK_ID]: { status: "found", task },
+      },
+    };
+  }
+
+  function unknownAnswer(): GetTaskContextsResponse {
+    return { tasks: { [TASK_ID]: { status: "unknown", reason: "transport" } } };
+  }
+
+  /** A live local unary session on the host's current process. */
+  function liveSource(): Source {
+    const hosts = createReleasedHostMemory();
+    hosts.observeInstance(HOST_ID, "process-1");
+    return {
+      hosts,
+      owner: hosts.currentInstance(HOST_ID),
+      session: { isRetired: false },
+    };
+  }
+
+  /** What the host's unary session answered, vouched for by `source`. */
+  function vouched(
+    source: Source,
+    answer: () => GetTaskContextsResponse,
+  ): GetTaskContextsResponse {
+    const response = answer();
+    noteTaskContextSource(response, source.session, source.owner, source.hosts);
+    return response;
+  }
+
+  /**
+   * The read under test and a barrier read that every sweep re-asks, both
+   * settled: each has published its first answer, as a cache event says.
+   */
+  async function settledReads(
+    queryClient: QueryClient,
+    key: QueryKey,
+    answer: () => Promise<GetTaskContextsResponse>,
+  ) {
+    const recorder = recordPublications(queryClient);
+    const read = countedRead<GetTaskContextsResponse>(
+      queryClient,
+      key,
+      answer,
+      0,
+    );
+    const barrierKey = capabilitiesKey("/barrier");
+    const barrier = countedRead<{ capabilities: string[] }>(
+      queryClient,
+      barrierKey,
+      () => Promise.resolve({ capabilities: [] }),
+      0,
+    );
+    stops.push(read.stop, barrier.stop, recorder.unsubscribe);
+    await recorder.published(key, 1);
+    await recorder.published(barrierKey, 1);
+    return { read, barrier };
+  }
+
+  it("an unrelated-stream reconnect sweep leaves a vouched clean found answer of a presentation read alone", async () => {
+    const queryClient = createAppQueryClient();
+    const invalidator = createHostQueryInvalidator(queryClient);
+    const source = liveSource();
+    const { read, barrier } = await settledReads(
+      queryClient,
+      presentationKey,
+      () => Promise.resolve(vouched(source, foundAnswer)),
+    );
+    invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
+
+    await barrier.sent(2);
+    expect(read.fetches()).toBe(1);
+    expect(queryClient.getQueryState(presentationKey)?.isInvalidated).toBe(
+      false,
+    );
+  });
+
+  it.each(["missing", "different"] as const)(
+    "an unrelated-stream reconnect sweep re-asks a vouched found answer with a %s embedded id",
+    async (identity) => {
+      const queryClient = createAppQueryClient();
+      const invalidator = createHostQueryInvalidator(queryClient);
+      const source = liveSource();
+      const { read, barrier } = await settledReads(
+        queryClient,
+        presentationKey,
+        () =>
+          Promise.resolve(
+            vouched(source, () => foundAnswerWithInvalidIdentity(identity)),
+          ),
+      );
+
+      invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
+
+      await barrier.sent(2);
+      expect(read.fetches()).toBe(2);
+    },
+  );
+
+  it("a full reconnect sweep re-asks even a live current vouched answer, for task events it may have missed", async () => {
+    const queryClient = createAppQueryClient();
+    const invalidator = createHostQueryInvalidator(queryClient);
+    const source = liveSource();
+    const { read } = await settledReads(queryClient, presentationKey, () =>
+      Promise.resolve(vouched(source, foundAnswer)),
+    );
+
+    invalidator.invalidateHostScope(HOST_ID, fullReconnect);
+
+    await read.sent(2);
+  });
+
+  const withdrawals: ReadonlyArray<
+    readonly [string, (source: Source) => void, HostQueryInvalidationOptions]
+  > = [
+    [
+      "the host process was replaced",
+      (source) => {
+        source.hosts.observeInstance(HOST_ID, "process-2");
+      },
+      unrelatedReconnect,
+    ],
+    [
+      "the host's public key rotated",
+      () => undefined,
+      { ...unrelatedReconnect, ignoreWorktreeReplayCoverage: true },
+    ],
+    [
+      "the unary session was retired",
+      (source) => {
+        source.session.isRetired = true;
+      },
+      unrelatedReconnect,
+    ],
+  ];
+
+  it.each(withdrawals)(
+    "an unrelated-stream reconnect sweep re-asks a vouched answer once %s",
+    async (_label, withdraw, options) => {
+      const queryClient = createAppQueryClient();
+      const invalidator = createHostQueryInvalidator(queryClient);
+      const source = liveSource();
+      const { read } = await settledReads(queryClient, presentationKey, () =>
+        Promise.resolve(vouched(source, foundAnswer)),
+      );
+      withdraw(source);
+
+      invalidator.invalidateHostScope(HOST_ID, options);
+
+      await read.sent(2);
+    },
+  );
+
+  it("an unrelated-stream reconnect sweep re-asks an answer nothing vouched for", async () => {
+    const queryClient = createAppQueryClient();
+    const invalidator = createHostQueryInvalidator(queryClient);
+    const { read } = await settledReads(queryClient, presentationKey, () =>
+      Promise.resolve(foundAnswer()),
+    );
+
+    invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
+
+    await read.sent(2);
+  });
+
+  it("an unrelated-stream reconnect sweep re-asks a vouched answer that says unknown", async () => {
+    const queryClient = createAppQueryClient();
+    const invalidator = createHostQueryInvalidator(queryClient);
+    const source = liveSource();
+    const { read } = await settledReads(queryClient, presentationKey, () =>
+      Promise.resolve(vouched(source, unknownAnswer)),
+    );
+
+    invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
+
+    await read.sent(2);
+  });
+
+  it("an unrelated-stream reconnect sweep re-asks a vouched answer whose latest attempt failed", async () => {
+    const queryClient = createAppQueryClient();
+    const invalidator = createHostQueryInvalidator(queryClient);
+    const source = liveSource();
+    const { read } = await settledReads(queryClient, presentationKey, () =>
+      Promise.resolve(vouched(source, foundAnswer)),
+    );
+    read.setImpl(() => Promise.reject(new Error("the host did not answer")));
+    // `refetchQueries` settles with the attempt, which fails and leaves the
+    // read in error with its earlier answer.
+    await queryClient.refetchQueries({ queryKey: presentationKey });
+    expect(queryClient.getQueryState(presentationKey)?.status).toBe("error");
+    expect(read.fetches()).toBe(2);
+    read.setImpl(() => Promise.resolve(vouched(source, foundAnswer)));
+
+    invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
+
+    await read.sent(3);
+  });
+
+  it("an unrelated-stream reconnect sweep still re-asks a vouched found answer under a title or existence batch key", async () => {
+    const queryClient = createAppQueryClient();
+    const invalidator = createHostQueryInvalidator(queryClient);
+    const source = liveSource();
+    const batchKey = hostQueryKeys.epicTaskContexts(HOST_ID, USER_ID, [
+      TASK_ID,
+    ]);
+    const { read } = await settledReads(queryClient, batchKey, () =>
+      Promise.resolve(vouched(source, foundAnswer)),
+    );
+
+    invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
+
+    await read.sent(2);
+  });
+
+  // A task chip learned the task may be lost (or is): the register is the
+  // window's memory of that, and a found answer it contradicts is no longer one
+  // the unary session can vouch for, however live and current that session is.
+  it.each([
+    ["recheck", HOST_ID],
+    ["denied", HOST_ID],
+    ["gone", HOST_ID],
+    ["recheck", null],
+  ] as const)(
+    "an unrelated-stream reconnect sweep re-asks a vouched found answer the task-loss register holds a %s for (learned on %s)",
+    async (loss, learnedOn) => {
+      useTaskLossRegister.setState({ byUserId: {} });
+      try {
+        const queryClient = createAppQueryClient();
+        const invalidator = createHostQueryInvalidator(queryClient);
+        const source = liveSource();
+        const { read } = await settledReads(queryClient, presentationKey, () =>
+          Promise.resolve(vouched(source, foundAnswer)),
+        );
+        recordTaskLoss({ hostId: learnedOn, userId: USER_ID }, [TASK_ID], loss);
+
+        invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
+
+        await read.sent(2);
+      } finally {
+        useTaskLossRegister.setState({ byUserId: {} });
+      }
+    },
+  );
+
+  it.each([
+    [
+      "another host",
+      { hostId: "host-elsewhere", userId: USER_ID, taskId: TASK_ID },
+    ],
+    [
+      "another task",
+      { hostId: HOST_ID, userId: USER_ID, taskId: "task-other" },
+    ],
+    [
+      "another account",
+      { hostId: HOST_ID, userId: "user-other", taskId: TASK_ID },
+    ],
+  ] as const)(
+    "a loss learned for %s does not withdraw the vouching of this answer",
+    async (_label, lost) => {
+      useTaskLossRegister.setState({ byUserId: {} });
+      try {
+        const queryClient = createAppQueryClient();
+        const invalidator = createHostQueryInvalidator(queryClient);
+        const source = liveSource();
+        const { read, barrier } = await settledReads(
+          queryClient,
+          presentationKey,
+          () => Promise.resolve(vouched(source, foundAnswer)),
+        );
+        recordTaskLoss(
+          { hostId: lost.hostId, userId: lost.userId },
+          [lost.taskId],
+          "denied",
+        );
+
+        invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
+
+        await barrier.sent(2);
+        expect(read.fetches()).toBe(1);
+      } finally {
+        useTaskLossRegister.setState({ byUserId: {} });
+      }
+    },
+  );
+
+  // A vouched answer only stands for a while: past five minutes it is no longer
+  // one the session can speak for, however live and current the session is.
+  // Only the clock is faked, so TanStack's own scheduling stays real and the
+  // signals below are the cache's.
+  it.each([
+    ["older than five minutes is re-asked", 5 * 60_000 + 1_000, true],
+    ["within five minutes is left alone", 4 * 60_000, false],
+  ] as const)(
+    "an unrelated-stream reconnect sweep: a vouched local found answer %s",
+    async (_label, ageMs, reAsked) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const queryClient = createAppQueryClient();
+        const invalidator = createHostQueryInvalidator(queryClient);
+        const source = liveSource();
+        const { read, barrier } = await settledReads(
+          queryClient,
+          presentationKey,
+          () => Promise.resolve(vouched(source, foundAnswer)),
+        );
+        vi.setSystemTime(Date.now() + ageMs);
+
+        invalidator.invalidateHostScope(HOST_ID, unrelatedReconnect);
+
+        await barrier.sent(2);
+        if (reAsked) {
+          await read.sent(2);
+        } else {
+          expect(read.fetches()).toBe(1);
+          expect(
+            queryClient.getQueryState(presentationKey)?.isInvalidated,
+          ).toBe(false);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("an account invalidation marks a vouched answer stale without re-asking it", async () => {
+    const queryClient = createAppQueryClient();
+    const invalidator = createHostQueryInvalidator(queryClient);
+    const source = liveSource();
+    const { read } = await settledReads(queryClient, presentationKey, () =>
+      Promise.resolve(vouched(source, foundAnswer)),
+    );
+
+    invalidator.invalidateHostScope(null, { refetchActive: false });
+
+    expect(queryClient.getQueryState(presentationKey)?.isInvalidated).toBe(
+      true,
+    );
+    expect(read.fetches()).toBe(1);
   });
 });
 

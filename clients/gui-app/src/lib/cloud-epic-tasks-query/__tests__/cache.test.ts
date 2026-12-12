@@ -1,5 +1,5 @@
 import { queryOptions, QueryClient } from "@tanstack/react-query";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   GetTaskContextsResponse,
   ListTaskLight,
@@ -17,14 +17,24 @@ import { epicPinReadingListQueryOptions } from "@/lib/cloud-epic-tasks-query/rec
 import {
   readEpicTitlesFromCloudTaskCaches,
   reconcileAuthoritativeEpicTitleInCloudTaskCaches,
+  recheckTaskContextAnswers,
   removeDeletedEpicsFromCloudTaskCaches,
+  findCachedTaskContext,
   setEpicLocalHomeInCloudTaskCaches,
   setEpicPinnedInCloudTaskCaches,
+  setEpicPinnedInTaskContextsCaches,
   updateEpicTitleInCloudTaskCaches,
   updateEpicTitleInTaskContextsCaches,
+  subscribeToTaskContextsCaches,
   writeCloudEpicTasksLastKnown,
 } from "@/lib/cloud-epic-tasks-query/cache";
 import { hostQueryKeys } from "@/lib/query-keys";
+import {
+  heldRead,
+  recordPublications,
+} from "@/lib/test-support/held-query-reads";
+import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
+import { useTaskLossRegister } from "@/stores/epics/task-loss-register-store";
 import {
   cloudEpicTasksPageGeneration,
   cloudEpicTasksPageIdentity,
@@ -901,6 +911,441 @@ function listTaskLight(
     pinned: false,
   };
 }
+
+/**
+ * A person loses a task (a delete, or an access-loss signal) while the first
+ * read of it is still out. That read holds nothing yet, so there is no cached
+ * row to patch; what it brings back was asked before the loss, and a `found`
+ * in it must not be published as the task's answer. Driven through the public
+ * cache entry points with real observers, whose requests each case holds and
+ * answers itself. Every case also holds reads the signal must not touch, and
+ * resolves them LAST: their publication says the earlier answers have been
+ * handled, one way or the other.
+ */
+describe("a presentation read still waiting for its first answer when a task is lost", () => {
+  const USER = "user-lost";
+  const TASK = "task-lost";
+  const HOST_A = "host-a";
+  const HOST_B = "host-b";
+
+  beforeEach(() => {
+    useTaskLossRegister.setState({ byUserId: {} });
+    useCloudEpicTasksPagesStore.setState({
+      pagesByIdentity: {},
+      generationByIdentity: {},
+      deletedEpicIdsByScope: {},
+    });
+  });
+
+  /** The titles published for `key` so far, in order. */
+  function titles(
+    recorder: {
+      readonly dataFor: <T>(key: readonly unknown[]) => T[];
+    },
+    key: readonly unknown[],
+  ): Array<string | undefined> {
+    return recorder.dataFor<GetTaskContextsResponse>(key).map(titleOf);
+  }
+
+  /** A `found` answer for the task, told apart from another by its title. */
+  function foundTitled(taskId: string, title: string): GetTaskContextsResponse {
+    return {
+      tasks: { [taskId]: foundTask(listTaskLight(taskId, title, USER)) },
+    };
+  }
+
+  function titleOf(response: GetTaskContextsResponse): string | undefined {
+    const resolution = response.tasks[TASK];
+    return isFoundTaskContext(resolution)
+      ? resolution.task.epic?.light?.title
+      : undefined;
+  }
+
+  it.each([
+    ["every host of the account", null, [HOST_A, HOST_B], []],
+    ["the one host it was learned on", HOST_A, [HOST_A], [HOST_B]],
+  ] as const)(
+    "supersedes it with a new request when access may be lost on %s, and never publishes the answer it replaced",
+    async (_label, scopeHostId, superseded, untouched) => {
+      const queryClient = new QueryClient();
+      const recorder = recordPublications(queryClient);
+      const keyOf = (host: string) => openTaskContextReadKey(host, USER, TASK);
+      const reads = new Map(
+        [HOST_A, HOST_B].map((host) => [
+          host,
+          heldRead<GetTaskContextsResponse>(queryClient, keyOf(host)),
+        ]),
+      );
+      const readFor = (host: typeof HOST_A | typeof HOST_B) => {
+        const read = reads.get(host);
+        if (read === undefined)
+          throw new Error("No request for this test host.");
+        return read;
+      };
+      const otherTask = heldRead<GetTaskContextsResponse>(
+        queryClient,
+        openTaskContextReadKey(HOST_A, USER, "task-other"),
+      );
+      const otherAccount = heldRead<GetTaskContextsResponse>(
+        queryClient,
+        openTaskContextReadKey(HOST_A, "user-other", TASK),
+      );
+      await Promise.all([
+        ...[...reads.values()].map((read) => read.sent(1)),
+        otherTask.sent(1),
+        otherAccount.sent(1),
+      ]);
+
+      recheckTaskContextAnswers(
+        queryClient,
+        { hostId: scopeHostId, userId: USER },
+        [TASK],
+      );
+      for (const host of superseded) {
+        // The request sent before the signal is replaced by one sent after.
+        await readFor(host).sent(2);
+      }
+      for (const host of untouched) {
+        expect(readFor(host).asked).toHaveLength(1);
+      }
+      expect(otherTask.asked).toHaveLength(1);
+      expect(otherAccount.asked).toHaveLength(1);
+
+      // The replaced requests answer late, with a `found`; the new ones answer
+      // with the current one; reads the signal did not concern answer once.
+      for (const host of superseded) {
+        readFor(host).asked[0]?.(foundTitled(TASK, "stale"));
+      }
+      for (const host of superseded) {
+        readFor(host).asked[1]?.(foundTitled(TASK, "current"));
+      }
+      for (const host of untouched) {
+        readFor(host).asked[0]?.(foundTitled(TASK, "untouched"));
+      }
+      otherTask.asked[0]?.(foundTitled("task-other", "other"));
+      otherAccount.asked[0]?.(foundTitled(TASK, "theirs"));
+      await recorder.published(
+        openTaskContextReadKey(HOST_A, USER, "task-other"),
+        1,
+      );
+      await recorder.published(
+        openTaskContextReadKey(HOST_A, "user-other", TASK),
+        1,
+      );
+      for (const host of superseded) {
+        await recorder.published(keyOf(host), 1);
+      }
+      for (const host of untouched) {
+        await recorder.published(keyOf(host), 1);
+      }
+      recorder.unsubscribe();
+
+      for (const host of superseded) {
+        expect(titles(recorder, keyOf(host))).toEqual(["current"]);
+      }
+      for (const host of untouched) {
+        expect(titles(recorder, keyOf(host))).toEqual(["untouched"]);
+      }
+      expect(
+        titles(recorder, openTaskContextReadKey(HOST_A, "user-other", TASK)),
+      ).toEqual(["theirs"]);
+      for (const read of [...reads.values(), otherTask, otherAccount]) {
+        read.stop();
+      }
+    },
+  );
+});
+
+/**
+ * A presentation read nobody observes, already marked stale by an invalidation
+ * (a home or kind change, a reconnect), holds old data that a rename or a pin
+ * then patches in place. The patch writes the right data but is not a fresh
+ * answer: the read stays invalidated, with the old answer's timestamp, so its
+ * next observer still asks the host. Reads the patch does not concern keep
+ * their data, timestamp and invalidation exactly.
+ */
+describe("a patch over an inactive presentation read that was already invalidated", () => {
+  const USER = "user-patched";
+  const TASK = "task-patched";
+  const OLD_UPDATED_AT = 1_000;
+  const scope = { hostId: null, userId: USER };
+
+  /** One settled read with a chosen answer time, and its answer's own row. */
+  function settledAt(
+    queryClient: QueryClient,
+    key: readonly unknown[],
+    taskId: string,
+    title: string,
+  ): GetTaskContextsResponse {
+    const answer: GetTaskContextsResponse = {
+      tasks: { [taskId]: foundTask(listTaskLight(taskId, title, USER)) },
+    };
+    queryClient.setQueryData(key, answer, { updatedAt: OLD_UPDATED_AT });
+    return answer;
+  }
+
+  function rowOf(
+    queryClient: QueryClient,
+    key: readonly unknown[],
+    taskId: string,
+  ): { title: string | undefined; pinned: boolean | undefined } {
+    return {
+      title: taskTitleAt(queryClient, key, taskId),
+      pinned: taskPinnedAt(queryClient, key, taskId),
+    };
+  }
+
+  it.each([
+    ["a rename", "rename"],
+    ["a pin", "pin"],
+    ["a rename and then a pin", "both"],
+  ] as const)(
+    "keeps the read invalidated, with its old timestamp, after %s",
+    async (_label, patch) => {
+      const queryClient = new QueryClient();
+      const key = openTaskContextReadKey("host-a", USER, TASK);
+      const otherTask = openTaskContextReadKey("host-a", USER, "task-other");
+      const otherAccount = openTaskContextReadKey("host-a", "user-other", TASK);
+      settledAt(queryClient, key, TASK, "Old title");
+      const otherTaskAnswer = settledAt(
+        queryClient,
+        otherTask,
+        "task-other",
+        "Other title",
+      );
+      const otherAccountAnswer = settledAt(
+        queryClient,
+        otherAccount,
+        TASK,
+        "Their title",
+      );
+      // Nobody observes any of them: the invalidation marks the read stale and
+      // asks nobody. The promise settles once that has been done.
+      await queryClient.invalidateQueries({ queryKey: key });
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+      const stateBefore = (queryKey: readonly unknown[]) => {
+        const state = queryClient.getQueryState(queryKey);
+        return {
+          isInvalidated: state?.isInvalidated,
+          dataUpdatedAt: state?.dataUpdatedAt,
+        };
+      };
+      const otherTaskBefore = stateBefore(otherTask);
+      const otherAccountBefore = stateBefore(otherAccount);
+
+      if (patch === "rename" || patch === "both") {
+        updateEpicTitleInTaskContextsCaches(
+          queryClient,
+          scope,
+          TASK,
+          "New title",
+        );
+      }
+      if (patch === "pin" || patch === "both") {
+        setEpicPinnedInTaskContextsCaches(queryClient, scope, TASK, true);
+      }
+
+      // The right data was written...
+      expect(rowOf(queryClient, key, TASK)).toEqual({
+        title: patch === "pin" ? "Old title" : "New title",
+        pinned: patch === "rename" ? false : true,
+      });
+      // ...and it is still the stale read it was.
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(key)?.dataUpdatedAt).toBe(
+        OLD_UPDATED_AT,
+      );
+      // Reads the patch does not concern are exactly as they were.
+      expect(queryClient.getQueryData(otherTask)).toBe(otherTaskAnswer);
+      expect(queryClient.getQueryData(otherAccount)).toBe(otherAccountAnswer);
+      expect(stateBefore(otherTask)).toEqual(otherTaskBefore);
+      expect(stateBefore(otherAccount)).toEqual(otherAccountBefore);
+    },
+  );
+
+  it("leaves a read that was not invalidated fresh, and still patched", () => {
+    const queryClient = new QueryClient();
+    const key = openTaskContextReadKey("host-a", USER, TASK);
+    settledAt(queryClient, key, TASK, "Old title");
+
+    updateEpicTitleInTaskContextsCaches(queryClient, scope, TASK, "New title");
+
+    expect(taskTitleAt(queryClient, key, TASK)).toBe("New title");
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+  });
+});
+
+describe("findCachedTaskContext", () => {
+  const USER = "user-cached-context";
+  const TASK = "task-cached-context";
+
+  it.each([
+    [
+      "without an embedded id",
+      { ...listTaskLight(TASK, "Missing", USER), epic: null },
+    ],
+    [
+      "with a different embedded id",
+      listTaskLight("task-other", "Other", USER),
+    ],
+  ] as const)(
+    "does not lend a found row %s to the requested task",
+    (_case, task) => {
+      const queryClient = new QueryClient();
+      const key = hostQueryKeys.epicTaskContexts("host-a", USER, [TASK]);
+      queryClient.setQueryData<GetTaskContextsResponse>(key, {
+        tasks: { [TASK]: foundTask(task) },
+      });
+
+      expect(
+        findCachedTaskContext(
+          queryClient,
+          { hostId: null, userId: USER },
+          TASK,
+        ),
+      ).toBeNull();
+    },
+  );
+});
+
+describe("subscribeToTaskContextsCaches", () => {
+  const USER = "user-task-context-reader";
+  const OTHER_USER = "user-task-context-other";
+  const HOST = "host-task-context-reader";
+  const OTHER_HOST = "host-task-context-other";
+  const TASK = "task-context-reader";
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("notifies only for the named task in tagged and batch caches", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1_000));
+    const queryClient = new QueryClient();
+    const scope = { hostId: HOST, userId: USER };
+    const taskIds = Array.from({ length: 50 }, (_, index) =>
+      index === 0 ? TASK : `task-unrelated-${index}`,
+    );
+    const taggedKeys = new Map<string, readonly unknown[]>();
+
+    for (const taskId of taskIds) {
+      const key = openTaskContextReadKey(HOST, USER, taskId);
+      taggedKeys.set(taskId, key);
+      queryClient.setQueryData<GetTaskContextsResponse>(
+        key,
+        {
+          tasks: {
+            [taskId]: foundTask(
+              listTaskLight(taskId, `Initial ${taskId}`, USER),
+            ),
+          },
+        },
+        { updatedAt: Date.now() },
+      );
+    }
+
+    const batchTaskId = "task-batch-neighbor";
+    const batchKey = hostQueryKeys.epicTaskContexts(
+      HOST,
+      USER,
+      [TASK, batchTaskId].toSorted(),
+    );
+    queryClient.setQueryData<GetTaskContextsResponse>(
+      batchKey,
+      {
+        tasks: {
+          [TASK]: foundTask(listTaskLight(TASK, "Batch initial", USER)),
+          [batchTaskId]: foundTask(
+            listTaskLight(batchTaskId, "Batch neighbor", USER),
+          ),
+        },
+      },
+      { updatedAt: Date.now() },
+    );
+
+    const otherViewerKey = openTaskContextReadKey(HOST, OTHER_USER, TASK);
+    const otherHostKey = openTaskContextReadKey(OTHER_HOST, USER, TASK);
+    queryClient.setQueryData<GetTaskContextsResponse>(otherViewerKey, {
+      tasks: {
+        [TASK]: foundTask(listTaskLight(TASK, "Other viewer", OTHER_USER)),
+      },
+    });
+    queryClient.setQueryData<GetTaskContextsResponse>(otherHostKey, {
+      tasks: { [TASK]: foundTask(listTaskLight(TASK, "Other host", USER)) },
+    });
+
+    const snapshotTitles: Array<string | null> = [];
+    const unsubscribe = subscribeToTaskContextsCaches(
+      queryClient,
+      scope,
+      TASK,
+      () => {
+        const snapshot = findCachedTaskContext(queryClient, scope, TASK);
+        snapshotTitles.push(snapshot?.task.epic?.light?.title ?? null);
+      },
+    );
+
+    const publish = (
+      key: readonly unknown[],
+      taskId: string,
+      title: string,
+    ): void => {
+      vi.setSystemTime(new Date(Date.now() + 1));
+      queryClient.setQueryData<GetTaskContextsResponse>(
+        key,
+        {
+          tasks: {
+            [taskId]: foundTask(listTaskLight(taskId, title, USER)),
+          },
+        },
+        { updatedAt: Date.now() },
+      );
+    };
+
+    for (const taskId of taskIds.slice(1)) {
+      const key = taggedKeys.get(taskId);
+      if (key === undefined) throw new Error(`No tagged cache for ${taskId}`);
+      publish(key, taskId, `Updated ${taskId}`);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(snapshotTitles).toEqual([]);
+
+    const taskKey = taggedKeys.get(TASK);
+    if (taskKey === undefined) {
+      throw new Error("No tagged cache for the target task");
+    }
+    publish(taskKey, TASK, "Target updated");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(snapshotTitles).toEqual(["Target updated"]);
+
+    vi.setSystemTime(new Date(Date.now() + 1));
+    queryClient.setQueryData<GetTaskContextsResponse>(
+      batchKey,
+      {
+        tasks: {
+          [TASK]: foundTask(listTaskLight(TASK, "Batch updated", USER)),
+          [batchTaskId]: foundTask(
+            listTaskLight(batchTaskId, "Batch neighbor updated", USER),
+          ),
+        },
+      },
+      { updatedAt: Date.now() },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(snapshotTitles).toEqual(["Target updated", "Target updated"]);
+
+    publish(otherViewerKey, TASK, "Other viewer updated");
+    publish(otherHostKey, TASK, "Other host updated");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(snapshotTitles).toEqual(["Target updated", "Target updated"]);
+
+    unsubscribe();
+    publish(taskKey, TASK, "After unsubscribe");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(snapshotTitles).toEqual(["Target updated", "Target updated"]);
+  });
+});
 
 function foundTask(
   task: ListTaskLight,

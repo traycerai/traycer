@@ -9,6 +9,7 @@ import {
   type Mock,
 } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -23,11 +24,13 @@ import type {
   ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { recheckTaskContextAnswers } from "@/lib/cloud-epic-tasks-query/cache";
 import {
   hostQueryKeys,
-  taskListReadKey,
+  openTaskContextReadKey,
 } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useTaskLossRegister } from "@/stores/epics/task-loss-register-store";
 import { hostTaskReadOf, type HostTaskRead } from "@/lib/epics/host-task-reads";
 import {
   readsForAccount,
@@ -143,6 +146,8 @@ interface FakeHost {
   readonly factories: Set<string>;
   /** The tasks it names but will not say anything about (the cloud denied it). */
   readonly denies: Set<string>;
+  /** The tasks it authoritatively confirms are absent. */
+  readonly gone: Set<string>;
   readonly request: Mock<
     (method: string, params: unknown) => Promise<GetTaskContextsResponse>
   >;
@@ -192,6 +197,7 @@ function fakeHost(hostId: string): FakeHost {
   const keeps = new Set<string>();
   const factories = new Set<string>();
   const denies = new Set<string>();
+  const gone = new Set<string>();
   const mode = { older: false, failNext: false, hang: false, failing: false };
   const undecided = new Set<string>();
   const request = vi.fn(
@@ -209,9 +215,13 @@ function fakeHost(hostId: string): FakeHost {
       // does not keep must still not move it.
       const tasks: GetTaskContextsResponse["tasks"] = {};
       for (const id of ids.filter((id) => !undecided.has(id))) {
-        tasks[id] = denies.has(id)
-          ? { status: "unknown", reason: "denied" }
-          : { status: "found", task: listTaskLight(id, undefined) };
+        if (gone.has(id)) {
+          tasks[id] = { status: "confirmed-absent" };
+        } else if (denies.has(id)) {
+          tasks[id] = { status: "unknown", reason: "denied" };
+        } else {
+          tasks[id] = { status: "found", task: listTaskLight(id, undefined) };
+        }
       }
       const taskKindByTaskId = Object.fromEntries(
         ids.map((id) => [
@@ -236,6 +246,7 @@ function fakeHost(hostId: string): FakeHost {
     undecided,
     factories,
     denies,
+    gone,
     request,
     client: {
       getActiveHostId: () => hostId,
@@ -449,6 +460,64 @@ function heldRead(
   );
 }
 
+/** Resolves on the public cache event for one completed host answer. */
+function observeTaskAnswer(
+  hostId: string,
+  taskId: string,
+  status: GetTaskContextsResponse["tasks"][string]["status"],
+): Promise<void> {
+  const key = openTaskContextReadKey(hostId, USER_1, taskId);
+  return new Promise((resolve) => {
+    let unsubscribe = (): void => undefined;
+    const check = (): void => {
+      const state = queryClient.getQueryState(key);
+      const answer = queryClient.getQueryData<GetTaskContextsResponse>(key);
+      if (
+        state?.status === "success" &&
+        state.fetchStatus === "idle" &&
+        answer?.tasks[taskId]?.status === status
+      ) {
+        unsubscribe();
+        resolve();
+      }
+    };
+    unsubscribe = queryClient.getQueryCache().subscribe(check);
+    check();
+  });
+}
+
+/** Deliver observer work scheduled at the current fake-clock time. */
+async function elapse(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+/** Resolves when the real public QueryCache state reaches a completion point. */
+function observeQueryState(
+  key: readonly unknown[],
+  expected: {
+    readonly status: "error" | "success";
+    readonly fetchStatus: "idle";
+  },
+): Promise<void> {
+  return new Promise((resolve) => {
+    let unsubscribe = (): void => undefined;
+    const check = (): void => {
+      const state = queryClient.getQueryState(key);
+      if (
+        state?.status === expected.status &&
+        state.fetchStatus === expected.fetchStatus
+      ) {
+        unsubscribe();
+        resolve();
+      }
+    };
+    unsubscribe = queryClient.getQueryCache().subscribe(check);
+    check();
+  });
+}
+
 /**
  * An answer host `hostId` gave about `taskIds` to another read (a History
  * page, a task chip), as the query cache holds it: found, kept only there
@@ -617,6 +686,7 @@ async function answeredNotLocalByA(
 }
 
 beforeEach(() => {
+  useTaskLossRegister.setState({ byUserId: {} });
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -639,6 +709,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useTaskLossRegister.setState({ byUserId: {} });
   queryClient.clear();
   localStorage.clear();
   useAuthStore.getState().setSignedOut();
@@ -689,9 +760,11 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     disconnect(HOST_A);
 
     await laterOn();
-    // The list's read of A keeps its last answer while A has no client.
+    // The list's read of the task keeps its last answer while A has no client.
     expect(
-      queryClient.getQueryData(taskListReadKey(HOST_A, USER_1)),
+      queryClient.getQueryData(
+        openTaskContextReadKey(HOST_A, USER_1, "epic-a1"),
+      ),
     ).toBeDefined();
     expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
     expect(askedOf(HOST_A)).toHaveLength(askedBefore);
@@ -724,28 +797,57 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     expect(groupKeys()).toEqual([`task:${localEnvironmentId(HOST_A)}`]);
   });
 
-  it("asks again once the open tasks change after a failed first answer", async () => {
-    const hostA = connect(HOST_A, "Ada's Mac");
-    hostA.keeps.add("epic-a1");
-    hostA.keeps.add("epic-a2");
-    hostA.mode.failNext = true;
-    const rerender = renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
-    await waitFor(() => {
+  it("asks only about the added task after a failed first answer, leaving the failed one to its back-off", async () => {
+    vi.useFakeTimers();
+    try {
+      const hostA = connect(HOST_A, "Ada's Mac");
+      hostA.keeps.add("epic-a1");
+      hostA.keeps.add("epic-a2");
+      hostA.mode.failNext = true;
+      const keyA = openTaskContextReadKey(HOST_A, USER_1, "epic-a1");
+      const rerender = renderList([{ epicId: "epic-a1", hostId: HOST_A }]);
+
+      // The first request really failed and is idle. Keep fake time before its
+      // retry deadline while checking that adding a sibling does separate work.
+      const failedRead = observeQueryState(keyA, {
+        status: "error",
+        fetchStatus: "idle",
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await failedRead;
+      expect(queryClient.getQueryState(keyA)).toMatchObject({
+        status: "error",
+        fetchStatus: "idle",
+      });
       expect(askedOf(HOST_A)).toEqual([["epic-a1"]]);
-    });
-    await laterOn();
-    // The failed answer places nothing: the task stays under its computer.
-    expect(groupKeys()).toEqual([`task:${localEnvironmentId(HOST_A)}`]);
+      expect(groupKeys()).toEqual([`task:${localEnvironmentId(HOST_A)}`]);
 
-    rerender([
-      { epicId: "epic-a1", hostId: HOST_A },
-      { epicId: "epic-a2", hostId: HOST_A },
-    ]);
+      const keyB = openTaskContextReadKey(HOST_A, USER_1, "epic-a2");
+      rerender([
+        { epicId: "epic-a1", hostId: HOST_A },
+        { epicId: "epic-a2", hostId: HOST_A },
+      ]);
 
-    await waitFor(() => {
+      const answeredRead = observeQueryState(keyB, {
+        status: "success",
+        fetchStatus: "idle",
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      await answeredRead;
       expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1", "epic-a2"]]]);
-    });
-    expect(askedOf(HOST_A)).toContainEqual(["epic-a1", "epic-a2"]);
+      expect(askedOf(HOST_A)).toEqual([["epic-a1"], ["epic-a2"]]);
+      expect(queryClient.getQueryState(keyA)).toMatchObject({
+        status: "error",
+        fetchStatus: "idle",
+      });
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
   });
 
   it("asks once for a task the host leaves undecided, and not again in a loop", async () => {
@@ -781,7 +883,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     expect(askedOf(HOST_A)).toHaveLength(1);
   });
 
-  it("asks again after a cancelled request: the answer shown is still the one for fewer tasks", async () => {
+  it("asks again after a cancelled request: the answer shown is still the one for the tasks answered before", async () => {
     const hostA = connect(HOST_A, "Ada's Mac");
     hostA.keeps.add("epic-a1");
     hostA.keeps.add("epic-a2");
@@ -793,11 +895,11 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     hostA.mode.hang = true;
     rerender(both);
     await waitFor(() => {
-      expect(askedOf(HOST_A)).toContainEqual(["epic-a1", "epic-a2"]);
+      expect(askedOf(HOST_A)).toContainEqual(["epic-a2"]);
     });
-    // That request is cancelled: the [a1] answer is back in place.
+    // That request is cancelled: the answer for a1 alone is still in place.
     await queryClient.cancelQueries({
-      queryKey: taskListReadKey(HOST_A, USER_1),
+      queryKey: openTaskContextReadKey(HOST_A, USER_1, "epic-a2"),
     });
     cleanup();
     hostA.mode.hang = false;
@@ -808,7 +910,8 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     await waitFor(() => {
       expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1", "epic-a2"]]]);
     });
-    expect(askedOf(HOST_A).length).toBeGreaterThan(asked);
+    // The cancelled task is asked again, and the answered one is not.
+    expect(askedOf(HOST_A).slice(asked)).toEqual([["epic-a2"]]);
   });
 
   it("is under its computer while its host has been away since the start", async () => {
@@ -845,6 +948,40 @@ describe("a task kept only on one computer, seen from the app on another", () =>
       expect(heldRead(USER_1, HOST_A, "epic-a1")?.row).not.toBeNull();
     });
     expect(heldRead(USER_1, HOST_A, "epic-a1")?.local).toBeNull();
+  });
+
+  it("keeps an old unmarked read beside modern local and cloud home markers", async () => {
+    const hostA = connect(HOST_A, "Ada's Mac");
+    hostA.mode.older = true;
+    hostA.keeps.add("epic-a");
+    const rerender = renderList([{ epicId: "epic-a", hostId: HOST_A }]);
+    await waitFor(() => {
+      expect(heldRead(USER_1, HOST_A, "epic-a")?.row).toBeTruthy();
+    });
+    expect(heldRead(USER_1, HOST_A, "epic-a")?.local).toBeNull();
+
+    hostA.mode.older = false;
+    hostA.keeps.add("epic-b");
+    rerender([
+      { epicId: "epic-a", hostId: HOST_A },
+      { epicId: "epic-b", hostId: HOST_A },
+    ]);
+    await waitFor(() => {
+      expect(heldRead(USER_1, HOST_A, "epic-b")?.local).toBe(true);
+    });
+    expect(heldRead(USER_1, HOST_A, "epic-a")?.local).toBeNull();
+
+    rerender([
+      { epicId: "epic-a", hostId: HOST_A },
+      { epicId: "epic-b", hostId: HOST_A },
+      { epicId: "epic-c", hostId: HOST_A },
+    ]);
+    await waitFor(() => {
+      expect(heldRead(USER_1, HOST_A, "epic-c")?.local).toBe(false);
+    });
+    expect(heldRead(USER_1, HOST_A, "epic-a")?.local).toBeNull();
+    expect(heldRead(USER_1, HOST_A, "epic-b")?.local).toBe(true);
+    expect(heldRead(USER_1, HOST_A, "epic-c")?.local).toBe(false);
   });
 
   it("leaves its computer's group once the cloud listing shows it promoted, over the answer its host gave before", async () => {
@@ -907,12 +1044,16 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     const rerender = await answeredByA("epic-a1");
     // An older "local" about a1 alone, still fresh in the cache.
     cacheAnotherRead(HOST_A, ["epic-a1"], { local: ["epic-a1"], denied: [] });
-    // Promoted since: A now says it is not kept only there.
+    // Promoted since: A now says it is not kept only there, when asked again
+    // as the promotion's own invalidation asks.
     hosts.get(HOST_A)?.keeps.delete("epic-a1");
     rerender([
       { epicId: "epic-a1", hostId: HOST_A },
       { epicId: "epic-a2", hostId: HOST_A },
     ]);
+    await queryClient.invalidateQueries({
+      queryKey: openTaskContextReadKey(HOST_A, USER_1, "epic-a1"),
+    });
     await waitFor(() => {
       expect(groupKeys()).toEqual([`task:personal`]);
     });
@@ -1012,16 +1153,104 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     });
     hostA.denies.add("epic-x");
 
-    // A second tab of A asks again, and A now will not say.
+    // A second tab of A opens, and A is asked about epic-x again, as a home
+    // change or a rename asks: A now will not say.
     rerender([
       { epicId: "epic-x", hostId: HOST_A },
       { epicId: "epic-y", hostId: HOST_A },
     ]);
+    await queryClient.invalidateQueries({
+      queryKey: openTaskContextReadKey(HOST_A, USER_1, "epic-x"),
+    });
 
     await waitFor(() => {
       expect(groupKeys()).toEqual(["task:personal"]);
     });
     expect(heldRead(USER_1, HOST_A, "epic-x")?.row).toBeNull();
+  });
+
+  it("keeps denied and absent tasks unhomed after scoped rechecks", async () => {
+    vi.useFakeTimers();
+    try {
+      const hostA = connect(HOST_A, "Ada's Mac");
+      hostA.keeps.add("epic-x");
+      const firstAnswer = observeTaskAnswer(HOST_A, "epic-x", "found");
+      const rerender = renderList([{ epicId: "epic-x", hostId: HOST_A }]);
+      await act(async () => firstAnswer);
+      await elapse(0);
+      expect(groupKeys()).toEqual([`task:${localEnvironmentId(HOST_A)}`]);
+      expect(heldRead(USER_1, HOST_A, "epic-x")?.local).toBe(true);
+
+      const taskKey = openTaskContextReadKey(HOST_A, USER_1, "epic-x");
+      hostA.keeps.delete("epic-x");
+      hostA.denies.add("epic-x");
+      const siblingAnswer = observeTaskAnswer(HOST_A, "epic-y", "found");
+      rerender([
+        { epicId: "epic-x", hostId: HOST_A },
+        { epicId: "epic-y", hostId: HOST_A },
+      ]);
+      const denied = observeTaskAnswer(HOST_A, "epic-x", "unknown");
+      act(() => {
+        recheckTaskContextAnswers(
+          queryClient,
+          { hostId: HOST_A, userId: USER_1 },
+          ["epic-x"],
+        );
+      });
+      await act(async () => denied);
+      await elapse(0);
+      await act(async () => siblingAnswer);
+      await elapse(0);
+      expect(
+        queryClient.getQueryData<GetTaskContextsResponse>(taskKey),
+      ).toMatchObject({
+        tasks: { "epic-x": { status: "unknown", reason: "denied" } },
+        localHomedTaskIds: [],
+      });
+      expect(
+        queryClient.getQueryData<GetTaskContextsResponse>(
+          openTaskContextReadKey(HOST_A, USER_1, "epic-y"),
+        ),
+      ).toMatchObject({ tasks: { "epic-y": { status: "found" } } });
+      expect(heldRead(USER_1, HOST_A, "epic-y")?.row).toBeDefined();
+      expect(
+        filedKeyed().find(([key]) => key === "task:personal")?.[1],
+      ).toContain("epic-y");
+      expect(heldRead(USER_1, HOST_A, "epic-x")?.row).toBeNull();
+      expect(heldRead(USER_1, HOST_A, "epic-x")?.local).toBe(false);
+      expect(filedGroups()).not.toContainEqual([
+        "Ada's Mac",
+        expect.arrayContaining(["epic-x"]),
+      ]);
+
+      hostA.denies.delete("epic-x");
+      hostA.gone.add("epic-x");
+      const absent = observeTaskAnswer(HOST_A, "epic-x", "confirmed-absent");
+      act(() => {
+        recheckTaskContextAnswers(
+          queryClient,
+          { hostId: HOST_A, userId: USER_1 },
+          ["epic-x"],
+        );
+      });
+      await act(async () => absent);
+      await elapse(0);
+      expect(
+        queryClient.getQueryData<GetTaskContextsResponse>(taskKey),
+      ).toMatchObject({
+        tasks: { "epic-x": { status: "confirmed-absent" } },
+        localHomedTaskIds: [],
+      });
+      expect(heldRead(USER_1, HOST_A, "epic-x")?.row).toBeNull();
+      expect(heldRead(USER_1, HOST_A, "epic-x")?.local).toBe(false);
+      expect(filedGroups()).not.toContainEqual([
+        "Ada's Mac",
+        expect.arrayContaining(["epic-x"]),
+      ]);
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
   });
 
   it("takes the answer this window received later, even one stamped the same moment", async () => {

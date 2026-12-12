@@ -82,12 +82,27 @@ const schedulingPolicy: RpcSchedulingPolicy<typeof registry> = {
 class RecordingInvalidator implements IHostQueryInvalidator {
   readonly calls: Array<string | null> = [];
   readonly options: HostQueryInvalidationOptions[] = [];
+  private readonly callWaiters: Array<{
+    readonly count: number;
+    readonly resolve: () => void;
+  }> = [];
+
+  whenCalls(count: number): Promise<void> {
+    if (this.calls.length >= count) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      this.callWaiters.push({ count, resolve });
+    });
+  }
+
   invalidateHostScope(
     hostId: string | null,
     options: HostQueryInvalidationOptions,
   ): void {
     this.calls.push(hostId);
     this.options.push(options);
+    for (const waiter of this.callWaiters) {
+      if (this.calls.length >= waiter.count) waiter.resolve();
+    }
   }
 }
 
@@ -587,6 +602,106 @@ describe("HostClient", () => {
         await vi.advanceTimersByTimeAsync(HOST_AVAILABILITY_SWEEP_WINDOW_MS);
         // The lead's own kind does not leak into the trailing sweep: what the
         // window held back is all the trailing sweep answers for.
+        expect(invalidator.options).toEqual([
+          { refetchActive: true, recovery: lead },
+          { refetchActive: true, recovery: expected },
+        ]);
+      } finally {
+        vi.clearAllTimers();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  // `"unrelated-stream-reconnect"` ranks between the two: a stream that has
+  // nothing to say about task events coming back outranks a stall, and any
+  // ordinary reconnect outranks it. Cases made only of the narrow kind must
+  // stay that kind, so "always sweep as a reconnect" fails too.
+  it.each([
+    [["stall", "unrelated-stream-reconnect"], "unrelated-stream-reconnect"],
+    [["unrelated-stream-reconnect", "stall"], "unrelated-stream-reconnect"],
+    [["unrelated-stream-reconnect", "reconnect"], "reconnect"],
+    [["reconnect", "unrelated-stream-reconnect"], "reconnect"],
+    [["unrelated-stream-reconnect", "reconnect", "stall"], "reconnect"],
+    [
+      ["unrelated-stream-reconnect", "unrelated-stream-reconnect"],
+      "unrelated-stream-reconnect",
+    ],
+  ] as const)(
+    "same-tick reports %j sweep once, as a %s (with the unrelated-stream kind)",
+    async (kinds, expected) => {
+      const { client, invalidator } = buildHostClientWithMock();
+      const sweepCompleted = invalidator.whenCalls(1);
+
+      for (const kind of kinds) {
+        client.notifyHostAvailabilityRecovered("mock-local", kind);
+      }
+      await sweepCompleted;
+
+      expect(invalidator.calls).toEqual(["mock-local"]);
+      expect(invalidator.options).toEqual([
+        { refetchActive: true, recovery: expected },
+      ]);
+    },
+  );
+
+  it("an unannounced sweep merged with an unrelated-stream report runs as a full reconnect", async () => {
+    const { client, invalidator } = buildHostClientWithMock();
+    const sweepCompleted = invalidator.whenCalls(1);
+
+    client.notifyHostAvailabilityRecovered(
+      "mock-local",
+      "unrelated-stream-reconnect",
+    );
+    client.invalidateHostScopeUnannounced("mock-local");
+    await sweepCompleted;
+
+    expect(invalidator.options).toEqual([
+      { refetchActive: true, recovery: "reconnect" },
+    ]);
+  });
+
+  it.each([
+    [
+      "stall",
+      ["stall", "unrelated-stream-reconnect", "stall"],
+      "unrelated-stream-reconnect",
+    ],
+    ["unrelated-stream-reconnect", ["stall", "stall"], "stall"],
+    [
+      "stall",
+      ["unrelated-stream-reconnect", "reconnect", "unrelated-stream-reconnect"],
+      "reconnect",
+    ],
+    [
+      "reconnect",
+      ["unrelated-stream-reconnect", "stall"],
+      "unrelated-stream-reconnect",
+    ],
+    [
+      "unrelated-stream-reconnect",
+      ["unrelated-stream-reconnect"],
+      "unrelated-stream-reconnect",
+    ],
+  ] as const)(
+    "a window led by a %s ends with one trailing sweep as the widest kind it held back (%j → %s, with the unrelated-stream kind)",
+    async (lead, heldBack, expected) => {
+      vi.useFakeTimers();
+      try {
+        const { client, invalidator } = buildHostClientWithMock();
+
+        const firstSweep = invalidator.whenCalls(1);
+        client.notifyHostAvailabilityRecovered("mock-local", lead);
+        await firstSweep;
+        for (const kind of heldBack) {
+          await vi.advanceTimersByTimeAsync(1_000);
+          client.notifyHostAvailabilityRecovered("mock-local", kind);
+        }
+
+        const trailingSweep = invalidator.whenCalls(2);
+        await vi.advanceTimersByTimeAsync(HOST_AVAILABILITY_SWEEP_WINDOW_MS);
+        await trailingSweep;
+        expect(invalidator.calls).toEqual(["mock-local", "mock-local"]);
         expect(invalidator.options).toEqual([
           { refetchActive: true, recovery: lead },
           { refetchActive: true, recovery: expected },

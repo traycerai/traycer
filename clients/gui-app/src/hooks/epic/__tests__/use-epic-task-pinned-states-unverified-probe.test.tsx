@@ -90,6 +90,11 @@ const transport = vi.hoisted(() => {
     /** Hosts whose list dispatch REJECTS (the transport fails, not "no row"). */
     failingHostIds: Set<string>;
     parkedByHostId: Map<string, Array<(response: unknown) => void>>;
+    /**
+     * The task ids of every `epic.getTaskContexts` read, the cloud-backed one.
+     * Under an unverified session the hook must not send it at all.
+     */
+    contextReads: Array<ReadonlyArray<string>>;
   } = {
     dispatched: [],
     responseByHostId: new Map(),
@@ -100,6 +105,7 @@ const transport = vi.hoisted(() => {
     heldHostIds: new Set(),
     failingHostIds: new Set(),
     parkedByHostId: new Map(),
+    contextReads: [],
   };
   return state;
 });
@@ -107,17 +113,6 @@ const transport = vi.hoisted(() => {
 vi.mock("@/lib/registries/epic-session-registry", () => ({
   useLocalHomedOpenEpicIds: () => registryState.localHomedEpicIds,
   useLocalHomedOpenEpicHostIds: () => registryState.localHomedByHost,
-}));
-
-// The cloud batch. Under an unverified session the hook must not dispatch it at
-// all; this records whether it was enabled so the probe can assert that too.
-const hostQueriesCalls: Array<{ enabled: boolean }> = [];
-
-vi.mock("@/hooks/host/use-host-queries", () => ({
-  useHostQueries: (args: { options: { enabled: boolean } }) => {
-    hostQueriesCalls.push({ enabled: args.options.enabled });
-    return new Map();
-  },
 }));
 
 /** Publishes a host's request-context user and notifies its `onChange` watchers. */
@@ -176,6 +171,12 @@ function makeClient(hostId: string) {
     // The fake answers it from the same stored page the write path updates,
     // as the rows the host holds locally.
     requestWithSignal: (method: string, params: unknown) => {
+      if (method === "epic.getTaskContexts") {
+        // The cloud-backed batch, recorded apart from the local reads and
+        // answered with nothing: no row, so it can only matter by being sent.
+        transport.contextReads.push((params as { taskIds: string[] }).taskIds);
+        return Promise.resolve({ tasks: {} });
+      }
       transport.dispatched.push({ hostId, method, params });
       return listResponseFor(hostId).then((response) => ({
         complete: true,
@@ -328,7 +329,7 @@ describe("the pin write and its Undo reach the real reading", () => {
   }
 
   beforeEach(() => {
-    hostQueriesCalls.length = 0;
+    transport.contextReads.length = 0;
     transport.dispatched.length = 0;
     transport.mutations.length = 0;
     transport.responseByHostId.clear();
@@ -443,7 +444,7 @@ describe("the pin reading follows the local-homed population (R8)", () => {
   }
 
   beforeEach(() => {
-    hostQueriesCalls.length = 0;
+    transport.contextReads.length = 0;
     transport.dispatched.length = 0;
     transport.mutations.length = 0;
     transport.responseByHostId.clear();
@@ -609,7 +610,7 @@ describe("the pin reading follows the local-homed population (R8)", () => {
 
 describe("useEpicTaskPinnedStates - the unverified pin reading (R1)", () => {
   beforeEach(() => {
-    hostQueriesCalls.length = 0;
+    transport.contextReads.length = 0;
     transport.dispatched.length = 0;
     transport.responseByHostId.clear();
     transport.resolvableHostIds.clear();
@@ -650,6 +651,9 @@ describe("useEpicTaskPinnedStates - the unverified pin reading (R1)", () => {
 
   it("reads the OWNER's local History contribution, and nothing cloud-backed", async () => {
     useAuthStore.setState({ status: "unverified" });
+    // The window's host can be resolved, so a cloud read would have somewhere
+    // to go.
+    transport.resolvableHostIds.add(WINDOW_HOST_ID);
 
     const { result } = renderPinnedStates([EPIC_LOCAL]);
 
@@ -673,8 +677,9 @@ describe("useEpicTaskPinnedStates - the unverified pin reading (R1)", () => {
     expect(transport.dispatched.every((c) => c.hostId === OWNER_HOST_ID)).toBe(
       true,
     );
-    // And the cloud batch stayed shut throughout.
-    expect(hostQueriesCalls.every((call) => !call.enabled)).toBe(true);
+    // And the cloud batch stayed shut throughout, though the window's host was
+    // there to ask.
+    expect(transport.contextReads).toEqual([]);
   });
 
   it("resolves with ONLY the owner's client reachable - R1 failure 2", async () => {
@@ -804,7 +809,8 @@ describe("useEpicTaskPinnedStates - the unverified pin reading (R1)", () => {
     transport.failingHostIds.clear();
   });
 
-  it("control - the same read works for a verified session", async () => {
+  it("control - the same read works for a verified session, which also asks the cloud batch", async () => {
+    transport.resolvableHostIds.add(WINDOW_HOST_ID);
     const { result } = renderPinnedStates([EPIC_LOCAL]);
 
     await waitFor(() => {
@@ -813,6 +819,11 @@ describe("useEpicTaskPinnedStates - the unverified pin reading (R1)", () => {
     expect(result.current.get(EPIC_LOCAL)?.pinned).toBe(true);
     // One code path for both verdicts: the same local read.
     expect(ownerDispatches()[0]?.method).toBe("epic.localHistory.read");
+    // The verified session alone asks the cloud-backed batch, so its absence
+    // under the unverified verdict above is the gate and not a missing client.
+    await waitFor(() => {
+      expect(transport.contextReads).toContainEqual([EPIC_LOCAL]);
+    });
   });
 
   it("control - a cloud-homed row stays unknown, with no host named", async () => {

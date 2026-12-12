@@ -308,8 +308,13 @@ function useTaskReference(
     (onStoreChange: () => void) =>
       scope === null
         ? () => undefined
-        : subscribeToTaskContextsCaches(queryClient, scope, onStoreChange),
-    [queryClient, scope],
+        : subscribeToTaskContextsCaches(
+            queryClient,
+            scope,
+            taskId,
+            onStoreChange,
+          ),
+    [queryClient, scope, taskId],
   );
   const lookupTitle = useSyncExternalStore(subscribeToLookups, () =>
     scope === null ? null : cachedLookupTitle(queryClient, scope, taskId),

@@ -1,3 +1,11 @@
+import {
+  taskLossFor,
+  useTaskLossRegister,
+} from "@/stores/epics/task-loss-register-store";
+import {
+  pinContextReading,
+  unansweredLoss,
+} from "@/lib/epics/open-task-pin-reading";
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import {
   POOL_HOST_ID,
@@ -5,33 +13,24 @@ import {
 } from "@traycer-clients/shared/host-client/host-directory";
 import { isTeamComputer } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
-  replaceEqualDeep,
   useQueries,
   useQuery,
   useQueryClient,
   type Query,
-  type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import {
-  GET_TASK_CONTEXTS_MAX_IDS,
-  isFoundTaskContext,
-  type GetTaskContextsResponse,
-  type TaskContextResolution,
-  type TaskContextUnknownReason,
-} from "@traycer/protocol/host/epic/unary-schemas";
-import { useHostQueries } from "@/hooks/host/use-host-queries";
+import { type GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import { foundForTask } from "@/lib/epics/host-task-reads";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import {
   useHostNegotiatedMethodVersions,
   type NegotiatedMethodVersion,
 } from "@/hooks/host/use-host-negotiated-method-version";
-import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
 import {
   useHostBinding,
   useHostClient,
-  type HostRpcRegistry,
+  useOptionalHostClient,
 } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import {
@@ -39,6 +38,11 @@ import {
   type EpicTaskContexts,
 } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
+import {
+  useOpenTaskContextReads,
+  type OpenTaskReadResult,
+} from "./use-open-task-context-reads";
 import { registerCloudEpicTasksClient } from "@/lib/cloud-epic-tasks-query";
 import {
   cloudEpicTasksFirstPageQueryOptions,
@@ -49,10 +53,7 @@ import {
   useLocalHomedOpenEpicIds,
 } from "@/lib/registries/epic-session-registry";
 import { epicPinReadingListQueryOptions } from "@/lib/cloud-epic-tasks-query/reconciler-local-home-query";
-import {
-  epicPinReadingQueryKeyMatchesScope,
-  epicTaskContextsQueryKeyMatchesScope,
-} from "@/lib/cloud-epic-tasks-query/cache";
+import { epicPinReadingQueryKeyMatchesScope } from "@/lib/cloud-epic-tasks-query/cache";
 import {
   CURRENT_EPIC_VERSION,
   CURRENT_PHASE_VERSION,
@@ -234,90 +235,28 @@ export function useEpicTaskPinnedStates(
   epicIds: ReadonlyArray<string>,
 ): ReadonlyMap<string, TaskPinnedState> {
   const client = useHostClient();
-  const queryClient = useQueryClient();
-  // The host the batch's query keys name (`useHostQueries` keys on it).
   const { hostId } = useReactiveHostReadiness(client);
   const localHomedEpicIds = useLocalHomedOpenEpicIds(epicIds);
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  // `contextMetadata.userId` admits the local plane and is deliberately not
-  // the spend gate. `epic.getTaskContexts` can reach the account's servers,
-  // and the host connection does not carry the renderer's verdict - so a
-  // withdrawn verdict would otherwise still spend cloud capability to paint
-  // pin state on the tab strip.
-  //
-  // Withholding the batch under an unverified session is still right, but the
-  // reason it is SAFE has changed and the old one is gone. It used to be "the
-  // sole consumer announces `unverified-session` anyway", which stopped being
-  // true the moment `epic.setPinned@1.1` made a local-homed row pinnable: the
-  // menu's local-home arm returns before that check, so an absent entry became
-  // something it does render. That comment outlived its premise for two
-  // commits.
-  //
-  // What holds now: a local-homed row does not NEED this batch. Its pin lives
-  // in the owning host's `local_epic.pinnedByUserId`, and
-  // `epicPinReadingListQueryOptions` below reads it over the local-first list
-  // line the unverified session is already admitted on. A cloud-homed row
-  // still needs the batch, still does not get it here, and is still reported
-  // `pinnedKnown: false` - honest, because for that row nothing answered.
-  const cloudAuthorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-  const chunks = useMemo(() => taskPinReadingChunks(epicIds), [epicIds]);
-  const requests = useMemo(
-    () =>
-      chunks.map((taskIds) => ({
-        method: "epic.getTaskContexts" as const,
-        params: { taskIds: [...taskIds] },
-      })),
-    [chunks],
-  );
-  // `useQueries` hands `combine` the results in request order, so each
-  // result's requested ids are recoverable by index - which is what lets an id
-  // the settled batch did NOT answer be told apart from one still in flight.
+  const ids = useMemo(() => [...new Set(epicIds)], [epicIds]);
   const combine = useCallback(
-    (results: UseQueryResult<GetTaskContextsResponse, HostRpcError>[]) =>
+    (results: ReadonlyArray<OpenTaskReadResult>) =>
       combineTaskPinnedStateResults(
-        results,
-        requests.map((request) => request.params.taskIds),
+        results.map((result) => ({
+          data: pinContextReading(result.data),
+          status: result.status,
+          isFetching: result.isFetching,
+        })),
+        ids,
       ),
-    [requests],
+    [ids],
   );
-
-  const queried = useHostQueries<
-    HostRpcRegistry,
-    "epic.getTaskContexts",
-    ReadonlyMap<string, TaskPinnedState>
-  >({
-    client,
-    requests,
-    cacheKeyIdentity: userId ?? undefined,
-    preflight: cloudVerdictPreflight("epic.getTaskContexts"),
-    options: {
-      enabled: cloudAuthorized && userId !== null && chunks.length > 0,
-      staleTime: Infinity,
-      // A retry re-asks a WHOLE chunk (up to 50 ids) for the one row that was
-      // unanswered, so its response replaces rows that already had an answer.
-      // A TRANSIENT `unknown` for one of those must not demote it to "pin
-      // state unknown" - the earlier `found` is the better reading. Only a
-      // transient reason yields: `confirmed-absent` (the task is gone) and an
-      // `unknown` that is an access answer (`denied`,
-      // `not-found-or-not-permitted`) are real answers, and a new `found`
-      // wins outright.
-      structuralSharing: (previous: unknown, incoming: unknown) =>
-        replaceEqualDeep(
-          previous,
-          keepAnsweredOverTransientUnknown(previous, incoming),
-        ),
-      // A changed task list re-chunks (the chunks are the sorted ids), so a
-      // chunk can come back under a new key. Until it answers, the answers
-      // this account already received through this host stand in instead of
-      // every tab reading as unasked; the fetch still runs and replaces them.
-      // Read from the cache: `useQueries` gives a new key a new observer,
-      // which is handed no previous data.
-      placeholderData: () => cachedTaskContexts(queryClient, hostId, userId),
-    },
+  const { result: queried } = useOpenTaskContextReads(
+    { client, hostId, userId },
+    ids,
+    Infinity,
     combine,
-  });
+  );
 
   const localRows = useLocalHomedOpenTaskRows(epicIds, userId);
   const localPinReadings = localRows.pinnedStates;
@@ -332,41 +271,6 @@ export function useEpicTaskPinnedStates(
       ),
     [queried, localHomedEpicIds, localPinReadings, localRows.hostIds],
   );
-}
-
-/**
- * The task contexts this account received through this host, as one response,
- * newest answer last. Only answers for a chunk's own ids are read out of it
- * ({@link combineTaskPinnedStateResults}).
- */
-function cachedTaskContexts(
-  queryClient: QueryClient,
-  hostId: string | null,
-  userId: string | null,
-): GetTaskContextsResponse | undefined {
-  if (hostId === null || userId === null) return undefined;
-  const answered = queryClient
-    .getQueryCache()
-    .findAll({
-      predicate: (query) =>
-        epicTaskContextsQueryKeyMatchesScope(query.queryKey, {
-          hostId,
-          userId,
-        }),
-    })
-    .sort((a, b) => a.state.dataUpdatedAt - b.state.dataUpdatedAt)
-    .flatMap((query) =>
-      isTaskContextsResponse(query.state.data) ? [query.state.data] : [],
-    );
-  if (answered.length === 0) return undefined;
-  return {
-    tasks: Object.fromEntries(
-      answered.flatMap((response) => Object.entries(response.tasks)),
-    ),
-    localHomedTaskIds: answered.flatMap(
-      (response) => response.localHomedTaskIds ?? [],
-    ),
-  };
 }
 
 /** Local rows for open epics, read from the host holding each live session. */
@@ -623,107 +527,36 @@ export function overlayLocalHomedPinnedStates(
   return overlaid;
 }
 
-/** A stand-in supplies only its own chunk's ids that no current answer resolved. */
-function standInSupplies(
-  chunk: ReadonlySet<string>,
-  resolved: ReadonlyMap<string, TaskPinnedState>,
-  epicId: string,
-): boolean {
-  return chunk.has(epicId) && !resolved.has(epicId);
-}
-
 /**
- * The batch's readings, plus an UNANSWERED entry for every requested id whose
- * batch has settled without resolving it.
- *
- * Absent and unanswered are different facts, and conflating them was the
- * forever-spinner: the host leaves an id out of `found` for a cloud leg that
- * hit the discovery deadline, a 5xx, a denied row or an indeterminate local
- * lookup, and a whole chunk can error - and with `staleTime: Infinity` nothing
- * asks again. An absent entry renders "still loading", so the menu spun on a
- * question nobody was answering. Absent is now reserved for an id whose batch
- * is actually in flight (or not yet enabled); a settled miss is reported as
- * `pinnedKnown: false`, which the menu renders as an unavailable reading and
- * {@link useRetryUnansweredTaskPinReading} re-asks when the menu opens.
+ * The task's query is its only presentation source. A settled miss is
+ * unavailable, so the menu can retry it. Pending reads stay absent and
+ * show the spinner while an answer is still expected.
  */
 export function combineTaskPinnedStateResults(
   results: ReadonlyArray<
     Pick<
       UseQueryResult<GetTaskContextsResponse, HostRpcError>,
-      "data" | "status" | "isFetching" | "isPlaceholderData"
+      "data" | "status" | "isFetching"
     >
   >,
-  requestedTaskIds: ReadonlyArray<ReadonlyArray<string>>,
+  requestedTaskIds: readonly string[],
 ): ReadonlyMap<string, TaskPinnedState> {
   if (results.length === 0) return EMPTY_TASK_PINNED_STATES;
   const pinnedStates = new Map<string, TaskPinnedState>();
-  // A stand-in (a re-chunked query's cached answers) fills only ids of its own
-  // chunk that no current answer resolved: an id that moved to a chunk which
-  // has answered reads that answer.
-  const answeredFirst = [
-    ...results.flatMap((result, index) =>
-      result.isPlaceholderData ? [] : [{ result, index }],
-    ),
-    ...results.flatMap((result, index) =>
-      result.isPlaceholderData ? [{ result, index }] : [],
-    ),
-  ];
-  for (const { result, index } of answeredFirst) {
-    if (result.data === undefined) continue;
-    const chunk = new Set(requestedTaskIds[index] ?? []);
-    // Absent (a pre-`@1.2` host, or one that predates the key) means the host
-    // did not answer, so no id is marked local and the pin action keeps
-    // exactly its released behaviour. An EMPTY array is a real answer: none.
-    const localHomed = result.data.localHomedTaskIds;
-    const localHomedSet =
-      localHomed === undefined ? null : new Set<string>(localHomed);
-    for (const resolution of Object.values(result.data.tasks)) {
-      if (!isFoundTaskContext(resolution)) continue;
-      const task = resolution.task;
-      const epicId = task.epic?.light?.id;
-      if (epicId === undefined) continue;
-      if (
-        result.isPlaceholderData &&
-        !standInSupplies(chunk, pinnedStates, epicId)
-      )
-        continue;
-      // Carried through rather than collapsed into the boolean. Collapsing it
-      // is exactly how the tab strip lost it.
-      pinnedStates.set(epicId, {
-        pinned: task.pinned ?? false,
-        home: localHomedSet?.has(epicId) === true ? "local" : undefined,
-        // The batch cannot name a host: its `localHomedTaskIds` is merged
-        // across every queried host into one flat set, so which host answered
-        // is gone by the time a row is built. The overlay below supplies it
-        // from the session, which is the only source that still has it.
+  results.forEach((result, index) => {
+    const taskId = requestedTaskIds[index];
+    const answer = result.data;
+    const row = answer?.tasks[taskId];
+    if (foundForTask(row, taskId)) {
+      pinnedStates.set(taskId, {
+        pinned: row.task.pinned ?? false,
+        home: answer?.localHomedTaskIds?.includes(taskId) ? "local" : undefined,
+        // A local session supplies the owner in the overlay.
         hostId: null,
-        // The host RESOLVED this epic, so `pinned` is its answer. (`?? false`
-        // above is the wire's absent-means-not-pinned, not a stand-in for a
-        // missing host - a resolved task that omits the field is a real "not
-        // pinned".)
         pinnedKnown: true,
       });
-    }
-  }
-  results.forEach((result, index) => {
-    // In flight (first fetch or a retry): absent, so the menu keeps its
-    // spinner for a question that is being asked. Never enabled (no host, no
-    // verdict yet) is absent too - nothing has been asked, but nothing has
-    // failed either, and the gates that hold it resolve on their own; an
-    // unverified session is labelled by the menu before this is read. A
-    // stand-in is not an answer either: a query that cannot run yet reports
-    // its placeholder as settled.
-    if (
-      result.isFetching ||
-      result.status === "pending" ||
-      result.isPlaceholderData
-    )
-      return;
-    for (const taskId of requestedTaskIds[index] ?? []) {
-      if (pinnedStates.has(taskId)) continue;
+    } else if (!result.isFetching && result.status !== "pending") {
       pinnedStates.set(taskId, {
-        // Filler - `pinnedKnown: false` is what says so, and no consumer may
-        // read "not pinned" out of it.
         pinned: false,
         home: undefined,
         hostId: null,
@@ -740,32 +573,7 @@ function taskContextsResponseAnswers(
   epicId: string,
 ): boolean {
   if (response === undefined) return false;
-  return Object.values(response.tasks).some(
-    (resolution) =>
-      isFoundTaskContext(resolution) &&
-      resolution.task.epic?.light?.id === epicId,
-  );
-}
-
-/** Whether this `epic.getTaskContexts` key asks for exactly `chunk`'s ids. */
-function taskContextsQueryAsksForChunk(
-  queryKey: readonly unknown[],
-  chunk: ReadonlyArray<string>,
-): boolean {
-  const params = queryKey[3];
-  if (
-    params === null ||
-    typeof params !== "object" ||
-    !("taskIds" in params) ||
-    !Array.isArray(params.taskIds)
-  ) {
-    return false;
-  }
-  const taskIds: ReadonlyArray<unknown> = params.taskIds;
-  return (
-    taskIds.length === chunk.length &&
-    taskIds.every((taskId, index) => taskId === chunk[index])
-  );
+  return foundForTask(response.tasks[epicId], epicId);
 }
 
 /**
@@ -790,9 +598,7 @@ function pinReadingQueryAsksFor(
  * Two sources, because two authorities render the pin:
  *
  * - a CLOUD-homed row reads the window host's `epic.getTaskContexts` batch -
- *   the tab strip's OWN chunk for this epic, named exactly through
- *   {@link taskPinReadingChunks}, never another surface's title lookup that
- *   happens to contain the id;
+ *   the shared presentation query for that task on the window host;
  * - a LOCAL-homed row reads its owning host's pin-reading list page
  *   (`overlayLocalHomedPinnedStates`), and the window's batch cannot stand in
  *   for it - that host does not own the epic, so it cannot resolve it.
@@ -817,15 +623,11 @@ export function useRetryUnansweredTaskPinReading(
 ): (epicId: string) => void {
   const queryClient = useQueryClient();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  // The same chunks `useEpicTaskPinnedStates` asks in, for the same ids. Read
-  // when a menu opens, not closed over: the chunks change whenever the strip's
-  // task list does, and a callback that changed with them would hand every
-  // tab new props.
-  const chunks = useMemo(() => taskPinReadingChunks(epicIds), [epicIds]);
-  const chunksRef = useRef(chunks);
+  const { hostId } = useReactiveHostReadiness(useOptionalHostClient());
+  const idsRef = useRef(epicIds);
   useLayoutEffect(() => {
-    chunksRef.current = chunks;
-  }, [chunks]);
+    idsRef.current = epicIds;
+  }, [epicIds]);
   return useCallback(
     (epicId: string) => {
       if (userId === null) return;
@@ -839,116 +641,45 @@ export function useRetryUnansweredTaskPinReading(
       const asksForPinReading = (query: Query): boolean =>
         epicPinReadingQueryKeyMatchesScope(query.queryKey, scope) &&
         pinReadingQueryAsksFor(query.queryKey, epicId);
-      const stripChunk = chunksRef.current.find((chunk) =>
-        chunk.includes(epicId),
-      );
       const localHomed =
         queryClient
           .getQueryCache()
           .findAll({ type: "active", predicate: asksForPinReading }).length > 0;
-      void queryClient.refetchQueries(
-        {
-          type: "active",
-          predicate: localHomed
-            ? (query) =>
-                asksForPinReading(query) &&
-                !combineLocalPinReadings([
-                  {
-                    data: queryClient.getQueryData<ListTasksResponse>(
-                      query.queryKey,
-                    ),
-                  },
-                ]).has(epicId)
-            : (query) =>
-                stripChunk !== undefined &&
-                epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope) &&
-                taskContextsQueryAsksForChunk(query.queryKey, stripChunk) &&
-                !taskContextsResponseAnswers(
-                  queryClient.getQueryData<GetTaskContextsResponse>(
+      if (localHomed) {
+        void queryClient.refetchQueries(
+          {
+            type: "active",
+            predicate: (query) =>
+              asksForPinReading(query) &&
+              !combineLocalPinReadings([
+                {
+                  data: queryClient.getQueryData<ListTasksResponse>(
                     query.queryKey,
                   ),
-                  epicId,
-                ),
-        },
+                },
+              ]).has(epicId),
+          },
+          { cancelRefetch: false },
+        );
+        return;
+      }
+      if (hostId === null || !idsRef.current.includes(epicId)) return;
+      const queryKey = openTaskContextReadKey(hostId, userId, epicId);
+      const answer =
+        queryClient.getQueryData<GetTaskContextsResponse>(queryKey);
+      if (
+        unansweredLoss(
+          answer,
+          taskLossFor(useTaskLossRegister.getState(), userId, hostId, epicId),
+        ) === null &&
+        taskContextsResponseAnswers(pinContextReading(answer), epicId)
+      )
+        return;
+      void queryClient.refetchQueries(
+        { type: "active", queryKey, exact: true },
         { cancelRefetch: false },
       );
     },
-    [queryClient, userId],
-  );
-}
-
-/**
- * The id chunks the tab strip's batch asks in, one per `epic.getTaskContexts`
- * request. Shared by {@link useEpicTaskPinnedStates} and
- * {@link useRetryUnansweredTaskPinReading} so the retry can name the strip's
- * OWN queries exactly: other surfaces run `epic.getTaskContexts` title
- * lookups over the same method and user, and a predicate that matched any
- * query containing the id would re-spend their cloud batches too.
- */
-export function taskPinReadingChunks(
-  epicIds: ReadonlyArray<string>,
-): ReadonlyArray<ReadonlyArray<string>> {
-  return chunkTaskIds(
-    [...new Set(epicIds)].sort((left, right) => left.localeCompare(right)),
-  );
-}
-
-/**
- * `unknown` reasons that are an ANSWER about access rather than a failure to
- * answer: the account lost the task, or was never shown it. Keeping an earlier
- * `found` over one of these would leave a live Pin control on a task the
- * account can no longer write, so they replace it like `confirmed-absent`.
- */
-const ACCESS_ANSWER_REASONS: ReadonlySet<TaskContextUnknownReason> =
-  new Set<TaskContextUnknownReason>(["denied", "not-found-or-not-permitted"]);
-
-/** See the `structuralSharing` note in {@link useEpicTaskPinnedStates}. */
-export function keepAnsweredOverTransientUnknown(
-  previous: unknown,
-  incoming: unknown,
-): unknown {
-  if (!isTaskContextsResponse(previous) || !isTaskContextsResponse(incoming)) {
-    return incoming;
-  }
-  let tasks: Record<string, TaskContextResolution> | null = null;
-  for (const [taskId, resolution] of Object.entries(incoming.tasks)) {
-    // Typed as possibly absent: a record index is, whatever the record's type
-    // says, and `isFoundTaskContext` takes the absence.
-    const earlier: TaskContextResolution | undefined = previous.tasks[taskId];
-    if (
-      resolution.status !== "unknown" ||
-      ACCESS_ANSWER_REASONS.has(resolution.reason) ||
-      !isFoundTaskContext(earlier)
-    ) {
-      continue;
-    }
-    tasks ??= { ...incoming.tasks };
-    tasks[taskId] = earlier;
-  }
-  return tasks === null ? incoming : { ...incoming, tasks };
-}
-
-function isTaskContextsResponse(
-  value: unknown,
-): value is GetTaskContextsResponse {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    "tasks" in value &&
-    value.tasks !== null &&
-    typeof value.tasks === "object"
-  );
-}
-
-export function chunkTaskIds(
-  ids: ReadonlyArray<string>,
-): ReadonlyArray<ReadonlyArray<string>> {
-  return Array.from(
-    { length: Math.ceil(ids.length / GET_TASK_CONTEXTS_MAX_IDS) },
-    (_value, index) =>
-      ids.slice(
-        index * GET_TASK_CONTEXTS_MAX_IDS,
-        (index + 1) * GET_TASK_CONTEXTS_MAX_IDS,
-      ),
+    [hostId, queryClient, userId],
   );
 }
