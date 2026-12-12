@@ -7592,13 +7592,13 @@ describe("chat tree on a mounting surface", () => {
     seedChatTree();
     const onSurface = renderOnSurface(mountedSurface({}));
     expect(
-      onSurface.container.querySelector('[class*="before:-inset-2"]'),
+      onSurface.container.querySelector('[class*="before:-left-3"]'),
     ).not.toBeNull();
     onSurface.unmount();
 
     const desktop = renderOnSurface(null);
     expect(
-      desktop.container.querySelector('[class*="before:-inset-2"]'),
+      desktop.container.querySelector('[class*="before:-left-3"]'),
     ).toBeNull();
   });
 

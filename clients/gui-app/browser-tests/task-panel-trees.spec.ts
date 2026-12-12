@@ -286,7 +286,7 @@ async function expectControlsFillTheRow(
       expect(control.hit.y + control.hit.height).toBeLessThanOrEqual(
         measured.box.y + measured.box.height + 0.5,
       );
-      expect(control.edgesReach).toBe(true);
+      expect(control.missed).toEqual([]);
       own.push(control.hit);
     }
     const [first, second] = [...own].sort((a, b) => a.x - b.x);

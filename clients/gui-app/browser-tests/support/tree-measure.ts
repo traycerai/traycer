@@ -6,8 +6,8 @@ export interface MeasuredControl {
   readonly label: string;
   readonly box: Rect;
   readonly hit: Rect;
-  /** Whether a press at each edge of the hit area reaches this control. */
-  readonly edgesReach: boolean;
+  /** What a press 1px inside each edge of the hit area reaches instead of this control. */
+  readonly missed: ReadonlyArray<string>;
 }
 
 export interface MeasuredRow {
@@ -27,18 +27,25 @@ export interface TreeRowTarget {
   readonly title: Locator;
 }
 
-async function edgesReach(control: Locator, hit: Rect): Promise<boolean> {
+async function missedEdges(
+  control: Locator,
+  hit: Rect,
+): Promise<ReadonlyArray<string>> {
   return control.evaluate(
     (node, area) => {
-      const points = [
-        [area.x + 1, area.y + area.height / 2],
-        [area.x + area.width - 1, area.y + area.height / 2],
-        [area.x + area.width / 2, area.y + 1],
-        [area.x + area.width / 2, area.y + area.height - 1],
+      const points: ReadonlyArray<readonly [string, number, number]> = [
+        ["left", area.x + 1, area.y + area.height / 2],
+        ["right", area.x + area.width - 1, area.y + area.height / 2],
+        ["top", area.x + area.width / 2, area.y + 1],
+        ["bottom", area.x + area.width / 2, area.y + area.height - 1],
       ];
-      return points.every(([x, y]) => {
-        const hitEl = document.elementFromPoint(x, y);
-        return hitEl !== null && (hitEl === node || node.contains(hitEl));
+      return points.flatMap(([edge, x, y]) => {
+        const found = document.elementFromPoint(x, y);
+        if (found !== null && (found === node || node.contains(found))) {
+          return [];
+        }
+        const id = found?.closest("[data-testid]")?.getAttribute("data-testid");
+        return [`${edge}: ${found?.tagName ?? "nothing"} ${id ?? ""}`];
       });
     },
     { x: hit.x, y: hit.y, width: hit.width, height: hit.height },
@@ -65,7 +72,7 @@ export async function measureRow(target: TreeRowTarget): Promise<MeasuredRow> {
         "",
       box: await boxRect(button),
       hit,
-      edgesReach: await edgesReach(button, hit),
+      missed: await missedEdges(button, hit),
     });
   }
   return {
