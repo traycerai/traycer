@@ -1,3 +1,4 @@
+import type { DialPriority } from "../dial-priority";
 import type {
   IStreamWebSocketFactory,
   StreamWebSocketLike,
@@ -169,6 +170,7 @@ export interface RelayResumeClaim {
 }
 
 interface RelayLegOptions {
+  readonly priority?: DialPriority;
   readonly attachBaseUrl: string;
   readonly grantJws: string;
   /**
@@ -273,11 +275,11 @@ export class RelaySocket {
         options.resumeClaim,
       );
     }
-    // Not a host method, and not classifiable as one: this is the single
-    // durable leg that MULTIPLEXES every unary call and every stream for a
-    // remote host, so anything queued behind it is queued behind all of them.
-    // It holds a dial slot only while connecting, so it cannot squat.
-    const socket = options.webSocketFactory.create(dialUrl, "interactive");
+    const priority =
+      "directUrl" in options
+        ? "interactive"
+        : (options.priority ?? "interactive");
+    const socket = options.webSocketFactory.create(dialUrl, priority);
     this.socket = socket;
     this.wireSocket(socket);
     // Time queued for a dial slot says nothing about the relay.
@@ -292,6 +294,10 @@ export class RelaySocket {
         }
       }, RELAY_DIAL_TIMEOUT_MS);
     });
+  }
+
+  setQueuedPriority(priority: DialPriority): void {
+    this.socket?.setDialPriority?.(priority);
   }
 
   /**

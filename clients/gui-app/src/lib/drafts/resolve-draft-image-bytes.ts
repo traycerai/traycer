@@ -52,6 +52,8 @@ import {
 export interface DraftImageByteTarget {
   readonly hostId: string | null;
   readonly client: DraftBlobClient | null;
+  /** Ends this caller's wait for the shared cloud transfer. */
+  readonly waitSignal?: AbortSignal;
 }
 
 /** For a surface with no host to ask - local legs only. */
@@ -75,7 +77,7 @@ export async function resolveDraftImageBytes(
   if (local !== null) return local;
   const fromHost = await readHostDraftImageBytes(hash, target);
   if (fromHost !== null) return fromHost;
-  return readCloudDraftImageBytes(hash);
+  return readCloudDraftImageBytes(hash, target.waitSignal);
 }
 
 /**

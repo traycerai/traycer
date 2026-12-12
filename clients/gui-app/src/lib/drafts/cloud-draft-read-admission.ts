@@ -9,17 +9,15 @@
 
 export const CLOUD_DRAFT_READ_ADMISSION_LIMIT = 4;
 
-export type CloudDraftReadPriority = "background" | "foreground";
-
 export interface CloudDraftTurnInput {
-  readonly chatId: string;
+  /** The draft head eligible for landing focus. Image flights use live waiters. */
+  readonly chatId: string | null;
   /** Row identity. Head displacement cancels other queued heads of this row. */
   readonly identityKey: string;
   /** Null for an image transfer, which is not tied to one head digest. */
   readonly headSha256: string | null;
-  /** Null for a head read. Set for an image transfer so a waiting render can jump the queue. */
-  readonly hash: string | null;
-  readonly priority: CloudDraftReadPriority;
+  /** Current composer focus or image waiters, read when choosing the next job. */
+  readonly isFocused: (() => boolean) | undefined;
   /** Asked again immediately before a slot is taken. False cancels without starting. */
   readonly isCurrent: () => boolean;
 }
@@ -38,21 +36,13 @@ export type CloudDraftTurnOutcome =
   | CloudDraftTurn
   | { readonly status: "cancelled" };
 
-interface AdmissionJob {
-  readonly chatId: string;
-  readonly identityKey: string;
-  readonly headSha256: string | null;
-  readonly hash: string | null;
-  priority: CloudDraftReadPriority;
-  readonly isCurrent: () => boolean;
+interface AdmissionJob extends CloudDraftTurnInput {
   readonly resolve: (outcome: CloudDraftTurnOutcome) => void;
 }
 
 const queue: AdmissionJob[] = [];
-const foregroundChatIds = new Set<string>();
-const foregroundHashes = new Set<string>();
 let inFlight = 0;
-let epoch = 0;
+let scope = new AbortController();
 let pumping = false;
 let readActiveDraftId: () => string | null = () => null;
 
@@ -63,32 +53,18 @@ export function setCloudDraftActiveDraftReader(
   readActiveDraftId = read;
 }
 
-export function promoteCloudDraftRead(chatId: string): void {
-  foregroundChatIds.add(chatId);
+export function cloudDraftReadScopeSignal(): AbortSignal {
+  return scope.signal;
 }
 
-export function promoteCloudDraftImageRead(hash: string): void {
-  foregroundHashes.add(hash);
-}
-
-export function cloudDraftWorkPriority(input: {
-  readonly chatId: string;
-  readonly hash: string | null;
-}): CloudDraftReadPriority {
-  if (jobWouldBeForeground(input)) return "foreground";
-  return "background";
-}
-
-function jobWouldBeForeground(input: {
-  readonly chatId: string;
-  readonly hash: string | null;
-  readonly priority?: CloudDraftReadPriority;
-}): boolean {
-  if (input.priority === "foreground") return true;
-  if (input.hash !== null && foregroundHashes.has(input.hash)) return true;
-  if (input.chatId !== "" && foregroundChatIds.has(input.chatId)) return true;
-  const active = readActiveDraftId();
-  return active !== null && active === input.chatId;
+function jobWouldBeForeground(
+  input: CloudDraftTurnInput,
+  activeDraftId: string | null,
+): boolean {
+  return (
+    (input.chatId !== null && activeDraftId === input.chatId) ||
+    (input.isFocused?.() ?? false)
+  );
 }
 
 /**
@@ -103,9 +79,13 @@ export function claimCloudDraftTurn(
   if (pumping) return null;
   if (inFlight >= CLOUD_DRAFT_READ_ADMISSION_LIMIT) return null;
   if (queue.length > 0) {
-    const queuedForeground = queue.some((job) => jobWouldBeForeground(job));
-    const mine = jobWouldBeForeground(input);
-    if (queuedForeground || !mine) return null;
+    const activeDraftId = readActiveDraftId();
+    if (
+      !jobWouldBeForeground(input, activeDraftId) ||
+      queue.some((job) => jobWouldBeForeground(job, activeDraftId))
+    ) {
+      return null;
+    }
   }
   return holdSlot();
 }
@@ -114,16 +94,7 @@ export function waitCloudDraftTurn(
   input: CloudDraftTurnInput,
 ): Promise<CloudDraftTurnOutcome> {
   return new Promise((resolve) => {
-    const job: AdmissionJob = {
-      chatId: input.chatId,
-      identityKey: input.identityKey,
-      headSha256: input.headSha256,
-      hash: input.hash,
-      priority: input.priority,
-      isCurrent: input.isCurrent,
-      resolve,
-    };
-    queue.push(job);
+    queue.push({ ...input, resolve });
     pump();
   });
 }
@@ -154,16 +125,16 @@ export function cancelQueuedCloudDraftHeads(input: {
  * held from before this point releases nothing.
  */
 export function endCloudDraftReadScope(): void {
-  epoch += 1;
+  const ended = scope;
+  scope = new AbortController();
   inFlight = 0;
   const queued = queue.splice(0);
   for (const job of queued) job.resolve({ status: "cancelled" });
+  ended.abort();
 }
 
 export function resetCloudDraftReadAdmissionForTests(): void {
   endCloudDraftReadScope();
-  foregroundChatIds.clear();
-  foregroundHashes.clear();
 }
 
 function pump(): void {
@@ -177,7 +148,7 @@ function pump(): void {
         job.resolve({ status: "cancelled" });
         continue;
       }
-      begin(job);
+      job.resolve(holdSlot());
     }
   } finally {
     pumping = false;
@@ -186,31 +157,25 @@ function pump(): void {
 
 function takeNext(): AdmissionJob | undefined {
   if (queue.length === 0) return undefined;
-  const foregroundAt = queue.findIndex((job) => jobWouldBeForeground(job));
+  const activeDraftId = readActiveDraftId();
+  const foregroundAt = queue.findIndex((job) =>
+    jobWouldBeForeground(job, activeDraftId),
+  );
   const index = foregroundAt === -1 ? 0 : foregroundAt;
   const [job] = queue.splice(index, 1);
-  // The open-draft reader is asked on every take. These sets only cover the
-  // moment a person starts waiting, before that reader sees the draft, so
-  // the preference does not accumulate for the life of the window.
-  if (job.chatId !== "") foregroundChatIds.delete(job.chatId);
-  if (job.hash !== null) foregroundHashes.delete(job.hash);
   return job;
-}
-
-function begin(job: AdmissionJob): void {
-  job.resolve(holdSlot());
 }
 
 function holdSlot(): CloudDraftTurn {
   inFlight += 1;
-  const epochAtStart = epoch;
+  const signal = scope.signal;
   let released = false;
   return {
     status: "go",
     release: () => {
       if (released) return;
       released = true;
-      if (epochAtStart !== epoch) return;
+      if (signal.aborted) return;
       inFlight -= 1;
       pump();
     },

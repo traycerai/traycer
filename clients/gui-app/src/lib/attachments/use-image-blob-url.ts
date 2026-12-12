@@ -142,7 +142,9 @@ function useImageBlobAcquisition(
         hash,
         mediaType,
         fetcher,
-        subscribeRetry === null ? "grace" : "while-mounted",
+        subscribeRetry !== null || fetcher.abortUnobservedFetch === true
+          ? "while-mounted"
+          : "grace",
       );
       currentLease = lease;
       lease.promise

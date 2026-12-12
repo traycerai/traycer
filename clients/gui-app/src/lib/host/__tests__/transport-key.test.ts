@@ -42,7 +42,7 @@ import {
   OTHER_ORIGIN_FEED_DIAL_LIMIT,
   otherOriginDialsInFlight,
   resetOtherOriginFeedAdmissionForTests,
-  tryAcquireOtherOriginDial,
+  OtherOriginDial,
 } from "@/providers/other-origin-feed-admission";
 
 afterEach(() => {
@@ -396,7 +396,9 @@ function offlineHostListItem(lastSeenAt: string): HostListItem {
 describe("launch admission does not queue a transport dial behind other-origin feeds", () => {
   function fillOtherOriginSlots(): void {
     for (let index = 0; index < OTHER_ORIGIN_FEED_DIAL_LIMIT; index += 1) {
-      expect(tryAcquireOtherOriginDial(`feed-${String(index)}`)).toBe(true);
+      const dial = new OtherOriginDial(`feed-${String(index)}`, () => true);
+      dial.mount();
+      dial.request();
     }
     expect(otherOriginDialsInFlight()).toBe(OTHER_ORIGIN_FEED_DIAL_LIMIT);
   }

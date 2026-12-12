@@ -129,6 +129,10 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
     });
   }
 
+  setDialPriority(priority: DialPriority): void {
+    this.ticket.setPriority(priority);
+  }
+
   cancelDial(): boolean {
     if (this.closeRequested || !this.ticket.cancel()) return false;
     this.closeRequested = true;
