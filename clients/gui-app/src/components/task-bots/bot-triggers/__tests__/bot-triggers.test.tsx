@@ -552,8 +552,8 @@ describe("Triggers reads", () => {
     expect(screen.getAllByRole("checkbox", { name: "Push" })).toHaveLength(2);
   });
 
-  it.each<"personal" | "team" | null>(["personal", "team", null])(
-    "shows an advertised GitHub service when the environment kind is %s",
+  it.each<"personal" | null>(["personal", null])(
+    "hides GitHub when the environment kind is %s",
     async (environmentKind) => {
       const server = createServer({});
       mount(server, {
@@ -562,35 +562,30 @@ describe("Triggers reads", () => {
         services: [GITHUB, LINEAR],
       });
 
-      expect(await screen.findByText("GitHub")).toBeTruthy();
-      expect(screen.getByText("Linear")).toBeTruthy();
-      await waitFor(() => {
-        expect(
-          only(server, "options.list").some(
-            (request) => request.query.provider === "github",
-          ),
-        ).toBe(true);
-      });
+      await screen.findByText("Linear");
+
+      expect(screen.queryByText("GitHub")).toBeNull();
+      expect(
+        only(server, "options.list").filter(
+          (request) => request.query.provider === "github",
+        ),
+      ).toEqual([]);
     },
   );
 
-  it("shows advertised GitHub and keeps Sentry closed", async () => {
+  it("keeps GitHub and Sentry settings closed until the current install can be read", async () => {
     const server = createServer({});
     mount(server, { ...BASE, services: [GITHUB, SENTRY, LINEAR] });
 
-    expect(await screen.findByText("GitHub")).toBeTruthy();
-    expect(screen.getByText("Linear")).toBeTruthy();
+    await screen.findByText("Linear");
+
+    expect(screen.queryByText("GitHub")).toBeNull();
     expect(screen.queryByText("Sentry")).toBeNull();
-    await waitFor(() => {
-      expect(
-        only(server, "options.list").some(
-          (request) => request.query.provider === "github",
-        ),
-      ).toBe(true);
-    });
     expect(
       only(server, "options.list").filter(
-        (request) => request.query.provider === "sentry",
+        (request) =>
+          request.query.provider === "github" ||
+          request.query.provider === "sentry",
       ),
     ).toEqual([]);
   });
