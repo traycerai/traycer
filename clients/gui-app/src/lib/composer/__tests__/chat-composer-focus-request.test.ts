@@ -51,16 +51,50 @@ describe("a request to focus a chat's message box", () => {
     expect(chatComposerFocusRequested(BOT)).toBe(true);
   });
 
-  it("calls a listener on every new ask until it unsubscribes", () => {
+  it("calls a listener of the asked chat on each new ask for it until it unsubscribes", () => {
     const listener = vi.fn();
-    const unsubscribe = subscribeChatComposerFocusRequests(listener);
+    const unsubscribe = subscribeChatComposerFocusRequests(BOT, listener);
 
     requestChatComposerFocus(BOT);
-    requestChatComposerFocus(OTHER_BOT);
+    requestChatComposerFocus(BOT);
     expect(listener).toHaveBeenCalledTimes(2);
 
     unsubscribe();
     requestChatComposerFocus(BOT);
     expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not call the listener of one chat for an ask about another", () => {
+    const listener = vi.fn();
+    const unsubscribe = subscribeChatComposerFocusRequests(BOT, listener);
+
+    requestChatComposerFocus(OTHER_BOT);
+    expect(listener).not.toHaveBeenCalled();
+
+    unsubscribe();
+  });
+
+  it.each([
+    [
+      "a key",
+      () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" })),
+    ],
+    ["press", () => window.dispatchEvent(new Event("pointerdown"))],
+  ])("drops every waiting ask at the person's next %s", (_name, act) => {
+    requestChatComposerFocus(BOT);
+    requestChatComposerFocus(OTHER_BOT);
+
+    act();
+
+    expect(chatComposerFocusRequested(BOT)).toBe(false);
+    expect(chatComposerFocusRequested(OTHER_BOT)).toBe(false);
+  });
+
+  it("keeps an ask made after the person's last key or press", () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+
+    requestChatComposerFocus(BOT);
+
+    expect(chatComposerFocusRequested(BOT)).toBe(true);
   });
 });

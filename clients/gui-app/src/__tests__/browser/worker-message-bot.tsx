@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -75,6 +75,10 @@ interface WorkerBotProbe {
   /** Puts `botId` alone in the bots pane, as its front tab, with no drafts. */
   readonly reset: (botId: string, retained: boolean) => void;
   /** The caret of a bot's editor, as ProseMirror positions. */
+  /** Takes a bot's message box off the page, as a tab whose box is not mounted yet. */
+  readonly hold: (botId: string) => void;
+  /** Brings a held bot's message box back. */
+  readonly release: (botId: string) => void;
   readonly caret: (botId: string) => { from: number; to: number } | null;
   /** The bot whose message box holds the focus. */
   readonly focusedBot: () => string | null;
@@ -103,11 +107,12 @@ const NAMES: Readonly<Record<string, string>> = {
 const PARAMS = new URLSearchParams(window.location.search);
 if (PARAMS.get("mobile") === "1") setMobileApp(true);
 if (PARAMS.get("nofocus") === "1") {
-  subscribeChatComposerFocusRequests(() => {
-    for (const chatId of [RELEASE_ID, BUILD_ID]) {
-      settleChatComposerFocusRequest({ epicId: EPIC_ID, chatId });
-    }
-  });
+  for (const chatId of [RELEASE_ID, BUILD_ID]) {
+    const address = { epicId: EPIC_ID, chatId };
+    subscribeChatComposerFocusRequests(address, () => {
+      settleChatComposerFocusRequest(address);
+    });
+  }
 }
 
 const NOW = Date.now();
@@ -387,6 +392,26 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
   };
 }
 
+const heldBots = new Set<string>();
+const heldListeners = new Set<() => void>();
+
+function setHeld(botId: string, held: boolean): void {
+  if (held) heldBots.add(botId);
+  else heldBots.delete(botId);
+  for (const listener of heldListeners) listener();
+}
+
+function subscribeHeld(listener: () => void): () => void {
+  heldListeners.add(listener);
+  return () => {
+    heldListeners.delete(listener);
+  };
+}
+
+function readHeld(): string {
+  return [...heldBots].sort().join(",");
+}
+
 export function WorkerTile(): ReactNode {
   return (
     <div
@@ -397,12 +422,18 @@ export function WorkerTile(): ReactNode {
         Fix the login redirect
       </div>
       <div className="min-h-0 flex-1" />
+      <input
+        data-testid="other-input"
+        aria-label="Another input"
+        className="mx-4 mb-2 rounded-md border border-canvas-border/70 bg-canvas px-2 py-1 text-ui-sm"
+      />
       <ChatLowerInteractionSurfaces {...surfaceProps()} />
     </div>
   );
 }
 
 export function BotsPane(): ReactNode {
+  const held = useSyncExternalStore(subscribeHeld, readHeld, readHeld);
   const canvas = useEpicCanvasStore(
     (state) => state.canvasByTabId[VIEW_TAB_ID],
   );
@@ -447,7 +478,7 @@ export function BotsPane(): ReactNode {
       <div className="min-h-0 flex-1" />
       {pane.tabInstanceIds.flatMap((instanceId) => {
         const tile = canvas.tilesByInstanceId[instanceId];
-        if (tile === undefined) return [];
+        if (tile === undefined || held.split(",").includes(tile.id)) return [];
         const isFront = tile.id === front?.id;
         return [
           <div key={tile.id} data-bot-composer={tile.id} hidden={!isFront}>
@@ -536,6 +567,12 @@ window.__workerBot = {
   chips: chipsOf,
   draftText: textOf,
   front: frontBotId,
+  hold: (botId) => {
+    setHeld(botId, true);
+  },
+  release: (botId) => {
+    setHeld(botId, false);
+  },
   caret: (botId) => {
     const root = editorRootOf(botId);
     if (root === null || !("editor" in root)) return null;
@@ -556,6 +593,7 @@ window.__workerBot = {
         .getState()
         .clearDraft({ epicId: EPIC_ID, chatId: id });
     }
+    heldBots.clear();
     seedBotsPane(botId, retained);
   },
 };

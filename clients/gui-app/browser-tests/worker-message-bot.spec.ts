@@ -30,6 +30,8 @@ declare global {
       readonly draftText: (botId: string) => string;
       readonly front: () => string | null;
       readonly reset: (botId: string, retained: boolean) => void;
+      readonly hold: (botId: string) => void;
+      readonly release: (botId: string) => void;
       readonly caret: (botId: string) => { from: number; to: number } | null;
       readonly focusedBot: () => string | null;
     };
@@ -233,4 +235,50 @@ test("a message box opened cold on the phone app starts with its caret after the
   expect(
     await page.evaluate(() => window.__workerBot?.focusedBot()),
   ).toBeNull();
+});
+
+// A bot's message box that is not there yet when "Message <bot>" is pressed
+// (its tab still mounting): the press asks for focus, and the ask must reach
+// the box when it appears and no one else. On the phone app a box that
+// becomes the active one takes no focus by itself, so only the ask can.
+test("a box that appears late takes the focus and what is typed next", async ({
+  page,
+}) => {
+  await open(page, BUILD_ID, { retained: true, query: "?mobile=1" });
+  await page.evaluate((id) => window.__workerBot?.hold(id), RELEASE_ID);
+  await page.getByTestId("message-bot-primary").click();
+  await expect.poll(() => front(page)).toBe(RELEASE_ID);
+
+  await page.evaluate((id) => window.__workerBot?.release(id), RELEASE_ID);
+  await expect
+    .poll(() => page.evaluate(() => window.__workerBot?.focusedBot()))
+    .toBe(RELEASE_ID);
+  await page.keyboard.type("now");
+  await expect.poll(() => draftText(page, RELEASE_ID)).toMatch(/@.*\s+now$/);
+});
+
+test("typing in another input before a late box appears stays in that input", async ({
+  page,
+}) => {
+  await open(page, BUILD_ID, { retained: true, query: "?mobile=1" });
+  await page.evaluate((id) => window.__workerBot?.hold(id), RELEASE_ID);
+  await page.getByTestId("message-bot-primary").click();
+  await expect.poll(() => front(page)).toBe(RELEASE_ID);
+
+  const other = page.getByTestId("other-input");
+  await other.focus();
+  await page.keyboard.type("other");
+  await page.evaluate((id) => window.__workerBot?.release(id), RELEASE_ID);
+  // The box is back and the person is still where they went.
+  await expect(
+    page.locator(
+      '[data-bot-composer="worker-bot-release"] [data-composer-editor]',
+    ),
+  ).toBeVisible();
+  await page.keyboard.type("later");
+
+  await expect(other).toHaveValue("otherlater");
+  await expect(other).toBeFocused();
+  expect(await chips(page, RELEASE_ID)).toEqual([WORKER_ID]);
+  expect(await draftText(page, RELEASE_ID)).not.toContain("later");
 });
