@@ -5067,12 +5067,12 @@ function ownerLabel(
     });
   }
   if (snapshot.owner.kind === "chat") {
-    // Durable Agent read surface: an untitled Chat-interface Agent falls back
-    // to "Untitled agent" (this light surface carries no first-user-message to
-    // derive from).
+    // An untitled chat falls back to its kind's name, the one the tile it
+    // opens carries ("Untitled agent" while the task is not open here; this
+    // light surface carries no first-user-message to derive from).
     return displayTitle(
       liveArtifactTitle || ref?.name || record?.name || "",
-      "agent",
+      chatTitleKindForTask(snapshot.owner.epicId, snapshot.owner.ownerId),
     );
   }
   if (snapshot.owner.kind === "managed-command") {
