@@ -74,6 +74,8 @@ export type NewTriggerDraft = {
 
 export type BotTriggerSaveResult =
   | "saved"
+  /** A connected edit landed. A closed provider's edit is still held. */
+  | "partial"
   | "stale"
   | "refused"
   | "unavailable"
@@ -190,7 +192,11 @@ export function useBotTriggers(input: {
     bot ?? UNKEYED_BOT,
     bot !== null && isBotKey(bot),
   );
-  const offered = offeredTriggerServices(services, descriptors);
+  const offered = offeredTriggerServices(
+    services,
+    descriptors,
+    descriptorsServed,
+  );
   useConnectionRefresh(offered.services, bot, viewer, queryClient);
   const bindingsQuery = useBotConnectorBindings(bot);
   const read = triggerRead({
@@ -531,11 +537,16 @@ function idleRead(): TriggerRead {
 function offeredTriggerServices(
   injected: readonly BotTriggerServiceAdvertisement[],
   descriptors: UseQueryResult<ConnectorTriggerDescriptors>,
+  served: boolean,
 ): {
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly outage: boolean;
   readonly fetching: boolean;
 } {
+  // The route flag disables the fetch, and a warm cache for this bot survives that.
+  if (!served) {
+    return { services: injected, outage: false, fetching: false };
+  }
   if (descriptors.isSuccess) {
     return {
       services: advertisementsFromDescriptors(descriptors.data.providers),
@@ -1013,6 +1024,7 @@ function saveGate(input: SaveRun): SaveGate {
   if (origin === null) return { kind: "refused" };
   const capturedStamp = input.stamp;
   const capturedClient = input.client;
+  const capturedGeneration = input.saveGenerationRef.current;
   return {
     kind: "go",
     io: {
@@ -1024,7 +1036,9 @@ function saveGate(input: SaveRun): SaveGate {
       queryClient: input.queryClient,
       setHeld: (action) => {
         input.setHeld((current) => {
+          // A return to this sign-in is a newer save. This one must not retire it.
           if (
+            input.saveGenerationRef.current !== capturedGeneration ||
             current.stamp !== capturedStamp ||
             current.client !== capturedClient
           ) {
@@ -1073,7 +1087,7 @@ async function runSave(input: SaveRun): Promise<BotTriggerSaveResult> {
       newId: input.newId,
     });
     if (!mine()) return outcome;
-    if (outcome === "saved") {
+    if (outcome === "saved" || outcome === "partial") {
       input.setSaveFailed(false);
       await refreshBindings(target);
     } else if (outcome !== "idle") {
@@ -1145,7 +1159,7 @@ type PlannedCreate = {
   readonly write: ConnectorBindingWrite;
 };
 
-type DraftWriteResult = "saved" | "unavailable" | "idle";
+type DraftWriteResult = "saved" | "partial" | "unavailable" | "idle";
 
 async function writeDrafts(input: {
   readonly io: WriteIO;
@@ -1170,7 +1184,11 @@ async function writeDrafts(input: {
   if (removed !== "saved") return removed;
   const updated = await sendUpdates(input.io, planned.updates);
   if (updated !== "saved") return updated;
-  return sendCreates(input.io, creates);
+  const created = await sendCreates(input.io, creates.creates);
+  if (created !== "saved") return created;
+  // The landed rows are already retired. A closed provider's edit stays put.
+  if (planned.heldBack || creates.heldBack) return "partial";
+  return "saved";
 }
 
 function planDraftWrites(input: {
@@ -1181,14 +1199,17 @@ function planDraftWrites(input: {
   | {
       readonly removals: readonly ExistingBindingDraft[];
       readonly updates: readonly ConnectorBindingWrite[];
+      readonly heldBack: boolean;
     }
   | "unavailable" {
   const removals: ExistingBindingDraft[] = [];
   const updates: ConnectorBindingWrite[] = [];
+  let heldBack = false;
   for (const draft of input.drafts) {
     const binding = input.owned.find((item) => item.id === draft.bindingId);
     if (binding === undefined || !bindingDirty(draft, binding)) continue;
     if (connectedService(input.services, binding.provider) === undefined) {
+      heldBack = true;
       continue;
     }
     if (draft.removed) {
@@ -1199,7 +1220,7 @@ function planDraftWrites(input: {
     if (write === null) return "unavailable";
     updates.push(write);
   }
-  return { removals, updates };
+  return { removals, updates, heldBack };
 }
 
 function planCreates(input: {
@@ -1208,10 +1229,18 @@ function planCreates(input: {
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly now: () => string;
   readonly newId: () => string;
-}): readonly PlannedCreate[] | "unavailable" {
+}):
+  | {
+      readonly creates: readonly PlannedCreate[];
+      readonly heldBack: boolean;
+    }
+  | "unavailable" {
   const creates: PlannedCreate[] = [];
+  let heldBack = false;
   for (const [key, draft] of Object.entries(input.newDrafts)) {
-    if (!openNewDraft(input.services, draft) || draft.scopeKey === null) {
+    if (draft.scopeKey === null) continue;
+    if (!openNewDraft(input.services, draft)) {
+      heldBack = true;
       continue;
     }
     const write = createBindingWrite({
@@ -1227,7 +1256,7 @@ function planCreates(input: {
     if (write === null) return "unavailable";
     creates.push({ key, draft, write });
   }
-  return creates;
+  return { creates, heldBack };
 }
 
 async function sendRemovals(

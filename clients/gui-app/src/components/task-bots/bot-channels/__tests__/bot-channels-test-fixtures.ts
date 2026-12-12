@@ -110,6 +110,8 @@ interface ServerState {
   bindingsGate: Promise<void> | null;
   /** Holds each options read until it settles. */
   optionsGate: Promise<void> | null;
+  /** Providers whose options.list answers not_connected. */
+  optionsClosed: readonly string[];
   /** When set, the options list has a second page holding these. */
   moreOptions: Array<{ key: string; label: string }> | null;
   /** Holds each channels.update until it settles. */
@@ -331,6 +333,9 @@ function answerRead(
         }
       );
     case "options.list":
+      if (state.optionsClosed.includes(request.query.provider)) {
+        return { kind: "not_connected" };
+      }
       return answerOptions(state, request.query.cursor !== undefined);
     case "audience.get":
       return (
@@ -446,6 +451,7 @@ export function createServer(init: Partial<ServerState>): Server {
     audienceUpdateFailure: null,
     bindingsGate: null,
     optionsGate: null,
+    optionsClosed: [],
     moreOptions: null,
     channelUpdateGate: null,
     audienceGates: [],

@@ -1190,6 +1190,27 @@ const LINEAR_ROW: ConnectorBindingWrite = {
   ...KEY,
 };
 
+const JIRA_DESCRIPTOR: ConnectorTriggerDescriptor = {
+  provider: "jira",
+  bindingSchema: LINEAR_DESCRIPTOR.bindingSchema,
+  installs: [{ installKey: "J1", accountDisplayName: null }],
+};
+
+const JIRA_ROW: ConnectorBindingWrite = {
+  ...binding("jt1", "repo:9", [
+    { kind: "push", parameters: { branch: "main" } },
+  ]),
+  provider: "jira",
+  installKey: "J1",
+  ...KEY,
+};
+
+function triggerInput(testId: string): HTMLInputElement {
+  const element = screen.getByTestId(testId);
+  if (!(element instanceof HTMLInputElement)) throw new Error(testId);
+  return element;
+}
+
 describe("the bot settings dialog's Triggers section", () => {
   it("offers no trigger cards while the descriptor route is off, and Save writes none", async () => {
     const server = createServer({ channels: [DISABLED_SLACK], bindings: [] });
@@ -1333,5 +1354,168 @@ describe("the bot settings dialog's Triggers section", () => {
     expect(opsOf(server, "bindings.remove")).toHaveLength(0);
     expect(opsOf(server, "bindings.update")).toHaveLength(0);
     expect(opsOf(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("keeps a closed provider's edit when another provider's save lands", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [LINEAR_ROW, JIRA_ROW],
+      descriptors: [LINEAR_DESCRIPTOR, JIRA_DESCRIPTOR],
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false, true);
+
+    const dialog = await screen.findByRole("dialog");
+    const linear = await within(dialog).findByTestId(
+      "bot-trigger-param-lt1-push-branch",
+    );
+    const jira = await within(dialog).findByTestId(
+      "bot-trigger-param-jt1-push-branch",
+    );
+    fireEvent.change(linear, { target: { value: "release" } });
+    fireEvent.change(jira, { target: { value: "held" } });
+    server.state.optionsClosed = ["jira"];
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "options"],
+      });
+    });
+
+    await waitFor(() => {
+      expect(triggerInput("bot-trigger-param-jt1-push-branch").disabled).toBe(
+        true,
+      );
+    });
+    expect(triggerInput("bot-trigger-param-jt1-push-branch").value).toBe(
+      "held",
+    );
+    expect(triggerInput("bot-trigger-param-lt1-push-branch").value).toBe(
+      "release",
+    );
+    await user.click(saveButton());
+
+    expect(
+      await screen.findByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeTruthy();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(useBotSettingsDialogStore.getState().target).not.toBeNull();
+    expect(opsOf(server, "bindings.update")).toEqual([
+      {
+        op: "bindings.update",
+        binding: {
+          ...LINEAR_ROW,
+          triggers: [{ kind: "push", parameters: { branch: "release" } }],
+        },
+      },
+    ]);
+    expect(triggerInput("bot-trigger-param-jt1-push-branch").value).toBe(
+      "held",
+    );
+    expect(opsOf(server, "bindings.create")).toHaveLength(0);
+    expect(opsOf(server, "bindings.remove")).toHaveLength(0);
+
+    server.state.optionsClosed = [];
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "options"],
+      });
+    });
+    await waitFor(() => {
+      expect(triggerInput("bot-trigger-param-jt1-push-branch").disabled).toBe(
+        false,
+      );
+      expect(saveButton().disabled).toBe(false);
+    });
+    expect(triggerInput("bot-trigger-param-jt1-push-branch").value).toBe(
+      "held",
+    );
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    });
+    expect(opsOf(server, "bindings.update")).toHaveLength(2);
+    expect(opsOf(server, "bindings.update")[0]).toMatchObject({
+      op: "bindings.update",
+      binding: { id: "lt1", installKey: "L1" },
+    });
+    expect(opsOf(server, "bindings.update")[1]).toMatchObject({
+      op: "bindings.update",
+      binding: {
+        id: "jt1",
+        installKey: "J1",
+        triggers: [{ kind: "push", parameters: { branch: "held" } }],
+      },
+    });
+  });
+
+  it("draws no trigger cards from a warm descriptor cache when the route is off", async () => {
+    let served = true;
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [LINEAR_ROW],
+      descriptors: [LINEAR_DESCRIPTOR],
+    });
+    const user = userEvent.setup();
+    warmTask(OWNER_ID);
+    act(() => {
+      openBotSettings(EPIC_ID, BOT_ID);
+    });
+    const view = render(<BotSettingsDialogMount epicId={EPIC_ID} />, {
+      wrapper: (props: { readonly children: ReactNode }) => (
+        <Providers
+          server={server}
+          pictureRoutes={false}
+          descriptorsRoute={served}
+        >
+          {props.children}
+        </Providers>
+      ),
+    });
+
+    expect(
+      await screen.findByTestId("bot-trigger-service-linear"),
+    ).toBeTruthy();
+    const listed = opsOf(server, "descriptors.list").length;
+    expect(listed).toBeGreaterThan(0);
+
+    served = false;
+    view.rerender(<BotSettingsDialogMount epicId={EPIC_ID} />);
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-trigger-service-linear")).toBeNull();
+    });
+    expect(screen.queryByTestId("bot-triggers")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+
+    cleanup();
+    render(<BotSettingsDialogMount epicId={EPIC_ID} />, {
+      wrapper: (props: { readonly children: ReactNode }) => (
+        <Providers
+          server={server}
+          pictureRoutes={false}
+          descriptorsRoute={false}
+        >
+          {props.children}
+        </Providers>
+      ),
+    });
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByTestId("bot-triggers")).toBeNull();
+    expect(within(dialog).queryByText("Linear")).toBeNull();
+    expect(
+      within(dialog).queryByRole("textbox", { name: "branch" }),
+    ).toBeNull();
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    });
+    expect(opsOf(server, "descriptors.list")).toHaveLength(listed);
+    expect(opsOf(server, "bindings.update")).toHaveLength(0);
+    expect(opsOf(server, "bindings.create")).toHaveLength(0);
+    expect(opsOf(server, "bindings.remove")).toHaveLength(0);
   });
 });

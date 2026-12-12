@@ -38,6 +38,11 @@ const BOT: ConnectorBotKey = {
   botOwnerKey: "owner-1",
   botChatId: "chat-1",
 };
+const BOT_B: ConnectorBotKey = {
+  taskId: "task-1",
+  botOwnerKey: "owner-1",
+  botChatId: "chat-b",
+};
 const STAMP = "2026-12-12T08:30:00.000Z";
 const LATER = "2026-12-12T10:00:00.000Z";
 
@@ -1969,5 +1974,109 @@ describe("Triggers page, save, and conflict races", () => {
     ).toBeNull();
     expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
     expect(saveButton().disabled).toBe(true);
+  });
+
+  it("keeps a new edit when an older save retires after the same sign-in returns", async () => {
+    const held = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      writeHold: held.promise,
+    });
+    const user = userEvent.setup();
+    const { rerender } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "old" } });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+
+    rerender({ ...BASE, bot: BOT_B });
+    await screen.findByTestId("bot-trigger-param-b1-push-branch");
+    rerender(BASE);
+    await waitFor(() => {
+      expect(branchInput().value).toBe("main");
+    });
+    fireEvent.change(branchInput(), { target: { value: "fresh" } });
+    expect(saveButton().disabled).toBe(false);
+
+    held.resolve();
+    server.state.writeHold = null;
+    await act(async () => {
+      await held.promise;
+      await Promise.resolve();
+    });
+
+    expect(branchInput().value).toBe("fresh");
+    expect(saveButton().disabled).toBe(false);
+    expect(only(server, "bindings.update")).toHaveLength(1);
+    expect(single(only(server, "bindings.update")).binding.triggers).toEqual([
+      { kind: "push", parameters: { branch: "old" } },
+    ]);
+    expect(
+      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeNull();
+
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(2);
+    });
+    expect(only(server, "bindings.update")[1].binding.triggers).toEqual([
+      { kind: "push", parameters: { branch: "fresh" } },
+    ]);
+  });
+
+  it("retires a held options page when the scope returns to a cached first page", async () => {
+    const later = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      optionsCursor: "next",
+      closedOnCursor: ["linear"],
+      optionsHolds: [later.promise],
+    });
+    const user = userEvent.setup();
+    mount(server, {
+      ...BASE,
+      services: [
+        {
+          ...LINEAR,
+          descriptor: { ...PUSH_DESCRIPTOR, scopeKinds: ["repo", "org"] },
+        },
+      ],
+    });
+    await screen.findByTestId("bot-trigger-more-linear");
+    await user.click(screen.getByTestId("bot-trigger-more-linear"));
+    await waitFor(() => {
+      expect(only(server, "options.list")).toHaveLength(2);
+    });
+
+    openCombobox("Scope kind");
+    chooseOption("org");
+    await waitFor(() => {
+      expect(
+        only(server, "options.list").some(
+          (request) => request.query.scopeKind === "org",
+        ),
+      ).toBe(true);
+    });
+    openCombobox("Scope kind");
+    chooseOption("repo");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("combobox", { name: "Scope kind" }).textContent,
+      ).toContain("repo");
+    });
+
+    later.resolve();
+    await act(async () => {
+      await later.promise;
+      await Promise.resolve();
+    });
+
+    expect(
+      controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+    ).toBe(false);
+    expect(screen.queryByTestId("bot-trigger-connectors-linear")).toBeNull();
+    expect(branchInput().disabled).toBe(false);
   });
 });
