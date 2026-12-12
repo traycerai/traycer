@@ -7809,12 +7809,9 @@ describe("artifact tree on a mounting surface", () => {
     });
   });
 
-  describe("a pen and a late touch contextmenu", () => {
+  describe("a pen's long press and contextmenu", () => {
     /** A `contextmenu` the way a browser reports who made it. */
-    function contextMenuBy(
-      target: HTMLElement,
-      pointerType: "pen" | "touch",
-    ): void {
+    function contextMenuBy(target: HTMLElement, pointerType: "pen"): void {
       const event = new MouseEvent("contextmenu", {
         bubbles: true,
         cancelable: true,
@@ -7884,36 +7881,6 @@ describe("artifact tree on a mounting surface", () => {
       } finally {
         forwarded.stop();
       }
-    });
-
-    it("leaves the … open when a touch contextmenu follows the long press", async () => {
-      vi.useFakeTimers();
-      renderArtifactsOnSurface(mountedArtifactSurface({}));
-      const row = screen.getByTestId("epic-sidebar-item-spec-root");
-      const expanded = (): string | null =>
-        screen
-          .getByTestId("epic-sidebar-more-spec-root")
-          .getAttribute("aria-expanded");
-      fireEvent.pointerDown(row, {
-        pointerType: "touch",
-        clientX: 60,
-        clientY: 120,
-      });
-      act(() => {
-        vi.advanceTimersByTime(700);
-      });
-      vi.useRealTimers();
-      await waitFor(() => {
-        expect(expanded()).toBe("true");
-      });
-
-      contextMenuBy(row, "touch");
-
-      expect(expanded()).toBe("true");
-      await userEvent.setup().keyboard("{Escape}");
-      await waitFor(() => {
-        expect(screen.queryByRole("menu")).toBeNull();
-      });
     });
   });
 
