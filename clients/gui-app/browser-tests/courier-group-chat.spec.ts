@@ -275,3 +275,105 @@ for (const layout of LAYOUTS) {
     });
   });
 }
+
+const PHONE = { width: 390, height: 844 } as const;
+
+test.describe("phone 390, long wrapping text being read", () => {
+  test.use({
+    viewport: PHONE,
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 1,
+  });
+
+  /** The paragraph being read, in the last copy's long message. */
+  function reading(page: Page): Locator {
+    return page
+      .locator('[data-message-id="row-5-6"] p')
+      .filter({ hasText: /^Paragraph 44 / });
+  }
+
+  async function paragraphBox(page: Page) {
+    const box = await reading(page).boundingBox();
+    if (box === null) throw new Error("the paragraph is not drawn");
+    return box;
+  }
+
+  /** The paragraph's height were its column 32px wider: the width it had before the face column's room was kept. */
+  async function heightIfWider(page: Page): Promise<number> {
+    return reading(page).evaluate((paragraph) => {
+      const clone = paragraph.cloneNode(true);
+      if (!(clone instanceof HTMLElement)) throw new Error("not an element");
+      clone.style.cssText = `position:absolute;visibility:hidden;width:${String(
+        paragraph.getBoundingClientRect().width + 32,
+      )}px`;
+      paragraph.parentElement?.append(clone);
+      const height = clone.getBoundingClientRect().height;
+      clone.remove();
+      return height;
+    });
+  }
+
+  async function readFromMiddle(page: Page): Promise<void> {
+    await page.goto(`${fixture("courier-group-chat")}?wrap=1`);
+    await expect(page.locator('[data-message-id="row-5-6"]')).toBeAttached();
+    await page.waitForFunction(() => window.__courierGroupChat !== undefined);
+    await nextFrames(page, 20);
+    await reading(page).evaluate((node) => {
+      node.scrollIntoView({ block: "center" });
+    });
+    await nextFrames(page, 16);
+    await page.mouse.move(195, 410);
+    await page.mouse.wheel(0, -240);
+    await nextFrames(page, 40);
+  }
+
+  for (const who of ["teammate", "viewer"] as const) {
+    test(`keeps the line being read in place, and its wrapping, when a ${who}'s message is appended`, async ({
+      page,
+    }) => {
+      await readFromMiddle(page);
+      const before = await paragraphBox(page);
+      const widerHeight = await heightIfWider(page);
+
+      await page.evaluate(
+        (sender) => window.__courierGroupChat?.addMessage(sender),
+        who,
+      );
+      if (who === "teammate") {
+        await expect(page.locator(BOT_COLUMN).first()).toBeAttached();
+      }
+      await nextFrames(page, 60);
+      const after = await paragraphBox(page);
+
+      expect(after.height, "the paragraph's height").toBe(before.height);
+      expect(
+        Math.abs(after.y - before.y),
+        "the paragraph's move",
+      ).toBeLessThanOrEqual(2);
+      // Not vacuous: the paragraph takes more lines in the column it has than
+      // it did 32px wider, so a column that narrowed by that much when the
+      // chat became a group chat would have moved the reader.
+      expect(widerHeight, "its height 32px wider").toBeLessThan(before.height);
+    });
+  }
+
+  test("ends a long bubble 32px short of the column's end in a chat only the viewer writes in", async ({
+    page,
+  }) => {
+    await readFromMiddle(page);
+
+    const column = await page
+      .locator('[data-message-id="row-5-8"] [data-user-message-display]')
+      .boundingBox();
+    const bubble = await page
+      .locator('[data-message-id="row-5-6"] [data-courier-bubble]')
+      .first()
+      .boundingBox();
+    if (column === null || bubble === null) throw new Error("no layout box");
+
+    expect(
+      Math.abs(column.x + column.width - (bubble.x + bubble.width) - 32),
+    ).toBeLessThanOrEqual(1);
+  });
+});

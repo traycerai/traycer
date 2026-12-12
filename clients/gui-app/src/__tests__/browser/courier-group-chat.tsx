@@ -72,7 +72,12 @@ const BOT_NAME = "Release helper";
 const PARAMS = new URLSearchParams(window.location.search);
 /** `?reflow=1`: one long bot message, for what a message appended below it moves. */
 const REFLOW = PARAMS.get("reflow") === "1";
-const SOLO = PARAMS.get("solo") === "1" || REFLOW;
+/**
+ * `?wrap=1`: six copies of the conversation, the bot's third message a long
+ * run of paragraphs that wrap to more lines when their column narrows.
+ */
+const WRAP = PARAMS.get("wrap") === "1";
+const SOLO = PARAMS.get("solo") === "1" || REFLOW || WRAP;
 const START = new Date().setHours(10, 2, 0, 0);
 const MINUTE = 60_000;
 
@@ -173,7 +178,18 @@ const REFLOW_LINES: ReadonlyArray<Line> = [
   { who: "viewer", text: "Thanks." },
 ];
 
-const LINES = REFLOW ? REFLOW_LINES : CHAT_LINES;
+const WRAP_TEXT = Array.from(
+  { length: 58 },
+  (_unused, index) =>
+    `Paragraph ${String(index)} explains the release changes. The notes include some longer entries to show how the text wraps on a phone.`,
+).join("\n\n");
+
+const WRAP_LINES: ReadonlyArray<Line> = CHAT_LINES.map((line, index) =>
+  index === 6 ? { who: "bot", sends: [WRAP_TEXT] } : line,
+);
+
+const LINES = REFLOW ? REFLOW_LINES : WRAP ? WRAP_LINES : CHAT_LINES;
+const COPIES = WRAP ? 6 : 1;
 
 function personMessageId(index: number): string {
   return `person-${String(index)}`;
@@ -245,7 +261,28 @@ function appended(index: number, who: "viewer" | "teammate"): ChatMessage {
     : { ...row, senderUserId: TEAMMATE_ID, senderLabel: TEAMMATE_NAME };
 }
 
+/** The conversation `COPIES` times over, each copy later than the one before. */
 function conversation(): ChatMessage[] {
+  const once = conversationOnce();
+  if (COPIES === 1) return once;
+  return Array.from({ length: COPIES }, (_unused, copy) =>
+    once.map((message, index) => ({
+      ...message,
+      id: `row-${String(copy)}-${String(index)}`,
+      persistentMessageId:
+        message.persistentMessageId === null
+          ? null
+          : `${message.persistentMessageId}-${String(copy)}`,
+      createdAt: message.createdAt + copy * 20 * MINUTE,
+      segments: message.segments.map((segment) => ({
+        ...segment,
+        id: `${segment.id}-${String(copy)}`,
+      })),
+    })),
+  ).flat();
+}
+
+function conversationOnce(): ChatMessage[] {
   return LINES.map((line, index) => {
     const at = START + index * 2 * MINUTE;
     if (line.who === "bot") {
