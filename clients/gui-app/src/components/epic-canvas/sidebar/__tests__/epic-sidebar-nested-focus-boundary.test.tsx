@@ -443,26 +443,31 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
   useOpenEpicHandle: () => ({
     epicId: "epic-1",
     store: {
-      getState: () => ({
-        ...idleWriteAdmission,
-        deleteArtifact: testState.localDeleteArtifact,
-        // The unread marker computes its variant from BOTH stores, reading
-        // the tree non-reactively through this handle so a body-write stamp
-        // cannot re-render the row. That makes `tree` part of the state this
-        // double has to carry.
-        tree: testState.tree,
-        renameArtifact: vi.fn(),
-        chats: { byId: {} },
-        artifacts: {
-          byId: {
-            [testState.createdArtifactId]: {
-              id: testState.createdArtifactId,
-              kind: "spec",
-              title: "Spec",
+      getState: () => {
+        // The task fields are the ones `useEpicStore` reads, so a press-time
+        // re-read of the store (the bot rule's) sees the same task.
+        const task = fakeEpicStoreState();
+        return {
+          ...task,
+          ...idleWriteAdmission,
+          deleteArtifact: testState.localDeleteArtifact,
+          // The unread marker computes its variant from BOTH stores, reading
+          // the tree non-reactively through this handle so a body-write stamp
+          // cannot re-render the row.
+          renameArtifact: vi.fn(),
+          artifacts: {
+            ...task.artifacts,
+            byId: {
+              ...task.artifacts.byId,
+              [testState.createdArtifactId]: {
+                id: testState.createdArtifactId,
+                kind: "spec",
+                title: "Spec",
+              },
             },
           },
-        },
-      }),
+        };
+      },
       subscribe: () => () => undefined,
     },
   }),
