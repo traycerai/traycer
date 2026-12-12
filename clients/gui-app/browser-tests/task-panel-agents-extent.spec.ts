@@ -45,6 +45,7 @@ interface PendingScrollWitness {
   readonly directionalScrollSteps: number;
   readonly scrollTopAfterPendingScrollIn: number | null;
   readonly targetIntersectsAfterPendingScrollIn: boolean;
+  readonly scrollTopImmediatelyAfterScrollOut: number;
   readonly scrollTopAfterScrollOut: number | null;
 }
 
@@ -1168,6 +1169,7 @@ test("virtual Agents extent equals the full list and retains width through label
             );
           const scrollTopAfterPendingScrollIn = scrollport.scrollTop;
           current.scrollVirtualTo(scrollTopBeforeRevision, 40);
+          const scrollTopImmediatelyAfterScrollOut = scrollport.scrollTop;
           let scrolledOut = readViewport();
           let previousState = "";
           let stableFrames = 0;
@@ -1194,6 +1196,7 @@ test("virtual Agents extent equals the full list and retains width through label
             directionalScrollSteps,
             scrollTopAfterPendingScrollIn,
             targetIntersectsAfterPendingScrollIn: state.targetIntersects,
+            scrollTopImmediatelyAfterScrollOut,
             scrollTopAfterScrollOut: scrolledOut.scrollTop,
           };
         })().catch((error: unknown) => {
@@ -1240,8 +1243,11 @@ test("virtual Agents extent equals the full list and retains width through label
   expect(pendingScrollWitness.scrollTopBeforeRevision).toBeGreaterThan(0);
   expect(pendingScrollWitness.targetIntersectsAfterPendingScrollIn).toBe(true);
   expect(pendingScrollWitness.scrollTopAfterPendingScrollIn).toBeGreaterThan(0);
-  expect(pendingScrollWitness.scrollTopAfterScrollOut).toBe(
+  expect(pendingScrollWitness.scrollTopImmediatelyAfterScrollOut).toBe(
     pendingScrollWitness.scrollTopBeforeRevision,
+  );
+  expect(pendingScrollWitness.scrollTopAfterScrollOut).not.toBe(
+    pendingScrollWitness.scrollTopAfterPendingScrollIn,
   );
   await expect(
     page.locator(
