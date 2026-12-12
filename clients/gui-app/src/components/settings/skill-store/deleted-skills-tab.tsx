@@ -10,8 +10,12 @@ import {
   useSkillWriteOnItsWay,
 } from "@/hooks/skill-store/use-skill-store-writes";
 import { useCompactRelativeTime } from "@/lib/relative-time";
-import type { DeletedSkill } from "@/lib/skill-store/skill-store-answers";
+import type {
+  DeletedSkill,
+  ListedSkill,
+} from "@/lib/skill-store/skill-store-answers";
 import { authorName } from "@/lib/skill-store/skill-store-words";
+import { SkillWaitingDot } from "./skill-waiting-dot";
 
 /**
  * The Deleted tab: removed skills, newest first, with Restore where this
@@ -21,6 +25,7 @@ import { authorName } from "@/lib/skill-store/skill-store-words";
 export function DeletedSkillsTab(props: {
   readonly environmentId: string;
   readonly deleted: UseQueryResult<readonly DeletedSkill[]>;
+  readonly skills: readonly ListedSkill[] | undefined;
 }): ReactNode {
   const { deleted } = props;
   const name = useConfigurationName();
@@ -38,6 +43,11 @@ export function DeletedSkillsTab(props: {
       </p>
     );
   }
+  const waitingSkillIds = new Set(
+    props.skills?.flatMap((skill) =>
+      skill.waiting.length === 0 ? [] : [skill.skillId],
+    ),
+  );
   return (
     <div
       aria-label="Deleted skills"
@@ -53,6 +63,7 @@ export function DeletedSkillsTab(props: {
             key={skill.skillId}
             environmentId={props.environmentId}
             skill={skill}
+            waiting={waitingSkillIds.has(skill.skillId)}
           />
         ))
       )}
@@ -63,9 +74,22 @@ export function DeletedSkillsTab(props: {
 function DeletedSkillRow(props: {
   readonly environmentId: string;
   readonly skill: DeletedSkill;
+  readonly waiting: boolean;
 }): ReactNode {
   const { skill } = props;
   const age = useCompactRelativeTime(skill.deleted.at);
+  let action: ReactNode = null;
+  if (skill.restore !== null) {
+    action = (
+      <RestoreButton
+        environmentId={props.environmentId}
+        skill={skill}
+        version={skill.restore}
+      />
+    );
+  } else if (props.waiting) {
+    action = <SkillWaitingDot />;
+  }
   return (
     // Wide, the name column matches the Skills tab. The author truncates in
     // its own slot; the age does not. Under 28rem that pair sits under the
@@ -78,13 +102,9 @@ function DeletedSkillRow(props: {
         <span className="min-w-0 truncate">{authorName(skill.deleted.by)}</span>
         <span className="shrink-0 whitespace-nowrap"> · {age}</span>
       </span>
-      {skill.restore === null ? null : (
-        <span className="col-start-2 row-start-1 row-span-2 justify-self-end @min-[28rem]/deleted:col-start-3 @min-[28rem]/deleted:row-span-1">
-          <RestoreButton
-            environmentId={props.environmentId}
-            skill={skill}
-            version={skill.restore}
-          />
+      {action === null ? null : (
+        <span className="col-start-2 row-start-1 row-span-2 flex items-center justify-self-end @min-[28rem]/deleted:col-start-3 @min-[28rem]/deleted:row-span-1">
+          {action}
         </span>
       )}
     </div>

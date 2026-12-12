@@ -265,19 +265,32 @@ describe("what Remove tells a member, and what the store's answer says afterward
 });
 
 describe("a restore's notice follows the store, and a waiting one leaves no Restore", () => {
-  it("says a Deleted restore was sent for approval, and the offer goes", async () => {
+  it("replaces a pending Deleted restore offer with the waiting dot", async () => {
     const shell = new SkillStoreShell();
     const removed = {
       version: "g1",
       by: byPerson("Dana"),
       at: minutesAgo(60),
     };
+    const unavailable = deletedSkill({ skillId: "unavailable", restore: null });
     shell.deleted = [
       deletedSkill({ skillId: "notes", restore: "v1", deleted: removed }),
+      unavailable,
     ];
     shell.onWrite = () => {
       shell.deleted = [
         deletedSkill({ skillId: "notes", restore: null, deleted: removed }),
+        unavailable,
+      ];
+      shell.skills = [
+        listedSkill({
+          skillId: "notes",
+          frozen: true,
+          reviewer: false,
+          shared: removed.version,
+          inUse: null,
+          waiting: [waitingChange({ version: "v3", reason: "Restored" })],
+        }),
       ];
       return answered({ outcome: "waiting", skillId: "notes", version: "v3" });
     };
@@ -300,7 +313,13 @@ describe("a restore's notice follows the store, and a waiting one leaves no Rest
     await waitFor(() => {
       expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
     });
-    expect(screen.getByText("notes")).toBeTruthy();
+    expect(await screen.findByText("A change is waiting.")).toBeTruthy();
+    expect(screen.getByText("notes").parentElement?.textContent).toContain(
+      "A change is waiting.",
+    );
+    expect(
+      screen.getByText("unavailable").parentElement?.textContent,
+    ).not.toContain("A change is waiting.");
   });
 
   it("says a History restore took effect here and still waits, and the skill stays in use", async () => {
