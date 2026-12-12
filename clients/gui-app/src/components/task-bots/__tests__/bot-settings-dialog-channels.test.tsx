@@ -740,6 +740,54 @@ describe("the picture a Save of a changed look sends", () => {
     expect(opsOf(server, "picture.update")).toHaveLength(1);
   });
 
+  it("fails the Save on Mascot, with no stage, while the last channels read failed though Slack was shown enabled; once it recovers, Save again publishes without writing the look again", async () => {
+    const server = newServer({ picture: storedPicture("an-earlier-look") });
+    const user = userEvent.setup();
+    const dialog = await openReady(server, true);
+    const channelsRead = (): ReadonlyArray<{
+      readonly state: { readonly status: string };
+    }> =>
+      queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ["bot-connector-settings", "channels"] });
+    server.state.channelsFailure = { kind: "unavailable" };
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "channels"],
+      });
+    });
+    await waitFor(() => {
+      expect(channelsRead().map((query) => query.state.status)).toEqual([
+        "error",
+      ]);
+    });
+
+    await pickOtherMascot(user, dialog);
+    await user.click(saveButton());
+
+    await within(dialog).findByText(MASCOT_FAILED);
+    expect(host.appearanceWrites).toBe(1);
+    expect(pictureWrites(server)).toEqual([]);
+    server.state.channelsFailure = null;
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["bot-connector-settings", "channels"],
+      });
+    });
+    await waitFor(() => {
+      expect(channelsRead().map((query) => query.state.status)).toEqual([
+        "success",
+      ]);
+      expect(saveButton().disabled).toBe(false);
+    });
+    await user.click(saveButton());
+
+    await closed();
+    expect(host.appearanceWrites).toBe(1);
+    expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
+    expect(opsOf(server, "picture.update")).toHaveLength(1);
+  });
+
   it("keeps the dialog open when the upload fails after the host saved the look; Save again sends the picture without writing the look again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const server = newServer({ pictureStageFailure: { kind: "unavailable" } });
