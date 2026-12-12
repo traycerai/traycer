@@ -85,7 +85,12 @@ export function CourierBubbleLine(props: {
   const actions = (
     <div
       data-testid="courier-bubble-actions"
-      className={cn("flex items-center gap-0.5", OPEN_ON_POINT)}
+      className={cn(
+        "flex items-center",
+        // The pill's 20px buttons stand 24px apart, centre to centre.
+        touch ? "gap-0.5" : "gap-1",
+        OPEN_ON_POINT,
+      )}
     >
       {props.actions}
     </div>
