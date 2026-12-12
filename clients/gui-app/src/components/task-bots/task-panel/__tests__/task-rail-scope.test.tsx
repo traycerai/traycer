@@ -17,7 +17,7 @@ import {
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { TaskRailBotsContext } from "../task-rail-bodies";
+import { TaskRailBotsContext } from "../task-rail-context";
 import { TaskRailScope } from "../task-rail-scope";
 
 const EPIC_ID = "rail-scope-epic";

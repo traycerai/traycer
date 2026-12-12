@@ -1,23 +1,28 @@
-import { createContext, use, type ReactNode } from "react";
+import { use, type ReactNode } from "react";
+import { Plus } from "lucide-react";
+import { addBotAction } from "@/components/task-bots/task-panel-actions";
+import { Button } from "@/components/ui/button";
+import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import type { TaskPanelView } from "@/stores/task-bots/task-panel-store";
-import type { TaskBotSummary } from "./task-bots-model";
 import { useTaskPanelFooterText } from "./task-panel-footer-text";
 import { PanelFooter } from "./task-panel-parts";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
 import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
 import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
-
-/**
- * What the task's bots surfaces read, computed once for the whole column: the
- * task's bots, the bot whose tab is in front, and the host serving the task.
- */
-export interface TaskRailBots {
-  readonly bots: ReadonlyArray<TaskBotSummary>;
-  readonly frontBotId: string | null;
-  readonly sessionHostId: string;
-}
-
-export const TaskRailBotsContext = createContext<TaskRailBots | null>(null);
+import {
+  ListNamedByPanelHeaderContext,
+  TaskBotsSearchingContext,
+  TaskRailBotsContext,
+  type TaskRailBots,
+} from "./task-rail-context";
+import {
+  ADD_SKILL_LABEL,
+  useAskToAddSkill,
+  useTaskSkills,
+} from "./task-skills";
+import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 
 function useTaskRailBots(): TaskRailBots {
   const value = use(TaskRailBotsContext);
@@ -78,9 +83,106 @@ export function SkillsRailBody(props: RailBodyProps): ReactNode {
 }
 
 /**
- * A bots-era list under the rail's panel header: the list scrolls, and its
- * footer line stays at the section's foot, stepping aside while the list is
- * empty (`PanelFooter` reads the `task-panel` group for that).
+ * The Bots header's count: the task's bots, teammates' included, as listed.
+ * While a search's results stand in for the list there is no list to count.
+ */
+export function BotsRailCount(): ReactNode {
+  const { bots } = useTaskRailBots();
+  const teammateBots = use(TeammateTaskBotsContext);
+  const searching = use(TaskBotsSearchingContext)?.searching === true;
+  if (searching) return null;
+  return <RailHeaderCount count={bots.length + teammateBots.length} />;
+}
+
+/**
+ * The Bots header's add control, which belongs to the list: gone while the
+ * section is folded or a search's results stand in for the list.
+ */
+export function BotsRailAdd(props: RailBodyProps): ReactNode {
+  const addBot = addBotAction;
+  const folded = use(PanelSectionFoldedContext);
+  const searching = use(TaskBotsSearchingContext)?.searching === true;
+  if (addBot === null || folded || searching) return null;
+  return (
+    <RailHeaderAdd
+      label="Add a bot"
+      onClick={() => {
+        addBot(props.epicId);
+      }}
+    />
+  );
+}
+
+/** The Skills header's count: how many skills the task has. */
+export function SkillsRailCount(): ReactNode {
+  return <RailHeaderCount count={useTaskSkills().length} />;
+}
+
+/**
+ * The Skills header's add control, there while the task has a bot to ask and
+ * gone with the list while folded.
+ */
+export function SkillsRailAdd(props: RailBodyProps): ReactNode {
+  const { bots, frontBotId, sessionHostId } = useTaskRailBots();
+  const askToAddSkill = useAskToAddSkill({
+    epicId: props.epicId,
+    sessionHostId,
+    bots,
+    frontBotId,
+  });
+  const folded = use(PanelSectionFoldedContext);
+  if (askToAddSkill === null || folded) return null;
+  return <RailHeaderAdd label={ADD_SKILL_LABEL} onClick={askToAddSkill} />;
+}
+
+/**
+ * No count until the task's records have answered: before then the list is
+ * still loading, and a teammate's bots, which come from elsewhere, would
+ * make a part of the list read as all of it.
+ */
+function RailHeaderCount(props: { readonly count: number }): ReactNode {
+  const loaded = useEpicSnapshotLoaded();
+  if (!loaded) return null;
+  return (
+    <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
+      {String(props.count)}
+    </span>
+  );
+}
+
+function RailHeaderAdd(props: {
+  readonly label: string;
+  readonly onClick: () => void;
+}): ReactNode {
+  return (
+    <TooltipWrapper
+      label={props.label}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <Button
+        type="button"
+        variant="muted"
+        size="icon-sm"
+        aria-label={props.label}
+        onClick={(event) => {
+          event.stopPropagation();
+          props.onClick();
+        }}
+      >
+        <Plus className="size-4" />
+      </Button>
+    </TooltipWrapper>
+  );
+}
+
+/**
+ * A bots-era list under the rail's panel header, which names the list and
+ * carries its count and add control, so the list draws no heading of its
+ * own. The list scrolls, and its footer line stays at the section's foot,
+ * stepping aside while the list is empty (`PanelFooter` reads the
+ * `task-panel` group for that).
  */
 function RailBodyFrame(props: {
   readonly epicId: string;
@@ -92,7 +194,9 @@ function RailBodyFrame(props: {
   return (
     <div className="group/task-panel flex min-h-0 flex-1 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        {props.children}
+        <ListNamedByPanelHeaderContext value>
+          {props.children}
+        </ListNamedByPanelHeaderContext>
       </div>
       {footer === null ? null : <PanelFooter>{footer}</PanelFooter>}
     </div>
