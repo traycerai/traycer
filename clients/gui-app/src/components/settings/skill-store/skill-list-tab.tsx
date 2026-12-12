@@ -285,6 +285,9 @@ function NeedsApproval(props: {
   );
 }
 
+/** The waiting dot's sentence: its tooltip, and read with the row after the skill's name. */
+const CHANGE_WAITING = "A change is waiting.";
+
 /** The strip's mark, in a team's environment only: in a person's own each line already says who decides. */
 function whoDecides(
   lines: readonly WaitingLine[],
@@ -404,7 +407,10 @@ function SkillListEntry(props: {
   readonly onOpen: () => void;
 }): ReactNode {
   const { skill } = props.row;
-  const notInUse = skill.inUse.usedInstead !== null;
+  const notInUse =
+    skill.inUse.usedInstead === null
+      ? null
+      : usedInsteadLine(skill, props.usedInstead);
   return (
     <>
       {props.heading === null ? null : (
@@ -420,17 +426,29 @@ function SkillListEntry(props: {
         <span className="flex min-w-0 items-center gap-1.5 font-medium">
           {skill.waiting.length === 0 ? null : (
             <TooltipWrapper
-              label="A change is waiting."
+              label={CHANGE_WAITING}
               side="top"
               sideOffset={undefined}
               align="center"
             >
-              <span className="size-1.5 shrink-0 rounded-full bg-info" />
+              <span
+                aria-hidden
+                className="size-1.5 shrink-0 rounded-full bg-info"
+              />
             </TooltipWrapper>
           )}
-          <span className={cn("truncate", notInUse && "text-muted-foreground")}>
+          <span
+            className={cn(
+              "truncate",
+              notInUse !== null && "text-muted-foreground",
+            )}
+          >
             {skill.inUse.name}
           </span>
+          {/* Read after the name, so a row is announced by its skill first. */}
+          {skill.waiting.length === 0 ? null : (
+            <span className="sr-only">{CHANGE_WAITING}</span>
+          )}
           {skill.frozen ? (
             <TooltipWrapper
               label={FROZEN_LOCK_TOOLTIP}
@@ -439,8 +457,9 @@ function SkillListEntry(props: {
               align="center"
             >
               <Lock
-                className="size-3 shrink-0 text-muted-foreground"
+                role="img"
                 aria-label="Frozen"
+                className="size-3 shrink-0 text-muted-foreground"
               />
             </TooltipWrapper>
           ) : null}
@@ -449,18 +468,19 @@ function SkillListEntry(props: {
           {firstLine(skill.inUse.description)}
         </span>
         <span className="row-span-2 flex min-w-0 items-center justify-end gap-2 sm:row-span-1">
-          {notInUse ? (
+          {notInUse === null ? null : (
             <TooltipWrapper
-              label={usedInsteadLine(skill, props.usedInstead)}
+              label={notInUse}
               side="top"
               sideOffset={undefined}
               align="end"
             >
               <span className="shrink-0 text-ui-xs text-muted-foreground">
                 Not in use
+                <span className="sr-only"> {notInUse}</span>
               </span>
             </TooltipWrapper>
-          ) : null}
+          )}
           <SkillPlaceChip places={skill.inUse.places} owner={skill.owner} />
         </span>
         <SkillAge changedAt={skill.inUse.changedAt} />
