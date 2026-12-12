@@ -75,8 +75,19 @@ export function setWindowReloadDialogAvailable(
   }
 }
 
+let reloadsRefused = false;
+
+/** True while an authorized exit is under way: no renderer may be replaced. */
+export function refuseWindowReloads(refused: boolean): void {
+  reloadsRefused = refused;
+}
+
+export function windowReloadsRefused(): boolean {
+  return reloadsRefused;
+}
+
 function reload(contents: WebContents, ignoreCache: boolean): void {
-  if (contents.isDestroyed()) return;
+  if (reloadsRefused || contents.isDestroyed()) return;
   if (ignoreCache) contents.reloadIgnoringCache();
   else contents.reload();
 }

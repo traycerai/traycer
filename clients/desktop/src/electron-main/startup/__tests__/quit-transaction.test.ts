@@ -185,6 +185,8 @@ interface Rig {
   readonly events: string[];
   readonly txs: QuitTransactions;
   readonly stopRequests: StopHostRequest[];
+  /** Every `setExitAuthorized` call the edits gate received, in order. */
+  readonly exitAuthorized: boolean[];
   readonly prompts: HostQuitPrompt[];
   readonly states: HostQuitStateEvent[];
   readonly setModeRequests: HostLifecycleSetRequest[];
@@ -233,6 +235,7 @@ function buildRigWithForegroundReader(
 ): Rig {
   const events: string[] = [];
   const stopRequests: StopHostRequest[] = [];
+  const exitAuthorized: boolean[] = [];
   const prompts: HostQuitPrompt[] = [];
   const states: HostQuitStateEvent[] = [];
   const setModeRequests: HostLifecycleSetRequest[] = [];
@@ -314,6 +317,7 @@ function buildRigWithForegroundReader(
   const rig: Rig = {
     events,
     stopRequests,
+    exitAuthorized,
     prompts,
     states,
     setModeRequests,
@@ -550,6 +554,9 @@ function buildRigWithForegroundReader(
         seal: async () => () => undefined,
         restorePresentation: () => undefined,
         windowJoined: () => scenario.windowJoined,
+        setExitAuthorized: (authorized) => {
+          exitAuthorized.push(authorized);
+        },
       }),
       runUpdateInstallSequence: (received) => {
         hooks = received;
@@ -1350,6 +1357,12 @@ describe("user quit: unsynced-edits gate", () => {
       expect(rig.counts.stayOpen).toBe(1);
     });
   }
+
+  it("linked: new windows and reloads are refused from the seal until the quit is abandoned", async () => {
+    const rig = buildRig(scenario({ mode: "linked", windowJoined: true }));
+    await quit(rig);
+    expect(rig.exitAuthorized).toEqual([true, false]);
+  });
 });
 
 describe("update-install quit", () => {

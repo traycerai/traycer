@@ -226,6 +226,11 @@ interface UserQuitEditsGate {
   readonly restorePresentation: () => void;
   /** Whether a window registered after the review began. */
   readonly windowJoined: () => boolean;
+  /**
+   * From the moment the exit is authorized until the process exits, a new
+   * window or a reload would add or replace work nobody reviewed.
+   */
+  readonly setExitAuthorized: (authorized: boolean) => void;
 }
 
 /** A stop's result, or the deadline running out first. */
@@ -974,6 +979,7 @@ class QuitTransaction {
       return false;
     }
     this.exitFence = release;
+    this.editsGate.setExitAuthorized(true);
     return true;
   }
 
@@ -1026,6 +1032,7 @@ class QuitTransaction {
     this.endStopping();
     this.releaseHold();
     this.releaseExitFence();
+    this.editsGate.setExitAuthorized(false);
     this.editsGate.restorePresentation();
     void this.deps.lifecycle.releaseQuitVerdict().catch(() => undefined);
     if (this.announced) {

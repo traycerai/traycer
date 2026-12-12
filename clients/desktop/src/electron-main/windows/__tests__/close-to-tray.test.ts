@@ -645,6 +645,7 @@ describe("window-creation count (real WindowRegistry)", () => {
         seal: async () => () => undefined,
         restorePresentation: () => undefined,
         windowJoined: () => false,
+        setExitAuthorized: () => undefined,
       }),
       runUpdateInstallSequence: async () => undefined,
       authorizeQuitAfterFlush: async (commit) => {
@@ -946,6 +947,7 @@ describe("reopen after a native Cancel (composition, counted by window creation)
         seal: async () => () => undefined,
         restorePresentation: () => undefined,
         windowJoined: () => false,
+        setExitAuthorized: () => undefined,
       }),
       runUpdateInstallSequence: async () => undefined,
       authorizeQuitAfterFlush: async (commit) => commit(),

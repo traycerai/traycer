@@ -198,6 +198,7 @@ import { processReleasedHosts } from "@traycer-clients/shared/host-transport/rel
 import { FileTokenStore } from "../auth/file-token-store";
 import { DesktopSupportService } from "../app/support";
 import { MenuController } from "../menu/menu-controller";
+import { refuseWindowReloads } from "../menu/window-reload-controller";
 import { initialRouteForRestoredWindow } from "./window-initial-route";
 import { ShellQuitState } from "./shell-quit-state";
 import { planActivateWithoutLiveWindow } from "./activate-window-plan";
@@ -2103,6 +2104,10 @@ function wireAppLifecycle(
         seal: async () => (await attempt.seal())?.release,
         restorePresentation: attempt.restorePresentation,
         windowJoined: attempt.windowJoined,
+        setExitAuthorized: (authorized) => {
+          services.windowRegistry.refuseNewWindows(authorized);
+          refuseWindowReloads(authorized);
+        },
       };
     },
     // Never START a new host mutation this late - only drain whatever

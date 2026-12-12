@@ -32,6 +32,7 @@ vi.mock("../../app/logger", () => ({
 
 import { BaseWindow, BrowserWindow } from "electron";
 import { noteHeldGuestFocus } from "../../app/held-guest-focus";
+import { refuseWindowReloads } from "../window-reload-controller";
 import {
   reloadFocusedPage,
   reloadMenuPage,
@@ -353,6 +354,23 @@ describe("reloadFocusedPage", () => {
     reloadWithWindowRequest(owner, true, requestWindowReload);
     expect(guest.reloadIgnoringCache).toHaveBeenCalledTimes(1);
     expect(requestWindowReload).toHaveBeenCalledExactlyOnceWith(owner, true);
+  });
+
+  it("reloads nothing while an authorized exit is under way, and again once it is lifted", () => {
+    const frame = {};
+    const host = fakeContents({ focusedFrame: frame });
+    fromFrame.mockReturnValue(host);
+    const owner = windowWith(host);
+
+    refuseWindowReloads(true);
+    try {
+      reloadFocusedPage(owner, false, undefined, () => false);
+      expectNoReload(host);
+    } finally {
+      refuseWindowReloads(false);
+    }
+    reloadFocusedPage(owner, false, undefined, () => false);
+    expect(host.reload).toHaveBeenCalledTimes(1);
   });
 
   it("reloads the host when the focused frame is the application's own", () => {

@@ -105,7 +105,7 @@ export class UnsyncedExitGate {
 
   private createQuitAttempt(scope: QuitScope): QuitExitAttempt {
     const windowId = null;
-    const confirmNatively = (): Promise<boolean> =>
+    const confirmCouldNotCheck = (): Promise<boolean> =>
       dialog
         .showMessageBox({
           type: "warning",
@@ -130,56 +130,29 @@ export class UnsyncedExitGate {
     ): boolean =>
       this.bridge.windowRegistry.getRecordById(windowId)?.window === window &&
       !window.isDestroyed();
-    // A window registered after this attempt began was never reviewed, and
-    // reviewing it now would chase every later joiner: the attempt is
-    // abandoned instead and the person quits again.
+    // A window registered after this attempt began was never reviewed: the
+    // attempt is abandoned and the person quits again.
+    // "Quit anyway" covers everything in the app at the moment it is chosen.
+    let quitAnyway = false;
     const windowJoined = (): boolean =>
+      !quitAnyway &&
       this.bridge.windowRegistry
         .records()
-        .some(({ windowId: id, window }) => !members.has(window));
-    // Only an explicit discard or a native confirmation covers a dirty row,
-    // and only at the revision it was given for. `proceed` is a clean report.
-    const covered = new Map<IpcManagedWindow, Map<string, string | number>>();
-    const cover = ({ record, rows }: WindowWork): void => {
-      const revisions = covered.get(record.window) ?? new Map();
-      for (const { row, revision } of rows) revisions.set(row.epicId, revision);
-      covered.set(record.window, revisions);
-    };
-    // Windows whose staleness (and the rows they held) a native confirmation
-    // accepted.
-    const nativelyAccepted = new Set<IpcManagedWindow>();
-    // Last answer that covered nothing, per window, with the work it was for.
-    // An unanswered question is asked once more; a recovery asks again.
-    const lastAnswer = new Map<
-      IpcManagedWindow,
-      {
-        readonly work: string;
-        readonly answer: "proceed" | "unanswered";
-        readonly retried: boolean;
-        staleSeen: boolean;
-      }
-    >();
-    const workKey = ({ rows }: WindowWork): string =>
-      rows
-        .map(({ row, revision }) => `${row.epicId}@${String(revision)}`)
-        .sort()
-        .join();
-    const canAsk = (work: WindowWork): boolean => {
-      const last = lastAnswer.get(work.record.window);
-      return (
-        last === undefined ||
-        last.work !== workKey(work) ||
-        (work.fresh &&
-          (last.staleSeen || (last.answer === "unanswered" && !last.retried)))
-      );
-    };
+        .some(({ window }) => !members.has(window));
     const read = (fenceId: string | undefined) =>
       this.bridge.requestWindowUnsyncedSnapshots(windowId, scope.timeoutMs, {
         reviewOnly: true,
         requireHostAck: true,
         ...(fenceId === undefined ? {} : { fenceId }),
       });
-    const uncovered = (
+    // A window that closed while a read was in flight is no longer a member.
+    const sample = async (
+      fenceId: string | undefined,
+    ): Promise<readonly WindowUnsyncedSnapshot[]> =>
+      (await read(fenceId)).filter(({ record }) =>
+        isStillRegistered(record.windowId, record.window),
+      );
+    const dirtyWork = (
       snapshots: readonly WindowUnsyncedSnapshot[],
     ): readonly WindowWork[] =>
       snapshots.flatMap(({ record, snapshot, fresh }) => {
@@ -188,79 +161,81 @@ export class UnsyncedExitGate {
           .map((row) => ({
             row,
             revision: this.bridge.workRevision(record.windowId, row),
-          }))
-          .filter(
-            ({ row, revision }) =>
-              covered.get(record.window)?.get(row.epicId) !== revision,
-          );
+          }));
         return rows.length === 0 ? [] : [{ record, rows, fresh }];
       });
-    // Samples every member afresh, asks what can still be asked, and falls
-    // back to a native confirmation for what cannot. Returns the sample that
-    // left nothing unresolved, or `null` when the exit is cancelled or
-    // abandoned. A fence is released before anything is shown.
-    const settle = async (
-      fence: { readonly id: string; readonly release: () => void } | undefined,
-    ): Promise<readonly WindowUnsyncedSnapshot[] | null> => {
-      for (;;) {
-        if (windowJoined()) {
-          fence?.release();
-          return null;
-        }
-        const snapshots = await read(fence?.id);
-        if (windowJoined()) {
-          fence?.release();
-          return null;
-        }
-        for (const { record, fresh } of snapshots) {
-          const last = lastAnswer.get(record.window);
-          if (last !== undefined && !fresh) last.staleSeen = true;
-        }
-        const gaps = uncovered(snapshots);
-        const askable = gaps.filter(canAsk);
-        if (askable.length > 0) {
-          fence?.release();
-          const answers = await this.ask(scope, askable);
-          if (answers === null) return null;
-          for (const { owner, decision } of answers) {
-            if (decision === "userConfirmedDiscard") cover(owner);
-            else {
-              const previous = lastAnswer.get(owner.record.window);
-              const work = workKey(owner);
-              lastAnswer.set(owner.record.window, {
-                work,
-                answer: decision === "unanswered" ? "unanswered" : "proceed",
-                retried:
-                  previous?.work === work && previous.answer === "unanswered",
-                staleSeen: !owner.fresh,
-              });
-            }
-          }
-          continue;
-        }
-        const unknown = snapshots.some(
-          ({ record, fresh }) => !fresh && !nativelyAccepted.has(record.window),
-        );
-        if (gaps.length === 0 && !unknown) return snapshots;
-        fence?.release();
-        if (!(await confirmNatively())) return null;
-        for (const work of gaps) {
-          nativelyAccepted.add(work.record.window);
-          cover(work);
-        }
-        for (const { record, fresh } of snapshots) {
-          if (!fresh) nativelyAccepted.add(record.window);
-        }
-      }
+    // What a person explicitly discarded, by window and the revision they saw.
+    const consented = new Map<IpcManagedWindow, Map<string, string | number>>();
+    const consent = ({ record, rows }: WindowWork): void => {
+      consented.set(
+        record.window,
+        new Map(rows.map(({ row, revision }) => [row.epicId, revision])),
+      );
     };
+    // A sample is checked when every member answered it, held this attempt's
+    // fence if one is asked for, and holds no dirty row beyond what was
+    // discarded at the revision the person saw.
+    const isChecked = (
+      snapshots: readonly WindowUnsyncedSnapshot[],
+      fenceId: string | undefined,
+    ): boolean =>
+      snapshots.every(
+        ({ record, fresh, heldFenceId }) =>
+          fresh &&
+          (fenceId === undefined ||
+            !this.bridge.exitFenceCapableWindowIds.has(record.windowId) ||
+            heldFenceId === fenceId),
+      ) &&
+      dirtyWork(snapshots).every(({ record, rows }) =>
+        rows.every(
+          ({ row, revision }) =>
+            consented.get(record.window)?.get(row.epicId) === revision,
+        ),
+      );
     let reviewed = false;
+    let reevaluated = false;
+    let box: Promise<boolean> | null = null;
+    // Something could not be checked. Nobody is asked again: one fresh look
+    // at what is already known, once, and otherwise the one system box.
+    const couldNotCheck = async (): Promise<boolean> => {
+      if (!reevaluated) {
+        reevaluated = true;
+        const snapshots = await sample(undefined);
+        if (windowJoined()) return false;
+        if (isChecked(snapshots, undefined)) return true;
+      }
+      box ??= confirmCouldNotCheck();
+      if (!(await box)) return false;
+      quitAnyway = true;
+      return true;
+    };
     return {
       run: (proceed) =>
         this.runWithDecision(
           windowId,
           async () => {
-            reviewed = (await settle(undefined)) !== null;
-            return reviewed;
+            if (windowJoined()) return false;
+            const snapshots = await sample(undefined);
+            if (windowJoined()) return false;
+            // Every window that answered its sample is asked once, whatever
+            // happened to the others.
+            const answers = await this.ask(
+              scope,
+              dirtyWork(snapshots.filter(({ fresh }) => fresh)),
+            );
+            if (answers === null) return false;
+            let unconsented = snapshots.some(({ fresh }) => !fresh);
+            for (const { owner, decision } of answers) {
+              if (decision === "userConfirmedDiscard") consent(owner);
+              else unconsented = true;
+            }
+            if (!unconsented) {
+              reviewed = true;
+              return true;
+            }
+            if (!(await couldNotCheck())) return false;
+            reviewed = true;
+            return true;
           },
           proceed,
         ),
@@ -273,23 +248,16 @@ export class UnsyncedExitGate {
           windowId,
           async () => {
             while (reviewed) {
-              const snapshots = await settle({ id: fenceId, release });
-              if (snapshots === null) return false;
-              const unsealed = snapshots.find(
-                ({ record, heldFenceId }) =>
-                  this.bridge.exitFenceCapableWindowIds.has(record.windowId) &&
-                  heldFenceId !== fenceId,
-              );
-              if (
-                unsealed !== undefined &&
-                !nativelyAccepted.has(unsealed.record.window)
-              ) {
+              if (quitAnyway) return true;
+              if (windowJoined()) return false;
+              const snapshots = await sample(fenceId);
+              if (windowJoined()) {
                 release();
-                if (!(await confirmNatively())) return false;
-                nativelyAccepted.add(unsealed.record.window);
-                continue;
+                return false;
               }
-              return true;
+              if (isChecked(snapshots, fenceId)) return true;
+              release();
+              if (!(await couldNotCheck())) return false;
             }
             return false;
           },

@@ -5937,7 +5937,8 @@ exit 1
             return "quit";
           },
         );
-        await vi.advanceTimersByTimeAsync(250);
+        // One bounded sample, then the single re-evaluation sample.
+        await vi.advanceTimersByTimeAsync(500);
 
         expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
         const options = vi.mocked(dialog.showMessageBox).mock.calls[0]?.[0];
@@ -6122,12 +6123,12 @@ exit 1
             payload: expect.objectContaining({ kind: "quit" }),
           }),
         );
-        expect(staleWindow.sentMessages).toContainEqual(
-          expect.objectContaining({
-            channel: RunnerHostEvent.quitRequested,
-            payload: expect.objectContaining({ kind: "quit" }),
-          }),
-        );
+        // A window that did not answer its sample is not asked.
+        expect(
+          staleWindow.sentMessages.filter(
+            ({ channel }) => channel === RunnerHostEvent.quitRequested,
+          ),
+        ).toEqual([]);
         if (question === null || typeof question !== "object")
           throw new Error("live quit request was malformed");
         const requestId: unknown = Reflect.get(question, "requestId");
@@ -6164,165 +6165,6 @@ exit 1
       }
     },
   );
-
-  it("rechecks an unresponsive window after its sibling answers and recovers before native fallback", async () => {
-    vi.useFakeTimers();
-    const nativeDialogResult = Promise.withResolvers<{
-      readonly response: number;
-      readonly checkboxChecked: boolean;
-    }>();
-    const nativeDialogShown = Promise.withResolvers<void>();
-    vi.mocked(dialog.showMessageBox).mockImplementation(() => {
-      nativeDialogShown.resolve();
-      return nativeDialogResult.promise;
-    });
-    const mod = await import("../register-runner-ipc");
-    const registry = new FakeWindowRegistry();
-    const windowA = buildWindow();
-    const windowB = buildWindow();
-    registry.add("window-a", 101, windowA);
-    registry.add("window-b", 202, windowB);
-    const bridge = createMultiWindowBridge(mod.RunnerIpcBridge, registry);
-    bridge.install();
-    bridge.appLifecycleReadyWindowIds.add("window-a");
-    bridge.appLifecycleReadyWindowIds.add("window-b");
-    const freshResponseHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.freshUnsyncedSnapshotResponse,
-    );
-    const acknowledgeHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.acknowledgeQuitRequest,
-    );
-    const respondHandler = ipcMainState.handlers.get(
-      RunnerHostInvoke.respondToQuitRequest,
-    );
-    if (
-      freshResponseHandler === undefined ||
-      acknowledgeHandler === undefined ||
-      respondHandler === undefined
-    )
-      throw new Error("appLifecycle handlers missing");
-
-    const questionA = Promise.withResolvers<unknown>();
-    const questionB = Promise.withResolvers<unknown>();
-    const recoveredQuestionA = Promise.withResolvers<void>();
-    let windowARecovered = false;
-    let windowAApproved = false;
-    let windowBApproved = false;
-    let windowAQuestionCount = 0;
-    let windowAFreshRequestCount = 0;
-    let windowBFreshRequestCount = 0;
-    const installLifecycleSend = (
-      window: CapturingWindow,
-      webContentsId: number,
-      windowId: "window-a" | "window-b",
-    ): void => {
-      window.webContents.send = (channel, payload) => {
-        const message = { channel, payload };
-        window.sentMessages.push(message);
-        sentMessages.push(message);
-        if (payload === null || typeof payload !== "object") return;
-        const requestId: unknown = Reflect.get(payload, "requestId");
-        if (channel === RunnerHostEvent.getFreshUnsyncedSnapshot) {
-          if (typeof requestId !== "string")
-            throw new Error("fresh snapshot request id missing");
-          if (windowId === "window-a") windowAFreshRequestCount += 1;
-          else windowBFreshRequestCount += 1;
-          const fenceId: unknown = Reflect.get(payload, "fenceId");
-          void freshResponseHandler(sender(webContentsId), {
-            requestId,
-            snapshot: (
-              windowId === "window-a" ? windowAApproved : windowBApproved
-            )
-              ? []
-              : [
-                  {
-                    epicId: `${windowId}-task`,
-                    title: `${windowId} work`,
-                    queueSize: 1,
-                    isDirty: true,
-                    unsyncable: false,
-                  },
-                ],
-            supportsExitFence: true,
-            ...(typeof fenceId === "string" ? { heldFenceId: fenceId } : {}),
-          });
-          return;
-        }
-        if (channel !== RunnerHostEvent.quitRequested) return;
-        if (typeof requestId !== "string")
-          throw new Error("quit request id missing");
-        void acknowledgeHandler(sender(webContentsId), requestId);
-        if (windowId === "window-b") {
-          questionB.resolve(payload);
-          return;
-        }
-        windowAQuestionCount += 1;
-        if (windowAQuestionCount === 1) {
-          questionA.resolve(payload);
-          return;
-        }
-        if (!windowARecovered) return;
-        windowAApproved = true;
-        void Promise.resolve(
-          respondHandler(sender(webContentsId), {
-            requestId,
-            decision: "proceed",
-          }),
-        ).then(() => recoveredQuestionA.resolve());
-      };
-    };
-    installLifecycleSend(windowA, 101, "window-a");
-    installLifecycleSend(windowB, 202, "window-b");
-
-    try {
-      const quit = bridge.unsyncedExitGate.run(
-        { kind: "quit", timeoutMs: 250 },
-        () => "quit",
-      );
-      const [firstQuestionA, firstQuestionB] = await Promise.all([
-        questionA.promise,
-        questionB.promise,
-      ]);
-      expect(firstQuestionA).toMatchObject({ kind: "quit" });
-      expect(firstQuestionB).toMatchObject({ kind: "quit" });
-      expect(
-        bridge.quitDecisions.waiters.map(({ windowId }) => windowId),
-      ).toEqual(["window-a", "window-b"]);
-
-      windowA.webContents.emit("unresponsive");
-      expect(
-        bridge.quitDecisions.waiters.map(({ windowId }) => windowId),
-      ).toEqual(["window-b"]);
-      windowARecovered = true;
-      windowA.webContents.emit("responsive");
-
-      if (firstQuestionB === null || typeof firstQuestionB !== "object")
-        throw new Error("window B quit request was malformed");
-      const requestIdB: unknown = Reflect.get(firstQuestionB, "requestId");
-      if (typeof requestIdB !== "string")
-        throw new Error("window B quit request id missing");
-      windowBApproved = true;
-      await respondHandler(sender(202), {
-        requestId: requestIdB,
-        decision: "proceed",
-      });
-
-      const recoveryPath = await Promise.race([
-        recoveredQuestionA.promise.then(() => ({ kind: "window-a" as const })),
-        nativeDialogShown.promise.then(() => ({ kind: "native" as const })),
-      ]);
-      expect(recoveryPath.kind).toBe("window-a");
-      await recoveredQuestionA.promise;
-      await expect(quit).resolves.toBe("quit");
-      expect(windowAFreshRequestCount).toBeGreaterThan(1);
-      expect(windowBFreshRequestCount).toBeGreaterThan(1);
-      expect(dialog.showMessageBox).not.toHaveBeenCalled();
-    } finally {
-      nativeDialogResult.resolve({ response: 1, checkboxChecked: false });
-      bridge.dispose();
-      vi.useRealTimers();
-    }
-  });
 
   it.each([
     { label: "Quit anyway", response: 0, expected: "quit" },
@@ -6399,7 +6241,7 @@ exit 1
     },
   );
 
-  it("abandons the quit when a window joins while the final native quit confirmation is open", async () => {
+  it('"Quit anyway" covers a window that joined while the system message was open', async () => {
     vi.useFakeTimers();
     const nativeDialogResult = Promise.withResolvers<{
       readonly response: number;
@@ -6456,7 +6298,7 @@ exit 1
       bridge.appLifecycleReadyWindowIds.add("joining-window");
       nativeDialogResult.resolve({ response: 0, checkboxChecked: false });
 
-      await expect(quit).resolves.toBeUndefined();
+      await expect(quit).resolves.toBe("quit");
       expect(
         joiningWindow.sentMessages.filter(
           ({ channel }) => channel === RunnerHostEvent.quitRequested,
@@ -6600,58 +6442,92 @@ exit 1
     it.each([
       {
         label:
-          "a window that recovers dirty after a sibling's discard is the only one asked next",
+          "a window that did not answer its sample is not asked, and the box shows once",
         run: async () => {
           const rig = await openRig(["window-a", "window-b"]);
           const a = rig.get("window-a");
           const b = rig.get("window-b");
           b.responsive = false;
-          a.onQuestion = (question) => {
-            b.responsive = true;
-            question.respond("userConfirmedDiscard");
-          };
           const quit = rig.quit();
           await vi.advanceTimersByTimeAsync(1_000);
-          await expect(quit).resolves.toBe("quit");
+          await expect(quit).resolves.toBeUndefined();
           expect(a.questions).toBe(1);
-          expect(b.questions).toBe(1);
-          expect(dialog.showMessageBox).not.toHaveBeenCalled();
+          expect(b.questions).toBe(0);
+          expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
           rig.bridge.dispose();
         },
       },
       {
         label:
-          "a window stale during a sibling's dialog is asked again once it recovers, with no box",
+          "a window that hangs and recovers while a sibling answers is not asked again: one box",
         run: async () => {
           const rig = await openRig(["window-a", "window-b"]);
           const a = rig.get("window-a");
           const b = rig.get("window-b");
           const held: OrderingQuestion[] = [];
-          a.onQuestion = (question) => {
-            if (question.count <= 2) hang(question.window);
-            else question.respond("userConfirmedDiscard");
-          };
-          b.onQuestion = (question) => {
-            if (question.count === 1) {
-              question.respond("userConfirmedDiscard");
-              b.row = 2;
-              return;
-            }
-            held.push(question);
-          };
+          a.onQuestion = (question) => hang(question.window);
+          b.onQuestion = (question) => held.push(question);
           const quit = rig.quit();
           await vi.advanceTimersByTimeAsync(10);
           expect(held).toHaveLength(1);
-          a.responsive = false;
-          b.row = 3;
           held[0]?.respond("userConfirmedDiscard");
-          await vi.advanceTimersByTimeAsync(300);
-          expect(held).toHaveLength(2);
-          a.responsive = true;
-          held[1]?.respond("userConfirmedDiscard");
-          await vi.advanceTimersByTimeAsync(1_000);
+          await vi.advanceTimersByTimeAsync(2_000);
+          await expect(quit).resolves.toBeUndefined();
+          expect(a.questions).toBe(1);
+          expect(b.questions).toBe(1);
+          expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+          rig.bridge.dispose();
+        },
+      },
+      {
+        label: "alternating stale and fresh samples never re-ask: one box",
+        run: async () => {
+          const rig = await openRig(["window-a", "window-b"]);
+          const a = rig.get("window-a");
+          const b = rig.get("window-b");
+          a.responsive = false;
+          b.onQuestion = (question) => {
+            a.responsive = true;
+            question.respond("userConfirmedDiscard");
+          };
+          const quit = rig.quit();
+          await vi.advanceTimersByTimeAsync(2_000);
+          await expect(quit).resolves.toBeUndefined();
+          expect(a.questions).toBe(0);
+          expect(b.questions).toBe(1);
+          expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+          rig.bridge.dispose();
+        },
+      },
+      {
+        label:
+          "words typed after the person discarded exit only through the one box",
+        run: async () => {
+          const rig = await openRig(["window-a"]);
+          const a = rig.get("window-a");
+          a.onQuestion = (question) => {
+            question.respond("userConfirmedDiscard");
+            a.row = 2;
+          };
+          const quit = rig.quit();
+          await vi.advanceTimersByTimeAsync(2_000);
+          await expect(quit).resolves.toBeUndefined();
+          expect(a.questions).toBe(1);
+          expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+          rig.bridge.dispose();
+        },
+      },
+      {
+        label: "a window closed during a sampled read is no longer a member",
+        run: async () => {
+          const rig = await openRig(["window-a", "window-b"]);
+          rig.get("window-b").responsive = false;
+          const quit = rig.quit();
+          await vi.advanceTimersByTimeAsync(100);
+          await rig.bridge.windowRegistry.closeById("window-b");
+          await vi.advanceTimersByTimeAsync(2_000);
           await expect(quit).resolves.toBe("quit");
-          expect(a.questions).toBe(3);
+          expect(rig.get("window-b").questions).toBe(0);
           expect(dialog.showMessageBox).not.toHaveBeenCalled();
           rig.bridge.dispose();
         },
@@ -6836,7 +6712,7 @@ exit 1
     }
   });
 
-  it("rechecks cached dirty work after the renderer answers its recovered quit dialog", async () => {
+  it("needs no box when a stale window answers the single re-evaluation sample clean", async () => {
     vi.useFakeTimers();
     vi.mocked(dialog.showMessageBox).mockResolvedValue({
       response: 0,
@@ -6845,7 +6721,6 @@ exit 1
     const mod = await import("../register-runner-ipc");
     const window = buildWindow();
     const originalSend = window.webContents.send;
-    const quitQuestion = Promise.withResolvers<unknown>();
     let freshRequestCount = 0;
     let proceeded = false;
     const bridge = createSingleWindowBridge(mod.RunnerIpcBridge, window);
@@ -6875,7 +6750,6 @@ exit 1
       if (channel !== RunnerHostEvent.quitRequested) return;
       if (typeof requestId !== "string")
         throw new Error("quit request id missing");
-      quitQuestion.resolve(payload);
       const acknowledgeHandler = ipcMainState.handlers.get(
         RunnerHostInvoke.acknowledgeQuitRequest,
       );
@@ -6911,29 +6785,16 @@ exit 1
           return "quit";
         },
       );
-      await vi.advanceTimersByTimeAsync(250);
-      const question = await quitQuestion.promise;
-      if (question === null || typeof question !== "object")
-        throw new Error("quit request was malformed");
-      expect(question).toMatchObject({
-        kind: "quit",
-        snapshot: [
-          expect.objectContaining({
-            epicId: "cached-dirty-task",
-            isDirty: true,
-          }),
-        ],
-      });
-      expect(freshRequestCount).toBe(1);
-      expect(proceeded).toBe(false);
-      const requestId: unknown = Reflect.get(question, "requestId");
-      if (typeof requestId !== "string")
-        throw new Error("quit request id missing");
-      await respondHandler(bareEvent(), { requestId, decision: "proceed" });
+      await vi.advanceTimersByTimeAsync(500);
 
       await expect(quit).resolves.toBe("quit");
       expect(proceeded).toBe(true);
       expect(freshRequestCount).toBeGreaterThan(1);
+      expect(
+        window.sentMessages.filter(
+          ({ channel }) => channel === RunnerHostEvent.quitRequested,
+        ),
+      ).toEqual([]);
       expect(dialog.showMessageBox).not.toHaveBeenCalled();
     } finally {
       bridge.dispose();
