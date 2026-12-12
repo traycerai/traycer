@@ -1,3 +1,4 @@
+import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { courierSegmentTime } from "@/components/courier/courier-transcript-projection";
 import {
   courierClockLabel,
@@ -113,14 +114,16 @@ function isBubble(segment: MessageSegment): boolean {
 }
 
 /**
- * The person's messages drawn as bubbles: not a Slack message, whose card
- * shows its own time, nor one another agent sent.
+ * The person's messages drawn as bubbles: their own, and the one carrying
+ * their answer to a request, but not a Slack message, whose card shows its
+ * own time, nor one another agent sent.
  */
 function isPersonBubble(message: ChatMessage): boolean {
   return (
     message.role === "user" &&
     message.slackMessage === undefined &&
-    message.agentSenderInfo === null
+    (message.agentSenderInfo === null ||
+      requestIdOfAnswerMessage(message.id) !== null)
   );
 }
 

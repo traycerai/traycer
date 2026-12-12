@@ -288,7 +288,10 @@ export function UserMessageBody({
         sentAt={message.sentAt ?? message.createdAt}
       />
     ) : (
-      <RequestAnswerBubble requestId={answeredRequestId} />
+      <RequestAnswerBubble
+        messageId={message.id}
+        requestId={answeredRequestId}
+      />
     );
   }
 
@@ -318,11 +321,14 @@ export function UserMessageBody({
 /**
  * The message Traycer sent the agent with a person's answer to one of its
  * requests, drawn as the person's own message: a link up to the request, then
- * the answer in the person's words, never the words written for the agent.
- * Until the asking block is loaded it names only that it answers an earlier
- * request.
+ * the answer in the person's words, never the words written for the agent,
+ * and in a bot's conversation its time in the corner. Until the asking block
+ * is loaded it names only that it answers an earlier request.
  */
-function RequestAnswerBubble(props: { readonly requestId: string }): ReactNode {
+function RequestAnswerBubble(props: {
+  readonly messageId: string;
+  readonly requestId: string;
+}): ReactNode {
   const recorded = useRecordedRequest(props.requestId);
   const courierSkin = useCourierSkin();
   const jump = useRequestJump();
@@ -333,25 +339,31 @@ function RequestAnswerBubble(props: { readonly requestId: string }): ReactNode {
       data-user-message-display=""
       data-request-answer=""
     >
-      <div className={userBubbleFrameClass(courierSkin, false)}>
+      <div className={userBubbleFrameClass(courierSkin)}>
         <UserMessageBubble>
-          {recorded === null ? (
-            <p className="m-0 text-ui-xs text-muted-foreground">
-              Your answer to an earlier request
-            </p>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => jump(recorded.blockId)}
-                className="mb-1.5 flex w-full items-center gap-1.5 rounded-sm border-b border-foreground/15 pb-1.5 text-left text-ui-xs text-muted-foreground outline-none pointer-fine:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40"
-              >
-                <ArrowUp className="size-3 shrink-0" aria-hidden />
-                {`${ANSWER_KIND_LABEL[recorded.kind]} from ${requestDayWord(recorded.askedAt, now)}`}
-              </button>
-              <RequestAnswerWords recorded={recorded} />
-            </>
-          )}
+          <UserMessageStamp
+            messageId={props.messageId}
+            status={null}
+            sending={false}
+          >
+            {recorded === null ? (
+              <p className="m-0 text-ui-xs text-muted-foreground">
+                Your answer to an earlier request
+              </p>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => jump(recorded.blockId)}
+                  className="mb-1.5 flex w-full items-center gap-1.5 rounded-sm border-b border-foreground/15 pb-1.5 text-left text-ui-xs text-muted-foreground outline-none pointer-fine:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40"
+                >
+                  <ArrowUp className="size-3 shrink-0" aria-hidden />
+                  {`${ANSWER_KIND_LABEL[recorded.kind]} from ${requestDayWord(recorded.askedAt, now)}`}
+                </button>
+                <RequestAnswerWords recorded={recorded} />
+              </>
+            )}
+          </UserMessageStamp>
         </UserMessageBubble>
       </div>
     </div>
