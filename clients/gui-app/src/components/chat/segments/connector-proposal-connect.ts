@@ -20,6 +20,12 @@ export interface UnifiedConnectorConnectInput {
   readonly catalogueId: string;
   /** False once the rendered answer, its sign-in, or the transcript computer moved. */
   readonly current: () => boolean;
+  /**
+   * The press's sign-in and view, without its rendered answer. A write's own
+   * refresh ends `current`, so only this decides what may follow that write:
+   * the hand-off, the page it opens, and the step still owed after it.
+   */
+  readonly lifetime: () => boolean;
   readonly captured: UnifiedConnectorConnectCapture;
   /** The combined-list row on screen. Create is fenced to this snapshot. */
   readonly actionSnapshot: ConnectorServiceActionSnapshot;

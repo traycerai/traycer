@@ -69,6 +69,7 @@ import {
   type EnvironmentMcpServer,
   type McpServerSave,
   useFencedMcpServerRemove,
+  useFencedMcpServerSetEnabled,
 } from "@/hooks/environment/team/use-mcp-servers";
 import type {
   ConfigurationConnectorServer,
@@ -239,17 +240,24 @@ interface ListedConnectorModel {
 }
 
 /**
- * A catalogue address whose combined row still renders no tools server: the
- * server exists but the read on screen predates it. Its fence is not known yet.
+ * The two reads of one catalogue address do not agree: the combined row
+ * renders no tools server yet, or it names one the server list no longer
+ * holds. Either way this address has no fence a write may carry, and a write
+ * sent without one is resolved by address, so it would reach the row the
+ * combined read still calls canonical.
  */
-function toolsRenderLagging(
-  server: { readonly serverId: string; readonly url: string | null },
-  combined: readonly EnvironmentConnectorSummary[],
-): boolean {
-  const entry = catalogueEntry(server.url);
+function toolsReadsDisagree(input: {
+  readonly url: string | null;
+  readonly combined: readonly EnvironmentConnectorSummary[];
+  readonly listed: readonly { readonly serverId: string }[];
+}): boolean {
+  const entry = catalogueEntry(input.url);
   if (entry === undefined) return false;
-  const row = combined.find((item) => item.catalogueId === entry.id);
-  return row !== undefined && row.tools !== null && row.tools.serverId === null;
+  const row = input.combined.find((item) => item.catalogueId === entry.id);
+  if (row === undefined || row.tools === null) return false;
+  const named = row.tools.serverId;
+  if (named === null) return true;
+  return !input.listed.some((server) => server.serverId === named);
 }
 
 /** A catalogue create's rendered absence; "pending" while the read on screen predates a row. */
@@ -263,16 +271,19 @@ function renderedAbsenceFence(
   return { catalogueId: row.catalogueId, actionSnapshot: row.actionSnapshot };
 }
 
-/** The selected tools row's rendered fence; "pending" while the read on screen predates it. */
+/** The selected tools row's rendered fence; "pending" while the two reads disagree. */
 function renderedToolsFence(
   combined: readonly EnvironmentConnectorSummary[],
   server: { readonly serverId: string; readonly url: string | null },
+  listed: readonly { readonly serverId: string }[],
 ): RenderedMcpServerFence | "pending" | null {
   const service = combined.find(
     (row) => row.tools?.serverId === server.serverId,
   );
   if (service === undefined) {
-    return toolsRenderLagging(server, combined) ? "pending" : null;
+    return toolsReadsDisagree({ url: server.url, combined, listed })
+      ? "pending"
+      : null;
   }
   return {
     catalogueId: service.catalogueId,
@@ -284,13 +295,15 @@ function listedConnectorModel(
   server: ConfigurationConnectorServer,
   combined: readonly EnvironmentConnectorSummary[],
   combinedUnavailable: boolean,
+  listed: readonly { readonly serverId: string }[],
 ): ListedConnectorModel {
   const service = combined.find(
     (row) => row.tools?.serverId === server.serverId,
   );
   const uncertain =
     (combinedUnavailable && catalogueEntry(server.url) !== undefined) ||
-    (service === undefined && toolsRenderLagging(server, combined));
+    (service === undefined &&
+      toolsReadsDisagree({ url: server.url, combined, listed }));
   if (service === undefined || ownedCatalogueId(service.catalogueId) === null) {
     return {
       service,
@@ -375,6 +388,8 @@ function ListedConnectorButtons(props: {
 function ListedConnectorRow(props: {
   readonly server: ConfigurationConnectorServer;
   readonly combined: readonly EnvironmentConnectorSummary[];
+  /** Every server the list read holds, not the searched subset on screen. */
+  readonly listed: readonly ConfigurationConnectorServer[];
   readonly combinedUnavailable: boolean;
   readonly connectingServerId: string | null;
   readonly canEdit: boolean;
@@ -394,6 +409,7 @@ function ListedConnectorRow(props: {
     props.server,
     props.combined,
     props.combinedUnavailable,
+    props.listed,
   );
   const held = connectorActionsHeld(
     model.uncertain,
@@ -451,6 +467,7 @@ function ConnectorWriteDialogs(props: {
     readonly name: string;
   } | null;
   readonly combined: readonly EnvironmentConnectorSummary[];
+  readonly listed: readonly ConfigurationConnectorServer[];
   readonly combinedUnavailable: boolean;
   readonly onCloseFallback: () => void;
   readonly editingToken: {
@@ -464,7 +481,7 @@ function ConnectorWriteDialogs(props: {
   const editingFence =
     editing === null
       ? null
-      : renderedToolsFence(props.combined, editing.server);
+      : renderedToolsFence(props.combined, editing.server, props.listed);
   return (
     <>
       {props.adding ? (
@@ -532,7 +549,10 @@ function pendingServerState(
 
 /**
  * A browser hand-off is a connection only once the window comes back and the
- * combined read shows that catalogue connected. Opening the page is not.
+ * combined read shows that catalogue connected. Opening the page is not, and
+ * neither is coming back before the vendor page is finished: an early focus
+ * refreshes the read and leaves the wait in place for the return that is a
+ * connection.
  */
 function useInstallReturnRefresh(input: {
   readonly catalogueId: string | null;
@@ -552,7 +572,6 @@ function useInstallReturnRefresh(input: {
     if (catalogueId === null || environmentId === null) return;
     const refresh = (): void => {
       const held = latest.current;
-      held.onReturned();
       void held.refetch();
       const origin = held.cloudSource?.() ?? null;
       if (origin === null) return;
@@ -564,6 +583,7 @@ function useInstallReturnRefresh(input: {
       ).then((connected) => {
         if (!connected || !held.pageCurrent() || !origin.onOriginSignIn())
           return;
+        held.onReturned();
         void invalidateBotConnectorSettings(held.queries);
       });
     };
@@ -1029,6 +1049,16 @@ function EnvironmentMcpServers({
       const entry = CONNECTOR_CATALOGUE.find(
         (candidate) => candidate.id === service.catalogueId,
       );
+      // A catalogue connector with no sign-in page is connected by saving a
+      // token: the editor carries this row's rendered fence.
+      if (
+        entry !== undefined &&
+        entry.signIn === "none" &&
+        unifiedConnectStep(service).kind === "tools"
+      ) {
+        setEditingToken({ server, enableAfterSave: true });
+        return;
+      }
       runService(service, entry);
       return;
     }
@@ -1065,7 +1095,7 @@ function EnvironmentMcpServers({
   const clearListedCredential = (
     server: ConfigurationConnectorServer,
   ): void => {
-    const fence = renderedToolsFence(combined, server);
+    const fence = renderedToolsFence(combined, server, query.data);
     if (source.kind !== "pool" || fence === "pending") return;
     run(
       {
@@ -1108,6 +1138,7 @@ function EnvironmentMcpServers({
                 key={server.serverId}
                 server={server}
                 combined={combined}
+                listed={query.data}
                 combinedUnavailable={combinedUnavailable}
                 connectingServerId={connecting?.serverId ?? null}
                 canEdit={canEdit}
@@ -1158,7 +1189,11 @@ function EnvironmentMcpServers({
                       query.data.some(
                         (server) =>
                           catalogueEntry(server.url)?.id === entry.id &&
-                          toolsRenderLagging(server, combined),
+                          toolsReadsDisagree({
+                            url: server.url,
+                            combined,
+                            listed: query.data,
+                          }),
                       )
                     }
                     onClick={() => {
@@ -1199,6 +1234,7 @@ function EnvironmentMcpServers({
           onCloseAdding={() => setAdding(false)}
           fallback={fallback}
           combined={combined}
+          listed={query.data}
           combinedUnavailable={combinedUnavailable}
           onCloseFallback={() => setFallback(null)}
           editingToken={editingToken}
@@ -1426,13 +1462,17 @@ function McpServerRow(props: {
   const name = useConfigurationName();
   const { remove, setEnabled } = useConfigurationMcpServerMutations();
   const fencedRemove = useFencedMcpServerRemove();
+  const fencedSetEnabled = useFencedMcpServerSetEnabled();
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const using = providersUsing(server, props.providers);
   const enabled = server.item !== null;
   const pending =
-    setEnabled.isPending || remove.isPending || fencedRemove.isPending;
+    setEnabled.isPending ||
+    fencedSetEnabled.isPending ||
+    remove.isPending ||
+    fencedRemove.isPending;
   const removeOpen = props.canEdit && confirming;
   const status =
     open && detail !== null
@@ -1466,25 +1506,38 @@ function McpServerRow(props: {
               disabled={pending || !props.canToggle}
               onCheckedChange={(next) => {
                 if (source.kind !== "pool") return;
-                setEnabled.mutate(
+                const settled = {
+                  // A switch answers a configuration write, not an item
+                  // write: it has no conflict to show.
+                  onSuccess: (result: EnvironmentConfigurationWriteResponse) =>
+                    props.onIssue(
+                      switchIssue(result, name, props.displayName, next),
+                    ),
+                  onError: (error: HostRpcError) =>
+                    toastFromHostError(
+                      error,
+                      serverSwitchFailed(props.displayName, next),
+                    ),
+                };
+                if (props.fence === null) {
+                  setEnabled.mutate(
+                    {
+                      environmentId: source.environmentId,
+                      serverId: server.serverId,
+                      enabled: next,
+                    },
+                    settled,
+                  );
+                  return;
+                }
+                fencedSetEnabled.mutate(
                   {
                     environmentId: source.environmentId,
                     serverId: server.serverId,
                     enabled: next,
+                    fence: props.fence,
                   },
-                  {
-                    // A switch answers a configuration write, not an item
-                    // write: it has no conflict to show.
-                    onSuccess: (result) =>
-                      props.onIssue(
-                        switchIssue(result, name, props.displayName, next),
-                      ),
-                    onError: (error) =>
-                      toastFromHostError(
-                        error,
-                        serverSwitchFailed(props.displayName, next),
-                      ),
-                  },
+                  settled,
                 );
               }}
             />

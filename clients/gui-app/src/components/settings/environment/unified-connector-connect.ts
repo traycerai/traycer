@@ -5,6 +5,7 @@ import type {
   EnvironmentConnectorsResponse,
 } from "@traycer/protocol/environment/connector-installs";
 import {
+  ConnectorRevisionConflictError,
   listConfigurationConnectors,
   startConfigurationConnectorInstall,
 } from "@traycer-clients/shared/environment/configuration-connectors";
@@ -24,6 +25,7 @@ import type {
 } from "@/components/chat/segments/connector-proposal-connect";
 import {
   connectorServiceConnected,
+  connectorServicesAnswerRetained,
   retireConnectorServicesRead,
 } from "@/hooks/environment/use-connector-services";
 import { teamGithubDashboardUrl } from "@/lib/sandboxes/secrets-dashboard";
@@ -52,16 +54,23 @@ export interface UnifiedConnectorConnectRuntime {
   readonly stillCurrent: (cloud: EnvironmentCloud) => boolean;
   readonly invalidate: (environmentId: string) => void;
   readonly invalidateBotConnectorSettings: () => void;
-  /** After a browser hand-off: refreshes bot reads only once the row reads connected. */
+  /**
+   * After a browser hand-off: on its own captured sign-in and view lifetime,
+   * not the rendered answer the write was fenced to, which this attempt's own
+   * refresh retires. Refreshes bot reads only once the row reads connected,
+   * and takes the step this service still owes after that return.
+   */
   readonly watchReturn: (
     environmentId: string,
     catalogueId: string,
-    current: () => boolean,
+    next: "github" | null,
   ) => void;
 }
 
 interface ConnectAttempt {
   readonly current: () => boolean;
+  /** The press's sign-in and view, which a refreshed read does not end. */
+  readonly lifetime: () => boolean;
   readonly cloud: EnvironmentCloud;
   readonly environmentId: string;
   readonly signInUrl: string | null;
@@ -143,8 +152,17 @@ function refuse(): never {
   throw new EnvironmentCloudError("no_response", REFUSED);
 }
 
+/** Before a write: the row on screen must still be the one that was read. */
 function proceed(attempt: ConnectAttempt): void {
   if (!attempt.current()) refuse();
+}
+
+/**
+ * After a write: the rendered answer is gone by design, so only the press's
+ * sign-in and view decide whether its follow-on step may run.
+ */
+function proceedAfterWrite(attempt: ConnectAttempt): void {
+  if (!attempt.lifetime()) refuse();
 }
 
 function catalogueServerName(id: string, names: readonly string[]): string {
@@ -177,10 +195,30 @@ async function retireMissingRead(attempt: ConnectAttempt): Promise<void> {
   });
 }
 
-async function reloadCapturedServices(attempt: ConnectAttempt): Promise<void> {
-  await attempt.captured.client.invalidateQueries({
-    queryKey: attempt.captured.query.queryKey,
-  });
+/**
+ * Refreshes the read the press was fenced to. A refresh that leaves that same
+ * answer in place - a rejected body, a failed reload - retires it instead, so
+ * a manual retry has to wait for a read that rendered after this attempt.
+ */
+async function refreshCapturedServices(attempt: ConnectAttempt): Promise<void> {
+  const captured = attempt.captured;
+  try {
+    await captured.client.invalidateQueries({
+      queryKey: captured.query.queryKey,
+    });
+  } catch {
+    await retireMissingRead(attempt);
+    return;
+  }
+  if (
+    connectorServicesAnswerRetained({
+      client: captured.client,
+      answer: captured.answer,
+      query: captured.query,
+    })
+  ) {
+    await retireMissingRead(attempt);
+  }
 }
 
 async function readConnectors(
@@ -193,7 +231,13 @@ async function readConnectors(
       attempt.environmentId,
     );
   } catch (error) {
-    if (definitiveReadRefusal(error)) await retireMissingRead(attempt);
+    if (definitiveReadRefusal(error)) {
+      await retireMissingRead(attempt);
+    } else {
+      // A refused body - an answer this build cannot read - leaves the
+      // rendered snapshot stale but readable. It may not fence a retry.
+      await refreshCapturedServices(attempt);
+    }
     throw error;
   }
 }
@@ -212,17 +256,20 @@ function sameActionSnapshot(
   );
 }
 
+/**
+ * The hand-off: the watch is registered first, then the press's lifetime is
+ * read again, so a sign-in that moved while the watch was being placed opens
+ * no page.
+ */
 async function openAuthorization(
   attempt: ConnectAttempt,
   catalogueId: string,
   url: string,
+  next: "github" | null,
 ): Promise<void> {
-  proceed(attempt);
-  attempt.runtime.watchReturn(
-    attempt.environmentId,
-    catalogueId,
-    attempt.current,
-  );
+  proceedAfterWrite(attempt);
+  attempt.runtime.watchReturn(attempt.environmentId, catalogueId, next);
+  proceedAfterWrite(attempt);
   await attempt.runtime.openLink(url, "auth");
 }
 
@@ -232,20 +279,43 @@ async function openStartedInstall(
   actionSnapshot: ConnectorServiceActionSnapshot,
 ): Promise<void> {
   proceed(attempt);
-  const answer = await startConfigurationConnectorInstall(
-    attempt.cloud,
-    attempt.environmentId,
-    provider,
-    actionSnapshot,
-  );
-  proceed(attempt);
+  let answer: { readonly url: string };
+  try {
+    answer = await startConfigurationConnectorInstall(
+      attempt.cloud,
+      attempt.environmentId,
+      provider,
+      actionSnapshot,
+    );
+  } catch (error) {
+    if (error instanceof ConnectorRevisionConflictError) {
+      await refreshCapturedServices(attempt);
+    }
+    throw error;
+  }
+  proceedAfterWrite(attempt);
   attempt.runtime.invalidate(attempt.environmentId);
-  await openAuthorization(attempt, provider, answer.url);
+  await openAuthorization(attempt, provider, answer.url, null);
 }
 
-async function openGithubTeam(attempt: ConnectAttempt): Promise<void> {
+/**
+ * GitHub's own install page: a hand-off like any other, so the return from it
+ * is watched too. A press that opens it as its first action is still held to
+ * the row on screen; one resumed after this service's tools write is held to
+ * the press's lifetime, which that write's refresh ends.
+ */
+async function openGithubTeam(
+  attempt: ConnectAttempt,
+  afterWrite: boolean,
+): Promise<void> {
   if (attempt.teamHandle === null || attempt.signInUrl === null) refuse();
-  proceed(attempt);
+  if (afterWrite) {
+    proceedAfterWrite(attempt);
+  } else {
+    proceed(attempt);
+  }
+  attempt.runtime.watchReturn(attempt.environmentId, "github", null);
+  proceedAfterWrite(attempt);
   await attempt.runtime.openLink(
     teamGithubDashboardUrl(attempt.signInUrl, attempt.teamHandle),
     "account",
@@ -276,11 +346,12 @@ async function createAbsentServer(
     entry.id,
     { catalogueId: entry.id, actionSnapshot: rendered },
   );
-  if (created.reason === "revision_conflict") {
-    await reloadCapturedServices(attempt);
+  if (created.outcome !== "saved" || created.serverId === null) {
+    // A refused fence, and a create that answered anything but saved: the
+    // absence this press read is no longer what the next one may send.
+    await refreshCapturedServices(attempt);
     refuse();
   }
-  if (created.outcome !== "saved" || created.serverId === null) refuse();
   return created.serverId;
 }
 
@@ -290,7 +361,7 @@ async function freshToolsFence(
   catalogueId: string,
   serverId: string,
 ): Promise<RenderedMcpServerFence | null> {
-  if (!attempt.current()) return null;
+  if (!attempt.lifetime()) return null;
   let listed: EnvironmentConnectorsResponse;
   try {
     listed = await listConfigurationConnectors(
@@ -301,7 +372,7 @@ async function freshToolsFence(
     if (definitiveReadRefusal(error)) await retireMissingRead(attempt);
     throw error;
   }
-  if (!attempt.current()) return null;
+  if (!attempt.lifetime()) return null;
   const row = listed.connectors.find(
     (item) =>
       item.catalogueId === catalogueId && item.tools?.serverId === serverId,
@@ -313,38 +384,58 @@ async function freshToolsFence(
   };
 }
 
+/** One service's tools part: the row read, and the step it still owes after it. */
+interface ToolsConnectStep {
+  readonly catalogueId: string;
+  readonly serverId: string | null;
+  readonly rendered: ConnectorServiceActionSnapshot;
+  readonly next: "github" | null;
+}
+
 async function connectTools(
   attempt: ConnectAttempt,
-  catalogueId: string,
-  serverId: string | null,
-  rendered: ConnectorServiceActionSnapshot,
+  step: ToolsConnectStep,
 ): Promise<"opened" | "ready"> {
+  const { catalogueId, rendered } = step;
+  const created = step.serverId === null;
   const createdId =
-    serverId ?? (await createAbsentServer(attempt, catalogueId, rendered));
-  const fence =
-    serverId === null
-      ? await freshToolsFence(attempt, catalogueId, createdId)
-      : { catalogueId, actionSnapshot: rendered };
-  if (fence === null) refuse();
-  proceed(attempt);
+    step.serverId ?? (await createAbsentServer(attempt, catalogueId, rendered));
+  const fence = created
+    ? await freshToolsFence(attempt, catalogueId, createdId)
+    : { catalogueId, actionSnapshot: rendered };
+  if (fence === null) {
+    // The create is committed, and no fresh row names it: the absence this
+    // press read is spent either way.
+    await refreshCapturedServices(attempt);
+    refuse();
+  }
+  if (created) {
+    proceedAfterWrite(attempt);
+  } else {
+    proceed(attempt);
+  }
   const connected = await connectConfigurationMcpServer(
     attempt.cloud,
     attempt.environmentId,
     createdId,
     fence,
   );
-  if (connected.reason === "revision_conflict") {
-    await reloadCapturedServices(attempt);
+  if (connected.reason !== null) {
+    await refreshCapturedServices(attempt);
     refuse();
   }
-  proceed(attempt);
-  if (connected.reason !== null) refuse();
+  proceedAfterWrite(attempt);
   attempt.runtime.invalidate(attempt.environmentId);
   if (connected.authorizationUrl === null) {
     attempt.runtime.invalidateBotConnectorSettings();
     return "ready";
   }
-  await openAuthorization(attempt, catalogueId, connected.authorizationUrl);
+  await openAuthorization(
+    attempt,
+    catalogueId,
+    connected.authorizationUrl,
+    step.next,
+  );
   return "opened";
 }
 
@@ -357,21 +448,23 @@ async function performUnifiedConnect(
   if (step.kind === "done") return;
   if (step.kind === "unavailable") refuse();
   if (step.kind === "github-team") {
-    await openGithubTeam(attempt);
+    await openGithubTeam(attempt, false);
     return;
   }
   if (step.kind === "start") {
     await openStartedInstall(attempt, step.provider, rendered);
     return;
   }
-  const tools = await connectTools(
-    attempt,
-    service.catalogueId,
-    step.serverId,
+  // An authorization page takes the rest of this service with it: the watch
+  // the hand-off registered carries the step that is still owed.
+  const tools = await connectTools(attempt, {
+    catalogueId: service.catalogueId,
+    serverId: step.serverId,
     rendered,
-  );
+    next: step.next,
+  });
   if (tools === "opened" || step.next === null) return;
-  await openGithubTeam(attempt);
+  await openGithubTeam(attempt, true);
 }
 
 /**
@@ -385,11 +478,12 @@ export async function connectUnifiedConnectorService(
 ): Promise<void> {
   const runtime = readRuntime?.() ?? null;
   if (runtime === null) refuse();
-  if (!input.current()) refuse();
+  if (!input.current() || !input.lifetime()) refuse();
   const cloud = runtime.cloud();
   if (cloud === null) refuse();
   const attempt: ConnectAttempt = {
     current: input.current,
+    lifetime: input.lifetime,
     cloud,
     environmentId: input.environmentId,
     signInUrl: runtime.signInUrl,
@@ -403,7 +497,7 @@ export async function connectUnifiedConnectorService(
   );
   if (service === undefined) refuse();
   if (!sameActionSnapshot(service.actionSnapshot, input.actionSnapshot)) {
-    await reloadCapturedServices(attempt);
+    await refreshCapturedServices(attempt);
     refuse();
   }
   await performUnifiedConnect(service, attempt, input.actionSnapshot);

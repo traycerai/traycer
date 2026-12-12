@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ConnectorRevisionConflictError,
   disconnectConfigurationConnectorService,
   listConfigurationConnectors,
   listConfigurationConnectorInstalls,
@@ -540,7 +541,7 @@ describe("connector service actions", () => {
         (error: unknown) => error,
       );
 
-      expect(failure).toBeInstanceOf(EnvironmentCloudError);
+      expect(failure).toBeInstanceOf(ConnectorRevisionConflictError);
       expect(failure).toMatchObject({
         kind: "invalid",
         message: attempt.message,

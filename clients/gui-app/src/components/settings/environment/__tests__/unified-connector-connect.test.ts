@@ -55,6 +55,16 @@ function githubRow(): unknown {
   };
 }
 
+/** A GitHub row whose events are managed elsewhere: tools connect still owes the team page. */
+function managedGithubRow(): unknown {
+  return {
+    catalogueId: "github",
+    tools: { status: "disconnected", serverId: SERVER_ID },
+    events: { kind: "managed_elsewhere", status: "disconnected", installs: [] },
+    actionSnapshot: SNAPSHOT,
+  };
+}
+
 function mcpServer(): unknown {
   return {
     id: SERVER_ID,
@@ -128,6 +138,7 @@ function renderedInput(
   catalogueId: string,
   actionSnapshot: ConnectorServiceActionSnapshot,
   current: () => boolean,
+  lifetime: () => boolean,
 ): UnifiedConnectorConnectInput {
   const client = new QueryClient();
   const queryKey: readonly unknown[] = [
@@ -144,6 +155,7 @@ function renderedInput(
     environmentId: ENVIRONMENT_ID,
     catalogueId,
     current,
+    lifetime,
     actionSnapshot,
     captured: {
       client,
@@ -267,20 +279,30 @@ describe("connectUnifiedConnectorService", () => {
     unbind = bindUnifiedConnectorConnectRuntime(() => runtimeFor(cloud, trace));
 
     await connectUnifiedConnectorService(
-      renderedInput("slack", ABSENT_SNAPSHOT, () => {
-        trace.push("current");
-        return true;
-      }),
+      renderedInput(
+        "slack",
+        ABSENT_SNAPSHOT,
+        () => {
+          trace.push("current");
+          return true;
+        },
+        () => {
+          trace.push("lifetime");
+          return true;
+        },
+      ),
     );
 
     expect(trace).toEqual([
       "current",
+      "lifetime",
       "current",
       `GET ${SERVICES_PATH}`,
       "current",
       `POST ${SLACK_START_PATH}`,
-      "current",
-      "current",
+      "lifetime",
+      "lifetime",
+      "lifetime",
       "open https://slack.com/oauth/v2/authorize?client_id=1",
     ]);
   });
@@ -301,10 +323,15 @@ describe("connectUnifiedConnectorService", () => {
 
     await expect(
       connectUnifiedConnectorService(
-        renderedInput("slack", ABSENT_SNAPSHOT, () => {
-          checks += 1;
-          return checks < 4;
-        }),
+        renderedInput(
+          "slack",
+          ABSENT_SNAPSHOT,
+          () => true,
+          () => {
+            checks += 1;
+            return checks < 4;
+          },
+        ),
       ),
     ).rejects.toMatchObject({ kind: "no_response" });
     expect(trace).toEqual([`GET ${SERVICES_PATH}`, `POST ${SLACK_START_PATH}`]);
@@ -326,10 +353,15 @@ describe("connectUnifiedConnectorService", () => {
 
     await expect(
       connectUnifiedConnectorService(
-        renderedInput("slack", ABSENT_SNAPSHOT, () => {
-          checks += 1;
-          return checks < 3;
-        }),
+        renderedInput(
+          "slack",
+          ABSENT_SNAPSHOT,
+          () => {
+            checks += 1;
+            return checks < 3;
+          },
+          () => true,
+        ),
       ),
     ).rejects.toMatchObject({ kind: "no_response" });
     expect(trace).toEqual([`GET ${SERVICES_PATH}`]);
@@ -372,7 +404,7 @@ describe("connectUnifiedConnectorService", () => {
     }));
 
     await connectUnifiedConnectorService(
-      renderedInput("slack", ABSENT_SNAPSHOT, () => true),
+      renderedInput("slack", ABSENT_SNAPSHOT, () => true, () => true),
     );
 
     expect(reads).toEqual(["cloud", "signIn", "team"]);
@@ -389,7 +421,7 @@ describe("connectUnifiedConnectorService", () => {
     unbind = bindUnifiedConnectorConnectRuntime(() => runtimeFor(cloud, trace));
     await expect(
       connectUnifiedConnectorService(
-        renderedInput("slack", ABSENT_SNAPSHOT, () => false),
+        renderedInput("slack", ABSENT_SNAPSHOT, () => false, () => true),
       ),
     ).rejects.toMatchObject({ kind: "no_response" });
     expect(trace).toEqual([]);
@@ -413,7 +445,7 @@ describe("connectUnifiedConnectorService", () => {
 
     await expect(
       connectUnifiedConnectorService(
-        renderedInput("slack", ABSENT_SNAPSHOT, () => true),
+        renderedInput("slack", ABSENT_SNAPSHOT, () => true, () => true),
       ),
     ).rejects.toMatchObject({
       kind: "not_readable",
@@ -445,7 +477,7 @@ describe("connectUnifiedConnectorService", () => {
 
     await expect(
       connectUnifiedConnectorService(
-        renderedInput("slack", ABSENT_SNAPSHOT, () => open),
+        renderedInput("slack", ABSENT_SNAPSHOT, () => true, () => open),
       ),
     ).rejects.toMatchObject({ kind: "no_response" });
     expect(trace).toEqual([`GET ${SERVICES_PATH}`, `POST ${SLACK_START_PATH}`]);
@@ -475,20 +507,30 @@ describe("connectUnifiedConnectorService", () => {
     unbind = bindUnifiedConnectorConnectRuntime(() => runtimeFor(cloud, trace));
 
     await connectUnifiedConnectorService(
-      renderedInput("github", SNAPSHOT, () => {
-        trace.push("current");
-        return true;
-      }),
+      renderedInput(
+        "github",
+        SNAPSHOT,
+        () => {
+          trace.push("current");
+          return true;
+        },
+        () => {
+          trace.push("lifetime");
+          return true;
+        },
+      ),
     );
 
     expect(trace).toEqual([
       "current",
+      "lifetime",
       "current",
       `GET ${SERVICES_PATH}`,
       "current",
       `POST ${CONNECT_PATH}`,
-      "current",
-      "current",
+      "lifetime",
+      "lifetime",
+      "lifetime",
       "open https://github.com/login/oauth/authorize",
     ]);
   });
@@ -536,7 +578,7 @@ describe("connectUnifiedConnectorService", () => {
     unbind = bindUnifiedConnectorConnectRuntime(() => runtimeFor(cloud, trace));
 
     await connectUnifiedConnectorService(
-      renderedInput("github", ABSENT_SNAPSHOT, () => true),
+      renderedInput("github", ABSENT_SNAPSHOT, () => true, () => true),
     );
 
     expect(trace.filter((line) => line.startsWith("POST"))).toEqual([
@@ -547,7 +589,7 @@ describe("connectUnifiedConnectorService", () => {
 
   it("reloads the captured query and does not connect when create conflicts", async () => {
     const trace: string[] = [];
-    const input = renderedInput("github", ABSENT_SNAPSHOT, () => true);
+    const input = renderedInput("github", ABSENT_SNAPSHOT, () => true, () => true);
     const invalidate = vi.spyOn(input.captured.client, "invalidateQueries");
     const cloud = cloudFor((request) => {
       const listed = listedOrNull(request);
@@ -576,7 +618,7 @@ describe("connectUnifiedConnectorService", () => {
 
   it("reloads and does not write when the rendered snapshot is another server", async () => {
     const trace: string[] = [];
-    const input = renderedInput("github", ABSENT_SNAPSHOT, () => true);
+    const input = renderedInput("github", ABSENT_SNAPSHOT, () => true, () => true);
     const invalidate = vi.spyOn(input.captured.client, "invalidateQueries");
     const cloud = cloudFor((request) => {
       if (request.path === SERVICES_PATH && request.method === "GET") {
@@ -631,7 +673,7 @@ describe("connectUnifiedConnectorService", () => {
 
     await expect(
       connectUnifiedConnectorService(
-        renderedInput("github", ABSENT_SNAPSHOT, () => true),
+        renderedInput("github", ABSENT_SNAPSHOT, () => true, () => true),
       ),
     ).rejects.toMatchObject({
       kind: "no_response",
@@ -661,7 +703,7 @@ describe("connectUnifiedConnectorService", () => {
 
     await expect(
       connectUnifiedConnectorService(
-        renderedInput("github", ABSENT_SNAPSHOT, () => open),
+        renderedInput("github", ABSENT_SNAPSHOT, () => true, () => open),
       ),
     ).rejects.toMatchObject({
       kind: "no_response",
@@ -679,7 +721,7 @@ describe("connectUnifiedConnectorService", () => {
 
   it("reloads the captured query and does not resend when connect conflicts", async () => {
     const trace: string[] = [];
-    const input = renderedInput("github", ABSENT_SNAPSHOT, () => true);
+    const input = renderedInput("github", ABSENT_SNAPSHOT, () => true, () => true);
     const invalidate = vi.spyOn(input.captured.client, "invalidateQueries");
     const cloud = cloudFor((request) => {
       const listed = listedOrNull(request);
@@ -725,7 +767,7 @@ describe("connectUnifiedConnectorService", () => {
 
   it("reloads and does not write when the row has the same server but a newer stamp", async () => {
     const trace: string[] = [];
-    const input = renderedInput("github", SNAPSHOT, () => true);
+    const input = renderedInput("github", SNAPSHOT, () => true, () => true);
     const invalidate = vi.spyOn(input.captured.client, "invalidateQueries");
     const cloud = cloudFor((request) => {
       if (request.path === SERVICES_PATH && request.method === "GET") {
@@ -765,15 +807,11 @@ describe("connectUnifiedConnectorService", () => {
     const spies = bindRecordingRuntime(cloud, trace);
 
     await connectUnifiedConnectorService(
-      renderedInput("slack", ABSENT_SNAPSHOT, () => true),
+      renderedInput("slack", ABSENT_SNAPSHOT, () => true, () => true),
     );
 
     expect(spies.watchReturn).toHaveBeenCalledTimes(1);
-    expect(spies.watchReturn).toHaveBeenCalledWith(
-      ENVIRONMENT_ID,
-      "slack",
-      expect.any(Function),
-    );
+    expect(spies.watchReturn).toHaveBeenCalledWith(ENVIRONMENT_ID, "slack", null);
     expect(spies.invalidateBotConnectorSettings).not.toHaveBeenCalled();
     expect(
       trace.filter((line) => line === "watch" || line.startsWith("open")),
@@ -800,7 +838,7 @@ describe("connectUnifiedConnectorService", () => {
     const spies = bindRecordingRuntime(cloud, trace);
 
     await connectUnifiedConnectorService(
-      renderedInput("github", SNAPSHOT, () => true),
+      renderedInput("github", SNAPSHOT, () => true, () => true),
     );
 
     expect(spies.invalidateBotConnectorSettings).toHaveBeenCalledTimes(1);
@@ -828,14 +866,14 @@ describe("connectUnifiedConnectorService", () => {
     const spies = bindRecordingRuntime(cloud, trace);
 
     await connectUnifiedConnectorService(
-      renderedInput("github", SNAPSHOT, () => true),
+      renderedInput("github", SNAPSHOT, () => true, () => true),
     );
 
     expect(spies.watchReturn).toHaveBeenCalledTimes(1);
     expect(spies.watchReturn).toHaveBeenCalledWith(
       ENVIRONMENT_ID,
       "github",
-      expect.any(Function),
+      null,
     );
     expect(spies.invalidateBotConnectorSettings).not.toHaveBeenCalled();
     expect(
@@ -855,7 +893,7 @@ describe("connectUnifiedConnectorService", () => {
 
     await expect(
       connectUnifiedConnectorService(
-        renderedInput("sentry", ABSENT_SNAPSHOT, () => true),
+        renderedInput("sentry", ABSENT_SNAPSHOT, () => true, () => true),
       ),
     ).rejects.toMatchObject({
       kind: "no_response",
@@ -863,5 +901,135 @@ describe("connectUnifiedConnectorService", () => {
     });
     expect(trace).toEqual([`GET ${SERVICES_PATH}`]);
     expect(spies.watchReturn).not.toHaveBeenCalled();
+  });
+
+  it("refreshes the captured read before refusing when the Slack start conflicts", async () => {
+    const trace: string[] = [];
+    const input = renderedInput("slack", ABSENT_SNAPSHOT, () => true, () => true);
+    const invalidate = vi.spyOn(input.captured.client, "invalidateQueries");
+    const cloud = cloudFor((request) => {
+      if (request.path === SERVICES_PATH && request.method === "GET") {
+        return { status: 200, body: { connectors: [slackRow()] } };
+      }
+      if (request.path === SLACK_START_PATH && request.method === "POST") {
+        return { status: 409, body: { code: "revision_conflict" } };
+      }
+      return { status: 500, body: {} };
+    }, trace);
+    unbind = bindUnifiedConnectorConnectRuntime(() => runtimeFor(cloud, trace));
+
+    await expect(connectUnifiedConnectorService(input)).rejects.toMatchObject({
+      kind: "invalid",
+      message: "Couldn't connect. Try again.",
+    });
+    expect(trace.filter((line) => line.startsWith("POST"))).toEqual([
+      `POST ${SLACK_START_PATH}`,
+    ]);
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: input.captured.query.queryKey,
+    });
+  });
+
+  it("leaves the captured answer unusable when the action re-read's body cannot be read", async () => {
+    const trace: string[] = [];
+    let usable = true;
+    const cloud = cloudFor((request) => {
+      if (request.path === SERVICES_PATH && request.method === "GET") {
+        return usable
+          ? { status: 200, body: { connectors: [{ catalogueId: "slack" }] } }
+          : { status: 200, body: { connectors: [slackRow()] } };
+      }
+      return { status: 500, body: {} };
+    }, trace);
+    unbind = bindUnifiedConnectorConnectRuntime(() => runtimeFor(cloud, trace));
+    const input = renderedInput(
+      "slack",
+      ABSENT_SNAPSHOT,
+      () => usable,
+      () => usable,
+    );
+
+    await expect(connectUnifiedConnectorService(input)).rejects.toMatchObject({
+      kind: "unavailable",
+    });
+    // The press's own refresh leaves the rendered answer spent: a second
+    // press on the same captured answer sends no write.
+    usable = false;
+    await expect(connectUnifiedConnectorService(input)).rejects.toMatchObject({
+      kind: "no_response",
+    });
+    expect(trace.filter((line) => line.startsWith("POST"))).toEqual([]);
+  });
+
+  it("registers the owed github-team watch and opens nothing when lifetime ends before the link", async () => {
+    const trace: string[] = [];
+    let lifetime = true;
+    const cloud = cloudFor((request) => {
+      if (request.path === SERVICES_PATH && request.method === "GET") {
+        return { status: 200, body: { connectors: [managedGithubRow()] } };
+      }
+      if (request.path === CONNECT_PATH && request.method === "POST") {
+        return {
+          status: 200,
+          body: {
+            server: mcpServer(),
+            authorizationUrl: "https://github.com/login/oauth/authorize",
+          },
+        };
+      }
+      return { status: 500, body: {} };
+    }, trace);
+    const watchReturn = vi.fn<UnifiedConnectorConnectRuntime["watchReturn"]>(
+      () => {
+        // The lifetime ends in the window between the watch registering and
+        // the page opening.
+        lifetime = false;
+      },
+    );
+    unbind = bindUnifiedConnectorConnectRuntime(() => ({
+      ...runtimeFor(cloud, trace),
+      watchReturn,
+    }));
+
+    await expect(
+      connectUnifiedConnectorService(
+        renderedInput("github", SNAPSHOT, () => true, () => lifetime),
+      ),
+    ).rejects.toMatchObject({ kind: "no_response" });
+
+    expect(watchReturn).toHaveBeenCalledWith(ENVIRONMENT_ID, "github", "github");
+    expect(trace.some((line) => line.startsWith("open"))).toBe(false);
+  });
+
+  it("does not refuse the write's own refresh when current ends but lifetime holds", async () => {
+    const trace: string[] = [];
+    let current = true;
+    const cloud = cloudFor((request) => {
+      if (request.path === SERVICES_PATH && request.method === "GET") {
+        return { status: 200, body: { connectors: [githubRow()] } };
+      }
+      if (request.path === CONNECT_PATH && request.method === "POST") {
+        // The write's own refresh retires the rendered answer this attempt
+        // read, which must not turn the rest of this attempt into a refusal.
+        current = false;
+        return {
+          status: 200,
+          body: {
+            server: mcpServer(),
+            authorizationUrl: "https://github.com/login/oauth/authorize",
+          },
+        };
+      }
+      return { status: 500, body: {} };
+    }, trace);
+    unbind = bindUnifiedConnectorConnectRuntime(() => runtimeFor(cloud, trace));
+
+    await connectUnifiedConnectorService(
+      renderedInput("github", SNAPSHOT, () => current, () => true),
+    );
+
+    expect(trace).toContain(
+      "open https://github.com/login/oauth/authorize",
+    );
   });
 });

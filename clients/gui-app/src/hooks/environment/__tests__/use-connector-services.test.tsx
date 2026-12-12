@@ -722,6 +722,7 @@ describe("useConnectorServices", () => {
           catalogueId: "slack",
           actionSnapshot: ROW_ACTION_SNAPSHOT,
           current: () => true,
+          lifetime: () => true,
           captured: {
             client: queryClient,
             auth: runtime.auth,
@@ -798,6 +799,7 @@ describe("useConnectorServices", () => {
           catalogueId: "slack",
           actionSnapshot: ROW_ACTION_SNAPSHOT,
           current: () => true,
+          lifetime: () => true,
           captured: {
             client: queryClient,
             auth: runtime.auth,
@@ -865,6 +867,7 @@ describe("useConnectorServices", () => {
             catalogueId: "slack",
             actionSnapshot: ROW_ACTION_SNAPSHOT,
             current: () => true,
+            lifetime: () => true,
             captured: {
               client: queryClient,
               auth: runtime.auth,
@@ -934,6 +937,7 @@ describe("useConnectorServices", () => {
           catalogueId: "slack",
           actionSnapshot: ROW_ACTION_SNAPSHOT,
           current: () => true,
+          lifetime: () => true,
           captured: {
             client: queryClient,
             auth: runtime.auth,

@@ -1,6 +1,10 @@
 import { useEffect, useEffectEvent } from "react";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
-import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import type {
+  EnvironmentCloud,
+  EnvironmentCloudSource,
+} from "@traycer-clients/shared/environment/environment-cloud";
+import { teamGithubDashboardUrl } from "@/lib/sandboxes/secrets-dashboard";
 import { useQueryClient } from "@tanstack/react-query";
 import { registerUnifiedConnectorConnect } from "@/components/chat/segments/connector-proposal-connect";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
@@ -9,7 +13,11 @@ import {
   invalidateBotConnectorSettings,
   returnedServiceConnected,
 } from "@/hooks/environment/use-direct-connector-action";
-import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
+import {
+  captureConnectorServicesContinuation,
+  connectorServicesScopeKey,
+  type ConnectorServicesContinuation,
+} from "@/hooks/environment/use-connector-services";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useHostBinding } from "@/lib/host";
@@ -52,6 +60,50 @@ function signInStillCurrent(
   );
 }
 
+interface ConnectorReturnWatch {
+  readonly environmentId: string;
+  readonly catalogueId: string;
+  readonly next: "github" | null;
+  readonly handoff: ConnectorServicesContinuation;
+  readonly cloudSource: EnvironmentCloudSource | null;
+  readonly onConnected: (environmentId: string, next: "github" | null) => void;
+}
+
+/**
+ * Watches for the return from a hand-off. An early focus - back in the app
+ * before the vendor page is finished - leaves the watch in place; it is
+ * retired by the return that reads connected, or by the sign-in it captured
+ * ending. The watch holds no rendered answer, so the write's own refresh does
+ * not end it.
+ */
+function watchConnectorReturn(watch: ConnectorReturnWatch): void {
+  let checking = false;
+  const returned = (): void => {
+    if (checking) return;
+    if (!watch.handoff.current()) {
+      window.removeEventListener("focus", returned);
+      return;
+    }
+    const cloud = watch.cloudSource?.() ?? null;
+    if (cloud === null) return;
+    checking = true;
+    void returnedServiceConnected(
+      cloud,
+      watch.environmentId,
+      watch.catalogueId,
+      watch.handoff.current,
+    ).then((connected) => {
+      checking = false;
+      if (!connected || !watch.handoff.current() || !cloud.onOriginSignIn()) {
+        return;
+      }
+      window.removeEventListener("focus", returned);
+      watch.onConnected(watch.environmentId, watch.next);
+    });
+  };
+  window.addEventListener("focus", returned);
+}
+
 /** Binds the signed-in app's Connect so a chat card can run it. */
 export function UnifiedConnectorConnectMount(): null {
   const queries = useQueryClient();
@@ -83,25 +135,41 @@ export function UnifiedConnectorConnectMount(): null {
     invalidateBotConnectorSettings: () => {
       void invalidateBotConnectorSettings(queries);
     },
-    watchReturn: (environmentId, catalogueId, current) => {
-      const returned = (): void => {
-        window.removeEventListener("focus", returned);
-        const cloud = cloudSource?.() ?? null;
-        if (cloud === null) return;
-        void returnedServiceConnected(
-          cloud,
-          environmentId,
-          catalogueId,
-          current,
-        ).then((connected) => {
-          if (!connected || !current() || !cloud.onOriginSignIn()) return;
+    watchReturn: (environmentId, catalogueId, next) => {
+      const handoff = captureConnectorServicesContinuation({
+        environmentId,
+        viewerId,
+        auth,
+        cloud: cloudSource?.() ?? null,
+        authorized,
+      });
+      if (handoff === null) return;
+      watchConnectorReturn({
+        environmentId,
+        catalogueId,
+        next,
+        handoff,
+        cloudSource,
+        onConnected: (returnedEnvironmentId, owed) => {
           void queries.invalidateQueries({
-            queryKey: connectorServicesScopeKey(environmentId, viewerId),
+            queryKey: connectorServicesScopeKey(
+              returnedEnvironmentId,
+              viewerId,
+            ),
           });
           void invalidateBotConnectorSettings(queries);
-        });
-      };
-      window.addEventListener("focus", returned);
+          const handle = teamHandleFor(
+            environments.data,
+            returnedEnvironmentId,
+          );
+          if (owed !== "github" || handle === null || runner === null) return;
+          void openLink(
+            teamGithubDashboardUrl(runner.signInUrl, handle),
+            "account",
+            null,
+          );
+        },
+      });
     },
   }));
   useEffect(() => {

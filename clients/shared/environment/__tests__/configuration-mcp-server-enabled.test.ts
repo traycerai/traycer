@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { setConfigurationMcpServerEnabled } from "../configuration-settings";
+import {
+  setConfigurationMcpServerEnabled,
+  type RenderedMcpServerFence,
+} from "../configuration-settings";
 import type {
   EnvironmentTransport,
   EnvironmentTransportRequest,
@@ -108,11 +111,52 @@ function authnHolding(
   return { transport, rows };
 }
 
-async function switchOff(transport: EnvironmentTransport) {
+async function switchOff(
+  transport: EnvironmentTransport,
+  fence: RenderedMcpServerFence | null,
+) {
   return setConfigurationMcpServerEnabled(
     { ...createEnvironmentCloud("bearer"), transport },
     { environmentId: ENVIRONMENT_ID, serverId: SERVER_ID, enabled: false },
+    fence,
   );
+}
+
+function fencedTransport(onPatch: () => {
+  readonly status: number;
+  readonly body: unknown;
+}): {
+  readonly transport: EnvironmentTransport;
+  readonly requests: { readonly method: string; readonly path: string; readonly body: unknown }[];
+} {
+  const requests: { method: string; path: string; body: unknown }[] = [];
+  const answer = (status: number, body: unknown) => ({
+    status,
+    text: JSON.stringify(body),
+  });
+  const transport: EnvironmentTransport = async (request) => {
+    const url = new URL(request.url);
+    requests.push({ method: request.method, path: url.pathname, body: request.body });
+    if (
+      request.method === "GET" &&
+      url.pathname === ITEMS_PATH &&
+      url.searchParams.get("kind") === "mcp_server"
+    ) {
+      return answer(200, { items: [mcpServerRow(3)] });
+    }
+    if (request.method === "PATCH" && url.pathname === SERVER_PATH) {
+      const patched = onPatch();
+      return answer(patched.status, patched.body);
+    }
+    if (
+      request.method === "DELETE" &&
+      url.pathname === `${ITEMS_PATH}/mcp_server`
+    ) {
+      return answer(200, { item: null, replayed: false, revision: 4 });
+    }
+    return answer(404, { code: "not_found" });
+  };
+  return { transport, requests };
 }
 
 describe("setConfigurationMcpServerEnabled switching off", () => {
@@ -125,7 +169,7 @@ describe("setConfigurationMcpServerEnabled switching off", () => {
       false,
     );
 
-    expect(await switchOff(transport)).toEqual({
+    expect(await switchOff(transport, null)).toEqual({
       outcome: "saved",
       reason: null,
     });
@@ -142,7 +186,7 @@ describe("setConfigurationMcpServerEnabled switching off", () => {
       false,
     );
 
-    expect(await switchOff(transport)).toEqual({
+    expect(await switchOff(transport, null)).toEqual({
       outcome: "refused",
       reason: "revision_conflict",
     });
@@ -156,7 +200,7 @@ describe("setConfigurationMcpServerEnabled switching off", () => {
       false,
     );
 
-    expect(await switchOff(transport)).toEqual({
+    expect(await switchOff(transport, null)).toEqual({
       outcome: "saved",
       reason: null,
     });
@@ -170,10 +214,61 @@ describe("setConfigurationMcpServerEnabled switching off", () => {
       true,
     );
 
-    expect(await switchOff(transport)).toEqual({
+    expect(await switchOff(transport, null)).toEqual({
       outcome: "saved",
       reason: null,
     });
     expect(rows.size).toBe(0);
+  });
+});
+
+describe("setConfigurationMcpServerEnabled switching off with a fence", () => {
+  const FENCE: RenderedMcpServerFence = {
+    catalogueId: "github",
+    actionSnapshot: { tools: null, install: null },
+  };
+
+  it("sends the catalogue and rendered snapshot on the fenced server PATCH", async () => {
+    const { transport, requests } = fencedTransport(() => ({
+      status: 200,
+      body: MCP_SERVER_BODY,
+    }));
+
+    const result = await switchOff(transport, FENCE);
+
+    expect(result).toEqual({ outcome: "saved", reason: null });
+    const patch = requests.find((row) => row.method === "PATCH");
+    expect(patch?.body).toEqual({
+      toolToggles: { claude: { search: true } },
+      catalogueId: FENCE.catalogueId,
+      actionSnapshot: FENCE.actionSnapshot,
+    });
+    expect(requests.some((row) => row.method === "DELETE")).toBe(true);
+  });
+
+  it("does not send the item DELETE when the fenced PATCH answers revision_conflict", async () => {
+    const { transport, requests } = fencedTransport(() => ({
+      status: 409,
+      body: { code: "revision_conflict" },
+    }));
+
+    const result = await switchOff(transport, FENCE);
+
+    expect(result).toEqual({ outcome: "refused", reason: "revision_conflict" });
+    expect(requests.some((row) => row.method === "DELETE")).toBe(false);
+  });
+
+  it("sends exactly the toolToggles body, byte for byte, when switched off without a fence", async () => {
+    const { transport, requests } = fencedTransport(() => ({
+      status: 200,
+      body: MCP_SERVER_BODY,
+    }));
+
+    await switchOff(transport, null);
+
+    const patch = requests.find((row) => row.method === "PATCH");
+    expect(JSON.stringify(patch?.body)).toBe(
+      '{"toolToggles":{"claude":{"search":true}}}',
+    );
   });
 });
