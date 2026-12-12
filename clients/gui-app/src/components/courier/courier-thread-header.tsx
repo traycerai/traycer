@@ -3,7 +3,10 @@ import { ChevronRight } from "lucide-react";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { useShallow } from "zustand/react/shallow";
 import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
-import { CourierThreadEye } from "@/components/courier/courier-detailed-view-toggle";
+import {
+  CourierThreadEye,
+  THREAD_HEADER_CONTAINER,
+} from "@/components/courier/courier-detailed-view-toggle";
 import {
   hasThreadHeader,
   type TileChatOwner,
@@ -16,6 +19,7 @@ import {
   taskChatTileRef,
 } from "@/lib/bots-in-tasks/open-task-pane";
 import { displayTitle } from "@/lib/display-title";
+import { cn } from "@/lib/utils";
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
@@ -60,7 +64,10 @@ export function CourierThreadHeader(props: {
       data-testid="courier-thread-header"
       // On touch its buttons, 28px tall, get a finger-sized hit area.
       data-mobile-shell-touch-scope=""
-      className="flex min-w-0 shrink-0 items-center gap-1.5 border-b border-border px-4 py-2 text-ui-sm"
+      className={cn(
+        THREAD_HEADER_CONTAINER,
+        "flex min-w-0 shrink-0 items-center gap-1.5 border-b border-border px-4 py-2 text-ui-sm",
+      )}
     >
       <Button
         type="button"
