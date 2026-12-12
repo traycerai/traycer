@@ -3,9 +3,11 @@ import {
   isThreadUnread,
   type ThreadReadState,
 } from "@/stores/task-bots/thread-read-store";
+import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import type {
   TaskBotState,
   TaskChatRow,
+  TaskChatState,
   TaskThreadSummary,
 } from "./task-bots-model";
 import {
@@ -78,23 +80,37 @@ const NEEDS_YOU_ASK = {
   request: "a request",
 } as const;
 
-/** The bot row's second line. */
-export function botStateLine(
+/** What a bot waiting on the person asks of them: "a question". */
+export function needsYouAsk(reason: NeedsYouReason): string {
+  return NEEDS_YOU_ASK[reason];
+}
+
+/**
+ * A bot's activity on its row, in two parts: "Working" or "Waiting" while it
+ * or anything under it works, else its resting word, "Replied" or "Idle",
+ * with when. No count: the bot's chat shows its workers.
+ */
+export function botActivityParts(
   state: TaskBotState,
   bot: TaskChatRow,
   readState: ReadState,
   now: number,
-): string {
-  const { word, detail } = botStateParts(state, bot, readState, now);
-  return detail === null ? word : `${word} · ${detail}`;
+): { readonly word: string; readonly detail: string | null } {
+  if (state.activity === "working") return { word: "Working", detail: null };
+  if (state.activity === "waiting") return { word: "Waiting", detail: null };
+  return {
+    word: botReplied(readState, bot) ? "Replied" : "Idle",
+    detail: panelTimeLabel(bot.updatedAt, now),
+  };
 }
 
 /**
- * A bot's state line in its two parts: the state's word, and what follows
- * it (when, or what it asks); `null` where the word stands alone.
+ * A bot's state as the selected Tasks-list row's slot says it, in two parts:
+ * the state's word, and what follows it (when, what it asks, how many
+ * workers); `null` where the word stands alone.
  */
 export function botStateParts(
-  state: TaskBotState,
+  state: TaskChatState,
   bot: TaskChatRow,
   readState: ReadState,
   now: number,
@@ -114,20 +130,23 @@ export function botStateParts(
   };
 }
 
+/** "1 worker", "3 workers": the selected Tasks-list row's count. */
 export function agentCountWords(count: number): string {
   return `${String(count)} ${count === 1 ? "worker" : "workers"}`;
 }
 
-/** The hover card's word for a bot. */
+/**
+ * The hover card's activity word for a bot: "Working" or "Waiting", else
+ * "Idle", or "Replied" with when. Its Needs you and Failed labels follow it.
+ */
 export function botStateWord(
   state: TaskBotState,
   bot: TaskChatRow,
   readState: ReadState,
   now: number,
 ): string {
-  if (state.kind === "needs-you") return "Needs you";
-  if (state.kind === "working") return "Working";
-  if (state.kind === "failed") return "Failed";
+  if (state.activity === "working") return "Working";
+  if (state.activity === "waiting") return "Waiting";
   if (!botReplied(readState, bot)) return "Idle";
   return `Replied · ${panelTimeLabel(bot.updatedAt, now)}`;
 }

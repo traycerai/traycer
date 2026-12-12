@@ -8,11 +8,7 @@ import {
 } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Lock, Plus, Settings } from "lucide-react";
-import {
-  FailedIcon,
-  NeedsYouDot,
-  WorkingDots,
-} from "@/components/layout/tabs/side-strip/task-list-row";
+import { WorkingDots } from "@/components/layout/tabs/side-strip/task-list-row";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
 import {
@@ -68,6 +64,7 @@ import {
 } from "@/stores/task-bots/thread-read-store";
 import type {
   ArchivedTaskBot,
+  TaskBotState,
   TaskBotSummary,
   TaskChatRow,
   TaskThreadSummary,
@@ -77,7 +74,7 @@ import {
   TaskBotsSearchResults,
 } from "./task-panel-bots-search";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
-import { openBotAgents, openBotTab } from "./task-panel-open";
+import { openBotTab } from "./task-panel-open";
 import {
   PanelEmpty,
   PanelGroupHeading,
@@ -86,7 +83,8 @@ import {
   PanelNeedsYouDot,
 } from "./task-panel-parts";
 import {
-  botStateLine,
+  botActivityParts,
+  needsYouAsk,
   inMyThreads,
   threadUnread,
   newestStartedFirst,
@@ -94,6 +92,7 @@ import {
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
 import { stopRowDrag, useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
 import { TeammateBotRow, TeammateBotRows } from "./task-panel-teammate-rows";
+import { BotStateMarks } from "./bot-state-marks";
 import { BotsListFilter } from "./task-panel-bots-filter";
 import {
   useArchivedTaskBots,
@@ -524,8 +523,8 @@ function ArchivedBotRow(props: {
       }
     },
   });
+  // Its threads, which Restore brings back; never a count of its workers.
   const threads = bot.threadIds.length;
-  const agents = bot.agents.length;
   return (
     <div
       data-testid="task-panel-archived-bot-row"
@@ -542,12 +541,7 @@ function ArchivedBotRow(props: {
           {displayTitle(bot.chat.title, "bot")}
         </span>
         <span className="truncate text-ui-xs text-muted-foreground">
-          {[
-            threads === 1 ? "1 thread" : `${String(threads)} threads`,
-            ...(agents === 0
-              ? []
-              : [agents === 1 ? "1 worker" : `${String(agents)} workers`]),
-          ].join(", ")}
+          {threads === 1 ? "1 thread" : `${String(threads)} threads`}
         </span>
       </div>
       {canRestore ? (
@@ -613,7 +607,13 @@ function TaskBotBlock(props: {
   const startsThreads = botStartsThreads(bot.chat.hostId, props.sessionHostId);
   // With no hover in the phone's drawer, the gear and + are always drawn.
   const revealed = useTaskPanelDrawerClose() !== null;
-  const line = botStateLine(bot.state, bot.chat, readState, now);
+  const { word, detail } = botActivityParts(
+    bot.state,
+    bot.chat,
+    readState,
+    now,
+  );
+  const activity = detail === null ? word : `${word} · ${detail}`;
   const threadInFront = useInFrontOnCanvas(
     threads.map((thread) => thread.chat.id),
   );
@@ -634,7 +634,7 @@ function TaskBotBlock(props: {
           sessionHostId={props.sessionHostId}
           bot={bot}
           filled={botRowFilled}
-          line={line}
+          activity={activity}
           startsThreads={startsThreads}
           revealed={revealed}
         />
@@ -672,8 +672,8 @@ function TaskBotBlock(props: {
  * Every other control comes after the name and is positioned, so it paints
  * above that overlay and keeps its own press.
  *
- * The row drags to a message box to mention the bot. The gear, the + and the
- * state link keep their press from starting it.
+ * The row drags to a message box to mention the bot. The gear and the + keep
+ * their press from starting it.
  *
  * While the task's chats are updated, a bot that carries a reason says so in
  * its state line, working or not. One set aside does not open: its name is no
@@ -686,11 +686,12 @@ function TaskBotRow(props: {
   readonly bot: TaskBotSummary;
   /** Whether the row draws the in-front fill itself, outside a filled block. */
   readonly filled: boolean;
-  readonly line: string;
+  /** The words of what the bot is doing, or of its rest. */
+  readonly activity: string;
   readonly startsThreads: boolean;
   readonly revealed: boolean;
 }): ReactNode {
-  const { epicId, bot, line, startsThreads, revealed } = props;
+  const { epicId, bot, activity, startsThreads, revealed } = props;
   const title = displayTitle(bot.chat.title, "bot");
   const powers = useChatRowPowers(bot.chat.id, bot.chat.hostId);
   // A set-aside row offers Report and nothing else, so it is always shown.
@@ -748,6 +749,9 @@ function TaskBotRow(props: {
           ) : (
             <button
               type="button"
+              // Its overlay covers the row, so the row's hover is this
+              // button's: what the bot asks shows here, over the label too.
+              title={needsYouTitle(bot.state, powers)}
               className={cn(
                 "min-w-0 truncate text-start text-ui-sm text-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
                 cursorClass,
@@ -760,13 +764,7 @@ function TaskBotRow(props: {
             </button>
           )}
         </div>
-        <TaskBotRowLine
-          epicId={epicId}
-          sessionHostId={props.sessionHostId}
-          bot={bot}
-          line={line}
-          powers={powers}
-        />
+        <TaskBotRowLine bot={bot} activity={activity} powers={powers} />
       </div>
       {/* Shown by opacity, never by display: the dialog the gear opens
             gives focus back to the gear on close, which a hidden gear cannot
@@ -1005,58 +1003,33 @@ const THREAD_ROW_CLASS =
 
 /**
  * A bot row's second line: why it is read-only or set aside while the task's
- * chats are updated, which a bot still working says too (and a set-aside one
- * opens nothing from), else the link to its working agents while it works,
- * else its state.
+ * chats are updated, which a bot still working says too, else its marks:
+ * what it is doing, then Needs you and Failed where they hold. Plain text,
+ * so a press anywhere on it opens the bot as the row does.
  */
 function TaskBotRowLine(props: {
-  readonly epicId: string;
-  readonly sessionHostId: string;
   readonly bot: TaskBotSummary;
-  readonly line: string;
+  readonly activity: string;
   readonly powers: ChatPowers;
 }): ReactNode {
-  const { epicId, bot, line, powers } = props;
+  const { bot, powers } = props;
   if (powers !== "full") return <ChatPowersLine powers={powers} />;
-  if (bot.state.kind === "working") {
-    // A bot working alone has no workers to list: the press just opens it.
-    const action = bot.state.agents === 0 ? "Open bot" : "Show these workers";
-    return (
-      <TooltipWrapper
-        label={action}
-        side="top"
-        sideOffset={undefined}
-        align={undefined}
-      >
-        <button
-          type="button"
-          aria-label={`${line}: ${action.toLowerCase()}`}
-          className="relative -mx-1 flex w-fit max-w-full min-w-0 items-center gap-1.5 truncate rounded-sm px-1 text-start text-ui-xs text-muted-foreground outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-          onPointerDown={stopRowDrag}
-          onClick={() => {
-            openBotAgents(epicId, bot.chat, props.sessionHostId);
-          }}
-        >
-          <WorkingDots />
-          <span className="truncate">{line}</span>
-        </button>
-      </TooltipWrapper>
-    );
-  }
   return (
-    <span
-      className={cn(
-        "flex min-w-0 items-center gap-1.5 truncate text-ui-xs",
-        bot.state.kind === "needs-you" && "text-warning-foreground",
-        bot.state.kind === "failed" && "text-destructive",
-        bot.state.kind === "idle" && "text-muted-foreground",
-      )}
-    >
-      {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
-      {bot.state.kind === "failed" ? <FailedIcon /> : null}
-      <span className="truncate">{line}</span>
-    </span>
+    <BotStateMarks
+      state={bot.state}
+      activity={props.activity}
+      className={undefined}
+    />
   );
+}
+
+/** What a bot asks of the person, as its row's hover title; none otherwise. */
+function needsYouTitle(
+  state: TaskBotState,
+  powers: ChatPowers,
+): string | undefined {
+  if (powers !== "full" || state.needsYou === null) return undefined;
+  return `Needs you: ${needsYouAsk(state.needsYou)}`;
 }
 
 /** Why a bot's row is read-only or set aside, in place of its state line. */

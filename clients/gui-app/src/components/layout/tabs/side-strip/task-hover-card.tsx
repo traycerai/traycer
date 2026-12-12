@@ -12,7 +12,7 @@ import { useStore } from "zustand";
 import { TaskCardStatus } from "./task-card-status";
 import type { TaskListBadgeColor } from "./task-list-grouping";
 import { useTaskListInDrawer } from "./task-list-in-drawer";
-import { FailedIcon, NeedsYouDot, WorkingDots } from "./task-list-row";
+import { BotStateMarks } from "@/components/task-bots/task-panel/bot-state-marks";
 import type { SideTabRowClose } from "./side-tab-row";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { FactoryBadge } from "@/components/task-bots/factory-badge";
@@ -25,6 +25,7 @@ import {
   summarizeTaskBots,
   taskChatRowOf,
   threadsOf,
+  type TaskBotState,
   type TaskBotSummary,
   type TaskChatRow,
 } from "@/components/task-bots/task-panel/task-bots-model";
@@ -77,7 +78,17 @@ import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
 /** The most bots the card lists before "N more bots". */
 const CARD_BOT_LIMIT = 4;
 
-const STATE_RANK = { "needs-you": 0, working: 1, failed: 2, idle: 3 } as const;
+/**
+ * How urgent a bot is, for choosing the card's bots when there are more than
+ * it lists: the first of needs you, failed, working, waiting, else resting.
+ */
+function urgencyRank(state: TaskBotState): number {
+  if (state.needsYou !== null) return 0;
+  if (state.failed) return 1;
+  if (state.activity === "working") return 2;
+  if (state.activity === "waiting") return 3;
+  return 4;
+}
 
 interface TaskCardTask {
   readonly id: string;
@@ -356,10 +367,7 @@ function cardBotsShown(
 ): ReadonlyArray<TaskBotSummary> {
   if (bots.length <= CARD_BOT_LIMIT) return bots;
   return [...bots]
-    .sort(
-      (left, right) =>
-        STATE_RANK[left.state.kind] - STATE_RANK[right.state.kind],
-    )
+    .sort((left, right) => urgencyRank(left.state) - urgencyRank(right.state))
     .slice(0, CARD_BOT_LIMIT);
 }
 
@@ -581,20 +589,11 @@ function CardBotRow(props: {
             <span className="truncate">{props.reason}</span>
           </span>
         ) : (
-          <span
-            className={cn(
-              "flex shrink-0 items-center gap-1.5 text-ui-xs",
-              bot.state.kind === "needs-you" && "text-warning-foreground",
-              bot.state.kind === "failed" && "text-destructive",
-              (bot.state.kind === "working" || bot.state.kind === "idle") &&
-                "text-muted-foreground",
-            )}
-          >
-            {bot.state.kind === "needs-you" ? <NeedsYouDot /> : null}
-            {bot.state.kind === "working" ? <WorkingDots /> : null}
-            {bot.state.kind === "failed" ? <FailedIcon /> : null}
-            {props.word}
-          </span>
+          <BotStateMarks
+            state={bot.state}
+            activity={props.word}
+            className="shrink-0"
+          />
         )}
       </button>
       {props.startsThreads ? (
