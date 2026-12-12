@@ -53,7 +53,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
   const token = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
   const splitsPair = (text, index) => index > 0 && index < text.length && text.charCodeAt(index - 1) >= 0xd800 && text.charCodeAt(index - 1) <= 0xdbff && text.charCodeAt(index) >= 0xdc00 && text.charCodeAt(index) <= 0xdfff;
   const documentToken = token();
-  let target = null, targetToken = null, mode = "keys", previous = "", running = false, animation = 0, sampleSeq = 0;
+  let target = null, targetToken = null, mode = "keys", privateFocus = false, previous = "", running = false, animation = 0, sampleSeq = 0;
   let composingStart = null, composingEnd = null;
   const attribute = (element, name) => element.getAttribute(name);
   const booleanAttribute = (element, name) => {
@@ -66,18 +66,21 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     const autocomplete = (attribute(element, "autocomplete") || "").toLowerCase().split(/\\s+/);
     if (autocomplete.some((value) => value.startsWith("cc-") || ["one-time-code", "current-password", "new-password"].includes(value))) return "keys";
     if (element.maxLength === 1 || element.ownerDocument.defaultView.getComputedStyle(element).webkitTextSecurity !== "none") return "keys";
+    if (element.isContentEditable && [...element.querySelectorAll("*")].some((child) => child.ownerDocument.defaultView.getComputedStyle(child).webkitTextSecurity !== "none")) return "keys";
     return (tag === "textarea" || element.isContentEditable || (tag === "input" && ["text", "search", "url", "tel"].includes(type))) ? "mirrored" : "keys";
   };
   const active = () => {
     let root = document, element = root.activeElement, x = 0, y = 0, scaleX = 1, scaleY = 1;
     while (element) {
       if (element.shadowRoot && element.shadowRoot.activeElement) {
+        if (running) scan(element.shadowRoot);
         root = element.shadowRoot;
         element = root.activeElement;
         continue;
       }
       if (element.localName === "iframe" || element.localName === "frame") {
         try {
+          if (running) connectFrame(element);
           const child = element.contentDocument;
           if (!child || !child.activeElement) break;
           const bounds = element.getBoundingClientRect();
@@ -96,17 +99,160 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     }
     return { element, x, y, scaleX, scaleY };
   };
-  const editable = (element) => element && !element.disabled && !element.readOnly && (element.localName === "input" || element.localName === "textarea" || element.isContentEditable);
-  const opaque = (element) => element && (element.localName === "iframe" || element.localName === "frame" || element.localName === "canvas" || element.localName.includes("-") || (element.localName === "div" && element.tabIndex >= 0));
-  const watched = new WeakSet();
-  const watch = (doc) => {
+  const editable = (element) => element && !element.disabled && !element.readOnly && ((element.localName === "input" && !["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"].includes(element.type)) || element.localName === "textarea" || element.isContentEditable);
+  const opaque = (element) => {
+    if (!element) return false;
+    const role = (attribute(element, "role") || "").toLowerCase().trim().split(/\\s+/)[0];
+    if (["button", "checkbox", "radio", "switch", "slider", "scrollbar", "progressbar", "menu", "menubar", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "link", "option", "treeitem", "tree", "listbox", "grid", "gridcell", "row", "columnheader", "rowheader", "separator"].includes(role)) return false;
+    if (element.localName === "iframe" || element.localName === "frame" || element.localName === "canvas" || element.localName.includes("-")) return true;
+    const host = ["article", "aside", "blockquote", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span"].includes(element.localName);
+    return host && (!element.hasAttribute("tabindex") || ["textbox", "searchbox", "combobox"].includes(role));
+  };
+  const blockTags = ["address", "article", "aside", "blockquote", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "li", "main", "nav", "ol", "p", "pre", "section", "ul"];
+  const inlineTags = ["a", "b", "code", "em", "i", "mark", "s", "small", "span", "strong", "sub", "sup", "u"];
+  const richTags = new Set([...inlineTags, ...blockTags, "br"]);
+  const mappableContent = (element) => {
+    for (const child of element.querySelectorAll("*")) {
+      if (!richTags.has(child.localName) || child.getAttribute("contenteditable")?.toLowerCase() === "false") return false;
+      const display = child.ownerDocument.defaultView.getComputedStyle(child).display;
+      if (display && !["inline", "contents", "block", "list-item"].includes(display)) return false;
+    }
+    return true;
+  };
+  // One linear representation supplies both snapshots and DOM selection points.
+  const contentMap = (element) => {
+    const segments = [];
+    const ignored = new WeakSet();
+    let text = "", ambiguousWhitespace = false;
+    const point = (node, end) => {
+      if (node.nodeType === 3) return [node, end ? node.data.length : 0];
+      const last = node.lastChild;
+      const placeholder = last?.nodeType === 1 && last.localName === "br" && (last.classList.contains("ProseMirror-trailingBreak") || (node.childNodes.length === 1 && block(node)));
+      return [node, end ? node.childNodes.length - (placeholder ? 1 : 0) : 0];
+    };
+    const block = (node) => {
+      if (!node || node.nodeType !== 1) return false;
+      const display = node.ownerDocument.defaultView.getComputedStyle(node).display;
+      return display === "block" || display === "list-item" || (!display && blockTags.includes(node.localName));
+    };
+    const append = (value, before, after, node) => {
+      if (!value.length) return;
+      const from = text.length;
+      text += value;
+      segments.push({ from, to: text.length, before, after, node });
+    };
+    const walk = (parent) => {
+      const children = parent.childNodes;
+      const whitespace = (node) => node?.nodeType === 3 && /^[\\t\\n\\f\\r ]+$/.test(node.data);
+      const whiteSpace = parent.ownerDocument.defaultView.getComputedStyle(parent).whiteSpace;
+      const collapses = !whiteSpace || whiteSpace === "normal" || whiteSpace === "nowrap";
+      const preserves = ["pre", "pre-wrap", "break-spaces"].includes(whiteSpace);
+      const following = new Array(children.length);
+      let next = null;
+      for (let index = children.length - 1; index >= 0; index--) {
+        following[index] = next;
+        const child = children[index];
+        if ((child.nodeType === 1 || child.nodeType === 3) && !whitespace(child)) next = child;
+      }
+      let previous = null;
+      for (let index = 0; index < children.length; index++) {
+        const child = children[index];
+        if (child.nodeType !== 1 && child.nodeType !== 3) continue;
+        if (collapses && whitespace(child) && (block(previous) || block(following[index]))) { ignored.add(child); continue; }
+        if (collapses && child.nodeType === 3 && /[\\t\\n\\f\\r]| {2,}/.test(child.data)) ambiguousWhitespace = true;
+        if (!collapses && !preserves && child.nodeType === 3 && /[\\t\\n\\f\\r ]/.test(child.data)) ambiguousWhitespace = true;
+        if (previous && (block(previous) || block(child))) append("\\n", point(previous, true), point(child, false), null);
+        if (child.nodeType === 3) append(child.data, point(child, false), point(child, true), child);
+        else if (child.nodeType === 1 && child.localName === "br") {
+          if (!child.classList.contains("ProseMirror-trailingBreak") && !(children.length === 1 && block(parent))) append("\\n", [parent, index], [parent, index + 1], null);
+        } else if (child.nodeType === 1) walk(child);
+        previous = child;
+      }
+    };
+    walk(element);
+    const offsetOf = (node, offset) => {
+      if (ignored.has(node)) return null;
+      const probe = element.ownerDocument.createRange();
+      probe.setStart(node, offset); probe.collapse(true);
+      for (const segment of segments) {
+        if (segment.node === node) return segment.from + Math.min(offset, segment.to - segment.from);
+        if (probe.comparePoint(segment.before[0], segment.before[1]) > 0) return segment.from;
+        const comparison = probe.comparePoint(segment.after[0], segment.after[1]);
+        if (comparison > 0) return segment.from;
+        if (comparison === 0) return segment.to;
+      }
+      return text.length;
+    };
+    const locate = (offset) => {
+      for (let index = 0; index < segments.length; index++) {
+        const segment = segments[index];
+        if (offset < segment.to) return segment.node ? [segment.node, offset - segment.from] : segment.before;
+        if (offset === segment.to) {
+          const next = segments[index + 1];
+          return next && !next.node && next.from === offset ? next.before : segment.after;
+        }
+      }
+      if (!segments.length) {
+        let empty = element;
+        while (empty.childNodes.length === 1 && empty.firstChild.nodeType === 1 && empty.firstChild.localName !== "br") empty = empty.firstChild;
+        return [empty, 0];
+      }
+      return [element, element.childNodes.length];
+    };
+    return { text, offsetOf, locate, ambiguousWhitespace };
+  };
+  const contentSelection = (element) => {
+    const selection = element.ownerDocument.getSelection();
+    return selection && selection.rangeCount && element.contains(selection.anchorNode) && element.contains(selection.focusNode) ? selection : null;
+  };
+  const watched = new WeakSet(), uncertainDocs = new WeakSet(), watchedRoots = new WeakSet();
+  let scanned = new WeakSet();
+  function connectFrame(frame) {
+    try {
+      const child = frame.contentDocument;
+      if (!child || scanned.has(child)) return;
+      watch(child);
+      const activeElement = child.activeElement;
+      if (activeElement && activeElement !== child.body && activeElement !== child.documentElement) uncertainDocs.add(child);
+      scan(child);
+    } catch { /* Cross-origin frames remain keys-only. */ }
+  }
+  function frameLoaded(event) {
+    if (!running) return;
+    const frame = event.target;
+    if (frame && (frame.localName === "iframe" || frame.localName === "frame")) connectFrame(frame);
+  }
+  function scan(root) {
+    if (!running || scanned.has(root)) return;
+    scanned.add(root);
+    if (root.nodeType !== 9 && !watchedRoots.has(root)) {
+      watchedRoots.add(root);
+      root.addEventListener("load", frameLoaded, true);
+    }
+    for (const element of root.querySelectorAll("*")) {
+      if (element.shadowRoot) scan(element.shadowRoot);
+      if (element.localName === "iframe" || element.localName === "frame") connectFrame(element);
+    }
+  }
+  function watch(doc) {
     if (watched.has(doc)) return;
     watched.add(doc);
-    doc.addEventListener("focusout", (event) => { if (!running && event.composedPath()[0] === target) { target = null; targetToken = null; composingStart = composingEnd = null; } }, true);
+    doc.addEventListener("load", frameLoaded, true);
+    doc.addEventListener("focusout", (event) => { if (target && event.composedPath().includes(target)) { target = null; targetToken = null; composingStart = composingEnd = null; } }, true);
+    doc.addEventListener("focusin", (event) => {
+      if (!running) return;
+      const element = event.composedPath()[0];
+      if (element && (element.localName === "iframe" || element.localName === "frame")) connectFrame(element);
+      uncertainDocs.delete(doc);
+      if (!element || !editable(element) || classify(element) !== "keys") return;
+      if (target !== element) { target = element; targetToken = token(); composingStart = composingEnd = null; }
+      mode = "keys"; privateFocus = true;
+      watch(element.ownerDocument);
+    }, true);
     doc.addEventListener("compositionstart", () => { if (!running) { composingStart = composingEnd = null; return; } const sample = read(false); composingStart = sample.selectionStart; composingEnd = sample.selectionEnd; }, true);
     doc.addEventListener("compositionupdate", (event) => { if (composingStart !== null) composingEnd = composingStart + event.data.length; }, true);
     doc.addEventListener("compositionend", () => { composingStart = composingEnd = null; }, true);
-  };
+  }
   const read = (emitted = true) => {
     const focus = active();
     const element = editable(focus.element) || opaque(focus.element) ? focus.element : null;
@@ -115,19 +261,24 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       target = element;
       targetToken = element ? token() : null;
       mode = element ? classify(element) : "keys";
+      privateFocus = !!element && mode === "keys";
       composingStart = composingEnd = null;
     }
-    if (element && (!editable(element) || classify(element) === "keys")) mode = "keys";
+    if (element) {
+      const classification = editable(element) ? classify(element) : "keys";
+      if (classification === "keys" || uncertainDocs.has(element.ownerDocument)) privateFocus = true;
+      mode = privateFocus ? "keys" : classification;
+    }
     let text = "", start = 0, end = 0, windowStart = 0;
     if (element && mode === "mirrored") {
       if (element.isContentEditable) {
-        text = element.textContent || "";
-        const selection = element.ownerDocument.getSelection();
-        if (selection && selection.rangeCount && element.contains(selection.anchorNode) && element.contains(selection.focusNode)) {
-          const range = selection.getRangeAt(0), before = range.cloneRange();
-          before.selectNodeContents(element); before.setEnd(range.startContainer, range.startOffset);
-          start = before.toString().length; end = start + range.toString().length;
-        }
+        const selection = contentSelection(element);
+        if (mappableContent(element) && selection) {
+          const map = contentMap(element), range = selection.getRangeAt(0);
+          const from = map.offsetOf(range.startContainer, range.startOffset), to = map.offsetOf(range.endContainer, range.endOffset);
+          if (map.ambiguousWhitespace || from === null || to === null) { mode = "keys"; composingStart = composingEnd = null; }
+          else { text = map.text; start = from; end = to; }
+        } else { mode = "keys"; composingStart = composingEnd = null; }
       } else {
         text = element.value;
         start = element.selectionStart ?? 0; end = element.selectionEnd ?? start;
@@ -165,7 +316,8 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     animation = requestAnimationFrame(tick);
   };
   const select = (element, from, to) => {
-    const value = element.isContentEditable ? (element.textContent || "") : element.value;
+    const map = element.isContentEditable ? contentMap(element) : null;
+    const value = map ? map.text : element.value;
     const length = value.length;
     from = Math.max(0, Math.min(length, from));
     to = Math.max(from, Math.min(length, to));
@@ -173,16 +325,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     if (splitsPair(value, to)) to -= 1;
     if (element.isContentEditable) {
       const doc = element.ownerDocument;
-      const locate = (offset) => {
-        const walker = doc.createTreeWalker(element, 4);
-        let node;
-        while ((node = walker.nextNode())) {
-          if (offset <= node.data.length) return [node, offset];
-          offset -= node.data.length;
-        }
-        return [element, element.childNodes.length];
-      };
-      const [startNode, startOffset] = locate(from), [endNode, endOffset] = locate(to);
+      const [startNode, startOffset] = map.locate(from), [endNode, endOffset] = map.locate(to);
       const range = doc.createRange();
       range.setStart(startNode, startOffset); range.setEnd(endNode, endOffset);
       const selection = doc.getSelection();
@@ -198,25 +341,24 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     if (sample.documentToken !== input.documentToken || sample.targetToken !== input.targetToken || sample.mode !== "mirrored" || !target) return false;
     return select(target, input.selectionStart, input.selectionEnd);
   };
-  const matches = (identity) => documentToken === identity.documentToken && targetToken === identity.targetToken && target !== null && active().element === target && mode === "mirrored";
+  const matches = (identity) => documentToken === identity.documentToken && targetToken === identity.targetToken && target !== null && active().element === target && mode === "mirrored" && editable(target) && classify(target) === "mirrored" && (!target.isContentEditable || (mappableContent(target) && !!contentSelection(target)));
   const prepareEdit = (edit) => {
     const sample = read(false);
-    if (sample.documentToken !== edit.documentToken || sample.targetToken !== edit.targetToken || sample.mode !== "mirrored" || !target) return null;
-    if (edit.replaceComposing && composingStart !== null) return { deleteSelection: false };
-    const value = target.isContentEditable ? (target.textContent || "") : target.value;
+    if (sample.documentToken !== edit.documentToken || sample.targetToken !== edit.targetToken || sample.mode !== "mirrored" || !target) return false;
+    if (edit.replaceComposing && composingStart !== null) return true;
+    const value = target.isContentEditable ? contentMap(target).text : target.value;
     const length = value.length;
     const end = Math.min(length, sample.selectionEnd);
     let from = Math.max(0, end - edit.deleteBefore);
     let to = Math.min(length, end + edit.deleteAfter);
     if (from === to && splitsPair(value, from)) { from -= 1; to = from; }
     else { if (splitsPair(value, from)) from -= 1; if (splitsPair(value, to)) to += 1; }
-    if (!select(target, from, to)) return null;
-    return { deleteSelection: from !== to };
+    return select(target, from, to);
   };
   watch(document);
   globalThis.traycerFieldReader = {
     read, prepareEdit, setSelection, matches,
-    start() { if (!running) { running = true; previous = ""; tick(); } },
+    start() { if (!running) { running = true; previous = ""; scanned = new WeakSet(); scan(document); tick(); } },
     stop() { running = false; cancelAnimationFrame(animation); previous = ""; },
   };
 })();`;

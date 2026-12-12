@@ -18,7 +18,7 @@ type FieldReader = {
     readonly deleteBefore: number;
     readonly deleteAfter: number;
     readonly replaceComposing: boolean;
-  }) => { readonly deleteSelection: boolean } | null;
+  }) => boolean;
   readonly setSelection: (input: {
     readonly documentToken: string;
     readonly targetToken: string;
@@ -268,7 +268,7 @@ describe("injected browser field reader", () => {
         deleteAfter: 1,
         replaceComposing: false,
       }),
-    ).toEqual({ deleteSelection: true });
+    ).toBe(true);
     const selectionStart = field.selectionStart;
     const selectionEnd = field.selectionEnd;
     if (selectionStart === null || selectionEnd === null) {
@@ -310,6 +310,211 @@ describe("injected browser field reader", () => {
     field.focus();
 
     expect(read(window)).toMatchObject({ mode: "keys", text: "" });
+    window.close();
+  });
+
+  it.each([
+    {
+      name: "password classification",
+      markup: '<input id="entry" type="password" value="private">',
+      expectedText: "private",
+      reveal: (field: HTMLInputElement) => {
+        field.type = "text";
+      },
+    },
+    {
+      name: "one-time-code classification",
+      markup:
+        '<input id="entry" type="text" autocomplete="one-time-code" value="123456">',
+      expectedText: "123456",
+      reveal: (field: HTMLInputElement) => {
+        field.removeAttribute("autocomplete");
+      },
+    },
+  ])(
+    "keeps $name in keys mode until refocus",
+    ({ markup, reveal, expectedText }) => {
+      const window = page(markup);
+      installReader(window);
+      const field = window.document.querySelector<HTMLInputElement>("#entry");
+      if (field === null) throw new Error("missing sensitive field");
+      const reader = fieldReader(window);
+      field.focus();
+      const privateSample = reader.read();
+      expect(privateSample).toMatchObject({ mode: "keys", text: "" });
+      reveal(field);
+      expect(reader.read()).toMatchObject({ mode: "keys", text: "" });
+
+      field.blur();
+      field.focus();
+      expect(reader.read()).toMatchObject({
+        mode: "mirrored",
+        text: expectedText,
+      });
+      window.close();
+    },
+  );
+
+  it("keeps a masked contenteditable descendant private until the editor is refocused", () => {
+    const window = page(
+      '<div id="editor" contenteditable="true" tabindex="0">public <span id="masked" style="-webkit-text-security: disc">private</span></div>',
+    );
+    installReader(window);
+    const editor = window.document.querySelector<HTMLElement>("#editor");
+    const masked = window.document.querySelector<HTMLElement>("#masked");
+    const publicText = editor?.firstChild;
+    if (
+      editor === null ||
+      masked === null ||
+      publicText?.nodeType !== window.Node.TEXT_NODE
+    ) {
+      throw new Error("missing masked contenteditable fixture");
+    }
+    editor.focus();
+    const selection = window.document.getSelection();
+    if (selection === null) throw new Error("document has no selection");
+    const initialRange = window.document.createRange();
+    initialRange.setStart(publicText, 0);
+    initialRange.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(initialRange);
+    const reader = fieldReader(window);
+    const privateSample = reader.read();
+    expect(privateSample).toMatchObject({ mode: "keys", text: "" });
+    expect(privateSample.targetToken).not.toBeNull();
+
+    masked.removeAttribute("style");
+    expect(reader.read()).toMatchObject({ mode: "keys", text: "" });
+
+    editor.blur();
+    editor.focus();
+    const refocusedRange = window.document.createRange();
+    refocusedRange.setStart(publicText, 0);
+    refocusedRange.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(refocusedRange);
+    expect(reader.read()).toMatchObject({
+      mode: "mirrored",
+      inputType: "contenteditable",
+      text: "public private",
+    });
+    window.close();
+  });
+
+  it("keeps a focused password private when it becomes text before the next RAF", () => {
+    const window = page('<input id="entry" type="password" value="secret">');
+    const { frame, reports } = installReader(window);
+    const field = window.document.querySelector<HTMLInputElement>("#entry");
+    if (field === null) throw new Error("missing password field");
+    const reader = fieldReader(window);
+    reader.start();
+
+    field.focus();
+    field.type = "text";
+    frame();
+
+    expect(reports.at(-1)).toMatchObject({
+      mode: "keys",
+      inputType: "text",
+      text: "",
+    });
+    expect(JSON.stringify(reports)).not.toContain("secret");
+    reader.stop();
+    window.close();
+  });
+
+  it("keeps an already-focused field in a same-origin frame keys-only when observation starts", () => {
+    const window = page("<iframe></iframe>");
+    const frame = window.document.querySelector<HTMLIFrameElement>("iframe");
+    if (frame === null || frame.contentDocument === null) {
+      throw new Error("missing same-origin frame document");
+    }
+    const field = frame.contentDocument.createElement("input");
+    field.value = "preexisting frame secret";
+    frame.contentDocument.body.appendChild(field);
+    field.focus();
+
+    const { frame: tick, reports } = installReader(window);
+    const reader = fieldReader(window);
+    reader.start();
+    tick();
+
+    expect(reports.at(-1)).toMatchObject({
+      mode: "keys",
+      inputType: "text",
+      text: "",
+    });
+    expect(JSON.stringify(reports)).not.toContain("preexisting frame secret");
+    reader.stop();
+    window.close();
+  });
+
+  it("latches password focus in an already-watched child before it changes to text", () => {
+    const window = page("<iframe></iframe>");
+    const frame = window.document.querySelector<HTMLIFrameElement>("iframe");
+    if (frame === null || frame.contentDocument === null) {
+      throw new Error("missing same-origin frame document");
+    }
+    const field = frame.contentDocument.createElement("input");
+    field.type = "password";
+    field.value = "focused child secret";
+    frame.contentDocument.body.appendChild(field);
+
+    const { frame: tick, reports } = installReader(window);
+    const reader = fieldReader(window);
+    reader.start();
+    field.focus();
+    field.type = "text";
+    tick();
+
+    expect(reports.at(-1)).toMatchObject({
+      mode: "keys",
+      inputType: "text",
+      text: "",
+    });
+    expect(JSON.stringify(reports)).not.toContain("focused child secret");
+    reader.stop();
+    window.close();
+  });
+
+  it("keeps a dynamically discovered child private until a later observed focus boundary", () => {
+    const window = page("");
+    const { frame: tick, reports } = installReader(window);
+    const reader = fieldReader(window);
+    reader.start();
+
+    const frame = window.document.createElement("iframe");
+    window.document.body.appendChild(frame);
+    const child = frame.contentDocument;
+    if (child === null || frame.contentWindow === null) {
+      throw new Error("missing dynamically created child document");
+    }
+    useBrowserTextSecurityDefault(frame.contentWindow);
+    const field = child.createElement("input");
+    field.type = "password";
+    field.value = "dynamic frame secret";
+    child.body.appendChild(field);
+    field.focus();
+    field.type = "text";
+    frame.dispatchEvent(new window.Event("load"));
+
+    tick();
+    expect(reports.at(-1)).toMatchObject({
+      mode: "keys",
+      inputType: "text",
+      text: "",
+    });
+    expect(JSON.stringify(reports)).not.toContain("dynamic frame secret");
+
+    field.blur();
+    field.focus();
+    tick();
+    expect(reports.at(-1)).toMatchObject({
+      mode: "mirrored",
+      inputType: "text",
+      text: "dynamic frame secret",
+    });
+    reader.stop();
     window.close();
   });
 
@@ -356,18 +561,98 @@ describe("injected browser field reader", () => {
     window.close();
   });
 
-  it("reports a focused closed-shadow div in keys mode without exposing its text", () => {
-    const window = page('<div id="host" tabindex="0">private host text</div>');
+  it.each(["div", "span"] as const)(
+    "reports a focused closed-shadow input through a non-tabbable %s without exposing text",
+    (tagName) => {
+      const window = page(
+        `<${tagName} id="host">private host text</${tagName}>`,
+      );
+      installReader(window);
+      const host = window.document.querySelector<HTMLElement>("#host");
+      if (host === null) throw new Error("missing shadow host");
+      const shadow = host.attachShadow({ mode: "closed" });
+      const field = shadow.appendChild(window.document.createElement("input"));
+      field.value = "closed shadow secret";
+      field.focus();
+
+      expect(window.document.activeElement).toBe(host);
+      expect(shadow.activeElement).toBe(field);
+      const snapshot = read(window);
+      expect(snapshot).toMatchObject({ mode: "keys", text: "" });
+      expect(snapshot.targetToken).not.toBeNull();
+      window.close();
+    },
+  );
+
+  it.each([
+    { name: "button", markup: '<button id="control">Submit</button>' },
+    { name: "checkbox", markup: '<input id="control" type="checkbox">' },
+    { name: "radio", markup: '<input id="control" type="radio">' },
+    {
+      name: "span button role",
+      markup: '<span id="control" tabindex="0" role="button">Run</span>',
+    },
+  ])(
+    "does not treat body blur or a focused $name as a keyboard target",
+    ({ markup }) => {
+      const window = page(markup);
+      installReader(window);
+      const control = window.document.querySelector<HTMLElement>("#control");
+      if (control === null) throw new Error("missing non-editable control");
+      control.focus();
+
+      expect(window.document.activeElement).toBe(control);
+      expect(read(window)).toMatchObject({
+        targetToken: null,
+        mode: "keys",
+        text: "",
+      });
+      control.blur();
+      window.document.body.focus();
+      expect(read(window)).toMatchObject({
+        targetToken: null,
+        mode: "keys",
+        text: "",
+      });
+      window.close();
+    },
+  );
+
+  it.each(["div", "span"] as const)(
+    "does not target an unannotated tabindex=%s host",
+    (tagName) => {
+      const window = page(
+        `<${tagName} id="host" tabindex="0">label</${tagName}>`,
+      );
+      installReader(window);
+      const host = window.document.querySelector<HTMLElement>("#host");
+      if (host === null) throw new Error("missing focusable host");
+      host.focus();
+
+      expect(window.document.activeElement).toBe(host);
+      expect(read(window)).toMatchObject({
+        targetToken: null,
+        mode: "keys",
+        text: "",
+      });
+      window.close();
+    },
+  );
+
+  it("keeps an explicitly annotated tabindex textbox target keys-only", () => {
+    const window = page(
+      '<div id="host" tabindex="0" role="textbox">private field text</div>',
+    );
     installReader(window);
     const host = window.document.querySelector<HTMLElement>("#host");
-    if (host === null) throw new Error("missing shadow host");
-    const shadow = host.attachShadow({ mode: "closed" });
-    const field = shadow.appendChild(window.document.createElement("input"));
-    field.value = "closed shadow secret";
-    field.focus();
+    if (host === null) throw new Error("missing textbox host");
+    host.focus();
 
-    expect(window.document.activeElement).toBe(host);
-    expect(read(window)).toMatchObject({ mode: "keys", text: "" });
+    expect(read(window)).toMatchObject({
+      targetToken: expect.any(String),
+      mode: "keys",
+      text: "",
+    });
     window.close();
   });
 
@@ -393,12 +678,10 @@ describe("injected browser field reader", () => {
         ...edit,
         targetToken: "stale-target",
       }),
-    ).toBeNull();
+    ).toBe(false);
 
     field.setSelectionRange(2, 4);
-    expect(fieldReader(window).prepareEdit(edit)).toEqual({
-      deleteSelection: true,
-    });
+    expect(fieldReader(window).prepareEdit(edit)).toBe(true);
     const selectionStart = field.selectionStart;
     const selectionEnd = field.selectionEnd;
     if (selectionStart === null || selectionEnd === null) {
@@ -448,6 +731,463 @@ describe("injected browser field reader", () => {
     });
     window.close();
   });
+
+  it.each([
+    {
+      name: "a BR between text nodes",
+      markup: '<span id="left">alpha</span><br><span id="right">beta</span>',
+      startOffset: 2,
+      endOffset: 3,
+      expectedText: "alpha\nbeta",
+      selectionStart: 2,
+      selectionEnd: 9,
+    },
+    {
+      name: "adjacent paragraphs",
+      markup:
+        '<p><span id="left">alpha</span></p><p><span id="right">beta</span></p>',
+      startOffset: 2,
+      endOffset: 3,
+      expectedText: "alpha\nbeta",
+      selectionStart: 2,
+      selectionEnd: 9,
+    },
+    {
+      name: "an empty paragraph between paragraphs",
+      markup:
+        '<p><span id="left">alpha</span></p><p></p><p><span id="right">beta</span></p>',
+      startOffset: 5,
+      endOffset: 0,
+      expectedText: "alpha\n\nbeta",
+      selectionStart: 5,
+      selectionEnd: 7,
+    },
+    {
+      name: "an empty BR placeholder paragraph between paragraphs",
+      markup:
+        '<p><span id="left">alpha</span></p><p><br></p><p><span id="right">beta</span></p>',
+      startOffset: 5,
+      endOffset: 0,
+      expectedText: "alpha\n\nbeta",
+      selectionStart: 5,
+      selectionEnd: 7,
+    },
+    {
+      name: "a trailing ProseMirror BR",
+      markup:
+        '<p><span id="left">alpha</span><br class="ProseMirror-trailingBreak"></p>',
+      startOffset: 2,
+      endOffset: 5,
+      expectedText: "alpha",
+      selectionStart: 2,
+      selectionEnd: 5,
+    },
+  ])(
+    "maps the snapshot and absolute selection for contenteditable $name",
+    ({
+      markup,
+      startOffset,
+      endOffset,
+      expectedText,
+      selectionStart,
+      selectionEnd,
+    }) => {
+      const window = page(
+        `<div id="editor" contenteditable="true" tabindex="0">${markup}</div>`,
+      );
+      installReader(window);
+      const editor = window.document.querySelector<HTMLElement>("#editor");
+      const left = editor?.querySelector("#left")?.firstChild;
+      const right = editor?.querySelector("#right")?.firstChild ?? left;
+      if (
+        editor === null ||
+        left?.nodeType !== window.Node.TEXT_NODE ||
+        right?.nodeType !== window.Node.TEXT_NODE
+      ) {
+        throw new Error("missing contenteditable selection nodes");
+      }
+      editor.focus();
+      const selection = window.document.getSelection();
+      if (selection === null) throw new Error("document has no selection");
+      const range = window.document.createRange();
+      range.setStart(left, startOffset);
+      range.setEnd(right, endOffset);
+      selection.removeAllRanges();
+      selection.addRange(range);
+
+      const snapshot = read(window);
+      expect(snapshot).toMatchObject({
+        mode: "mirrored",
+        inputType: "contenteditable",
+        text: expectedText,
+        selectionStart,
+        selectionEnd,
+      });
+      if (snapshot.targetToken === null)
+        throw new Error("reader did not identify the focused contenteditable");
+      expect(
+        fieldReader(window).setSelection({
+          documentToken: snapshot.documentToken,
+          targetToken: snapshot.targetToken,
+          selectionStart,
+          selectionEnd,
+        }),
+      ).toBe(true);
+      expect(read(window)).toMatchObject({
+        text: expectedText,
+        selectionStart,
+        selectionEnd,
+      });
+      window.close();
+    },
+  );
+
+  it.each([
+    { name: "pre", whiteSpace: "pre" },
+    { name: "pre-wrap", whiteSpace: "pre-wrap" },
+  ])(
+    "preserves literal whitespace in contenteditable $name",
+    ({ whiteSpace }) => {
+      const window = page(
+        `<div id="editor" contenteditable="true" tabindex="0" style="white-space: ${whiteSpace}">alpha\n  beta</div>`,
+      );
+      installReader(window);
+      const editor = window.document.querySelector<HTMLElement>("#editor");
+      const text = editor?.firstChild;
+      if (editor === null || text?.nodeType !== window.Node.TEXT_NODE)
+        throw new Error("missing preserved whitespace text node");
+      editor.focus();
+      const selection = window.document.getSelection();
+      if (selection === null) throw new Error("document has no selection");
+      const range = window.document.createRange();
+      range.setStart(text, 8);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+
+      expect(read(window)).toMatchObject({
+        mode: "mirrored",
+        text: "alpha\n  beta",
+        selectionStart: 8,
+        selectionEnd: 8,
+      });
+      window.close();
+    },
+  );
+
+  it.each([
+    { name: "normal", whiteSpace: "normal", text: "alpha  beta" },
+    { name: "pre-line", whiteSpace: "pre-line", text: "alpha  beta" },
+  ])(
+    "uses keys-only mode for ambiguous collapsed whitespace in $name",
+    ({ whiteSpace, text }) => {
+      const window = page(
+        `<div id="editor" contenteditable="true" tabindex="0" style="white-space: ${whiteSpace}">${text}</div>`,
+      );
+      installReader(window);
+      const editor = window.document.querySelector<HTMLElement>("#editor");
+      const textNode = editor?.firstChild;
+      if (editor === null || textNode?.nodeType !== window.Node.TEXT_NODE)
+        throw new Error("missing collapsed whitespace text node");
+      editor.focus();
+      const selection = window.document.getSelection();
+      if (selection === null) throw new Error("document has no selection");
+      const range = window.document.createRange();
+      range.setStart(textNode, 7);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+
+      const snapshot = read(window);
+      expect(snapshot).toMatchObject({ mode: "keys", text: "" });
+      expect(snapshot.targetToken).not.toBeNull();
+      window.close();
+    },
+  );
+
+  it("maps indented paragraphs and deletes a real selection across their boundary", () => {
+    const window = page(
+      '<div id="editor" contenteditable="true" tabindex="0"><p><span id="left">alpha</span></p>\n  <p><span id="right">beta</span></p></div>',
+    );
+    installReader(window);
+    const editor = window.document.querySelector<HTMLElement>("#editor");
+    const left = editor?.querySelector("#left")?.firstChild;
+    const right = editor?.querySelector("#right")?.firstChild;
+    if (
+      editor === null ||
+      left?.nodeType !== window.Node.TEXT_NODE ||
+      right?.nodeType !== window.Node.TEXT_NODE
+    ) {
+      throw new Error("missing indented paragraph text nodes");
+    }
+    editor.focus();
+    const selection = window.document.getSelection();
+    if (selection === null) throw new Error("document has no selection");
+    const initialRange = window.document.createRange();
+    initialRange.setStart(right, 0);
+    initialRange.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(initialRange);
+    const reader = fieldReader(window);
+    const snapshot = reader.read();
+    if (snapshot.targetToken === null)
+      throw new Error("reader did not identify the contenteditable target");
+    expect(snapshot).toMatchObject({
+      mode: "mirrored",
+      text: "alpha\nbeta",
+      selectionStart: 6,
+      selectionEnd: 6,
+    });
+
+    expect(
+      reader.setSelection({
+        documentToken: snapshot.documentToken,
+        targetToken: snapshot.targetToken,
+        selectionStart: 6,
+        selectionEnd: 6,
+      }),
+    ).toBe(true);
+    expect(
+      reader.prepareEdit({
+        documentToken: snapshot.documentToken,
+        targetToken: snapshot.targetToken,
+        deleteBefore: 3,
+        deleteAfter: 0,
+        replaceComposing: false,
+      }),
+    ).toBe(true);
+    const range = selection.getRangeAt(0);
+    expect(range.startContainer).toBe(left);
+    expect(range.startOffset).toBe(3);
+    const rightParagraph = editor.querySelector("#right")?.closest("p");
+    if (rightParagraph === null || rightParagraph === undefined) {
+      throw new Error("missing right paragraph boundary");
+    }
+    expect(range.endContainer).toBe(rightParagraph);
+    expect(range.endOffset).toBe(0);
+    range.deleteContents();
+
+    expect(reader.read()).toMatchObject({
+      mode: "mirrored",
+      text: "alp\nbeta",
+    });
+    expect(window.document.querySelector("#left")?.textContent).toBe("alp");
+    window.close();
+  });
+
+  it.each([
+    {
+      name: "BR separator",
+      markup: '<span id="left">alpha</span><br><span id="right">beta</span>',
+      start: 5,
+      end: 6,
+      startContainer: "editor",
+      startOffset: 1,
+      endContainer: "editor",
+      endOffset: 2,
+      expectedText: "alphabeta",
+    },
+    {
+      name: "paragraph boundary with text on both sides",
+      markup:
+        '<p><span id="left">alpha</span></p><p><span id="right">beta</span></p>',
+      start: 3,
+      end: 8,
+      startContainer: "left",
+      startOffset: 3,
+      endContainer: "right",
+      endOffset: 2,
+      expectedText: "alp\nta",
+    },
+  ])(
+    "selects and deletes actual DOM content around a $name",
+    ({
+      markup,
+      start,
+      end,
+      startContainer,
+      startOffset,
+      endContainer,
+      endOffset,
+      expectedText,
+    }) => {
+      const window = page(
+        `<div id="editor" contenteditable="true" tabindex="0">${markup}</div>`,
+      );
+      installReader(window);
+      const editor = window.document.querySelector<HTMLElement>("#editor");
+      if (editor === null) throw new Error("missing contenteditable fixture");
+      editor.focus();
+      const initialSelection = window.document.getSelection();
+      if (initialSelection === null)
+        throw new Error("document has no selection");
+      const initialRange = window.document.createRange();
+      initialRange.selectNodeContents(editor);
+      initialRange.collapse(true);
+      initialSelection.removeAllRanges();
+      initialSelection.addRange(initialRange);
+      const snapshot = read(window);
+      if (snapshot.targetToken === null)
+        throw new Error("reader did not identify the focused contenteditable");
+
+      const reader = fieldReader(window);
+      if (startContainer === "editor") {
+        expect(
+          reader.setSelection({
+            documentToken: snapshot.documentToken,
+            targetToken: snapshot.targetToken,
+            selectionStart: end,
+            selectionEnd: end,
+          }),
+        ).toBe(true);
+        expect(
+          reader.prepareEdit({
+            documentToken: snapshot.documentToken,
+            targetToken: snapshot.targetToken,
+            deleteBefore: 1,
+            deleteAfter: 0,
+            replaceComposing: false,
+          }),
+        ).toBe(true);
+      } else {
+        expect(
+          reader.setSelection({
+            documentToken: snapshot.documentToken,
+            targetToken: snapshot.targetToken,
+            selectionStart: start,
+            selectionEnd: end,
+          }),
+        ).toBe(true);
+      }
+      const selection = window.document.getSelection();
+      const range = selection?.getRangeAt(0);
+      if (range === undefined)
+        throw new Error("reader did not set a DOM range");
+      const expectedStartNode =
+        startContainer === "editor"
+          ? editor
+          : editor.querySelector(`#${startContainer}`)?.firstChild;
+      const expectedEndNode =
+        endContainer === "editor"
+          ? editor
+          : editor.querySelector(`#${endContainer}`)?.firstChild;
+      if (
+        expectedStartNode === undefined ||
+        expectedStartNode === null ||
+        expectedEndNode === undefined ||
+        expectedEndNode === null
+      ) {
+        throw new Error("missing expected DOM range endpoint");
+      }
+      expect(range.startContainer).toBe(expectedStartNode);
+      expect(range.startOffset).toBe(startOffset);
+      expect(range.endContainer).toBe(expectedEndNode);
+      expect(range.endOffset).toBe(endOffset);
+
+      range.deleteContents();
+      expect(read(window)).toMatchObject({
+        mode: "mirrored",
+        text: expectedText,
+      });
+      window.close();
+    },
+  );
+
+  it("maps insertion into a single empty paragraph", () => {
+    const window = page(
+      '<div id="editor" contenteditable="true" tabindex="0"><p id="empty"></p></div>',
+    );
+    installReader(window);
+    const editor = window.document.querySelector<HTMLElement>("#editor");
+    const paragraph =
+      window.document.querySelector<HTMLParagraphElement>("#empty");
+    if (editor === null || paragraph === null)
+      throw new Error("missing empty paragraph fixture");
+    editor.focus();
+    const selection = window.document.getSelection();
+    if (selection === null) throw new Error("document has no selection");
+    const initialRange = window.document.createRange();
+    initialRange.setStart(paragraph, 0);
+    initialRange.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(initialRange);
+    const reader = fieldReader(window);
+    const snapshot = reader.read();
+    if (snapshot.targetToken === null)
+      throw new Error("reader did not identify the focused contenteditable");
+    expect(snapshot).toMatchObject({ mode: "mirrored", text: "" });
+    expect(
+      reader.setSelection({
+        documentToken: snapshot.documentToken,
+        targetToken: snapshot.targetToken,
+        selectionStart: 0,
+        selectionEnd: 0,
+      }),
+    ).toBe(true);
+    const range = selection.getRangeAt(0);
+    expect(range.startContainer).toBe(paragraph);
+    expect(range.startOffset).toBe(0);
+    expect(range.endContainer).toBe(paragraph);
+    expect(range.endOffset).toBe(0);
+    range.insertNode(window.document.createTextNode("draft"));
+
+    expect(reader.read()).toMatchObject({ mode: "mirrored", text: "draft" });
+    expect(paragraph.textContent).toBe("draft");
+    window.close();
+  });
+
+  it.each(["missing", "outside"] as const)(
+    "rejects contenteditable mirroring when selection is %s",
+    (selectionCase) => {
+      const window = page(
+        '<div id="editor" contenteditable="true" tabindex="0">inside</div><p id="outside">elsewhere</p>',
+      );
+      installReader(window);
+      const editor = window.document.querySelector<HTMLElement>("#editor");
+      const outside = window.document.querySelector<HTMLElement>("#outside");
+      const outsideText = outside?.firstChild;
+      if (
+        editor === null ||
+        outside === null ||
+        outsideText?.nodeType !== window.Node.TEXT_NODE
+      ) {
+        throw new Error("missing editable selection fixture");
+      }
+      editor.focus();
+      const selection = window.document.getSelection();
+      if (selection === null) throw new Error("document has no selection");
+      selection.removeAllRanges();
+      if (selectionCase === "outside") {
+        const range = window.document.createRange();
+        range.setStart(outsideText, 1);
+        range.collapse(true);
+        selection.addRange(range);
+      }
+
+      const snapshot = read(window);
+      expect(snapshot).toMatchObject({ mode: "keys", text: "" });
+      if (snapshot.targetToken === null)
+        throw new Error("reader did not identify the focused contenteditable");
+      expect(
+        fieldReader(window).prepareEdit({
+          documentToken: snapshot.documentToken,
+          targetToken: snapshot.targetToken,
+          deleteBefore: 1,
+          deleteAfter: 0,
+          replaceComposing: false,
+        }),
+      ).toBe(false);
+      expect(
+        fieldReader(window).setSelection({
+          documentToken: snapshot.documentToken,
+          targetToken: snapshot.targetToken,
+          selectionStart: 1,
+          selectionEnd: 1,
+        }),
+      ).toBe(false);
+      window.close();
+    },
+  );
 
   it("tracks composition bounds in UTF-16 units for the focused contenteditable", () => {
     const window = page(
@@ -605,6 +1345,110 @@ describe("injected browser field reader", () => {
     expect(valueReads).toBe(0);
     window.close();
   });
+
+  it("invalidates a delayed edit when focus leaves A and returns before the next sample", () => {
+    const window = page(
+      '<input id="first" value="first"><input id="second" value="second">',
+    );
+    installReader(window);
+    const first = window.document.querySelector<HTMLInputElement>("#first");
+    const second = window.document.querySelector<HTMLInputElement>("#second");
+    if (first === null || second === null)
+      throw new Error("missing focus targets");
+    first.focus();
+    const reader = fieldReader(window);
+    const before = reader.read();
+    if (before.targetToken === null)
+      throw new Error("reader did not identify the first field");
+    reader.start();
+
+    second.focus();
+    first.focus();
+    const after = reader.read();
+    expect(after.targetToken).not.toBe(before.targetToken);
+    expect(
+      reader.prepareEdit({
+        documentToken: before.documentToken,
+        targetToken: before.targetToken,
+        deleteBefore: 0,
+        deleteAfter: 0,
+        replaceComposing: false,
+      }),
+    ).toBe(false);
+    reader.stop();
+    window.close();
+  });
+
+  it.each([
+    {
+      name: "password classification",
+      mutate: (field: HTMLInputElement) => {
+        field.type = "password";
+      },
+    },
+    {
+      name: "one-time-code classification",
+      mutate: (field: HTMLInputElement) => {
+        field.setAttribute("autocomplete", "one-time-code");
+      },
+    },
+    {
+      name: "read-only state",
+      mutate: (field: HTMLInputElement) => {
+        field.readOnly = true;
+      },
+    },
+  ])(
+    "rechecks $name in matches after stop without reading value",
+    ({ mutate }) => {
+      const window = page('<input id="entry" value="draft">');
+      installReader(window);
+      const field = window.document.querySelector<HTMLInputElement>("#entry");
+      if (field === null) throw new Error("missing field");
+      field.focus();
+      const reader = fieldReader(window);
+      const snapshot = reader.read();
+      if (snapshot.targetToken === null)
+        throw new Error("reader did not identify the focused field");
+
+      const valueDescriptor = Object.getOwnPropertyDescriptor(
+        Object.getPrototypeOf(field),
+        "value",
+      );
+      if (
+        valueDescriptor?.get === undefined ||
+        valueDescriptor.set === undefined
+      ) {
+        throw new Error("input value accessors were unavailable");
+      }
+      const nativeValueGetter = valueDescriptor.get;
+      const nativeValueSetter = valueDescriptor.set;
+      let valueReads = 0;
+      Object.defineProperty(field, "value", {
+        configurable: true,
+        get: () => {
+          valueReads += 1;
+          const value: unknown = nativeValueGetter.call(field);
+          if (typeof value !== "string")
+            throw new Error("input value was not text");
+          return value;
+        },
+        set: (value: string) => nativeValueSetter.call(field, value),
+      });
+      reader.stop();
+      mutate(field);
+      valueReads = 0;
+
+      expect(
+        reader.matches({
+          documentToken: snapshot.documentToken,
+          targetToken: snapshot.targetToken,
+        }),
+      ).toBe(false);
+      expect(valueReads).toBe(0);
+      window.close();
+    },
+  );
 
   it("retains an active composition mark across stop and restart", () => {
     const window = page('<input id="entry" value="draft">');
