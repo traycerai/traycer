@@ -552,8 +552,8 @@ describe("Triggers reads", () => {
     expect(screen.getAllByRole("checkbox", { name: "Push" })).toHaveLength(2);
   });
 
-  it.each<"personal" | null>(["personal", null])(
-    "hides GitHub when the environment kind is %s",
+  it.each<"personal" | "team" | null>(["personal", "team", null])(
+    "shows an advertised GitHub service when the environment kind is %s",
     async (environmentKind) => {
       const server = createServer({});
       mount(server, {
@@ -562,30 +562,35 @@ describe("Triggers reads", () => {
         services: [GITHUB, LINEAR],
       });
 
-      await screen.findByText("Linear");
-
-      expect(screen.queryByText("GitHub")).toBeNull();
-      expect(
-        only(server, "options.list").filter(
-          (request) => request.query.provider === "github",
-        ),
-      ).toEqual([]);
+      expect(await screen.findByText("GitHub")).toBeTruthy();
+      expect(screen.getByText("Linear")).toBeTruthy();
+      await waitFor(() => {
+        expect(
+          only(server, "options.list").some(
+            (request) => request.query.provider === "github",
+          ),
+        ).toBe(true);
+      });
     },
   );
 
-  it("keeps GitHub and Sentry closed until the current install can be read", async () => {
+  it("shows advertised GitHub and keeps Sentry closed", async () => {
     const server = createServer({});
     mount(server, { ...BASE, services: [GITHUB, SENTRY, LINEAR] });
 
-    await screen.findByText("Linear");
-
-    expect(screen.queryByText("GitHub")).toBeNull();
+    expect(await screen.findByText("GitHub")).toBeTruthy();
+    expect(screen.getByText("Linear")).toBeTruthy();
     expect(screen.queryByText("Sentry")).toBeNull();
+    await waitFor(() => {
+      expect(
+        only(server, "options.list").some(
+          (request) => request.query.provider === "github",
+        ),
+      ).toBe(true);
+    });
     expect(
       only(server, "options.list").filter(
-        (request) =>
-          request.query.provider === "github" ||
-          request.query.provider === "sentry",
+        (request) => request.query.provider === "sentry",
       ),
     ).toEqual([]);
   });
@@ -728,6 +733,35 @@ describe("Triggers reconnect", () => {
     ).toBeNull();
     expect(only(server, "bindings.remove")).toHaveLength(0);
     expect(only(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("refetches triggers and marks Channels stale when the service disconnects, keeping the edit", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const { queryClient, rerender } = renderTriggers(server, BASE);
+    const channelsKey = botConnectorQueryKeys.channels(
+      server.client,
+      "user-1",
+      BOT,
+    );
+    queryClient.setQueryData(channelsKey, []);
+    await screen.findByTestId("bot-trigger-kind-b1-push");
+    expect(only(server, "bindings.list")).toHaveLength(1);
+    fireEvent.change(branchInput(), { target: { value: "topic" } });
+
+    rerender({ ...BASE, services: [LINEAR_DISCONNECTED] });
+
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+    });
+    expect(branchInput().value).toBe("topic");
+    expect(controlDisabled(branchInput())).toBe(true);
+    expect(
+      controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+    ).toBe(true);
+    expect(queryClient.getQueryState(channelsKey)?.isInvalidated).toBe(true);
+    expect(screen.getByRole("button", { name: "Connectors" })).toBeTruthy();
+    expect(only(server, "bindings.create")).toHaveLength(0);
+    expect(only(server, "bindings.remove")).toHaveLength(0);
   });
 });
 

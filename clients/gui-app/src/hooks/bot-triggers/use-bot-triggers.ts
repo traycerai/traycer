@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -149,6 +150,36 @@ export function useBotTriggers(input: {
     viewerRef.current = viewer;
   });
   const queryClient = useQueryClient();
+  const connection = serviceConnectionKey(services);
+  const connectionRef = useRef<string | null>(null);
+  // The first advertisement is the read already in flight. A later connect
+  // or disconnect cancels that read, or TanStack would reuse its promise,
+  // then refreshes Channels and Triggers. Touches stay for the next Save.
+  useEffect(() => {
+    const previous = connectionRef.current;
+    if (previous === null) {
+      connectionRef.current = connection;
+      return;
+    }
+    if (previous === connection) return;
+    if (
+      bot === null ||
+      !isBotKey(bot) ||
+      !viewer.ready ||
+      viewer.userId === null
+    ) {
+      return;
+    }
+    connectionRef.current = connection;
+    void refreshConnectorReads(queryClient, viewer.client, viewer.userId, bot);
+  }, [
+    connection,
+    bot,
+    viewer.ready,
+    viewer.userId,
+    viewer.client,
+    queryClient,
+  ]);
   const bindingsQuery = useBotConnectorBindings(bot);
   const read = triggerRead({
     bot,
@@ -636,6 +667,39 @@ function invalidateBindings(io: WriteIO): Promise<void> {
   return io.queryClient.invalidateQueries({
     queryKey: botConnectorQueryKeys.bindings(io.client, io.userId, io.bot),
   });
+}
+
+function serviceConnectionKey(
+  services: readonly BotTriggerServiceAdvertisement[],
+): string {
+  const rows = services.map((service) =>
+    JSON.stringify([service.provider, service.connected, service.installKey]),
+  );
+  rows.sort();
+  return rows.join("\n");
+}
+
+/** Cancel first. Invalidating an in-flight query reuses its promise. */
+function refreshConnectorReads(
+  queryClient: QueryClient,
+  client: BotConnectorSettingsClient,
+  userId: string,
+  bot: ConnectorBotKey,
+): Promise<void> {
+  return refreshQueries(queryClient, [
+    botConnectorQueryKeys.bindings(client, userId, bot),
+    botConnectorQueryKeys.channels(client, userId, bot),
+  ]);
+}
+
+async function refreshQueries(
+  queryClient: QueryClient,
+  keys: readonly (readonly unknown[])[],
+): Promise<void> {
+  for (const queryKey of keys) {
+    await queryClient.cancelQueries({ queryKey });
+    await queryClient.invalidateQueries({ queryKey });
+  }
 }
 
 type PlannedCreate = {

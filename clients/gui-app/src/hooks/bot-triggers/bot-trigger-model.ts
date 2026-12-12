@@ -19,9 +19,10 @@ const CHANNEL_PROVIDERS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * GitHub and Sentry stay closed until the provider-generic current-install
- * carrier can filter them. An empty set does not guess an install key.
- * Slack is a channel provider and follows the server-filtered read elsewhere.
+ * Sentry stays closed until the provider-generic current-install carrier
+ * can filter it. An empty set does not guess an install key. GitHub's
+ * current install is decided on the server, so this client does not choose
+ * an account. Slack is a channel provider.
  */
 const CURRENT_INSTALL_CARRIER: Readonly<
   Record<"personal" | "team", ReadonlySet<string>>
@@ -67,7 +68,7 @@ function installKeyCarrierCovers(
   return CURRENT_INSTALL_CARRIER[environmentKind].has(provider);
 }
 
-/** Channel providers belong on Channels. GitHub and Sentry stay closed. */
+/** Channel providers belong on Channels. Sentry stays closed. */
 export function visibleTriggerServices(
   services: readonly BotTriggerServiceAdvertisement[],
   environmentKind: "personal" | "team" | null,
@@ -77,7 +78,7 @@ export function visibleTriggerServices(
       return false;
     }
     if (CHANNEL_PROVIDERS.has(service.provider)) return false;
-    if (service.provider === "github" || service.provider === "sentry") {
+    if (service.provider === "sentry") {
       return installKeyCarrierCovers(service.provider, environmentKind);
     }
     return true;
