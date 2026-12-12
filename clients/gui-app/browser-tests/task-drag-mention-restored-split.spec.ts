@@ -142,6 +142,13 @@ for (const focusedFirst of [false, true]) {
         })),
       ),
       JSON.stringify(await draftOf(page, OTHER_BOT_ID)),
+      JSON.stringify(
+        await page.evaluate(() => window.__taskDragProbe?.chips() ?? []),
+      ),
+      JSON.stringify([
+        await editorText(page, RUNNER_TILE_ID),
+        await editorText(page, RELEASE_TILE_ID),
+      ]),
     );
     await expect
       .poll(() => draftOf(page, OTHER_BOT_ID))
