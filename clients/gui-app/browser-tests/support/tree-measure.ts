@@ -31,10 +31,10 @@ async function edgesReach(control: Locator, hit: Rect): Promise<boolean> {
   return control.evaluate(
     (node, area) => {
       const points = [
-        [area.x + 0.5, area.y + area.height / 2],
-        [area.x + area.width - 0.5, area.y + area.height / 2],
-        [area.x + area.width / 2, area.y + 0.5],
-        [area.x + area.width / 2, area.y + area.height - 0.5],
+        [area.x + 1, area.y + area.height / 2],
+        [area.x + area.width - 1, area.y + area.height / 2],
+        [area.x + area.width / 2, area.y + 1],
+        [area.x + area.width / 2, area.y + area.height - 1],
       ];
       return points.every(([x, y]) => {
         const hitEl = document.elementFromPoint(x, y);

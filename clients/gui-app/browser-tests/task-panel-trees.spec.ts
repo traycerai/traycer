@@ -34,6 +34,7 @@ const PLAN = "task-panel-tabs-plan";
 const TICKET = "task-panel-tabs-ticket";
 const SUB = "task-panel-tabs-sub";
 const LONG = "task-panel-tabs-long";
+const NOTES = "task-panel-tabs-notes";
 const BOT = "task-panel-tabs-bot";
 const WORKER = "task-panel-tabs-worker";
 const BOT_DOCS = "task-panel-tabs-bot-docs";
@@ -73,9 +74,12 @@ async function press(target: Locator): Promise<void> {
 async function openTree(
   page: Page,
   view: "artifacts" | "agents",
-  unfolded: boolean = true,
+  unfolded: boolean,
+  font: number,
 ): Promise<void> {
-  await page.goto(`${fixture("task-panel-tabs")}?drawer=1&view=${view}&tree=1`);
+  await page.goto(
+    `${fixture("task-panel-tabs")}?drawer=1&view=${view}&tree=1&font=${String(font)}`,
+  );
   await page.waitForFunction(() => window.__taskPanelProbe !== undefined);
   await expect(
     page.getByTestId(
@@ -160,14 +164,20 @@ function openedTiles(page: Page): Promise<ReadonlyArray<string>> {
   return page.evaluate(() => window.__taskPanelProbe?.openedTiles() ?? []);
 }
 
-/** The open menu's box lies fully inside the window's width. */
-async function expectOnScreen(page: Page, width: number): Promise<void> {
+/** The open menu's box lies fully inside the window. */
+async function expectOnScreen(
+  page: Page,
+  width: number,
+  height: number,
+): Promise<void> {
   const menu = page.getByRole("menu");
   await expect(menu).toBeVisible();
   await settled(page);
   const box = await boxOf(menu);
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(width);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(height);
 }
 
 /** A touch press held past the menu's long-press delay, then released. */
@@ -187,7 +197,7 @@ async function longPress(target: Locator): Promise<void> {
   await target.dispatchEvent("pointerup", init);
 }
 
-const ARTIFACT_ROWS = [PLAN, TICKET, SUB];
+const ARTIFACT_ROWS = [PLAN, TICKET, SUB, NOTES];
 const AGENT_ROWS = [BOT_DOCS, WORKER_DOCS, BOT, WORKER];
 
 function rowTarget(page: Page, id: string): TreeRowTarget {
@@ -200,52 +210,113 @@ function rowTarget(page: Page, id: string): TreeRowTarget {
   };
 }
 
-/** Each listed row is 28px tall and the next one starts 2px below it. */
+/** Puts a measured number in the run's report, beside the test that took it. */
+function note(name: string, value: unknown): void {
+  test.info().annotations.push({
+    type: `measure ${name}`,
+    description: JSON.stringify(value),
+  });
+}
+
+/**
+ * Each listed row is 28px tall (scaled with the root). The next sibling starts
+ * 2px below it; a first child starts right under its parent, as the desktop
+ * tree and the old sheet's agent tree draw it. `gaps[i]` is the gap after row
+ * `i`.
+ */
 async function expectRowsTight(
   page: Page,
   ids: ReadonlyArray<string>,
+  gaps: ReadonlyArray<number>,
+  scale: number,
 ): Promise<void> {
   const measured: MeasuredRow[] = [];
   for (const id of ids) measured.push(await measureRow(rowTarget(page, id)));
+  note(
+    "rows",
+    measured.map((entry, index) => ({
+      id: entry.id,
+      height: entry.box.height,
+      gapAfter: measured[index + 1]
+        ? measured[index + 1].box.y - (entry.box.y + entry.box.height)
+        : null,
+      titleLeft: entry.titleLeft,
+    })),
+  );
   for (const [index, entry] of measured.entries()) {
-    expect(Math.abs(entry.box.height - 28)).toBeLessThanOrEqual(1);
+    expect(Math.abs(entry.box.height - 28 * scale)).toBeLessThanOrEqual(1);
     const next = measured.at(index + 1);
     if (next === undefined) continue;
     expect(
-      Math.abs(next.box.y - (entry.box.y + entry.box.height) - 2),
-    ).toBeLessThanOrEqual(1);
+      Math.abs(
+        next.box.y - (entry.box.y + entry.box.height) - gaps[index] * scale,
+      ),
+    ).toBeLessThanOrEqual(0.5);
   }
 }
 
 /**
- * Every control's hit area is at least 35.5 wide and as tall as its row, stays
- * inside the row's own height, and meets no other control's.
+ * Every control's hit area is 36×28 (scaled), inside its own row's height, and
+ * a press 1px inside its top and bottom edges reaches it. The row's two
+ * controls touch without overlapping, and no hit area meets another row's.
  */
 async function expectControlsFillTheRow(
   page: Page,
   ids: ReadonlyArray<string>,
+  scale: number,
 ): Promise<void> {
   const hits: Rect[] = [];
+  const noted: unknown[] = [];
   for (const id of ids) {
     const measured = await measureRow(rowTarget(page, id));
     expect(measured.controls.length).toBeGreaterThanOrEqual(2);
     const own: Rect[] = [];
     for (const control of measured.controls) {
-      expect(control.hit.width).toBeGreaterThanOrEqual(35.5);
-      expect(
-        Math.abs(control.hit.height - measured.box.height),
-      ).toBeLessThanOrEqual(1);
-      expect(control.hit.y).toBeGreaterThanOrEqual(measured.box.y - 1);
+      noted.push({
+        row: id,
+        label: control.label,
+        box: control.box,
+        hit: control.hit,
+      });
+      expect(Math.abs(control.hit.width - 36 * scale)).toBeLessThanOrEqual(0.5);
+      expect(Math.abs(control.hit.height - 28 * scale)).toBeLessThanOrEqual(
+        0.5,
+      );
+      expect(control.hit.y).toBeGreaterThanOrEqual(measured.box.y - 0.5);
       expect(control.hit.y + control.hit.height).toBeLessThanOrEqual(
-        measured.box.y + measured.box.height + 1,
+        measured.box.y + measured.box.height + 0.5,
       );
       expect(control.edgesReach).toBe(true);
       own.push(control.hit);
     }
-    expect(anyOverlap(own)).toBe(false);
+    const [first, second] = [...own].sort((a, b) => a.x - b.x);
+    expect(first.x + first.width).toBeLessThanOrEqual(second.x + 0.01);
+    expect(second.x - (first.x + first.width)).toBeLessThanOrEqual(0.5);
     hits.push(...own);
   }
+  note("controls", noted);
   expect(anyOverlap(hits)).toBe(false);
+}
+
+/** A press 1px into the row icon's left edge is the icon's, not the chevron's. */
+async function expectChevronLeavesTheIcon(
+  page: Page,
+  id: string,
+): Promise<void> {
+  const reachesChevron = await row(page, id).evaluate((node) => {
+    const chevron = node.querySelector('[data-testid="tree-finger-chevron"]');
+    const icon = Array.from(node.querySelectorAll("svg")).find(
+      (svg) => chevron === null || !chevron.contains(svg),
+    );
+    if (icon === undefined) throw new Error("the row has no icon");
+    const box = icon.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      box.left + 1,
+      box.top + box.height / 2,
+    );
+    return hit !== null && chevron !== null && chevron.contains(hit);
+  });
+  expect(reachesChevron).toBe(false);
 }
 
 /**
@@ -272,7 +343,7 @@ for (const width of [360, 390] as const) {
     test("Artifacts nests three levels, one indent step each", async ({
       page,
     }) => {
-      await openTree(page, "artifacts");
+      await openTree(page, "artifacts", true, 16);
       await expect(row(page, SUB)).toBeVisible();
 
       const plan = await titleLeft(page, PLAN);
@@ -286,7 +357,7 @@ for (const width of [360, 390] as const) {
     test("Agents nests a worker one indent step under its bot", async ({
       page,
     }) => {
-      await openTree(page, "agents");
+      await openTree(page, "agents", true, 16);
       await expect(row(page, WORKER)).toBeVisible();
       await expect(row(page, WORKER_DOCS)).toBeVisible();
 
@@ -304,7 +375,7 @@ for (const width of [360, 390] as const) {
     test("an artifact's chevron folds and unfolds its children, leaving the drawer and the tiles alone", async ({
       page,
     }) => {
-      await openTree(page, "artifacts");
+      await openTree(page, "artifacts", true, 16);
       await expect(row(page, TICKET)).toBeVisible();
 
       await press(chevronOf(page, PLAN));
@@ -321,7 +392,7 @@ for (const width of [360, 390] as const) {
     test("an agent's chevron folds and unfolds its workers, leaving the drawer and the tiles alone", async ({
       page,
     }) => {
-      await openTree(page, "agents");
+      await openTree(page, "agents", true, 16);
       await expect(row(page, WORKER)).toBeVisible();
 
       await press(chevronOf(page, BOT));
@@ -337,7 +408,7 @@ for (const width of [360, 390] as const) {
     test("a tap on an artifact opens it and closes the drawer, and again once it is in front", async ({
       page,
     }) => {
-      await openTree(page, "artifacts");
+      await openTree(page, "artifacts", true, 16);
 
       await press(row(page, TICKET));
 
@@ -361,7 +432,7 @@ for (const width of [360, 390] as const) {
     test("a tap on an agent opens it and closes the drawer", async ({
       page,
     }) => {
-      await openTree(page, "agents");
+      await openTree(page, "agents", true, 16);
 
       await press(row(page, WORKER));
 
@@ -375,7 +446,7 @@ for (const width of [360, 390] as const) {
     test("a long press on an artifact opens its menu, leaving the drawer and the tiles alone", async ({
       page,
     }) => {
-      await openTree(page, "artifacts");
+      await openTree(page, "artifacts", true, 16);
 
       await longPress(row(page, TICKET));
 
@@ -397,7 +468,7 @@ for (const width of [360, 390] as const) {
     test("a long press on an agent opens its menu, leaving the drawer and the tiles alone", async ({
       page,
     }) => {
-      await openTree(page, "agents");
+      await openTree(page, "agents", true, 16);
 
       await longPress(row(page, WORKER));
 
@@ -418,63 +489,76 @@ for (const width of [360, 390] as const) {
     test("an artifact's long-press menu lies inside the screen", async ({
       page,
     }) => {
-      await openTree(page, "artifacts");
+      await openTree(page, "artifacts", true, 16);
 
       await longPress(row(page, TICKET));
 
-      await expectOnScreen(page, width);
+      await expectOnScreen(page, width, 844);
     });
 
     test("an agent's long-press menu lies inside the screen", async ({
       page,
     }) => {
-      await openTree(page, "agents");
+      await openTree(page, "agents", true, 16);
 
       await longPress(row(page, WORKER));
 
-      await expectOnScreen(page, width);
+      await expectOnScreen(page, width, 844);
     });
 
-    test("artifact rows are 28px tall, 2px apart", async ({ page }) => {
-      await openTree(page, "artifacts");
+    for (const font of [16, 15] as const) {
+      const scale = font / 16;
+      test.describe(`at a ${String(font)}px root`, () => {
+        test("artifact rows are 28px tall, siblings 2px apart", async ({
+          page,
+        }) => {
+          await openTree(page, "artifacts", true, font);
 
-      await expectRowsTight(page, ARTIFACT_ROWS);
-    });
+          await expectRowsTight(page, ARTIFACT_ROWS, [0, 0, 2, 0], scale);
+        });
 
-    test("agent rows are 28px tall, 2px apart", async ({ page }) => {
-      await openTree(page, "agents");
+        test("agent rows are 28px tall, siblings 2px apart", async ({
+          page,
+        }) => {
+          await openTree(page, "agents", true, font);
 
-      await expectRowsTight(page, AGENT_ROWS);
-    });
+          await expectRowsTight(page, AGENT_ROWS, [0, 2, 0, 0], scale);
+        });
 
-    test("an artifact row's controls reach the row's height and no further, without meeting", async ({
-      page,
-    }) => {
-      await openTree(page, "artifacts");
+        test("an artifact row's controls are 36×28 and reach only their own row, touching without overlapping", async ({
+          page,
+        }) => {
+          await openTree(page, "artifacts", true, font);
 
-      await expectControlsFillTheRow(page, ARTIFACT_ROWS);
-    });
+          await expectControlsFillTheRow(page, ARTIFACT_ROWS, scale);
+        });
 
-    test("an agent row's controls reach the row's height and no further, without meeting", async ({
-      page,
-    }) => {
-      await openTree(page, "agents");
+        test("an agent row's controls are 36×28 and reach only their own row, touching without overlapping", async ({
+          page,
+        }) => {
+          await openTree(page, "agents", true, font);
 
-      await expectControlsFillTheRow(page, AGENT_ROWS);
-    });
+          await expectControlsFillTheRow(page, AGENT_ROWS, scale);
+        });
 
-    test("the chevron's hit area is 28px square", async ({ page }) => {
-      await openTree(page, "artifacts");
+        test("the chevron's hit area is 26×28 and stops short of the row's icon", async ({
+          page,
+        }) => {
+          await openTree(page, "artifacts", true, font);
 
-      const hit = await hitAreaOf(chevronOf(page, PLAN));
-      expect(Math.abs(hit.width - 28)).toBeLessThanOrEqual(1);
-      expect(Math.abs(hit.height - 28)).toBeLessThanOrEqual(1);
-    });
+          const hit = await hitAreaOf(chevronOf(page, PLAN));
+          note("chevron", hit);
+          expect(Math.abs(hit.width - 26 * scale)).toBeLessThanOrEqual(1);
+          expect(Math.abs(hit.height - 28 * scale)).toBeLessThanOrEqual(1);
+          await expectChevronLeavesTheIcon(page, PLAN);
+        });
+      });
+    }
 
     test("a press at the corner of the ⋯'s hit area, outside its drawn box, opens its menu", async ({
       page,
     }) => {
-      await openTree(page, "artifacts");
+      await openTree(page, "artifacts", true, 16);
 
       await tapCorner(page, menuOf(page, TICKET));
 
@@ -487,7 +571,7 @@ for (const width of [360, 390] as const) {
     test("a press at the corner of the add-child button's hit area, outside its drawn box, opens its menu", async ({
       page,
     }) => {
-      await openTree(page, "artifacts");
+      await openTree(page, "artifacts", true, 16);
 
       await tapCorner(page, page.getByTestId(`epic-sidebar-add-${TICKET}`));
 
@@ -499,24 +583,55 @@ for (const width of [360, 390] as const) {
     test("a press at the corner of the archive button's hit area, outside its drawn box, archives", async ({
       page,
     }) => {
-      await openTree(page, "agents");
+      await openTree(page, "agents", true, 16);
       const archive = page.getByTestId(`epic-sidebar-archive-${WORKER}`);
-      await archive.evaluate((node) => {
-        node.addEventListener("click", () => {
-          node.setAttribute("data-pressed", "true");
-        });
-      });
+      // Counted on the document: archiving may replace the button itself.
+      await page.evaluate((testId) => {
+        let presses = 0;
+        document.addEventListener(
+          "click",
+          (event) => {
+            if (
+              event.target instanceof Element &&
+              event.target.closest(`[data-testid="${testId}"]`) !== null
+            ) {
+              presses += 1;
+              document.documentElement.dataset.archivePresses = String(presses);
+            }
+          },
+          true,
+        );
+      }, `epic-sidebar-archive-${WORKER}`);
 
       await tapCorner(page, archive);
 
-      await expect(archive).toHaveAttribute("data-pressed", "true");
+      await expect(page.locator("html")).toHaveAttribute(
+        "data-archive-presses",
+        "1",
+      );
       expect(await closeCount(page)).toBe(0);
     });
+
+    for (const [view, name] of [
+      ["agents", "More agent actions"],
+      ["agents", "Filter agents"],
+      ["artifacts", "More artifact actions"],
+      ["artifacts", "Filter artifacts"],
+      ["artifacts", "Add artifact"],
+    ] as const) {
+      test(`the ${name} menu lies inside the screen`, async ({ page }) => {
+        await openTree(page, view, false, 16);
+
+        await page.getByRole("button", { name, exact: true }).tap();
+
+        await expectOnScreen(page, width, 844);
+      });
+    }
 
     test("an artifact's long title ends before the first control", async ({
       page,
     }) => {
-      await openTree(page, "artifacts");
+      await openTree(page, "artifacts", true, 16);
       await expect(row(page, LONG)).toBeVisible();
 
       const hit = await hitAreaOf(page.getByTestId(`epic-sidebar-add-${LONG}`));
@@ -526,7 +641,7 @@ for (const width of [360, 390] as const) {
     });
 
     test("a worker's title ends before the first control", async ({ page }) => {
-      await openTree(page, "agents");
+      await openTree(page, "agents", true, 16);
       await expect(row(page, WORKER)).toBeVisible();
 
       const hit = await hitAreaOf(
@@ -545,7 +660,7 @@ test.describe("a 390 window with a mouse", () => {
   test("artifact rows stay 28px and their menu waits for hover", async ({
     page,
   }) => {
-    await openTree(page, "artifacts", false);
+    await openTree(page, "artifacts", false, 16);
     await expect(row(page, PLAN)).toBeVisible();
 
     expect(
@@ -562,7 +677,7 @@ test.describe("a 390 window with a mouse", () => {
   test("agent rows stay 28px and their menu waits for hover", async ({
     page,
   }) => {
-    await openTree(page, "agents", false);
+    await openTree(page, "agents", false, 16);
     await expect(row(page, WORKER)).toBeVisible();
 
     expect(
