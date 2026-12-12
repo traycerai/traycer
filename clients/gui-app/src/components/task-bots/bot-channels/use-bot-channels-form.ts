@@ -211,6 +211,7 @@ export function useBotChannelsForm(args: {
     saved: args.saved,
     viewer,
     canEdit,
+    channels,
     slack,
     offered,
   });
@@ -330,6 +331,8 @@ function useBotPictures(args: {
   readonly saved: SavedBotLook;
   readonly viewer: BotConnectorViewer;
   readonly canEdit: boolean;
+  readonly channels: UseQueryResult;
+  /** The connected Slack the last channels answer named. */
   readonly slack: SlackConnectedChannel | null;
   /** The server offers the bot a chat platform. */
   readonly offered: boolean;
@@ -342,11 +345,15 @@ function useBotPictures(args: {
   return {
     pictureStep: (saved) => {
       if (!routes || !args.canEdit || !live) return null;
-      // An unread picture is not a known one: the step fails, and the next
-      // Save reads it again.
-      if (!picture.isSuccess) {
+      // A Slack kept from an answer whose refetch failed, or an unread
+      // picture, is not known: the step fails, and the next Save reads
+      // both again.
+      if (!args.channels.isSuccess || !picture.isSuccess) {
+        const unread = [args.channels, picture].filter(
+          (read) => !read.isSuccess,
+        );
         return () => {
-          void picture.refetch();
+          for (const read of unread) void read.refetch();
           return Promise.resolve(false);
         };
       }
