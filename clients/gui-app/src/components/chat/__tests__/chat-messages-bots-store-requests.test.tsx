@@ -423,8 +423,16 @@ function answer(
   });
 }
 
-function asksFor(opened: Opened, ordinal: number): boolean {
-  return opened.requests.some(
+/** The requests the store sent from `since` on. */
+function requestsSince(
+  opened: Opened,
+  since: number,
+): readonly ChatLoadRangeRequest[] {
+  return opened.requests.slice(since);
+}
+
+function asksFor(opened: Opened, since: number, ordinal: number): boolean {
+  return requestsSince(opened, since).some(
     (request) => request.fromOrdinal <= ordinal && ordinal <= request.toOrdinal,
   );
 }
@@ -504,6 +512,7 @@ describe("the bots view over the session store", () => {
 
     // A bounded snapshot serves only the silent turn that follows, and a
     // non-echo update advertises the finished send at ordinal 2.
+    const mark = opened.requests.length;
     act(() => {
       callbacks.onWindowedSnapshot(
         snapshot({
@@ -533,8 +542,8 @@ describe("the bots view over the session store", () => {
     });
     await refresh();
 
-    expect(asksFor(opened, 2)).toBe(true);
-    const request = opened.requests.findLast(
+    expect(asksFor(opened, mark, 2)).toBe(true);
+    const request = requestsSince(opened, mark).findLast(
       (candidate) => candidate.fromOrdinal <= 2 && 2 <= candidate.toOrdinal,
     );
     if (request === undefined) throw new Error("no request for ordinal 2");
@@ -596,6 +605,7 @@ describe("the bots view over the session store", () => {
       timestamp: 4,
       sessionAnchor: null,
     };
+    const mark = opened.requests.length;
     act(() => {
       callbacks.onWindowedSnapshot(
         snapshot({
@@ -625,8 +635,8 @@ describe("the bots view over the session store", () => {
     });
     await refresh();
 
-    expect(asksFor(opened, 2)).toBe(true);
-    const request = opened.requests.findLast(
+    expect(asksFor(opened, mark, 2)).toBe(true);
+    const request = requestsSince(opened, mark).findLast(
       (candidate) => candidate.fromOrdinal <= 2 && 2 <= candidate.toOrdinal,
     );
     if (request === undefined) throw new Error("no request for ordinal 2");

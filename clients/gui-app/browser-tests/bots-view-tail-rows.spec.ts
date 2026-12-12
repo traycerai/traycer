@@ -90,6 +90,14 @@ interface Frame {
   readonly knownHiddenPlaceholders: number;
   /** The steered message's row is mounted as a placeholder. */
   readonly steerPlaceholder: boolean;
+  /**
+   * The state a steer passes through: a range for a sibling slice of its turn
+   * has retired the person's live copy, and no span yet draws the person's
+   * own row.
+   */
+  readonly steerSiblingOnly: boolean;
+  /** A span now serves the person's own row. */
+  readonly steerSpanned: boolean;
   /** The person's send, and the message steered into a turn, are in the list's text. */
   readonly personSeen: boolean;
   readonly steerSeen: boolean;
@@ -155,10 +163,24 @@ async function startSampling(page: Page): Promise<void> {
           const steerOrdinal = window.__chatScrollProbe.ordinalOf(
             "steered-person-message",
           );
+          const coverage = probe.hydratedRange();
+          const spanOver = (ordinal: number): boolean =>
+            (coverage?.spans ?? []).some(
+              (span) => ordinal >= span.fromOrdinal && ordinal < span.toOrdinal,
+            );
+          const steerSpanned = steerOrdinal !== null && spanOver(steerOrdinal);
           const text = node.textContent;
           frames.push({
             personSeen: text.includes(personText),
             steerSeen: text.includes(steerText),
+            steerSpanned,
+            steerSiblingOnly:
+              steerOrdinal !== null &&
+              !steerSpanned &&
+              spanOver(steerOrdinal + 1) &&
+              !(coverage?.liveMessageIds ?? []).includes(
+                "steered-person-message",
+              ),
             steerPlaceholder:
               steerOrdinal !== null &&
               node.querySelector(
@@ -285,17 +307,49 @@ test("following the end of a bot's chat, a row the bots view is known not to dra
   ).toEqual([]);
 });
 
+/** A steer alone: nothing else is appended, so the range for a sibling slice
+ *  of the steered turn is the one the host answers first. */
+const STEER_ALONE: readonly BurstStep[] = [
+  { atMs: 100, op: "steer", text: STEER_TEXT },
+];
+
 for (const view of ["bots", "detailed"] as const) {
-  test(`in the ${view} view, a person's message steered into a running turn is never a placeholder`, async ({
+  test(`in the ${view} view, a person's message steered into a running turn is never a placeholder, through the state where only a sibling slice is served`, async ({
     page,
   }) => {
     await openBots(page, view, QUERY);
     await startSampling(page);
-    await runBurst(page, BURST);
-    await expectSuffixDrawn(page, endTexts(view));
+    await runBurst(page, STEER_ALONE);
+    // The sibling slice's range has landed with the person's record, and no
+    // span draws the person's row yet ...
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            () =>
+              window.__tailFrames?.frames.some(
+                (frame) => frame.steerSiblingOnly,
+              ) ?? false,
+          ),
+        { message: "the sibling-only state is reached" },
+      )
+      .toBe(true);
+    // ... and then the person's own row is served.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            () =>
+              window.__tailFrames?.frames.some((frame) => frame.steerSpanned) ??
+              false,
+          ),
+        { message: "the person's row is served by its own range" },
+      )
+      .toBe(true);
     await nextFrames(page, 10);
     const frames = await stopSampling(page);
 
+    expect(pageErrors, "the page raised no error").toEqual([]);
     const seen = frames.filter((frame) => frame.steerPlaceholder);
     expect(
       seen.map((frame) => Math.round(frame.t)),
