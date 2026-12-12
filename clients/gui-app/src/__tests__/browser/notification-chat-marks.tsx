@@ -156,7 +156,6 @@ const ENTRIES: ReadonlyArray<HostNotificationEntry> = [
   {
     id: "n-worker",
     sourceRef: "n-worker",
-    resolvedAt: null,
     epicId: EPIC_ID,
     chatId: "worker",
     severity: "failure",
@@ -177,7 +176,6 @@ const ENTRIES: ReadonlyArray<HostNotificationEntry> = [
   {
     id: "n-thread",
     sourceRef: "n-thread",
-    resolvedAt: null,
     epicId: EPIC_ID,
     chatId: "thread",
     severity: "done",
@@ -197,7 +195,6 @@ const ENTRIES: ReadonlyArray<HostNotificationEntry> = [
   {
     id: "n-unknown",
     sourceRef: "n-unknown",
-    resolvedAt: null,
     epicId: CLOSED_EPIC_ID,
     chatId: "ghost",
     severity: "done",

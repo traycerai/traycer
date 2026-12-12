@@ -56,7 +56,7 @@ const target: NotificationDisplayTarget = {
 
 const relayTarget = {
   playChime: target.playChime,
-  onToastClick: target.onToastClick,
+  onToastClick: () => undefined,
   notifies: target.notifies,
 };
 
