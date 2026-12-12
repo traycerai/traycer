@@ -66,6 +66,7 @@ import {
   useOpenTaskBots,
   useOpenTaskChatRows,
   useTaskChatFailures,
+  useTaskFailedWorkerIds,
 } from "../use-task-bots";
 
 const viewport = vi.hoisted(() => ({
@@ -212,6 +213,8 @@ const HOST_A = "host-a";
 const HOST_B = "host-b";
 const OTHER_BOT_ID = "c-bot-2";
 const THREAD_ID = "c-thread";
+const WORKER_ID = "c-worker";
+const HOSTLESS_WORKER_ID = "c-worker-hostless";
 
 /** How a turn of `chatId` on `originHostId` ended, as the feed holds it. */
 function turnEnded(input: {
@@ -255,7 +258,7 @@ function answer(rows: ReadonlyArray<CloudIndicatorRow>): void {
   const projection = selectCloudNotificationIndicatorProjection(
     Object.fromEntries(rows.map((row) => [row.entryId, row])),
     [EPIC_ID],
-    [CHAT_ID, OTHER_BOT_ID, THREAD_ID],
+    [CHAT_ID, OTHER_BOT_ID, THREAD_ID, WORKER_ID, HOSTLESS_WORKER_ID],
   );
   act(() => {
     indicators.setState(
@@ -797,6 +800,118 @@ function renderInFront(tabId: string, nodeIds: ReadonlyArray<string>) {
   }
   return renderHook(() => useInFrontOnCanvas(nodeIds), { wrapper: ViewTab });
 }
+
+describe("the task's failed workers", () => {
+  afterEach(() => {
+    act(() => {
+      indicators.setState({ epics: {}, chats: {} }, true);
+    });
+  });
+
+  function renderFailedWorkers(
+    chats: Parameters<typeof warmEpic>[1],
+  ): () => ReadonlySet<string> {
+    warmEpic(EPIC_ID, chats);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    function Session(props: { readonly children: ReactNode }): ReactNode {
+      return (
+        <NotificationIndicatorsContext.Provider value={indicators}>
+          <EpicSessionContext.Provider value={handle}>
+            {props.children}
+          </EpicSessionContext.Provider>
+        </NotificationIndicatorsContext.Provider>
+      );
+    }
+    const { result } = renderHook(() => useTaskFailedWorkerIds(EPIC_ID), {
+      wrapper: Session,
+    });
+    return () => result.current;
+  }
+
+  function worker(id: string, hostId: string | null) {
+    return chatProjection(id, {
+      title: "Worker",
+      parentId: CHAT_ID,
+      hostId,
+      updatedAt: 3,
+    });
+  }
+
+  function failed(chatId: string): CloudIndicatorRow {
+    return turnEnded({
+      chatId,
+      originHostId: HOST_A,
+      at: 10,
+      outcome: "errored",
+      readAt: null,
+    });
+  }
+
+  it("lists a worker with an unread failure, and drops it once read", () => {
+    const failedIds = renderFailedWorkers([
+      bot(CHAT_ID, HOST_A),
+      worker(WORKER_ID, HOST_A),
+    ]);
+    expect([...failedIds()]).toEqual([]);
+
+    answer([failed(WORKER_ID)]);
+    expect([...failedIds()]).toEqual([WORKER_ID]);
+
+    answer([
+      turnEnded({
+        chatId: WORKER_ID,
+        originHostId: HOST_A,
+        at: 10,
+        outcome: "errored",
+        readAt: 15,
+      }),
+    ]);
+    expect([...failedIds()]).toEqual([]);
+  });
+
+  it("leaves out a bot's own failure and a thread's", () => {
+    const failedIds = renderFailedWorkers([
+      bot(CHAT_ID, HOST_A),
+      chatProjection(THREAD_ID, {
+        title: "A thread",
+        chatKind: "thread",
+        threadOf: CHAT_ID,
+        hostId: HOST_A,
+        updatedAt: 2,
+      }),
+      worker(WORKER_ID, HOST_A),
+    ]);
+
+    answer([failed(CHAT_ID), failed(THREAD_ID)]);
+
+    expect([...failedIds()]).toEqual([]);
+  });
+
+  it("leaves out a chat with no host", () => {
+    const failedIds = renderFailedWorkers([
+      bot(CHAT_ID, HOST_A),
+      worker(HOSTLESS_WORKER_ID, null),
+    ]);
+
+    answer([failed(HOSTLESS_WORKER_ID)]);
+
+    expect([...failedIds()]).toEqual([]);
+  });
+
+  it("keeps one set while an unrelated chat's failure arrives", () => {
+    const failedIds = renderFailedWorkers([
+      bot(CHAT_ID, HOST_A),
+      worker(WORKER_ID, HOST_A),
+    ]);
+    answer([failed(WORKER_ID)]);
+    const before = failedIds();
+
+    answer([failed(WORKER_ID), failed(CHAT_ID)]);
+
+    expect(failedIds()).toBe(before);
+  });
+});
 
 describe("what a task's panel marks as in front", () => {
   beforeEach(() => {

@@ -3822,7 +3822,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
 
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: false });
+    ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: true });
     expect(
       useEpicLeftPanelStore.getState().activePanelIdByTabId[VIEW_TAB_ID],
     ).toBe("bots");

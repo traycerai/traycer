@@ -97,6 +97,7 @@ import { EMPTY_CANVAS } from "@/stores/epics/canvas/canvas-state";
 import { LeftPanelSectionHeader } from "@/components/epic-canvas/sidebar/epic-sidebar-header";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
 import { useChatTreeSurface } from "@/components/epic-canvas/sidebar/chat-tree-surface";
+import { BotsRailFilter } from "@/components/task-bots/task-panel/task-panel-bots-filter";
 import { EpicSidebarMessageHits } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits";
 import {
   messageHitsTreeState,
@@ -592,23 +593,35 @@ const emptyLoadingSlots = (
  * Before the session opens they load like any panel.
  */
 const botsRailSlots = (
-  slots: Pick<LeftPanelSlots, "Body" | "Count" | "Add">,
+  slots: Pick<LeftPanelSlots, "Body" | "Count" | "Add" | "Actions">,
 ): LeftPanelModeSlots => ({
-  live: { ...slots, Actions: null, Subtitle: null },
+  live: { ...slots, Subtitle: null },
   loading: emptyLoadingSlots(GenericLoadingPanelBody),
 });
+
+/** The Bots header's filter: workers, working ones, archived ones. */
+function BotsPanelActions(props: LeftPanelHeaderSlotProps) {
+  return <BotsRailFilter epicId={props.epicId} />;
+}
 
 const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   bots: botsRailSlots({
     Body: BotsRailBody,
     Count: BotsRailCount,
     Add: BotsRailAdd,
+    Actions: BotsPanelActions,
   }),
-  threads: botsRailSlots({ Body: ThreadsRailBody, Count: null, Add: null }),
+  threads: botsRailSlots({
+    Body: ThreadsRailBody,
+    Count: null,
+    Add: null,
+    Actions: null,
+  }),
   skills: botsRailSlots({
     Body: SkillsRailBody,
     Count: SkillsRailCount,
     Add: SkillsRailAdd,
+    Actions: null,
   }),
   chats: {
     live: {

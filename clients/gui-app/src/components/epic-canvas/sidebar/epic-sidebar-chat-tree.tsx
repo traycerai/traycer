@@ -10,7 +10,7 @@ import { chatNoun } from "@/lib/display-title";
  * Chat tree body for the sidebar. Renders the tree of chat nodes
  * with expansion, rename, delete, and drag-drop behaviors.
  */
-import { useDraggable } from "@dnd-kit/core";
+import { useDraggable, type DraggableSyntheticListeners } from "@dnd-kit/core";
 import { AnimatePresence, m, useReducedMotion } from "motion/react";
 import type { RoleClaim } from "@traycer/protocol/persistence/epic/role-claims";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -147,6 +147,7 @@ import { TreeChevronSpacer } from "@/components/ui/tree-chevron";
 import { NodeChevron } from "@/components/epic-canvas/sidebar/tree-node-chevron";
 import {
   CHAT_ARCHIVE_VISIBILITY,
+  EMPTY_CHAT_FILTER,
   isChatFilterActive,
   matchesChatOwnershipFilter,
   useAcknowledgedRootCreatePending,
@@ -159,11 +160,13 @@ import {
   type RootCreatePanelId,
 } from "@/stores/epics/left-panel-store";
 import {
+  DEFAULT_SORT_MODE,
   isDefaultSort,
   makeNodeComparator,
   sortNodeIdsWithClock,
   type NodeComparator,
   type NodeSortClock,
+  type SortableNode,
 } from "@/lib/epic-sort";
 import {
   useActiveEpicArtifactId,
@@ -194,6 +197,7 @@ import {
   useEpicConnectionStatus,
   useEpicNodeArchived,
   useEpicNodeUpdatedAt,
+  useEpicChatHarnessId,
   useEpicNodeHostId,
   useEpicNodeHostIds,
   useEpicNodeOwnerUserId,
@@ -222,7 +226,9 @@ import {
   mergeChatListEntries,
   selectUnfoldedCloudChats,
   cloudChatBranchKeys,
+  cloudChatSortable,
   nestCloudChats,
+  type UnifiedCloudChatEntry,
 } from "@/lib/chats/unified-chat-list";
 import {
   decideChatSharingMenuEntry,
@@ -255,6 +261,7 @@ import {
 import {
   createContext,
   memo,
+  use,
   useCallback,
   useContext,
   useEffect,
@@ -296,14 +303,31 @@ import {
   useSidebarVisibleIds,
 } from "./epic-sidebar-filter";
 import {
+  type ChatTreeChildPlacement,
   type ChatTreePendingRootInput,
   type ChatTreeRow,
+  flattenBotsTreeRows,
+  flattenChatTreeRows,
   PENDING_ACKNOWLEDGED_ROOT_KEY,
   PENDING_LOCAL_ROOT_KEY,
   pendingCreateRowKey,
   pendingPreAckRowKey,
+  placeCloudEntries,
 } from "./chat-tree-rows";
-import { useChatTreeRowModel } from "./use-chat-tree-row-model";
+import { useStableChatTreeRowModel } from "./use-chat-tree-row-model";
+import {
+  ChatTreeBotsLayoutContext,
+  ChatTreeFailedIdsContext,
+  type ChatTreeBotsLayout,
+} from "./chat-tree-bots-layout";
+import { SideTabFailedChip } from "@/components/layout/tabs/side-strip/side-tab-failed-chip";
+import {
+  NeedsYouDot,
+  WorkingDots,
+} from "@/components/layout/tabs/side-strip/task-list-row";
+import { HarnessIcon } from "@/components/home/pickers/harness-icon";
+import { PROVIDER_ICON_CONFIG } from "@/components/home/data/harness-icon-map";
+import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { ChatTreeVirtualList } from "./chat-tree-virtual-list";
 import { useVirtualRowPin } from "./virtual-row-pins";
 import {
@@ -372,7 +396,11 @@ import {
 } from "@/components/epic-canvas/sidebar/chat-tree-surface";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
 import { chatRow } from "@/components/task-bots/chat-rows";
-import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
+import {
+  chatTitleKindIn,
+  type TaskChatCensusState,
+} from "@/lib/bots-in-tasks/task-chat-census";
+import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { displayTitle } from "@/lib/display-title";
 import { useActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
 import {
@@ -651,7 +679,11 @@ function cloudRowMatchesOwnershipFilter(
 
 export function ChatTreePanelBody(props: ChatTreePanelBodyProps) {
   const tree = useEpicTreeIndex();
-  const filterMatchIds = useChatFilterMatchIds(props.epicId);
+  const botsLayout = use(ChatTreeBotsLayoutContext);
+  // The Bots panel offers no ownership filter: its workers sit under their
+  // bots, teammates' under teammates' bots.
+  const storedFilterMatchIds = useChatFilterMatchIds(props.epicId);
+  const filterMatchIds = botsLayout === null ? storedFilterMatchIds : null;
   const filterVisibleIds = useMemo(
     () => expandMatchesToVisibleIds(filterMatchIds, tree.nodeById),
     [filterMatchIds, tree],
@@ -758,11 +790,13 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     messageHits.state === "hits" || messageHits.state === "loading";
   const shouldReduceMotion = useReducedMotion() === true;
   const panelId: RootCreatePanelId = "chats";
+  const botsLayout = use(ChatTreeBotsLayoutContext);
   const sort = useChatSort(epicId);
-  const comparator = useMemo<NodeComparator | null>(
-    () => (isDefaultSort(sort) ? null : makeNodeComparator(sort)),
-    [sort],
-  );
+  const comparator = useMemo<NodeComparator | null>(() => {
+    // The Bots panel has no sort: workers by last activity, newest first.
+    if (botsLayout !== null) return BOTS_LAYOUT_COMPARATOR;
+    return isDefaultSort(sort) ? null : makeNodeComparator(sort);
+  }, [botsLayout, sort]);
   const allRootIds = usePanelRootIds(panelId, comparator);
   const { filterMatchIds, filterVisibleIds } = props;
   const tree = useEpicTreeIndex();
@@ -784,7 +818,10 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   // A mounting surface may own the query instead - see `ChatTreeSurface`. It
   // then owns the input too, so this panel's open/closed state says nothing
   // about whether a query is live and must not gate it.
-  const surfaceSearchQuery = useChatTreeSurface()?.searchQuery ?? null;
+  // So does the Bots panel, whose search replaces this list while it has a
+  // query: the tree here narrows by none.
+  const surfaceSearchQuery =
+    useChatTreeSurface()?.searchQuery ?? (botsLayout === null ? null : "");
   const panelSearchQuery = searchOpen && !selectionMode ? rawSearchQuery : "";
   const searchQuery = surfaceSearchQuery ?? panelSearchQuery;
   const searchActive = searchQuery.trim().length > 0;
@@ -867,11 +904,20 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     openSearch,
     surfaceSearchQuery,
   ]);
-  const archiveVisibility = useChatArchiveVisibility(epicId);
+  const storedArchiveVisibility = useChatArchiveVisibility(epicId);
+  // The Bots panel's archive view is a switch, archived hidden or all, so the
+  // Workers panel's "Archived only" reads as all there and never hides a live
+  // worker, a failed one above all. The saved choice is left as it is.
+  const archiveVisibility =
+    botsLayout !== null &&
+    storedArchiveVisibility === CHAT_ARCHIVE_VISIBILITY.Archived
+      ? CHAT_ARCHIVE_VISIBILITY.All
+      : storedArchiveVisibility;
   // The filter's own value, for the cloud rows. The local tree consumes it as
   // the id set `useChatVisibleIds` expands it into; a cloud row is not in the
   // tree, so it answers both axes directly.
-  const chatFilter = useChatFilter(epicId);
+  const storedChatFilter = useChatFilter(epicId);
+  const chatFilter = botsLayout === null ? storedChatFilter : EMPTY_CHAT_FILTER;
   const canArchive = useChatArchiveSupported();
   const visibilitySupport = useCloudChatVisibilitySupport();
   // Epic-session-bound like every other sharing fact in this tree: the
@@ -913,13 +959,14 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     notificationIndicators,
   });
   const archiveHiddenIds = useMemo(() => {
+    if (archiveVisibility === CHAT_ARCHIVE_VISIBILITY.All) return EMPTY_ID_SET;
     if (revealRequest === null) return baseArchiveHiddenIds;
     return revealArchiveHiddenIds(
       baseArchiveHiddenIds,
       [revealRequest.nodeId],
       tree,
     );
-  }, [baseArchiveHiddenIds, revealRequest, tree]);
+  }, [archiveVisibility, baseArchiveHiddenIds, revealRequest, tree]);
   // Resolved once here and threaded down, matching how this body already
   // handles every other epic-level fact.
   const localChatIds = useEpicChatIds();
@@ -1121,13 +1168,36 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   const scopeIds = shownBot === null ? null : bots.localRowsOf(shownBot);
   // "Working": the chats that work or wait on the person, within the bot
   // shown, with the rows above them.
-  const workingVisibleIds = useMemo(
+  //
+  // In the Bots panel the same narrowing serves its filter: with workers
+  // hidden, the failed ones; with "Working only", the working and the failed
+  // ones; each with the rows between it and its bot.
+  const botsPaths = useMemo(
     () =>
-      filterBarShown && treeView.working
-        ? workingRowsIn(props.workingIds, scopeIds, tree)
-        : null,
-    [filterBarShown, props.workingIds, scopeIds, tree, treeView.working],
+      botsLayout === null
+        ? null
+        : botsLayoutPaths({
+            layout: botsLayout,
+            workingIds: props.workingIds,
+            visibleIds: unscopedVisibleIds,
+            tree,
+            listedBotIds: botsLayoutListedIds(botsLayout),
+          }),
+    [botsLayout, props.workingIds, tree, unscopedVisibleIds],
   );
+  const workingVisibleIds = useMemo(() => {
+    if (botsPaths !== null) return botsPaths.visibleIds;
+    return filterBarShown && treeView.working
+      ? workingRowsIn(props.workingIds, scopeIds, tree)
+      : null;
+  }, [
+    botsPaths,
+    filterBarShown,
+    props.workingIds,
+    scopeIds,
+    tree,
+    treeView.working,
+  ]);
   const rootIds = useMemo(() => {
     let roots = unscopedRootIds;
     if (shownBot !== null) {
@@ -1238,6 +1308,8 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   // Filter-, search-, and reveal-only: see `combineSidebarVisibleIds`. Archive
   // hiding must never reach here. A nested target forces its parent open for the
   // same reason a filter match does.
+  // The Bots panel keeps the rows above its matches open after the stored
+  // folds instead (`botsPaths.openIds`, below).
   const forcedExpandedIds = useMemo(
     () =>
       mergeForcedExpanded(
@@ -1245,11 +1317,12 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
           mergeForcedExpanded(ancestorIdsOfActive, ancestorIdsOfReveal),
           revealVisibleIds,
         ),
-        workingVisibleIds,
+        botsPaths === null ? workingVisibleIds : null,
       ),
     [
       ancestorIdsOfActive,
       ancestorIdsOfReveal,
+      botsPaths,
       revealVisibleIds,
       workingVisibleIds,
     ],
@@ -1263,16 +1336,37 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     () => cloudChatBranchKeys(nestCloudChats(drawnCloudChats)),
     [drawnCloudChats],
   );
-  const implicitExpandedIds = useMemo(
+  // Under the Bots panel's bots, the top rows of each bot's workers open by
+  // default, as the tree's roots do.
+  const childPlacement = useMemo(
     () =>
-      cloudBranchKeys.length === 0 ? rootIds : [...rootIds, ...cloudBranchKeys],
-    [rootIds, cloudBranchKeys],
+      botsLayoutChildPlacement(chatKindState, botsLayoutListedIds(botsLayout)),
+    [botsLayout, chatKindState],
   );
-  const expandedIds = useEpicSidebarEffectiveExpanded(
+  const botsTopIds = useMemo(
+    () => (botsLayout === null ? null : botsLayoutTopIds(tree, chatKindState)),
+    [botsLayout, chatKindState, tree],
+  );
+  const implicitExpandedIds = useMemo(() => {
+    const tops = botsTopIds ?? rootIds;
+    return cloudBranchKeys.length === 0 ? tops : [...tops, ...cloudBranchKeys];
+  }, [botsTopIds, rootIds, cloudBranchKeys]);
+  const storedExpandedIds = useEpicSidebarEffectiveExpanded(
     tabId,
     panelId,
     implicitExpandedIds,
     forcedExpandedIds,
+  );
+  // In the Bots panel a fold the person made gives way to a match under it,
+  // a failure above all, which a forced ancestor alone does not: the stored
+  // fold is applied after those. The fold itself is kept for when the match
+  // clears, and a match's own fold is its own.
+  const expandedIds = useMemo(
+    () =>
+      botsPaths === null || botsPaths.openIds.size === 0
+        ? storedExpandedIds
+        : new Set([...storedExpandedIds, ...botsPaths.openIds]),
+    [botsPaths, storedExpandedIds],
   );
   const expandAction = useEpicSidebarExpansionStore((s) => s.expand);
   const collapseAction = useEpicSidebarExpansionStore((s) => s.collapse);
@@ -1457,16 +1551,63 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   // Every row the tree draws, flat and in order: the list renders a window of
   // these. Built from the same tree, visibility, expansion, sort and clock the
   // rows were drawn from when each rendered its own children.
-  const rowModel = useChatTreeRowModel({
-    listEntries,
-    pendingRoots,
-    tree,
-    expandedIds,
-    visibleIds,
-    treeFilter: CHATS_TREE_FILTER,
-    comparator,
-    clock: sortClock,
-  });
+  const botsCloud = useMemo(
+    () =>
+      botsLayout === null
+        ? null
+        : botsLayoutCloudRows({
+            layout: botsLayout,
+            cloudChats: drawnCloudChats,
+            nodeById: tree.nodeById,
+            comparator: comparator ?? BOTS_LAYOUT_COMPARATOR,
+            lastActiveAtByKey,
+          }),
+    [botsLayout, comparator, drawnCloudChats, lastActiveAtByKey, tree],
+  );
+  const freshRows = useMemo(
+    () =>
+      botsLayout === null || botsCloud === null
+        ? flattenChatTreeRows({
+            listEntries,
+            pendingRoots,
+            tree,
+            expandedIds,
+            visibleIds,
+            treeFilter: CHATS_TREE_FILTER,
+            comparator,
+            clock: sortClock,
+          })
+        : flattenBotsTreeRows({
+            tree,
+            expandedIds,
+            visibleIds,
+            treeFilter: CHATS_TREE_FILTER,
+            comparator,
+            clock: sortClock,
+            childPlacement,
+            bots: botsLayout.bots,
+            cloudChildrenOf: botsCloud.childrenOf,
+            withoutBotRootIds: rootIds,
+            withoutBotCloud: botsCloud.withoutBot,
+            cloudSortable: botsCloud.sortable,
+            archivedBots: botsLayout.archivedBots,
+            showArchivedBots: botsLayout.showArchivedBots,
+          }),
+    [
+      botsCloud,
+      botsLayout,
+      childPlacement,
+      comparator,
+      expandedIds,
+      listEntries,
+      pendingRoots,
+      rootIds,
+      sortClock,
+      tree,
+      visibleIds,
+    ],
+  );
+  const rowModel = useStableChatTreeRowModel(freshRows);
   // State, not a ref: the list needs the scroller in its first layout pass.
   // See `ChatTreeVirtualListProps.scrollElement`.
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(
@@ -1483,6 +1624,10 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   const renderRow = useCallback(
     (row: ChatTreeRow): ReactNode => {
       switch (row.kind) {
+        case "bot":
+          return botsLayout?.renderBot(row.bot) ?? null;
+        case "heading":
+          return botsLayout?.renderHeading(row.heading, row.count) ?? null;
         case "local":
           return (
             <ChatNode
@@ -1518,6 +1663,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
       }
     },
     [
+      botsLayout,
       epicId,
       tabId,
       toggleExpanded,
@@ -1601,7 +1747,20 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   ) : null;
 
   let panelContent: ReactNode;
-  if (showEmptyState) {
+  if (botsLayout !== null) {
+    // The Bots panel says what its list holds, in its own words.
+    panelContent = (
+      <ChatTreeVirtualList
+        model={rowModel}
+        tabId={tabId}
+        scrollElement={botsLayout.scrollElement}
+        regionRef={treeRegionRef}
+        renderRow={renderRow}
+        isRowGone={isRowGone}
+        revealPanelId="bots"
+      />
+    );
+  } else if (showEmptyState) {
     panelContent = (
       <SidebarPanelEmptyState
         icon={MessagesSquare}
@@ -1715,6 +1874,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
               regionRef={treeRegionRef}
               renderRow={renderRow}
               isRowGone={isRowGone}
+              revealPanelId={panelId}
             />
           </m.div>
         )}
@@ -1747,18 +1907,34 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
                         {/* One clock for the tree's rows, owner cards and name labels
                         alike: the first waits, the next row's opens at once. */}
                         <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
-                          <SidebarContent ref={setScrollElement}>
-                            <SidebarGroup className="min-h-0 flex-1">
-                              <SidebarGroupContent
+                          {botsLayout === null ? (
+                            <SidebarContent ref={setScrollElement}>
+                              <SidebarGroup className="min-h-0 flex-1">
+                                <SidebarGroupContent
+                                  ref={treeRegionRef}
+                                  className="flex min-h-0 flex-1 flex-col"
+                                  data-testid="epic-chat-tree-region"
+                                >
+                                  {panelContent}
+                                  {messageHits.node}
+                                </SidebarGroupContent>
+                              </SidebarGroup>
+                            </SidebarContent>
+                          ) : (
+                            // In the Bots panel's own scroller, under its
+                            // search box.
+                            <ChatTreeFailedIdsContext
+                              value={botsLayout.failedIds}
+                            >
+                              <div
                                 ref={treeRegionRef}
-                                className="flex min-h-0 flex-1 flex-col"
-                                data-testid="epic-chat-tree-region"
+                                className="flex flex-col"
+                                data-testid="task-panel-bots-tree"
                               >
                                 {panelContent}
-                                {messageHits.node}
-                              </SidebarGroupContent>
-                            </SidebarGroup>
-                          </SidebarContent>
+                              </div>
+                            </ChatTreeFailedIdsContext>
+                          )}
                         </HoverCardGroup>
                       </SidebarFilterVisibilityContext.Provider>
                     </SidebarSortClockContext.Provider>
@@ -1807,6 +1983,207 @@ function workingRowsIn(
       : new Set([...workingIds].filter((id) => scopeIds.has(id)));
   return expandMatchesToVisibleIds(matches, tree.nodeById);
 }
+
+/** The Bots panel's order for workers: last activity, newest first. */
+const BOTS_LAYOUT_COMPARATOR: NodeComparator =
+  makeNodeComparator(DEFAULT_SORT_MODE);
+
+/** What the Bots panel's filter keeps, and what it holds open. */
+interface BotsLayoutPaths {
+  /**
+   * The matches - the failed workers, and while workers show with "Working
+   * only", the ones that work or wait on the person too - each with the rows
+   * between it and its bot; `null` keeps every row.
+   */
+  readonly visibleIds: ReadonlySet<string> | null;
+  /** The rows above a match, up to its bot, open whatever was folded. */
+  readonly openIds: ReadonlySet<string>;
+}
+
+/**
+ * The Bots panel's matches and the rows above each, up to the nearest bot the
+ * panel lists: a bot it does not list draws no block, so the walk goes on
+ * through it. Only rows the tree shows count, so a worker the archive view
+ * hides keeps no row above it.
+ */
+function botsLayoutPaths(input: {
+  readonly layout: ChatTreeBotsLayout;
+  readonly workingIds: ReadonlySet<string>;
+  readonly visibleIds: ReadonlySet<string> | null;
+  readonly tree: TreeSlice;
+  readonly listedBotIds: ReadonlySet<string>;
+}): BotsLayoutPaths {
+  const { layout, tree, visibleIds, listedBotIds } = input;
+  const shown = (id: string): boolean =>
+    Object.hasOwn(tree.nodeById, id) &&
+    (visibleIds === null || visibleIds.has(id));
+  const matches = new Set<string>();
+  for (const id of layout.failedIds) {
+    if (shown(id)) matches.add(id);
+  }
+  if (layout.showWorkers && layout.workingOnly) {
+    for (const id of input.workingIds) {
+      if (shown(id)) matches.add(id);
+    }
+  }
+  const above = new Set<string>();
+  for (const id of matches) {
+    const seen = new Set([id]);
+    let parentId = tree.nodeById[id].parentId;
+    while (
+      parentId !== null &&
+      !seen.has(parentId) &&
+      !listedBotIds.has(parentId) &&
+      Object.hasOwn(tree.nodeById, parentId)
+    ) {
+      seen.add(parentId);
+      above.add(parentId);
+      parentId = tree.nodeById[parentId].parentId;
+    }
+  }
+  const narrows = !layout.showWorkers || layout.workingOnly;
+  return {
+    visibleIds: narrows ? new Set([...matches, ...above]) : null,
+    openIds: above,
+  };
+}
+
+/**
+ * How the Bots panel draws a chat under a bot: a thread draws no row and its
+ * workers take its place; a bot the panel lists draws its own block, not a
+ * row here, and one it does not list (an untitled archived bot) draws none,
+ * its workers taking its place too.
+ */
+function botsLayoutChildPlacement(
+  state: TaskChatCensusState,
+  listedBotIds: ReadonlySet<string>,
+): (nodeId: string) => ChatTreeChildPlacement {
+  return (nodeId) => {
+    const kind = chatTitleKindIn(state, nodeId);
+    if (kind === "bot") return listedBotIds.has(nodeId) ? "skip" : "lift";
+    return kind === "thread" ? "lift" : "row";
+  };
+}
+
+/**
+ * The task's own bots the Bots panel draws as blocks: the live ones, then the
+ * archived ones. A teammate's bot is another owner's chat, whose id may be one
+ * of the task's own, so it never counts here; its cloud rows go by their
+ * owner-qualified key.
+ */
+function botsLayoutListedIds(
+  layout: ChatTreeBotsLayout | null,
+): ReadonlySet<string> {
+  if (layout === null) return EMPTY_ID_SET;
+  return new Set([
+    ...layout.bots
+      .filter((bot) => bot.ref.kind === "own")
+      .map((bot) => bot.nodeId),
+    ...layout.archivedBots,
+  ]);
+}
+
+/**
+ * The chats at the top of a group in the Bots panel: under a bot, directly
+ * or through its threads, or under no chat at all.
+ */
+function botsLayoutTopIds(
+  tree: TreeSlice,
+  state: TaskChatCensusState,
+): readonly string[] {
+  const tops: string[] = [];
+  for (const id of Object.keys(tree.nodeById)) {
+    let parentId = tree.nodeById[id].parentId;
+    const seen = new Set([id]);
+    while (
+      parentId !== null &&
+      !seen.has(parentId) &&
+      Object.hasOwn(tree.nodeById, parentId) &&
+      chatTitleKindIn(state, parentId) === "thread"
+    ) {
+      seen.add(parentId);
+      parentId = tree.nodeById[parentId].parentId;
+    }
+    if (
+      parentId === null ||
+      !Object.hasOwn(tree.nodeById, parentId) ||
+      chatTitleKindIn(state, parentId) === "bot"
+    ) {
+      tops.push(id);
+    }
+  }
+  return tops;
+}
+
+/**
+ * The cloud rows the Bots panel draws: each teammate's bot's rows, by its
+ * key, wherever the bot sits in the cloud list, and the rows under no listed
+ * bot. A thread's rows take its place, and so do a cloud bot's that the panel
+ * lists no block for; a listed bot is drawn only as its own block.
+ */
+function botsLayoutCloudRows(input: {
+  readonly layout: ChatTreeBotsLayout;
+  readonly cloudChats: readonly CloudChatSummary[];
+  readonly nodeById: TreeSlice["nodeById"];
+  readonly comparator: NodeComparator;
+  readonly lastActiveAtByKey: ReadonlyMap<string, number>;
+}): {
+  readonly childrenOf: (botKey: string) => readonly UnifiedCloudChatEntry[];
+  readonly withoutBot: readonly UnifiedCloudChatEntry[];
+  readonly sortable: (entry: UnifiedCloudChatEntry) => SortableNode;
+} {
+  const entries = mergeChatListEntries({
+    localRootIds: [],
+    nodeById: input.nodeById,
+    cloudChats: input.cloudChats,
+    comparator: input.comparator,
+    lastActiveAtByKey: input.lastActiveAtByKey,
+  }).flatMap((entry) => (entry.kind === "cloud" ? [entry] : []));
+  const sortable = (entry: UnifiedCloudChatEntry): SortableNode => {
+    const own = cloudChatSortable(entry.chat);
+    const lastActiveAt = input.lastActiveAtByKey.get(entry.key);
+    return lastActiveAt === undefined
+      ? own
+      : { ...own, updatedAt: lastActiveAt };
+  };
+  const teammateKeys = new Set(
+    input.layout.bots
+      .filter((bot) => bot.ref.kind === "teammate")
+      .map((bot) => bot.ref.key),
+  );
+  const place = (list: readonly UnifiedCloudChatEntry[]) =>
+    placeCloudEntries(
+      list,
+      (entry) => {
+        // A listed teammate's bot is its own block, whatever kind its row
+        // states: one its computer has not labelled is listed by position.
+        if (teammateKeys.has(entry.key)) return "skip";
+        const kind = statedChatTitleKind(entry.chat);
+        if (kind === "bot") return "lift";
+        return kind === "thread" ? "lift" : "row";
+      },
+      (a, b) => input.comparator(sortable(a), sortable(b)),
+    );
+  const byKey = new Map<string, UnifiedCloudChatEntry>();
+  const index = (list: readonly UnifiedCloudChatEntry[]): void => {
+    for (const entry of list) {
+      if (byKey.has(entry.key)) continue;
+      byKey.set(entry.key, entry);
+      index(entry.children);
+    }
+  };
+  index(entries);
+  return {
+    childrenOf: (botKey) => {
+      const bot = byKey.get(botKey);
+      return bot === undefined ? NO_CLOUD_ENTRIES : place(bot.children);
+    },
+    withoutBot: place(entries),
+    sortable,
+  };
+}
+
+const NO_CLOUD_ENTRIES: readonly UnifiedCloudChatEntry[] = [];
 
 /** Rows both sets let through; `null` lets every row through. */
 function intersectVisibleIds(
@@ -2835,6 +3212,12 @@ function ChatRowLeadingIcon(props: {
   readonly hasChildren: boolean;
   readonly expanded: boolean;
 }) {
+  // In the Bots panel a worker's leading mark says what runs it; its state
+  // sits at the row's end (`BotsWorkerStateMark`).
+  const inBotsLayout = use(ChatTreeBotsLayoutContext) !== null;
+  if (inBotsLayout && props.artifactType === "chat") {
+    return <BotsWorkerIcon nodeId={props.nodeId} />;
+  }
   if (props.hasChildren && !props.expanded) {
     return (
       <ChatRowLeadingIconWithNestedRollup
@@ -2915,6 +3298,10 @@ function ChatRowOwnLeadingIcon(props: {
   readonly ownerHostId: string | null;
   readonly artifactType: EpicNodeKind;
 }) {
+  const inBotsLayout = use(ChatTreeBotsLayoutContext) !== null;
+  if (inBotsLayout && props.artifactType === "chat") {
+    return <BotsWorkerIcon nodeId={props.nodeId} />;
+  }
   if (props.artifactType === "chat") {
     // No idle-slot override: `ChatProgressIcon` falls back to the plain chat
     // glyph (per-type icon color included) and stays authoritative for
@@ -2935,6 +3322,122 @@ function ChatRowOwnLeadingIcon(props: {
     );
   }
   return <StaticSidebarNodeIcon artifactType={props.artifactType} />;
+}
+
+/** `listeners` as a row takes them: the pointer's alone, or all of them. */
+function rowDragListeners(
+  listeners: DraggableSyntheticListeners,
+  pointerOnly: boolean,
+): DraggableSyntheticListeners {
+  if (!pointerOnly || listeners === undefined) return listeners;
+  const { onPointerDown } = listeners;
+  return { onPointerDown };
+}
+
+/**
+ * A worker's leading mark in the Bots panel, where threads and workers sit
+ * under one bot: the mark of the harness that runs it, else the worker mark.
+ */
+function BotsWorkerIcon(props: { readonly nodeId: string }) {
+  const harnessId = useEpicChatHarnessId(props.nodeId);
+  if (harnessId !== null && Object.hasOwn(PROVIDER_ICON_CONFIG, harnessId)) {
+    return <HarnessIcon harnessId={harnessId} />;
+  }
+  return <WorkerMark className="size-4" />;
+}
+
+/**
+ * What a worker's row ends with in the Bots panel, before its time: its state
+ * and its "Failed" tag. Nothing elsewhere.
+ */
+function BotsWorkerEndMarks(props: {
+  readonly epicId: string;
+  readonly nodeId: string;
+  readonly ownerHostId: string | null;
+  readonly artifactType: EpicNodeKind;
+  readonly hasChildren: boolean;
+  readonly expanded: boolean;
+}) {
+  const inBotsLayout = use(ChatTreeBotsLayoutContext) !== null;
+  const failed = use(ChatTreeFailedIdsContext).has(props.nodeId);
+  if (!inBotsLayout || props.artifactType !== "chat") return null;
+  return (
+    <>
+      <BotsWorkerStateMark
+        epicId={props.epicId}
+        nodeId={props.nodeId}
+        ownerHostId={props.ownerHostId}
+        artifactType={props.artifactType}
+        collapsed={props.hasChildren && !props.expanded}
+      />
+      {failed ? <SideTabFailedChip /> : null}
+    </>
+  );
+}
+
+/**
+ * A worker's state at its row's end in the Bots panel, where its leading
+ * mark is its harness: the working dots while it works, the needs-you dot
+ * while it waits on the person. A collapsed worker says what its hidden
+ * workers do when that outranks its own state, as the tree's leading slot
+ * does. A failure is the row's "Failed" tag.
+ */
+function BotsWorkerStateMark(props: {
+  readonly epicId: string;
+  readonly nodeId: string;
+  readonly ownerHostId: string | null;
+  readonly artifactType: EpicNodeKind;
+  readonly collapsed: boolean;
+}) {
+  if (props.collapsed) return <BotsCollapsedWorkerStateMark {...props} />;
+  return <BotsOwnWorkerStateMark {...props} />;
+}
+
+function BotsOwnWorkerStateMark(props: {
+  readonly epicId: string;
+  readonly nodeId: string;
+  readonly ownerHostId: string | null;
+  readonly artifactType: EpicNodeKind;
+}) {
+  const { kind } = useChatRowOwnStatusKind(props);
+  switch (kind) {
+    case "working":
+    case "background":
+      return <WorkingDots />;
+    case "approval":
+    case "interview":
+    case "fork":
+      return <NeedsYouDot />;
+    default:
+      return null;
+  }
+}
+
+function BotsCollapsedWorkerStateMark(props: {
+  readonly epicId: string;
+  readonly nodeId: string;
+  readonly ownerHostId: string | null;
+  readonly artifactType: EpicNodeKind;
+}) {
+  const rollup = useChatDescendantStatus({
+    epicId: props.epicId,
+    nodeId: props.nodeId,
+  });
+  const activityTiers = useEpicAgentActivityTiers();
+  const selfIndicator = useSurfaceNotificationIndicatorState(
+    { epicId: props.epicId, chatId: props.nodeId },
+    props.ownerHostId,
+  );
+  if (rollup !== null) {
+    const selfRank = chatSelfStatusRank(
+      selfIndicator,
+      activityTiers.get(props.nodeId),
+    );
+    if (CHAT_STATUS_RANKS[rollup.kind] > selfRank) {
+      return <NestedChatStatusIcon nodeId={props.nodeId} rollup={rollup} />;
+    }
+  }
+  return <BotsOwnWorkerStateMark {...props} />;
 }
 
 function StaticSidebarNodeIcon(props: { readonly artifactType: EpicNodeKind }) {
@@ -3068,6 +3571,8 @@ function describeOfflineLockForAria(
 function chatRowAriaLabel(input: {
   readonly nodeName: string;
   readonly isArchived: boolean;
+  /** Tagged as failed, in the Bots panel. */
+  readonly failed: boolean;
   readonly sharedWithTask: boolean;
   readonly offlineLock: OfflineRowLock | null;
   /** The owner sandbox's line, which replaces the offline wording. */
@@ -3077,6 +3582,7 @@ function chatRowAriaLabel(input: {
   readonly powersLine: string | null;
 }): string {
   const stateSuffix = [
+    input.failed ? "failed" : null,
     input.isArchived ? "archived" : null,
     input.sharedWithTask ? "shared with task" : null,
     describeOfflineLockForAria(input.offlineLock, input.sandboxLine),
@@ -3201,6 +3707,7 @@ function ChatRowButton(props: ChatRowButtonProps) {
     reserveArchiveSlot,
     showSharedIndicator,
   } = props;
+  const failed = use(ChatTreeFailedIdsContext).has(nodeId);
   const rowChatKind = useChatTitleKind(nodeId);
   const resourceOwnerKind = resourceOwnerKindForNode(artifactType);
   const roleClaims = useEpicAgentRoleClaims(nodeId);
@@ -3318,6 +3825,9 @@ function ChatRowButton(props: ChatRowButtonProps) {
   );
   const navigatorResourceMetrics = useNavigatorResourceMetrics();
   const ownerKind = useEpicNodeOwnerKind(nodeId);
+  // In the Bots panel a row drags by pointer only, as its bot and thread rows
+  // do, so Enter and Space open it.
+  const pointerDragOnly = use(ChatTreeBotsLayoutContext) !== null;
 
   const showRowControls = !selectionMode;
   const revealRowControls = useRevealRowControls();
@@ -3406,7 +3916,7 @@ function ChatRowButton(props: ChatRowButtonProps) {
     <button
       ref={dragRef}
       {...attributes}
-      {...listeners}
+      {...rowDragListeners(listeners, pointerDragOnly)}
       // dnd-kit marks a row whose drag is off (always, on touch) as
       // aria-disabled, which a screen reader reads as the row's own state;
       // the row still opens.
@@ -3417,6 +3927,7 @@ function ChatRowButton(props: ChatRowButtonProps) {
       aria-label={chatRowAriaLabel({
         nodeName,
         isArchived,
+        failed,
         sharedWithTask: showSharedIndicator,
         offlineLock,
         sandboxLine,
@@ -3518,6 +4029,14 @@ function ChatRowButton(props: ChatRowButtonProps) {
               }
               metrics={navigatorResourceMetrics}
               className={undefined}
+            />
+            <BotsWorkerEndMarks
+              epicId={epicId}
+              nodeId={nodeId}
+              ownerHostId={ownerHostId}
+              artifactType={artifactType}
+              hasChildren={hasChildren}
+              expanded={expanded}
             />
             {/* Completes the control SWAP: while the archive button is mounted,
               revealing the controls removes the idle-time slot from layout so

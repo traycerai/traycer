@@ -30,18 +30,23 @@ export function inMyThreads(
   return isThreadFollowed(state, thread.chat, thread.chat.ownedByViewer);
 }
 
-/** Threads in the order a list shows them: unread first, then newest. */
-export function unreadFirst(
-  state: ReadState,
+/**
+ * Threads in the order a list shows them: by when each was started, newest
+ * first, so a thread keeps its place as it is written in.
+ */
+export function newestStartedFirst(
   threads: ReadonlyArray<TaskThreadSummary>,
 ): ReadonlyArray<TaskThreadSummary> {
-  const unread = (thread: TaskThreadSummary): number =>
-    isThreadUnread(state, thread.chat) ? 1 : 0;
   return [...threads].sort(
     (left, right) =>
-      unread(right) - unread(left) ||
-      right.chat.updatedAt - left.chat.updatedAt,
+      right.chat.createdAt - left.chat.createdAt ||
+      compareIds(left.chat.id, right.chat.id),
   );
+}
+
+function compareIds(left: string, right: string): number {
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
 }
 
 /**

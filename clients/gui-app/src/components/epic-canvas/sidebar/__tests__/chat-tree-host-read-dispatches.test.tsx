@@ -33,7 +33,7 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
-import type { FlattenChatTreeRowsInput } from "@/components/epic-canvas/sidebar/chat-tree-rows";
+import type { ChatTreeRow } from "@/components/epic-canvas/sidebar/chat-tree-rows";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
 import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -101,9 +101,9 @@ vi.mock(
       >();
     return {
       ...actual,
-      useChatTreeRowModel: (input: FlattenChatTreeRowsInput) => {
+      useStableChatTreeRowModel: (rows: readonly ChatTreeRow[]) => {
         counts.panelRenders += 1;
-        return actual.useChatTreeRowModel(input);
+        return actual.useStableChatTreeRowModel(rows);
       },
     };
   },

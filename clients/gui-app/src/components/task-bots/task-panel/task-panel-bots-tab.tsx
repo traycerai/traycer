@@ -1,4 +1,11 @@
-import { use, useEffect, useState, type ReactNode } from "react";
+import {
+  use,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Lock, Plus, Settings } from "lucide-react";
 import {
@@ -7,9 +14,22 @@ import {
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
+import {
+  ChatTreeBotsLayoutContext,
+  type ChatTreeBotsLayout,
+} from "@/components/epic-canvas/sidebar/chat-tree-bots-layout";
+import type {
+  ChatTreeBotEntry,
+  ChatTreeBotRef,
+  ChatTreeHeading,
+} from "@/components/epic-canvas/sidebar/chat-tree-rows";
+import { ChatTreeSurfaceContext } from "@/components/epic-canvas/sidebar/chat-tree-surface";
+import type { ChatTreeMessageHits } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { openBotSettings } from "@/components/task-bots/bot-settings-dialog-store";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
 import {
   addBotAction,
   botStartsThreads,
@@ -37,7 +57,9 @@ import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import {
   CHAT_ARCHIVE_VISIBILITY,
+  useBotsWorkersView,
   useChatArchiveVisibility,
+  type BotsWorkersView,
 } from "@/stores/epics/left-panel-store";
 import { useSidebarNodeRevealRequest } from "@/stores/epics/sidebar-node-reveal-store";
 import { useThreadReads } from "@/stores/task-bots/thread-read-store";
@@ -64,20 +86,31 @@ import {
   botStateLine,
   inMyThreads,
   threadUnread,
-  unreadFirst,
+  newestStartedFirst,
 } from "./task-thread-state";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
 import { stopRowDrag, useTaskPanelChatDrag } from "./use-task-panel-chat-drag";
-import { TeammateBotRows } from "./task-panel-teammate-rows";
-import { useArchivedTaskBots, useInFrontOnCanvas } from "./use-task-bots";
-import { TaskBotsSearchingContext } from "./task-rail-context";
+import { TeammateBotRow, TeammateBotRows } from "./task-panel-teammate-rows";
+import { BotsListFilter } from "./task-panel-bots-filter";
+import {
+  useArchivedTaskBots,
+  useInFrontOnCanvas,
+  useTaskFailedWorkerIds,
+} from "./use-task-bots";
+import {
+  TaskBotsSearchingContext,
+  TaskPanelScrollerContext,
+} from "./task-rail-context";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
+import { useOpenCloudTaskChat } from "./use-open-cloud-task-chat";
+import { useDrawerChatTreeSurface } from "./use-drawer-chat-tree-surface";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
 /**
- * Each bot with the threads the person follows nested under it, and the
- * removed bots while the task's archive view asks for them, under a search
- * box whose results take the list's place while it holds a query.
+ * Each bot with the threads the person follows nested under it, its workers
+ * under those as the filter asks (its failed ones always), and the removed
+ * bots while the task's archive view asks for them, under a search box whose
+ * results take the list's place while it holds a query.
  */
 export function TaskPanelBotsTab(props: {
   readonly epicId: string;
@@ -88,7 +121,6 @@ export function TaskPanelBotsTab(props: {
   readonly frontBotId: string | null;
 }): ReactNode {
   const { epicId } = props;
-  const region = usePanelNodeReveal<HTMLDivElement>(props.bots);
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
   const [query, setQuery] = useState("");
@@ -103,7 +135,7 @@ export function TaskPanelBotsTab(props: {
     if (reveal !== null) setQuery("");
   }
   return (
-    <div ref={region} className="flex flex-col" data-testid="task-panel-bots">
+    <div className="flex flex-col" data-testid="task-panel-bots">
       <TaskBotsSearchField value={query} onValueChange={setQuery} />
       {searching ? (
         <TaskBotsSearchResults
@@ -144,53 +176,257 @@ function TaskBotsList(props: {
   readonly frontBotId: string | null;
   readonly showArchived: boolean;
 }): ReactNode {
-  const { epicId, showArchived } = props;
+  const { epicId } = props;
   const addBot = addBotAction;
   const closeDrawer = useTaskPanelDrawerClose();
   // Every row listed under the heading: the person's bots and a teammate's.
   const teammateBots = use(TeammateTaskBotsContext);
+  const view = useBotsWorkersView(epicId);
+  const failedIds = useTaskFailedWorkerIds(epicId);
+  // Workers are the tree's rows, in its list. With none to list, the bots
+  // are drawn as they always were.
+  const withWorkers = view.showWorkers || failedIds.size > 0;
   return (
     <>
       <PanelListHeading
         label="Bots"
         count={props.bots.length + teammateBots.length}
         add={
-          addBot === null ? null : (
-            <PanelIconButton
-              label="Add a bot"
-              onClick={() => {
-                const focusedOpenBot = addBot(epicId);
-                // On a phone an open bot that is focused may already be the
-                // tile in front, which would not move the drawer, so the
-                // drawer goes. A new bot's tile closes it once the host makes
-                // it; a create that fails leaves the drawer open over its
-                // error.
-                if (focusedOpenBot && closeDrawer !== null) closeDrawer();
-              }}
-            >
-              <Plus />
-            </PanelIconButton>
-          )
+          <>
+            <BotsListFilter epicId={epicId} />
+            {addBot === null ? null : (
+              <PanelIconButton
+                label="Add a bot"
+                onClick={() => {
+                  const focusedOpenBot = addBot(epicId);
+                  // On a phone an open bot that is focused may already be
+                  // the tile in front, which would not move the drawer, so
+                  // the drawer goes. A new bot's tile closes it once the host
+                  // makes it; a create that fails leaves the drawer open over
+                  // its error.
+                  if (focusedOpenBot && closeDrawer !== null) closeDrawer();
+                }}
+              >
+                <Plus />
+              </PanelIconButton>
+            )}
+          </>
         }
       />
       {props.bots.length === 0 ? (
         <PanelEmpty text={null} action={null} />
+      ) : null}
+      {withWorkers ? (
+        <TaskBotsTree {...props} view={view} failedIds={failedIds} />
       ) : (
-        props.bots.map((bot) => (
-          <TaskBotBlock
-            key={bot.chat.id}
-            epicId={epicId}
-            tabId={props.tabId}
-            sessionHostId={props.sessionHostId}
-            bot={bot}
-            front={bot.chat.id === props.frontBotId}
-            showArchived={showArchived}
-          />
-        ))
+        <TaskBotsPlainList {...props} />
       )}
+    </>
+  );
+}
+
+/**
+ * The bots as they are drawn with no worker to list, which serve a reveal of
+ * one of their rows themselves (the tree does when it draws them).
+ */
+function TaskBotsPlainList(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly sessionHostId: string;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+  readonly frontBotId: string | null;
+  readonly showArchived: boolean;
+}): ReactNode {
+  const { epicId, showArchived } = props;
+  const region = usePanelNodeReveal<HTMLDivElement>(props.bots, "bots");
+  return (
+    <div ref={region} className="flex flex-col">
+      {props.bots.map((bot) => (
+        <TaskBotBlock
+          key={bot.chat.id}
+          epicId={epicId}
+          tabId={props.tabId}
+          sessionHostId={props.sessionHostId}
+          bot={bot}
+          front={bot.chat.id === props.frontBotId}
+          showArchived={showArchived}
+        />
+      ))}
       <TeammateBotRows epicId={epicId} />
       {showArchived ? (
         <ArchivedBots epicId={epicId} sessionHostId={props.sessionHostId} />
+      ) : null}
+    </div>
+  );
+}
+
+const NO_MESSAGE_HITS: ChatTreeMessageHits = { state: "absent", node: null };
+
+/**
+ * The bots with their workers: the task's chat tree in the Bots layout, each
+ * bot drawn as the list draws it, its workers under it as the tree's own
+ * rows, with their menus, drag and keyboard.
+ */
+function TaskBotsTree(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly sessionHostId: string;
+  readonly bots: ReadonlyArray<TaskBotSummary>;
+  readonly frontBotId: string | null;
+  readonly showArchived: boolean;
+  readonly view: BotsWorkersView;
+  readonly failedIds: ReadonlySet<string>;
+}): ReactNode {
+  const { epicId, tabId, sessionHostId, bots, frontBotId, showArchived } =
+    props;
+  const teammateBots = use(TeammateTaskBotsContext);
+  const archived = useArchivedTaskBots();
+  const scrollElement = use(TaskPanelScrollerContext);
+  const openCloudChat = useOpenCloudTaskChat(epicId);
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  const entries = useMemo<readonly ChatTreeBotEntry[]>(
+    () => [
+      ...bots.map((bot) => ({
+        ref: { kind: "own" as const, key: bot.chat.id },
+        nodeId: bot.chat.id,
+      })),
+      ...teammateBots.map((bot) => ({
+        ref: { kind: "teammate" as const, key: bot.key },
+        nodeId: bot.chat.identity.chatId,
+      })),
+    ],
+    [bots, teammateBots],
+  );
+  const archivedIds = useMemo(
+    () => archived.map((bot) => bot.chat.id),
+    [archived],
+  );
+  const renderBot = useCallback(
+    (ref: ChatTreeBotRef): ReactNode => {
+      switch (ref.kind) {
+        case "own": {
+          const bot = bots.find((candidate) => candidate.chat.id === ref.key);
+          if (bot === undefined) return null;
+          return (
+            <TaskBotBlock
+              epicId={epicId}
+              tabId={tabId}
+              sessionHostId={sessionHostId}
+              bot={bot}
+              front={bot.chat.id === frontBotId}
+              showArchived={showArchived}
+            />
+          );
+        }
+        case "teammate": {
+          const bot = teammateBots.find(
+            (candidate) => candidate.key === ref.key,
+          );
+          if (bot === undefined) return null;
+          return (
+            <TeammateBotRow epicId={epicId} bot={bot} open={openCloudChat} />
+          );
+        }
+        case "archived": {
+          const bot = archived.find(
+            (candidate) => candidate.chat.id === ref.key,
+          );
+          if (bot === undefined) return null;
+          return (
+            <ArchivedBotRow
+              epicId={epicId}
+              sessionHostId={sessionHostId}
+              bot={bot}
+            />
+          );
+        }
+      }
+    },
+    [
+      archived,
+      bots,
+      epicId,
+      frontBotId,
+      openCloudChat,
+      sessionHostId,
+      showArchived,
+      tabId,
+      teammateBots,
+    ],
+  );
+  const layout = useMemo<ChatTreeBotsLayout>(
+    () => ({
+      bots: entries,
+      archivedBots: archivedIds,
+      showArchivedBots: showArchived,
+      showWorkers: props.view.showWorkers,
+      workingOnly: props.view.workingOnly,
+      failedIds: props.failedIds,
+      scrollElement,
+      renderBot,
+      renderHeading: renderBotsHeading,
+    }),
+    [
+      archivedIds,
+      entries,
+      props.failedIds,
+      props.view,
+      renderBot,
+      scrollElement,
+      showArchived,
+    ],
+  );
+  const tree = (
+    <ChatTreeBotsLayoutContext value={layout}>
+      <ChatTreePanelBody
+        epicId={epicId}
+        tabId={tabId}
+        messageHits={NO_MESSAGE_HITS}
+      />
+    </ChatTreeBotsLayoutContext>
+  );
+  if (!inDrawer) return tree;
+  return (
+    <DrawerTreeSurface epicId={epicId} tabId={tabId}>
+      {tree}
+    </DrawerTreeSurface>
+  );
+}
+
+/**
+ * The tree's surface in the phone's drawer: a tap opens a worker and closes
+ * the drawer, and the row's controls are shown on touch.
+ */
+function DrawerTreeSurface(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const surface = useDrawerChatTreeSurface(props.epicId, props.tabId, "");
+  return (
+    <ChatTreeSurfaceContext value={surface}>
+      {props.children}
+    </ChatTreeSurfaceContext>
+  );
+}
+
+/** A group's heading in the Bots list's layout of the tree. */
+function renderBotsHeading(heading: ChatTreeHeading, count: number): ReactNode {
+  if (heading === "without-bot") {
+    return (
+      <PanelGroupHeading
+        label="Without a bot"
+        count={count}
+        add={null}
+        end={null}
+      />
+    );
+  }
+  return (
+    <>
+      <PanelGroupHeading label="Archived" count={count} add={null} end={null} />
+      {count === 0 ? (
+        <PanelEmpty text="No archived bots." action={null} />
       ) : null}
     </>
   );
@@ -367,8 +603,7 @@ function TaskBotBlock(props: {
     ...bot.threads.map((thread) => thread.chat.id),
   ]);
   const readState = { byChatId };
-  const threads = unreadFirst(
-    readState,
+  const threads = newestStartedFirst(
     bot.threads.filter((thread) => inMyThreads(readState, thread)),
   );
   const startsThreads = botStartsThreads(bot.chat.hostId, props.sessionHostId);
@@ -683,6 +918,7 @@ function TaskThreadRow(props: {
         data-chat-powers={powers}
         className={cn(THREAD_ROW_CLASS, "text-foreground/75")}
       >
+        <ThreadMark className="size-3.5" />
         <Lock className="size-3 shrink-0" aria-hidden />
         <ThreadRowTitle title={title} powers={powers} shown={inDrawer} />
         <ReportIssueAction
@@ -713,6 +949,7 @@ function TaskThreadRow(props: {
         openThread(props.epicId, thread.chat.id);
       }}
     >
+      <ThreadMark className="size-3.5" />
       {powers === "full" ? null : (
         <Lock className="size-3 shrink-0" aria-hidden />
       )}

@@ -42,7 +42,6 @@ import { useColumnOverlayPlacement } from "@/components/layout/column-edge-conte
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
@@ -64,17 +63,11 @@ import {
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { cn } from "@/lib/utils";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import {
-  CHAT_ARCHIVE_VISIBILITY,
-  useChatArchiveVisibility,
-  useLeftPanelStore,
-} from "@/stores/epics/left-panel-store";
-import {
-  railPanelForTaskPanelView,
-  type TaskPanelView,
-} from "@/stores/task-bots/task-panel-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import type { TaskPanelView } from "@/stores/task-bots/task-panel-store";
 import type { TaskBotSummary } from "./task-bots-model";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
+import { TaskPanelScrollerContext } from "./task-rail-context";
 import {
   useTaskPanelDrawerClose,
   useTaskPanelDrawerFrontItems,
@@ -96,7 +89,6 @@ import {
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import {
   TaskPanelCanvasScreenProvider,
-  useArchivedTaskBots,
   useFrontBotChatId,
   useOpenTaskBots,
   useOpenTaskChatRows,
@@ -239,8 +231,12 @@ function TaskPanelPanelContent(props: {
   readonly panelId: LeftPanelId;
   readonly children: ReactNode;
 }): ReactNode {
+  // State, not a ref: a list drawn as a window of its rows needs the scroller
+  // in its first layout pass.
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   return (
     <TabsContent
+      ref={setScroller}
       value={props.panelId}
       data-testid={`task-panel-view-${props.panelId}`}
       className={
@@ -249,7 +245,9 @@ function TaskPanelPanelContent(props: {
           : "flex min-h-0 flex-col"
       }
     >
-      {props.children}
+      <TaskPanelScrollerContext value={scroller}>
+        {props.children}
+      </TaskPanelScrollerContext>
     </TabsContent>
   );
 }
@@ -413,19 +411,14 @@ const DRAWER_HEAD_BUTTON_CLASS = "size-8.5";
 type TaskPanelDialog = "usage" | "sweep" | "write-commands";
 
 /**
- * The desktop column's menu: the factory and archived bots, offered while
- * either applies. The task's status, pending changes, Usage, cleanup and
- * music are on the status row above the canvas.
+ * The desktop column's menu: the factory, offered while it applies. The
+ * task's status, pending changes, Usage, cleanup and music are on the status
+ * row above the canvas; archived bots are in the Bots filter.
  */
-export function TaskColumnMoreMenu(props: {
-  readonly epicId: string;
-  readonly tabId: string;
-}): ReactNode {
-  const { epicId, tabId } = props;
+export function TaskColumnMoreMenu(): ReactNode {
   const placement = useColumnOverlayPlacement("top");
   const factoryOffered = useFactoryOfferShown();
-  const archivedBots = useArchivedBotsOffer(epicId);
-  if (!factoryOffered && archivedBots === null) return null;
+  if (!factoryOffered) return null;
   return (
     <DropdownMenu>
       <TooltipWrapper
@@ -453,13 +446,6 @@ export function TaskColumnMoreMenu(props: {
         className="w-max max-w-64"
       >
         <FactoryMenuItem />
-        {archivedBots === null ? null : (
-          <ShowArchivedBotsItem
-            epicId={epicId}
-            tabId={tabId}
-            offer={archivedBots}
-          />
-        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -470,7 +456,7 @@ export function TaskColumnMoreMenu(props: {
  * order: how its changes are syncing, first and read rather than pressed, with
  * outstanding changes and the paused export under it while either applies;
  * then the Detailed view of the chat behind it; then the factory; then
- * Usage, worktree cleanup and archived bots; then the music. A status that
+ * Usage and worktree cleanup; then the music. A status that
  * wants a person to look marks the button too.
  */
 export function TaskPanelMoreMenu(props: {
@@ -510,7 +496,6 @@ function TaskPanelMoreMenuBody(props: {
   const frontItems = useTaskPanelDrawerFrontItems();
   const placement = useColumnOverlayPlacement("top");
   const factoryOffered = useFactoryOfferShown();
-  const archivedBots = useArchivedBotsOffer(epicId);
   const [dialog, setDialog] = useState<TaskPanelDialog | null>(null);
   const alerting =
     status.severity === "warning" || status.severity === "danger";
@@ -576,13 +561,6 @@ function TaskPanelMoreMenuBody(props: {
               />
             </>
           ) : null}
-          {archivedBots === null ? null : (
-            <ShowArchivedBotsItem
-              epicId={epicId}
-              tabId={tabId}
-              offer={archivedBots}
-            />
-          )}
           <SoundtrackMenuItems />
         </DropdownMenuContent>
       </DropdownMenu>
@@ -609,71 +587,6 @@ function TaskPanelMoreMenuBody(props: {
         onOpenChange={closeDialog}
       />
     </>
-  );
-}
-
-/** Where "Show archived bots" applies: whether they show, and on desktop the panel that lists them. */
-interface ArchivedBotsOffer {
-  readonly showing: boolean;
-  readonly railPanel: LeftPanelId | null;
-}
-
-/**
- * Offered while there is an archived bot to show, or while they show, and on
- * desktop while a panel can list them.
- */
-function useArchivedBotsOffer(epicId: string): ArchivedBotsOffer | null {
-  const inDrawer = useTaskPanelDrawerClose() !== null;
-  const overrides = usePanelVisibilityOverrides();
-  // On desktop the archived bots show in Bots, or in Agents' tree, which
-  // shares the archive view, while Bots is switched off.
-  const railPanel = railPanelForTaskPanelView(
-    "bots",
-    (panelId) => overrides[panelId] === false,
-  );
-  const showing =
-    useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
-  const archivedCount = useArchivedTaskBots().length;
-  if (!showing && archivedCount === 0) return null;
-  if (!inDrawer && railPanel === null) return null;
-  return { showing, railPanel };
-}
-
-/**
- * Lists the removed bots under the live ones in Bots, where each can be
- * restored. The view is the task's archive view, which its agent tree shares.
- */
-function ShowArchivedBotsItem(props: {
-  readonly epicId: string;
-  readonly tabId: string;
-  readonly offer: ArchivedBotsOffer;
-}): ReactNode {
-  const { epicId, tabId } = props;
-  const { showing, railPanel } = props.offer;
-  const inDrawer = useTaskPanelDrawerClose() !== null;
-  return (
-    <DropdownMenuCheckboxItem
-      checked={showing}
-      onCheckedChange={(checked) => {
-        useLeftPanelStore
-          .getState()
-          .setChatArchiveVisibility(
-            epicId,
-            checked
-              ? CHAT_ARCHIVE_VISIBILITY.All
-              : CHAT_ARCHIVE_VISIBILITY.Unarchived,
-          );
-        if (!checked) return;
-        if (inDrawer)
-          useLeftPanelStore.getState().setActivePanelId(tabId, "bots");
-        else if (railPanel !== null)
-          useLeftPanelStore
-            .getState()
-            .setActivePanelIdAndExpand(tabId, railPanel);
-      }}
-    >
-      Show archived bots
-    </DropdownMenuCheckboxItem>
   );
 }
 

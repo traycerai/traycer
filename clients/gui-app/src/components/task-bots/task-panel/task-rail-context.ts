@@ -33,3 +33,11 @@ export interface TaskBotsSearching {
 export const TaskBotsSearchingContext = createContext<TaskBotsSearching | null>(
   null,
 );
+
+/**
+ * The element a task panel list scrolls in, for a list drawn as a window of
+ * its rows (the Bots list with its workers). `null` until it mounts.
+ */
+export const TaskPanelScrollerContext = createContext<HTMLDivElement | null>(
+  null,
+);

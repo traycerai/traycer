@@ -56,7 +56,8 @@ function TeammateBotList(props: {
   ));
 }
 
-function TeammateBotRow(props: {
+/** A teammate's bot, as the Bots list draws it. */
+export function TeammateBotRow(props: {
   readonly epicId: string;
   readonly bot: TeammateTaskBot;
   readonly open: (

@@ -520,6 +520,7 @@ function WindowedRows(props: { readonly model: ChatTreeRowModel }): ReactNode {
             regionRef={regionRef}
             renderRow={(row) => <HeldRow id={row.nodeId} />}
             isRowGone={() => false}
+            revealPanelId="chats"
           />
         </DndContext>
       </div>

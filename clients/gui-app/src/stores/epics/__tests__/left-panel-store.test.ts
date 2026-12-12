@@ -11,6 +11,7 @@ import {
   matchesChatOwnershipFilter,
   useLeftPanelStore,
   useChatArchiveVisibility,
+  useBotsWorkersView,
   useChatFilter,
   useMainPanelCollapsed,
   type ArtifactFilter,
@@ -121,6 +122,9 @@ interface PersistedLeftPanelState {
     readonly chatFilterByEpicId: Readonly<Record<string, ChatFilter>>;
     readonly chatArchiveVisibilityByEpicId: Readonly<Record<string, string>>;
     readonly artifactFilterByEpicId: Readonly<Record<string, ArtifactFilter>>;
+    readonly botsWorkersViewByEpicId: Readonly<
+      Record<string, { showWorkers: boolean; workingOnly: boolean }>
+    >;
   };
   readonly version: number;
 }
@@ -146,6 +150,7 @@ function resetStore(): void {
     chatFilterByEpicId: {},
     chatArchiveVisibilityByEpicId: {},
     artifactFilterByEpicId: {},
+    botsWorkersViewByEpicId: {},
   });
 }
 
@@ -235,6 +240,7 @@ describe("useLeftPanelStore", () => {
         chatFilterByEpicId: {},
         chatArchiveVisibilityByEpicId: {},
         artifactFilterByEpicId: {},
+        botsWorkersViewByEpicId: {},
         chatSortByEpicId: {},
         artifactSortByEpicId: {},
       },
@@ -840,6 +846,151 @@ describe("useLeftPanelStore", () => {
     const cleared = useLeftPanelStore.getState();
     setRailVisibilityOverride("chats", null);
     expect(useLeftPanelStore.getState()).toBe(cleared);
+  });
+});
+
+describe("the Bots panel's workers view", () => {
+  beforeEach(resetStore);
+  afterEach(resetStore);
+
+  const SHOWN = { showWorkers: true, workingOnly: false };
+
+  it("reads as workers hidden for a task with no stored view", () => {
+    const { result } = renderHook(() => useBotsWorkersView("epic-a"));
+    expect(result.current).toEqual({ showWorkers: false, workingOnly: false });
+  });
+
+  it("stores a view per task and persists it", () => {
+    const { result } = renderHook(() => useBotsWorkersView("epic-a"));
+    act(() => {
+      useLeftPanelStore
+        .getState()
+        .setBotsWorkersView("epic-a", { showWorkers: true, workingOnly: true });
+    });
+
+    expect(result.current).toEqual({ showWorkers: true, workingOnly: true });
+    expect(
+      renderHook(() => useBotsWorkersView("epic-b")).result.current,
+    ).toEqual({ showWorkers: false, workingOnly: false });
+    expect(readPersistedLeftPanelState().state.botsWorkersViewByEpicId).toEqual(
+      { "epic-a": { showWorkers: true, workingOnly: true } },
+    );
+  });
+
+  it("leaves no entry for the default, in the store or the persisted blob", () => {
+    act(() => {
+      useLeftPanelStore.getState().setBotsWorkersView("epic-a", SHOWN);
+    });
+    act(() => {
+      useLeftPanelStore
+        .getState()
+        .setBotsWorkersView("epic-a", {
+          showWorkers: false,
+          workingOnly: false,
+        });
+    });
+
+    expect(useLeftPanelStore.getState().botsWorkersViewByEpicId).toEqual({});
+    expect(readPersistedLeftPanelState().state.botsWorkersViewByEpicId).toEqual(
+      {},
+    );
+  });
+
+  it("keeps the same state object when the view does not change", () => {
+    act(() => {
+      useLeftPanelStore.getState().setBotsWorkersView("epic-a", SHOWN);
+    });
+    const before = useLeftPanelStore.getState().botsWorkersViewByEpicId;
+
+    act(() => {
+      useLeftPanelStore.getState().setBotsWorkersView("epic-a", { ...SHOWN });
+    });
+
+    expect(useLeftPanelStore.getState().botsWorkersViewByEpicId).toBe(before);
+  });
+
+  it("restores a persisted view after a reload", async () => {
+    window.localStorage.setItem(
+      PERSIST_KEY,
+      JSON.stringify({
+        state: { botsWorkersViewByEpicId: { "epic-a": SHOWN } },
+        version: 1,
+      }),
+    );
+    await useLeftPanelStore.persist.rehydrate();
+
+    expect(
+      renderHook(() => useBotsWorkersView("epic-a")).result.current,
+    ).toEqual(SHOWN);
+  });
+
+  it("reads a blob from before the filter, or one whose map is not a record, as the default", async () => {
+    for (const botsWorkersViewByEpicId of [undefined, null, "oops", ["x"]]) {
+      window.localStorage.setItem(
+        PERSIST_KEY,
+        JSON.stringify({ state: { botsWorkersViewByEpicId }, version: 1 }),
+      );
+      await useLeftPanelStore.persist.rehydrate();
+
+      expect(useLeftPanelStore.getState().botsWorkersViewByEpicId).toEqual({});
+      expect(
+        renderHook(() => useBotsWorkersView("epic-a")).result.current,
+      ).toEqual({ showWorkers: false, workingOnly: false });
+    }
+  });
+
+  it("reads a malformed entry as the default and a missing field as off", async () => {
+    window.localStorage.setItem(
+      PERSIST_KEY,
+      JSON.stringify({
+        state: {
+          botsWorkersViewByEpicId: {
+            "epic-string": "yes",
+            "epic-empty": {},
+            "epic-wrong-types": { showWorkers: "true", workingOnly: 1 },
+            "epic-partial": { workingOnly: true },
+          },
+        },
+        version: 1,
+      }),
+    );
+    await useLeftPanelStore.persist.rehydrate();
+
+    const read = (epicId: string) =>
+      renderHook(() => useBotsWorkersView(epicId)).result.current;
+    const off = { showWorkers: false, workingOnly: false };
+    expect(read("epic-string")).toEqual(off);
+    expect(read("epic-empty")).toEqual(off);
+    expect(read("epic-wrong-types")).toEqual(off);
+    expect(read("epic-partial")).toEqual({
+      showWorkers: false,
+      workingOnly: true,
+    });
+  });
+
+  it("still hydrates, and still persists, around an entry that is null", async () => {
+    window.localStorage.setItem(
+      PERSIST_KEY,
+      JSON.stringify({
+        state: {
+          botsWorkersViewByEpicId: { "epic-null": null, "epic-on": SHOWN },
+        },
+        version: 1,
+      }),
+    );
+    await useLeftPanelStore.persist.rehydrate();
+
+    expect(
+      renderHook(() => useBotsWorkersView("epic-on")).result.current,
+    ).toEqual(SHOWN);
+    expect(
+      renderHook(() => useBotsWorkersView("epic-null")).result.current,
+    ).toEqual({ showWorkers: false, workingOnly: false });
+    expect(() => {
+      act(() => {
+        useLeftPanelStore.getState().setBotsWorkersView("epic-b", SHOWN);
+      });
+    }).not.toThrow();
   });
 });
 

@@ -364,6 +364,7 @@ function AgentRows(): ReactNode {
             regionRef={regionRef}
             renderRow={renderAgentRow}
             isRowGone={NO_ROW_GONE}
+          revealPanelId="chats"
           />
         </HoverCardGroup>
       </div>

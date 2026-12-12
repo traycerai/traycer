@@ -1,17 +1,13 @@
 import { useMemo, type ReactNode } from "react";
-import { useSwitcherNewChat } from "@/components/epic-canvas/mobile/use-switcher-new-chat";
 import {
   ArtifactTreeSurfaceContext,
   type ArtifactTreeSurface,
 } from "@/components/epic-canvas/sidebar/artifact-tree-surface";
-import {
-  ChatTreeSurfaceContext,
-  type ChatTreeSurface,
-} from "@/components/epic-canvas/sidebar/chat-tree-surface";
+import { ChatTreeSurfaceContext } from "@/components/epic-canvas/sidebar/chat-tree-surface";
 import { EpicLeftPanelLoneSection } from "@/components/epic-canvas/sidebar/epic-sidebar";
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
-import { addBotAction } from "@/components/task-bots/task-panel-actions";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
+import { useDrawerChatTreeSurface } from "./use-drawer-chat-tree-surface";
 
 interface TreeTabProps {
   readonly epicId: string;
@@ -33,25 +29,7 @@ function keepOpen(): void {}
  */
 export function TaskPanelAgentsTreeTab(props: TreeTabProps): ReactNode {
   const { epicId, tabId } = props;
-  const close = useTaskPanelDrawerClose() ?? keepOpen;
-  const coarsePointer = useCoarsePointer();
-  const newChat = useSwitcherNewChat(epicId, tabId, close);
-  const { start, unavailable } = newChat;
-  const addBot = useMemo(() => {
-    const add = addBotAction;
-    return add === null ? null : () => add(epicId);
-  }, [epicId]);
-  const surface = useMemo<ChatTreeSurface>(
-    () => ({
-      onRowActivated: close,
-      revealRowControls: coarsePointer,
-      searchQuery: null,
-      startNewChat: start,
-      newChatUnavailable: unavailable,
-      addBot,
-    }),
-    [close, coarsePointer, start, unavailable, addBot],
-  );
+  const surface = useDrawerChatTreeSurface(epicId, tabId, null);
   return (
     <ChatTreeSurfaceContext value={surface}>
       <EpicLeftPanelLoneSection epicId={epicId} tabId={tabId} panelId="chats" />

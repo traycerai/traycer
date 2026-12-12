@@ -4,7 +4,7 @@ import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { FlattenChatTreeRowsInput } from "@/components/epic-canvas/sidebar/chat-tree-rows";
+import type { ChatTreeRow } from "@/components/epic-canvas/sidebar/chat-tree-rows";
 import {
   TAB_ID,
   mountedChatIds,
@@ -65,12 +65,12 @@ vi.mock(
       >();
     return {
       ...actual,
-      useChatTreeRowModel: (input: FlattenChatTreeRowsInput) => {
+      useStableChatTreeRowModel: (rows: readonly ChatTreeRow[]) => {
         passes.renders += 1;
         React.useLayoutEffect(() => {
           passes.commits += 1;
         });
-        return actual.useChatTreeRowModel(input);
+        return actual.useStableChatTreeRowModel(rows);
       },
     };
   },
