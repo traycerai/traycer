@@ -1592,6 +1592,18 @@ function mountColdNamedChatOwner(
   return authority;
 }
 
+// The list fixture advances Date and timers but leaves performance.now real.
+// For waits without a clock correction, run both clocks at the same speed.
+function advanceElapsedTimeWithListClock(): void {
+  const origin = Date.now();
+  const elapsed = vi
+    .spyOn(performance, "now")
+    .mockImplementation(() => Date.now() - origin);
+  onTestFinished(() => {
+    elapsed.mockRestore();
+  });
+}
+
 function startChatTileLossAuthority(
   ownerHostId: string,
 ): SelectionAuthorityFixture {
@@ -5031,6 +5043,7 @@ describe("<ChatTile />", () => {
   );
 
   it("starts a fresh budget when the user retries a refused owner at 55 seconds", async () => {
+    advanceElapsedTimeWithListClock();
     harness.teardown();
     chatHarness.teardown();
     harness.install(null, "editor");
@@ -5074,6 +5087,7 @@ describe("<ChatTile />", () => {
   });
 
   it("does not count owner refusals against the pool reader after handoff", async () => {
+    advanceElapsedTimeWithListClock();
     poolChatRoutingTestState.enabled = true;
     harness.teardown();
     chatHarness.teardown();
@@ -7078,6 +7092,7 @@ describe("<ChatTile />", () => {
   });
 
   it("starts a fresh wait for a real reload after the pool transcript was shown", async () => {
+    advanceElapsedTimeWithListClock();
     poolChatRoutingTestState.enabled = true;
     harness.teardown();
     chatHarness.teardown();
