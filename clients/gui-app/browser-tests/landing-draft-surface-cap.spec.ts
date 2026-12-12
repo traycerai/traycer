@@ -405,3 +405,82 @@ test.describe("a new task at a normal desktop height", () => {
     expect(surface.scrollHeight).toBe(surface.clientHeight);
   });
 });
+
+// A new task's "Start a factory" idea sits between the hero and the box, and
+// a press fills the empty box with the set-up words and leaves the caret
+// after them, so the next typed word finishes the sentence.
+const IDEAS = `${VISIBLE} [data-testid="new-task-ideas"]`;
+const SHELL = `${VISIBLE} [data-composer-shell]`;
+const FACTORY_IDEA_TEXT = "/factory-onboarding lets build a factory for ";
+
+for (const [label, size, mobile] of [
+  ["desktop", DESKTOP, false],
+  ["phone", PHONE, true],
+] as const) {
+  test.describe(`the Start a factory idea on ${label}`, () => {
+    test.use({
+      viewport: size,
+      isMobile: mobile,
+      hasTouch: mobile,
+      deviceScaleFactor: 1,
+    });
+
+    test("sits between the hero and the box, fills the empty box on a press, leaves the caret at the end, and goes", async ({
+      page,
+    }) => {
+      await openStartPage(page);
+      const idea = page.locator(IDEAS);
+      await expect(idea).toBeVisible();
+      const hero = await rectOfLocator(page.locator(`${VISIBLE} ${HERO}`));
+      const row = await rectOfLocator(idea);
+      const shell = await rectOfLocator(page.locator(SHELL));
+      expect(hero.bottom).toBeLessThanOrEqual(row.top);
+      expect(row.bottom).toBeLessThanOrEqual(shell.top);
+      await expect(idea).toHaveAttribute("data-offered", "true");
+
+      await idea.getByRole("button", { name: "Start a factory" }).click();
+
+      const editor = page.locator(EDITOR);
+      await expect(editor).toHaveText(FACTORY_IDEA_TEXT);
+      await expect(editor).toBeFocused();
+      // The row keeps its place, so the box does not move under the pointer.
+      await expect(idea).toHaveAttribute("data-offered", "false");
+      await nextFrames(page, 2);
+      const after = await rectOfLocator(page.locator(SHELL));
+      expect(Math.abs(after.top - shell.top)).toBeLessThanOrEqual(1);
+      // Typing continues from the end of the words.
+      await page.keyboard.type("X");
+      await expect(editor).toHaveText(`${FACTORY_IDEA_TEXT}X`);
+    });
+
+    test("is not offered on a new factory", async ({ page }) => {
+      await page.goto(`${fixture("landing-draft-surface-cap")}?intro=factory`);
+      await expect(page.locator(EDITOR)).toBeVisible();
+      await expect(
+        page.locator(VISIBLE).getByTestId("intro-draft-hero"),
+      ).toBeVisible();
+      await nextFrames(page, 4);
+
+      await expect(page.locator(IDEAS)).toHaveCount(0);
+    });
+  });
+}
+
+test.describe("the Start a factory idea on a double click", () => {
+  test.use({ viewport: DESKTOP });
+
+  test("fills once, and the second click lands on the box, so typing goes on", async ({
+    page,
+  }) => {
+    await openStartPage(page);
+    const idea = page.locator(IDEAS);
+    const editor = page.locator(EDITOR);
+
+    await idea.getByRole("button", { name: "Start a factory" }).dblclick();
+    await expect(editor).toBeFocused();
+    await page.keyboard.type("AB");
+
+    await expect(editor).toHaveText(`${FACTORY_IDEA_TEXT}AB`);
+    await expect(editor).toBeFocused();
+  });
+});

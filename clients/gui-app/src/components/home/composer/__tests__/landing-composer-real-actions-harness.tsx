@@ -33,6 +33,7 @@ import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-clie
 import type { TeamEnvironmentFetchResult } from "@traycer-clients/shared/host-client/sandbox-secrets";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import type { ActivationOutcome } from "@/components/settings/host-scope/use-host-scope";
+import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { harnessRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { HostRuntimeContext } from "@/lib/host/runtime";
@@ -86,6 +87,10 @@ const host = vi.hoisted(() => ({
   /** What the editor holds when it is not the default text; `null` is `TYPED`. */
   content: null as JsonContent | null,
   installEditor: null as (() => void) | null,
+  /** Draw the body's `header` slot (the ideas row); off, the body draws none. */
+  renderHeader: false,
+  /** The words `insertDictatedText` was asked to put in the box, in order. */
+  dictated: [] as Array<string>,
   noteAuthoredEdit: null as (() => void) | null,
   codexAvailable: false,
   hostlessSource: false,
@@ -265,7 +270,8 @@ function editorHandle(): ComposerPromptEditorHandle {
     focus: () => undefined,
     focusAtEnd: () => undefined,
     getJSON: () => host.content ?? TYPED,
-    isEmpty: () => false,
+    isEmpty: () =>
+      extractPlainTextFromComposerJSONContent(host.content ?? TYPED) === "",
     clear: () => undefined,
     setContent: () => undefined,
     syncContent: () => undefined,
@@ -278,7 +284,20 @@ function editorHandle(): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
-    insertDictatedText: () => undefined,
+    insertDictatedText: (text) => {
+      host.dictated.push(text);
+      const filled: JsonContent = {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: `${text.trim()} ` }],
+          },
+        ],
+      };
+      host.content = filled;
+      host.editContent?.(filled, { from: 1, to: 1 });
+    },
     draftGeneration: () => 0,
     dismissActiveSuggestion: () => false,
   };
@@ -390,7 +409,13 @@ vi.mock("@/components/home/composer/composer-body", async () => {
             },
             "Submit landing",
           );
-      return React.createElement(React.Fragment, null, props.topBanner, send);
+      return React.createElement(
+        React.Fragment,
+        null,
+        host.renderHeader ? props.header : null,
+        props.topBanner,
+        send,
+      );
     },
   };
 });
@@ -1039,6 +1064,8 @@ beforeEach(() => {
   host.editContent = null;
   host.content = null;
   host.installEditor = null;
+  host.renderHeader = false;
+  host.dictated.length = 0;
   host.noteAuthoredEdit = null;
   host.codexAvailable = false;
   host.providers = [signedOutClaude()];

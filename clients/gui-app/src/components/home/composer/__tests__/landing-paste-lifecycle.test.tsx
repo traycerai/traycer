@@ -17,6 +17,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
   type RenderResult,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -62,6 +63,8 @@ import {
   collectDraftMirrorDirtyWrites,
   resetDraftMirrorCoordinatorForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import { useLandingSendStamps } from "@/lib/persist/landing-sends-port";
+import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   applyLandingDraftDesktopProjection,
@@ -1216,6 +1219,179 @@ describe("a Start page opened before the host was ever ready (real editor)", () 
     expect(
       JSON.stringify(mocks.submit.mock.calls[0]?.[0].editor.getJSON()),
     ).toContain("draft before pool and across pool");
+  });
+});
+
+const FACTORY_IDEA_TEXT = "/factory-onboarding lets build a factory for ";
+
+function draftText(draftId: string): string {
+  const content = useLandingDraftStore
+    .getState()
+    .drafts.find((draft) => draft.id === draftId)?.content;
+  return JSON.stringify(content ?? null);
+}
+
+describe("a new task's Start a factory idea (real editor)", () => {
+  afterEach(() => {
+    useLandingSendStamps.setState({ view: null });
+  });
+
+  function mountLanding(intro: "task" | "factory" | null): string {
+    mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: "host-test",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+      savedPick: "host-test",
+      readyComputers: ["host-test"],
+    });
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    if (intro !== null) {
+      useLandingDraftStore.getState().setDraftIntro(draftId, {
+        kind: intro,
+        environment: {
+          id: "personal",
+          bucket: "personal",
+          ownerId: null,
+          hostId: null,
+        },
+        badgeColor: intro === "factory" ? "green" : null,
+        openedAt: 1,
+        accountId: null,
+        hostId: null,
+      });
+    }
+    render(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    return draftId;
+  }
+
+  function ideas(): HTMLElement {
+    return screen.getByTestId("new-task-ideas");
+  }
+
+  // `fireEvent` clicks the button even when it is `inert`: jsdom does
+  // not block a click on an inert subtree as a browser does, so a press on a
+  // row that is not offered reaches the handler and its own re-check.
+  function pressIdea(): void {
+    fireEvent.click(within(ideas()).getByText("Start a factory"));
+  }
+
+  function boxText(): string {
+    return extractPlainTextFromComposerJSONContent(editorDocument());
+  }
+
+  it("fills the empty box with the set-up words as the person's own edit, then stays in place not offered, and is offered again once the box is emptied", async () => {
+    const draftId = mountLanding(null);
+    await waitForEditorReady();
+    expect(ideas().getAttribute("data-offered")).toBe("true");
+    expect(ideas().firstElementChild?.hasAttribute("inert")).toBe(false);
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Start a factory" }),
+    );
+
+    expect(boxText()).toBe(FACTORY_IDEA_TEXT);
+    await waitFor(() => {
+      expect(draftText(draftId)).toContain(FACTORY_IDEA_TEXT);
+    });
+    expect(ideas().getAttribute("data-offered")).toBe("false");
+    expect(ideas().firstElementChild?.hasAttribute("inert")).toBe(true);
+
+    await userEvent.clear(screen.getByTestId("composer-editor"));
+
+    await waitFor(() => {
+      expect(ideas().getAttribute("data-offered")).toBe("true");
+    });
+  });
+
+  it("is offered on a new task and not once the box holds typed text", async () => {
+    mountLanding("task");
+    await waitForEditorReady();
+    expect(ideas().getAttribute("data-offered")).toBe("true");
+
+    await userEvent.type(screen.getByTestId("composer-editor"), "ship it");
+
+    await waitFor(() => {
+      expect(ideas().getAttribute("data-offered")).toBe("false");
+    });
+  });
+
+  it("is not offered for three spaces in the box, and a press puts nothing in it", async () => {
+    mountLanding(null);
+    await waitForEditorReady();
+
+    await userEvent.type(screen.getByTestId("composer-editor"), "   ");
+
+    await waitFor(() => {
+      expect(ideas().getAttribute("data-offered")).toBe("false");
+    });
+    pressIdea();
+    expect(boxText()).toBe("   ");
+  });
+
+  it("is not offered for a box holding only a line break, and a press puts nothing in it", async () => {
+    mountLanding(null);
+    await waitForEditorReady();
+
+    await userEvent.click(screen.getByTestId("composer-editor"));
+    await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
+
+    await waitFor(() => {
+      expect(ideas().getAttribute("data-offered")).toBe("false");
+    });
+    pressIdea();
+    expect(boxText()).not.toContain(FACTORY_IDEA_TEXT.trim());
+  });
+
+  it("is not offered while a send of the draft is stamped from elsewhere, and a press puts nothing in the box", async () => {
+    const draftId = mountLanding(null);
+    await waitForEditorReady();
+    expect(ideas().getAttribute("data-offered")).toBe("true");
+
+    act(() => {
+      useLandingSendStamps.setState({
+        view: {
+          coverage: "complete",
+          stamps: {
+            [draftId]: {
+              epicId: "epic-sent-elsewhere",
+              hostId: "host-test",
+              accountId: "account-test",
+              sentAt: 1,
+              fingerprint: "fingerprint-test",
+            },
+          },
+          clearedStamps: {},
+          retiredDraftIds: [],
+          deliveryRevision: 0,
+          deliveries: [],
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(ideas().getAttribute("data-offered")).toBe("false");
+    });
+    pressIdea();
+    expect(boxText()).toBe("");
+  });
+
+  it("is not offered on a new factory", async () => {
+    mountLanding("factory");
+    await waitForEditorReady();
+
+    expect(screen.queryByTestId("new-task-ideas")).toBeNull();
   });
 });
 
