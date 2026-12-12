@@ -1316,6 +1316,9 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
     personBubbleTime: new Map(),
     runEnd: new Set(),
     cardRunTime: new Map(),
+    group: false,
+    authorStart: new Set(),
+    otherPersonRows: new Set(),
     unreadFrom: null,
   };
 
