@@ -1,4 +1,7 @@
-import { resumeInterruptedTaskReads } from "@/lib/epics/open-task-pin-reading";
+import {
+  committedPinForRefresh,
+  protectPinForRefresh,
+} from "@/lib/epics/open-task-pin-reading";
 import {
   OPEN_TASK_READ_TAG,
   taskContextsKeyAsksFor,
@@ -80,7 +83,7 @@ export const EPIC_PIN_UNAUTHORIZED_MESSAGE =
   "pin refused: the session holds no cloud verdict";
 
 interface SetEpicPinnedMutationContext {
-  readonly interrupted: Set<Query>;
+  readonly interrupted: Map<Query, boolean | undefined>;
   readonly hostId: string | null;
   readonly userId: string | null;
 }
@@ -200,7 +203,7 @@ export function useEpicSetPinned() {
           throw new Error(EPIC_PIN_UNAUTHORIZED_MESSAGE);
         }
         const userId = dispatchClient?.getRequestContextUserId() ?? null;
-        const interrupted = new Set<Query>();
+        const interrupted = new Map<Query, boolean | undefined>();
         if (userId !== null) {
           await cancelInFlightTaskContextsReads(
             interrupted,
@@ -267,7 +270,8 @@ export function useEpicSetPinned() {
         await restartInFlightFirstTaskContextsReads(
           queryClient,
           ctx.userId,
-          variables.epicId,
+          ctx.hostId,
+          variables,
         );
         const windowContexts =
           ctx.hostId === POOL_HOST_ID
@@ -279,7 +283,7 @@ export function useEpicSetPinned() {
             : null;
         if (windowContexts !== null) {
           await queryClient.invalidateQueries(windowContexts.filters);
-          for (const query of ctx.interrupted) {
+          for (const query of ctx.interrupted.keys()) {
             if (windowContexts.filters.predicate(query))
               ctx.interrupted.delete(query);
           }
@@ -324,7 +328,7 @@ export function useEpicSetPinned() {
               : queryClient.invalidateQueries(contexts.filters),
           ]);
           if (contexts !== null) {
-            for (const query of ctx.interrupted) {
+            for (const query of ctx.interrupted.keys()) {
               if (contexts.filters.predicate(query))
                 ctx.interrupted.delete(query);
             }
@@ -346,15 +350,17 @@ export function useEpicSetPinned() {
         // for home, kind or access after the commit or rollback, even when
         // the patch marked the old data fresh. Do not recreate a lost key.
         if (ctx === undefined || ctx.interrupted.size === 0) return;
-        const interrupted = new Set(ctx.interrupted);
-        ctx.interrupted.clear();
-        resumeInterruptedTaskReads(
-          queryClient,
-          interrupted,
-          error === null && ctx.hostId !== null
-            ? { hostId: ctx.hostId, pinned: variables.pinned }
-            : null,
+        const { interrupted } = ctx;
+        void queryClient.invalidateQueries(
+          { predicate: (query) => interrupted.has(query) },
+          { cancelRefetch: false },
         );
+        for (const [query, previous] of interrupted) {
+          if (error !== null) protectPinForRefresh(query, previous);
+          else if (ctx.hostId !== null && ctx.hostId !== query.queryKey[1])
+            protectPinForRefresh(query, variables.pinned);
+        }
+        interrupted.clear();
       },
     },
   });
@@ -508,7 +514,7 @@ function isLocalHomePinExempt(
  * bit straight after its cancel.)
  */
 async function cancelInFlightTaskContextsReads(
-  interrupted: Set<Query>,
+  interrupted: Map<Query, boolean | undefined>,
   queryClient: QueryClient,
   userId: string,
   epicId: string,
@@ -529,7 +535,13 @@ async function cancelInFlightTaskContextsReads(
           !taskContextsKeyAsksFor(query.queryKey, epicId)
         )
           return false;
-        if (query.queryKey[5] === OPEN_TASK_READ_TAG) interrupted.add(query);
+        if (query.queryKey[5] === OPEN_TASK_READ_TAG) {
+          // A refused Undo must resume the earlier acknowledgment too.
+          interrupted.set(
+            query,
+            committedPinForRefresh(query.queryKey) ?? interrupted.get(query),
+          );
+        }
         return true;
       },
     },
@@ -558,7 +570,8 @@ async function cancelInFlightTaskContextsReads(
 async function restartInFlightFirstTaskContextsReads(
   queryClient: QueryClient,
   userId: string,
-  epicId: string,
+  writerHostId: string,
+  { epicId, pinned }: SetEpicPinnedVariables,
 ): Promise<void> {
   const firstReads = new Set(
     queryClient.getQueryCache().findAll({
@@ -579,6 +592,13 @@ async function restartInFlightFirstTaskContextsReads(
   // dispatch the cancellation as a query ERROR (and log it).
   await queryClient.cancelQueries(restarted, { revert: true });
   void queryClient.refetchQueries(restarted);
+  for (const query of firstReads) {
+    if (
+      query.queryKey[5] === OPEN_TASK_READ_TAG &&
+      query.queryKey[1] !== writerHostId
+    )
+      protectPinForRefresh(query, pinned);
+  }
 }
 
 function applyPinnedPatch(

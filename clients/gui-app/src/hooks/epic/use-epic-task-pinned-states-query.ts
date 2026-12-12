@@ -8,10 +8,7 @@ import {
   unansweredLoss,
 } from "@/lib/epics/open-task-pin-reading";
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
-import {
-  POOL_HOST_ID,
-  type HostDirectoryEntry,
-} from "@traycer-clients/shared/host-client/host-directory";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { readAppServingDecision } from "@/lib/host/app-serving-decision";
 import { isTeamComputer } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
@@ -184,39 +181,51 @@ export function useComputerTaskPinReading(
       ? existingReading
       : null;
   const localPinKnown = localReading?.pinnedKnown;
+  const host = client?.getActiveHost() ?? null;
+  const readsCloudPin =
+    host !== null && localReading === null && !isTeamComputer(host);
+  const menu = readsCloudPin ? "pin" : "local-pin";
   const context = useEpicGetTaskContextsForClient(client, ids, userId, {
     enabled: userId !== null,
-    menu: localPinKnown ? undefined : "pin",
+    menu: localPinKnown ? undefined : menu,
   });
   const withdrawn = useOwnAnswerWithdrawn(userId, hostId, epicId);
-  const host = client?.getActiveHost() ?? null;
   if (host === null) return null;
   // A local-session reading belongs to the owning computer independently
   // of whether this viewer can still see the cloud answer.
   if (localPinKnown) return localReading;
-  const row = context.tasksById.get(epicId);
-  if (withdrawn || (row !== undefined && row.epic?.light?.id !== epicId)) {
-    return {
-      home: localReading?.home,
-      hostId: host.hostId,
-      pinned: false,
-      pinnedKnown: false,
-    };
-  }
-  return taskPinFromComputerContext(epicId, host, context, localReading);
+  return taskPinFromComputerContext(epicId, host.hostId, context, {
+    localReading,
+    readsCloudPin,
+    withdrawn,
+  });
 }
 
 function taskPinFromComputerContext(
   epicId: string,
-  host: HostDirectoryEntry,
+  hostId: string,
   context: EpicTaskContexts,
-  localReading: TaskPinnedState | null,
+  {
+    localReading,
+    readsCloudPin,
+    withdrawn,
+  }: {
+    localReading: TaskPinnedState | null;
+    readsCloudPin: boolean;
+    withdrawn: boolean;
+  },
 ): TaskPinnedState | null {
-  const { hostId } = host;
   const row = context.tasksById.get(epicId);
+  if (withdrawn || (row !== undefined && row.epic?.light?.id !== epicId)) {
+    return {
+      home: localReading?.home,
+      hostId,
+      pinned: false,
+      pinnedKnown: false,
+    };
+  }
   const local = context.localHomedTaskIds.has(epicId);
-  const readsViewerPin =
-    local || (localReading === null && !isTeamComputer(host));
+  const readsViewerPin = local || readsCloudPin;
   const pinned =
     readsViewerPin && row?.listedByPeerId === hostId ? row.pinned : undefined;
   if (pinned === undefined && context.isPending) return null;

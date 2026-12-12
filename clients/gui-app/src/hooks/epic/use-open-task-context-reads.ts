@@ -226,7 +226,6 @@ type Read = {
   readonly client: Requester;
   readonly taskId: string;
   readonly context: QueryFunctionContext;
-  readonly committedPin: boolean | undefined;
   readonly resolve: (data: GetTaskContextsResponse) => void;
   readonly reject: (error: unknown) => void;
 };
@@ -256,7 +255,6 @@ function requestOpenTaskContext(
     client,
     taskId,
     context,
-    committedPin: committedPinForRefresh(context.queryKey),
     resolve,
     reject,
   };
@@ -405,7 +403,7 @@ function taskAnswer(
   scope: Scope,
   sentAt: number,
 ): GetTaskContextsResponse {
-  const { taskId, committedPin } = read;
+  const { taskId } = read;
   // A chip can learn a denial or deletion without cancelling this request.
   // An earlier found row cannot undo a later scoped loss.
   const loss = taskLossFor(
@@ -427,7 +425,12 @@ function taskAnswer(
   const kind = response.taskKindByTaskId?.[taskId];
   const answer: GetTaskContextsResponse = {
     tasks: Object.hasOwn(response.tasks, taskId)
-      ? { [taskId]: withCommittedPin(row, committedPin) }
+      ? {
+          [taskId]: withCommittedPin(
+            row,
+            committedPinForRefresh(read.context.queryKey),
+          ),
+        }
       : {},
     ...(response.localHomedTaskIds === undefined
       ? {}

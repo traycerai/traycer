@@ -84,7 +84,7 @@ type CombinedTaskContexts = Omit<EpicTaskContexts, "refetchBatches"> & {
 export interface UseEpicGetTaskContextsOptions {
   readonly hostId?: string | null | undefined;
   /** A menu reopens the addressed task's lookup if a later loss withdrew it. */
-  readonly menu?: "labels" | "pin" | undefined;
+  readonly menu?: "labels" | "pin" | "local-pin" | undefined;
   /**
    * Whether this caller may SPEND the account's cloud capability on the batch.
    *
@@ -172,11 +172,15 @@ export function useEpicGetTaskContextsForClient(
         const { data } = query.state;
         const loss = unansweredLoss(data, singleTaskReadLoss(query.queryKey));
         if (loss !== null) return loss.loss === "gone" ? false : "always";
-        if (
-          options.menu === "pin" &&
-          !foundForTask(data?.tasks[taskIds[0]], taskIds[0])
-        )
-          return "always";
+        if (options.menu !== "labels") {
+          const id = taskIds[0];
+          const row = data?.tasks[id];
+          if (!foundForTask(row, id)) return "always";
+          // A team computer can report the viewer's pin only for local tasks.
+          const canReadPin =
+            options.menu === "pin" || data?.localHomedTaskIds?.includes(id);
+          if (canReadPin && row.task.pinned === undefined) return "always";
+        }
         return true;
       },
     },

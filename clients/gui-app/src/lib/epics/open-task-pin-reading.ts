@@ -1,4 +1,4 @@
-import type { Query, QueryClient } from "@tanstack/react-query";
+import type { Query } from "@tanstack/react-query";
 import type { TaskLossEntry } from "@/stores/epics/task-loss-register-store";
 import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 
@@ -75,34 +75,37 @@ export function copyAnsweredLoss(from: unknown, to: unknown): void {
   if (loss !== undefined) answered.set(to, loss);
 }
 
-// Only the replacement read for a cancelled refresh on a different
-// computer is reconciling fields around a committed pin. Capture that
-// intent during dispatch. An ordinary later read can change the bit again.
-const resuming = new WeakMap<readonly unknown[], boolean>();
+// The other computer can answer a replacement read with a stale bit.
+// Keep the writer's acknowledgment for that fetch only. A title update or
+// another pin can cancel and replace it before the answer arrives.
+const refreshingPins = new WeakMap<
+  readonly unknown[],
+  { readonly pinned: boolean }
+>();
 
-export function resumeInterruptedTaskReads(
-  client: QueryClient,
-  queries: ReadonlySet<Query>,
-  committed: { readonly hostId: string; readonly pinned: boolean } | null,
+export function protectPinForRefresh(
+  query: Query,
+  pinned: boolean | undefined,
 ): void {
-  for (const query of queries) {
-    if (committed !== null && committed.hostId !== query.queryKey[1]) {
-      // A transient unknown on this computer may have no prior bit to patch.
-      resuming.set(query.queryKey, committed.pinned);
-    }
-  }
-  try {
-    void client.invalidateQueries(
-      { predicate: (query) => queries.has(query) },
-      { cancelRefetch: false },
-    );
-  } finally {
-    for (const query of queries) resuming.delete(query.queryKey);
-  }
+  const request = query.promise;
+  if (
+    pinned === undefined ||
+    request === undefined ||
+    query.state.fetchStatus === "idle"
+  )
+    return;
+  const pin = { pinned };
+  refreshingPins.set(query.queryKey, pin);
+  const release = () => {
+    // A replacement may already own the same key when cancellation settles.
+    if (refreshingPins.get(query.queryKey) === pin)
+      refreshingPins.delete(query.queryKey);
+  };
+  void request.then(release, release);
 }
 
 export function committedPinForRefresh(
   key: readonly unknown[],
 ): boolean | undefined {
-  return resuming.get(key);
+  return refreshingPins.get(key)?.pinned;
 }

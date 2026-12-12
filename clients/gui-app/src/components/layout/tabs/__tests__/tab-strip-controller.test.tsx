@@ -785,6 +785,7 @@ describe("useTabStripController", () => {
     pinBinding.current = null;
     vi.restoreAllMocks();
     useAuthStore.setState({ status: "signed-out" });
+    vi.useRealTimers();
   });
 
   it.each([true, false])(
@@ -1386,6 +1387,131 @@ describe("useTabStripController", () => {
     expect(
       messenger.calls.filter((call) => call.method === "epic.listTasks"),
     ).toEqual(poolListCalls);
+  });
+
+  it("rechecks C's missing pin bit when the pool-listed task menu reopens", async () => {
+    const epicId = "personal-task-missing-pin-recheck";
+    let contextAnswerNumber = 0;
+    const { messenger } = await mountPoolOnlyTaskMenu({
+      epicId,
+      listed: true,
+      livePoolSession: true,
+      windowPeer: "team",
+      taskPeer: "personal",
+      bindingHostId: teamSandboxEntry.hostId,
+      useRealStripMenu: true,
+      taskContextResponseBuilder: (taskIds) => {
+        contextAnswerNumber += 1;
+        const response = taskContextsAt14(
+          taskIds,
+          taskIds.map((taskId): TaskContextScenarioAt14 => ({
+            kind: "cloud-found",
+            taskId,
+            title: "Personal computer task",
+            grant: directHistoryGrant("owner", "synthetic-tab-viewer"),
+            recentAt: 10,
+            pinned: contextAnswerNumber > 1,
+          })),
+        );
+        if (contextAnswerNumber === 1) {
+          const resolution = response.tasks[epicId];
+          if (resolution.status !== "found")
+            throw new Error("The first computer answer must be found.");
+          delete resolution.task.pinned;
+        }
+        return response;
+      },
+    });
+    const trigger = await screen.findByTestId(`tab-epic-${epicId}`);
+    vi.useFakeTimers();
+    const readKey = hostQueryKeys.epicTaskContexts(
+      personalRemoteEntry.hostId,
+      "synthetic-tab-viewer",
+      [epicId],
+    );
+    fireEvent.contextMenu(trigger);
+    expect(queryClient.getQueryState(readKey)?.fetchStatus).toBe("fetching");
+    const initialRead = waitForQuerySuccess<GetTaskContextsResponse>(
+      readKey,
+      false,
+    );
+    await act(async () => {
+      await initialRead;
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    const initialAnswer =
+      queryClient.getQueryData<GetTaskContextsResponse>(readKey)?.tasks[epicId];
+    if (initialAnswer?.status !== "found")
+      throw new Error("The initial computer answer must be found.");
+    expect(initialAnswer.task.epic?.light?.id).toBe(epicId);
+    expect(Object.hasOwn(initialAnswer.task, "pinned")).toBe(false);
+    const pinItem = screen.getByTestId(`tab-pin-history-${epicId}`);
+    expect(pinItem.textContent).toBe("Pin Task in History — pin state unknown");
+    expect(
+      pinItem.getAttribute("aria-disabled") === "true" ||
+        pinItem.getAttribute("data-disabled") !== null,
+    ).toBe(true);
+
+    const computerCallsBeforeRetry = messenger.calls.filter(
+      (call) =>
+        call.method === "epic.getTaskContexts" &&
+        call.authority.endpoint.hostId === personalRemoteEntry.hostId,
+    );
+    expect(computerCallsBeforeRetry).toHaveLength(1);
+    const poolListCalls = messenger.calls.filter(
+      (call) => call.method === "epic.listTasks",
+    );
+    const otherHostContextCalls = messenger.calls.filter(
+      (call) =>
+        call.method === "epic.getTaskContexts" &&
+        call.authority.endpoint.hostId !== personalRemoteEntry.hostId,
+    );
+
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    const reopenedRead = waitForQuerySuccess<GetTaskContextsResponse>(
+      readKey,
+      true,
+    );
+    fireEvent.contextMenu(trigger);
+    expect(queryClient.getQueryState(readKey)?.fetchStatus).toBe("fetching");
+    await act(async () => {
+      await reopenedRead;
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(
+      queryClient.getQueryData<GetTaskContextsResponse>(readKey)?.tasks[epicId],
+    ).toMatchObject({
+      status: "found",
+      task: { pinned: true, epic: { light: { id: epicId } } },
+    });
+    const reopenedPin = screen.getByTestId(`tab-pin-history-${epicId}`);
+    expect(reopenedPin.textContent).toBe("Unpin Task in History");
+    expect(reopenedPin.getAttribute("aria-disabled")).toBeNull();
+    expect(reopenedPin.getAttribute("data-disabled")).toBeNull();
+
+    const computerCalls = messenger.calls.filter(
+      (call) =>
+        call.method === "epic.getTaskContexts" &&
+        call.authority.endpoint.hostId === personalRemoteEntry.hostId,
+    );
+    expect(computerCalls).toHaveLength(2);
+    expect(computerCalls.map((call) => call.params)).toEqual([
+      { taskIds: [epicId] },
+      { taskIds: [epicId] },
+    ]);
+    expect(
+      messenger.calls.filter((call) => call.method === "epic.listTasks"),
+    ).toEqual(poolListCalls);
+    expect(
+      messenger.calls.filter(
+        (call) =>
+          call.method === "epic.getTaskContexts" &&
+          call.authority.endpoint.hostId !== personalRemoteEntry.hostId,
+      ),
+    ).toEqual(otherHostContextCalls);
   });
 
   it("keeps the live local session pin reading when C's independent context is denied", async () => {

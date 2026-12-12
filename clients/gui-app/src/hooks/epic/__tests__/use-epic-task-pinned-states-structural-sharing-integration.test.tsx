@@ -250,6 +250,7 @@ import { createAppQueryClient } from "@/lib/query-client";
 import {
   recheckTaskContextAnswers,
   removeDeletedEpicsFromCloudTaskCaches,
+  updateEpicTitleInCloudTaskCaches,
 } from "@/lib/cloud-epic-tasks-query/cache";
 import {
   recordTaskLoss,
@@ -1045,6 +1046,23 @@ function renderComputerPinReaders(queryClient: QueryClient) {
   );
 }
 
+async function pendingComputerPinCase() {
+  signIn(USER_ID);
+  configurePoolWithServingAndWritingComputers();
+  world["epic-b"] = { pinned: true };
+  const queryClient = newQueryClient();
+  const key = openTaskContextReadKey(HOST_ID, USER_ID, "epic-b");
+  const publications = recordPublications(queryClient);
+  const held = holdTaskContextReads();
+  const view = renderComputerPinReaders(queryClient);
+  await elapse(0);
+  expect(held.answers).toHaveLength(1);
+  expect(
+    queryClient.getQueryData<GetTaskContextsResponse>(key),
+  ).toBeUndefined();
+  return { queryClient, key, publications, view, held };
+}
+
 async function readyComputerPinCase(
   initial: { readonly pinned: true } | "unknown",
 ) {
@@ -1165,6 +1183,248 @@ describe("a computer B pin while computer A serves the window", () => {
       }
     },
   );
+
+  it("restarts A's held replacement after the generated-title cache patch", async () => {
+    const { queryClient, key, publications, view, held } =
+      await readyComputerPinCase({ pinned: true });
+    try {
+      askAgain(queryClient, "epic-b");
+      await elapse(0);
+      expect(held.answers).toHaveLength(1);
+
+      await act(async () => {
+        await view.result.current.setPinned.mutateAsync({
+          epicId: "epic-b",
+          pinned: false,
+          isLocalHome: false,
+          hostId: WRITE_HOST_ID,
+        });
+      });
+      await elapse(0);
+      expect(held.answers).toHaveLength(2);
+      const acknowledgedAt =
+        publications.dataFor<GetTaskContextsResponse>(key).length;
+
+      act(() => {
+        updateEpicTitleInCloudTaskCaches(
+          queryClient,
+          { hostId: HOST_ID, userId: USER_ID },
+          "epic-b",
+          "generated-title",
+        );
+      });
+      await elapse(0);
+      expect(held.answers).toHaveLength(3);
+
+      const interruptedRefresh = held.answers.at(0);
+      const patchInterruptedRefresh = held.answers.at(1);
+      const generatedTitleRefresh = held.answers.at(2);
+      if (
+        interruptedRefresh === undefined ||
+        patchInterruptedRefresh === undefined ||
+        generatedTitleRefresh === undefined
+      )
+        throw new Error("The title patch did not restart A's held refresh.");
+
+      const refreshed = observeTaskAnswer(queryClient, "epic-b", "found");
+      act(() => {
+        interruptedRefresh(titledResponse("epic-b", "late-old", true));
+        patchInterruptedRefresh(titledResponse("epic-b", "late-patched", true));
+        generatedTitleRefresh(
+          titledResponse("epic-b", "generated-title", true),
+        );
+      });
+      await act(async () => {
+        await refreshed;
+      });
+      await elapse(0);
+
+      expect(view.result.current.list?.tasks["epic-b"]).toMatchObject({
+        status: "found",
+        task: {
+          pinned: false,
+          epic: { light: { title: "generated-title" } },
+        },
+      });
+      expect(view.result.current.pins.get("epic-b")).toMatchObject({
+        pinned: false,
+        pinnedKnown: true,
+      });
+      expect(
+        publications
+          .dataFor<GetTaskContextsResponse>(key)
+          .slice(acknowledgedAt)
+          .map(pinSnapshot)
+          .every((publication) => publication?.pinned === false),
+      ).toBe(true);
+      expect(
+        publications
+          .dataFor<GetTaskContextsResponse>(key)
+          .slice(acknowledgedAt)
+          .map(pinSnapshot)
+          .some((publication) => publication?.title === "generated-title"),
+      ).toBe(true);
+    } finally {
+      for (const answer of held.answers)
+        answer(titledResponse("epic-b", "cleanup", true));
+      await elapse(0);
+      held.restore();
+      publications.unsubscribe();
+    }
+  });
+
+  it("keeps the acknowledged B pin after a refused Undo and A's stale replacement", async () => {
+    const { queryClient, key, publications, view, held } =
+      await readyComputerPinCase({ pinned: true });
+    try {
+      askAgain(queryClient, "epic-b");
+      await elapse(0);
+      expect(held.answers).toHaveLength(1);
+
+      await act(async () => {
+        await view.result.current.setPinned.mutateAsync({
+          epicId: "epic-b",
+          pinned: false,
+          isLocalHome: false,
+          hostId: WRITE_HOST_ID,
+        });
+      });
+      await elapse(0);
+      expect(held.answers).toHaveLength(2);
+      const acknowledgedAt =
+        publications.dataFor<GetTaskContextsResponse>(key).length;
+
+      pinWrite.hold = true;
+      const undo = view.result.current.setPinned
+        .mutateAsync({
+          epicId: "epic-b",
+          pinned: true,
+          isLocalHome: false,
+          hostId: WRITE_HOST_ID,
+        })
+        .then(
+          () => "committed" as const,
+          () => "refused" as const,
+        );
+      await elapse(0);
+      expect(transport.writeTargets).toEqual([WRITE_HOST_ID, WRITE_HOST_ID]);
+      expect(view.result.current.setPinned.isPending).toBe(true);
+      expect(pinWrite.settle).not.toBeNull();
+      act(() => {
+        pinWrite.settle?.refuse();
+      });
+      await expect(undo).resolves.toBe("refused");
+      pinWrite.hold = false;
+      pinWrite.settle = null;
+      await elapse(0);
+      expect(held.answers).toHaveLength(3);
+
+      const originalRefresh = held.answers.at(0);
+      const acknowledgedRefresh = held.answers.at(1);
+      const afterRollbackRefresh = held.answers.at(2);
+      if (
+        originalRefresh === undefined ||
+        acknowledgedRefresh === undefined ||
+        afterRollbackRefresh === undefined
+      )
+        throw new Error("A's refreshes did not remain held through the Undo.");
+
+      const refreshed = observeTaskAnswer(queryClient, "epic-b", "found");
+      act(() => {
+        originalRefresh(titledResponse("epic-b", "late-before-ack", true));
+        acknowledgedRefresh(titledResponse("epic-b", "late-before-undo", true));
+        afterRollbackRefresh(titledResponse("epic-b", "after-undo", true));
+      });
+      await act(async () => {
+        await refreshed;
+      });
+      await elapse(0);
+
+      expect(view.result.current.list?.tasks["epic-b"]).toMatchObject({
+        status: "found",
+        task: { pinned: false, epic: { light: { title: "after-undo" } } },
+      });
+      expect(view.result.current.pins.get("epic-b")).toMatchObject({
+        pinned: false,
+        pinnedKnown: true,
+      });
+      expect(
+        publications
+          .dataFor<GetTaskContextsResponse>(key)
+          .slice(acknowledgedAt)
+          .map(pinSnapshot)
+          .every((publication) => publication?.pinned === false),
+      ).toBe(true);
+    } finally {
+      pinWrite.hold = false;
+      pinWrite.settle?.refuse();
+      pinWrite.settle = null;
+      for (const answer of held.answers)
+        answer(titledResponse("epic-b", "cleanup", true));
+      await elapse(0);
+      held.restore();
+      publications.unsubscribe();
+    }
+  });
+
+  it("restarts A's first held read when B writes and ignores A's stale pin", async () => {
+    const { queryClient, key, publications, view, held } =
+      await pendingComputerPinCase();
+    try {
+      await act(async () => {
+        await view.result.current.setPinned.mutateAsync({
+          epicId: "epic-b",
+          pinned: false,
+          isLocalHome: false,
+          hostId: WRITE_HOST_ID,
+        });
+      });
+      expect(transport.writeTargets).toEqual([WRITE_HOST_ID]);
+      await elapse(0);
+      expect(held.answers).toHaveLength(2);
+      const acknowledgedAt =
+        publications.dataFor<GetTaskContextsResponse>(key).length;
+      const interruptedFirstRead = held.answers.at(0);
+      const replacementRead = held.answers.at(1);
+      if (interruptedFirstRead === undefined || replacementRead === undefined)
+        throw new Error("B's successful write did not restart A's first read.");
+
+      const refreshed = observeTaskAnswer(queryClient, "epic-b", "found");
+      act(() => {
+        interruptedFirstRead(titledResponse("epic-b", "late-first", true));
+        replacementRead(titledResponse("epic-b", "first-read-restarted", true));
+      });
+      await act(async () => {
+        await refreshed;
+      });
+      await elapse(0);
+
+      expect(view.result.current.list?.tasks["epic-b"]).toMatchObject({
+        status: "found",
+        task: {
+          pinned: false,
+          epic: { light: { title: "first-read-restarted" } },
+        },
+      });
+      expect(view.result.current.pins.get("epic-b")).toMatchObject({
+        pinned: false,
+        pinnedKnown: true,
+      });
+      expect(
+        publications
+          .dataFor<GetTaskContextsResponse>(key)
+          .slice(acknowledgedAt)
+          .map(pinSnapshot)
+          .every((publication) => publication?.pinned === false),
+      ).toBe(true);
+    } finally {
+      for (const answer of held.answers)
+        answer(titledResponse("epic-b", "cleanup", true));
+      await elapse(0);
+      held.restore();
+      publications.unsubscribe();
+    }
+  });
 
   it("does not let A's older refresh restore the prior acknowledgment after a newer B write", async () => {
     const { queryClient, key, publications, view, held } =
