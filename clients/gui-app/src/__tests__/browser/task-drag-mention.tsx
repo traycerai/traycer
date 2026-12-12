@@ -548,7 +548,20 @@ function RestoreVerdictBody(): ReactNode {
   useLayoutEffect(() => {
     if (requested) owner?.settle(true);
   }, [owner, requested]);
-  return null;
+  return (
+    <span
+      hidden
+      data-testid="restore-verdict"
+      data-owned={owner === null ? "false" : "true"}
+      data-pending={owner?.pending === undefined ? "" : String(owner.pending)}
+      data-accepts-live={
+        owner?.acceptsLiveSlot === undefined
+          ? ""
+          : String(owner.acceptsLiveSlot)
+      }
+      data-refused={owner?.refused === undefined ? "" : String(owner.refused)}
+    />
+  );
 }
 
 function chatTile(

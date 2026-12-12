@@ -128,6 +128,16 @@ test("Release helper's tab dropped on the unfocused, pending Build runner box is
 
   await confirmRestore(page);
 
+  await page.waitForTimeout(1500);
+  console.log(
+    "VERDICT",
+    await page
+      .locator('[data-testid="restore-verdict"]')
+      .evaluateAll((all) =>
+        all.map((el) => ({ ...(el instanceof HTMLElement ? el.dataset : {}) })),
+      ),
+    JSON.stringify(await draftOf(page, OTHER_BOT_ID)),
+  );
   await expect
     .poll(() => draftOf(page, OTHER_BOT_ID))
     .toMatchObject([{ contextType: "chat", key: BOT_ID }]);
