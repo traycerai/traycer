@@ -13,8 +13,10 @@ const SHOTS_DIR = process.env.GREETING_ALIGN_SHOTS_DIR;
 const SIDE = process.env.GREETING_ALIGN_SIDE ?? "after";
 const TOLERANCE = 0.5;
 
-async function openFixture(page: Page): Promise<void> {
-  await page.goto(fixture("courier-greeting-align"));
+async function openFixture(page: Page, group: boolean): Promise<void> {
+  await page.goto(
+    `${fixture("courier-greeting-align")}${group ? "?group=1" : ""}`,
+  );
   await expect(page.getByTestId("chat-greeting-intro")).toBeVisible();
   await expect(
     page.locator("[data-message-id] [data-courier-bubble]"),
@@ -37,8 +39,12 @@ function ordinaryBubble(page: Page): Locator {
   return page.locator("[data-message-id] [data-courier-bubble]");
 }
 
-async function expectAligned(page: Page, name: string): Promise<void> {
-  await openFixture(page);
+async function expectAligned(
+  page: Page,
+  name: string,
+  group: boolean,
+): Promise<void> {
+  await openFixture(page, group);
   const greeting = await box(greetingBubble(page));
   const ordinary = await box(ordinaryBubble(page));
   if (SHOTS_DIR !== undefined) {
@@ -56,7 +62,7 @@ test.describe("desktop", () => {
   test("the greeting starts where the bot's other bubbles start and is no wider", async ({
     page,
   }) => {
-    await expectAligned(page, "desktop");
+    await expectAligned(page, "desktop", false);
   });
 });
 
@@ -71,6 +77,46 @@ test.describe("phone 390 wide", () => {
   test("the greeting starts where the bot's other bubbles start and is no wider", async ({
     page,
   }) => {
-    await expectAligned(page, "390");
+    await expectAligned(page, "390", false);
+  });
+});
+
+/** In a chat another person writes in, the greeting sits beside the bot's mascot. */
+async function expectGroupGreeting(page: Page, name: string): Promise<void> {
+  await expectAligned(page, `${name}-group`, true);
+  const greeting = await box(greetingBubble(page));
+  const mascot = await box(
+    page.locator(
+      '[data-testid="chat-greeting-intro"] [data-testid^="bot-mascot-"]',
+    ),
+  );
+  expect(mascot.x + mascot.width).toBeLessThanOrEqual(greeting.x);
+  expect(Math.abs(mascot.y - greeting.y)).toBeLessThanOrEqual(greeting.height);
+}
+
+test.describe("group chat", () => {
+  test.describe("desktop", () => {
+    test.use({ viewport: { width: 1280, height: 900 } });
+
+    test("the greeting starts where the bot's other bubbles start, beside the mascot", async ({
+      page,
+    }) => {
+      await expectGroupGreeting(page, "desktop");
+    });
+  });
+
+  test.describe("phone 390 wide", () => {
+    test.use({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+      deviceScaleFactor: 1,
+    });
+
+    test("the greeting starts where the bot's other bubbles start, beside the mascot", async ({
+      page,
+    }) => {
+      await expectGroupGreeting(page, "390");
+    });
   });
 });

@@ -79,7 +79,7 @@ for (const layout of LAYOUTS) {
     }) => {
       await openFixture(page, false);
 
-      await expect(page.locator(MASCOT)).toHaveCount(5);
+      await expect(page.locator(MASCOT)).toHaveCount(4);
       await expect(page.locator(AVATAR)).toHaveCount(2);
       await expect(page.locator(STRIP)).toContainText("Dana Okafor");
     });
