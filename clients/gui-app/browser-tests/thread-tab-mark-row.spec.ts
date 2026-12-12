@@ -15,6 +15,7 @@ declare global {
     __threadMarkProbe?: {
       readonly ready: true;
       readonly openTileIds: () => ReadonlyArray<string>;
+      readonly createChatCount: () => number;
       readonly showFront: (tileId: string) => void;
     };
   }

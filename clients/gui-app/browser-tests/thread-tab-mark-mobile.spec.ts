@@ -43,6 +43,7 @@ declare global {
     __threadMarkProbe?: {
       readonly ready: true;
       readonly openTileIds: () => ReadonlyArray<string>;
+      readonly createChatCount: () => number;
       readonly showFront: (tileId: string) => void;
     };
   }
@@ -157,26 +158,85 @@ test("the phone header draws only the task panel button, no ⋯ menu", async ({
   ).toBeVisible();
 });
 
-test("Add a bot in the drawer closes it and keeps the unused bot in front", async ({
+async function openDrawerAndAddBot(page: Page): Promise<Locator> {
+  await page.getByTestId("mobile-task-panel-button").click();
+  const drawer = page.getByTestId("mobile-task-panel-drawer");
+  await expect(drawer).toBeVisible();
+  await drawer.getByRole("button", { name: "Add a bot" }).click();
+  return drawer;
+}
+
+function openTileIds(page: Page): Promise<ReadonlyArray<string> | undefined> {
+  return page.evaluate(() => window.__threadMarkProbe?.openTileIds());
+}
+
+test("Add a bot in the drawer closes it when the unused bot is already in front", async ({
   page,
 }) => {
   await open(page, "?newbot=1");
   const front = page.getByTestId("mobile-front-tab");
   await expect(front).toContainText("New bot");
-  const tilesBefore = await page.evaluate(() =>
-    window.__threadMarkProbe?.openTileIds(),
-  );
+  const tilesBefore = await openTileIds(page);
 
-  await page.getByTestId("mobile-task-panel-button").click();
-  const drawer = page.getByTestId("mobile-task-panel-drawer");
-  await expect(drawer).toBeVisible();
-  await drawer.getByRole("button", { name: "Add a bot" }).click();
+  const drawer = await openDrawerAndAddBot(page);
 
   await expect(drawer).toBeHidden();
   await expect(front).toContainText("New bot");
+  expect(await openTileIds(page)).toEqual(tilesBefore);
+});
+
+test("Add a bot in the drawer brings an unused bot from behind to the front", async ({
+  page,
+}) => {
+  await open(page, "?newbot=1&front=thread-live");
+  const front = page.getByTestId("mobile-front-tab");
+  await expect(front).toContainText("Live thread");
+  const tilesBefore = await openTileIds(page);
+
+  const drawer = await openDrawerAndAddBot(page);
+
+  await expect(front).toContainText("New bot");
+  await expect(drawer).toBeHidden();
+  expect(await openTileIds(page)).toEqual(tilesBefore);
+});
+
+test("Add a bot in the drawer, with no unused bot, closes it once the host makes the bot", async ({
+  page,
+}) => {
+  await open(page, "?create=ok");
+  const front = page.getByTestId("mobile-front-tab");
+  await expect(front).toContainText("Live thread");
+  const tilesBefore = await openTileIds(page);
+
+  const drawer = await openDrawerAndAddBot(page);
+
+  await expect(drawer).toBeHidden();
   expect(
-    await page.evaluate(() => window.__threadMarkProbe?.openTileIds()),
-  ).toEqual(tilesBefore);
+    await page.evaluate(() => window.__threadMarkProbe?.createChatCount()),
+  ).toBe(1);
+  await expect(front).not.toContainText("Live thread");
+  const tilesAfter = await openTileIds(page);
+  expect(tilesAfter?.length).toBe((tilesBefore?.length ?? 0) + 1);
+});
+
+test("Add a bot in the drawer, with no unused bot, leaves it open when the host refuses", async ({
+  page,
+}) => {
+  await open(page, "?create=refuse");
+  const front = page.getByTestId("mobile-front-tab");
+  const tilesBefore = await openTileIds(page);
+
+  const drawer = await openDrawerAndAddBot(page);
+
+  // The host was asked and refused; the drawer is still over the thread.
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__threadMarkProbe?.createChatCount()),
+    )
+    .toBe(1);
+  await expect(drawer).toBeVisible();
+  await expect(front).toContainText("Live thread");
+  expect(await openTileIds(page)).toEqual(tilesBefore);
 });
 
 test("the drawer's Detailed view switch acts on the thread in front, closes the drawer and hands focus back", async ({
@@ -192,12 +252,21 @@ test("the drawer's Detailed view switch acts on the thread in front, closes the 
 
   await panelButton.click();
   await drawer.getByTestId("task-panel-more").click();
+  const readout = page.getByTestId("detailed-view-readout");
   const before = (await switchItem.textContent())?.trim();
   expect(["Detailed view", "Leave detailed view"]).toContain(before);
+  const threadBefore = await readout.getAttribute("data-thread");
+  const botBefore = await readout.getAttribute("data-bot");
   await switchItem.click();
 
   await expect(drawer).toBeHidden();
   await expect(panelButton).toBeFocused();
+  // The switch is the thread's own: its bot's view is where it was.
+  await expect(readout).toHaveAttribute(
+    "data-thread",
+    threadBefore === "true" ? "false" : "true",
+  );
+  await expect(readout).toHaveAttribute("data-bot", botBefore ?? "");
 
   await panelButton.click();
   await drawer.getByTestId("task-panel-more").click();
