@@ -1,9 +1,6 @@
 import type { UseNavigateResult } from "@tanstack/react-router";
 import { create } from "zustand";
-import type {
-  TaskListBadgeColor,
-  TaskListGroupInput,
-} from "@/components/layout/tabs/side-strip/task-list-grouping";
+import type { TaskListBadgeColor } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -242,49 +239,6 @@ export function startNewBot(taskId: string): boolean {
     });
   });
   return focusedOpenBot;
-}
-
-/**
- * Ask whether `taskId` should become a factory. The dialog is drawn by the
- * task's own surface, once the task is open.
- */
-export function openFactoryOffer(taskId: string): void {
-  currentActions()?.openTask(taskId);
-  whenTaskTab(taskId, (tabId) => {
-    useFactoryOfferStore.setState({ target: { taskId, tabId } });
-  });
-}
-
-/** The factory offer showing, and the task tab that draws it. */
-export const useFactoryOfferStore = create<{
-  readonly target: { readonly taskId: string; readonly tabId: string } | null;
-}>()(() => ({ target: null }));
-
-export function closeFactoryOffer(): void {
-  useFactoryOfferStore.setState({ target: null });
-}
-
-/**
- * Whether a task can become a factory at all: only a row a read names a task.
- * A factory cannot be a task kept only on this computer, which the host
- * refuses, nor a phase.
- */
-export function factoryOfferApplies(row: TaskListGroupInput): boolean {
-  return row.kind === "task" && !row.homeLocal && row.taskType === "epic";
-}
-
-/**
- * The row's "Make this task a factory", or `null` where the task cannot
- * become one. Whether its computer can make it one is said by the offer,
- * which the task's own computer answers once it is open.
- */
-export function makeTaskAFactoryAction(
-  row: TaskListGroupInput,
-): (() => void) | null {
-  if (!factoryOfferApplies(row)) return null;
-  return () => {
-    openFactoryOffer(row.id);
-  };
 }
 
 /** How long a task may take to get its tab, or its session, before the gesture is dropped. */
