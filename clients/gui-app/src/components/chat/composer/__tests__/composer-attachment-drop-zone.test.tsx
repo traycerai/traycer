@@ -28,12 +28,15 @@ import {
   type ComposerPickerStore,
 } from "@/components/chat/composer/picker/composer-picker-store";
 import {
+  ARTIFACT_TAB_DND_TYPE,
   TERMINAL_TILE_DND_TYPE,
   WORKSPACE_FILE_DND_TYPE,
   type EpicCanvasDragSourceData,
 } from "@/components/epic-canvas/dnd/dnd";
 import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
 const { snapCenterToCursorSpy } = vi.hoisted(() => ({
   snapCenterToCursorSpy: vi.fn(),
@@ -93,7 +96,10 @@ afterEach(() => {
 
 describe("ComposerAttachmentDropZone root DnD contract", () => {
   it("drags a workspace file through RootDndProvider into the real editor", async () => {
-    const { handleRef, source, target } = await renderHarness(FILE_SOURCE);
+    const { handleRef, source, target } = await renderHarness(
+      FILE_SOURCE,
+      null,
+    );
 
     await dragToTarget(source, target, true);
 
@@ -113,7 +119,10 @@ describe("ComposerAttachmentDropZone root DnD contract", () => {
   });
 
   it("keeps raw terminals out while applying the shared overlay modifier", async () => {
-    const { handleRef, source, target } = await renderHarness(TERMINAL_SOURCE);
+    const { handleRef, source, target } = await renderHarness(
+      TERMINAL_SOURCE,
+      null,
+    );
 
     await dragToTarget(source, target, false);
 
@@ -122,10 +131,13 @@ describe("ComposerAttachmentDropZone root DnD contract", () => {
   });
 
   it("keeps paths from another host out of a tab-bound composer", async () => {
-    const { handleRef, source, target } = await renderHarness({
-      ...FILE_SOURCE,
-      ref: { ...FILE_SOURCE.ref, hostId: "host-2" },
-    });
+    const { handleRef, source, target } = await renderHarness(
+      {
+        ...FILE_SOURCE,
+        ref: { ...FILE_SOURCE.ref, hostId: "host-2" },
+      },
+      null,
+    );
 
     await dragToTarget(source, target, false);
 
@@ -133,7 +145,127 @@ describe("ComposerAttachmentDropZone root DnD contract", () => {
   });
 });
 
-async function renderHarness(sourceData: EpicCanvasDragSourceData): Promise<{
+const PANE_ID = "pane-1";
+const FILE_TAB_ID = "tab-file";
+const OWN_CHAT_TAB_ID = "tab-own-chat";
+const OWN_CHAT_ID = "chat-own";
+
+function tabSource(
+  tabId: string,
+  isPreview: boolean,
+): EpicCanvasDragSourceData {
+  return {
+    kind: ARTIFACT_TAB_DND_TYPE,
+    epicId: "epic-1",
+    viewTabId: VIEW_TAB_ID,
+    sourceGroupId: PANE_ID,
+    tabId,
+    isPreview,
+  };
+}
+
+/** One pane of two tabs, a file and the box's own chat, `previewTabId` shown as a preview. */
+function seedPane(previewTabId: string): void {
+  const tiles: ReadonlyArray<EpicCanvasTileRef> = [
+    {
+      id: "file-1",
+      instanceId: FILE_TAB_ID,
+      type: "workspace-file",
+      name: "app.ts",
+      hostId: TARGET_HOST_ID,
+      workspacePath: "/repo",
+      filePath: "src/app.ts",
+    },
+    {
+      id: OWN_CHAT_ID,
+      instanceId: OWN_CHAT_TAB_ID,
+      type: "chat",
+      name: "Builder",
+      hostId: TARGET_HOST_ID,
+    },
+  ];
+  useEpicCanvasStore.setState((state) => ({
+    // The store ignores a change to a tab it does not hold.
+    tabsById: {
+      ...state.tabsById,
+      [VIEW_TAB_ID]: { tabId: VIEW_TAB_ID, epicId: "epic-1", name: "Task" },
+    },
+    canvasByTabId: {
+      ...state.canvasByTabId,
+      [VIEW_TAB_ID]: {
+        activePaneId: PANE_ID,
+        root: {
+          kind: "pane",
+          id: PANE_ID,
+          tabInstanceIds: tiles.map((tile) => tile.instanceId),
+          activeTabId: previewTabId,
+          previewTabId,
+          activationHistory: [previewTabId],
+        },
+        tilesByInstanceId: Object.fromEntries(
+          tiles.map((tile) => [tile.instanceId, tile] as const),
+        ),
+        sizesByGroupId: {},
+      },
+    },
+  }));
+}
+
+function paneState(): {
+  readonly tabs: ReadonlyArray<string>;
+  readonly previewTabId: string | null;
+} {
+  const root = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]?.root;
+  if (root === undefined || root === null || root.kind !== "pane") {
+    throw new Error("expected one pane");
+  }
+  return { tabs: root.tabInstanceIds, previewTabId: root.previewTabId };
+}
+
+describe("a canvas tab dropped on a message box", () => {
+  it("stays a preview tab when the box takes it as a mention", async () => {
+    seedPane(FILE_TAB_ID);
+    const { handleRef, source, target } = await renderHarness(
+      tabSource(FILE_TAB_ID, true),
+      OWN_CHAT_ID,
+    );
+
+    await dragToTarget(source, target, true);
+
+    await waitFor(() => {
+      const nodes = handleRef.current?.getJSON().content?.[0]?.content ?? [];
+      expect(nodes[0]).toMatchObject({
+        type: "mention",
+        attrs: { contextType: "file", path: "src/app.ts" },
+      });
+    });
+    expect(paneState()).toEqual({
+      tabs: [FILE_TAB_ID, OWN_CHAT_TAB_ID],
+      previewTabId: FILE_TAB_ID,
+    });
+  });
+
+  it("is swallowed on its own chat's box: no overlay, no chip, no move, and a preview tab stays a preview", async () => {
+    seedPane(OWN_CHAT_TAB_ID);
+    const { handleRef, source, target } = await renderHarness(
+      tabSource(OWN_CHAT_TAB_ID, true),
+      OWN_CHAT_ID,
+    );
+
+    await dragToTarget(source, target, false);
+
+    expect(handleRef.current?.isEmpty()).toBe(true);
+    expect(paneState()).toEqual({
+      tabs: [FILE_TAB_ID, OWN_CHAT_TAB_ID],
+      previewTabId: OWN_CHAT_TAB_ID,
+    });
+  });
+});
+
+async function renderHarness(
+  sourceData: EpicCanvasDragSourceData,
+  chatId: string | null,
+): Promise<{
   readonly handleRef: { current: ComposerPromptEditorHandle | null };
   readonly source: HTMLElement;
   readonly target: HTMLElement;
@@ -142,7 +274,9 @@ async function renderHarness(sourceData: EpicCanvasDragSourceData): Promise<{
     current: null,
   };
   const rootRoute = createRootRoute({
-    component: () => <Harness source={sourceData} handleRef={handleRef} />,
+    component: () => (
+      <Harness source={sourceData} handleRef={handleRef} chatId={chatId} />
+    ),
   });
   const router = createRouter({
     routeTree: rootRoute,
@@ -167,13 +301,14 @@ const queryClient = new QueryClient();
 
 function Harness(props: {
   readonly source: EpicCanvasDragSourceData;
+  readonly chatId: string | null;
   readonly handleRef: { current: ComposerPromptEditorHandle | null };
 }): ReactNode {
   return (
     <QueryClientProvider client={queryClient}>
       <RootDndProvider>
         <DragSource source={props.source} />
-        <EditorDropTarget handleRef={props.handleRef} />
+        <EditorDropTarget handleRef={props.handleRef} chatId={props.chatId} />
       </RootDndProvider>
     </QueryClientProvider>
   );
@@ -195,8 +330,10 @@ function DragSource(props: {
 
 function EditorDropTarget({
   handleRef,
+  chatId,
 }: {
   readonly handleRef: { current: ComposerPromptEditorHandle | null };
+  readonly chatId: string | null;
 }): ReactNode {
   const [pickerStore] = useState<ComposerPickerStore>(() =>
     createComposerPickerStore(),
@@ -208,7 +345,7 @@ function EditorDropTarget({
     <ComposerAttachmentDropZone
       viewTabId={VIEW_TAB_ID}
       hostId={TARGET_HOST_ID}
-      chatId={null}
+      chatId={chatId}
       editorRef={handleRef}
     >
       <div data-testid="drop-target">

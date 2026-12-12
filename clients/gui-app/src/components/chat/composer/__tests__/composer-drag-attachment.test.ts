@@ -23,6 +23,7 @@ import { taskBotMentionEntries } from "@/components/chat/composer/picker/task-bo
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
 import {
+  isOwnChatTab,
   mentionAttachmentFromDragSource,
   type ComposerMentionDropBox,
 } from "@/components/chat/composer/composer-drag-attachment";
@@ -875,5 +876,102 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
     expect(
       mentionAttachmentFromDragSource(row, boxOf("thread-1")),
     ).toMatchObject({ chatId: "worker-1", label: "Release reviewer" });
+  });
+});
+
+describe("mentionAttachmentFromDragSource for a workspace file's tab", () => {
+  const FILE_REF = {
+    id: "file-tab",
+    instanceId: "tab-1",
+    type: "workspace-file",
+    name: "app.ts",
+    hostId: TARGET_HOST_ID,
+    workspacePath: "/repo",
+    filePath: "src/app.ts",
+  };
+  const ROW_SOURCE: EpicCanvasDragSourceData = {
+    kind: WORKSPACE_FILE_DND_TYPE,
+    ...SCOPE,
+    ref: { ...FILE_REF, instanceId: "file-instance" },
+  };
+
+  it("gives the path mention the file's row in the Files panel gives", () => {
+    holdTask([]);
+    holdTab(FILE_REF);
+    const fromRow = mentionAttachmentFromDragSource(ROW_SOURCE, TARGET);
+    expect(fromRow).toMatchObject({ contextType: "file", path: "src/app.ts" });
+    expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toEqual(
+      fromRow,
+    );
+  });
+
+  it("refuses a file tab of another host", () => {
+    holdTask([]);
+    holdTab({ ...FILE_REF, hostId: "host-2" });
+    expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toBeNull();
+  });
+
+  it("refuses a pull-request tab and a published chat's tab", () => {
+    holdTask([]);
+    holdTab({
+      id: "pr-1",
+      instanceId: "tab-1",
+      type: "pr-detail",
+      name: "Fix login",
+      hostId: TARGET_HOST_ID,
+    });
+    expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toBeNull();
+    holdTab({
+      id: "published-1",
+      instanceId: "tab-1",
+      type: "published-chat",
+      name: "Shared chat",
+      hostId: TARGET_HOST_ID,
+    });
+    expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toBeNull();
+  });
+});
+
+describe("isOwnChatTab", () => {
+  const CHAT_TAB = {
+    id: "bot-1",
+    instanceId: "tab-1",
+    type: "chat",
+    name: "Builder",
+    hostId: TARGET_HOST_ID,
+  };
+
+  it("is true for the tab of the box's own chat", () => {
+    holdTab(CHAT_TAB);
+    expect(
+      isOwnChatTab(TAB_SOURCE, { hostId: TARGET_HOST_ID, chatId: "bot-1" }),
+    ).toBe(true);
+  });
+
+  it("is false for another chat's tab, a box with no chat, a non-chat tab and a row", () => {
+    holdTab(CHAT_TAB);
+    expect(
+      isOwnChatTab(TAB_SOURCE, { hostId: TARGET_HOST_ID, chatId: "bot-2" }),
+    ).toBe(false);
+    expect(isOwnChatTab(TAB_SOURCE, TARGET)).toBe(false);
+    holdTab({ ...CHAT_TAB, type: "ticket" });
+    expect(
+      isOwnChatTab(TAB_SOURCE, { hostId: TARGET_HOST_ID, chatId: "bot-1" }),
+    ).toBe(false);
+    expect(
+      isOwnChatTab(
+        {
+          kind: TASK_PANEL_CHAT_DND_TYPE,
+          ...SCOPE,
+          chatId: "bot-1",
+          ownerUserId: "user-1",
+          hostId: TARGET_HOST_ID,
+          occurrenceId: "row-1",
+          rowKind: "bot",
+          label: "Builder",
+        },
+        { hostId: TARGET_HOST_ID, chatId: "bot-1" },
+      ),
+    ).toBe(false);
   });
 });

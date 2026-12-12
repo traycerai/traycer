@@ -298,6 +298,7 @@ describe("epicRootCollisionDetection", () => {
         kind: "composer-attachment-drop-target",
         viewTabId: VIEW_TAB_ID,
         accepts: () => true,
+        swallows: () => false,
         attach: () => undefined,
       },
       rect: HIT_RECT,
@@ -337,6 +338,7 @@ describe("epicRootCollisionDetection", () => {
         kind: "composer-attachment-drop-target",
         viewTabId: VIEW_TAB_ID,
         accepts: () => false,
+        swallows: () => false,
         attach: () => undefined,
       },
       rect: HIT_RECT,
@@ -360,6 +362,34 @@ describe("epicRootCollisionDetection", () => {
                 ...rejectingComposer,
                 data: { ...rejectingComposer.data, accepts: () => true },
               },
+            ],
+            pointer: POINTER,
+          }),
+        ),
+      ),
+    ).toEqual(["composer"]);
+  });
+
+  it("keeps a composer hit for a drop it swallows, so the pane below never sees it", () => {
+    const swallowingComposer = {
+      id: "composer",
+      data: {
+        kind: "composer-attachment-drop-target",
+        viewTabId: VIEW_TAB_ID,
+        accepts: () => false,
+        swallows: () => true,
+        attach: () => undefined,
+      },
+      rect: HIT_RECT,
+    };
+    expect(
+      hitIds(
+        epicRootCollisionDetection(
+          makeCollisionArgs({
+            activeData: ARTIFACT_TAB_SOURCE_DATA,
+            droppables: [
+              droppableOfKind("body", "artifact-tab-group-body"),
+              swallowingComposer,
             ],
             pointer: POINTER,
           }),

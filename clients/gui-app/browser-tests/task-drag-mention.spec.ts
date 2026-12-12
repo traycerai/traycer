@@ -228,6 +228,25 @@ test("a chat tab dragged onto a message box mentions its chat and stays where it
   await picture(page, testInfo, "tab-dropped-on-box");
 });
 
+test("a bot's own tab dropped on its own message box is taken and ignored: no highlight, no mention, no move", async () => {
+  const testInfo = test.info();
+  const page = getPage();
+  const end = await centreOf(composerField(page));
+  await dragTo(page, {
+    from: tab(page, "release"),
+    to: end,
+    over: async () => {
+      await expect(page.getByText("Drop to attach")).toHaveCount(0);
+      await picture(page, testInfo, "own-tab-over-own-box");
+    },
+  });
+  await nextFrames(page, 2);
+  expect(await chips(page)).toEqual([]);
+  expect(await panes(page)).toEqual([[BOT_NAME, OTHER_BOT_NAME]]);
+  await expect(tab(page, "release")).toBeVisible();
+  await picture(page, testInfo, "own-tab-dropped");
+});
+
 test("a chat tab released a few pixels above the box, on the pane, is the canvas's own drop: it splits, with no highlight and no mention", async () => {
   const testInfo = test.info();
   const page = getPage();

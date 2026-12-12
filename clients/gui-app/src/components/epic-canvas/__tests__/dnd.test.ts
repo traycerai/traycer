@@ -7,6 +7,7 @@ import {
   getLeftPanelRailDropPositionOnAxis,
   getSidebarReparentPanelDropId,
   getSidebarReparentRowDropId,
+  readComposerAttachmentDropTargetData,
   readEpicCanvasDragSourceData,
   readEpicCanvasDropTargetData,
 } from "@/components/epic-canvas/dnd/dnd";
@@ -645,6 +646,31 @@ describe("epic canvas dnd-kit data guards", () => {
         kind: "left-panel-body",
         panelId: "chats",
       }),
+    ).toBeNull();
+  });
+});
+
+describe("readComposerAttachmentDropTargetData", () => {
+  const BOX = {
+    kind: "composer-attachment-drop-target",
+    viewTabId: "view-1",
+    accepts: () => true,
+    swallows: () => false,
+    attach: () => undefined,
+  };
+
+  it("reads a message box that names what it takes, swallows and attaches", () => {
+    expect(readComposerAttachmentDropTargetData(BOX)).toBe(BOX);
+  });
+
+  it.each([
+    ["swallows", { swallows: undefined }],
+    ["accepts", { accepts: undefined }],
+    ["attach", { attach: undefined }],
+    ["a view tab", { viewTabId: "" }],
+  ])("refuses a box without %s", (_case, change) => {
+    expect(
+      readComposerAttachmentDropTargetData({ ...BOX, ...change }),
     ).toBeNull();
   });
 });

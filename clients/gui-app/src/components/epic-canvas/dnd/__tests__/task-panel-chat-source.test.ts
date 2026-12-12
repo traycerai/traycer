@@ -117,6 +117,7 @@ const COMPOSER = droppable("composer", {
   kind: COMPOSER_ATTACHMENT_DROP_TARGET_TYPE,
   viewTabId: "view-1",
   accepts: () => true,
+  swallows: () => false,
   attach: () => undefined,
 });
 
