@@ -5,6 +5,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
 import type {
@@ -227,4 +228,36 @@ describe("a row's title and icon", () => {
     expect(within(none).getByTestId("worker-mark")).not.toBeNull();
     expect(within(odd).getByTestId("worker-mark")).not.toBeNull();
   });
+});
+
+describe("Escape from a focused worker title", () => {
+  it.each(["working", "failed"] as const)(
+    "closes the %s list in one press, with focus on its chip, though the title's tooltip is open",
+    async (list) => {
+      const user = userEvent.setup();
+      const worker = courierWorker("w-1", {
+        title: "Build",
+        activity: list === "working" ? "working" : null,
+        failed: list === "failed",
+      });
+      show({
+        working: list === "working" ? [worker] : [],
+        failed: list === "failed" ? [worker] : [],
+      });
+      const chip = screen.getByRole("button", { name: `1 ${list}` });
+      await user.click(chip);
+      await user.tab();
+      const title = screen.getByRole("button", { name: "Build" });
+      expect(document.activeElement).toBe(title);
+      // The tooltip is open: it takes the first Escape of its own accord.
+      expect((await screen.findByRole("tooltip")).textContent).toBe(
+        "Open this worker",
+      );
+
+      await user.keyboard("{Escape}");
+
+      expect(screen.queryByRole("group")).toBeNull();
+      expect(document.activeElement).toBe(chip);
+    },
+  );
 });

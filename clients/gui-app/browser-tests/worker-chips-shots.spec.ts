@@ -231,6 +231,40 @@ for (const size of WIDTHS) {
       );
     });
 
+    for (const list of ["working", "failed"] as const) {
+      test(`escape-${list}-${size.name}: one Escape from a focused title closes the list`, async ({
+        page,
+      }) => {
+        await open(page, SIX_WORKING_TWO_FAILED);
+        const chip = page.locator(
+          list === "working" ? WORKERS_CHIP : FAILED_CHIP,
+        );
+        await chip.click();
+        const group = page.getByRole("group", {
+          name: list === "working" ? "Workers working" : "Workers failed",
+        });
+        await expect(group).toBeVisible();
+
+        // Tab on from the chip to the first worker title, as a keyboard does.
+        for (let step = 0; step < 8; step += 1) {
+          await page.keyboard.press("Tab");
+          if (
+            await group.evaluate((node) =>
+              node.contains(document.activeElement),
+            )
+          ) {
+            break;
+          }
+        }
+        await expect(page.getByRole("tooltip")).toHaveText("Open this worker");
+
+        await page.keyboard.press("Escape");
+
+        await expect(group).toBeHidden();
+        await expect(chip).toBeFocused();
+      });
+    }
+
     test(`failed-only-${size.name}: no turn, nothing working, one failed`, async ({
       page,
     }, testInfo) => {

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Profiler, type ReactNode } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CourierWorkersProvider } from "@/components/courier/courier-workers";
@@ -111,6 +111,7 @@ function activity(input: {
 function seed(): void {
   warmEpic(EPIC_ID, [
     chatProjection(BOT, { chatKind: "bot", hostId: HOST_A }),
+    chatProjection("idle-bot", { chatKind: "bot", hostId: HOST_A }),
     chatProjection(THREAD, {
       chatKind: "thread",
       threadOf: BOT,
@@ -345,5 +346,65 @@ describe("a bot's open worker list", () => {
     activity({ turn: [], background: [] });
 
     expect(workerListOpen(BOT)).toBe("failed");
+  });
+});
+
+describe("the cost of a chat with nothing to list", () => {
+  function renderCounted(chatId: string, skin: boolean): number[] {
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const commits: number[] = [];
+    render(
+      <NotificationIndicatorsContext.Provider value={indicators}>
+        <EpicSessionContext value={handle}>
+          <CourierSkinContext value={skin}>
+            <Profiler
+              id="provider"
+              onRender={() => {
+                commits.push(1);
+              }}
+            >
+              <CourierWorkersProvider epicId={EPIC_ID} chatId={chatId}>
+                <Probe />
+              </CourierWorkersProvider>
+            </Profiler>
+          </CourierSkinContext>
+        </EpicSessionContext>
+      </NotificationIndicatorsContext.Provider>,
+    );
+    return commits;
+  }
+
+  function unrelatedActivity(): void {
+    activity({ turn: ["elsewhere-1"], background: [] });
+    activity({ turn: ["elsewhere-1", "elsewhere-2"], background: [] });
+    activity({ turn: [], background: ["elsewhere-2"] });
+  }
+
+  it("re-renders nothing when the task's activity changes, with the skin off", () => {
+    const commits = renderCounted(BOT, false);
+    commits.length = 0;
+
+    unrelatedActivity();
+
+    expect(commits).toHaveLength(0);
+  });
+
+  it("re-renders nothing when the task's activity changes, for a bot with no workers", () => {
+    const commits = renderCounted("idle-bot", true);
+    commits.length = 0;
+
+    unrelatedActivity();
+
+    expect(commits).toHaveLength(0);
+  });
+
+  it("does re-render for a bot with workers, so the count above can see a re-render", () => {
+    const commits = renderCounted(BOT, true);
+    commits.length = 0;
+
+    activity({ turn: ["w-a"], background: [] });
+
+    expect(commits.length).toBeGreaterThan(0);
   });
 });
