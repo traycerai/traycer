@@ -38,6 +38,10 @@ import {
   type ConnectorBotPicturePending,
   type ConnectorBotPictureResponse,
 } from "@traycer/protocol/environment/connector-bot-picture";
+import {
+  connectorTriggerDescriptorsResponseReaderSchema,
+  type ConnectorTriggerDescriptors,
+} from "@traycer/protocol/environment/connector-trigger-descriptors";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import type {
   EnvironmentHttpMethod,
@@ -97,6 +101,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     op: z.literal("picture.update"),
     write: connectorBotPictureWriteSchema,
   }),
+  z.strictObject({
+    op: z.literal("descriptors.list"),
+    bot: connectorBotKeySchema,
+  }),
 ]);
 
 export type BotConnectorSettingsRequest = z.infer<
@@ -148,6 +156,10 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "picture.update";
       readonly picture: ConnectorBotPictureResponse;
+    }
+  | {
+      readonly op: "descriptors.list";
+      readonly descriptors: ConnectorTriggerDescriptors;
     };
 
 /**
@@ -305,6 +317,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.write,
       };
+    case "descriptors.list":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "descriptors",
+        query: botQuery(request.bot),
+        body: null,
+      };
   }
 }
 
@@ -378,6 +398,13 @@ function answerOf(
       const parsed = connectorBotPictureResponseReaderSchema.safeParse(body);
       return parsed.success && parsed.data.pictureId === request.write.pictureId
         ? { op: request.op, picture: parsed.data }
+        : null;
+    }
+    case "descriptors.list": {
+      const parsed =
+        connectorTriggerDescriptorsResponseReaderSchema.safeParse(body);
+      return parsed.success
+        ? { op: request.op, descriptors: parsed.data }
         : null;
     }
   }

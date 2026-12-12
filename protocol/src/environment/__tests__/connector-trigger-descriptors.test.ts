@@ -1,0 +1,172 @@
+import { describe, expect, it } from "vitest";
+import {
+  CONNECTOR_TRIGGER_DESCRIPTOR_INSTALLS_MAX,
+  connectorTriggerDescriptorsResponseReaderSchema,
+  connectorTriggerDescriptorsResponseSchema,
+} from "@traycer/protocol/environment/connector-trigger-descriptors";
+
+const bindingSchema = {
+  triggers: [
+    {
+      kind: "mention",
+      label: "Mention",
+      sender: "human",
+      requiresExistingConversation: false,
+      addressesBot: true,
+      parameters: [],
+    },
+  ],
+  scopeKinds: ["channel"],
+} as const;
+
+const slack = {
+  provider: "slack",
+  bindingSchema,
+  installs: [{ installKey: "T1", accountDisplayName: null }],
+} as const;
+const github = {
+  provider: "github",
+  bindingSchema,
+  installs: [
+    { installKey: "org-1", accountDisplayName: "Acme" },
+    { installKey: "org-2", accountDisplayName: "Acme Labs" },
+  ],
+} as const;
+
+const answer = { providers: [slack, github] };
+
+function strictAccepts(value: unknown): boolean {
+  return connectorTriggerDescriptorsResponseSchema.safeParse(value).success;
+}
+
+function readerAccepts(value: unknown): boolean {
+  return connectorTriggerDescriptorsResponseReaderSchema.safeParse(value)
+    .success;
+}
+
+function installs(count: number): Array<{
+  installKey: string;
+  accountDisplayName: null;
+}> {
+  return Array.from({ length: count }, (_unused, index) => ({
+    installKey: `install-${String(index)}`,
+    accountDisplayName: null,
+  }));
+}
+
+describe("connector trigger descriptors answer", () => {
+  it("parses providers in order, with a null or a named account, under the strict schema and the reader", () => {
+    expect(connectorTriggerDescriptorsResponseSchema.parse(answer)).toEqual(
+      answer,
+    );
+    expect(
+      connectorTriggerDescriptorsResponseReaderSchema.parse(answer),
+    ).toEqual(answer);
+  });
+
+  it("parses no providers, and a provider with no installs", () => {
+    for (const value of [
+      { providers: [] },
+      { providers: [{ ...slack, installs: [] }] },
+    ]) {
+      expect(strictAccepts(value)).toBe(true);
+      expect(readerAccepts(value)).toBe(true);
+    }
+  });
+
+  it("takes the most installs a provider lists, and refuses one more", () => {
+    const most = CONNECTOR_TRIGGER_DESCRIPTOR_INSTALLS_MAX;
+
+    expect(most).toBe(100);
+    expect(
+      strictAccepts({ providers: [{ ...slack, installs: installs(most) }] }),
+    ).toBe(true);
+    expect(
+      strictAccepts({
+        providers: [{ ...slack, installs: installs(most + 1) }],
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("connector trigger descriptors refusals", () => {
+  const duplicateInstalls = {
+    providers: [
+      {
+        ...slack,
+        installs: [
+          { installKey: "T1", accountDisplayName: null },
+          { installKey: "T1", accountDisplayName: "Acme" },
+        ],
+      },
+    ],
+  };
+
+  it.each([
+    ["providers out of order", { providers: [github, slack] }],
+    ["a provider listed twice", { providers: [slack, slack] }],
+    ["an unknown provider", { providers: [{ ...slack, provider: "myspace" }] }],
+    ["a repeated installKey", duplicateInstalls],
+  ])(
+    "is refused by the strict schema and the reader for %s",
+    (_name, value) => {
+      expect(strictAccepts(value)).toBe(false);
+      expect(readerAccepts(value)).toBe(false);
+    },
+  );
+
+  it.each([
+    [
+      "an empty installKey",
+      {
+        providers: [
+          {
+            ...slack,
+            installs: [{ installKey: "", accountDisplayName: null }],
+          },
+        ],
+      },
+    ],
+    [
+      "an empty accountDisplayName",
+      {
+        providers: [
+          {
+            ...slack,
+            installs: [{ installKey: "T1", accountDisplayName: "" }],
+          },
+        ],
+      },
+    ],
+  ])("is refused for %s", (_name, value) => {
+    expect(strictAccepts(value)).toBe(false);
+  });
+
+  it.each([
+    ["the answer", { ...answer, extra: 1 }],
+    ["a provider", { providers: [{ ...slack, extra: 1 }] }],
+    [
+      "an install",
+      {
+        providers: [
+          {
+            ...slack,
+            installs: [
+              { installKey: "T1", accountDisplayName: null, extra: 1 },
+            ],
+          },
+        ],
+      },
+    ],
+  ])(
+    "refuses an extra key on %s under the strict schema, and the reader drops it",
+    (_level, value) => {
+      expect(strictAccepts(value)).toBe(false);
+      expect(
+        JSON.stringify(
+          connectorTriggerDescriptorsResponseReaderSchema.parse(value),
+        ),
+      ).not.toContain("extra");
+    },
+  );
+});

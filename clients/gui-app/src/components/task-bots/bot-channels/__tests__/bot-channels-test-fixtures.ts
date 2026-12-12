@@ -8,6 +8,7 @@ import type {
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorBotAudienceResponse } from "@traycer/protocol/environment/connector-bot-audience";
 import type { ConnectorBotPictureResponse } from "@traycer/protocol/environment/connector-bot-picture";
+import type { ConnectorTriggerDescriptor } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type {
   BotChannelWrite,
   ConnectorBindingWrite,
@@ -123,6 +124,10 @@ interface ServerState {
   removeGate: Promise<void> | null;
   /** How many requests had been received when a removal was answered. */
   removalAnsweredAt: number | null;
+  /** What the descriptors read lists. */
+  descriptors: ConnectorTriggerDescriptor[];
+  /** Fails each descriptors.list with this. */
+  descriptorsFailure: BotConnectorSettingsFailure | null;
   /** The picture the bot's settings name; `updatedAt` is the settings version. */
   picture: ConnectorBotPictureResponse;
   /** Fails each picture.get with this. */
@@ -337,6 +342,19 @@ function answerRead(
   }
 }
 
+/** The trigger descriptors the server lists, unless told to fail. */
+function answerDescriptors(state: ServerState): BotConnectorSettingsResult {
+  return (
+    state.descriptorsFailure ?? {
+      kind: "ok",
+      answer: {
+        op: "descriptors.list",
+        descriptors: { providers: state.descriptors },
+      },
+    }
+  );
+}
+
 type PictureRequest = Extract<
   BotConnectorSettingsRequest,
   { op: "picture.get" | "picture.stage" | "picture.update" }
@@ -435,6 +453,8 @@ export function createServer(init: Partial<ServerState>): Server {
     onBindingUpdateFailure: null,
     removeGate: null,
     removalAnsweredAt: null,
+    descriptors: [],
+    descriptorsFailure: null,
     picture: {
       pictureId: null,
       pictureUrl: null,
@@ -492,6 +512,8 @@ export function createServer(init: Partial<ServerState>): Server {
       case "picture.stage":
       case "picture.update":
         return answerPicture(request);
+      case "descriptors.list":
+        return answerDescriptors(state);
     }
   };
   const respond = async (
