@@ -123,9 +123,11 @@ function greetingTurnRow(row: ChatMessage): ChatMessage | null {
  * greeting instruction: never drawn, but the projection reads it to draw the
  * greeting turn after it, so it keeps its placeholder and loads.
  */
-export function courierHidesUnloadedRow(entry: RowSkeletonEntry): boolean {
+export function courierHidesUnloadedRow(
+  entry: RowSkeletonEntry | null,
+): boolean {
   return (
-    entry.role === "user" &&
+    entry?.role === "user" &&
     entry.sentByAgent === true &&
     requestIdOfAnswerMessage(entry.rowId) === null &&
     !isBotGreetingMessageId(entry.rowId)

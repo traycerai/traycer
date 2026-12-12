@@ -1598,9 +1598,9 @@ export const chatRangeResponseSchemaPreBrowser = lazySchema(() =>
  * an off-by-one at the seam.
  *
  * `maxBytes` is the client's budget for the response. It is a ceiling that
- * yields to progress: a single record larger than the whole budget is served
- * alone and over it, because a row that cannot be fetched at any budget is a
- * permanent hole in the transcript, and single records do reach ~1.27 MB.
+ * yields to progress: the first row is always served. At full budget a turn
+ * over 1 MiB can also carry up to 32 KiB of contiguous sibling rows reusing
+ * those messages (see `planTranscriptRange`).
  *
  * That is also the one sanctioned exception to the 1 MiB frame invariant, and
  * it is safe for a reason that does not generalize: the invariant exists

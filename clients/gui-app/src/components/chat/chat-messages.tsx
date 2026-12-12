@@ -50,7 +50,10 @@ import {
   createChatTranscriptRowHeightMemory,
   type ChatTranscriptRowHeightMemory,
 } from "@/components/chat/chat-transcript-row-height-memory";
-import { unhydratedRowCount } from "@/stores/chats/transcript-window";
+import {
+  planTranscriptHydration,
+  unhydratedRowCount,
+} from "@/stores/chats/transcript-window";
 import {
   constrainTranscriptRowSliceForPinnedRows,
   hasPinnedRowInTranscriptRowSlice,
@@ -443,14 +446,14 @@ function courierRowView(
   messages: readonly ChatMessageModel[],
   drawn: readonly ChatMessageModel[],
   cut: OldHistoryCut | null,
-  skeleton: readonly (RowSkeletonEntry | undefined)[],
+  transcript: TranscriptWindow | null,
 ): TranscriptRowView {
   const drawnIds = new Set(drawn.map((message) => message.id));
   const withheldRowIds = new Set<string>();
   for (const message of messages) {
     if (drawnIds.has(message.id)) continue;
     // A turn's transient live copy is not its body: the stored turn can hold
-    // a send the copy missed, so its row keeps its placeholder and loads.
+    // a send the copy missed, so it must still load.
     if (
       message.persistentMessageId !== null &&
       isTransientLiveAssistantMessageId(message.persistentMessageId)
@@ -461,13 +464,37 @@ function courierRowView(
   }
   // The row that ends the greeting turn decides how the rows after it are
   // drawn, so it loads even when it is a message the bot view hides.
-  const greetingEndRowId = courierGreetingEndRowId(skeleton);
+  const greetingEndRowId = courierGreetingEndRowId(
+    transcript?.skeleton ?? EMPTY_ROW_SKELETON,
+  );
+  // The store fetches this gap even without a visible row. Keep a populated
+  // chat still until we know whether a new turn has anything to show. History
+  // outside this gap needs its placeholders to trigger viewport hydration.
+  const pendingTail =
+    transcript !== null && drawn.length > 0
+      ? planTranscriptHydration(transcript, null, [])
+      : null;
   return {
     withheldRowIds,
-    hidesUnloadedRow: (entry) =>
-      !(cut?.kind === "fold" && entry.createdAt < cut.before) &&
-      entry.rowId !== greetingEndRowId &&
-      courierHidesUnloadedRow(entry),
+    hidesUnloadedRow: (entry, ordinal) => {
+      if (
+        cut?.kind === "fold" &&
+        (entry === null || entry.createdAt < cut.before)
+      ) {
+        return false;
+      }
+      if (entry !== null && entry.rowId === greetingEndRowId) return false;
+      if (
+        pendingTail !== null &&
+        pendingTail.toOrdinal === transcript?.rowCount &&
+        ordinal >= pendingTail.fromOrdinal &&
+        ordinal < pendingTail.toOrdinal &&
+        (entry === null || entry.role === "assistant")
+      ) {
+        return true;
+      }
+      return courierHidesUnloadedRow(entry);
+    },
   };
 }
 
@@ -2700,10 +2727,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     () => withoutHiddenRequestAnswers(viewMessages, requestAnswers),
     [viewMessages, requestAnswers],
   );
-  // The placeholders a bot view leaves out: rows it hides whose bodies are
-  // held, and rows the index already marks as never drawn. `null` where every
-  // row is drawn.
-  const viewSkeleton = transcriptWindow?.skeleton ?? EMPTY_ROW_SKELETON;
   const rowView = useMemo(
     () =>
       courierSkin && oldHistoryCutNow?.kind !== "whole"
@@ -2711,10 +2734,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             messages,
             renderedMessages,
             oldHistoryCutNow,
-            viewSkeleton,
+            transcriptWindow,
           )
         : null,
-    [courierSkin, messages, oldHistoryCutNow, renderedMessages, viewSkeleton],
+    [
+      courierSkin,
+      messages,
+      oldHistoryCutNow,
+      renderedMessages,
+      transcriptWindow,
+    ],
   );
   // Every row of the chat this view draws. The list is given a slice of these
   // (`listRows` below); anything that reasons about the whole chat reads this.

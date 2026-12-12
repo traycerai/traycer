@@ -80,6 +80,9 @@ const SHOWN_TEXTS = BURST.filter(
 
 interface Frame {
   readonly t: number;
+  readonly watchedTop: number | null;
+  readonly watchedText: string | null;
+  readonly toolState: "absent" | "pending" | "loaded";
   /** Placeholder rows overlapping the viewport. */
   readonly placeholdersInView: number;
   /**
@@ -117,12 +120,22 @@ declare global {
 }
 
 /** Samples the list every animation frame until `stop`. */
-async function startSampling(page: Page): Promise<void> {
+async function startSampling(
+  page: Page,
+  watchedId: string | null,
+): Promise<void> {
   await page.evaluate(
-    ({ personText, steerText }) => {
+    ({ personText, steerText, messageId }) => {
       const frames: Frame[] = [];
       let running = true;
       const start = performance.now();
+      const toolState = (
+        ordinals: Set<number>,
+        loaded: (ordinal: number) => boolean,
+      ): Frame["toolState"] => {
+        if (ordinals.size === 0) return "absent";
+        return Array.from(ordinals).every(loaded) ? "loaded" : "pending";
+      };
       const sample = (): void => {
         const node = document.querySelector<HTMLElement>(
           '[data-testid="chat-messages-scroll"]',
@@ -170,7 +183,19 @@ async function startSampling(page: Page): Promise<void> {
             );
           const steerSpanned = steerOrdinal !== null && spanOver(steerOrdinal);
           const text = node.textContent;
+          const watched =
+            messageId === null
+              ? null
+              : node.querySelector<HTMLElement>(
+                  `[data-row-key][data-message-id="${CSS.escape(messageId)}"]`,
+                );
           frames.push({
+            watchedTop:
+              watched === null
+                ? null
+                : watched.getBoundingClientRect().top - view.top,
+            watchedText: watched?.textContent ?? null,
+            toolState: toolState(toolOrdinals, spanOver),
             personSeen: text.includes(personText),
             steerSeen: text.includes(steerText),
             steerSpanned,
@@ -201,7 +226,7 @@ async function startSampling(page: Page): Promise<void> {
         },
       };
     },
-    { personText: PERSON_TEXT, steerText: STEER_TEXT },
+    { personText: PERSON_TEXT, steerText: STEER_TEXT, messageId: watchedId },
   );
 }
 
@@ -280,14 +305,13 @@ test("following the end of a bot's chat, a row the bots view is known not to dra
   page,
 }) => {
   await openBots(page, "bots", QUERY);
-  await startSampling(page);
+  await startSampling(page, null);
   await runBurst(page, BURST);
   await expectSuffixDrawn(page, SHOWN_TEXTS);
   await nextFrames(page, 10);
   const frames = await stopSampling(page);
 
-  // What the view cannot know before a body loads keeps its placeholder, so
-  // the count of frames with any placeholder is measured, not bounded.
+  // Rows outside the eager tail still need a placeholder to load on scroll.
   const anyPlaceholder = frames.filter((frame) => frame.placeholdersInView > 0);
   test.info().annotations.push({
     type: "frames with any placeholder in view",
@@ -318,7 +342,7 @@ for (const view of ["bots", "detailed"] as const) {
     page,
   }) => {
     await openBots(page, view, QUERY);
-    await startSampling(page);
+    await startSampling(page, null);
     await runBurst(page, STEER_ALONE);
     // The sibling slice's range has landed with the person's record, and no
     // span draws the person's row yet ...
@@ -382,7 +406,7 @@ for (const view of ["bots", "detailed"] as const) {
     page,
   }) => {
     await openBots(page, view, QUERY);
-    await startSampling(page);
+    await startSampling(page, null);
     await runBurst(page, BURST);
     await expectSuffixDrawn(page, endTexts(view));
     await nextFrames(page, 10);
@@ -460,4 +484,89 @@ test("scrolled up in the bots view, a turn it hides finishing raises no New repl
   await nextFrames(page, 20);
 
   expect(await pillText(page)).not.toMatch(/new reply/i);
+});
+
+test("following a loaded bot chat, an index-only tool turn keeps the visible tail still without a loading slot", async ({
+  page,
+}) => {
+  await openBots(page, "bots", QUERY);
+  const messageId = "message-238";
+  const row = page.locator(`[data-row-key][data-message-id="${messageId}"]`);
+  await expect(row).toBeVisible();
+  const text = await row.textContent();
+  expect(text).toContain("Question 119");
+  const top = await page.evaluate(
+    (id) => window.__chatScrollProbe.rowTop(id),
+    messageId,
+  );
+  if (top === null) throw new Error("no visible tail row");
+
+  await page.evaluate(() => window.__chatScrollProbe.holdRanges());
+  await startSampling(page, messageId);
+  await runBurst(page, [{ atMs: 100, op: "tool", text: "" }]);
+  const lastToolState = () =>
+    page.evaluate(() => window.__tailFrames?.frames.at(-1)?.toolState);
+  await expect.poll(lastToolState).toBe("pending");
+  // Observe paints while the range is held, then wait for its actual delivery.
+  await nextFrames(page, 10);
+  await page.evaluate(() => window.__chatScrollProbe.releaseRanges());
+  await expect.poll(lastToolState).toBe("loaded");
+  await restHydrated(page);
+  const frames = await stopSampling(page);
+  expect(
+    frames.filter(
+      (frame) =>
+        frame.watchedText !== text ||
+        frame.watchedTop === null ||
+        Math.abs(frame.watchedTop - top) > 1 ||
+        frame.placeholdersInView > 0,
+    ),
+    "the message stays in place with no loading slot in every frame",
+  ).toEqual([]);
+
+  await runBurst(page, [
+    { atMs: 100, op: "bot-send", text: "A real bot reply" },
+  ]);
+  await expectSuffixDrawn(page, ["A real bot reply"]);
+});
+
+test("a reader returning to a hidden bot chat stays on the same text after rows append", async ({
+  page,
+}) => {
+  await openBots(page, "bots", QUERY);
+  await scrollAwayFromEnd(page);
+  const reading = await page.evaluate(() =>
+    window.__chatScrollProbe.readingRow(),
+  );
+  if (reading === null || reading.messageId === null || reading.placeholder) {
+    throw new Error("no hydrated reading row");
+  }
+  const row = page.locator(
+    `[data-row-key][data-message-id="${reading.messageId}"]`,
+  );
+  const text = await row.textContent();
+  expect(text?.trim().length).toBeGreaterThan(0);
+  await page.evaluate(() => window.__chatScrollProbe.hide("collapse"));
+  await expect(page.getByTestId("chat-messages-scroll")).toBeHidden();
+  await runBurst(page, [
+    { atMs: 100, op: "tool", text: "" },
+    { atMs: 200, op: "bot-send", text: "Reply while hidden" },
+  ]);
+  await page.evaluate(() => window.__chatScrollProbe.show());
+  await expect(row).toBeVisible();
+  await restHydrated(page);
+  expect(await row.textContent()).toBe(text);
+  const after = await page.evaluate(
+    (id) => window.__chatScrollProbe.rowTop(id),
+    reading.messageId,
+  );
+  if (after === null) throw new Error("reading row lost on return");
+  expect(
+    Math.abs(after - reading.offset),
+    "the reading row keeps its viewport offset",
+  ).toBeLessThanOrEqual(1);
+  expect(await page.evaluate(() => window.__chatScrollProbe.mode())).toBe(
+    "free-scrolling",
+  );
+  expect(pageErrors).toEqual([]);
 });
