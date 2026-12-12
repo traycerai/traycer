@@ -120,6 +120,28 @@ const EPIC_ID = "bots-heading-epic";
 const HOST_ID = "bots-heading-host";
 const OWNER_ID = "bots-heading-owner";
 
+const TEAMMATE_BOT: CloudChatSummaryV13 = {
+  identity: {
+    taskId: EPIC_ID,
+    chatId: "their-bot",
+    ownerUserId: "dana-user",
+  },
+  ownerHostId: "dana-host",
+  createdAt: 100,
+  visibility: "task",
+  title: "Dana's helper",
+  isTitleEditedByUser: false,
+  parentChatId: null,
+  isArchived: false,
+  runSettingsSummary: null,
+  metadataUpdatedAt: 200,
+  headSha256: null,
+  publishedAt: null,
+  throughRecordSeq: null,
+  isOwnedByViewer: false,
+  chatKind: "bot",
+};
+
 let queryClient: QueryClient;
 let tabId = "";
 let handle: OpenEpicStoreHandle;
@@ -274,29 +296,7 @@ describe("the task column's Bots panel", () => {
   });
 
   it("counts a teammate's bot with the task's own, and lists its row in the section", () => {
-    teammateRows.value = [
-      {
-        identity: {
-          taskId: EPIC_ID,
-          chatId: "their-bot",
-          ownerUserId: "dana-user",
-        },
-        ownerHostId: "dana-host",
-        createdAt: 100,
-        visibility: "task",
-        title: "Dana's helper",
-        isTitleEditedByUser: false,
-        parentChatId: null,
-        isArchived: false,
-        runSettingsSummary: null,
-        metadataUpdatedAt: 200,
-        headSha256: null,
-        publishedAt: null,
-        throughRecordSeq: null,
-        isOwnedByViewer: false,
-        chatKind: "bot",
-      },
-    ];
+    teammateRows.value = [TEAMMATE_BOT];
     const section = renderColumnPanel("bots");
 
     expect(headerTitleRow(section, "Bots")).toBe("Bots2");
@@ -354,17 +354,19 @@ describe("the task column's Bots panel", () => {
     expect(startNewBot).toHaveBeenCalledExactlyOnceWith(EPIC_ID);
   });
 
-  it("draws no zero before the task's records have loaded, and the zero once they have", () => {
+  it("draws no count until the task's records have loaded, even for a teammate's bot already listed", () => {
+    teammateRows.value = [TEAMMATE_BOT];
     putBots([]);
     handle.store.setState({ snapshotLoaded: false });
     const section = renderColumnPanel("bots");
     expect(headerTitleRow(section, "Bots")).toBe("Bots");
 
+    putBots([bot("bot-1", "Release helper")]);
     act(() => {
       handle.store.setState({ snapshotLoaded: true });
     });
 
-    expect(headerTitleRow(section, "Bots")).toBe("Bots0");
+    expect(headerTitleRow(section, "Bots")).toBe("Bots2");
   });
 });
 
