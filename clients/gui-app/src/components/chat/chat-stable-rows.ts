@@ -311,9 +311,7 @@ function isTranscriptListRowUnchanged(
     // would freeze that part's body. See `assistant-turn-parts.ts`.
     return isChatMessageUnchanged(a.model, b.model);
   }
-  if (a.kind === "fold" || b.kind === "fold") {
-    return a.kind === "fold" && b.kind === "fold" && a.open === b.open;
-  }
+  if (a.kind === "fold" || b.kind === "fold") return isFoldRowUnchanged(a, b);
   if (b.kind !== "placeholder") return false;
   // Skeleton entries arrive whole and are never mutated in place, so reference
   // equality is the right test - and a redelivered chunk that genuinely
@@ -322,6 +320,19 @@ function isTranscriptListRowUnchanged(
   // a carried row: reusing the indexed row would publish a carried one as
   // authoritative.
   return a.entry === b.entry && a.provenance === b.provenance;
+}
+
+/** Whether two rows are the same old-history fold, drawn the same. */
+function isFoldRowUnchanged(
+  a: TranscriptListRow,
+  b: TranscriptListRow,
+): boolean {
+  return (
+    a.kind === "fold" &&
+    b.kind === "fold" &&
+    a.open === b.open &&
+    a.messageCount === b.messageCount
+  );
 }
 
 /** {@link computeStableChatTimelineRows} for the windowed row union. */

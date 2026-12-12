@@ -16,6 +16,7 @@ import {
   type TranscriptRowDescriptor,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/fork-boundary";
+import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import {
   isOldHistoryRow,
@@ -185,6 +186,13 @@ export type TranscriptListRow =
       readonly key: string;
       readonly ordinal: null;
       readonly open: boolean;
+      /**
+       * How many messages the old part holds as the reader would count them
+       * opening it: the person's messages and the agent's reply turns, each
+       * once (`foldMessageCount`); `null` while a row in it is not described
+       * yet.
+       */
+      readonly messageCount: number | null;
     };
 
 /** The fold's key: one per chat, so opening and closing it never remounts it. */
@@ -1312,14 +1320,67 @@ function foldOldHistory(
     if (row.kind === "fold") return false;
     return isOldHistoryRow(cut, row.model);
   };
-  if (!rows.some(inFold)) return rows;
+  const folded = rows.filter(inFold);
+  if (folded.length === 0) return rows;
   const fold: TranscriptListRow = {
     kind: "fold",
     key: OLD_HISTORY_FOLD_KEY,
     ordinal: null,
     open,
+    messageCount: foldMessageCount(folded),
   };
   return [fold, ...(open ? rows : rows.filter((row) => !inFold(row)))];
+}
+
+/**
+ * The messages a fold holds, as the reader would count them opening it: each
+ * message of the person's or another agent's (a steer among them), and each
+ * reply turn of the agent's once, however many rows it is drawn as. A turn is
+ * known by its row id ({@link assistantRowTurnKey}), which a placeholder and
+ * the row that hydrates it share, so the count does not move as rows load. A
+ * reaction, a setup card or fork link (`system`) and an agent row that is no
+ * turn, such as a send that failed before it was accepted, are not messages.
+ * `null` while a row in it is described by nothing yet.
+ */
+function foldMessageCount(folded: readonly TranscriptListRow[]): number | null {
+  const turns = new Set<string>();
+  let messages = 0;
+  for (const row of folded) {
+    if (row.kind === "fold") continue;
+    const description = foldRowDescription(row);
+    if (description === null) return null;
+    if (description.role === "assistant") {
+      const turn = assistantRowTurnKey(description.rowId);
+      if (turn !== null) turns.add(turn);
+    } else if (description.role === "user" && !description.reaction) {
+      messages += 1;
+    }
+  }
+  return messages + turns.size;
+}
+
+/** What the fold count reads of a row, whether it is drawn or only described. */
+function foldRowDescription(
+  row: Exclude<TranscriptListRow, { readonly kind: "fold" }>,
+): {
+  readonly rowId: string;
+  readonly role: ChatMessageModel["role"];
+  readonly reaction: boolean;
+} | null {
+  if (row.kind === "placeholder") {
+    if (row.entry === null) return null;
+    return {
+      rowId: row.entry.rowId,
+      role: row.entry.role,
+      reaction: row.entry.personReaction === true,
+    };
+  }
+  const content = row.model.structuredContent;
+  return {
+    rowId: row.model.id,
+    role: row.model.role,
+    reaction: content !== null && personReactionOfContent(content) !== null,
+  };
 }
 
 function unfoldedTranscriptListRows(
