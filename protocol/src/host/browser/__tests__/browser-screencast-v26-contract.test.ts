@@ -3,6 +3,7 @@ import {
   browserScreencastV25,
   browserScreencastV26,
 } from "@traycer/protocol/host/browser/contracts";
+import { browserScreencastClientFrameSchemaV10 } from "@traycer/protocol/host/browser/contracts-v1";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 
 const openRequest = {
@@ -74,6 +75,85 @@ describe("browser.screencast@2.6 native input contract", () => {
     );
     expect(
       browserScreencastV25.openRequestSchema.safeParse(openRequest).success,
+    ).toBe(false);
+  });
+
+  it("accepts resumeField only on a valid 2.6 arm", () => {
+    const resumeField = {
+      documentToken: "doc-1",
+      targetToken: "field-1",
+    };
+    const arm = {
+      kind: "arm",
+      hasBinaryPayload: false,
+      armEpoch: 1,
+    } as const;
+    const markedArm = { ...arm, resumeField };
+
+    expect(browserScreencastV26.clientFrameSchema.parse(markedArm)).toEqual(
+      markedArm,
+    );
+    expect(
+      browserScreencastV25.clientFrameSchema.safeParse(markedArm).success,
+    ).toBe(false);
+    expect(
+      browserScreencastClientFrameSchemaV10.safeParse(markedArm).success,
+    ).toBe(false);
+    expect(browserScreencastV26.clientFrameSchema.parse(arm)).toEqual(arm);
+    expect(browserScreencastV25.clientFrameSchema.parse(arm)).toEqual(arm);
+    expect(browserScreencastClientFrameSchemaV10.parse(arm)).toEqual(arm);
+
+    for (const invalid of [
+      {
+        ...markedArm,
+        resumeField: { documentToken: "", targetToken: "field-1" },
+      },
+      {
+        ...markedArm,
+        resumeField: { documentToken: "doc-1", targetToken: "" },
+      },
+      {
+        ...markedArm,
+        resumeField: {
+          documentToken: "d".repeat(257),
+          targetToken: "field-1",
+        },
+      },
+      {
+        ...markedArm,
+        resumeField: {
+          documentToken: "doc-1",
+          targetToken: "f".repeat(257),
+        },
+      },
+      { ...markedArm, resumeField: { ...resumeField, extra: true } },
+      { ...markedArm, unexpected: true },
+    ]) {
+      expect(
+        browserScreencastV26.clientFrameSchema.safeParse(invalid).success,
+      ).toBe(false);
+    }
+
+    const maximumLength = {
+      ...arm,
+      resumeField: {
+        documentToken: "d".repeat(256),
+        targetToken: "f".repeat(256),
+      },
+    };
+    expect(browserScreencastV26.clientFrameSchema.parse(maximumLength)).toEqual(
+      maximumLength,
+    );
+
+    const preArm = { ...arm, kind: "preArm" };
+    expect(browserScreencastV26.clientFrameSchema.parse(preArm)).toEqual(
+      preArm,
+    );
+    expect(
+      browserScreencastV26.clientFrameSchema.safeParse({
+        ...preArm,
+        resumeField,
+      }).success,
     ).toBe(false);
   });
 

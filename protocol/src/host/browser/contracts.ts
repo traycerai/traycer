@@ -4039,10 +4039,40 @@ type ScreencastPointerSchema =
   | typeof browserScreencastFocusPointerSchema
   | typeof browserScreencastTouchPointerSchema;
 
+const browserScreencastArmSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("arm"),
+      ...textFrameFields,
+      armEpoch: z.number().int().nonnegative(),
+    })
+    .strict(),
+);
+
+const browserScreencastResumeArmSchema = lazySchema(() =>
+  browserScreencastArmSchema.extend({
+    // Only a still-focused mirrored control reconnecting after stream loss
+    // requests continuity; the host validates ownership and both tokens.
+    resumeField: z
+      .object({
+        documentToken: z.string().min(1).max(256),
+        targetToken: z.string().min(1).max(256),
+      })
+      .strict()
+      .optional(),
+  }),
+);
+
+type ScreencastArmSchema =
+  | typeof browserScreencastArmSchema
+  | typeof browserScreencastResumeArmSchema;
+
 const browserScreencastOtherClientFrameSchemas = <
   Pointer extends ScreencastPointerSchema,
+  Arm extends ScreencastArmSchema,
 >(
   pointer: Pointer,
+  arm: Arm,
 ) =>
   [
     z
@@ -4067,13 +4097,7 @@ const browserScreencastOtherClientFrameSchemas = <
         ...textFrameFields,
       })
       .strict(),
-    z
-      .object({
-        kind: z.literal("arm"),
-        ...textFrameFields,
-        armEpoch: z.number().int().nonnegative(),
-      })
-      .strict(),
+    arm,
     z
       .object({
         // A speculative claim raised on hover, so the host has the
@@ -4231,7 +4255,10 @@ const browserScreencastOtherClientFrameSchemas = <
 
 export const browserScreencastClientFrameV21Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    ...browserScreencastOtherClientFrameSchemas(browserScreencastPointerSchema),
+    ...browserScreencastOtherClientFrameSchemas(
+      browserScreencastPointerSchema,
+      browserScreencastArmSchema,
+    ),
     browserScreencastKeyboardV21Schema,
     browserScreencastInsertTextV21Schema,
   ]),
@@ -4239,15 +4266,17 @@ export const browserScreencastClientFrameV21Schema = lazySchema(() =>
 
 const browserScreencastStampedClientFrameSchemas = <
   Pointer extends ScreencastPointerSchema,
+  Arm extends ScreencastArmSchema,
 >(
   pointer: Pointer,
+  arm: Arm,
 ) => {
   // Input typed on a JPEG names what the viewer painted, and explicit null
   // means it had no painted frame. Input typed on the video plane names
   // nothing, whichever plane the viewer shows by the time it is sent.
   const castSequence = z.number().int().nonnegative().nullable().optional();
   return [
-    ...browserScreencastOtherClientFrameSchemas(pointer),
+    ...browserScreencastOtherClientFrameSchemas(pointer, arm),
     browserScreencastKeyboardV21Schema
       .extend({ castSequence })
       .refine(
@@ -4264,17 +4293,22 @@ const browserScreencastStampedClientFrameSchemas = <
 export const browserScreencastClientFrameV22Schema = lazySchema(() =>
   z.discriminatedUnion(
     "kind",
-    browserScreencastStampedClientFrameSchemas(browserScreencastPointerSchema),
+    browserScreencastStampedClientFrameSchemas(
+      browserScreencastPointerSchema,
+      browserScreencastArmSchema,
+    ),
   ),
 );
 
 const browserScreencastV23ClientSchemas = <
   Pointer extends ScreencastPointerSchema,
+  Arm extends ScreencastArmSchema,
 >(
   pointer: Pointer,
+  arm: Arm,
 ) =>
   [
-    ...browserScreencastStampedClientFrameSchemas(pointer),
+    ...browserScreencastStampedClientFrameSchemas(pointer, arm),
     z
       .object({
         kind: z.literal("composition"),
@@ -4290,13 +4324,19 @@ const browserScreencastV23ClientSchemas = <
 export const browserScreencastClientFrameV23Schema = lazySchema(() =>
   z.discriminatedUnion(
     "kind",
-    browserScreencastV23ClientSchemas(browserScreencastPointerSchema),
+    browserScreencastV23ClientSchemas(
+      browserScreencastPointerSchema,
+      browserScreencastArmSchema,
+    ),
   ),
 );
 export const browserScreencastClientFrameV25Schema = lazySchema(() =>
   z.discriminatedUnion(
     "kind",
-    browserScreencastV23ClientSchemas(browserScreencastFocusPointerSchema),
+    browserScreencastV23ClientSchemas(
+      browserScreencastFocusPointerSchema,
+      browserScreencastArmSchema,
+    ),
   ),
 );
 const browserScreencastTouchPointerSchema = lazySchema(() =>
@@ -4324,7 +4364,10 @@ const browserScreencastTouchPointerSchema = lazySchema(() =>
 );
 export const browserScreencastClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    ...browserScreencastV23ClientSchemas(browserScreencastTouchPointerSchema),
+    ...browserScreencastV23ClientSchemas(
+      browserScreencastTouchPointerSchema,
+      browserScreencastResumeArmSchema,
+    ),
     z
       .object({
         kind: z.literal("textEdit"),

@@ -472,6 +472,83 @@ describe("BrowserScreencastStreamClient", () => {
     },
   );
 
+  it("projects resumeField only after screencast 2.6 negotiation", () => {
+    const arm = {
+      kind: "arm",
+      hasBinaryPayload: false,
+      armEpoch: 1,
+    } as const;
+    const markedArm = {
+      ...arm,
+      resumeField: {
+        documentToken: "doc-1",
+        targetToken: "field-1",
+      },
+    };
+    const makeStream = () => {
+      const { factory, sockets } = makeFactory();
+      const stream = new BrowserScreencastStreamClient({
+        wsStreamClient: makeClient(factory),
+        scope: { kind: "independent" },
+        viewerId: "viewer-1",
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        maxWidth: 1280,
+        maxHeight: 720,
+        quality: 80,
+        format: "jpeg",
+        role: "tile",
+        handoffToken: null,
+        callbacks: {
+          onServerFrame: () => undefined,
+          onConnectionStatus: () => undefined,
+        },
+      });
+      return { socket: sockets[0], stream };
+    };
+
+    for (const minor of [1, 5, 6]) {
+      const { socket, stream } = makeStream();
+      completeHandshakeAtBrowserScreencastMinor(socket, minor);
+      stream.sendClientFrame(markedArm);
+      if (minor !== 6) stream.sendClientFrame(arm);
+      expect(socket.textSent.slice(2).map(parseSent)).toEqual(
+        minor === 6 ? [markedArm] : [arm, arm],
+      );
+      stream.close();
+    }
+
+    const { socket: v1Socket, stream: v1Stream } = makeStream();
+    completeHandshakeWithManifest(v1Socket, V1_ONLY_SERVED);
+    v1Stream.sendClientFrame(markedArm);
+    v1Stream.sendClientFrame(arm);
+    expect(v1Socket.textSent.slice(2).map(parseSent)).toEqual([arm, arm]);
+    v1Stream.close();
+
+    const { socket: pendingSocket, stream: pendingStream } = makeStream();
+    pendingSocket.fireOpen();
+    pendingStream.sendClientFrame(markedArm);
+    expect(pendingSocket.textSent.slice(2)).toEqual([]);
+    const pendingManifest = buildStreamManifest(
+      hostStreamRpcRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    pendingSocket.fireText({
+      kind: "openAck",
+      manifest: {
+        ...pendingManifest,
+        "browser.screencast": {
+          ...pendingManifest["browser.screencast"],
+          minor: 5,
+        },
+      },
+    });
+    pendingStream.sendClientFrame(markedArm);
+    pendingStream.sendClientFrame(arm);
+    expect(pendingSocket.textSent.slice(2).map(parseSent)).toEqual([arm, arm]);
+    pendingStream.close();
+  });
+
   it.each([5, 6])("gates textRead on screencast 2.%s", (minor) => {
     const { factory, sockets } = makeFactory();
     const stream = new BrowserScreencastStreamClient({
