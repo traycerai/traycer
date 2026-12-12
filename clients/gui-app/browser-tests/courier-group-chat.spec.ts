@@ -20,7 +20,7 @@ const PERSON_COLUMN = "[data-user-message-display]";
 const PERSON_BUBBLE = `${PERSON_COLUMN} > [tabindex="-1"]`;
 /** The face column, 24px, and the gap before the bubble, 8px. */
 const FACE_COLUMN_AND_GAP_PX = 32;
-const LAST_LINE = "Published. The notes";
+const LAST_ACTIONS = "Published. The notes";
 
 const LAYOUTS = [
   { name: "desktop", width: 1000, height: 1200, touch: false },
@@ -29,7 +29,7 @@ const LAYOUTS = [
 
 async function openFixture(page: Page, solo: boolean): Promise<void> {
   await page.goto(`${fixture("courier-group-chat")}${solo ? "?solo=1" : ""}`);
-  await expect(page.getByText(LAST_LINE)).toBeVisible();
+  await expect(page.getByText(LAST_ACTIONS)).toBeVisible();
   await expect(page.locator(STRIP)).toHaveCount(1);
   await nextFrames(page, 4);
 }
@@ -42,7 +42,10 @@ async function lefts(page: Page, selector: string): Promise<number[]> {
     );
 }
 
-const LINE = '[data-testid="courier-bubble-line"]';
+/** A bubble's buttons: its edges, not the line's, say which way they run. */
+/** A bot row of a group chat. */
+const BOT_COLUMN = '[data-courier-author="bot"]';
+const ACTIONS = '[data-testid="courier-bubble-actions"]';
 
 /** Opens a bubble's action line: by pointing at it, or by focus where there is no hover. */
 async function openActions(row: Locator, touch: boolean): Promise<void> {
@@ -101,7 +104,7 @@ for (const layout of LAYOUTS) {
       await expect(page.locator(STRIP)).toContainText("Dana Okafor");
     });
 
-    test("puts the teammate's action line on the left and the viewer's on the right, and offers Edit only on the viewer's message after the teammate's", async ({
+    test("puts the teammate's buttons at their bubble's left edge and the viewer's at theirs on the right, and offers Edit only on the viewer's message after the teammate's", async ({
       page,
     }) => {
       await openFixture(page, false);
@@ -109,7 +112,7 @@ for (const layout of LAYOUTS) {
       const teammate = page.locator('[data-message-id="message-7"]');
       const viewer = page.locator('[data-message-id="message-8"]');
       await openActions(teammate, layout.touch);
-      const teammateLine = teammate.locator(LINE);
+      const teammateActions = teammate.locator(ACTIONS);
       const teammateBubble = teammate.locator(PERSON_BUBBLE);
       for (const name of [
         "Reply",
@@ -117,37 +120,53 @@ for (const layout of LAYOUTS) {
         "Message details",
         "Copy text",
       ]) {
-        await expect(teammateLine.getByRole("button", { name })).toBeVisible();
+        await expect(
+          teammateActions.getByRole("button", { name }),
+        ).toBeVisible();
       }
       await expect(
-        teammateLine.getByRole("button", { name: "Edit" }),
+        teammateActions.getByRole("button", { name: "Edit" }),
       ).toHaveCount(0);
+      // The buttons sit the same way in from their bubble's edge as the bot's
+      // do from its own, and the viewer's mirror them at the right.
+      const bot = page.locator('[data-message-id="message-6"]');
+      await bot.locator(BOT_BUBBLE).hover();
+      const botIn =
+        (await edges(bot.locator(ACTIONS))).left -
+        (await edges(bot.locator(BOT_BUBBLE))).left;
+      const teammateIn =
+        (await edges(teammateActions)).left -
+        (await edges(teammateBubble)).left;
       expect(
-        Math.abs(
-          (await edges(teammateLine)).left - (await edges(teammateBubble)).left,
-        ),
-      ).toBeLessThanOrEqual(2);
+        teammateIn,
+        "teammate buttons in from their bubble",
+      ).toBeGreaterThanOrEqual(0);
+      expect(
+        Math.abs(teammateIn - botIn),
+        "teammate against bot",
+      ).toBeLessThanOrEqual(1);
 
       await openActions(viewer, layout.touch);
-      const viewerLine = viewer.locator(LINE);
+      const viewerActions = viewer.locator(ACTIONS);
       await expect(
-        viewerLine.getByRole("button", { name: "Edit" }),
+        viewerActions.getByRole("button", { name: "Edit" }),
       ).toBeVisible();
+      const viewerIn =
+        (await edges(viewer.locator(PERSON_BUBBLE))).right -
+        (await edges(viewerActions)).right;
       expect(
-        Math.abs(
-          (await edges(viewerLine)).right -
-            (await edges(viewer.locator(PERSON_BUBBLE))).right,
-        ),
-      ).toBeLessThanOrEqual(2);
+        Math.abs(viewerIn - teammateIn),
+        "viewer against teammate",
+      ).toBeLessThanOrEqual(1);
 
       // The viewer's earlier message has the teammate's below it.
       const earlier = page.locator('[data-message-id="message-5"]');
       await openActions(earlier, layout.touch);
       await expect(
-        earlier.locator(LINE).getByRole("button", { name: "Reply" }),
+        earlier.locator(ACTIONS).getByRole("button", { name: "Reply" }),
       ).toBeVisible();
       await expect(
-        earlier.locator(LINE).getByRole("button", { name: "Edit" }),
+        earlier.locator(ACTIONS).getByRole("button", { name: "Edit" }),
       ).toHaveCount(0);
     });
 
@@ -170,6 +189,81 @@ for (const layout of LAYOUTS) {
       await expect(page.locator(AVATAR)).toHaveCount(0);
       await expect(page.locator(STRIP)).toContainText("You");
       await expect(page.locator(STRIP)).not.toContainText("Dana Okafor");
+    });
+  });
+}
+
+/** The top of the paragraph of the long message that starts with `label`. */
+async function paragraphTop(page: Page, label: string): Promise<number> {
+  const box = await page
+    .locator("p", { hasText: new RegExp(`^${label}:`) })
+    .boundingBox();
+  if (box === null) throw new Error(`${label} is not drawn`);
+  return box.y;
+}
+
+for (const layout of LAYOUTS) {
+  test.describe(`${layout.name}, a message appended below a long one being read`, () => {
+    test.use({
+      viewport: { width: layout.width, height: 844 },
+      isMobile: layout.touch,
+      hasTouch: layout.touch,
+      deviceScaleFactor: 1,
+    });
+
+    /** Reads the long message's 12th paragraph at mid-viewport, then appends. */
+    async function moveAfterAppending(
+      page: Page,
+      who: "viewer" | "teammate",
+    ): Promise<number> {
+      await page.goto(`${fixture("courier-group-chat")}?reflow=1`);
+      await expect(page.getByText("Thanks.")).toBeVisible();
+      await page.waitForFunction(() => window.__courierGroupChat !== undefined);
+      await page.mouse.move(layout.width / 2, 422);
+      // Real wheel input, up from the end, until the paragraph is mid-viewport.
+      for (let step = 0; step < 40; step += 1) {
+        const top = await page
+          .locator("p", { hasText: /^Paragraph 12:/ })
+          .boundingBox()
+          .then((box) => box?.y ?? null)
+          .catch(() => null);
+        if (top !== null && top > 300 && top < 500) break;
+        await page.mouse.wheel(0, -200);
+        await nextFrames(page, 3);
+      }
+      await nextFrames(page, 40);
+      const before = await paragraphTop(page, "Paragraph 12");
+      expect(before).toBeGreaterThan(300);
+      expect(before).toBeLessThan(500);
+
+      const id = await page.evaluate(
+        (sender) => window.__courierGroupChat?.addMessage(sender) ?? "",
+        who,
+      );
+      expect(id).not.toBe("");
+      if (who === "teammate") {
+        // The bot's rows now sit beside the face column: the appended row
+        // itself is below what is drawn, so it is not what shows the change.
+        await expect(page.locator(BOT_COLUMN).first()).toBeAttached();
+      }
+      await nextFrames(page, 60);
+      return (await paragraphTop(page, "Paragraph 12")) - before;
+    }
+
+    test("keeps the paragraph being read in place when a teammate's first message makes the chat a group chat", async ({
+      page,
+    }) => {
+      expect(
+        Math.abs(await moveAfterAppending(page, "teammate")),
+      ).toBeLessThanOrEqual(2);
+    });
+
+    test("keeps it in place when the viewer's own message is appended", async ({
+      page,
+    }) => {
+      expect(
+        Math.abs(await moveAfterAppending(page, "viewer")),
+      ).toBeLessThanOrEqual(2);
     });
   });
 }

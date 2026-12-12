@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
@@ -69,7 +69,10 @@ const VIEWER_ID = "courier-group-chat-viewer";
 const TEAMMATE_ID = "courier-group-chat-teammate";
 const TEAMMATE_NAME = "Dana Okafor";
 const BOT_NAME = "Release helper";
-const SOLO = new URLSearchParams(window.location.search).get("solo") === "1";
+const PARAMS = new URLSearchParams(window.location.search);
+/** `?reflow=1`: one long bot message, for what a message appended below it moves. */
+const REFLOW = PARAMS.get("reflow") === "1";
+const SOLO = PARAMS.get("solo") === "1" || REFLOW;
 const START = new Date().setHours(10, 2, 0, 0);
 const MINUTE = 60_000;
 
@@ -118,7 +121,7 @@ type Line =
     }
   | { readonly who: "bot"; readonly sends: ReadonlyArray<string> };
 
-const LINES: ReadonlyArray<Line> = [
+const CHAT_LINES: ReadonlyArray<Line> = [
   { who: "viewer", text: "Can you get the 2.4 release notes ready?" },
   {
     who: "bot",
@@ -157,6 +160,20 @@ const LINES: ReadonlyArray<Line> = [
   },
   { who: "bot", sends: ["Published. The notes are on the release page."] },
 ];
+
+const LONG_SEND = Array.from(
+  { length: 24 },
+  (_unused, index) =>
+    `Paragraph ${String(index + 1)}: the notes for this part of the release are consistent with the changelog, and nothing in them needs a follow-up from you.`,
+).join("\n\n");
+
+const REFLOW_LINES: ReadonlyArray<Line> = [
+  { who: "viewer", text: "Can you write up the release?" },
+  { who: "bot", sends: [LONG_SEND] },
+  { who: "viewer", text: "Thanks." },
+];
+
+const LINES = REFLOW ? REFLOW_LINES : CHAT_LINES;
 
 function personMessageId(index: number): string {
   return `person-${String(index)}`;
@@ -204,6 +221,29 @@ const SETTINGS: ChatRunSettings = {
   agentMode: "epic",
   profileId: null,
 };
+
+/** What a test drives the fixture with: a message appended after the last. */
+declare global {
+  interface Window {
+    __courierGroupChat?: {
+      /** Appends a message by `who` and gives the id of its row. */
+      readonly addMessage: (who: "viewer" | "teammate") => string;
+    };
+  }
+}
+
+function appended(index: number, who: "viewer" | "teammate"): ChatMessage {
+  const at = START + index * 2 * MINUTE;
+  const row: ChatMessage = {
+    ...makeMessageAt(index, "user", at),
+    content: "One more thing.",
+    persistentMessageId: personMessageId(index),
+    structuredContent: plainContent("One more thing."),
+  };
+  return who === "viewer"
+    ? row
+    : { ...row, senderUserId: TEAMMATE_ID, senderLabel: TEAMMATE_NAME };
+}
 
 function conversation(): ChatMessage[] {
   return LINES.map((line, index) => {
@@ -363,7 +403,18 @@ function messageActionsInput(
 }
 
 function Conversation(): ReactNode {
-  const [messages] = useState<ChatMessage[]>(conversation);
+  const [messages, setMessages] = useState<ChatMessage[]>(conversation);
+  const nextIndex = useRef(messages.length);
+  useLayoutEffect(() => {
+    window.__courierGroupChat = {
+      addMessage: (who) => {
+        const row = appended(nextIndex.current, who);
+        nextIndex.current += 1;
+        setMessages((current) => [...current, row]);
+        return row.id;
+      },
+    };
+  }, []);
   const subagentDrillIn = useSubagentDrillIn(true);
   useLayoutEffect(() => {
     setInstanceLive(INSTANCE_ID, true);

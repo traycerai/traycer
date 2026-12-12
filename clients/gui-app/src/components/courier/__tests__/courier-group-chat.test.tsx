@@ -427,7 +427,9 @@ describe("an answer to the bot's request, in a chat the viewer does not own", ()
         ...bubbleRow(1, "May I run it?", 110, false),
         segments: [approval],
       },
-      { ...userRow(2, "", 120), id: requestAnswerMessageId("r1") },
+      // Another bubble between, so the answer is drawn apart from its card.
+      bubbleRow(2, "Working on it.", 115, false),
+      { ...userRow(3, "", 120), id: requestAnswerMessageId("r1") },
     ];
     mount(scene(null, rows));
     await settle();
