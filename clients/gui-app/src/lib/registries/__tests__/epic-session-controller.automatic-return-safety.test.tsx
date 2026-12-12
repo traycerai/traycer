@@ -124,31 +124,52 @@ describe("automatic return safety and progress", () => {
 
     const { records } = fakeDurableStreamTransports();
     const beforeDeadline = records.length;
+    const firstReplacementIndex = rig.spy.sessions.length;
     const silent = rig.spy.sessions.at(-1);
     assertTestFixture(silent, "expected a live candidate on the fenced pool");
+    let failedHostCallbackFired = false;
+    const unsubscribeFailedHost = rig.controller.subscribe(() => {
+      const presentation = rig.presentation();
+      if (
+        presentation.kind !== "failed" ||
+        presentation.targetHostId !== "host-a"
+      )
+        return;
+      failedHostCallbackFired = true;
+      unsubscribeFailedHost();
+      rig.republishSelection();
+    });
+
     await advance(14_999);
     expect(records).toHaveLength(beforeDeadline);
     expect(silent.statusClosed).toBe(false);
     await advance(1);
+    expect(failedHostCallbackFired).toBe(true);
     expect(silent.statusClosed).toBe(true);
-    expect(records.slice(beforeDeadline).map(({ hostId }) => hostId)).toEqual([
-      "host-a",
-    ]);
-    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+    expect
+      .soft(records.slice(beforeDeadline).map(({ hostId }) => hostId))
+      .toEqual(["host-a"]);
+    const firstReplacement = rig.candidateAt(firstReplacementIndex);
+    expect.soft(firstReplacement.session.statusClosed).toBe(false);
     const failure = { kind: "failed", targetHostId: "host-a" };
-    expect(rig.presentation()).toMatchObject(failure);
+    const pending = { ...failure, successorPending: true };
+    expect.soft(rig.presentation()).toMatchObject(pending);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
 
+    const beforeWake = records.length;
     const next = rig.spy.sessions.length;
     await advance(15_000);
     expect(rig.presentation()).toMatchObject(failure);
+    expect(rig.presentation()).not.toHaveProperty("successorPending");
     await advance(4_999);
-    expect(records).toHaveLength(beforeDeadline + 1);
+    expect(records).toHaveLength(beforeWake);
     expect(rig.presentation()).toMatchObject(failure);
+    expect(rig.presentation()).not.toHaveProperty("successorPending");
     await advance(1);
-    expect(
-      records.slice(beforeDeadline + 1).map(({ hostId }) => hostId),
-    ).toEqual(["host-a"]);
-    expect(rig.presentation()).toMatchObject(failure);
+    expect(records.slice(beforeWake).map(({ hostId }) => hostId)).toEqual([
+      "host-a",
+    ]);
+    expect(rig.presentation()).toMatchObject(pending);
     expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
     await rig.openCandidateAndWait(next);
     expect(rig.presentation()).toMatchObject({
@@ -191,7 +212,10 @@ describe("automatic return safety and progress", () => {
     const next = rig.spy.sessions.length;
     await advance(4_999);
     expect(records).toHaveLength(before);
+    expect(rig.presentation()).not.toHaveProperty("successorPending");
     act(() => rig.controller.retry(rig.epicId));
+    const pending = { ...failure, successorPending: true };
+    expect(rig.presentation()).toMatchObject(pending);
     expect(constructions).toBe(3);
     expect(records.slice(before).map(({ hostId }) => hostId)).toEqual([
       "host-a",
@@ -200,7 +224,7 @@ describe("automatic return safety and progress", () => {
     await advance(1);
     expect(records).toHaveLength(before + 1);
     expect(retry.session.statusClosed).toBe(false);
-    expect(rig.presentation()).toMatchObject(failure);
+    expect(rig.presentation()).toMatchObject(pending);
     expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
   });
 

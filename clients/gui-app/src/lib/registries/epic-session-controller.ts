@@ -2798,7 +2798,6 @@ function createEpicSessionController(): EpicSessionController {
       attributeEpicSessionTransportClose(nextHandle, "repoint");
       nextHandle.dispose();
     };
-    if (poolWinner === undefined) presentPendingMove();
     let settled = false;
     let deadlineMissed = false;
     let installPhase: "reading" | "installing" | null = null;
@@ -2813,6 +2812,8 @@ function createEpicSessionController(): EpicSessionController {
           nextHandle.store.getState().poolTaskStatus === "replace")) ||
         ((!settled || installPhase !== null) &&
           !isEpicSessionHandleDead(nextHandle)));
+    // A failed presentation reads hasPendingSuccessor synchronously.
+    if (poolWinner === undefined) presentPendingMove();
     let cancelHandoffWait: (() => void) | null = null;
     let handoffWaitOwnsCandidate = false;
     function deferUntilHandoffEnds(

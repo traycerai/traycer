@@ -59,7 +59,7 @@ export interface ReturnWatchdog {
   readonly observe: () => void;
   /** A failure the run found itself: the next attempt climbs the ladder. */
   readonly retry: () => ReturnRetry;
-  /** Whether a delayed redial is pending, so no candidate may be built yet. */
+  /** Whether a redial is queued, including an immediate one awaiting its microtask. */
   readonly holdsRedial: () => boolean;
   readonly attempts: () => number;
   readonly dispose: () => void;
@@ -198,14 +198,13 @@ export function createReturnWatchdog({
     // The retired candidate must not seed the next attempt.
     candidate = null;
     candidateSnapshotDueAt = null;
-    dueAt = now + delayMs + RETURN_SNAPSHOT_LIMIT_MS;
+    // A subscriber can synchronously republish the selection during
+    // retirement. Keep even the immediate redial pending until its wake.
+    redialAt = now + delayMs;
     if (delayMs === 0) {
-      redialAt = null;
-      queueMicrotask(() => {
-        if (!disposed) wake();
-      });
-    } else redialAt = now + delayMs;
-    arm();
+      disarm();
+      queueMicrotask(fire);
+    } else arm();
     return { attempt: attempts, delayMs };
   }
 
