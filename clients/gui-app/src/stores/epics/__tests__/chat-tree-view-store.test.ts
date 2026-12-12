@@ -74,6 +74,29 @@ describe("the Workers tree's view", () => {
     expect(view().working).toBe(false);
   });
 
+  it("starts from the bot in front on mount, and drops a pick made while the panel was closed", () => {
+    store().noteFrontBot(TAB, "bot-a");
+    store().pickBot(TAB, null);
+    store().followFront(TAB, "bot-b");
+    expect(view().pick).toBeNull();
+    expect(shown()).toBe("bot-b");
+  });
+
+  it("keeps the followed bot, and drops the pick, when nothing is in front on mount", () => {
+    store().noteFrontBot(TAB, "bot-a");
+    store().pickBot(TAB, "bot-b");
+    store().followFront(TAB, null);
+    expect(view().followed).toBe("bot-a");
+    expect(view().pick).toBeNull();
+    expect(shown()).toBe("bot-a");
+  });
+
+  it("keeps Working through a mount", () => {
+    store().setWorking(TAB, true);
+    store().followFront(TAB, "bot-a");
+    expect(view().working).toBe(true);
+  });
+
   it("keeps the same state object when nothing changes", () => {
     store().noteFrontBot(TAB, "bot-a");
     store().setWorking(TAB, true);

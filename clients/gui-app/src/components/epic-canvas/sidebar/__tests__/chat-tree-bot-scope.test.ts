@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { EMPTY_NOTIFICATION_INDICATOR_STATE } from "@/stores/notifications/notification-indicator-state";
 import {
-  botOfChat,
   chatIsWorking,
-  chatTreeBotOptions,
+  chatTreeBots,
 } from "@/components/epic-canvas/sidebar/chat-tree-bot-scope";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
-import { chatNode, treeOf } from "./chat-tree-row-fixtures";
+import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { chatNode, cloudSummary, treeOf } from "./chat-tree-row-fixtures";
 
 describe("chatIsWorking", () => {
   it("is false with nothing reported", () => {
@@ -48,8 +50,9 @@ describe("chatIsWorking", () => {
 });
 
 /**
- * botA -> w1, w2 (agents), botA -> th (thread) -> t1; w2 -> deep;
- * botB -> w3; loose (a root that is no bot).
+ * botA -> w1, w2 (agents) -> deep; botA -> th (thread) -> t1;
+ * botB -> w3, and botB -> inner (a bot) -> iw (its worker);
+ * loose (an agent under no bot).
  */
 const TREE = treeOf([
   chatNode("botA", null, 100),
@@ -60,67 +63,148 @@ const TREE = treeOf([
   chatNode("t1", "th", 50),
   chatNode("botB", null, 40),
   chatNode("w3", "botB", 30),
-  chatNode("loose", null, 20),
+  chatNode("inner", "botB", 25),
+  chatNode("iw", "inner", 20),
+  chatNode("loose", null, 10),
 ]);
 const KINDS: Readonly<Record<string, ChatTitleKind>> = {
   botA: "bot",
   botB: "bot",
+  inner: "bot",
   th: "thread",
 };
 const kindOf = (id: string): ChatTitleKind =>
   Object.hasOwn(KINDS, id) ? KINDS[id] : "agent";
 
-function options(input: {
-  readonly botIds: readonly string[];
-  readonly hiddenIds: ReadonlySet<string>;
-}) {
-  return chatTreeBotOptions({
-    tree: TREE,
-    kindOf,
-    labelOf: (title) => title.toUpperCase(),
-    ...input,
-  }).map((option) => [option.key, option.label, option.count]);
+function cloudRow(
+  chatId: string,
+  parentChatId: string | null,
+  chatKind: "bot" | "agent" | "thread",
+): CloudChatSummary {
+  const row: CloudChatSummaryV13 = {
+    ...cloudSummary(chatId, parentChatId, `Cloud ${chatId}`),
+    chatKind,
+  };
+  return row;
 }
 
-describe("chatTreeBotOptions", () => {
-  it("lists All bots with the total, then each bot with workers at any depth, threads not counted", () => {
-    expect(options({ botIds: ["botA", "botB"], hiddenIds: new Set() })).toEqual(
-      [
-        [null, "All bots", 5],
-        ["botA", "TITLE BOTA", 4],
-        ["botB", "TITLE BOTB", 1],
-      ],
-    );
+function botsOf(
+  overrides: Partial<Parameters<typeof chatTreeBots>[0]>,
+): ReturnType<typeof chatTreeBots> {
+  return chatTreeBots({
+    tree: TREE,
+    rootIds: TREE.rootIds,
+    cloudChats: [],
+    kindOf,
+    appearanceOf: () => null,
+    hiddenIds: new Set(),
+    labelOf: (title) => title.toUpperCase(),
+    ...overrides,
   });
+}
 
-  it("leaves out hidden ids and a bot the tree does not hold", () => {
-    expect(
-      options({ botIds: ["missing", "botA"], hiddenIds: new Set(["deep"]) }),
-    ).toEqual([
-      [null, "All bots", 3],
-      ["botA", "TITLE BOTA", 3],
+function summary(bots: ReturnType<typeof chatTreeBots>) {
+  return bots.options.map((option) => [option.key, option.label, option.count]);
+}
+
+describe("chatTreeBots", () => {
+  it("lists every bot, a nested one too, each counting its own workers and not the next bot down", () => {
+    expect(summary(botsOf({}))).toEqual([
+      [null, "All bots", 7],
+      ["botA", "TITLE BOTA", 4],
+      ["botB", "TITLE BOTB", 1],
+      ["inner", "TITLE INNER", 1],
     ]);
   });
-});
 
-describe("botOfChat", () => {
-  const botIds = new Set(["botA", "botB"]);
-
-  it("finds the bot for the bot itself, a worker, a thread's worker and a deep worker", () => {
-    expect(botOfChat(TREE, botIds, "botB")).toBe("botB");
-    expect(botOfChat(TREE, botIds, "w1")).toBe("botA");
-    expect(botOfChat(TREE, botIds, "t1")).toBe("botA");
-    expect(botOfChat(TREE, botIds, "deep")).toBe("botA");
+  it("gives a bot the rows under it down to the next bot", () => {
+    const bots = botsOf({});
+    expect([...(bots.localRowsOf("botA") ?? [])].sort()).toEqual([
+      "deep",
+      "t1",
+      "th",
+      "w1",
+      "w2",
+    ]);
+    expect([...(bots.localRowsOf("botB") ?? [])]).toEqual(["w3"]);
+    expect([...(bots.localRowsOf("inner") ?? [])]).toEqual(["iw"]);
+    expect(bots.localRowsOf("loose")).toBeNull();
+    expect(bots.keys).toEqual(new Set(["botA", "botB", "inner"]));
   });
 
-  it("is null outside every bot, for no chat and for a chat the tree lacks", () => {
-    expect(botOfChat(TREE, botIds, "loose")).toBeNull();
-    expect(botOfChat(TREE, botIds, null)).toBeNull();
-    expect(botOfChat(TREE, botIds, "ghost")).toBeNull();
+  it("follows a worker to its nearest bot, and a bot to itself", () => {
+    const bots = botsOf({});
+    expect(bots.botOfChat("iw")).toBe("inner");
+    expect(bots.botOfChat("inner")).toBe("inner");
+    expect(bots.botOfChat("w3")).toBe("botB");
+    expect(bots.botOfChat("t1")).toBe("botA");
+    expect(bots.botOfChat("deep")).toBe("botA");
   });
 
-  it("finishes on a parent cycle", () => {
-    const cyclic = treeOf([chatNode("x", "y", 2), chatNode("y", "x", 1)]);
-    expect(botOfChat(cyclic, botIds, "x")).toBeNull();
+  it("belongs a chat under no bot, no chat and a chat the tree lacks to no bot", () => {
+    const bots = botsOf({});
+    expect(bots.botOfChat("loose")).toBeNull();
+    expect(bots.botOfChat(null)).toBeNull();
+    expect(bots.botOfChat("ghost")).toBeNull();
+  });
+
+  it("counts loose workers in All bots, and not threads", () => {
+    const all = botsOf({}).options[0];
+    // w1, w2, deep and t1 (a worker under a thread), w3, iw and loose.
+    expect(all.count).toBe(7);
+    const withoutLoose = botsOf({ rootIds: ["botA", "botB"] }).options[0];
+    expect(withoutLoose.count).toBe(6);
+  });
+
+  it("leaves out hidden ids", () => {
+    const bots = botsOf({ hiddenIds: new Set(["deep", "loose"]) });
+    expect(summary(bots)).toEqual([
+      [null, "All bots", 5],
+      ["botA", "TITLE BOTA", 3],
+      ["botB", "TITLE BOTB", 1],
+      ["inner", "TITLE INNER", 1],
+    ]);
+  });
+
+  it("lists a teammate's cloud bot with its cloud workers, and counts them under All bots", () => {
+    const cloudBot = cloudRow("cbot", null, "bot");
+    const bots = botsOf({
+      cloudChats: [
+        cloudBot,
+        cloudRow("cw1", "cbot", "agent"),
+        cloudRow("cth", "cbot", "thread"),
+        cloudRow("cstray", null, "agent"),
+      ],
+    });
+    const key = cloudChatRowKey(cloudBot.identity);
+    expect(summary(bots)).toEqual([
+      [null, "All bots", 9],
+      ["botA", "TITLE BOTA", 4],
+      ["botB", "TITLE BOTB", 1],
+      ["inner", "TITLE INNER", 1],
+      [key, "CLOUD CBOT", 1],
+    ]);
+    expect(bots.cloudRowsOf(key).map((row) => row.identity.chatId)).toEqual([
+      "cw1",
+      "cth",
+    ]);
+    expect(bots.botOfChat("cw1")).toBe(key);
+    expect(bots.botOfChat("cstray")).toBeNull();
+  });
+
+  it("gives each bot its mascot, and All bots none", () => {
+    const bots = botsOf({
+      appearanceOf: (id) =>
+        id === "botA" ? { mark: null, color: "blue" } : null,
+    });
+    expect(bots.options[0].mascot).toBeNull();
+    expect(bots.options[1].mascot).toEqual({
+      chatId: "botA",
+      appearance: { mark: null, color: "blue" },
+    });
+    expect(bots.options[2].mascot).toEqual({
+      chatId: "botB",
+      appearance: null,
+    });
   });
 });

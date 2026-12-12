@@ -1,6 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+  type RenderResult,
+} from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import * as Y from "yjs";
+import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { TILE_KIND_PUBLISHED_CHAT } from "@/stores/epics/canvas/tile-kinds";
+import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DndContext } from "@dnd-kit/core";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -25,6 +38,7 @@ import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-st
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import { setCloudChats } from "./chat-tree-host-mocks";
+import { cloudSummary } from "./chat-tree-row-fixtures";
 import {
   EPIC_ID,
   TAB_ID,
@@ -136,18 +150,17 @@ function setWorking(ids: readonly string[]): void {
 
 let session: OpenedStoreForTest | null = null;
 
-function mount(
-  chats: readonly SeedChat[],
+function renderPanel(
+  opened: OpenedStoreForTest,
   byChat: Readonly<Record<string, IndicatorFlags>>,
-  surface: ChatTreeSurface | null = null,
-): void {
-  session = openChatSession(chats);
-  render(
+  surface: ChatTreeSurface | null,
+): RenderResult {
+  return render(
     <QueryClientProvider client={new QueryClient()}>
       <NotificationIndicatorsContext
         value={createNotificationIndicatorsStore(indicatorsOf(byChat))}
       >
-        <EpicSessionContext.Provider value={session}>
+        <EpicSessionContext.Provider value={opened}>
           <DndContext sensors={[]}>
             <TooltipProvider delayDuration={150}>
               <ChatTreeSurfaceContext.Provider value={surface}>
@@ -163,6 +176,22 @@ function mount(
       </NotificationIndicatorsContext>
     </QueryClientProvider>,
   );
+}
+
+function mountWith(
+  chats: readonly SeedChat[],
+  byChat: Readonly<Record<string, IndicatorFlags>>,
+  surface: ChatTreeSurface | null,
+): void {
+  session = openChatSession(chats);
+  renderPanel(session, byChat, surface);
+}
+
+function mount(
+  chats: readonly SeedChat[],
+  byChat: Readonly<Record<string, IndicatorFlags>>,
+): void {
+  mountWith(chats, byChat, null);
 }
 
 /** A chat's tile comes to the front of the task's canvas. */
@@ -200,6 +229,7 @@ afterEach(() => {
   session?.dispose();
   session = null;
   useChatTreeViewStore.setState({ viewByTabId: {} });
+  usePanelHeaderSearchStore.getState().closeSearch(TAB_ID, "chats");
   useAgentActivityStore.setState({ byHost: new Map() });
   useEpicCanvasStore.setState({ canvasByTabId: {}, tabsById: {} });
   useEpicSidebarExpansionStore.setState({
@@ -292,7 +322,6 @@ describe("the bot picker", () => {
   });
 
   it("leaves cloud-only rows and rows being created out under a bot", async () => {
-    const { cloudSummary } = await import("./chat-tree-row-fixtures");
     setCloudChats([cloudSummary("cloud-1", null, "Cloud chat")]);
     act(() => {
       useEpicCanvasStore.setState({
@@ -393,7 +422,6 @@ describe("the Working switch", () => {
   });
 
   it("leaves cloud-only rows out", async () => {
-    const { cloudSummary } = await import("./chat-tree-row-fixtures");
     setCloudChats([cloudSummary("cloud-1", null, "Cloud chat")]);
     mount(CHATS, {});
     setWorking(["a1"]);
@@ -449,15 +477,333 @@ describe("a reveal widens the filter", () => {
 
 describe("where the filter bar shows", () => {
   it("shows under a drawer-style surface that owns no query", () => {
-    mount(CHATS, {}, surfaceOf(null));
+    mountWith(CHATS, {}, surfaceOf(null));
     expect(screen.getByTestId("chat-tree-filter-bar")).toBeTruthy();
     expect(screen.getByTestId("chat-tree-bot-picker")).toBeTruthy();
   });
 
   it("is absent under a surface that owns a query, and the tree is unfiltered", () => {
-    mount(CHATS, {}, surfaceOf(""));
+    mountWith(CHATS, {}, surfaceOf(""));
     expect(screen.queryByTestId("chat-tree-filter-bar")).toBeNull();
     bringToFront("a1");
     expect(mountedChatIds()).toContain("botB");
+  });
+});
+
+/** The host states `chat`'s kind, as its chat record does. */
+function stateKind(
+  opened: OpenedStoreForTest,
+  chat: SeedChat,
+  chatKind: "bot" | "agent",
+): void {
+  const record: ChatRecordSummaryV17 = {
+    chatId: chat.id,
+    ownerUserId: "user-1",
+    originHostId: HOST,
+    title: `Title ${chat.id}`,
+    isTitleEditedByUser: false,
+    parentChatId: chat.parentId,
+    createdAt: 1,
+    updatedAt: chat.updatedAt,
+    archived: false,
+    archivedAt: null,
+    runSettingsSummary: null,
+    revision: 1,
+    visibility: "private",
+    origin: "own",
+    docResident: false,
+    evicted: false,
+    pendingMove: false,
+    chatKind,
+  };
+  act(() => {
+    opened.store.getState().applyChatRecords([record], null);
+  });
+}
+
+function removeChats(opened: OpenedStoreForTest, ids: readonly string[]): void {
+  const chats = opened.doc.getMap<unknown>("epic").get("chats");
+  if (!(chats instanceof Y.Map)) throw new Error("the doc has no chats map");
+  act(() => {
+    opened.doc.transact(() => {
+      for (const id of ids) chats.delete(id);
+    });
+  });
+}
+
+function seedArtifact(opened: OpenedStoreForTest, artifactId: string): void {
+  const epic = opened.doc.getMap<unknown>("epic");
+  const artifacts = epic.get("artifacts");
+  if (!(artifacts instanceof Y.Map)) throw new Error("no artifacts map");
+  const entry = new Y.Map<unknown>();
+  entry.set("id", artifactId);
+  entry.set("kind", "spec");
+  entry.set("title", "A spec");
+  entry.set("parentId", null);
+  entry.set("createdAt", 0);
+  entry.set("updatedAt", 0);
+  act(() => {
+    artifacts.set(artifactId, entry);
+  });
+}
+
+function cloudRow(
+  chatId: string,
+  parentChatId: string | null,
+  chatKind: "bot" | "agent",
+): CloudChatSummaryV13 {
+  return {
+    ...cloudSummary(chatId, parentChatId, `Cloud ${chatId}`),
+    chatKind,
+    isOwnedByViewer: false,
+  };
+}
+
+function opened(): OpenedStoreForTest {
+  if (session === null) throw new Error("nothing is mounted");
+  return session;
+}
+
+function cloudItem(chatId: string): HTMLElement | null {
+  return screen.queryByTestId(`epic-sidebar-cloud-item-${chatId}`);
+}
+
+describe("a bot named anywhere in the tree", () => {
+  const NESTED: SeedChat[] = [
+    { id: "A", parentId: null, updatedAt: 900_000 },
+    { id: "a1", parentId: "A", updatedAt: 800_000 },
+    { id: "B", parentId: null, updatedAt: 700_000 },
+    { id: "b1", parentId: "B", updatedAt: 600_000 },
+    { id: "C", parentId: "B", updatedAt: 500_000 },
+    { id: "c1", parentId: "C", updatedAt: 400_000 },
+  ];
+
+  function mountNested(): void {
+    mount(NESTED, {});
+    stateKind(opened(), NESTED[4], "bot");
+  }
+
+  it("lists the nested bot in the picker with its own worker count", async () => {
+    mountNested();
+    await userEvent.click(screen.getByTestId("chat-tree-bot-picker"));
+    const options = screen
+      .getAllByTestId("chat-tree-bot-option")
+      .map((option) => option.textContent);
+    expect(options).toEqual([
+      expect.stringMatching(/All bots\s*·\s*3/),
+      expect.stringMatching(/Title A\s*·\s*1/),
+      expect.stringMatching(/Title B\s*·\s*1/),
+      expect.stringMatching(/Title C\s*·\s*1/),
+    ]);
+  });
+
+  it("follows a worker of the nested bot to that bot, and shows the worker at level 1", () => {
+    mountNested();
+    bringToFront("c1");
+    expect(mountedChatIds()).toEqual(["c1"]);
+    expect(levelOf("c1")).toBe("1");
+  });
+
+  it("hides the nested bot and its workers when the outer bot is picked", async () => {
+    mountNested();
+    await pickBotNumber(2);
+    expect(mountedChatIds()).toEqual(["b1"]);
+    expect(screen.queryByTestId("epic-sidebar-item-C")).toBeNull();
+    expect(screen.queryByTestId("epic-sidebar-item-c1")).toBeNull();
+  });
+});
+
+describe("Working when the last local bot goes", () => {
+  it("shows a loose cloud row again and resets the switch in the store", async () => {
+    setCloudChats([cloudRow("loose-cloud", null, "agent")]);
+    mount(
+      [
+        { id: "A", parentId: null, updatedAt: 900_000 },
+        { id: "a1", parentId: "A", updatedAt: 800_000 },
+      ],
+      {},
+    );
+    await userEvent.click(screen.getByTestId("chat-tree-working"));
+    expect(cloudItem("loose-cloud")).toBeNull();
+
+    removeChats(opened(), ["A", "a1"]);
+
+    await waitFor(() => {
+      expect(cloudItem("loose-cloud")).not.toBeNull();
+    });
+    expect(screen.queryByTestId("chat-tree-working")).toBeNull();
+    expect(screen.queryByText("No workers are working.")).toBeNull();
+    expect(useChatTreeViewStore.getState().viewByTabId[TAB_ID].working).toBe(
+      false,
+    );
+  });
+});
+
+describe("a teammate's bot, and loose workers", () => {
+  const LOCAL: SeedChat[] = [
+    { id: "A", parentId: null, updatedAt: 900_000 },
+    { id: "a1", parentId: "A", updatedAt: 800_000 },
+    { id: "loose", parentId: null, updatedAt: 700_000 },
+  ];
+
+  function mountMixed(): void {
+    setCloudChats([
+      cloudRow("tbot", null, "bot"),
+      cloudRow("tw1", "tbot", "agent"),
+      cloudRow("tstray", "gone-parent", "agent"),
+    ]);
+    mount(LOCAL, {});
+    stateKind(opened(), LOCAL[2], "agent");
+  }
+
+  it("lists the cloud bot beside the local one, and All bots counts every worker drawn", async () => {
+    mountMixed();
+    await userEvent.click(screen.getByTestId("chat-tree-bot-picker"));
+    const options = screen
+      .getAllByTestId("chat-tree-bot-option")
+      .map((option) => option.textContent);
+    expect(options).toEqual([
+      expect.stringMatching(/All bots\s*·\s*4/),
+      expect.stringMatching(/Title A\s*·\s*1/),
+      expect.stringMatching(/Cloud tbot\s*·\s*1/),
+    ]);
+  });
+
+  it("with the cloud bot picked, shows its cloud workers on top and no local row of the other bot", async () => {
+    mountMixed();
+    await pickBotNumber(2);
+    expect(cloudItem("tw1")).not.toBeNull();
+    expect(cloudItem("tstray")).toBeNull();
+    expect(cloudItem("tbot")).toBeNull();
+    expect(mountedChatIds()).toEqual(["tw1"]);
+  });
+
+  it("with the local bot picked, shows a worker of its own and no cloud row", async () => {
+    mountMixed();
+    await pickBotNumber(1);
+    expect(mountedChatIds()).toEqual(["a1"]);
+    expect(cloudItem("tw1")).toBeNull();
+  });
+});
+
+describe("a reveal that is not of a chat in this tree", () => {
+  it("leaves a manual pick and Working as they were for an artifact", async () => {
+    mount(CHATS, {});
+    seedArtifact(opened(), "spec-1");
+    setWorking(["a1"]);
+    await pickBotNumber(1);
+    await userEvent.click(screen.getByTestId("chat-tree-working"));
+
+    act(() => {
+      requestSidebarNodeReveal(TAB_ID, "spec-1");
+    });
+
+    const view = useChatTreeViewStore.getState().viewByTabId[TAB_ID];
+    expect(view.working).toBe(true);
+    expect(view.pick?.bot).toBe("botA");
+    expect(mountedChatIds()).toEqual(["a1"]);
+  });
+
+  it("widens a chat reveal to All bots only, leaving Working on", async () => {
+    mount(CHATS, {});
+    setWorking(["a1", "b1"]);
+    await pickBotNumber(1);
+    await userEvent.click(screen.getByTestId("chat-tree-working"));
+
+    act(() => {
+      requestSidebarNodeReveal(TAB_ID, "b1");
+    });
+
+    await waitFor(() => {
+      expect(mountedChatIds()).toContain("b1");
+    });
+    const view = useChatTreeViewStore.getState().viewByTabId[TAB_ID];
+    expect(view.working).toBe(true);
+    expect(view.pick?.bot).toBeNull();
+  });
+});
+
+describe("following the front tile", () => {
+  it("follows a published copy of a worker to its bot", () => {
+    mount(CHATS, {});
+    act(() => {
+      const store = useEpicCanvasStore.getState();
+      store.openEpicTabWithId(TAB_ID, EPIC_ID, "Task");
+      store.openTileInTab(TAB_ID, {
+        id: "published-b1",
+        instanceId: "tile-published-b1",
+        type: TILE_KIND_PUBLISHED_CHAT,
+        name: "b1",
+        hostId: HOST,
+        taskId: EPIC_ID,
+        chatId: "b1",
+        ownerUserId: "user-1",
+        ownerHostId: HOST,
+      });
+    });
+    expect(mountedChatIds()).toEqual(["b1"]);
+  });
+
+  it("starts from the bot in front when the panel comes back, whatever was picked while it was closed", () => {
+    mount(CHATS, {});
+    bringToFront("a1");
+    act(() => {
+      useChatTreeViewStore.getState().pickBot(TAB_ID, null);
+    });
+    expect(mountedChatIds()).toContain("botB");
+    cleanup();
+
+    bringToFront("b1");
+    bringToFront("a1");
+    renderPanel(opened(), {}, null);
+
+    expect(mountedChatIds()).toEqual(["a1", "a2", "a2x", "a3"]);
+  });
+});
+
+describe("a search over the Workers tree", () => {
+  it("hides the bar and lets every bot's matches show, then brings the pick back", async () => {
+    mount(CHATS, {});
+    await pickBotNumber(1);
+    expect(mountedChatIds()).toEqual(["a1", "a2", "a2x", "a3"]);
+
+    act(() => {
+      usePanelHeaderSearchStore.getState().openSearch(TAB_ID, "chats", "");
+      usePanelHeaderSearchStore
+        .getState()
+        .setSearchQuery(TAB_ID, "chats", "b1");
+    });
+
+    expect(screen.queryByTestId("chat-tree-filter-bar")).toBeNull();
+    expect(mountedChatIds()).toContain("b1");
+    expect(screen.getByText("1 worker result.")).toBeTruthy();
+
+    act(() => {
+      usePanelHeaderSearchStore.getState().closeSearch(TAB_ID, "chats");
+    });
+
+    expect(screen.getByTestId("chat-tree-filter-bar")).toBeTruthy();
+    expect(mountedChatIds()).toEqual(["a1", "a2", "a2x", "a3"]);
+  });
+});
+
+describe("the bot mascot in the picker", () => {
+  it("shows in each bot's choice and in the closed control for a picked bot, not for All bots", async () => {
+    mount(CHATS, {});
+    const picker = screen.getByTestId("chat-tree-bot-picker");
+    expect(within(picker).queryByTestId("bot-mascot-botA")).toBeNull();
+
+    await userEvent.click(picker);
+    const [all, first, second] = screen.getAllByTestId("chat-tree-bot-option");
+    expect(within(all).queryByTestId(/^bot-mascot-/)).toBeNull();
+    expect(within(first).getByTestId("bot-mascot-botA")).toBeTruthy();
+    expect(within(second).getByTestId("bot-mascot-botB")).toBeTruthy();
+
+    await userEvent.click(first);
+    expect(
+      within(screen.getByTestId("chat-tree-bot-picker")).getByTestId(
+        "bot-mascot-botA",
+      ),
+    ).toBeTruthy();
   });
 });
