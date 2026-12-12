@@ -1,4 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
+import type { QueryClient, QueryFilters } from "@tanstack/react-query";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
   BotConnectorSettingsAnswer,
   BotConnectorSettingsFailure,
@@ -11,6 +13,10 @@ import {
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  isBotConnectorRead,
+  type BotConnectorReadScope,
+} from "@/lib/query-keys";
 
 /** A call to a bot's connector settings that did not answer `ok`. */
 export class BotConnectorSettingsError extends Error {
@@ -133,4 +139,29 @@ export function sendBotConnectorRead<
     );
   }
   return sendBotConnectorCall(viewer.client, request, origin);
+}
+
+/** Every one of `bot`'s reads under `scope`, whatever it lists. */
+export function botConnectorReadsOf(
+  scope: BotConnectorReadScope,
+  bot: ConnectorBotKey,
+): QueryFilters {
+  return {
+    predicate: (query) => isBotConnectorRead(query.queryKey, scope, bot),
+  };
+}
+
+/**
+ * Asks the reads `filters` names again, once something may have moved them,
+ * and settles when they have answered. A read in flight is dropped first: a
+ * first read, with nothing shown yet, would otherwise be joined rather than
+ * asked again, and its answer predates the move. An answer a write put into
+ * a read before this is replaced by the server's.
+ */
+export async function refreshBotConnectorReads(
+  queryClient: QueryClient,
+  filters: QueryFilters,
+): Promise<void> {
+  await queryClient.cancelQueries(filters);
+  await queryClient.invalidateQueries(filters);
 }

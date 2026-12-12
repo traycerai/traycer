@@ -10,6 +10,8 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   BotConnectorSettingsError,
+  botConnectorReadsOf,
+  refreshBotConnectorReads,
   sendBotConnectorCall,
   useBotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
@@ -88,10 +90,13 @@ async function sendChannelUpdate(
   pressed: PressedChannelUpdate,
 ): Promise<SlackConnectedChannel> {
   const { queryClient, client, bot } = pressed;
-  const key = botConnectorQueryKeys.channels(
-    { client, signIn: pressed.drawn },
-    bot,
-  );
+  const scope = { client, signIn: pressed.drawn };
+  const key = botConnectorQueryKeys.channels(scope, bot);
+  // Connecting or disconnecting moves what every other read of the bot
+  // lists (its bindings and triggers, its audience, the channels offered),
+  // and so may a call that did not answer.
+  const refreshEveryRead = (): Promise<void> =>
+    refreshBotConnectorReads(queryClient, botConnectorReadsOf(scope, bot));
   try {
     const { channel } = await sendBotConnectorCall(
       client,
@@ -109,15 +114,16 @@ async function sendChannelUpdate(
     );
     queryClient.setQueryData<ReadonlyArray<SlackBotChannel>>(key, [channel]);
     if (update.enabled && channel.enabled) pressed.onConnected();
+    await refreshEveryRead();
     return channel;
   } catch (error: unknown) {
     // A known refusal changed nothing; anything else may have moved the
-    // install or the handle, so the list is read again.
+    // install or the handle.
     if (
       !(error instanceof BotConnectorSettingsError) ||
       error.failure.kind !== "channel_refused"
     ) {
-      void queryClient.invalidateQueries({ queryKey: key });
+      void refreshEveryRead();
     }
     throw error;
   }

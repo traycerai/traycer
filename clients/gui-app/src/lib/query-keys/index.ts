@@ -28,6 +28,7 @@ export { configMutationKeys } from "@/lib/query-keys/config-mutation-keys";
 export {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
+  isBotConnectorRead,
   type BotConnectorReadScope,
 } from "@/lib/query-keys/bot-connector-query-keys";
 export { environmentMutationKeys } from "@/lib/query-keys/environment-mutation-keys";
