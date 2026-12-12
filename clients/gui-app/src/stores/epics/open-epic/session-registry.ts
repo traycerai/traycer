@@ -3558,13 +3558,14 @@ export class OpenEpicSessionRegistry {
   }
 
   /**
-   * A partial acknowledgement reduces this count even when the Quit rows
-   * stay identical. An unplaced claim on any task still needs local work,
-   * so the host-only timeout must stay off until all claims are placed.
+   * Quit counts edits saved on this device that still need to sync, whether
+   * queued or sent. A partial acknowledgement reduces the count even when
+   * the task row stays the same. A pending restore still needs local work,
+   * so it disables the timeout across all tasks.
    */
-  countHostBoundCuts(): number {
+  countJournaledCutsAwaitingSync(): number {
     const journal = this.heldBodyJournal;
-    if (!journal) return 0;
+    if (!journal || this.retainedCount > 0) return 0;
     for (const state of this.heldBodyRestores.values())
       if (state.pending.size > 0) return 0;
     let count = 0;

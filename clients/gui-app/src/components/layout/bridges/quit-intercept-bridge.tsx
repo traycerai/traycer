@@ -156,8 +156,8 @@ export function QuitInterceptBridge(): null | React.ReactElement {
   const [quitRequest, setQuitRequest] = useState<QuitRequest | null>(null);
 
   const cancelAmbientPushRef = useRef<() => void>(() => undefined);
-  // The open Quit's own check, run again whenever the ordinary rows change, so
-  // a Quit that has come to wait only on the host is seen without another event.
+  // Finishing an image paste can leave only journaled edits to sync without
+  // another registry event. Recheck without restarting an unchanged timer.
   const checkQuitWait = useRef<(() => void) | null>(null);
   useEffect(() => {
     checkQuitWait.current?.();
@@ -359,11 +359,8 @@ export function QuitInterceptBridge(): null | React.ReactElement {
 
   useEffect(() => {
     if (quitRequest === null) return;
-    // Words that are safe on this device and only wait for the host to take
-    // them can stall for good if the host went away first. While that is all a
-    // Quit waits for, the dialog keeps the app open once nothing has moved for
-    // the bound the restore of such words already uses. The timer exists only
-    // while the Quit waits on nothing else, and any change re-arms or drops it.
+    // Only journaled edits awaiting sync have a deadline. If sync stalls,
+    // cancel this Quit and keep both the editor and the device copy intact.
     let stall: { readonly cuts: number; readonly timer: number } | null = null;
     const clearStall = (): void => {
       if (stall !== null) window.clearTimeout(stall.timer);
@@ -399,14 +396,12 @@ export function QuitInterceptBridge(): null | React.ReactElement {
         respond("proceed");
         return;
       }
-      // Only a write already handed to the host can go unacknowledged: words
-      // still waiting for a place in an editor are not waited out here, and
-      // unrelated traffic does not move the bound. A cut the host takes is
-      // progress, and the rest get a full interval of their own.
+      // The registry counts both queued and sent edits. A partial save
+      // gives the remaining edits a full interval. Unrelated events do not.
       const cuts =
         quitRequest.kind === "quit" &&
         registry.getUnsyncedExitSnapshot().length === 0
-          ? registry.countHostBoundCuts()
+          ? registry.countJournaledCutsAwaitingSync()
           : 0;
       if (cuts === 0) {
         clearStall();

@@ -151,7 +151,7 @@ describe("words kept on the device and restored where they were typed", () => {
     expect(second.rig.snapshot().pool).toEqual(together);
   }, 20_000);
 
-  it("keeps a host-bound write waiting when another task has an unplaced claim after its read", async () => {
+  it("excludes journaled edits from the timeout while another task has an unplaced claim", async () => {
     const previous = await startWorld({
       name: nextName(),
       userId: FIRST_ACCOUNT,
@@ -165,7 +165,9 @@ describe("words kept on the device and restored where they were typed", () => {
     });
     await typeAndNeverConfirm(active);
     const registry = active.registry.__getOpenEpicRegistryForTests();
-    await waitFor(() => expect(registry.countHostBoundCuts()).toBe(1));
+    await waitFor(() =>
+      expect(registry.countJournaledCutsAwaitingSync()).toBe(1),
+    );
 
     // Open the other task in this window. Composition holds the install after
     // the journal has given the registry the previous session's words.
@@ -200,7 +202,7 @@ describe("words kept on the device and restored where they were typed", () => {
         .map((row) => row.epicId)
         .sort(),
     ).toEqual([active.epicId, previous.epicId].sort());
-    expect(registry.countHostBoundCuts()).toBe(0);
+    expect(registry.countJournaledCutsAwaitingSync()).toBe(0);
   }, 20_000);
 
   it("a readable seed whose first placement misses the deadline stays editable and restores on reopen", async () => {
@@ -251,12 +253,11 @@ describe("words kept on the device and restored where they were typed", () => {
       const second = await opening;
       await waitFor(() => expect(second.rig.snapshot().shown).toEqual(line()));
 
-      // The words await a place in the editor and have sent nothing: a Quit
-      // still holds them, and there is no write for it to wait out.
+      // Quit still protects these words while they await placement.
       const registry = second.registry.__getOpenEpicRegistryForTests();
       expect(registry.getUnsyncedExitSnapshot()).toEqual([]);
       expect(registry.getUnsyncedQuitSnapshot()).not.toEqual([]);
-      expect(registry.countHostBoundCuts()).toBe(0);
+      expect(registry.countJournaledCutsAwaitingSync()).toBe(0);
 
       await second.rig.type(second.edits.append(0, MORE));
       expect(second.rig.snapshot().shown).toEqual(line(MORE));

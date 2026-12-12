@@ -274,21 +274,7 @@ describe("a quit the person refuses at the last check", () => {
       "the window that agreed",
       false,
     );
-    const asked = b.quitEpicIds.length;
-    const stayedOpen = shell.quitStayedOpen;
-    shell.dialogDeferred = false;
-
-    shell.quit();
-    await held(b, 1);
-
-    expect(b.quitEpicIds.at(asked)).toEqual(["epic-words", "epic-other"]);
-    await b.answerHeld("userCancelled");
-    await vi.waitFor(
-      () => {
-        expect(shell.quitStayedOpen).toBeGreaterThan(stayedOpen);
-      },
-      { timeout: 3_000 },
-    );
+    await nextQuitAsksAboutAll(b);
   });
 });
 
@@ -394,11 +380,18 @@ describe("a window close the person refuses at the last check", () => {
 /** After the box's Cancel, the next Quit asks the window about everything it holds. */
 async function nextQuitAsksAboutAll(b: FakeRenderer): Promise<void> {
   const asked = b.quitEpicIds.length;
+  const stayedOpen = shell.quitStayedOpen;
   shell.dialogDeferred = false;
   shell.quit();
   await held(b, 1);
   expect(b.quitEpicIds.at(asked)).toEqual(["epic-words", "epic-other"]);
   await b.answerHeld("userCancelled");
+  await vi.waitFor(
+    () => {
+      expect(shell.quitStayedOpen).toBeGreaterThan(stayedOpen);
+    },
+    { timeout: 3_000 },
+  );
   expect(await quitOutcome()).toBe("app stayed open");
 }
 

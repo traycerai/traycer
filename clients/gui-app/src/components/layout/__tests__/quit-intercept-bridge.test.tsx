@@ -1082,6 +1082,7 @@ describe("QuitInterceptBridge", () => {
     act(() => {
       fake.emitQuitRequest({
         requestId: "quit-stuck-1",
+        kind: "quit",
         snapshot: [{ epicId: "eStuck", title: "Stuck Epic", queueSize: 5 }],
       });
     });
@@ -1128,7 +1129,7 @@ describe("QuitInterceptBridge", () => {
     expect(screen.queryByText("Previous person's task")).toBeNull();
   });
 
-  describe("a Quit that waits only for the host to take stored cuts", () => {
+  describe("a Quit with only journaled edits awaiting sync", () => {
     const BOUND = HELD_BODY_RESTORE_HOLD_MS;
     const ROW = {
       epicId: "eHeld",
@@ -1142,15 +1143,15 @@ describe("QuitInterceptBridge", () => {
     /**
      * The registry as a Quit sees it when the ordinary rows are empty and the
      * stored cuts are all that is left. The row is the same one throughout, so
-     * only the count of cuts, or nothing, can show the host making progress.
+     * a partial save is visible only in the count of outstanding cuts.
      */
-    function waitingOnHost(cuts: { count: number }) {
+    function waitingForSync(cuts: { count: number }) {
       const fake = installAppLifecycleFake();
       const registry = __getOpenEpicRegistryForTests();
       vi.spyOn(registry, "getUnsyncedExitSnapshot").mockReturnValue([]);
       vi.spyOn(registry, "getUnsyncedQuitSnapshot").mockReturnValue([ROW]);
       vi.spyOn(registry, "hasUnresolvedHeldBodyReads").mockReturnValue(false);
-      vi.spyOn(registry, "countHostBoundCuts").mockImplementation(
+      vi.spyOn(registry, "countJournaledCutsAwaitingSync").mockImplementation(
         () => cuts.count,
       );
       // Any registry change reaches the open dialog, as any other task's would.
@@ -1178,7 +1179,7 @@ describe("QuitInterceptBridge", () => {
 
     it("gives the cut still held a full interval after a partial acknowledgement, whatever else the app does meanwhile", () => {
       const cuts = { count: 2 };
-      const { fake, unrelated } = waitingOnHost(cuts);
+      const { fake, unrelated } = waitingForSync(cuts);
 
       advance(BOUND - 1);
       // The host takes one cut just before the bound; the row does not change.
@@ -1200,8 +1201,8 @@ describe("QuitInterceptBridge", () => {
       });
     });
 
-    it("does not wait out words that have sent nothing: a taken claim awaiting its place is not a write the host could acknowledge", () => {
-      const { fake, unrelated } = waitingOnHost({ count: 0 });
+    it("leaves the choice open while restored words still need placement", () => {
+      const { fake, unrelated } = waitingForSync({ count: 0 });
 
       advance(BOUND * 3);
       act(unrelated);
@@ -1211,8 +1212,8 @@ describe("QuitInterceptBridge", () => {
       expect(screen.getByTestId("quit-intercept-dialog")).not.toBeNull();
     });
 
-    it("bounds a genuinely unacknowledged write when nothing but the host is outstanding", () => {
-      const { fake } = waitingOnHost({ count: 1 });
+    it("keeps the app open when a journaled edit stops making progress", () => {
+      const { fake } = waitingForSync({ count: 1 });
 
       advance(BOUND - 1);
       expect(fake.respondToQuitRequest).not.toHaveBeenCalled();

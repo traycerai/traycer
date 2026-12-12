@@ -489,6 +489,7 @@ function stateSnapshot(): EpicStateSnapshotFrame {
 
 interface BodyRig {
   readonly handle: OpenedStoreForTest;
+  readonly firstBodyWrite: Promise<void>;
   readonly outboundWrites: readonly {
     readonly artifactId: string;
     readonly docGuid: string;
@@ -567,6 +568,7 @@ function createBodyRig(
   const bodyCallbacksByArtifactId = new Map<string, ArtifactStreamCallbacks>();
   const bodyAdapterOpenCounts = new Map<string, number>();
   const bodyAdapterCloseCounts = new Map<string, number>();
+  const firstBodyWrite = Promise.withResolvers<void>();
   const outboundWrites: {
     artifactId: string;
     docGuid: string;
@@ -593,6 +595,7 @@ function createBodyRig(
           docGuid,
           update: update.slice(),
         });
+        firstBodyWrite.resolve();
       },
       awareness: () => undefined,
       close: () => {
@@ -800,6 +803,7 @@ function createBodyRig(
   return {
     handle,
     outboundWrites,
+    firstBodyWrite: firstBodyWrite.promise,
     bodyAdapterOpenCount(artifactId): number {
       return bodyAdapterOpenCounts.get(artifactId) ?? 0;
     },
@@ -2908,14 +2912,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         ]);
       });
 
-      it("keeps an image cut in the exit snapshot until the real paste Finish settles", async () => {
-        const m = await mountMovable(plainSeed());
-        vi.stubGlobal("indexedDB", new IDBFactory());
-        vi.stubGlobal("IDBKeyRange", IDBKeyRange);
-        m.holdTask.mockRestore();
-        const finish = deferred<unknown>();
-        imageOperations.commit.mockReturnValueOnce(finish.promise);
-
+      function mountQuitPrompt() {
         const handlers: { quit: ((request: unknown) => void) | null } = {
           quit: null,
         };
@@ -2933,6 +2930,23 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           },
         });
         const prompt = render(<QuitInterceptBridge />);
+        const ask = (requestId: string, snapshot: readonly unknown[]): void => {
+          const quit = handlers.quit;
+          if (!quit) throw new Error("Quit listener was not mounted");
+          act(() => quit({ requestId, kind: "quit", snapshot }));
+        };
+        return { prompt, ask, respondToQuitRequest };
+      }
+
+      it("keeps an image cut in the exit snapshot until the real paste Finish settles", async () => {
+        const m = await mountMovable(plainSeed());
+        vi.stubGlobal("indexedDB", new IDBFactory());
+        vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+        m.holdTask.mockRestore();
+        const finish = deferred<unknown>();
+        imageOperations.commit.mockReturnValueOnce(finish.promise);
+
+        const { prompt, ask, respondToQuitRequest } = mountQuitPrompt();
         try {
           m.pasteImage();
           await waitFor(() =>
@@ -2951,9 +2965,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           expect(snapshot).toEqual([
             expect.objectContaining({ epicId: EPIC_ID, isDirty: true }),
           ]);
-          act(() =>
-            handlers.quit?.({ requestId: "image-cut", kind: "quit", snapshot }),
-          );
+          ask("image-cut", snapshot);
           expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
 
           act(() => finish.resolve({ committed: true }));
@@ -2990,24 +3002,8 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         const finish = deferred<unknown>();
         imageOperations.commit.mockReturnValueOnce(finish.promise);
 
-        const handlers: { quit: ((request: unknown) => void) | null } = {
-          quit: null,
-        };
-        const respondToQuitRequest = vi.fn(() => Promise.resolve());
-        vi.stubGlobal("runnerHost", {
-          appLifecycle: {
-            setUnsyncedEditsSnapshot: vi.fn(() => Promise.resolve()),
-            acknowledgeQuitRequest: vi.fn(() => Promise.resolve()),
-            respondToQuitRequest,
-            onQuitRequested: (handler: (request: unknown) => void) => {
-              handlers.quit = handler;
-              return { dispose: () => undefined };
-            },
-            onQuitRequestWithdrawn: () => ({ dispose: () => undefined }),
-          },
-        });
         const registry = getOpenEpicRegistry();
-        const prompt = render(<QuitInterceptBridge />);
+        const { prompt, ask, respondToQuitRequest } = mountQuitPrompt();
         try {
           m.pasteImage();
           await waitFor(() =>
@@ -3022,39 +3018,29 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
             expect(await journalKeys()).toHaveLength(1),
           );
           expect(registry.getUnsyncedExitSnapshot()).not.toEqual([]);
-          act(() =>
-            handlers.quit?.({
-              requestId: "first",
-              kind: "quit",
-              snapshot: registry.getUnsyncedExitSnapshot(),
-            }),
-          );
+          ask("first", registry.getUnsyncedExitSnapshot());
           expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
 
-          // The clock is the test's only for the wait that follows the Finish.
-          // Waiting for the rig must not move it, so this polls on macrotasks
-          // the clock leaves alone.
+          // Freeze the deadline while the paste finishes and the write leaves.
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-          const eventually = async (check: () => void): Promise<void> => {
-            for (let tries = 0; ; tries += 1) {
-              try {
-                check();
-                return;
-              } catch (error) {
-                if (tries >= 500) throw error;
-                await act(async () => {
-                  await new Promise<void>((resolve) => setImmediate(resolve));
-                });
-              }
-            }
-          };
-          act(() => finish.resolve({ committed: true }));
-          await eventually(() => expect(m.rig.outboundWrites).toHaveLength(1));
-          // The Quit now waits only for the host to take the write. Nothing
-          // else has happened since the Finish settled.
-          await eventually(() =>
-            expect(registry.getUnsyncedExitSnapshot()).toEqual([]),
-          );
+          const ordinaryWorkDone = Promise.withResolvers<void>();
+          const unsubscribe = registry.subscribe(() => {
+            if (registry.getUnsyncedExitSnapshot().length === 0)
+              ordinaryWorkDone.resolve();
+          });
+          try {
+            await act(async () => {
+              finish.resolve({ committed: true });
+              await Promise.all([
+                m.rig.firstBodyWrite,
+                ordinaryWorkDone.promise,
+              ]);
+            });
+          } finally {
+            unsubscribe();
+          }
+          expect(m.rig.outboundWrites).toHaveLength(1);
+          expect(registry.getUnsyncedExitSnapshot()).toEqual([]);
           expect(registry.getUnsyncedQuitSnapshot()).not.toEqual([]);
           expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
           // The host never acknowledges the write.
@@ -3081,13 +3067,7 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           expect(registry.getUnsyncedQuitSnapshot()).not.toEqual([]);
 
           // A later Quit waits again, under a bound of its own.
-          act(() =>
-            handlers.quit?.({
-              requestId: "second",
-              kind: "quit",
-              snapshot: registry.getUnsyncedQuitSnapshot(),
-            }),
-          );
+          ask("second", registry.getUnsyncedQuitSnapshot());
           expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
           await act(async () => {
             await vi.advanceTimersByTimeAsync(HELD_BODY_RESTORE_HOLD_MS - 1);
@@ -3107,6 +3087,78 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           );
           expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
           expect(respondToQuitRequest).toHaveBeenCalledTimes(2);
+        } finally {
+          vi.useRealTimers();
+          prompt.unmount();
+          m.view.unmount();
+          await deleteDatabaseWhenClosed(HELD_BODY_JOURNAL_DB_NAME);
+          vi.unstubAllGlobals();
+        }
+      });
+
+      it("keeps offline words and their journal after a stalled Quit and allows a later Quit when they sync", async () => {
+        const seed = plainSeed();
+        const m = await mountMovable(seed);
+        vi.stubGlobal("indexedDB", new IDBFactory());
+        vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+        m.holdTask.mockRestore();
+        const registry = getOpenEpicRegistry();
+        const { prompt, ask, respondToQuitRequest } = mountQuitPrompt();
+        try {
+          await m.rig.disconnect(NODE_A.id);
+          const words = "typed offline";
+          act(() => {
+            m.editor.commands.insertContent(words);
+          });
+          await act(async () => {
+            await m.rig.handle.flush();
+          });
+          await waitFor(() =>
+            expect(registry.countJournaledCutsAwaitingSync()).toBe(1),
+          );
+          const keys = await journalKeys();
+          expect(keys).toHaveLength(1);
+          expect(registry.getUnsyncedExitSnapshot()).toEqual([]);
+          const snapshot = registry.getUnsyncedQuitSnapshot();
+          expect(snapshot).toMatchObject([{ epicId: EPIC_ID, queueSize: 0 }]);
+
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          ask("offline", snapshot);
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(HELD_BODY_RESTORE_HOLD_MS - 1);
+          });
+          expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
+          expect(respondToQuitRequest).not.toHaveBeenCalled();
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(1);
+          });
+          expect(m.rig.outboundWrites).toHaveLength(0);
+          expect(respondToQuitRequest).toHaveBeenCalledTimes(1);
+          expect(respondToQuitRequest).toHaveBeenCalledWith({
+            requestId: "offline",
+            decision: "userCancelled",
+          });
+          expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+          expect(m.editor.state.doc.textContent).toContain(words);
+          expect(await journalKeys()).toEqual(keys);
+
+          vi.useRealTimers();
+          ask("later", registry.getUnsyncedQuitSnapshot());
+          expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
+          await m.rig.recoverRecords();
+          await m.rig.recoverBodyTransport(NODE_A.id);
+          await m.rig.seedDoc(NODE_A.id, seed.docGuid, false);
+          await m.rig.firstBodyWrite;
+          expect(m.rig.replayOutboundWrites(NODE_A.id, 0)).toContain(words);
+          expect(respondToQuitRequest).toHaveBeenCalledTimes(1);
+          await m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
+          await waitFor(async () => expect(await journalKeys()).toEqual([]));
+          expect(respondToQuitRequest).toHaveBeenCalledTimes(2);
+          expect(respondToQuitRequest).toHaveBeenLastCalledWith({
+            requestId: "later",
+            decision: "proceed",
+          });
+          expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
         } finally {
           vi.useRealTimers();
           prompt.unmount();
@@ -3139,7 +3191,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
             expect(imageOperations.commit).toHaveBeenCalledTimes(2),
           );
           act(() => finishes[1].resolve({ committed: true }));
-          await waitFor(() => expect(registry.countHostBoundCuts()).toBe(2));
+          await waitFor(() =>
+            expect(registry.countJournaledCutsAwaitingSync()).toBe(2),
+          );
           await waitFor(() =>
             expect(registry.getUnsyncedExitSnapshot()).toEqual([]),
           );
@@ -3147,7 +3201,9 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           const before = registry.getUnsyncedQuitSnapshot();
           expect(before).toMatchObject([{ epicId: EPIC_ID, queueSize: 0 }]);
           await m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
-          await waitFor(() => expect(registry.countHostBoundCuts()).toBe(1));
+          await waitFor(() =>
+            expect(registry.countJournaledCutsAwaitingSync()).toBe(1),
+          );
           expect(registry.getUnsyncedQuitSnapshot()).toEqual(before);
           expect(registry.getUnsyncedExitSnapshot()).toEqual([]);
           expect(await journalKeys()).toHaveLength(1);

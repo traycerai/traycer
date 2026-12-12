@@ -52,7 +52,7 @@ const noopStreamClientFactory: EpicStreamClientFactory = () => ({
 /** The preload's `appLifecycle`, faked at its edge. */
 function installEdge() {
   const handlers: { fresh: Handler | null } = { fresh: null };
-  const answers: unknown[] = [];
+  const replies = new Map<string, (answer: unknown) => void>();
   const advertised: unknown[] = [];
   Reflect.set(window, "runnerHost", {
     appLifecycle: {
@@ -69,18 +69,19 @@ function installEdge() {
         handlers.fresh = handler;
         return { dispose: () => undefined };
       },
-      respondFreshUnsyncedSnapshot: vi.fn((answer: unknown) => {
-        answers.push(answer);
+      respondFreshUnsyncedSnapshot: vi.fn((answer: { requestId: string }) => {
+        replies.get(answer.requestId)?.(answer);
+        replies.delete(answer.requestId);
         return Promise.resolve();
       }),
     },
   });
   return {
     advertised,
-    answers,
     /** Main's read for the final check of a Quit. */
-    sealedRead: async (requestId: string, fenceId: string) => {
-      const before = answers.length;
+    sealedRead: (requestId: string, fenceId: string) => {
+      const reply = Promise.withResolvers<unknown>();
+      replies.set(requestId, reply.resolve);
       act(() => {
         handlers.fresh?.({
           requestId,
@@ -89,10 +90,7 @@ function installEdge() {
           requireHostAck: true,
         });
       });
-      await vi.waitFor(() => {
-        expect(answers.length).toBeGreaterThan(before);
-      });
-      return answers[answers.length - 1];
+      return reply.promise;
     },
   };
 }
