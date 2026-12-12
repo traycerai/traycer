@@ -523,6 +523,44 @@ describe("injected browser field reader", () => {
     },
   );
 
+  it.each(["div", "span"] as const)(
+    "does not target an unannotated tabindex=%s host",
+    (tagName) => {
+      const window = page(
+        `<${tagName} id="host" tabindex="0">label</${tagName}>`,
+      );
+      installReader(window);
+      const host = window.document.querySelector<HTMLElement>("#host");
+      if (host === null) throw new Error("missing focusable host");
+      host.focus();
+
+      expect(window.document.activeElement).toBe(host);
+      expect(read(window)).toMatchObject({
+        targetToken: null,
+        mode: "keys",
+        text: "",
+      });
+      window.close();
+    },
+  );
+
+  it("keeps an explicitly annotated tabindex textbox target keys-only", () => {
+    const window = page(
+      '<div id="host" tabindex="0" role="textbox">private field text</div>',
+    );
+    installReader(window);
+    const host = window.document.querySelector<HTMLElement>("#host");
+    if (host === null) throw new Error("missing textbox host");
+    host.focus();
+
+    expect(read(window)).toMatchObject({
+      targetToken: expect.any(String),
+      mode: "keys",
+      text: "",
+    });
+    window.close();
+  });
+
   it("rejects stale edit targets and prepares deletion around the current selection end", () => {
     const window = page('<input id="entry" value="abcdef">');
     installReader(window);
@@ -708,6 +746,139 @@ describe("injected browser field reader", () => {
       window.close();
     },
   );
+
+  it.each([
+    { name: "pre", whiteSpace: "pre" },
+    { name: "pre-wrap", whiteSpace: "pre-wrap" },
+  ])(
+    "preserves literal whitespace in contenteditable $name",
+    ({ whiteSpace }) => {
+      const window = page(
+        `<div id="editor" contenteditable="true" tabindex="0" style="white-space: ${whiteSpace}">alpha\n  beta</div>`,
+      );
+      installReader(window);
+      const editor = window.document.querySelector<HTMLElement>("#editor");
+      const text = editor?.firstChild;
+      if (editor === null || text?.nodeType !== window.Node.TEXT_NODE)
+        throw new Error("missing preserved whitespace text node");
+      editor.focus();
+      const selection = window.document.getSelection();
+      if (selection === null) throw new Error("document has no selection");
+      const range = window.document.createRange();
+      range.setStart(text, 8);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+
+      expect(read(window)).toMatchObject({
+        mode: "mirrored",
+        text: "alpha\n  beta",
+        selectionStart: 8,
+        selectionEnd: 8,
+      });
+      window.close();
+    },
+  );
+
+  it.each([
+    { name: "normal", whiteSpace: "normal", text: "alpha  beta" },
+    { name: "pre-line", whiteSpace: "pre-line", text: "alpha  beta" },
+  ])(
+    "uses keys-only mode for ambiguous collapsed whitespace in $name",
+    ({ whiteSpace, text }) => {
+      const window = page(
+        `<div id="editor" contenteditable="true" tabindex="0" style="white-space: ${whiteSpace}">${text}</div>`,
+      );
+      installReader(window);
+      const editor = window.document.querySelector<HTMLElement>("#editor");
+      const textNode = editor?.firstChild;
+      if (editor === null || textNode?.nodeType !== window.Node.TEXT_NODE)
+        throw new Error("missing collapsed whitespace text node");
+      editor.focus();
+      const selection = window.document.getSelection();
+      if (selection === null) throw new Error("document has no selection");
+      const range = window.document.createRange();
+      range.setStart(textNode, 7);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+
+      const snapshot = read(window);
+      expect(snapshot).toMatchObject({ mode: "keys", text: "" });
+      expect(snapshot.targetToken).not.toBeNull();
+      window.close();
+    },
+  );
+
+  it("maps indented paragraphs and deletes a real selection across their boundary", () => {
+    const window = page(
+      '<div id="editor" contenteditable="true" tabindex="0"><p><span id="left">alpha</span></p>\n  <p><span id="right">beta</span></p></div>',
+    );
+    installReader(window);
+    const editor = window.document.querySelector<HTMLElement>("#editor");
+    const left = editor?.querySelector("#left")?.firstChild;
+    const right = editor?.querySelector("#right")?.firstChild;
+    if (
+      editor === null ||
+      left?.nodeType !== window.Node.TEXT_NODE ||
+      right?.nodeType !== window.Node.TEXT_NODE
+    ) {
+      throw new Error("missing indented paragraph text nodes");
+    }
+    editor.focus();
+    const selection = window.document.getSelection();
+    if (selection === null) throw new Error("document has no selection");
+    const initialRange = window.document.createRange();
+    initialRange.setStart(right, 0);
+    initialRange.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(initialRange);
+    const reader = fieldReader(window);
+    const snapshot = reader.read();
+    if (snapshot.targetToken === null)
+      throw new Error("reader did not identify the contenteditable target");
+    expect(snapshot).toMatchObject({
+      mode: "mirrored",
+      text: "alpha\nbeta",
+      selectionStart: 6,
+      selectionEnd: 6,
+    });
+
+    expect(
+      reader.setSelection({
+        documentToken: snapshot.documentToken,
+        targetToken: snapshot.targetToken,
+        selectionStart: 6,
+        selectionEnd: 6,
+      }),
+    ).toBe(true);
+    expect(
+      reader.prepareEdit({
+        documentToken: snapshot.documentToken,
+        targetToken: snapshot.targetToken,
+        deleteBefore: 3,
+        deleteAfter: 0,
+        replaceComposing: false,
+      }),
+    ).toBe(true);
+    const range = selection.getRangeAt(0);
+    expect(range.startContainer).toBe(left);
+    expect(range.startOffset).toBe(3);
+    const rightParagraph = editor.querySelector("#right")?.closest("p");
+    if (rightParagraph === null || rightParagraph === undefined) {
+      throw new Error("missing right paragraph boundary");
+    }
+    expect(range.endContainer).toBe(rightParagraph);
+    expect(range.endOffset).toBe(0);
+    range.deleteContents();
+
+    expect(reader.read()).toMatchObject({
+      mode: "mirrored",
+      text: "alp\nbeta",
+    });
+    expect(window.document.querySelector("#left")?.textContent).toBe("alp");
+    window.close();
+  });
 
   it.each([
     {

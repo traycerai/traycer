@@ -98,7 +98,14 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     return { element, x, y, scaleX, scaleY };
   };
   const editable = (element) => element && !element.disabled && !element.readOnly && ((element.localName === "input" && !["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"].includes(element.type)) || element.localName === "textarea" || element.isContentEditable);
-  const opaque = (element) => element && !["button", "checkbox", "radio", "switch", "slider", "scrollbar", "progressbar", "menu", "menubar", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "link", "option", "treeitem", "tree", "listbox", "grid", "gridcell", "row", "columnheader", "rowheader", "separator"].includes((attribute(element, "role") || "").toLowerCase().trim().split(/\\s+/)[0]) && (element.localName === "iframe" || element.localName === "frame" || element.localName === "canvas" || element.localName.includes("-") || ["article", "aside", "blockquote", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span"].includes(element.localName));
+  const opaque = (element) => {
+    if (!element) return false;
+    const role = (attribute(element, "role") || "").toLowerCase().trim().split(/\\s+/)[0];
+    if (["button", "checkbox", "radio", "switch", "slider", "scrollbar", "progressbar", "menu", "menubar", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "link", "option", "treeitem", "tree", "listbox", "grid", "gridcell", "row", "columnheader", "rowheader", "separator"].includes(role)) return false;
+    if (element.localName === "iframe" || element.localName === "frame" || element.localName === "canvas" || element.localName.includes("-")) return true;
+    const host = ["article", "aside", "blockquote", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span"].includes(element.localName);
+    return host && (!element.hasAttribute("tabindex") || ["textbox", "searchbox", "combobox"].includes(role));
+  };
   const blockTags = ["address", "article", "aside", "blockquote", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "li", "main", "nav", "ol", "p", "pre", "section", "ul"];
   const inlineTags = ["a", "b", "code", "em", "i", "mark", "s", "small", "span", "strong", "sub", "sup", "u"];
   const richTags = new Set([...inlineTags, ...blockTags, "br"]);
@@ -113,7 +120,8 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
   // One linear representation supplies both snapshots and DOM selection points.
   const contentMap = (element) => {
     const segments = [];
-    let text = "";
+    const ignored = new WeakSet();
+    let text = "", ambiguousWhitespace = false;
     const point = (node, end) => {
       if (node.nodeType === 3) return [node, end ? node.data.length : 0];
       const last = node.lastChild;
@@ -121,7 +129,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       return [node, end ? node.childNodes.length - (placeholder ? 1 : 0) : 0];
     };
     const block = (node) => {
-      if (node.nodeType !== 1) return false;
+      if (!node || node.nodeType !== 1) return false;
       const display = node.ownerDocument.defaultView.getComputedStyle(node).display;
       return display === "block" || display === "list-item" || (!display && blockTags.includes(node.localName));
     };
@@ -133,10 +141,24 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     };
     const walk = (parent) => {
       const children = parent.childNodes;
+      const whitespace = (node) => node?.nodeType === 3 && /^[\\t\\n\\f\\r ]+$/.test(node.data);
+      const whiteSpace = parent.ownerDocument.defaultView.getComputedStyle(parent).whiteSpace;
+      const collapses = !whiteSpace || whiteSpace === "normal" || whiteSpace === "nowrap";
+      const preserves = ["pre", "pre-wrap", "break-spaces"].includes(whiteSpace);
+      const following = new Array(children.length);
+      let next = null;
+      for (let index = children.length - 1; index >= 0; index--) {
+        following[index] = next;
+        const child = children[index];
+        if ((child.nodeType === 1 || child.nodeType === 3) && !whitespace(child)) next = child;
+      }
       let previous = null;
       for (let index = 0; index < children.length; index++) {
         const child = children[index];
         if (child.nodeType !== 1 && child.nodeType !== 3) continue;
+        if (collapses && whitespace(child) && (block(previous) || block(following[index]))) { ignored.add(child); continue; }
+        if (collapses && child.nodeType === 3 && /[\\t\\n\\f\\r]| {2,}/.test(child.data)) ambiguousWhitespace = true;
+        if (!collapses && !preserves && child.nodeType === 3 && /[\\t\\n\\f\\r ]/.test(child.data)) ambiguousWhitespace = true;
         if (previous && (block(previous) || block(child))) append("\\n", point(previous, true), point(child, false), null);
         if (child.nodeType === 3) append(child.data, point(child, false), point(child, true), child);
         else if (child.nodeType === 1 && child.localName === "br") {
@@ -147,6 +169,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     };
     walk(element);
     const offsetOf = (node, offset) => {
+      if (ignored.has(node)) return null;
       const probe = element.ownerDocument.createRange();
       probe.setStart(node, offset); probe.collapse(true);
       for (const segment of segments) {
@@ -174,7 +197,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       }
       return [element, element.childNodes.length];
     };
-    return { text, offsetOf, locate };
+    return { text, offsetOf, locate, ambiguousWhitespace };
   };
   const contentSelection = (element) => {
     const selection = element.ownerDocument.getSelection();
@@ -219,9 +242,9 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
         const selection = contentSelection(element);
         if (mappableContent(element) && selection) {
           const map = contentMap(element), range = selection.getRangeAt(0);
-          text = map.text;
-          start = map.offsetOf(range.startContainer, range.startOffset);
-          end = map.offsetOf(range.endContainer, range.endOffset);
+          const from = map.offsetOf(range.startContainer, range.startOffset), to = map.offsetOf(range.endContainer, range.endOffset);
+          if (map.ambiguousWhitespace || from === null || to === null) { mode = "keys"; composingStart = composingEnd = null; }
+          else { text = map.text; start = from; end = to; }
         } else { mode = "keys"; composingStart = composingEnd = null; }
       } else {
         text = element.value;
