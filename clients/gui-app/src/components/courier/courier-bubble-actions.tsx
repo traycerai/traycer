@@ -46,24 +46,41 @@ const LINE =
   "flex max-w-full min-w-0 shrink-0 items-center gap-2 px-1 text-ui-xs text-muted-foreground";
 
 /**
- * The line under a bubble, inside the `group/courier-bubble` element that
- * holds both: the bubble's actions, on the bubble's side, shown while the
- * bubble is hovered or holds focus or one of its menus is open. The bubble's
- * time is inside the bubble, so the line shows nothing at rest and takes no
- * room under it.
+ * Where the pill sits on its bubble's bottom edge. `centred` straddles the
+ * edge: 12px over the bubble, its bottom inset less the 1px the last line's
+ * descent reaches into it, and 14px in the gap under it, which reaches 6px
+ * into the empty top of a card 8px below. `inside` keeps most of it over the
+ * bubble and hangs 7px into that gap, clear of the card but over the bottom
+ * of the bubble's last line and its time.
+ */
+const EDGE_PLACEMENTS = {
+  centred: "-bottom-3.5",
+  inside: "-bottom-1.75",
+} as const;
+
+const EDGE_PLACEMENT: keyof typeof EDGE_PLACEMENTS = "centred";
+
+/**
+ * The line under a bubble: the bubble's actions, shown while the bubble is
+ * hovered or holds focus or one of its menus is open, inside the
+ * `group/courier-bubble` element that holds them both. The bubble's time is
+ * inside the bubble, so the line shows nothing at rest.
  *
- * Off a phone it opens over the gap below the bubble, on a band of the chat's
- * own ground as wide as the column that hides whatever the next item puts
- * there, so nothing moves on hover and nothing covers the message; the row
- * that ends on it keeps that gap as tall as the line. On a phone it opens on a
- * tap instead, in place, growing its row while it is open.
+ * Off a phone it is a pill on the bubble's bottom edge, by the corner on the
+ * bubble's side, drawn at the `edge`: inside the box that holds just the
+ * bubble, which places it. It takes no room, so nothing moves when it shows.
+ * On a phone it is drawn `below` the bubble and its thread instead, and opens
+ * on a tap, in place, growing its row while it is open. A bubble draws both
+ * places; each draws only its own.
  */
 export function CourierBubbleLine(props: {
+  readonly place: "edge" | "below";
   readonly align: "start" | "end";
   readonly actions: ReactNode;
 }): ReactNode {
   const phone = useIsMobileViewport();
   if (props.actions === null) return null;
+  if (phone !== (props.place === "below")) return null;
   const end = props.align === "end";
   const actions = (
     <div
@@ -73,39 +90,28 @@ export function CourierBubbleLine(props: {
       {props.actions}
     </div>
   );
-  if (phone) {
-    return (
-      <div
-        data-testid="courier-bubble-line"
-        // On touch its 32px actions get a finger-sized hit area.
-        data-mobile-shell-touch-scope=""
-        className={cn(
-          LINE,
-          end ? "flex-row-reverse self-end" : "self-start",
-          OPEN_ON_TAP,
-        )}
-      >
-        {actions}
-      </div>
-    );
-  }
   return (
-    <div className="relative h-0 w-full">
-      <div
-        data-testid="courier-bubble-line"
-        // On touch its 32px actions get a finger-sized hit area.
-        data-mobile-shell-touch-scope=""
-        className={cn(
-          LINE,
-          // A little taller than the gap the row keeps for it, over the
-          // descenders of a line of text below it.
-          "absolute inset-x-0 top-0 z-10 h-7.5 bg-background py-1",
-          end && "flex-row-reverse",
-          OPEN_ON_POINT,
-        )}
-      >
-        {actions}
-      </div>
+    <div
+      data-testid="courier-bubble-line"
+      // On touch its actions get a finger-sized hit area.
+      data-mobile-shell-touch-scope=""
+      className={cn(
+        phone
+          ? cn(
+              LINE,
+              end ? "flex-row-reverse self-end" : "self-start",
+              OPEN_ON_TAP,
+            )
+          : cn(
+              "absolute z-10 flex items-center rounded-full border border-input bg-background shadow-xs",
+              // Clear of the bubble's rounded corner, on its straight edge.
+              end ? "right-5" : "left-5",
+              EDGE_PLACEMENTS[EDGE_PLACEMENT],
+              OPEN_ON_POINT,
+            ),
+      )}
+    >
+      {actions}
     </div>
   );
 }

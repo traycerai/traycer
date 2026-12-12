@@ -749,24 +749,28 @@ function CourierTextItem({
       {/* Stretched, not start-aligned: the bubble's width cap is a share of
           this column, so the anchor around it must be as wide as the column. */}
       <div className="flex w-full min-w-0 flex-col gap-2">
-        <ChatBlockNavigationAnchor blockId={id}>
-          <CourierBotBubble focusable={actions !== null}>
-            <CourierStampedBubble
-              side="bot"
-              mark={time === null ? null : { kind: "time", time }}
-              faded={false}
-            >
-              {quote === null ? null : <CourierBubbleQuote quote={quote} />}
-              <TextSegment
-                findUnitId={chatFindSegmentUnitId(id)}
-                markdown={segment.markdown}
-                isStreaming={segment.isStreaming}
-                nextStepActions={nextStepActions}
-                imageContext={segment.assistantImageContext}
-              />
-            </CourierStampedBubble>
-          </CourierBotBubble>
-        </ChatBlockNavigationAnchor>
+        {/* Holds just the bubble, which places the line on its edge. */}
+        <div className="relative">
+          <ChatBlockNavigationAnchor blockId={id}>
+            <CourierBotBubble focusable={actions !== null}>
+              <CourierStampedBubble
+                side="bot"
+                mark={time === null ? null : { kind: "time", time }}
+                faded={false}
+              >
+                {quote === null ? null : <CourierBubbleQuote quote={quote} />}
+                <TextSegment
+                  findUnitId={chatFindSegmentUnitId(id)}
+                  markdown={segment.markdown}
+                  isStreaming={segment.isStreaming}
+                  nextStepActions={nextStepActions}
+                  imageContext={segment.assistantImageContext}
+                />
+              </CourierStampedBubble>
+            </CourierBotBubble>
+          </ChatBlockNavigationAnchor>
+          <CourierBubbleLine place="edge" align="start" actions={actions} />
+        </div>
         {scope === null ? null : (
           <CourierThreadChip
             scope={scope}
@@ -785,7 +789,7 @@ function CourierTextItem({
               />
             ))}
       </div>
-      <CourierBubbleLine align="start" actions={actions} />
+      <CourierBubbleLine place="below" align="start" actions={actions} />
     </div>
   );
 }
