@@ -645,47 +645,53 @@ describe("the bots view over the session store", () => {
 describe("a new bot's greeting, then a peer's message the bots view hides, then a failed reply", () => {
   const GREETING_ID = botGreetingMessageId(CHAT_ID);
 
-  function greetingInstruction(): Message {
+  /** A message an agent sent into the chat. */
+  function agentUserMessage(input: {
+    readonly messageId: string;
+    readonly agentId: string;
+    readonly text: string;
+    readonly timestamp: number;
+  }): Message {
     return {
       role: "user",
-      messageId: GREETING_ID,
+      messageId: input.messageId,
       sender: {
         type: "agent",
         harnessId: "claude",
-        agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
-        displayName: "Traycer",
+        agentId: input.agentId,
+        displayName: input.agentId,
         reply: { expectsReply: false },
         inReplyTo: null,
       },
       message: {
         kind: "agent",
-        content: doc("Greet the person."),
-        fromAgentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+        content: doc(input.text),
+        fromAgentId: input.agentId,
         senderTitle: null,
         senderHarnessId: null,
         reply: { expectsReply: false },
       },
-      timestamp: 1,
+      timestamp: input.timestamp,
       sessionAnchor: null,
     };
   }
 
+  function greetingInstruction(): Message {
+    return agentUserMessage({
+      messageId: GREETING_ID,
+      agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+      text: "Greet the person.",
+      timestamp: 1,
+    });
+  }
+
   function peerMessage(): Message {
-    const base = greetingInstruction();
-    if (base.role !== "user" || base.message.kind !== "agent") {
-      throw new Error("expected an agent message");
-    }
-    return {
-      ...base,
+    return agentUserMessage({
       messageId: "peer-msg",
-      sender: { ...base.sender, agentId: "peer-agent" },
-      message: {
-        ...base.message,
-        content: doc("A peer's message"),
-        fromAgentId: "peer-agent",
-      },
+      agentId: "peer-agent",
+      text: "A peer's message",
       timestamp: 4,
-    };
+    });
   }
 
   /** A bot turn with internal prose that ended on a failure. */
