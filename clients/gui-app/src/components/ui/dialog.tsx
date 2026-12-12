@@ -169,6 +169,14 @@ function findTopOverlayAbove(contentNode: HTMLElement): Element | null {
   return topOverlay;
 }
 
+function isImeComposingKeydown(event: KeyboardEvent): boolean {
+  return (
+    event.isComposing ||
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari reports post-compositionend IME Escape with isComposing already false; only keyCode 229 marks it, and there is no non-deprecated spelling
+    event.keyCode === 229
+  );
+}
+
 function shouldDismissAfterCallerHandler(
   event: KeyboardEvent,
   onEscapeKeyDown: ((event: KeyboardEvent) => void) | undefined,
@@ -237,7 +245,7 @@ function usePreArmEscapeDismiss(options: {
           event.preventDefault();
           const topOverlayAbove = findTopOverlayAbove(currentNode);
           if (
-            !event.isComposing &&
+            !isImeComposingKeydown(event) &&
             topOverlayAbove !== null &&
             isNativeModalDialog(topOverlayAbove)
           ) {
@@ -254,7 +262,7 @@ function usePreArmEscapeDismiss(options: {
         if (!event.defaultPrevented) {
           event.preventDefault();
           if (
-            !event.isComposing &&
+            !isImeComposingKeydown(event) &&
             topOverlayAbove !== null &&
             isNativeModalDialog(topOverlayAbove)
           ) {
@@ -280,7 +288,7 @@ function usePreArmEscapeDismiss(options: {
     const doc = node.ownerDocument;
     const handlePreArmKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      if (event.isComposing) return;
+      if (isImeComposingKeydown(event)) return;
       if (event.defaultPrevented) return;
       if (handledByRadixRef.current.has(event)) return;
       if (handledByPreArmRef.current.has(event)) return;

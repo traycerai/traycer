@@ -237,6 +237,7 @@ function dispatchEscapeOnPreArmFocusIn(options: {
     dialog: HTMLElement,
   ) => Element;
   readonly isComposing: boolean;
+  readonly keyCode?: number;
   readonly openDialog: () => void;
 }): PreArmEscapeDispatchResult {
   const baselineAddCount = options.keydownTracker.captureAddCount();
@@ -261,6 +262,8 @@ function dispatchEscapeOnPreArmFocusIn(options: {
       bubbles: true,
       cancelable: true,
       isComposing: options.isComposing,
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari reports post-compositionend IME Escape via keyCode 229; KeyboardEventInit has no non-deprecated equivalent
+      ...(options.keyCode !== undefined ? { keyCode: options.keyCode } : {}),
     });
     dispatchTarget.dispatchEvent(escapeEvent);
     dispatchedEvent = escapeEvent;
@@ -738,6 +741,45 @@ describe("Dialog pre-arm Escape dismissal", () => {
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(
       screen.queryByRole("dialog", { name: "Composing dialog" }),
+    ).not.toBeNull();
+  });
+
+  it("ignores Safari post-compositionend IME Escape (isComposing=false, keyCode=229) during pre-arm", async () => {
+    const keydownTracker = trackDocumentKeydownListeners();
+    const onEscapeKeyDown = vi.fn();
+    const onOpenChange = vi.fn();
+    const view = await renderSettledBackgroundTooltip(keydownTracker);
+
+    const result = dispatchEscapeOnPreArmFocusIn({
+      keydownTracker,
+      matchDialog: () => true,
+      resolveDispatchTarget: (focusTarget) => focusTarget,
+      isComposing: false,
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari reports post-compositionend IME Escape via keyCode 229; KeyboardEventInit has no non-deprecated equivalent
+      keyCode: 229,
+      openDialog: () => {
+        view.rerender(
+          <WithBackgroundTooltip>
+            <Dialog defaultOpen onOpenChange={onOpenChange}>
+              <DialogContent onEscapeKeyDown={onEscapeKeyDown}>
+                <DialogTitle>Safari IME dialog</DialogTitle>
+              </DialogContent>
+            </Dialog>
+          </WithBackgroundTooltip>,
+        );
+      },
+    });
+
+    expect(result.sawFocusIn).toBe(true);
+    expect(result.radixCaptureArmedAtDispatch).toBe(false);
+    expect(result.dispatchedEvent?.isComposing).toBe(false);
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari reports post-compositionend IME Escape via keyCode 229
+    expect(result.dispatchedEvent?.keyCode).toBe(229);
+    expect(result.dispatchedEvent?.defaultPrevented).toBe(false);
+    expect(onEscapeKeyDown).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("dialog", { name: "Safari IME dialog" }),
     ).not.toBeNull();
   });
 
@@ -1426,6 +1468,71 @@ describe("Dialog pre-arm Escape dismissal", () => {
     expect(onCancel).toHaveBeenCalledTimes(2);
     expect(closeSpy).toHaveBeenCalledOnce();
     expect(nativeDialog.open).toBe(false);
+    expect(onOuterEscapeKeyDown).not.toHaveBeenCalled();
+    expect(onOuterOpenChange).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("outer-dialog")).not.toBeNull();
+  });
+
+  it("ignores Safari post-compositionend IME Escape (keyCode=229) when routing from armed outer Dialog to top native modal <dialog>", async () => {
+    const keydownTracker = trackDocumentKeydownListeners();
+    const onOuterOpenChange = vi.fn();
+    const onOuterEscapeKeyDown = vi.fn();
+
+    render(
+      <Dialog open onOpenChange={onOuterOpenChange}>
+        <DialogContent
+          data-testid="outer-dialog"
+          onEscapeKeyDown={onOuterEscapeKeyDown}
+        >
+          <DialogTitle>Outer dialog</DialogTitle>
+          <dialog open data-state="open" data-testid="native-modal-dialog">
+            <button type="button">Native modal action</button>
+          </dialog>
+        </DialogContent>
+      </Dialog>,
+    );
+
+    await act(async () => {});
+    expect(keydownTracker.captureActiveCount()).toBe(1);
+
+    const candidate = screen.getByTestId("native-modal-dialog");
+    if (!(candidate instanceof HTMLDialogElement)) {
+      throw new Error("Expected HTMLDialogElement for native modal dialog");
+    }
+    const nativeDialog = candidate;
+
+    const requestCloseSpy = vi.fn();
+    Object.defineProperty(nativeDialog, "requestClose", {
+      configurable: true,
+      value: requestCloseSpy,
+    });
+    const closeSpy = vi.fn();
+    Object.defineProperty(nativeDialog, "close", {
+      configurable: true,
+      value: closeSpy,
+    });
+
+    const nativeButton = screen.getByRole("button", {
+      name: "Native modal action",
+    });
+    const safariImeEscape = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+      isComposing: false,
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari reports post-compositionend IME Escape via keyCode 229; KeyboardEventInit has no non-deprecated equivalent
+      keyCode: 229,
+    });
+    act(() => {
+      nativeButton.dispatchEvent(safariImeEscape);
+    });
+
+    expect(safariImeEscape.isComposing).toBe(false);
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- Safari reports post-compositionend IME Escape via keyCode 229
+    expect(safariImeEscape.keyCode).toBe(229);
+    expect(requestCloseSpy).not.toHaveBeenCalled();
+    expect(closeSpy).not.toHaveBeenCalled();
+    expect(nativeDialog.open).toBe(true);
     expect(onOuterEscapeKeyDown).not.toHaveBeenCalled();
     expect(onOuterOpenChange).not.toHaveBeenCalled();
     expect(screen.queryByTestId("outer-dialog")).not.toBeNull();
