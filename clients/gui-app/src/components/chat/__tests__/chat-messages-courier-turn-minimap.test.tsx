@@ -11,6 +11,7 @@ import { unacceptedLocalSend } from "@/stores/chats/__tests__/unaccepted-local-s
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import {
+  CUT_AT,
   FOLDED,
   bubbleRow,
   cleanUpOldHistoryEnvironment,
@@ -164,7 +165,7 @@ describe("the turn rail across a switch of view over one window", () => {
   const OLD_AT = 100;
   const rowIds = ["message-0", "message-1", "message-2", "message-3"];
   const twoSends: ChatMessage = {
-    ...bubbleRow(3, "First send", FOLDED.at + 100, false),
+    ...bubbleRow(3, "First send", CUT_AT + 100, false),
     segments: [
       sendTool("send-3-a", "First send"),
       sendTool("send-3-b", "Second send"),
@@ -173,7 +174,7 @@ describe("the turn rail across a switch of view over one window", () => {
   const messages = [
     userRow(0, "Question zero", OLD_AT),
     bubbleRow(1, "Reply one", OLD_AT + 10, false),
-    userRow(2, "Question two", FOLDED.at),
+    userRow(2, "Question two", CUT_AT),
     twoSends,
   ];
 
@@ -184,7 +185,7 @@ describe("the turn rail across a switch of view over one window", () => {
       skeleton: rowIds.map((rowId, ordinal) => ({
         ...skeletonEntry(rowId),
         role: ordinal % 2 === 0 ? ("user" as const) : ("assistant" as const),
-        createdAt: ordinal === 0 ? OLD_AT : FOLDED.at,
+        createdAt: ordinal === 0 ? OLD_AT : CUT_AT,
       })),
       skeletonComplete: true,
       invalidated: false,
