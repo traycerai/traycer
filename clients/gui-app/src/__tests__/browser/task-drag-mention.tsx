@@ -120,6 +120,8 @@ interface TaskDragProbe {
   readonly chipsOf: (chatId: string) => ReadonlyArray<ChipSummary>;
   /** The text of the editor a tab's record holds, live or restored: its chips' labels and what was typed. */
   readonly editorText: (tileInstanceId: string) => string;
+  /** How many images and files a chat's saved draft holds. */
+  readonly attachmentsOf: (chatId: string) => number;
   /** Lets Build runner's pending restore settle as writable. */
   readonly confirmRestore: () => void;
   /** The window's focused chat tile: the front tab of the active pane. */
@@ -876,6 +878,23 @@ function draftChips(chatId: string | null): ReadonlyArray<ChipSummary> {
   return chips;
 }
 
+/** How many images and files one chat's saved draft holds. */
+function draftAttachmentCount(chatId: string): number {
+  let count = 0;
+  const visit = (node: JsonContent): void => {
+    if (node.type === "imageAttachment" || node.type === "fileAttachment") {
+      count += 1;
+    }
+    for (const child of node.content ?? []) visit(child);
+  };
+  const draft = selectComposerDraft(useComposerDraftStore.getState().drafts, {
+    epicId: EPIC_ID,
+    chatId,
+  });
+  if (draft !== undefined) visit(draft.content);
+  return count;
+}
+
 function mentionedChatIds(): ReadonlyArray<string> {
   const ids: string[] = [];
   const visit = (node: JsonContent): void => {
@@ -1267,6 +1286,7 @@ export function Column(): ReactNode {
       chips: () => draftChips(null),
       chipsOf: (chatId) => draftChips(chatId),
       editorText,
+      attachmentsOf: draftAttachmentCount,
       confirmRestore: requestConfirm,
       focusedTile: focusedTileInstanceId,
       select: selectTab,

@@ -152,3 +152,66 @@ for (const focusedFirst of [false, true]) {
     await screenshot(page, testInfo, "restored-split-tab-after-reload");
   });
 }
+
+const PNG_1X1 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+async function sendFileDrag(
+  session: CDPSession,
+  type: "dragEnter" | "dragOver" | "drop",
+  point: Point,
+  path: string,
+): Promise<void> {
+  await session.send("Input.dispatchDragEvent", {
+    type,
+    x: point.x,
+    y: point.y,
+    data: { items: [], files: [path], dragOperationsMask: 1 },
+  });
+}
+
+test("an image file dropped on the unfocused, pending Build runner box is kept once the restore settles", async ({
+  page,
+}, testInfo) => {
+  await open(page);
+  await focusReleaseHelper(page);
+
+  const path = testInfo.outputPath("dropped.png");
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, PNG_1X1);
+  const session = await page.context().newCDPSession(page);
+  const point = await centreOf(box(page, RUNNER_TILE_ID));
+  await sendFileDrag(session, "dragEnter", point, path);
+  await sendFileDrag(session, "dragOver", point, path);
+  await sendFileDrag(session, "drop", point, path);
+
+  const images = record(page, RUNNER_TILE_ID).locator(
+    "[data-composer-image-attachment]",
+  );
+  await expect(images).toHaveCount(1);
+  expect(await page.evaluate(() => window.__taskDragProbe?.focusedTile())).toBe(
+    RUNNER_TILE_ID,
+  );
+  await screenshot(page, testInfo, "restored-split-file-dropped");
+
+  await confirmRestore(page);
+
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (id) => window.__taskDragProbe?.attachmentsOf(id),
+        OTHER_BOT_ID,
+      ),
+    )
+    .toBe(1);
+  await expect(images).toHaveCount(1);
+  expect(
+    await page.evaluate(
+      (id) => window.__taskDragProbe?.attachmentsOf(id),
+      BOT_ID,
+    ),
+  ).toBe(0);
+  await screenshot(page, testInfo, "restored-split-file-confirmed");
+});
