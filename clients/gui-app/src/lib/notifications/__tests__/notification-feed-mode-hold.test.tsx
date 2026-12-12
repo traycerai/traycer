@@ -26,8 +26,8 @@ describe("useHeldNotificationFeedMode", () => {
     });
     expect(hold.result.current.mode).toBe("cloud");
 
-    // A rebuilt client reports `unknown` and negotiates `local` for a beat;
-    // the same host is coming right back, so the decided mode stands - but
+    // The negotiation is undecided for a beat; the same host is coming right
+    // back, so the decided mode stands - but
     // as a SETTLING hold: the rows keep their lanes, the partition selector
     // waits, because the host coming back may be a rollback that strips it.
     hold.rerender({

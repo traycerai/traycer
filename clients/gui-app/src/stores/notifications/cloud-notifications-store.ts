@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { isMethodIncompatibleClose } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type {
   IStreamSession,
   StreamCloseReason,
@@ -224,6 +225,13 @@ export interface CloudNotificationsState {
     Partial<Record<string, CloudEntityReadRetry>>
   >;
   readonly connectionState: CloudNotificationsConnectionState;
+  /**
+   * `true` while the cloud feed stream is closed on an `INCOMPATIBLE` fatal,
+   * which the reconnect engine does not reopen: no handshake is coming that
+   * could answer the feed's capability. Cleared when the stream leaves
+   * `closed` and by `reset`.
+   */
+  readonly streamRefused: boolean;
   readonly mutationOverlay: CloudMutationOverlay;
   /**
    * Read marks an activation owes entries it ran without holding (a push
@@ -1222,6 +1230,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
     version: null,
     copyVersion: null,
     connectionState: "unavailable",
+    streamRefused: false,
     mutationOverlay: emptyMutationOverlay(null),
     hasSnapshot: false,
     paintedFrom: "none",
@@ -1904,6 +1913,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
       set((state) => ({
         version: null,
         connectionState: "reconnecting",
+        streamRefused: false,
         hasSnapshot: false,
         sessionEpoch: state.sessionEpoch + 1,
         // Drop entity-read claims queued for the departing driver so unsent
@@ -1925,6 +1935,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         version: null,
         copyVersion: null,
         connectionState: "unavailable",
+        streamRefused: false,
         hasSnapshot: false,
         paintedFrom: "none",
         sessionEpoch: state.sessionEpoch + 1,
@@ -2133,6 +2144,9 @@ export function openCloudNotificationsStream(
     });
     session.onStatusChange((status, reason, _retryCause, continuity) => {
       if (currentSession !== session) return;
+      useCloudNotificationsStore.setState({
+        streamRefused: status === "closed" && isMethodIncompatibleClose(reason),
+      });
       if (continuity === "held") {
         heldConnectionState ??=
           useCloudNotificationsStore.getState().connectionState;

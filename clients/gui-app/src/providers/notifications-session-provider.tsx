@@ -1816,16 +1816,11 @@ function NotificationsSessionBody(
       return;
     }
     reconcileServingHostMove(priorStreamClient);
-    // The mode this pass DECIDES on. A rebuilt stream client reports every
-    // method's support as `unknown` until its handshake lands, so the raw
-    // negotiation reads `local` for a beat even when the same cloud-capable
-    // host is coming right back. That beat is "not yet re-decided", not a
-    // capability downgrade: deciding on it would tear the mixed projection
-    // down (discarding the retained local-partition rows the disconnect path
-    // deliberately preserves), open the whole-origin feed, then reset again
-    // when negotiation lands. The shell already holds the previously decided
-    // mode through that beat (`useHeldNotificationFeedMode`) - and publishes
-    // the same held value to the context - so the prop IS the settled mode.
+    // The mode this pass DECIDES on: the shell's published mode, which holds
+    // the previously decided one while the negotiation is undecided
+    // (`useHeldNotificationFeedMode`). Deciding on an undecided beat would tear
+    // the mixed projection down, discarding the retained local-partition rows
+    // the disconnect path preserves, and reset again when negotiation lands.
     const settledFeedMode = notificationFeedMode;
     if (previousFeedModeRef.current !== settledFeedMode) {
       // A CHANGE of projection, not the first read of one. The ref starts

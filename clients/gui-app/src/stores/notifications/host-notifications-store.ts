@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { isMethodIncompatibleClose } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { useShallow } from "zustand/react/shallow";
 import type {
   IStreamSession,
@@ -216,6 +217,13 @@ interface HostNotificationsState {
   readonly recentStatus: HostNotificationsPageStatus;
   readonly unreadRecentStatus: HostNotificationsPageStatus;
   readonly connectionStatus: StreamConnectionStatus;
+  /**
+   * `true` while the serving host's own feed stream is closed on an
+   * `INCOMPATIBLE` fatal, which the reconnect engine does not reopen: no
+   * handshake is coming that could answer the feed's capability. Cleared when
+   * the stream leaves `closed` and by `reset`.
+   */
+  readonly streamRefused: boolean;
   readonly snapshotEpoch: number;
   /** Monotonic counter bumped on every live server-pushed lifecycle frame
    * (upsert/read-state/removal). Page requests capture it; a response whose
@@ -465,6 +473,7 @@ function initialState(): Pick<
   | "recentStatus"
   | "unreadRecentStatus"
   | "connectionStatus"
+  | "streamRefused"
   | "snapshotEpoch"
   | "liveLifecycleRevision"
   | "copyDelta"
@@ -482,6 +491,7 @@ function initialState(): Pick<
     recentStatus: "idle",
     unreadRecentStatus: "idle",
     connectionStatus: "connecting",
+    streamRefused: false,
     snapshotEpoch: 0,
     liveLifecycleRevision: 0,
     copyDelta: null,
@@ -1338,6 +1348,9 @@ export function openHostNotificationsStream(
         onOriginStatus(origin, status, reason);
         return;
       }
+      useHostNotificationsStore.setState({
+        streamRefused: status === "closed" && isMethodIncompatibleClose(reason),
+      });
       if (continuity === "held") {
         useHostNotificationsStore.setState({ connectionStatus: status });
       } else {
