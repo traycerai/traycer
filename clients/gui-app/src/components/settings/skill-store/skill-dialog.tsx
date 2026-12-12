@@ -229,14 +229,17 @@ function RemoveMenu(props: {
             variant="muted"
             size="icon-sm"
             aria-label="More"
-            disabled={writing}
           >
             <MoreHorizontal />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          {/* The item, not the trigger, is off while a write on the skill
+              is on its way: a disabled trigger cannot take back the focus
+              the question returns, and the dialog would lose it. */}
           <DropdownMenuItem
             variant="destructive"
+            disabled={writing}
             onSelect={() => setConfirming(true)}
           >
             Remove
