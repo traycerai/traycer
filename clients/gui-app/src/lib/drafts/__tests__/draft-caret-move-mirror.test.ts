@@ -6,6 +6,8 @@
  */
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Editor } from "@tiptap/core";
+import { DOMParser as ProseMirrorDOMParser } from "@tiptap/pm/model";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -14,7 +16,9 @@ import type {
   DraftListTombstone,
   DraftWrite,
 } from "@traycer/protocol/host";
+import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import { draftDocumentSchema } from "@traycer/protocol/host/drafts/schemas";
 import type {
   DesktopJsonValue,
   DesktopPerWindowSnapshot,
@@ -22,21 +26,35 @@ import type {
 
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
+import { sanitizeMarkdownHtml } from "@/lib/composer/markdown-paste";
+import { normalizeSliceSoftBreaks } from "@/lib/composer/normalize-soft-breaks";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { buildComposerExtensions } from "@/components/chat/composer/editor/editor-config";
+import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import {
   acquireDraftMirrorSession,
   applyIncomingDraftDocument,
+  captureDraftMirrorApplyLifetime,
   bindLandingAdoptionHost,
   bindComposerDraftHost,
   bindNewChatDraftHost,
+  ingestCloudDraftSummary,
   resetDraftMirrorCoordinatorForTests,
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
-import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
+import {
+  applyComposerHostDocuments,
+  composerDraftRememberSynced,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import {
+  newChatDraftRememberSynced,
+  useNewConversationModalStore,
+} from "@/stores/epics/new-conversation-modal-store";
 import {
   applyLandingDraftDesktopProjection,
   emptyLandingDraftWorkspaceSnapshot,
+  landingDraftRememberSynced,
   setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -83,6 +101,142 @@ function linkedText(reversed: boolean): JsonContent {
   };
 }
 
+function constructorNullText(): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "text",
+            text: "wire-valid",
+            attrs: { constructor: null },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function optionalUndefinedText(): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "text",
+            text: "optional attribute",
+            attrs: { optional: undefined, visible: true },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function optionalAttributeHostText(): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "text",
+            text: "optional attribute",
+            attrs: { visible: true },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function parseOrderedListHtml(html: string): JsonContent {
+  const element = document.createElement("div");
+  document.body.appendChild(element);
+  const editor = new Editor({
+    element,
+    extensions: buildComposerExtensions({
+      pickerStore: createComposerPickerStore(),
+      getPlaceholder: () => "test",
+      onSubmit: { current: () => undefined },
+      slashProviderId: "claude",
+      getHasPastedImageBytes: () => null,
+      getIngestPastedComposerImages: () => null,
+    }),
+    content: { type: "doc", content: [{ type: "paragraph" }] },
+  });
+  try {
+    const sanitized = sanitizeMarkdownHtml(html);
+    if (sanitized === null)
+      throw new Error("sanitizeMarkdownHtml returned null");
+    const parser = ProseMirrorDOMParser.fromSchema(editor.state.schema);
+    const slice = normalizeSliceSoftBreaks(
+      parser.parseSlice(sanitized, { preserveWhitespace: false }),
+      editor.state.schema,
+    );
+    editor.view.dispatch(editor.state.tr.replaceSelection(slice));
+    return editor.getJSON();
+  } finally {
+    editor.destroy();
+    element.remove();
+  }
+}
+
+function orderedListStart(content: JsonContent): unknown {
+  const list = content.content?.find((node) => node.type === "orderedList");
+  if (list === undefined) throw new Error("expected an ordered list");
+  return list.attrs?.start;
+}
+
+function jsonWireContent(content: JsonContent): JsonContent {
+  return JSON.parse(JSON.stringify(content)) as JsonContent;
+}
+
+function orderedListWithOptionalStart(
+  start: number | null,
+  includeStart: boolean,
+): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "orderedList",
+        attrs: includeStart ? { start } : {},
+        content: [
+          {
+            type: "listItem",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "ordered item" }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+}
+
+function nestedOwnProtoText(): JsonContent {
+  return JSON.parse(
+    '{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"nested proto","attrs":{"nested":{"__proto__":{"value":"own"}}}}]}]}',
+  ) as JsonContent;
+}
+
+function orderedText(reverse: boolean): JsonContent {
+  const paragraphs: JsonContent[] = [
+    { type: "paragraph", content: [{ type: "text", text: "first" }] },
+    { type: "paragraph", content: [{ type: "text", text: "second" }] },
+  ];
+  return { type: "doc", content: reverse ? paragraphs.reverse() : paragraphs };
+}
+
 const ROW: Omit<
   Extract<DraftDocument, { readonly kind: "landing" }>,
   "kind" | "target"
@@ -117,6 +271,7 @@ interface LocalDraft {
   readonly selection: Caret;
   readonly lastTouchedAt: number;
   readonly generation: number;
+  readonly hostRevision?: number;
   readonly revision?: number;
   readonly resetEpoch?: number;
   readonly workspace?: unknown;
@@ -347,6 +502,77 @@ describe.each(STORES)("a caret move on a mirrored $name", (store) => {
 
 const [START_PAGE, CHAT, NEW_AGENT] = STORES;
 
+function setStoreContent(store: MirroredStore, content: JsonContent): void {
+  switch (store.document.kind) {
+    case "landing":
+      useLandingDraftStore
+        .getState()
+        .setDraftContent(DRAFT_ID, content, LISTED_CARET);
+      return;
+    case "chat-composer":
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(ADDRESS, content, LISTED_CARET);
+      return;
+    case "new-chat":
+      useNewConversationModalStore
+        .getState()
+        .setContent(ADDRESS.epicId, content);
+      return;
+    default:
+      throw new Error("expected a mirrored composer draft");
+  }
+}
+
+function markStoreContentSynced(store: MirroredStore): void {
+  const local = store.local();
+  if (local === undefined) throw new Error("expected a local draft");
+  const hostRevision = local.hostRevision ?? ROW.revision;
+  switch (store.document.kind) {
+    case "landing":
+      landingDraftRememberSynced(
+        DRAFT_ID,
+        hostRevision,
+        local.generation,
+        HOST_ID,
+      );
+      return;
+    case "chat-composer":
+      composerDraftRememberSynced(
+        DRAFT_ID,
+        hostRevision,
+        local.generation,
+        HOST_ID,
+      );
+      return;
+    case "new-chat":
+      newChatDraftRememberSynced(DRAFT_ID, hostRevision, local.generation);
+      return;
+    default:
+      throw new Error("expected a mirrored composer draft");
+  }
+}
+
+async function applyNewerHostCopy(
+  store: MirroredStore,
+  content: JsonContent,
+) {
+  const document = draftDocumentSchema.parse({
+    ...store.document,
+    revision: store.document.revision + 1,
+    lastTouchedAt: 9,
+    portable: {
+      ...store.document.portable,
+      content,
+      selection: REMOTE_CARET,
+    },
+  });
+  const host = mirror(() => Promise.resolve(document));
+  await host.listingApplied;
+  await host.session.flush([DRAFT_ID]);
+  return { document, host };
+}
+
 describe("same-content setDraftContent selection changes", () => {
   beforeEach(() => {
     installFreshIndexedDb();
@@ -357,16 +583,21 @@ describe("same-content setDraftContent selection changes", () => {
 
   it("stay selection-only for a mirrored start-page draft", async () => {
     await applyIncomingDraftDocument(START_PAGE.document);
-    const host = mirror(() => Promise.resolve(START_PAGE.document));
-    await host.listingApplied;
-
+    const localContent = optionalUndefinedText();
+    setStoreContent(START_PAGE, localContent);
+    markStoreContentSynced(START_PAGE);
+    const before = landingDraft();
+    if (before === undefined) throw new Error("expected a local landing draft");
     useLandingDraftStore
       .getState()
-      .setDraftContent(DRAFT_ID, ROW.portable.content, MOVED_CARET);
-    await host.session.flush([DRAFT_ID]);
+      .setDraftContent(DRAFT_ID, localContent, MOVED_CARET);
 
-    expect(landingDraft()?.selection).toEqual(MOVED_CARET);
-    expect(host.upserts).toEqual([]);
+    expect(landingDraft()).toMatchObject({
+      selection: MOVED_CARET,
+      generation: before.generation,
+      syncedGeneration: before.syncedGeneration,
+    });
+    expect(JSON.stringify(before.content)).toBe(JSON.stringify(localContent));
   });
 });
 
@@ -480,11 +711,19 @@ describe("restored landing drafts before their first host listing", () => {
     const host = mirror(() => listing.promise);
 
     useLandingDraftStore.getState().setDraftSelection(DRAFT_ID, MOVED_CARET);
+    const beforeListing = landingDraft();
+    expect(beforeListing).toMatchObject({
+      selection: MOVED_CARET,
+      lastTouchedAt: 1,
+    });
     listing.resolve({ ...START_PAGE.document, lastTouchedAt: 10 });
     await host.listingApplied;
     await host.session.flush([DRAFT_ID]);
 
-    expect(landingDraft()?.content).toEqual(typed("listed"));
+    expect(landingDraft()).toMatchObject({
+      content: typed("listed"),
+      lastTouchedAt: 10,
+    });
     expect(host.upserts).toEqual([]);
   });
 
@@ -516,11 +755,11 @@ describe("restored landing drafts before their first host listing", () => {
           settings: null,
           workspace: null,
           closed: false,
-          localContentEdit: true,
         },
       ],
       activeLandingDraftId: DRAFT_ID,
     });
+    expect(landingDraft()?.generation).toBe(0);
     bindLandingAdoptionHost(HOST_ID);
     const listing = Promise.withResolvers<DraftDocument>();
     const host = mirror(() => listing.promise);
@@ -571,8 +810,348 @@ describe.each([START_PAGE, CHAT, NEW_AGENT])(
         lastTouchedAt: 5_000_000_000_000,
       });
     });
+
+    it("applies a newer copy containing a wire-valid constructor attribute", async () => {
+      store.mount();
+      const content = constructorNullText();
+      const initial = draftDocumentSchema.parse({
+        ...store.document,
+        portable: { ...store.document.portable, content },
+      });
+      await applyIncomingDraftDocument(initial);
+      const host = mirror(() => Promise.resolve(initial));
+      await host.listingApplied;
+      store.moveCaret();
+
+      const newer = draftDocumentSchema.parse({
+        ...initial,
+        revision: initial.revision + 1,
+        lastTouchedAt: 9,
+        portable: { ...initial.portable, content: constructorNullText() },
+      });
+      await applyIncomingDraftDocument(newer);
+
+      expect(store.local()).toMatchObject({
+        content,
+        selection: store.movedTo,
+        hostRevision: initial.revision + 1,
+      });
+    });
+
+    it("keeps the caret when JSON omits a local undefined attribute", async () => {
+      store.mount();
+      await applyIncomingDraftDocument(store.document);
+      const localContent = optionalUndefinedText();
+      setStoreContent(store, localContent);
+      markStoreContentSynced(store);
+      store.moveCaret();
+      const before = store.local();
+      if (before === undefined) throw new Error("expected a local draft");
+
+      const hostDocument = draftDocumentSchema.parse({
+        ...store.document,
+        revision: store.document.revision + 1,
+        lastTouchedAt: 9,
+        portable: {
+          ...store.document.portable,
+          content: optionalAttributeHostText(),
+          selection: REMOTE_CARET,
+        },
+      });
+      const host = mirror(() => Promise.resolve(hostDocument));
+      await host.listingApplied;
+      await host.session.flush([DRAFT_ID]);
+
+      expect(store.local()).toMatchObject({
+        content: optionalAttributeHostText(),
+        selection: store.movedTo,
+        hostRevision: hostDocument.revision,
+        generation: before.generation,
+      });
+      expect(host.upserts).toEqual([]);
+    });
+
+    it("keeps the caret when an empty ordered-list start is JSON-normalized", async () => {
+      store.mount();
+      await applyIncomingDraftDocument(store.document);
+      const localContent = parseOrderedListHtml(
+        '<ol start=""><li><p>ordered item</p></li></ol>',
+      );
+      expect(orderedListStart(localContent)).toBeNaN();
+      setStoreContent(store, localContent);
+      markStoreContentSynced(store);
+      store.moveCaret();
+
+      const hostContent = jsonWireContent(localContent);
+      expect(orderedListStart(hostContent)).toBeNull();
+      const { document, host } = await applyNewerHostCopy(store, hostContent);
+
+      expect(store.local()).toMatchObject({
+        selection: store.movedTo,
+        hostRevision: document.revision,
+      });
+      expect(JSON.stringify(store.local()?.content)).toBe(
+        JSON.stringify(hostContent),
+      );
+      expect(host.upserts).toEqual([]);
+    });
+
+    it("applies a genuinely changed ordered-list start from the host", async () => {
+      store.mount();
+      await applyIncomingDraftDocument(store.document);
+      const localContent = parseOrderedListHtml(
+        '<ol start=""><li><p>ordered item</p></li></ol>',
+      );
+      const hostContent = parseOrderedListHtml(
+        '<ol start="4"><li><p>ordered item</p></li></ol>',
+      );
+      expect(orderedListStart(localContent)).toBeNaN();
+      expect(orderedListStart(hostContent)).toBe(4);
+      setStoreContent(store, localContent);
+      markStoreContentSynced(store);
+      store.moveCaret();
+
+      const { document } = await applyNewerHostCopy(store, hostContent);
+
+      expect(store.local()).toMatchObject({
+        content: hostContent,
+        selection: REMOTE_CARET,
+        hostRevision: document.revision,
+      });
+    });
+
+    it("distinguishes explicit null from an omitted ordered-list start", async () => {
+      store.mount();
+      await applyIncomingDraftDocument(store.document);
+      const explicitNull = orderedListWithOptionalStart(null, true);
+      const omittedStart = orderedListWithOptionalStart(null, false);
+      const localList = explicitNull.content?.[0];
+      const hostList = omittedStart.content?.[0];
+      expect(localList?.attrs).toHaveProperty("start", null);
+      expect(Object.hasOwn(hostList?.attrs ?? {}, "start")).toBe(false);
+      setStoreContent(store, explicitNull);
+      markStoreContentSynced(store);
+      store.moveCaret();
+
+      const { document } = await applyNewerHostCopy(store, omittedStart);
+
+      expect(store.local()).toMatchObject({
+        content: omittedStart,
+        selection: REMOTE_CARET,
+        hostRevision: document.revision,
+      });
+    });
+
+    it("uses array order when deciding whether content changed", async () => {
+      store.mount();
+      const initial = draftDocumentSchema.parse({
+        ...store.document,
+        portable: { ...store.document.portable, content: orderedText(false) },
+      });
+      await applyIncomingDraftDocument(initial);
+      store.moveCaret();
+
+      const changed = draftDocumentSchema.parse({
+        ...initial,
+        revision: initial.revision + 1,
+        lastTouchedAt: 9,
+        portable: {
+          ...initial.portable,
+          content: orderedText(true),
+          selection: REMOTE_CARET,
+        },
+      });
+      await applyIncomingDraftDocument(changed);
+
+      expect(store.local()).toMatchObject({
+        content: orderedText(true),
+        selection: REMOTE_CARET,
+        hostRevision: changed.revision,
+      });
+    });
+
+    it("compares a nested own __proto__ attribute on host copies", async () => {
+      store.mount();
+      const content = nestedOwnProtoText();
+      const initial = draftDocumentSchema.parse({
+        ...store.document,
+        portable: { ...store.document.portable, content },
+      });
+      await applyIncomingDraftDocument(initial);
+      store.moveCaret();
+      const newer = draftDocumentSchema.parse({
+        ...initial,
+        revision: initial.revision + 1,
+        lastTouchedAt: 9,
+        portable: {
+          ...initial.portable,
+          content: nestedOwnProtoText(),
+          selection: REMOTE_CARET,
+        },
+      });
+      await applyIncomingDraftDocument(newer);
+
+      expect(store.local()).toMatchObject({
+        content,
+        selection: store.movedTo,
+        hostRevision: newer.revision,
+      });
+    });
+
+    it("keeps a dirty local edit ahead of an ordinary changed host copy", async () => {
+      store.mount();
+      await applyIncomingDraftDocument(store.document);
+      store.edit();
+      const before = store.local();
+      if (before === undefined) throw new Error("expected a local edit");
+
+      const changed = draftDocumentSchema.parse({
+        ...store.document,
+        revision: store.document.revision + 1,
+        portable: {
+          ...store.document.portable,
+          content: typed("host changed"),
+          selection: REMOTE_CARET,
+        },
+      });
+      await applyIncomingDraftDocument(changed);
+
+      expect(store.local()).toMatchObject({
+        content: typed("edited"),
+        generation: before.generation,
+      });
+    });
   },
 );
+
+describe("revision-zero cloud copies on a mirrored landing draft", () => {
+  beforeEach(() => {
+    installFreshIndexedDb();
+    resetStores();
+  });
+
+  afterEach(resetStores);
+
+  it("keeps the same-owner frontier against a later stale listing", async () => {
+    const startPageDocument = START_PAGE.document;
+    if (startPageDocument.kind !== "landing") {
+      throw new Error("expected a landing document");
+    }
+    const landing = {
+      ...startPageDocument,
+      portable: { ...startPageDocument.portable, content: typed("listed") },
+    } satisfies Extract<DraftDocument, { readonly kind: "landing" }>;
+    let listed = landing;
+    const host = mirror(() => Promise.resolve(listed));
+    await host.listingApplied;
+    START_PAGE.moveCaret();
+
+    const cloudDocument = {
+      ...landing,
+      revision: 0,
+      origin: "replica",
+      lastTouchedAt: 2,
+      portable: { ...landing.portable, content: typed("listed") },
+    } satisfies Extract<DraftDocument, { readonly kind: "landing" }>;
+    const summary: CloudChatSummary = {
+      identity: {
+        taskId: "scp_CARETDRAFT000000000000000000",
+        chatId: DRAFT_ID,
+        ownerUserId: "owner-user",
+      },
+      ownerHostId: HOST_ID,
+      createdAt: 1,
+      visibility: "private",
+      title: null,
+      isTitleEditedByUser: false,
+      parentChatId: null,
+      isArchived: false,
+      runSettingsSummary: null,
+      metadataUpdatedAt: 1,
+      headSha256: "ab".repeat(32),
+      publishedAt: 1,
+      throughRecordSeq: 1,
+      isOwnedByViewer: true,
+    };
+    await ingestCloudDraftSummary({
+      hostId: "peer-host",
+      readIsCurrent: captureDraftMirrorApplyLifetime(),
+      summary,
+      document: cloudDocument,
+    });
+    listed = {
+      ...landing,
+      revision: landing.revision - 1,
+      portable: { ...landing.portable, content: typed("stale") },
+    };
+    await host.session.refresh();
+
+    expect(landingDraft()).toMatchObject({
+      content: typed("listed"),
+      selection: MOVED_CARET,
+      hostRevision: landing.revision,
+    });
+  });
+});
+
+describe("chat host batches with constructor attributes", () => {
+  beforeEach(() => {
+    installFreshIndexedDb();
+    resetStores();
+  });
+
+  afterEach(resetStores);
+
+  it("commits a preceding changed row and an equal caret row in one update", async () => {
+    const initial = draftDocumentSchema.parse({
+      ...CHAT.document,
+      portable: {
+        ...CHAT.document.portable,
+        content: constructorNullText(),
+      },
+    });
+    await applyIncomingDraftDocument(initial);
+    CHAT.moveCaret();
+    const changedTarget = { ...ADDRESS, chatId: "chat-batch-first" };
+    const changed = draftDocumentSchema.parse({
+      ...initial,
+      draftId: "batch-first",
+      revision: 1,
+      target: { ...changedTarget, blockId: null },
+      portable: { ...initial.portable, content: typed("changed row") },
+    });
+    const equalCopy = draftDocumentSchema.parse({
+      ...initial,
+      revision: initial.revision + 1,
+      lastTouchedAt: 9,
+      portable: { ...initial.portable, content: constructorNullText() },
+    });
+    let updates = 0;
+    const unsubscribe = useComposerDraftStore.subscribe(() => {
+      updates += 1;
+    });
+
+    try {
+      expect(applyComposerHostDocuments([changed, equalCopy])).toEqual([
+        chatDraftKey(changedTarget),
+        chatDraftKey(ADDRESS),
+      ]);
+    } finally {
+      unsubscribe();
+    }
+
+    expect(updates).toBe(1);
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(changedTarget)]
+        ?.content,
+    ).toEqual(typed("changed row"));
+    expect(chatDraft()).toMatchObject({
+      content: constructorNullText(),
+      selection: MOVED_CARET,
+      hostRevision: equalCopy.revision,
+    });
+  });
+});
 
 function workspaceWithReorderedFolderMetadata(
   reversed: boolean,
