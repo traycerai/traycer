@@ -2174,10 +2174,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   );
   const courierSkin = useCourierChatSkin(view.node.id);
   const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
-  const threadTile = useMemo(
-    () => ({ tabId: view.viewTabId, instanceId: view.node.instanceId }),
-    [view.node.instanceId, view.viewTabId],
-  );
   const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
   const viewToggleInset = useCourierDetailedViewToggleInset(
     view.node.id,
@@ -2956,7 +2952,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                 chatId={view.node.id}
                 sessionHostId={hostId}
                 hasMessages={hasMessages}
-                tile={threadTile}
               />
               {/* A flex CONTAINER (not just an item): ChatSessionMessagesSurface's
                * transcript root relies on `flex-1` from ITS immediate parent to

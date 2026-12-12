@@ -149,7 +149,8 @@ export function useCourierViewSwitchOffered(chatId: string): boolean {
  * Whether `CourierDetailedViewToggle` is drawn over this chat: where the switch
  * is offered and the chat holds messages, and always while it is in Detailed
  * view, which the pill is the way out of. Not in the tile the phone's header
- * is for, whose panel drawer holds the switch.
+ * is for, whose panel drawer holds the switch, nor over a thread, whose
+ * header row holds it.
  */
 export function useCourierDetailedViewToggleShown(
   chatId: string,
@@ -158,7 +159,44 @@ export function useCourierDetailedViewToggleShown(
   const offered = useCourierViewSwitchOffered(chatId);
   const detailed = useCourierDetailedView(chatId);
   const headerSwitches = useMobileHeaderChatId() === chatId;
-  return offered && (hasMessages || detailed) && !headerSwitches;
+  const threadHeader = useHasThreadHeader(chatId);
+  return (
+    offered && (hasMessages || detailed) && !headerSwitches && !threadHeader
+  );
+}
+
+/**
+ * Whether the chat is a thread its tile heads with `CourierThreadHeader`: one
+ * the open task holds with the bot it is a thread of. That header carries the
+ * chat's eye, so no eye floats over the chat.
+ */
+export function hasThreadHeader(
+  s: Pick<OpenEpicState, "chats">,
+  chatId: string,
+): boolean {
+  return (
+    Object.hasOwn(s.chats.byId, chatId) &&
+    s.chats.byId[chatId].threadOf !== undefined
+  );
+}
+
+export function useHasThreadHeader(chatId: string): boolean {
+  return useMaybeEpicStore((s) => hasThreadHeader(s, chatId), false);
+}
+
+/**
+ * Whether the thread's header row draws the eye: where the switch is offered
+ * and the thread holds messages, and always while it is in Detailed view. On
+ * a phone too, in the tile the header is for: the row is not over the
+ * person's bubbles, as a floating eye would be.
+ */
+export function useCourierThreadEyeShown(
+  chatId: string,
+  hasMessages: boolean,
+): boolean {
+  const offered = useCourierViewSwitchOffered(chatId);
+  const detailed = useCourierDetailedView(chatId);
+  return offered && (hasMessages || detailed);
 }
 
 /**
