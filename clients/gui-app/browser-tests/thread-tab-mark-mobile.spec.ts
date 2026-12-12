@@ -50,7 +50,7 @@ declare global {
 
 test.use({ viewport: PHONE, deviceScaleFactor: 1 });
 
-async function open(page: Page, query = ""): Promise<void> {
+async function open(page: Page, query: string): Promise<void> {
   await page.goto(`${fixture("thread-tab-mark-mobile")}${query}`);
   await page.waitForFunction(() => window.__threadMarkProbe?.ready === true);
   await expect(page.getByTestId("mobile-front-tab")).toBeVisible();
@@ -82,7 +82,7 @@ async function topOf(locator: Locator): Promise<number> {
 test("the open-tabs menu marks every thread tab, with the task's tabs and beside them", async ({
   page,
 }, testInfo) => {
-  await open(page);
+  await open(page, "");
   await page.getByTestId("mobile-front-tab").click();
   const menu = page.getByTestId("mobile-open-tabs");
   await expect(menu).toBeVisible();
@@ -121,7 +121,7 @@ for (const [tileId, title] of [...TASK_ROW_THREADS, ...BESIDE_THREADS]) {
   test(`the front tab's name wears the thread mark for ${title}`, async ({
     page,
   }, testInfo) => {
-    await open(page);
+    await open(page, "");
     await page.evaluate(
       (id) => window.__threadMarkProbe?.showFront(id),
       tileId,
@@ -136,7 +136,7 @@ for (const [tileId, title] of [...TASK_ROW_THREADS, ...BESIDE_THREADS]) {
 }
 
 test("the bot's own front tab keeps its mascot", async ({ page }, testInfo) => {
-  await open(page);
+  await open(page, "");
   await page.evaluate(() => window.__threadMarkProbe?.showFront("bot"));
   const front = page.getByTestId("mobile-front-tab");
   await expect(front).toContainText("Builder");
@@ -148,7 +148,7 @@ test("the bot's own front tab keeps its mascot", async ({ page }, testInfo) => {
 test("the phone header draws only the task panel button, no ⋯ menu", async ({
   page,
 }) => {
-  await open(page);
+  await open(page, "");
   await expect(page.getByRole("button", { name: "More" })).toHaveCount(0);
   const actions = page.getByTestId("phone-header-actions");
   await expect(actions.getByRole("button")).toHaveCount(1);
@@ -182,7 +182,7 @@ test("Add a bot in the drawer closes it and keeps the unused bot in front", asyn
 test("the drawer's Detailed view switch acts on the thread in front, closes the drawer and hands focus back", async ({
   page,
 }) => {
-  await open(page);
+  await open(page, "");
   await page.evaluate(() => window.__threadMarkProbe?.showFront("thread-live"));
   const panelButton = page.getByRole("button", {
     name: "Show what is in this task",

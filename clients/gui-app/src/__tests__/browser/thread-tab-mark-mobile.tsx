@@ -50,9 +50,10 @@ import "@/index.css";
  * the same chats. `window.__threadMarkProbe.showFront(id)` puts a tile in
  * front. `?newbot=1` adds one more bot, `new-bot`, that is unused: the
  * viewer's own bot this device added, its session loaded with nothing in it,
- * so "Add a bot" reuses its tab rather than opening another. `?form=row` names the front tile in the tile bar's own row
- * (`MobileCurrentTileBar`, as a narrow window with a menu bar and the second of
- * two panes draw it) instead of in the header.
+ * so "Add a bot" reuses its tab rather than opening another. `?form=row`
+ * names the front tile in the tile bar's own row (`MobileCurrentTileBar`, as
+ * a narrow window with a menu bar and the second of two panes draw it)
+ * instead of in the header.
  */
 
 interface ThreadMarkProbe {
@@ -98,7 +99,10 @@ function chat(
   };
 }
 
-const CHATS: ChatProjection[] = [
+const NEW_BOT = new URLSearchParams(window.location.search).has("newbot");
+const NEW_BOT_ID = "new-bot";
+
+const CHATS: ReadonlyArray<ChatProjection> = [
   chat("bot", "Builder", { chatKind: "bot" }),
   chat("thread-live", "Live thread", { chatKind: "thread", threadOf: "bot" }),
   chat("thread-archived", "Archived thread", {
@@ -123,6 +127,7 @@ const CHATS: ChatProjection[] = [
     userId: "env_team",
     hostId: "host-team",
   }),
+  ...(NEW_BOT ? [chat(NEW_BOT_ID, "New bot", { chatKind: "bot" })] : []),
 ];
 
 function chatTile(id: string, name: string): EpicCanvasTileRef {
@@ -147,7 +152,7 @@ const PUBLISHED: EpicCanvasTileRef = {
   instanceId: "thread-published-copy",
 };
 
-const TILES: EpicCanvasTileRef[] = [
+const TILES: ReadonlyArray<EpicCanvasTileRef> = [
   chatTile("bot", "Builder"),
   chatTile("thread-live", "Live thread"),
   chatTile("thread-archived", "Archived thread"),
@@ -155,14 +160,8 @@ const TILES: EpicCanvasTileRef[] = [
   chatTile("thread-legacy", "Legacy thread"),
   chatTile("bot-legacy", "Legacy bot"),
   PUBLISHED,
+  ...(NEW_BOT ? [chatTile(NEW_BOT_ID, "New bot")] : []),
 ];
-
-const NEW_BOT = new URLSearchParams(window.location.search).has("newbot");
-const NEW_BOT_ID = "new-bot";
-if (NEW_BOT) {
-  CHATS.push(chat(NEW_BOT_ID, "New bot", { chatKind: "bot" }));
-  TILES.push(chatTile(NEW_BOT_ID, "New bot"));
-}
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
