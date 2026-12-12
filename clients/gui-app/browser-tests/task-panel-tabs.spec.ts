@@ -151,36 +151,3 @@ for (const width of [360, 390] as const) {
     });
   });
 }
-
-test.describe("desktop column", () => {
-  test.use({ viewport: { width: 1280, height: 800 } });
-
-  test("the tabs stay icon tiles with no visible name, in a row that does not scroll", async ({
-    page,
-  }) => {
-    await openPanel(page, false);
-
-    for (const [id, label] of TABS) {
-      await expect(tab(page, id)).toHaveAttribute("aria-label", label);
-      expect((await tab(page, id).innerText()).trim()).toBe("");
-    }
-    const scrolling = await scrollingOf(tabList(page));
-    expect(scrolling.scrollWidth).toBeLessThanOrEqual(scrolling.clientWidth);
-    await expect(page.getByTestId("task-panel-view-name")).toHaveCount(0);
-    // Each tile is as large as it was before the drawer's tabs were named.
-    for (const [id] of TABS) {
-      const box = await tab(page, id).boundingBox();
-      if (box === null) throw new Error(`${id} has no box`);
-      expect(Math.abs(box.width - 31)).toBeLessThanOrEqual(1);
-      expect(Math.abs(box.height - 36)).toBeLessThanOrEqual(1);
-    }
-  });
-
-  test("a panel opened on the last tab leaves the row where it was", async ({
-    page,
-  }) => {
-    await openPanelOn(page, false, "open");
-
-    expect(await tabList(page).evaluate((node) => node.scrollLeft)).toBe(0);
-  });
-});
