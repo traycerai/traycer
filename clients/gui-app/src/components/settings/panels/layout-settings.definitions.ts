@@ -134,8 +134,8 @@ export const LAYOUT = defineSettingsSection("layout", {
     ],
   },
   /**
-   * How tabs fit a top strip. Settings-store state rather than arrangement,
-   * drawn by `TabOverflowRow` on both hosts.
+   * How tabs fit a top strip: the arrangement's `taskTabLayout`, drawn by
+   * `TabOverflowRow` on both hosts.
    */
   taskTabLayout: {
     kind: "row",

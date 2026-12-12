@@ -21,7 +21,7 @@ export const HOME_TAB_REGION: LayoutRegion<"homeTab"> = {
   name: "Home tab",
   surface: "topBar",
   icon: House,
-  where: "Tab strip - left of the tabs",
+  where: "When no task is open",
   whereByHost: null,
   hint: null,
   keywords: ["home", "start", "page", "tab"],

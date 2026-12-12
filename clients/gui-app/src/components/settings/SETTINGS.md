@@ -2433,7 +2433,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     The installed mobile app withholds every desktop-layout row; a narrow browser tab keeps them with "Applies on wider windows.".
     The Tabs card was called "Top bar"; its id is still `topBar`, and search still finds it by "top bar" and "title bar".
     Wherever a label names the place, it is the tab strip: a reading's `Position` of Status bar or Tab strip, and "Tab strip, left" in the index.
-    No strip draws Home, so its row says "When no task is open": Shown decides where closing the last task lands, whether the Home command opens Home, and what shows with no task open.
+    Only the top strip draws Home, left of the tabs, so its row says "When no task is open", true at every placement: Shown decides where closing the last task lands, whether the Home command opens Home, and what shows with no task open.
   - **Composer, Chat and Sidebar details.**
     The phone layout's toolbar lists are what it draws, unordered: Attach on the left, Model (Reasoning control; Style applies on wider windows) and the Microphone on the right; a list with no member is not drawn.
     Model's Style and Reasoning control say they matter only for models with several effort levels.

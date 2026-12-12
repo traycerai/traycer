@@ -27,8 +27,7 @@ import { isMobileFooterRowAvailable } from "@/lib/settings/settings-availability
  * call the same shell predicates, so search never offers a row the form
  * withholds.
  *
- * Declaration order is the order on screen. Under Placement, Tab overflow
- * comes first because the tabs ship at the top, where it is the live one.
+ * Declaration order is the order on screen.
  */
 
 export type AreaRowId =

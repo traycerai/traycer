@@ -96,9 +96,9 @@ export function regionFacts(region: RegionId): RegionFacts {
  * per bar in the registry covers all four answers and the side is never
  * written down twice.
  *
- * While the tabs are a vertical strip there is no header: Home sits above the
- * tabs, and a header-hosted reading sits in the strip's foot, where the stored
- * `left` / `right` read as start and end in the stack.
+ * While the tabs are a vertical strip there is no header: a header-hosted
+ * reading sits in the strip's foot, where the stored `left` / `right` read as
+ * start and end in the stack.
  */
 export function regionWhere(
   region: RegionId,
@@ -106,7 +106,6 @@ export function regionWhere(
 ): string {
   const facts = regionFacts(region);
   const vertical = sideTabStripEdge(arrangement.tabStripPlacement) !== null;
-  if (region === "homeTab" && vertical) return "Tab strip - above the tabs";
   const barRegion = asBarRegionId(region);
   if (facts.whereByHost === null || barRegion === null) {
     return facts.where;

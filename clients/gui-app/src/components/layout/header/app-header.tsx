@@ -144,12 +144,14 @@ function DesktopAppHeader(props: AppHeaderProps): ReactNode {
  * moved up here shrink before they do. Below md there is no floor: Windows and
  * Linux keep this header in a zoomed window that narrow, where the menu, the
  * arrows and the header's own controls already fill the row, and a floor would
- * push those controls under the native window buttons.
+ * push those controls under the native window buttons. There the box clips the
+ * strip's overflow and + instead of drawing them under the controls beside it,
+ * where a click on them would reach those controls.
  */
 function tabStripBoxClass(showTabStrip: boolean, draggable: boolean): string {
   return cn(
     "relative z-10 flex min-w-0 flex-1 items-center",
-    showTabStrip && "md:min-w-[30%]",
+    showTabStrip && "max-md:overflow-x-clip md:min-w-[30%]",
     draggable && "[-webkit-app-region:drag]",
   );
 }
