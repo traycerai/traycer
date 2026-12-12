@@ -607,6 +607,7 @@ export const ChatTimeline = memo(function ChatTimeline({
                 open={item.open}
                 onToggle={oldHistory.onToggleFold}
                 easeIn={oldHistory.foldEasingIn}
+                messageCount={item.messageCount}
               />
             )}
           </>

@@ -27,7 +27,7 @@ afterEach(() => {
 function foldEases(): boolean {
   return screen
     .getByTestId("old-history-fold")
-    .className.includes("transition-[grid-template-rows,opacity]");
+    .className.includes("transition-opacity");
 }
 
 const EASE_MS = 300;

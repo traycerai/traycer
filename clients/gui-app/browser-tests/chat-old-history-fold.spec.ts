@@ -103,7 +103,33 @@ test("once its host records the cut, the old conversation folds into one block a
   expect(await distanceFromEnd(page)).toBeLessThanOrEqual(2);
 });
 
-test("the fold eases in rather than appearing at once", async ({ page }) => {
+/** Records the fold's height every frame from before it arrives. */
+async function sampleFoldHeights(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const heights: number[] = [];
+    Reflect.set(window, "__foldHeights", heights);
+    const tick = (): void => {
+      const node = document.querySelector('[data-testid="old-history-fold"]');
+      if (node !== null) heights.push(node.getBoundingClientRect().height);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+async function foldHeights(page: Page): Promise<readonly number[]> {
+  return page.evaluate(() => {
+    const heights: unknown = Reflect.get(window, "__foldHeights");
+    return Array.isArray(heights)
+      ? heights.filter((height): height is number => typeof height === "number")
+      : [];
+  });
+}
+
+test("the fold fades in, and stands at its full height from its first frame", async ({
+  page,
+}) => {
+  await sampleFoldHeights(page);
   await openFixture(page, 0);
 
   await setOldHistory(page, "folded");
@@ -117,8 +143,38 @@ test("the fold eases in rather than appearing at once", async ({ page }) => {
     };
   });
   expect(transition.properties).toContain("opacity");
-  expect(transition.properties).toContain("grid-template-rows");
+  expect(transition.properties).not.toContain("grid-template-rows");
   expect(transition.duration).not.toBe("0s");
+  await foldHasSettled(page);
+  await nextFrames(page, 3);
+  const heights = await foldHeights(page);
+  const first = heights.at(0);
+  const rest = heights.at(-1);
+  if (first === undefined || rest === undefined) {
+    throw new Error("the fold was never sampled");
+  }
+  expect(rest).toBeGreaterThan(20);
+  expect(Math.abs(first - rest)).toBeLessThanOrEqual(0.5);
+  for (const height of heights) {
+    expect(Math.abs(height - rest)).toBeLessThanOrEqual(0.5);
+  }
+});
+
+test("with reduced motion the fold is simply there, with no transition", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openFixture(page, 0);
+
+  await setOldHistory(page, "folded");
+
+  await expect(fold(page)).toHaveCount(1);
+  const motion = await fold(page).evaluate((node) => ({
+    duration: getComputedStyle(node).transitionDuration,
+    running: node.getAnimations().length,
+  }));
+  expect(motion.duration).toBe("0s");
+  expect(motion.running).toBe(0);
 });
 
 test("pressing the fold opens the old answers and pressing it again closes them", async ({
@@ -563,3 +619,94 @@ test.describe("on a phone", () => {
     await expect(oldAnswer(page).first()).toBeVisible();
   });
 });
+
+const REPLY_ROW = '[data-message-id="assistant:turn-81"]';
+
+/**
+ * The list re-seats its rows when it comes to rest, and its scroll node carries
+ * this attribute while a re-seat waits for that.
+ */
+const REST_WAIT_ATTRIBUTE = "data-row-slice-rest-wait";
+
+async function waitForListAtRest(page: Page): Promise<void> {
+  await nextFrames(page, 2);
+  await page.waitForFunction(
+    ({ selector, attribute }) =>
+      document.querySelector(selector)?.hasAttribute(attribute) === false,
+    { selector: SCROLLER, attribute: REST_WAIT_ATTRIBUTE },
+  );
+  await nextFrames(page, 2);
+}
+
+for (const [label, viewport] of [
+  ["desktop", { width: 1100, height: 760 }],
+  ["phone 390", { width: 390, height: 780 }],
+] as const) {
+  test.describe(`the divider, ${label}`, () => {
+    test.use({ viewport });
+
+    test("sits in the centre of the reading column, its rules out to the column's edges", async ({
+      page,
+    }) => {
+      await openFixture(page, 3);
+      await setOldHistory(page, "folded");
+      await expect(fold(page)).toHaveCount(1);
+      await foldHasSettled(page);
+      await waitForListAtRest(page);
+
+      const geometry = await page.evaluate(
+        ({ row, selector }) => {
+          const reply = document.querySelector(row);
+          const divider = document.querySelector(selector);
+          const button = divider?.querySelector("button");
+          if (reply === null || !divider || !button) {
+            throw new Error("the reply row or the divider is missing");
+          }
+          const column = reply.getBoundingClientRect();
+          // The column's content box: the row has 1rem of padding a side.
+          const left = column.left + 16;
+          const right = column.right - 16;
+          const rules = [...divider.querySelectorAll("[aria-hidden='true']")]
+            .filter((node) => node.classList.contains("h-px"))
+            .map((node) => node.getBoundingClientRect());
+          const box = button.getBoundingClientRect();
+          return {
+            columnCentre: (left + right) / 2,
+            buttonCentre: box.left + box.width / 2,
+            ruleStart: Math.min(...rules.map((rule) => rule.left)),
+            ruleEnd: Math.max(...rules.map((rule) => rule.right)),
+            left,
+            right,
+            rules: rules.length,
+          };
+        },
+        { row: REPLY_ROW, selector: '[data-testid="old-history-fold"]' },
+      );
+
+      expect(geometry.rules).toBe(2);
+      expect(
+        Math.abs(geometry.buttonCentre - geometry.columnCentre),
+      ).toBeLessThanOrEqual(1);
+      expect(Math.abs(geometry.ruleStart - geometry.left)).toBeLessThanOrEqual(
+        1,
+      );
+      expect(Math.abs(geometry.ruleEnd - geometry.right)).toBeLessThanOrEqual(
+        1,
+      );
+    });
+
+    test("is a button named for the earlier conversation and its 80 messages", async ({
+      page,
+    }) => {
+      await openFixture(page, 3);
+      await setOldHistory(page, "folded");
+
+      await expect(
+        page.getByRole("button", {
+          name: "Earlier conversation, 80 messages",
+          exact: true,
+        }),
+      ).toBeVisible();
+    });
+  });
+}
