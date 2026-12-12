@@ -52,6 +52,7 @@ import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import type { OpenTileIntoTargetGroupArgs } from "@/lib/commands/actions/open-into-target";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
 import type { RetainingChatServingWitness } from "@/lib/chats/pool-chat-serving-witness";
 import {
@@ -135,19 +136,19 @@ const effectiveHostIdMock = vi.hoisted<{ current: string | null }>(() => ({
 // Overridable per test so a sole-task-host scenario can supply a projection
 // whose chats all name one host; defaults to `FAKE_PROJECTION`
 // once that is declared below.
+type ActiveEpicProjectionFixture = EpicProjectedSlices &
+  Pick<OpenEpicState, "chatMigration"> &
+  Partial<
+    Pick<
+      OpenEpicState,
+      | "chatRecordListAuthoritative"
+      | "chatRecordListFailed"
+      | "chatPublicationRedirectRevision"
+      | "chatPublicationRedirectRevisionSupported"
+    >
+  >;
 const activeEpicProjectionMock = vi.hoisted<{
-  current:
-    | (EpicProjectedSlices &
-        Partial<
-          Pick<
-            OpenEpicState,
-            | "chatRecordListAuthoritative"
-            | "chatRecordListFailed"
-            | "chatPublicationRedirectRevision"
-            | "chatPublicationRedirectRevisionSupported"
-          >
-        >)
-    | null;
+  current: ActiveEpicProjectionFixture | null;
 }>(() => ({ current: null }));
 const browserItemsMock = vi.hoisted<{
   current: ReadonlyArray<BrowserSessionInfo>;
@@ -374,8 +375,12 @@ function teamComputerOption(hostId: string, name: string): HostScopeOption {
   });
 }
 
-const FAKE_PROJECTION: EpicProjectedSlices = {
+const EMPTY_PROJECTION: ActiveEpicProjectionFixture = {
   ...EMPTY_PROJECTED_SLICES,
+  chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+};
+const FAKE_PROJECTION: ActiveEpicProjectionFixture = {
+  ...EMPTY_PROJECTION,
   chats: {
     allIds: ["c1", "c2", "c3", "c:colon"],
     byId: {
@@ -413,9 +418,9 @@ const FAKE_PROJECTION: EpicProjectedSlices = {
 activeEpicProjectionMock.current = FAKE_PROJECTION;
 
 /** A projection whose chats all name the same one host. */
-function soleHostProjection(hostId: string): EpicProjectedSlices {
+function soleHostProjection(hostId: string): ActiveEpicProjectionFixture {
   return {
-    ...EMPTY_PROJECTED_SLICES,
+    ...EMPTY_PROJECTION,
     chats: {
       allIds: ["only-chat"],
       byId: { "only-chat": chat("only-chat", "Only chat", hostId, null) },
@@ -1095,7 +1100,7 @@ describe("Agents opener sub-page", () => {
 
   it("names an untitled chat of the task by its kind", () => {
     activeEpicProjectionMock.current = {
-      ...EMPTY_PROJECTED_SLICES,
+      ...EMPTY_PROJECTION,
       chats: {
         allIds: ["u-bot", "u-thread", "u-agent", "titled"],
         byId: {
@@ -2227,7 +2232,7 @@ describe("Terminals opener sub-page", () => {
       ).toBe(true);
 
       // Zero task hosts (an empty projection) falls back the same way.
-      activeEpicProjectionMock.current = EMPTY_PROJECTED_SLICES;
+      activeEpicProjectionMock.current = EMPTY_PROJECTION;
       const emptyItems = renderItems(useTerminalsOpenerItems);
       const emptyNewTerminal = emptyItems[0];
       if (emptyNewTerminal.subpage === null) {
