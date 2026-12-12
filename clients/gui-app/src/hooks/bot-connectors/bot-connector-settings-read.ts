@@ -1,3 +1,4 @@
+import { useCallback, useSyncExternalStore } from "react";
 import type {
   BotConnectorSettingsAnswer,
   BotConnectorSettingsFailure,
@@ -37,6 +38,7 @@ export function retryBotConnectorRead(
 /** Answers every call as signed out; what a read holds while no client exists. */
 const SIGNED_OUT_CLIENT: BotConnectorSettingsClient = {
   signIn: () => null,
+  subscribe: () => () => undefined,
   send: () => Promise.resolve({ kind: "unauthorized" }),
 };
 
@@ -59,6 +61,12 @@ export function useBotConnectorViewer(): BotConnectorViewer {
   const signedIn = useAuthStore((state) => state.status === "signed-in");
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const live = client ?? SIGNED_OUT_CLIENT;
+  // Draws again on every move of the client's own sign-in, including a
+  // sign-out and sign-in the store's values do not show.
+  useSyncExternalStore(
+    useCallback((listener: () => void) => live.subscribe(listener), [live]),
+    () => signInMark(live.signIn()),
+  );
   const signIn = live.signIn();
   const agreed =
     signedIn && signIn !== null && signIn.identity === userId ? signIn : null;
@@ -68,6 +76,13 @@ export function useBotConnectorViewer(): BotConnectorViewer {
     signIn: agreed,
     ready: client !== null && agreed !== null,
   };
+}
+
+/** A sign-in as a value React can compare between draws. */
+function signInMark(signIn: BotConnectorSignIn | null): string | null {
+  return signIn === null
+    ? null
+    : JSON.stringify([signIn.identity, signIn.session, signIn.credential]);
 }
 
 /** The `ok` answer of a call, narrowed to the op it was for. */

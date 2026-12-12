@@ -25,6 +25,8 @@ export interface BotConnectorSignIn {
 export interface BotConnectorSettingsClient {
   /** The sign-in a call would go out under now; null while signed out. */
   signIn(): BotConnectorSignIn | null;
+  /** Calls `listener` whenever `signIn()` may answer differently. */
+  subscribe(listener: () => void): () => void;
   /**
    * Sends `request` under `origin`: answers `unauthorized` without sending
    * unless the sign-in is still exactly that one when the call goes out.
@@ -74,6 +76,7 @@ export const BotConnectorSettingsClientContext =
  */
 class SessionBotConnectorSettingsClient implements BotConnectorSettingsClient {
   readonly #auth: AuthService;
+  readonly #listeners = new Set<() => void>();
   #identity: string | null;
   #session = 0;
 
@@ -81,11 +84,26 @@ class SessionBotConnectorSettingsClient implements BotConnectorSettingsClient {
     this.#auth = auth;
     this.#identity = auth.currentAuthEra().identity;
     // Lives as long as the auth service, which holds the only reference.
-    auth.getRequestContextProvider().onChange((_context, era) => {
-      if (era.identity === this.#identity) return;
-      this.#identity = era.identity;
-      this.#session += 1;
+    const provider = auth.getRequestContextProvider();
+    provider.onChange((_context, era) => {
+      if (era.identity !== this.#identity) {
+        this.#identity = era.identity;
+        this.#session += 1;
+      }
+      this.#notify();
     });
+    provider.onBearerRotated(() => this.#notify());
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  #notify(): void {
+    for (const listener of [...this.#listeners]) listener();
   }
 
   signIn(): BotConnectorSignIn | null {

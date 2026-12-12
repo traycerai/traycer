@@ -25,6 +25,7 @@ import {
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { useBotAvatarPublish } from "@/hooks/bot-connectors/bot-avatar-sync";
 import { useBotAudienceQuery } from "@/hooks/bot-connectors/use-bot-audience-query";
 import { useBotChannelsQuery } from "@/hooks/bot-connectors/use-bot-channels-query";
 import { useSlackChannelBindingsQuery } from "@/hooks/bot-connectors/use-slack-channel-bindings-query";
@@ -44,6 +45,7 @@ import {
   triggersOfSelection,
   type SlackChannelSelection,
 } from "@/components/task-bots/bot-channels/slack-channel-model";
+import type { MascotLook } from "@/lib/task-bots/mascot-mark";
 
 /** One field's write on the bot settings Save; answers whether it landed. */
 export interface BotSettingsFieldWrite {
@@ -138,6 +140,10 @@ export interface BotChannelsForm {
    * would drop it); Save stays off until it is fixed or the read recovers.
    */
   readonly saveBlocked: boolean;
+  /** Sends the saved mascot once a Connect has landed. */
+  readonly connectedAvatar: () => void;
+  /** Sends a newly saved mascot, while the bot is connected to a platform. */
+  readonly appearanceSaved: (look: MascotLook) => void;
 }
 
 const HANDLE_FIELD = "Handle";
@@ -166,9 +172,12 @@ function emptyDraft(stamp: string, client: BotConnectorSettingsClient): Draft {
 export function useBotChannelsForm(args: {
   readonly bot: ConnectorBotKey;
   readonly botName: string;
+  /** The bot's mascot as saved, which a Connect sends to the platform. */
+  readonly look: MascotLook;
   readonly canEdit: boolean;
 }): BotChannelsForm {
   const { bot } = args;
+  const publishAvatar = useBotAvatarPublish(bot);
   const viewer = useBotConnectorViewer();
   const canEdit = mayEdit(args.canEdit, viewer);
   const queryClient = useQueryClient();
@@ -284,6 +293,10 @@ export function useBotChannelsForm(args: {
       update((current) => ({ ...current, audienceEdit })),
     writes,
     saveBlocked: unread || hasInvalidPick(handle.rename, rows),
+    connectedAvatar: () => publishAvatar(args.look),
+    appearanceSaved: (look) => {
+      if (slack !== null && slack.enabled) publishAvatar(look);
+    },
   };
 }
 

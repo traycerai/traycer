@@ -20,6 +20,11 @@ import {
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import type {
+  BotAvatarPublisher,
+  BotAvatarStep,
+  StagedBotPicture,
+} from "@/hooks/bot-connectors/bot-avatar-sync";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -113,10 +118,18 @@ interface ServerState {
 let signInSession = 0;
 let liveIdentity: string | null = null;
 
+/** Every client's listeners: any of them may be asked about a moved sign-in. */
+const signInListeners = new Set<() => void>();
+
+function notifySignInMoved(): void {
+  for (const listener of [...signInListeners]) listener();
+}
+
 function moveIdentity(next: string | null): void {
   if (liveIdentity === next) return;
   liveIdentity = next;
   signInSession += 1;
+  notifySignInMoved();
 }
 
 /**
@@ -129,9 +142,35 @@ class FakeClient implements BotConnectorSettingsClient {
   readonly #respond: (
     request: BotConnectorSettingsRequest,
   ) => Promise<BotConnectorSettingsResult>;
-  credential = 0;
+  #credential = 0;
+  #identityOverride: string | null = null;
+
+  /** The token the client holds; a new one is the same sign-in, refreshed. */
+  get credential(): number {
+    return this.#credential;
+  }
+
+  set credential(next: number) {
+    this.#credential = next;
+    notifySignInMoved();
+  }
+
   /** The identity the client lives under, when it is not the store's. */
-  identityOverride: string | null = null;
+  get identityOverride(): string | null {
+    return this.#identityOverride;
+  }
+
+  set identityOverride(next: string | null) {
+    this.#identityOverride = next;
+    notifySignInMoved();
+  }
+
+  subscribe(listener: () => void): () => void {
+    signInListeners.add(listener);
+    return () => {
+      signInListeners.delete(listener);
+    };
+  }
 
   constructor(
     respond: (
@@ -327,7 +366,9 @@ export function createServer(init: Partial<ServerState>): Server {
     client,
     newClient: () => new FakeClient(respond),
     moveClientIdentity: (identity) => {
-      client.identityOverride = identity;
+      act(() => {
+        client.identityOverride = identity;
+      });
     },
   };
 }
@@ -337,6 +378,8 @@ export function opsOf(server: Server, op: BotConnectorSettingsRequest["op"]) {
 }
 
 export interface HarnessOptions {
+  /** The avatar wire the section publishes through; null sends nothing. */
+  readonly publisher: BotAvatarPublisher | null;
   readonly bot: ConnectorBotKey;
   readonly botName: string;
   readonly canEdit: boolean;
@@ -373,6 +416,7 @@ export function mount(server: Server, options: HarnessOptions): Mounted {
 }
 
 export const EDITABLE: HarnessOptions = {
+  publisher: null,
   bot: BOT,
   botName: "Triage Bot",
   canEdit: true,
@@ -425,8 +469,8 @@ export function isChecked(element: HTMLElement): boolean {
 }
 
 export function signIn(userId: string): void {
-  moveIdentity(userId);
   act(() => {
+    moveIdentity(userId);
     useAuthStore.setState({
       status: "signed-in",
       profile: { userId, userName: userId, email: `${userId}@example.com` },
@@ -437,6 +481,58 @@ export function signIn(userId: string): void {
 }
 
 export function signOut(): void {
-  moveIdentity(null);
-  useAuthStore.setState(useAuthStore.getInitialState(), true);
+  act(() => {
+    moveIdentity(null);
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+}
+
+/** An avatar wire that records its calls, and answers them as scripted. */
+interface RecordingPublisher {
+  readonly publisher: BotAvatarPublisher;
+  readonly stages: Array<{
+    readonly bot: ConnectorBotKey;
+    readonly png: Uint8Array;
+  }>;
+  readonly commits: Array<{
+    readonly bot: ConnectorBotKey;
+    readonly staged: StagedBotPicture;
+  }>;
+  /** The next stage calls' answers, in turn; past them a stage is done. */
+  readonly stageScript: Array<() => Promise<BotAvatarStep<StagedBotPicture>>>;
+  /** The next commit calls' answers, in turn; past them a commit is done. */
+  readonly commitScript: Array<() => Promise<BotAvatarStep<null>>>;
+}
+
+/** What a stage answers once it is done: a new picture and revision each time. */
+export function stagedPicture(call: number): StagedBotPicture {
+  return {
+    pictureId: `picture-${String(call)}`,
+    expectedUpdatedAt: `revision-${String(call)}`,
+  };
+}
+
+export function createPublisher(): RecordingPublisher {
+  const stages: RecordingPublisher["stages"] = [];
+  const commits: RecordingPublisher["commits"] = [];
+  const stageScript: RecordingPublisher["stageScript"] = [];
+  const commitScript: RecordingPublisher["commitScript"] = [];
+  const publisher: BotAvatarPublisher = {
+    stage: (upload) => {
+      stages.push({ bot: upload.bot, png: upload.png });
+      const next = stageScript.shift();
+      if (next !== undefined) return next();
+      return Promise.resolve({
+        kind: "done",
+        value: stagedPicture(stages.length),
+      });
+    },
+    commit: (request) => {
+      commits.push({ bot: request.bot, staged: request.staged });
+      const next = commitScript.shift();
+      if (next !== undefined) return next();
+      return Promise.resolve({ kind: "done", value: null });
+    },
+  };
+  return { publisher, stages, commits, stageScript, commitScript };
 }

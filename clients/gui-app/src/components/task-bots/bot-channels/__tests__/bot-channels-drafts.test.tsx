@@ -1119,3 +1119,34 @@ describe("the channel options read", () => {
     expect(secondPagesAsked(server)).toBe(1);
   });
 });
+
+describe("a sign-in that moves without the store showing it", () => {
+  it("drops the draft and reads again when the same person signs out and in within one batch", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [MENTION_ONLY],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    await screen.findByText("general");
+    await user.click(nth(checkboxes("Every message"), 0));
+    expect(pendingFields()).toBe("Channels");
+    const channelsBefore = opsOf(server, "channels.list").length;
+    const bindingsBefore = opsOf(server, "bindings.list").length;
+    act(() => {
+      signOut();
+      signIn("user-1");
+    });
+
+    await waitFor(() => {
+      expect(opsOf(server, "channels.list")).toHaveLength(channelsBefore + 1);
+    });
+    await waitFor(() => {
+      expect(opsOf(server, "bindings.list")).toHaveLength(bindingsBefore + 1);
+    });
+    await screen.findByText("general");
+    expect(pendingFields()).toBe("");
+    expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(false);
+  });
+});

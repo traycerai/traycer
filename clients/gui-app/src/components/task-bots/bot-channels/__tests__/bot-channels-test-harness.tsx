@@ -10,6 +10,11 @@ import {
   type BotSettingsFieldWrite,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import { BotAvatarPublisherContext } from "@/hooks/bot-connectors/bot-avatar-sync";
+import {
+  AMBER_LOOK,
+  BLUE_LOOK,
+} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
 
 /** Runs each write in order; answers what landed, as `Field:true,Other:false`. */
 async function saveAll(
@@ -34,6 +39,7 @@ function Harness(props: HarnessOptions): ReactNode {
   const form = useBotChannelsForm({
     bot: props.bot,
     botName: props.botName,
+    look: BLUE_LOOK,
     canEdit: props.canEdit,
   });
   const read = readOf(form.channels);
@@ -47,6 +53,22 @@ function Harness(props: HarnessOptions): ReactNode {
         aria-label="Pending writes"
         data-fields={form.writes.map((write) => write.field).join(",")}
       />
+      <button
+        type="button"
+        onClick={() => {
+          form.appearanceSaved(BLUE_LOOK);
+        }}
+      >
+        Mascot saved: blue
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          form.appearanceSaved(AMBER_LOOK);
+        }}
+      >
+        Mascot saved: amber
+      </button>
       <button
         type="button"
         disabled={form.saveBlocked}
@@ -69,7 +91,9 @@ export function HarnessTree(props: {
   return (
     <QueryClientProvider client={props.queryClient}>
       <BotConnectorSettingsClientContext value={props.server.client}>
-        <Harness {...props.options} />
+        <BotAvatarPublisherContext value={props.options.publisher}>
+          <Harness {...props.options} />
+        </BotAvatarPublisherContext>
       </BotConnectorSettingsClientContext>
     </QueryClientProvider>
   );
