@@ -5,6 +5,7 @@ import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   appendMentionToDraftContent,
+  draftEndSelection,
   messageBotTargets,
   taskChatMentionNode,
 } from "../message-bot-about-chat";
@@ -72,18 +73,18 @@ describe("messageBotTargets", () => {
   });
 
   it("makes a thread's bot the target of a worker under that thread", () => {
-    const thread = chat("thread-a", "Alpha thread", {
+    const thread = chat("thread-b", "Beta thread", {
       chatKind: "thread",
-      threadOf: "bot-a",
+      threadOf: "bot-b",
       createdAt: 4,
     });
     const underThread = chat("worker-t", "Thread worker", {
-      parentId: "thread-a",
+      parentId: "thread-b",
       createdAt: 5,
     });
     expect(
       targetIds([ALPHA, BETA, thread, underThread], "worker-t", ANYONE),
-    ).toEqual({ primary: "bot-a", others: ["bot-b"] });
+    ).toEqual({ primary: "bot-b", others: ["bot-a"] });
   });
 
   it("falls back to the first bot in the order added when the owning bot is archived", () => {
@@ -244,5 +245,48 @@ describe("taskChatMentionNode", () => {
 
   it("is null for a chat the task does not hold", () => {
     expect(taskChatMentionNode(state, EPIC_ID, "missing")).toBeNull();
+  });
+});
+
+describe("draftEndSelection", () => {
+  // Editor positions: each block opens and closes (2), a chip takes 1, text
+  // takes its length. The caret sits inside the last paragraph, before its end.
+  it("puts the caret inside the one paragraph of an empty doc", () => {
+    expect(draftEndSelection(doc(paragraph()))).toEqual({ from: 1, to: 1 });
+  });
+
+  it("is after the chip and the space written by the button", () => {
+    expect(draftEndSelection(doc(paragraph(MENTION, SPACE)))).toEqual({
+      from: 3,
+      to: 3,
+    });
+  });
+
+  it("counts typed text before the chip", () => {
+    expect(
+      draftEndSelection(
+        doc(paragraph(text("Please look at"), SPACE, MENTION, SPACE)),
+      ),
+    ).toEqual({ from: 14 + 1 + 1 + 1 + 1, to: 14 + 1 + 1 + 1 + 1 });
+  });
+
+  it("counts a quote written before the last paragraph", () => {
+    const quote: JsonContent = {
+      type: "blockquote",
+      content: [paragraph(text("quoted"))],
+    };
+    // quote: 2 + paragraph (2 + 6) = 10; paragraph: chip, space, then its end.
+    expect(draftEndSelection(doc(quote, paragraph(MENTION, SPACE)))).toEqual({
+      from: 10 + 3,
+      to: 10 + 3,
+    });
+  });
+
+  it("counts an empty paragraph in the middle as two positions", () => {
+    expect(
+      draftEndSelection(
+        doc(paragraph(text("a")), paragraph(), paragraph(MENTION, SPACE)),
+      ),
+    ).toEqual({ from: 3 + 2 + 3, to: 3 + 2 + 3 });
   });
 });
