@@ -13,13 +13,14 @@ import { layoutEditorUse, sharedPage } from "./support/layout-editor/pages.ts";
 import type { ChipSummary } from "./support/task-drag-probe.ts";
 
 // What the task column and the canvas hand to a bot's message box. A bot's row
-// in the Bots panel, a chat tab of the canvas, a worker row of the Agents
+// in the Bots panel, a chat tab of the canvas, a worker row of the Workers
 // panel, an artifact row: dragged with the mouse onto the message box of
 // another bot's conversation, each lights the box with "Drop to attach" while
 // over it and lands one @mention of what was dragged. The box's own bot, from
 // its own row, is refused with no highlight and no chip. A tab released beside
 // the box, on the pane, is the canvas's own drop as before: it splits, and no
-// chip lands.
+// chip lands. The Workers panel lists only the bot in front until a bot is
+// picked, so the worker test picks "All bots" first, as a person would.
 //
 // The fixture is the real `EpicSidebarColumn` over a task of two bots, a
 // worker and artifacts, beside a pane of the real tab strip and pane drop zone
@@ -285,6 +286,10 @@ test("a worker row of the Agents panel dragged onto the box mentions the worker"
   const testInfo = test.info();
   const page = getPage();
   await page.getByTestId("epic-rail-chats").click();
+  // The panel shows only the workers of the bot in front until a bot is
+  // picked; this worker belongs to the other bot.
+  await page.getByTestId("chat-tree-bot-picker").click();
+  await page.getByRole("option", { name: /All bots/ }).click();
   await expect(treeRow(page, WORKER_ID)).toBeVisible();
   const end = await centreOf(composerField(page));
   await dragTo(page, {
