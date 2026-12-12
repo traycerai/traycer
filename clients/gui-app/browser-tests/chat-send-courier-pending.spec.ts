@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 
 // A message the person sends into a bot's chat, drawn under the Courier skin
 // (the bubble view), shows at once as on its way: the bubble and its
@@ -230,12 +230,10 @@ for (const { name, shot, use } of VIEWPORTS) {
       );
       await queueOnHost(page, id);
       await expect(stampOf(page, id)).toContainText("Sent · waiting for");
-      await page.evaluate(() => {
-        const node = document.querySelector<HTMLElement>(
-          '[data-testid="chat-messages-scroll"]',
-        );
-        if (node !== null) node.scrollTop = Math.max(0, node.scrollTop - 400);
-      });
+      // The reader scrolls up with the wheel, as a person does.
+      const scroller = page.getByTestId("chat-messages-scroll");
+      await scroller.hover();
+      await wheelsDelivered(page, [{ deltaX: 0, deltaY: -250 }], 0);
       await nextFrames(page, 10);
 
       const firstVisible = (): Promise<{ id: string; top: number }> =>
