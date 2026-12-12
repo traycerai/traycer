@@ -66,15 +66,32 @@ for (const viewport of [
       page,
     }) => {
       const dialog = await openSettings(page);
-      const dialogBox = await dialog.boundingBox();
-      if (dialogBox === null) throw new Error("the dialog has no layout box");
+      const names = ["Archive bot", "Delete bot", "Cancel", "Save"];
+      for (const name of names) {
+        await expect(
+          dialog.getByRole("button", { name, exact: true }),
+        ).toBeVisible();
+      }
+      const buttons = dialog
+        .getByRole("button", { name: "Archive bot", exact: true })
+        .or(dialog.getByRole("button", { name: "Delete bot", exact: true }))
+        .or(dialog.getByRole("button", { name: "Cancel", exact: true }))
+        .or(dialog.getByRole("button", { name: "Save", exact: true }));
+      await expect(buttons).toHaveCount(4);
+      const { dialogBox, boxes } = await buttons.evaluateAll((elements) => {
+        if (elements.length !== 4) throw new Error("four buttons are required");
+        const dialogElement = elements[0].closest('[role="dialog"]');
+        if (dialogElement === null)
+          throw new Error("the dialog has no layout box");
+        const rect = (node: Element) => {
+          const { x, y, width, height } = node.getBoundingClientRect();
+          return { x, y, width, height };
+        };
+        return { dialogBox: rect(dialogElement), boxes: elements.map(rect) };
+      });
 
       const centres = [];
-      for (const name of ["Archive bot", "Delete bot", "Cancel", "Save"]) {
-        const button = dialog.getByRole("button", { name, exact: true });
-        await expect(button).toBeVisible();
-        const box = await button.boundingBox();
-        if (box === null) throw new Error(`${name} has no layout box`);
+      for (const box of boxes) {
         expect(box.x).toBeGreaterThanOrEqual(dialogBox.x);
         expect(box.x + box.width).toBeLessThanOrEqual(
           dialogBox.x + dialogBox.width,
