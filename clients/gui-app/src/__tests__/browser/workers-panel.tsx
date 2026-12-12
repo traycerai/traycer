@@ -20,6 +20,8 @@ import {
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
 import { revealChatInTaskPanel } from "@/components/task-bots/task-panel/task-panel-reveal";
+import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
+import { TabStripContextMenu } from "@/components/epic-canvas/canvas/tab-strip-context-menu";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
@@ -353,6 +355,26 @@ const BASE_CHATS = [
 // `?long=1` gives the first bot 120 more workers and the second one a last
 // worker far below them, for a reveal that has to scroll.
 const LONG = new URLSearchParams(window.location.search).get("long") === "1";
+// `?archived=1` adds one archived worker under "Docs writer", and a tab-like
+// trigger in the main area whose context menu is the real tab menu.
+const ARCHIVED =
+  new URLSearchParams(window.location.search).get("archived") === "1";
+const ARCHIVED_CHAT_ID = "wp-old-sweep";
+const ARCHIVED_CHAT_TITLE = "Old screenshot sweep";
+const ARCHIVED_CHATS = ARCHIVED
+  ? [
+      {
+        ...chat({
+          id: ARCHIVED_CHAT_ID,
+          title: ARCHIVED_CHAT_TITLE,
+          kind: "agent",
+          parentId: "wp-docs-bot",
+          age: 4500,
+        }),
+        archivedAt: NOW - 86_400_000,
+      },
+    ]
+  : [];
 const CHATS = LONG
   ? [
       ...BASE_CHATS,
@@ -372,8 +394,9 @@ const CHATS = LONG
         parentId: "wp-docs-bot",
         age: 99_000,
       }),
+      ...ARCHIVED_CHATS,
     ]
-  : BASE_CHATS;
+  : [...BASE_CHATS, ...ARCHIVED_CHATS];
 
 const WORKING = new Set([
   "wp-changelog",
@@ -515,6 +538,41 @@ const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 // The header's chip and title read the task's tab from the strip's own store.
 useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
 
+function ArchivedChatTab(): ReactNode {
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <div
+          data-testid="archived-chat-tab"
+          className="m-4 inline-block rounded-md border border-border px-3 py-1.5 text-sm"
+        >
+          {ARCHIVED_CHAT_TITLE}
+        </div>
+      </ContextMenuTrigger>
+      <TabStripContextMenu
+        groupId="workers-panel-pane"
+        tabId={`front-${ARCHIVED_CHAT_ID}`}
+        canCloseRight={false}
+        onClose={() => undefined}
+        onCloseOthers={() => undefined}
+        onCloseRight={() => undefined}
+        onCloseAll={() => undefined}
+        onSplit={() => undefined}
+        onRevealInSidebar={() => {
+          revealChatInTaskPanel(SESSION, VIEW_TAB_ID, ARCHIVED_CHAT_ID);
+        }}
+        revealRow={{ kind: "chat", id: ARCHIVED_CHAT_ID }}
+        onCopyFilePath={null}
+        onRename={() => undefined}
+        canRename={false}
+        onEditTitle={null}
+        onOpenUsage={null}
+        chatRouting={null}
+      />
+    </ContextMenu>
+  );
+}
+
 export function Column(): ReactNode {
   useEffect(() => {
     window.__workersPanelProbe = {
@@ -575,7 +633,9 @@ export function Column(): ReactNode {
     <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
       <RootDndProvider>
         <EpicSidebarColumn epicId={EPIC_ID} tabId={VIEW_TAB_ID} side="left" />
-        <main data-testid="workers-panel-main" className="min-w-0 flex-1" />
+        <main data-testid="workers-panel-main" className="min-w-0 flex-1">
+          {ARCHIVED ? <ArchivedChatTab /> : null}
+        </main>
       </RootDndProvider>
     </div>
   );

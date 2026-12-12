@@ -3754,7 +3754,9 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
   });
 
   function renderArchivedChatTab(): void {
-    warmEpic("epic-1", [chatProjection(CHAT.id, { archivedAt: 1_700_000_000 })]);
+    warmEpic("epic-1", [
+      chatProjection(CHAT.id, { archivedAt: 1_700_000_000 }),
+    ]);
     const session = __getOpenEpicRegistryForTests().peek("epic-1");
     if (session === null) throw new Error("epic-1 is not warm");
     const tabs = [SPEC, CHAT];
