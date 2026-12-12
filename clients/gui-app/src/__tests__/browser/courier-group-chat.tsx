@@ -181,7 +181,7 @@ const REFLOW_LINES: ReadonlyArray<Line> = [
 const WRAP_TEXT = Array.from(
   { length: 58 },
   (_unused, index) =>
-    `Paragraph ${String(index)} explains the release changes. The notes include some longer entries to show how the text wraps on a phone.`,
+    `Paragraph ${String(index)} explains the release changes. The notes include some longer entries to show how the text wraps on a phone. Each one is followed by a few more words so that the lines break differently in a column that is a little narrower than before, whatever the width of the screen.`,
 ).join("\n\n");
 
 const WRAP_LINES: ReadonlyArray<Line> = CHAT_LINES.map((line, index) =>
