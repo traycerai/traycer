@@ -1,9 +1,13 @@
 import {
   connectorInstallListResponseReaderSchema,
   connectorInstallProvidersResponseReaderSchema,
+  connectorInstallStartBodySchema,
   environmentConnectorsResponseReaderSchema,
+  sentryConnectorInstallStartResponseReaderSchema,
+  slackConnectorInstallStartResponseReaderSchema,
   type ConnectorInstallListResponse,
   type ConnectorInstallProvidersResponse,
+  type ConnectorServiceActionSnapshot,
   type EnvironmentConnectorsResponse,
 } from "@traycer/protocol/environment/connector-installs";
 import {
@@ -49,6 +53,45 @@ export async function listConfigurationConnectors(
     throw new EnvironmentCloudError("invalid", "Could not read connectors.");
   }
   return response;
+}
+
+const CONNECT_FAILED = "Couldn't connect. Try again.";
+
+/** Slack or Sentry start, fenced to the snapshot from the combined read. */
+export async function startConfigurationConnectorInstall(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  provider: "slack" | "sentry",
+  actionSnapshot: ConnectorServiceActionSnapshot,
+): Promise<{ readonly url: string }> {
+  const body = connectorInstallStartBodySchema.safeParse({ actionSnapshot });
+  if (!body.success) {
+    throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
+  }
+  const answer = await sendSettings(
+    cloud,
+    "POST",
+    `${environmentPath(environmentId)}/connector-installs/${provider}/start`,
+    body.data,
+  );
+  if (!cloud.onOriginSignIn()) {
+    throw new EnvironmentCloudError(
+      "no_response",
+      "Could not connect this connector.",
+    );
+  }
+  if (
+    answer.status === 409 &&
+    errorBodyCode(answer.body) === "revision_conflict"
+  ) {
+    throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
+  }
+  return parseSettings(
+    answer,
+    provider === "slack"
+      ? slackConnectorInstallStartResponseReaderSchema
+      : sentryConnectorInstallStartResponseReaderSchema,
+  );
 }
 
 /** Direct installs are scoped to the environment and do not change the MCP list. */
