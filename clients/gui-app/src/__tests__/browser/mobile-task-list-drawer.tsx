@@ -249,13 +249,11 @@ function taskId(index: number): string {
 }
 
 function seedTasks(): void {
-  const refs: TabRef[] = TASK_TITLES.slice(0, TASK_COUNT).map(
-    (name, index) => {
-      const id = taskId(index);
-      useEpicCanvasStore.getState().seedEpic(id, { tabId: id, name }, []);
-      return { kind: "epic", id };
-    },
-  );
+  const refs: TabRef[] = TASK_TITLES.slice(0, TASK_COUNT).map((name, index) => {
+    const id = taskId(index);
+    useEpicCanvasStore.getState().seedEpic(id, { tabId: id, name }, []);
+    return { kind: "epic", id };
+  });
   const items: StripItem[] = refs.map((ref) => ({
     kind: "tab",
     id: tabItemId(ref),
