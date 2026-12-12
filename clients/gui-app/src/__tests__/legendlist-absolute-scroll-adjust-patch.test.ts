@@ -2518,6 +2518,121 @@ recheckReaderAnchor(ctx);`,
       },
     );
 
+    it.each([
+      {
+        sequence: "compatible",
+        layoutAt: 0,
+        widths: [undefined, 900.375, undefined, 899.625],
+        adjustment: -100,
+      },
+      {
+        sequence: "compatible",
+        layoutAt: 1,
+        widths: [undefined, 900.375, undefined, 899.625],
+        adjustment: -100,
+      },
+      {
+        sequence: "compatible",
+        layoutAt: 2,
+        widths: [undefined, 900.375, undefined, 899.625],
+        adjustment: -100,
+      },
+      {
+        sequence: "compatible",
+        layoutAt: 3,
+        widths: [undefined, 900.375, undefined, 899.625],
+        adjustment: -100,
+      },
+      {
+        sequence: "compatible",
+        layoutAt: 4,
+        widths: [undefined, 900.375, undefined, 899.625],
+        adjustment: -100,
+      },
+      {
+        sequence: "incompatible then return",
+        layoutAt: 0,
+        widths: [undefined, 1000, 900],
+        adjustment: -240,
+      },
+      {
+        sequence: "incompatible then return",
+        layoutAt: 1,
+        widths: [undefined, 1000, 900],
+        adjustment: -240,
+      },
+      {
+        sequence: "incompatible then return",
+        layoutAt: 2,
+        widths: [undefined, 1000, 900],
+        adjustment: -240,
+      },
+      {
+        sequence: "incompatible then return",
+        layoutAt: 3,
+        widths: [undefined, 1000, 900],
+        adjustment: -240,
+      },
+    ])(
+      `${file} handles $sequence with position layout after report $layoutAt`,
+      ({ sequence, layoutAt, widths, adjustment }) => {
+        const { apply, update, prepare, adjustments, state, lock, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        apply(ctx, "r7", 240, 900);
+        if (layoutAt === 0) update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        for (const [index, width] of widths.entries()) {
+          apply(ctx, "r7", 240, width);
+          if (layoutAt === index + 1)
+            update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        }
+        const retained = lock.pendingWidthReflow;
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        pass?.();
+        expect(adjustments).toEqual([adjustment]);
+        if (sequence === "incompatible then return")
+          expect(retained).toBeUndefined();
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([adjustment]);
+      },
+    );
+
+    it.each([
+      { incompatible: false, adjustment: -100 },
+      { incompatible: true, adjustment: -240 },
+    ])(
+      `${file} handles a neighboring lock acquired after measurement, incompatible $incompatible`,
+      ({ incompatible, adjustment }) => {
+        const { apply, update, prepare, adjustments, state, lock, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        Object.assign(state, { mvcpAnchorLock: undefined });
+        apply(ctx, "r7", 240, 900);
+        Object.assign(state, { mvcpAnchorLock: lock });
+        apply(ctx, "r7", 240, undefined);
+        if (incompatible) {
+          apply(ctx, "r7", 240, 1000);
+          apply(ctx, "r7", 240, 900);
+        } else {
+          apply(ctx, "r7", 240, 900);
+        }
+        update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        const retained = lock.pendingWidthReflow;
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        pass?.();
+        expect(adjustments).toEqual([adjustment]);
+        if (incompatible) expect(retained).toBeUndefined();
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([adjustment]);
+      },
+    );
+
     it(`${file} selects the saved row using unreported native scroll`, () => {
       const { prepare, adjustments } = loadPrepareEdgePass(
         readFileSync(join(packageDir, file), "utf8"),
