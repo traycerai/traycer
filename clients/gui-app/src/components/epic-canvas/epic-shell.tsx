@@ -258,6 +258,7 @@ function EpicShellSessionBody(
             <EpicShellStatusRow
               snapshotLoaded={snapshotLoaded}
               sessionReady
+              active={props.active}
               epicId={props.epicId}
               tabId={props.tabId}
             />
@@ -311,6 +312,7 @@ function EpicShellFallback(
           <EpicShellStatusRow
             snapshotLoaded={false}
             sessionReady={false}
+            active={false}
             epicId={epicId}
             tabId={tabId}
           />
@@ -339,6 +341,8 @@ function EpicShellFallback(
 interface EpicShellStatusRowProps {
   readonly snapshotLoaded: boolean;
   readonly sessionReady: boolean;
+  /** Whether this pane is the one on screen; see the Usage entry below. */
+  readonly active: boolean;
   readonly epicId: string;
   readonly tabId: string;
 }
@@ -359,7 +363,10 @@ function EpicShellStatusRow(props: EpicShellStatusRowProps) {
       ) : null}
       {props.snapshotLoaded ? (
         <>
-          <EpicUsageEntryPoint epicId={props.epicId} />
+          {/* Usage also opens the dialog a sandbox's usage request asks for,
+              so only the pane on screen draws it: a task open in two tabs
+              would otherwise answer one request with two dialogs. */}
+          {props.active ? <EpicUsageEntryPoint epicId={props.epicId} /> : null}
           {/* The durability plane's only in-row presence: its paused-only
               actions. Its statement is the connection pill's tooltip. */}
           <EpicDurabilityRemedies />
