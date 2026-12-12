@@ -522,7 +522,17 @@ function NewTaskTarget(): null {
           },
           badgeColor: null,
         },
-        environments: [],
+        // The list's Personal, which its + asks for by id.
+        environments: [
+          {
+            id: "personal",
+            directoryId: null,
+            ownerId: null,
+            bucket: "personal",
+            label: "Personal",
+            hostId: null,
+          },
+        ],
         navigate,
         answered: true,
       }),
