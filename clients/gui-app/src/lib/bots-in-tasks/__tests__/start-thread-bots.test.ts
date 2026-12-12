@@ -159,8 +159,11 @@ describe("Add a bot", () => {
 });
 
 describe("createTaskBot (Add a bot)", () => {
-  it("asks the host for a bare chat, with no greeting and no settings, records that it greets with nothing, and starts no turn", async () => {
+  it("asks a computer that could start a greeting, with a model remembered for the task, for a bare chat: no greeting and no settings, mode none, and no turn", async () => {
     const app = await boot("held");
+    app.negotiateCreateChatOnTaskHost(7);
+    app.connectionNegotiatesCreateChat(7);
+    app.rememberTaskSettings("claude-sonnet");
 
     app.createTaskBot();
     await settle();

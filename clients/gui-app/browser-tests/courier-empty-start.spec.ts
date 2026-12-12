@@ -7,7 +7,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // the courier skin over a transcript with no row, with a stand-in message box
 // at the bottom of the tile). Each is drawn on a desktop and a phone.
 
-type Chat = "bot" | "named" | "thread";
+type Chat = "bot" | "named" | "long" | "thread";
 
 async function open(page: Page, chat: Chat, size: string): Promise<void> {
   await page.goto(`${fixture("courier-empty-start")}?chat=${chat}`);
@@ -57,6 +57,25 @@ function defineCases(size: "desktop" | "390"): void {
     );
   });
 
+  test("a bot titled with one 64-character word wraps it inside the tile", async ({
+    page,
+  }) => {
+    await open(page, "long", size);
+
+    const tile = await page.getByTestId("tile").boundingBox();
+    const title = page.getByTestId("courier-empty-start").locator("b");
+    const box = await title.boundingBox();
+    if (tile === null || box === null) throw new Error("no layout box");
+    expect(box.x).toBeGreaterThanOrEqual(tile.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(tile.x + tile.width);
+    const scrollWidth = await title.evaluate((node) => node.scrollWidth);
+    expect(scrollWidth).toBeLessThanOrEqual(tile.width);
+    const pageScroll = await page.evaluate(
+      () => document.documentElement.scrollWidth,
+    );
+    expect(pageScroll).toBeLessThanOrEqual(tile.width);
+  });
+
   test("a new thread keeps its title and its note in the same place", async ({
     page,
   }) => {
@@ -70,7 +89,7 @@ function defineCases(size: "desktop" | "390"): void {
 }
 
 test.describe("desktop", () => {
-  test.use({ viewport: { width: 1100, height: 760 } });
+  test.use({ viewport: { width: 1280, height: 760 } });
   defineCases("desktop");
 });
 

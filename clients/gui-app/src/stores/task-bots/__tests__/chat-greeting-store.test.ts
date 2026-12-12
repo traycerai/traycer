@@ -67,28 +67,31 @@ describe("a chat's recorded greeting mode, read from storage", () => {
 });
 
 describe("markEmptyBotUngreeted", () => {
+  type GreetingStore = typeof import("@/stores/task-bots/chat-greeting-store");
+
   function record(
-    store: Awaited<ReturnType<typeof loadStore>>,
-    chatId: string,
-    script: "bot" | "task",
-    mode: "fixed" | "none",
+    store: GreetingStore,
+    input: {
+      readonly chatId: string;
+      readonly taskId: string;
+      readonly script: "bot" | "task";
+      readonly mode: "fixed" | "none";
+    },
   ): void {
-    store.recordChatGreeting({
-      chatId,
-      taskId: "task-1",
-      script,
-      mode,
-      at: 1,
-      opensInTabId: null,
-    });
+    store.recordChatGreeting({ ...input, at: 1, opensInTabId: null });
   }
 
-  it("turns a bot's fixed greeting to none and keeps the rest of the entry", async () => {
+  it("turns a bot's fixed greeting of that task to none and keeps the rest of the entry", async () => {
     const store = await loadStore();
-    record(store, "bot-1", "bot", "fixed");
+    record(store, {
+      chatId: "bot-1",
+      taskId: "task-1",
+      script: "bot",
+      mode: "fixed",
+    });
     const before = store.readChatGreeting("bot-1");
 
-    store.markEmptyBotUngreeted("bot-1");
+    store.markEmptyBotUngreeted("task-1", "bot-1");
 
     expect(store.readChatGreeting("bot-1")).toEqual({
       ...before,
@@ -96,12 +99,31 @@ describe("markEmptyBotUngreeted", () => {
     });
   });
 
+  it("leaves the record of another task under the same chat id alone", async () => {
+    const store = await loadStore();
+    record(store, {
+      chatId: "bot-3",
+      taskId: "task-1",
+      script: "bot",
+      mode: "fixed",
+    });
+
+    store.markEmptyBotUngreeted("task-2", "bot-3");
+
+    expect(store.readChatGreeting("bot-3")?.mode).toBe("fixed");
+  });
+
   it("leaves a task's greeting and a chat with no entry alone", async () => {
     const store = await loadStore();
-    record(store, "task-chat", "task", "fixed");
+    record(store, {
+      chatId: "task-chat",
+      taskId: "task-1",
+      script: "task",
+      mode: "fixed",
+    });
 
-    store.markEmptyBotUngreeted("task-chat");
-    store.markEmptyBotUngreeted("nobody");
+    store.markEmptyBotUngreeted("task-1", "task-chat");
+    store.markEmptyBotUngreeted("task-1", "nobody");
 
     expect(store.readChatGreeting("task-chat")?.mode).toBe("fixed");
     expect(store.readChatGreeting("nobody")).toBeNull();
@@ -109,9 +131,14 @@ describe("markEmptyBotUngreeted", () => {
 
   it("keeps a recorded none as it is", async () => {
     const store = await loadStore();
-    record(store, "bot-2", "bot", "none");
+    record(store, {
+      chatId: "bot-2",
+      taskId: "task-1",
+      script: "bot",
+      mode: "none",
+    });
 
-    store.markEmptyBotUngreeted("bot-2");
+    store.markEmptyBotUngreeted("task-1", "bot-2");
 
     expect(store.readChatGreeting("bot-2")?.mode).toBe("none");
   });

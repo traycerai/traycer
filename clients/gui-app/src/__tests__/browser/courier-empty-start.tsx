@@ -33,17 +33,25 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * The real list in the courier skin over a transcript with no row, as the chat
  * tile feeds it, with a stand-in for the message box at the bottom of the
  * tile. `?chat=bot` is a top-level bot with no title yet, `?chat=named` one
- * with a title, `?chat=thread` a new thread of a bot.
+ * with a title, `?chat=long` one titled with a 64-character word, `?chat=thread` a new thread of a bot.
  */
 const EPIC_ID = "courier-empty-start-epic";
 const BOT_ID = "courier-empty-start-bot";
 const NAMED_ID = "courier-empty-start-named";
+const LONG_ID = "courier-empty-start-long";
 const THREAD_ID = "courier-empty-start-thread";
+/** One 64-character word, which has nowhere to break. */
+const LONG_TITLE = "Longbotname".repeat(6).slice(0, 64);
 const HOST_ID = "courier-empty-start-host";
 const VIEW_TAB_ID = "courier-empty-start-tab";
 const INSTANCE_ID = "courier-empty-start-instance";
 const VIEWER_ID = "courier-empty-start-viewer";
-const CHATS = { bot: BOT_ID, named: NAMED_ID, thread: THREAD_ID } as const;
+const CHATS = {
+  bot: BOT_ID,
+  named: NAMED_ID,
+  long: LONG_ID,
+  thread: THREAD_ID,
+} as const;
 
 function readChatId(): string {
   const value = new URLSearchParams(window.location.search).get("chat");
@@ -99,7 +107,7 @@ const OWNED = {
 } as const;
 SESSION.store.setState({
   chats: {
-    allIds: [BOT_ID, NAMED_ID, THREAD_ID],
+    allIds: [BOT_ID, NAMED_ID, LONG_ID, THREAD_ID],
     byId: {
       [BOT_ID]: chatProjection(BOT_ID, {
         ...OWNED,
@@ -109,6 +117,11 @@ SESSION.store.setState({
       [NAMED_ID]: chatProjection(NAMED_ID, {
         ...OWNED,
         title: "Release helper",
+        chatKind: "bot",
+      }),
+      [LONG_ID]: chatProjection(LONG_ID, {
+        ...OWNED,
+        title: LONG_TITLE,
         chatKind: "bot",
       }),
       [THREAD_ID]: chatProjection(THREAD_ID, {

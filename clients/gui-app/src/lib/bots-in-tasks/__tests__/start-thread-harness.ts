@@ -103,6 +103,10 @@ export interface App {
     anchorText: string | null,
   ) => string;
   readonly recordBotGreeting: (chatId: string) => void;
+  /** The task's own computer negotiates `epic.createChat` at `1.minor`. */
+  readonly negotiateCreateChatOnTaskHost: (minor: number) => void;
+  /** The run settings the composer remembers for this task on its computer. */
+  readonly rememberTaskSettings: (model: string) => void;
   /** How the chat's recorded greeting greets, or `null` when none is recorded. */
   readonly greetingMode: (chatId: string) => "fixed" | "none" | null;
   readonly putRows: (
@@ -195,6 +199,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
     { CHAT_STORE_TEST_ENVIRONMENT },
     { recordChatGreeting, readChatGreeting },
     { createHostQueryInvalidator },
+    { useComposerRunSettingsStore },
     { ChatGreetingWatcher },
     snapshotLoading,
     { HostRpcError: HostRpcErrorClass },
@@ -218,6 +223,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
     import("@/stores/chats/test-support/chat-store-test-environment"),
     import("@/stores/task-bots/chat-greeting-store"),
     import("@/lib/host/query-invalidator"),
+    import("@/stores/composer/composer-run-settings-store"),
     import("@/components/task-bots/chat-greeting-watcher"),
     import("@/components/epic-canvas/snapshots/snapshot-loading-context-value"),
     import("@traycer-clients/shared/host-transport/host-messenger"),
@@ -389,6 +395,29 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
       });
     },
     threadDisplayTitle: startThread.threadDisplayTitle,
+    negotiateCreateChatOnTaskHost: (minor) => {
+      manifests.recordNegotiatedHostManifest(hostId, {
+        "epic.createChat": { major: 1, minor, supportedMajors: [1] },
+        "epic.setChatArchived": { major: 1, minor: 1, supportedMajors: [1] },
+      });
+    },
+    rememberTaskSettings: (model) => {
+      useComposerRunSettingsStore.getState().setEpicRunSettings(
+        TASK_ID,
+        hostId,
+        {
+          harnessId: "claude",
+          model,
+          permissionMode: "supervised",
+          reasoningEffort: null,
+          serviceTier: null,
+          agentMode: "regular",
+          profileId: null,
+          ultracode: false,
+        },
+        1,
+      );
+    },
     greetingMode: (chatId) => readChatGreeting(chatId)?.mode ?? null,
     recordBotGreeting: (chatId) => {
       recordChatGreeting({
