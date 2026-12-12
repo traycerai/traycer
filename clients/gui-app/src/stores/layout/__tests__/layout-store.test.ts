@@ -519,6 +519,42 @@ describe("useLayoutStore", () => {
       expect(getLayoutSnapshot().arrangement.taskTabLayout).toBe("scroll");
     });
 
+    it("loads a version-11 rail that names the removed Skills entry, as a panel and inside a stack, without it", async () => {
+      // The stack id names Skills, which this build cannot read, so the join
+      // is not kept: Bots and Artifacts come back standing alone. The Skills
+      // override is a key this build does not read.
+      const botsWithArtifacts = railStackId(["railBots", "railArtifacts"]);
+      const storedRail = DEFAULT_RAIL.flatMap(
+        (entry): ReadonlyArray<{ kind: string; id: string }> =>
+          entry.id === botsWithArtifacts
+            ? [
+                {
+                  kind: "stack",
+                  id: "stack:railBots+railArtifacts+railSkills",
+                },
+                { kind: "panel", id: "railSkills" },
+              ]
+            : [entry],
+      );
+
+      await rehydrateFrom({
+        basePreset: "default",
+        overrides: {
+          railSkills: { shown: "hidden" },
+          railThreads: { shown: "hidden" },
+        },
+        arrangement: { ...DEFAULT_ARRANGEMENT, rail: storedRail },
+      });
+
+      const snapshot = getLayoutSnapshot();
+      expect(snapshot.arrangement.rail).toEqual(
+        DEFAULT_RAIL.filter((entry) => entry.id !== botsWithArtifacts),
+      );
+      expect(snapshot.overrides).toEqual({
+        railThreads: { shown: "hidden" },
+      });
+    });
+
     it("takes another window's write through the storage event", async () => {
       writeLayoutRecord({
         basePreset: "detailed",
