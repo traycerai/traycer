@@ -121,7 +121,8 @@ describe("<ChatDockCompactChip />", () => {
   // this chip's is where the pair sits.
   it("gives a failure chip's count the destructive class, and a default chip's none", () => {
     const { rerender } = renderChip(baseProps());
-    const count = (): Element => part(screen.getByTestId("chip"), "data-chip-count");
+    const count = (): Element =>
+      part(screen.getByTestId("chip"), "data-chip-count");
     expect(classesOf(count())).not.toContain("text-destructive");
 
     rerenderChip(rerender, { ...baseProps(), tone: "failure" });

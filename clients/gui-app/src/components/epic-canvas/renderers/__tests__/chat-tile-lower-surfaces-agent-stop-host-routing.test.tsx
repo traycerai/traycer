@@ -50,7 +50,19 @@ vi.mock("@/hooks/notifications/use-fleet-notification-indicators", () => ({
 
 // Stopping a worker is the host's call; the working line's rows only draw it.
 vi.mock("@/components/chat/agent-stop-button", () => ({
-  AgentStopButton: () => null,
+  AgentStopButton: (props: {
+    readonly agentId: string;
+    readonly hostId: string;
+  }) => (
+    <button
+      type="button"
+      data-testid="worker-row-stop"
+      data-agent={props.agentId}
+      data-host={props.hostId}
+    >
+      Stop
+    </button>
+  ),
 }));
 
 // The dock itself is stood in; it draws the row's lead, the working line.
@@ -1249,5 +1261,77 @@ describe("a bot's working line counts its workers, not its threads", () => {
 
     expect(screen.queryByTestId("courier-working-line")).toBeNull();
     expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
+  });
+
+  it("gives a viewer no Stop on a worker counted only through a thread, and keeps the Stop a direct worker always had, on its record's host", () => {
+    const chats = [
+      chatProjection(CHAT_ID, { chatKind: "bot", hostId: TAB_HOST.hostId }),
+      // Linked to the bot by `threadOf` alone.
+      chatProjection("thread-only", {
+        chatKind: "thread",
+        threadOf: CHAT_ID,
+        parentId: null,
+        hostId: TAB_HOST.hostId,
+      }),
+      chatProjection("via-thread", {
+        chatKind: "agent",
+        parentId: "thread-only",
+        hostId: "other-host",
+        title: "Through the thread",
+      }),
+      chatProjection("direct", {
+        chatKind: "agent",
+        parentId: CHAT_ID,
+        hostId: "other-host",
+        title: "Direct worker",
+      }),
+    ];
+    epicHandle.store.setState({
+      chats: {
+        allIds: chats.map((chat) => chat.id),
+        byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+      },
+    });
+    // The chat's own working descendants, by parent: the thread's worker is
+    // not one.
+    agentStopControlsMock = {
+      self: agentRow(CHAT_ID, "This chat"),
+      descendants: [
+        { ...agentRow("direct", "Direct worker"), hostId: "other-host" },
+      ],
+    };
+    working("via-thread", "direct");
+    const props = surfacesProps(() => null);
+    render(
+      <CourierSkinContext value>
+        <CourierWorkingContext value={false}>
+          {tile(
+            {
+              ...props,
+              access: { ...props.access, isViewer: true, canAct: false },
+            },
+            new QueryClient(),
+          )}
+        </CourierWorkingContext>
+      </CourierSkinContext>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "2 working" }));
+
+    const rows = screen.getAllByTestId("courier-worker-row");
+    expect(rows).toHaveLength(2);
+    const stopsOf = (row: HTMLElement): ReadonlyArray<string> =>
+      within(row)
+        .queryAllByTestId("worker-row-stop")
+        .map(
+          (stop) => `${stop.dataset.agent ?? ""}@${stop.dataset.host ?? ""}`,
+        );
+    const byName = (name: string): HTMLElement => {
+      const found = rows.find((row) => within(row).queryByText(name) !== null);
+      if (found === undefined) throw new Error(`no row ${name}`);
+      return found;
+    };
+    expect(stopsOf(byName("Through the thread"))).toEqual([]);
+    expect(stopsOf(byName("Direct worker"))).toEqual(["direct@other-host"]);
   });
 });

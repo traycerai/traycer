@@ -47,6 +47,14 @@ export function WorkingLineFixture(): ReactNode {
               epicId={EPIC_ID}
               chatId={BOT_ID}
               working
+              stopTargets={[
+                {
+                  id: AGENT_ID,
+                  title: "Integration tests",
+                  activity: "turn",
+                  hostId: HOST_ID,
+                },
+              ]}
               workers={{
                 working: [
                   {

@@ -1,10 +1,8 @@
 import type { ReactNode } from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  CourierWorkersProvider,
-  useCourierWorkerLists,
-} from "@/components/courier/courier-workers";
+import { CourierWorkersProvider } from "@/components/courier/courier-workers";
+import { useCourierWorkerLists } from "@/components/courier/courier-worker-lists";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import {
   chatProjection,
@@ -27,8 +25,9 @@ import {
 } from "@/stores/notifications/notification-indicator-state";
 import {
   setWorkerListOpen,
-  workerListOpen,
+  setWorkingAgentsOpen,
 } from "@/stores/task-bots/working-agents-open-store";
+import { workerListOpen } from "@/stores/task-bots/__tests__/worker-list-open-probe";
 
 // What each host answers about its chats is the host's to say; the answers
 // are given through the indicators below.
@@ -146,10 +145,13 @@ function Probe(): ReactNode {
   );
 }
 
-function renderLists(chatId: string, skin: boolean): void {
+function renderLists(
+  chatId: string,
+  skin: boolean,
+): { readonly unmount: () => void } {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
-  render(
+  return render(
     <NotificationIndicatorsContext.Provider value={indicators}>
       <EpicSessionContext value={handle}>
         <CourierSkinContext value={skin}>
@@ -260,6 +262,53 @@ describe("a bot's worker lists", () => {
   });
 });
 
+describe("a bot's list left open while the bot was away", () => {
+  it("stays closed when work starts again, after the workers stopped meanwhile", () => {
+    activity({ turn: ["w-a"], background: [] });
+    const first = renderLists(BOT, true);
+    act(() => {
+      setWorkerListOpen(BOT, "working");
+    });
+    first.unmount();
+
+    activity({ turn: [], background: [] });
+    renderLists(BOT, true);
+    expect(workerListOpen(BOT)).toBeNull();
+
+    activity({ turn: ["w-a"], background: [] });
+    expect(workerListOpen(BOT)).toBeNull();
+  });
+
+  it("stays closed when a failure comes again, after it was cleared meanwhile", () => {
+    answer([failedTurn("w-a", HOST_A)]);
+    const first = renderLists(BOT, true);
+    act(() => {
+      setWorkerListOpen(BOT, "failed");
+    });
+    first.unmount();
+
+    answer([]);
+    renderLists(BOT, true);
+    expect(workerListOpen(BOT)).toBeNull();
+
+    answer([failedTurn("w-a", HOST_A)]);
+    expect(workerListOpen(BOT)).toBeNull();
+  });
+
+  it("is kept when the bot comes back with its workers still working", () => {
+    activity({ turn: ["w-a"], background: [] });
+    const first = renderLists(BOT, true);
+    act(() => {
+      setWorkerListOpen(BOT, "working");
+    });
+    first.unmount();
+
+    renderLists(BOT, true);
+
+    expect(workerListOpen(BOT)).toBe("working");
+  });
+});
+
 describe("a bot's open worker list", () => {
   it("closes when its count falls to zero, and stays closed when a worker starts again", () => {
     activity({ turn: ["w-a"], background: [] });
@@ -276,7 +325,7 @@ describe("a bot's open worker list", () => {
   });
 
   it("stays open while it has no workers yet, and when they arrive", () => {
-    setWorkerListOpen(BOT, "working");
+    setWorkingAgentsOpen(BOT, true);
     renderLists(BOT, true);
     expect(workerListOpen(BOT)).toBe("working");
 

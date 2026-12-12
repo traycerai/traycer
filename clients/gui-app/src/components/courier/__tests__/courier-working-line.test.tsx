@@ -45,6 +45,7 @@ function line(input: {
             waiting: 0,
             failed: input.failed,
           })}
+          stopTargets={[]}
           working={input.working}
         />
       </CourierBotDoingContext>

@@ -3,7 +3,7 @@ import {
   courierWorkerLists,
   NO_WORKER_LISTS,
   type WorkerRows,
-} from "@/components/courier/courier-workers";
+} from "@/components/courier/courier-worker-lists";
 import type { TaskChatRow } from "@/components/task-bots/task-panel/task-bots-model";
 import {
   EMPTY_EPIC_AGENT_ACTIVITY,

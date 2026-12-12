@@ -1,7 +1,7 @@
 import type {
   CourierWorker,
   CourierWorkerLists,
-} from "@/components/courier/courier-workers";
+} from "@/components/courier/courier-worker-lists";
 
 /** A worker as the lists above the message box hold it. */
 export function courierWorker(

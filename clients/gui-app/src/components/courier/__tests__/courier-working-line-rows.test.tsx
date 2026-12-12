@@ -7,13 +7,14 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
-import type { CourierWorkerLists } from "@/components/courier/courier-workers";
+import type {
+  CourierWorker,
+  CourierWorkerLists,
+} from "@/components/courier/courier-worker-lists";
+import type { AgentRow } from "@/hooks/agent/use-agent-stop-controls";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
-import {
-  setWorkerListOpen,
-  workerListOpen,
-} from "@/stores/task-bots/working-agents-open-store";
+import { setWorkerListOpen } from "@/stores/task-bots/working-agents-open-store";
+import { workerListOpen } from "@/stores/task-bots/__tests__/worker-list-open-probe";
 import { courierWorker } from "./courier-workers-fixture";
 
 const openTaskChat = vi.hoisted(() => vi.fn());
@@ -43,13 +44,29 @@ vi.mock("@/components/chat/agent-stop-button", () => ({
 const EPIC_ID = "epic-rows";
 const CHAT_ID = "chat-rows";
 
+function stopTargetOf(worker: CourierWorker, hostId: string): AgentRow {
+  return { id: worker.id, title: worker.title, activity: "turn", hostId };
+}
+
+/** Shows the lines with every working worker one this chat could always stop. */
 function show(workers: CourierWorkerLists): void {
+  showWithTargets(
+    workers,
+    workers.working.map((worker) => stopTargetOf(worker, "host-1")),
+  );
+}
+
+function showWithTargets(
+  workers: CourierWorkerLists,
+  stopTargets: ReadonlyArray<AgentRow>,
+): void {
   render(
     <TooltipProvider>
       <CourierWorkingLine
         epicId={EPIC_ID}
         chatId={CHAT_ID}
         workers={workers}
+        stopTargets={stopTargets}
         working
       />
     </TooltipProvider>,
@@ -94,17 +111,15 @@ describe("the working list's rows", () => {
     expect(background.textContent).not.toContain("Working");
   });
 
-  it("puts a Stop on every row, to the worker's host, else the task's, else none known", () => {
+  it("puts a Stop on a row only for a worker this chat could always stop, to that record's host", () => {
     setWorkerListOpen(CHAT_ID, "working");
-    show(lists);
+    // `bg-1` is counted through a thread: it is not among the stop targets.
+    showWithTargets(lists, [stopTargetOf(lists.working[0], "host-of-record")]);
 
     const stops = screen.getAllByTestId("stop");
     expect(
       stops.map((stop) => [stop.dataset.agent, stop.dataset.host]),
-    ).toEqual([
-      ["turn-1", "host-1"],
-      ["bg-1", UNKNOWN_HOST_PLACEHOLDER],
-    ]);
+    ).toEqual([["turn-1", "host-of-record"]]);
   });
 });
 

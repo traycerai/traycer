@@ -121,6 +121,7 @@ describe("a press on an agent in the working list", () => {
               epicId={EPIC_ID}
               chatId={BOT_ID}
               working
+              stopTargets={[]}
               workers={{
                 working: [
                   courierWorker(AGENT_ID, {

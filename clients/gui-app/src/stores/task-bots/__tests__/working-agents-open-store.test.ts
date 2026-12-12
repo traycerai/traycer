@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   setWorkerListOpen,
   setWorkingAgentsOpen,
-  workerListOpen,
 } from "../working-agents-open-store";
+import { workerListOpen } from "./worker-list-open-probe";
 
 const CHAT = "chat-open-store";
 const OTHER = "chat-open-store-other";

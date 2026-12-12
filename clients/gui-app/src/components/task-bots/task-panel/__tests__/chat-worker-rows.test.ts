@@ -144,7 +144,10 @@ describe("chatWorkerRows: a bot's chat", () => {
   });
 
   it("lists a worker whose chat is still being moved", () => {
-    const chats = [bot("bot", {}), worker("moving", "bot", { pendingMove: true })];
+    const chats = [
+      bot("bot", {}),
+      worker("moving", "bot", { pendingMove: true }),
+    ];
 
     expect(idsOf("bot", chats)).toEqual(["moving"]);
   });
