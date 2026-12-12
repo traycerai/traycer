@@ -587,7 +587,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     queryClient.clear();
   });
 
-  it("creates and lands a marked draft under its names and marker at the send when the marker changes while the owner read is pending", async () => {
+  it("creates and lands a marked draft as a new task, untitled and with no greeting, when the marker changes while the owner read is pending", async () => {
     recordNegotiatedHostManifest(TEST_HOST_ID, {
       "epic.create": { major: 1, minor: 3 },
     });
@@ -610,7 +610,7 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
       badgeColor: "green",
       openedAt: 9,
     };
-    // A choice of the task script: named under it, and under no other.
+    // A new task offers no choices, so no text names it.
     const prompt = "Fix a bug";
     const draftId = useLandingDraftStore
       .getState()
@@ -651,13 +651,12 @@ describe("useLandingComposerActions team owner and team sandbox refusals", () =>
     const payload = epicCreatePayload();
     const chatId = chatIdFromCreatePayload(payload);
     if (chatId === null) throw new Error("expected a chat id");
-    expect(titlesFromCreatePayload(payload)).toEqual({
-      epic: "Fix a bug",
-      chat: "Bugfix",
-    });
+    expect(titlesFromCreatePayload(payload)).toEqual({ epic: "", chat: "" });
+    // Landed in the background: the draft is not what was sent any more.
     await waitFor(() => {
-      expect(readChatGreeting(chatId)?.script).toBe("task");
+      expect(useEpicCanvasStore.getState().openTabOrder).toHaveLength(1);
     });
+    expect(readChatGreeting(chatId)).toBeNull();
     // Marked anew since the send, so it stays a draft under its newer marker.
     const kept = useLandingDraftStore
       .getState()

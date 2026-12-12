@@ -11,6 +11,7 @@ import {
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
   forgetChatGreeting,
@@ -20,6 +21,7 @@ import {
   introDraftAdmission,
   introDraftMarkedAs,
   introDraftMarker,
+  introDraftNames,
   landIntroDraft,
   landIntroDraftWithoutChat,
   openIntroDraft,
@@ -27,6 +29,7 @@ import {
   type IntroAdmissionSandbox,
   type IntroDraftEnvironment,
 } from "../intro-drafts";
+import { NEW_FACTORY_SCRIPT } from "../intro-scripts";
 
 /** The app's own computer, where the app's own group keeps its tasks. */
 const HOST_B = "host-b";
@@ -229,9 +232,9 @@ describe("the list's New task and New factory draft", () => {
     );
   });
 
-  it("lands its task with the greeting and leaves the draft, marker and all, to the landing", () => {
+  it("lands a factory with the greeting and leaves the draft, marker and all, to the landing", () => {
     signIn("user-1");
-    const draftId = openPersonal("task");
+    const draftId = openPersonal("factory");
     const intro = introDraftMarker(draftId);
     const openedAt = rowOf(draftId)?.intro?.openedAt;
 
@@ -244,9 +247,25 @@ describe("the list's New task and New factory draft", () => {
 
     expect(readChatGreeting("chat-1")).toMatchObject({
       taskId: "epic-1",
-      script: "task",
+      script: "factory",
       at: openedAt,
     });
+    expect(rowOf(draftId)?.intro).toEqual(intro);
+  });
+
+  it("lands a new task with no greeting, since it opened on none", () => {
+    signIn("user-1");
+    const draftId = openPersonal("task");
+    const intro = introDraftMarker(draftId);
+
+    landIntroDraft({
+      intro,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      hostId: "host-a",
+    });
+
+    expect(readChatGreeting("chat-1")).toBeNull();
     expect(rowOf(draftId)?.intro).toEqual(intro);
   });
 
@@ -268,13 +287,13 @@ describe("the list's New task and New factory draft", () => {
       hostId: "host-a",
     });
 
-    expect(readChatGreeting("chat-1")?.script).toBe("task");
+    expect(readChatGreeting("chat-1")).toBeNull();
     expect(rowOf(draftId)?.intro?.kind).toBe("factory");
   });
 
   it("greets from the marker taken at send though the draft has none by the time the task lands", () => {
     signIn("user-1");
-    const draftId = openPersonal("task");
+    const draftId = openPersonal("factory");
     const sent = introDraftMarker(draftId);
     useLandingDraftStore.getState().setDraftIntro(draftId, null);
 
@@ -287,54 +306,102 @@ describe("the list's New task and New factory draft", () => {
 
     expect(readChatGreeting("chat-1")).toMatchObject({
       taskId: "epic-1",
-      script: "task",
+      script: "factory",
     });
   });
 
-  it("greets a sandbox's first chat when it arrives, from the marker taken as the text was handed over", () => {
-    signIn("user-1");
-    const draftId = openPersonal("task");
-    const intro = introDraftMarker(draftId);
-    // The handoff takes the draft's row with its text.
-    useLandingDraftStore.getState().deleteDraft(draftId);
-    usePendingSandboxSendStore.getState().add({
-      id: "send-1",
-      userId: "user-1",
-      epicId: "epic-1",
-      request: { kind: "chat", parentId: null, placement: null },
-      content: MESSAGE_CONTENT,
-      text: "Hello",
-      settings: PICKED_SETTINGS,
-      createdAt: 1,
-      epicConfirmed: true,
-      delivery: null,
+  describe("a sandbox's first chat", () => {
+    /** Hands `draftId`'s text to a sandbox, then lands the task without a chat. */
+    function landOnSandbox(draftId: string): LandingDraftIntro | null {
+      const intro = introDraftMarker(draftId);
+      // The handoff takes the draft's row with its text.
+      useLandingDraftStore.getState().deleteDraft(draftId);
+      usePendingSandboxSendStore.getState().add({
+        id: "send-1",
+        userId: "user-1",
+        epicId: "epic-1",
+        request: { kind: "chat", parentId: null, placement: null },
+        content: MESSAGE_CONTENT,
+        text: "Hello",
+        settings: PICKED_SETTINGS,
+        createdAt: 1,
+        epicConfirmed: true,
+        delivery: null,
+      });
+
+      landIntroDraftWithoutChat({ intro, epicId: "epic-1", hostId: "host-a" });
+      expect(readChatGreeting("chat-1")).toBeNull();
+
+      // The sandbox accepts it: the first chat is known.
+      usePendingSandboxSendStore.setState((state) => ({
+        sends: Object.fromEntries(
+          Object.entries(state.sends).map(([id, send]) => [
+            id,
+            {
+              ...send,
+              delivery: {
+                chatId: "chat-1",
+                hostId: "host-s",
+                sandboxId: "sandbox-1",
+                readySeconds: 1,
+              },
+            },
+          ]),
+        ),
+      }));
+      return intro;
+    }
+
+    it("is greeted when it arrives for a factory, from the marker taken as the text was handed over", () => {
+      signIn("user-1");
+      const intro = landOnSandbox(openPersonal("factory"));
+
+      expect(readChatGreeting("chat-1")).toMatchObject({
+        taskId: "epic-1",
+        script: "factory",
+        at: intro?.openedAt,
+      });
     });
 
-    landIntroDraftWithoutChat({ intro, epicId: "epic-1", hostId: "host-a" });
-    expect(readChatGreeting("chat-1")).toBeNull();
+    it("is not greeted for a new task", () => {
+      signIn("user-1");
+      landOnSandbox(openPersonal("task"));
 
-    // The sandbox accepts it: the first chat is known.
-    usePendingSandboxSendStore.setState((state) => ({
-      sends: Object.fromEntries(
-        Object.entries(state.sends).map(([id, send]) => [
-          id,
-          {
-            ...send,
-            delivery: {
-              chatId: "chat-1",
-              hostId: "host-s",
-              sandboxId: "sandbox-1",
-              readySeconds: 1,
-            },
-          },
-        ]),
-      ),
-    }));
+      expect(readChatGreeting("chat-1")).toBeNull();
+    });
+  });
+});
 
-    expect(readChatGreeting("chat-1")).toMatchObject({
-      taskId: "epic-1",
-      script: "task",
-      at: intro?.openedAt,
+describe("the names a draft's task and first bot are created with", () => {
+  const CHOICE = NEW_FACTORY_SCRIPT.choices[0];
+
+  it("come from the greeting's choice for a new factory", () => {
+    signIn("user-1");
+    const draftId = openPersonal("factory");
+
+    expect(introDraftNames(draftId, CHOICE.label)).toEqual({
+      task: CHOICE.task,
+      bot: CHOICE.bot,
+    });
+  });
+
+  it("stay untitled for a new factory's own words", () => {
+    signIn("user-1");
+    const draftId = openPersonal("factory");
+
+    expect(introDraftNames(draftId, "Fix a bug")).toEqual({
+      task: "",
+      bot: "",
+    });
+  });
+
+  it("stay untitled for a new task, even when it is sent as a factory's choice label", () => {
+    signIn("user-1");
+    const draftId = openPersonal("task");
+
+    expect(introDraftNames(draftId, CHOICE.label)).toEqual({
+      task: "",
+      bot: "",
     });
   });
 });

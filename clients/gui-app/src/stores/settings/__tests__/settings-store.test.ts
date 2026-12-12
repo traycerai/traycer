@@ -47,6 +47,8 @@ function resetSettingsStore(): void {
     notificationChimeSounds: DEFAULT_NOTIFICATION_CHIME_SOUNDS,
     notificationNotify: DEFAULT_NOTIFICATION_NOTIFY,
     startPageWallpaper: null,
+    showGreeting: true,
+    showRecentHistory: true,
     pointerCursors: true,
     soundtrackEnabled: false,
     soundtrackPlaybackControls: false,
@@ -1064,8 +1066,10 @@ describe("useSettingsStore", () => {
     );
   });
 
-  it("defaults the start-page wallpaper to null", () => {
+  it("defaults the start-page wallpaper to null and greeting/history to shown", () => {
     expect(useSettingsStore.getState().startPageWallpaper).toBeNull();
+    expect(useSettingsStore.getState().showGreeting).toBe(true);
+    expect(useSettingsStore.getState().showRecentHistory).toBe(true);
   });
 
   it("persists and rehydrates a start-page wallpaper set via the setter", async () => {
@@ -1094,6 +1098,36 @@ describe("useSettingsStore", () => {
     await useSettingsStore.persist.rehydrate();
 
     expect(useSettingsStore.getState().startPageWallpaper).toEqual(wallpaper);
+  });
+
+  it("persists and rehydrates showGreeting/showRecentHistory independently via their setters", async () => {
+    useSettingsStore.getState().setShowGreeting(false);
+    useSettingsStore.getState().setShowRecentHistory(false);
+    const persisted = window.localStorage.getItem("traycer-gui-app:settings");
+    if (persisted === null) throw new Error("expected persisted settings");
+    const parsedPersisted: unknown = JSON.parse(persisted);
+    expect(
+      (
+        parsedPersisted as {
+          state: { showGreeting: unknown; showRecentHistory: unknown };
+        }
+      ).state,
+    ).toEqual(
+      expect.objectContaining({
+        showGreeting: false,
+        showRecentHistory: false,
+      }),
+    );
+
+    useSettingsStore.setState({ showGreeting: true, showRecentHistory: true });
+    // `setState` writes through the persist middleware too, clobbering the
+    // just-captured storage with the reset values - restore it before
+    // rehydrating.
+    window.localStorage.setItem("traycer-gui-app:settings", persisted);
+    await useSettingsStore.persist.rehydrate();
+
+    expect(useSettingsStore.getState().showGreeting).toBe(false);
+    expect(useSettingsStore.getState().showRecentHistory).toBe(false);
   });
 
   it("rehydrates a persisted wallpaper with an unknown style to null", async () => {
@@ -1134,6 +1168,8 @@ describe("useSettingsStore", () => {
     await rehydrateFrom({ artifactIconColorMode: "none" });
 
     expect(useSettingsStore.getState().startPageWallpaper).toBeNull();
+    expect(useSettingsStore.getState().showGreeting).toBe(true);
+    expect(useSettingsStore.getState().showRecentHistory).toBe(true);
   });
 
   it("rehydrates a persisted wallpaper with no curatedId to null", async () => {
