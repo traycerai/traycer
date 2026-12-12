@@ -23,6 +23,7 @@ import { revealChatInTaskPanel } from "@/components/task-bots/task-panel/task-pa
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { TabStripContextMenu } from "@/components/epic-canvas/canvas/tab-strip-context-menu";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
+import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
@@ -540,6 +541,46 @@ const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 // The header's chip and title read the task's tab from the strip's own store.
 useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
 
+function bringToFront(chatId: string): void {
+  const chatRecord = CHATS.find((entry) => entry.id === chatId);
+  if (chatRecord === undefined) return;
+  const instanceId = `front-${chatId}`;
+  useEpicCanvasStore.setState((state) => ({
+    canvasByTabId: {
+      ...state.canvasByTabId,
+      [VIEW_TAB_ID]: {
+        root: {
+          kind: "pane",
+          id: "workers-panel-pane",
+          tabInstanceIds: [instanceId],
+          activeTabId: instanceId,
+          previewTabId: null,
+          activationHistory: [instanceId],
+        },
+        activePaneId: "workers-panel-pane",
+        tilesByInstanceId: {
+          [instanceId]: {
+            id: chatId,
+            instanceId,
+            type: "chat",
+            name: chatRecord.title,
+            hostId: HOST_ID,
+          },
+        },
+        sizesByGroupId: {},
+      },
+    },
+  }));
+}
+
+if (ARCHIVED) {
+  // The archived chat's tab is open, as the tab menu's chat is, with another
+  // bot picked and Working on: its row is out of the tree until the reveal.
+  bringToFront(ARCHIVED_CHAT_ID);
+  useChatTreeViewStore.getState().pickBot(VIEW_TAB_ID, "wp-release-bot");
+  useChatTreeViewStore.getState().setWorking(VIEW_TAB_ID, true);
+}
+
 function ArchivedChatTab(): ReactNode {
   return (
     <ContextMenu>
@@ -582,37 +623,7 @@ export function Column(): ReactNode {
       reveal: (chatId) => {
         revealChatInTaskPanel(SESSION, VIEW_TAB_ID, chatId);
       },
-      front: (chatId) => {
-        const chatRecord = CHATS.find((entry) => entry.id === chatId);
-        if (chatRecord === undefined) return;
-        const instanceId = `front-${chatId}`;
-        useEpicCanvasStore.setState((state) => ({
-          canvasByTabId: {
-            ...state.canvasByTabId,
-            [VIEW_TAB_ID]: {
-              root: {
-                kind: "pane",
-                id: "workers-panel-pane",
-                tabInstanceIds: [instanceId],
-                activeTabId: instanceId,
-                previewTabId: null,
-                activationHistory: [instanceId],
-              },
-              activePaneId: "workers-panel-pane",
-              tilesByInstanceId: {
-                [instanceId]: {
-                  id: chatId,
-                  instanceId,
-                  type: "chat",
-                  name: chatRecord.title,
-                  hostId: HOST_ID,
-                },
-              },
-              sizesByGroupId: {},
-            },
-          },
-        }));
-      },
+      front: bringToFront,
       width: (px) => {
         useLeftPanelStore.getState().setSidebarWidthPx(px);
       },

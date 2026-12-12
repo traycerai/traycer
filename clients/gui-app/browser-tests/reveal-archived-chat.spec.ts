@@ -3,8 +3,10 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // An archived chat's tab offers Reveal in Sidebar on desktop, and choosing it
-// brings the chat's row into the Agents tree, which hides archived rows until
-// then. The menu is the real tab menu in a fixture over the Workers panel.
+// brings the chat's row into the Agents tree: the tree shows every bot with
+// Working off. The fixture opens the chat's tab, with another bot picked and
+// Working on, so the row is out of the tree until the reveal. The menu is the
+// real tab menu in a fixture over the Workers panel.
 
 declare global {
   interface Window {
@@ -46,6 +48,10 @@ test("Reveal in Sidebar on an archived chat's tab shows its row in the Agents tr
   await picture(page, testInfo, "menu-archived-chat-dark.png");
 
   await item.click();
+  await expect(page.getByRole("combobox", { name: "Bot" })).toContainText(
+    "All bots",
+  );
+  await expect(page.getByRole("switch", { name: "Working" })).not.toBeChecked();
   await expect(row).toBeVisible();
   await expect(row).toContainText("Archived");
   await nextFrames(page, 4);
