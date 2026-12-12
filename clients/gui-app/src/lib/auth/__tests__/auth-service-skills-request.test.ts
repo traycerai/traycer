@@ -128,32 +128,72 @@ function installIdentityFetch(): () => void {
   });
 }
 
-async function rotateSameUser(
-  service: AuthService,
-  host: MockRunnerHost,
-): Promise<void> {
-  const before = service.getCredentialGeneration();
-  await host.tokenStore.signIn(
-    { token: ROTATED_BEARER, refreshToken: "rotated-refresh" },
-    { id: "user-1", email: "test@example.com", name: "Test User" },
-  );
-  await vi.waitFor(() =>
-    expect(service.getCredentialGeneration()).toBeGreaterThan(before),
-  );
-  expect(service.currentAuthEra().identity).toBe("user-1");
+interface AdoptedSession {
+  readonly userId: string;
+  readonly token: string;
+  readonly refreshToken: string;
+  readonly name: string;
+  readonly email: string;
 }
 
-async function switchAccount(
+/**
+ * Waits until the verified session is this person holding this token. The
+ * subscription is attached before sign-in, so the emission is not missed,
+ * and a signed-out snapshot (a null identity) does not count.
+ */
+async function adoptVerifiedSession(
+  service: AuthService,
+  host: MockRunnerHost,
+  session: AdoptedSession,
+): Promise<void> {
+  let release = (): void => undefined;
+  const verified = new Promise<void>((resolve) => {
+    const subscription = service.onSessionSnapshotChange((snapshot) => {
+      if (
+        snapshot.status === "signed-in" &&
+        snapshot.token === session.token &&
+        snapshot.profile !== null &&
+        snapshot.profile.userId === session.userId
+      )
+        resolve();
+    });
+    release = () => subscription.dispose();
+  });
+  try {
+    await host.tokenStore.signIn(
+      { token: session.token, refreshToken: session.refreshToken },
+      { id: session.userId, email: session.email, name: session.name },
+    );
+    await verified;
+  } finally {
+    release();
+  }
+}
+
+function rotateSameUser(
   service: AuthService,
   host: MockRunnerHost,
 ): Promise<void> {
-  await host.tokenStore.signIn(
-    { token: OTHER_BEARER, refreshToken: "other-refresh" },
-    { id: "user-2", email: "other@example.com", name: "Other User" },
-  );
-  await vi.waitFor(() =>
-    expect(service.currentAuthEra().identity).not.toBe("user-1"),
-  );
+  return adoptVerifiedSession(service, host, {
+    userId: "user-1",
+    token: ROTATED_BEARER,
+    refreshToken: "rotated-refresh",
+    name: "Test User",
+    email: "test@example.com",
+  });
+}
+
+function switchAccount(
+  service: AuthService,
+  host: MockRunnerHost,
+): Promise<void> {
+  return adoptVerifiedSession(service, host, {
+    userId: "user-2",
+    token: OTHER_BEARER,
+    refreshToken: "other-refresh",
+    name: "Other User",
+    email: "other@example.com",
+  });
 }
 
 describe("AuthService skills requests across an account change", () => {
@@ -206,13 +246,13 @@ describe("AuthService skills requests across an account change", () => {
     );
 
     const duringRefresh = service.skillsRequest("list", BODY, "user-1");
-    await vi.waitFor(() => expect(skillsRequest).toHaveBeenCalledTimes(1));
+    expect(skillsRequest).toHaveBeenCalledTimes(1);
     await rotateSameUser(service, host);
     release(ANSWER);
     await expect(duringRefresh).resolves.toBe(ANSWER);
 
     const duringSwitch = service.skillsRequest("list", BODY, "user-1");
-    await vi.waitFor(() => expect(skillsRequest).toHaveBeenCalledTimes(2));
+    expect(skillsRequest).toHaveBeenCalledTimes(2);
     await switchAccount(service, host);
     release(ANSWER);
     await expect(duringSwitch).rejects.toBeInstanceOf(SupersededAuthEraError);
