@@ -12,12 +12,25 @@ const PHONES = [
   { name: "360x780", width: 360, height: 780 },
 ] as const;
 
-const DRAWER = fixture("mobile-task-list-drawer");
+// `app` is the installed mobile app: its drawer is its own surface, not the
+// Sheet, and `isMobileApp()` is true.
+const MODES = [
+  { name: "browser", query: "", app: false },
+  { name: "app", query: "?app=1", app: true },
+] as const;
 
-async function openDrawer(page: Page): Promise<void> {
-  await page.goto(DRAWER);
+const NAME = "Alexandra Longname-Example";
+
+type Mode = (typeof MODES)[number];
+
+async function openDrawer(page: Page, mode: Mode): Promise<void> {
+  await page.goto(`${fixture("mobile-task-list-drawer")}${mode.query}`);
   await page.waitForFunction("window.__mobileTaskListDrawerProbe?.ready === true");
   await expect(page.getByTestId("mobile-task-list")).toBeVisible();
+  // The app's panel is parked off screen until its open settles.
+  await expect
+    .poll(async () => (await page.getByTestId("mobile-task-list").boundingBox())?.x)
+    .toBe(0);
   await nextFrames(page, 4);
 }
 
@@ -34,8 +47,9 @@ async function isHitTestable(page: Page, target: Locator): Promise<boolean> {
   );
 }
 
+for (const mode of MODES)
 for (const phone of PHONES) {
-  test.describe(`phone ${phone.name}`, () => {
+  test.describe(`${mode.name} ${phone.name}`, () => {
     test.use({
       viewport: { width: phone.width, height: phone.height },
       deviceScaleFactor: 1,
@@ -44,7 +58,7 @@ for (const phone of PHONES) {
     test("the account menu opens entirely on screen over the drawer, lists its hosts and Sign out, scrolls to its last item, and Escape returns focus to the account row", async ({
       page,
     }) => {
-      await openDrawer(page);
+      await openDrawer(page, mode);
       const row = page.getByTestId("user-menu-trigger");
       const { x, y } = await centreOf(row);
       await page.mouse.click(x, y);
@@ -86,7 +100,7 @@ for (const phone of PHONES) {
     test("with no factories the drawer draws no empty card, and the Factories heading's What is a factory? button opens the explainer fully on screen and Close dismisses it", async ({
       page,
     }) => {
-      await openDrawer(page);
+      await openDrawer(page, mode);
       const drawer = page.getByTestId("mobile-task-list");
       await expect(drawer.getByText("Factories", { exact: true })).toBeVisible();
       await expect(drawer.getByText("No factories yet.")).toHaveCount(0);
@@ -120,7 +134,7 @@ for (const phone of PHONES) {
     test("a long task title is cut at the row's edge with a fade, not a hard clip", async ({
       page,
     }) => {
-      await openDrawer(page);
+      await openDrawer(page, mode);
       const title = page
         .locator("[data-task-list-row]")
         .filter({ hasText: "Staging CDP verification" })
@@ -144,7 +158,7 @@ for (const phone of PHONES) {
       test("the open task's card opener is a finger wide and a tap on it opens the row's card", async ({
         page,
       }) => {
-        await openDrawer(page);
+        await openDrawer(page, mode);
         const opener = page
           .locator("[data-task-list-row]")
           .first()
@@ -156,5 +170,41 @@ for (const phone of PHONES) {
         await expect(page.getByTestId("task-row-hover-card")).toBeVisible();
       });
     });
+
+    if (mode.app) {
+      test.describe("by touch", () => {
+        test.use({ hasTouch: true });
+
+        test("closing the account menu by a tap outside it leaves no name label over the account row", async ({
+          page,
+        }) => {
+          await openDrawer(page, mode);
+          await page.getByTestId("user-menu-trigger").tap();
+          const menu = page.getByTestId("user-menu-content");
+          await expect(menu).toBeVisible();
+          await page.touchscreen.tap(phone.width - 5, phone.height / 2);
+          await expect(menu).toBeHidden();
+          await nextFrames(page, 10);
+          await expect(
+            page.getByRole("tooltip").filter({ hasText: NAME }),
+          ).toHaveCount(0);
+        });
+
+        test("closing the Factories explainer leaves no label over the ? button", async ({
+          page,
+        }) => {
+          await openDrawer(page, mode);
+          await page.getByRole("button", { name: "What is a factory?" }).tap();
+          const dialog = page.getByRole("dialog", { name: "What is a factory?" });
+          await expect(dialog).toBeVisible();
+          await dialog.getByRole("button", { name: "Close", exact: true }).tap();
+          await expect(dialog).toBeHidden();
+          await nextFrames(page, 10);
+          await expect(
+            page.getByRole("tooltip").filter({ hasText: "What is a factory?" }),
+          ).toHaveCount(0);
+        });
+      });
+    }
   });
 }

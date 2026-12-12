@@ -33,6 +33,7 @@ import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
+import { setMobileApp } from "@/lib/mobile-app";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -57,7 +58,9 @@ import "@/index.css";
  * through the real settings store and theme applier.
  *
  * `?hosts=N` (1 to 6, default 6) lists fewer hosts; `?tasks=N` (default 14)
- * opens fewer tasks.
+ * opens fewer tasks. `?app=1` is the installed mobile app: `isMobileApp()` is
+ * true and the drawer is the app's own `MobileNavDrawerSurface`, whose panel is
+ * `mobile-nav-drawer`, not the Sheet.
  */
 declare global {
   interface Window {
@@ -277,6 +280,7 @@ useLayoutStore.setState({
   arrangement: { ...DEFAULT_ARRANGEMENT, sideStripView: "layered" },
 });
 seedTasks();
+if (params.get("app") === "1") setMobileApp(true);
 useMobileNavStore.getState().setOpen(true);
 
 window.__mobileTaskListDrawerProbe = {
