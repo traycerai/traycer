@@ -570,6 +570,8 @@ export interface ComposerFileAttachArgs {
   readonly put: PutFileBlob;
   /** Settles a node wherever it now lives: the live editor, else the draft. */
   readonly settle: FileNodeSettle;
+  /** Captures the restored draft’s verdict before hashing the picked files. */
+  readonly uploadAdmission?: (() => Promise<boolean>) | undefined;
   /**
    * Fences a pick to the draft the editor holds now, returning the insertion
    * to commit once a file is hashed, or `null` when the editor is not ready.
@@ -1126,6 +1128,7 @@ export function useComposerPasteEvents<Attrs>(args: {
       if (hostRefusal === "host-outdated") showHostOutdatedForFilesToast();
       const target = route.target;
       if (admitted.length === 0 || target === null) return;
+      const uploadAdmission = route.uploadAdmission?.();
       setPendingFileCount((count) => count + 1);
       void (async () => {
         const overCap: string[] = [];
@@ -1143,6 +1146,7 @@ export function useComposerPasteEvents<Attrs>(args: {
               settle: route.settle,
               press,
               writeSignal,
+              uploadAdmission,
             });
             if (placed === "over-cap") overCap.push(file.name);
           } catch {
@@ -1492,8 +1496,8 @@ async function hashImageAttrsFromFiles(
   files: ReadonlyArray<File>,
   signal: AbortSignal,
   session: ImagePreparationSession,
+  memoryOnly: boolean,
 ): Promise<ComposerImageConversionResult> {
-  const write = startImageWrite();
   const trackRejected = (): void => {
     Analytics.getInstance().track(AnalyticsEvent.AttachmentRejected, {
       kind: "image",
@@ -1503,7 +1507,8 @@ async function hashImageAttrsFromFiles(
   };
   const accepted = collectImages(files, trackRejected);
   if (accepted.length === 0) return { attrs: [] };
-  const storable = accepted.filter(hostStorableImage);
+  const write = memoryOnly ? null : startImageWrite();
+  const storable = memoryOnly ? [] : accepted.filter(hostStorableImage);
   // Reserved BEFORE any bytes are written, against this partition's live roots
   // plus every other outstanding reservation, exactly as landing does. The hash
   // is unknown until `LandingImageWrite.put` hashes the bytes, so each candidate reserves
@@ -1562,7 +1567,7 @@ async function hashImageAttrsFromFiles(
   const settled = await Promise.allSettled(
     accepted.map(async (file): Promise<ImageAttachmentAttrs | null> => {
       signal.throwIfAborted();
-      if (hostStorableImage(file)) {
+      if (write !== null && hostStorableImage(file)) {
         // The null check IS the admission check - `reservation` is null exactly
         // when the budget refused this batch - and writing it this way narrows
         // the handle for the settlement below.
@@ -1642,7 +1647,7 @@ async function hashImageAttrsFromFiles(
           byHashEligible: prepared.byHashEligible,
         };
       }
-      // The format fallback: today's inline conversion, for this file only.
+      // Keep provisional and unsupported images inline.
       // Still PREPARED - the ceiling is about the bytes that travel, not about
       // which channel they travel on - but it stays inline, and preparation's
       // own verdict on eligibility is what says so.
@@ -1674,8 +1679,8 @@ async function hashImageAttrsFromFiles(
     // inserted, so those bytes are exactly what the sweep should reclaim.
     reservation?.release();
     releasePendingIngestImageHashes(holderId);
-    write.end();
-    scheduleLandingImageReconcile();
+    write?.end();
+    if (write !== null) scheduleLandingImageReconcile();
     throw rejected.reason;
   }
 
@@ -1693,16 +1698,17 @@ async function hashImageAttrsFromFiles(
     release: () => {
       reservation?.release();
       releasePendingIngestImageHashes(holderId);
-      write.end();
+      write?.end();
     },
   };
 }
 
-/** Hash-only paste adapter for the three chat surfaces. */
+/** Shared chat image ingest, with inline previews while a restore is pending. */
 export function useComposerHashPasteAdapter(
   insertAttrs: (attrs: ReadonlyArray<ImageAttachmentAttrs>) => number,
   filePaths: ComposerFilePathIngestArgs,
   fileAttach: ComposerFileAttachArgs | null,
+  memoryOnly: boolean,
 ): UseComposerPasteResult {
   // One session per mount, for the reason the base64 adapter has one.
   const preparationSession = useMemo(
@@ -1716,12 +1722,12 @@ export function useComposerHashPasteAdapter(
       // `false` at every call site would be a seam with nothing behind it. Add
       // one when a surface actually needs to refuse a mid-submit paste.
       convert: (files, signal) =>
-        hashImageAttrsFromFiles(files, signal, preparationSession),
+        hashImageAttrsFromFiles(files, signal, preparationSession, memoryOnly),
       onSettled: (accepted) => {
         if (accepted.length === 0) {
           // Converted but not inserted (the editor went away): any stored bytes
           // have no live node, so let the ordinary sweep reclaim them.
-          scheduleLandingImageReconcile();
+          if (!memoryOnly) scheduleLandingImageReconcile();
           return;
         }
         accepted.forEach(() => {
@@ -1752,10 +1758,10 @@ export function useComposerHashPasteAdapter(
           );
         }
         // A failed or aborted conversion can leave stored bytes with no node.
-        scheduleLandingImageReconcile();
+        if (!memoryOnly) scheduleLandingImageReconcile();
       },
     }),
-    [preparationSession],
+    [memoryOnly, preparationSession],
   );
   return useComposerPasteEvents({
     imageIngest,
@@ -1804,6 +1810,7 @@ export interface ComposerFileRoute {
    * restart can lose the registry that knows it.
    */
   readonly settleDraft: FileNodeSettle;
+  readonly uploadAdmission?: (() => Promise<boolean>) | undefined;
 }
 
 /** A surface's file route to `hostId`, stable while the host and client are. */
@@ -1816,16 +1823,18 @@ export function useComposerFileRoute(input: {
     PutFileBlobVariables
   >;
   readonly settleDraft: FileNodeSettle;
+  readonly uploadAdmission?: (() => Promise<boolean>) | undefined;
 }): ComposerFileRoute {
-  const { hostId, client, settleDraft } = input;
+  const { hostId, client, settleDraft, uploadAdmission } = input;
   const put = usePutFileBlob(input.putFileBlob);
   return useMemo(
     () => ({
       target: hostId === null || client === null ? null : { hostId, client },
       put,
       settleDraft,
+      uploadAdmission,
     }),
-    [client, hostId, put, settleDraft],
+    [client, hostId, put, settleDraft, uploadAdmission],
   );
 }
 
@@ -1882,15 +1891,19 @@ export function useComposerFileAttachArgs(
   );
   const target = fileRoute?.target ?? null;
   const put = fileRoute?.put ?? null;
+  const uploadAdmission = fileRoute?.uploadAdmission;
   return useMemo(
-    () => (put === null ? null : { target, put, settle, beginInsertion }),
-    [beginInsertion, put, settle, target],
+    () =>
+      put === null
+        ? null
+        : { target, put, settle, beginInsertion, uploadAdmission },
+    [beginInsertion, put, settle, target, uploadAdmission],
   );
 }
 
 /**
  * The paste hook of the three chat surfaces, over their editor handle: the
- * hash-only image ingest on the file-path ingest and events every surface
+ * chat image ingest on the file-path ingest and events every surface
  * shares. Only the image channel differs between surfaces, which is the whole
  * point of the `ComposerImageIngest` seam.
  */
@@ -1904,6 +1917,7 @@ export function useComposerHashPaste(
     readonly fileDrops: IFileDropHost;
     readonly mentionRoots: ReadonlyArray<string>;
     readonly fileRoute: ComposerFileRoute | null;
+    readonly memoryOnlyImages?: boolean;
     /** Whether this surface's agent runs on this machine, so a typed path names a file there. */
     readonly pathsReachTarget: boolean;
   },
@@ -1929,7 +1943,12 @@ export function useComposerHashPaste(
     [fileDrops, mentionRoots, beginPathInsertion, pathsReachTarget],
   );
   const fileAttach = useComposerFileAttachArgs(editorRef, fileRoute);
-  return useComposerHashPasteAdapter(insertAttrs, filePaths, fileAttach);
+  return useComposerHashPasteAdapter(
+    insertAttrs,
+    filePaths,
+    fileAttach,
+    options.memoryOnlyImages === true,
+  );
 }
 
 /**
