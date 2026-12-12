@@ -187,20 +187,26 @@ function CourierStatusLine(props: { readonly line: HeldLine }) {
 }
 
 /** The chip counting the workers working or waiting; none at zero. */
-function WorkingChip(props: {
+function WorkingChip({
+  workers,
+  chipRef,
+  open,
+  listId,
+  onToggle,
+}: {
   readonly workers: ReadonlyArray<CourierWorker>;
   readonly chipRef: RefObject<HTMLSpanElement | null>;
   readonly open: boolean;
   readonly listId: string;
   readonly onToggle: () => void;
 }) {
-  const count = props.workers.length;
+  const count = workers.length;
   if (count === 0) return null;
   // The icon moves only while a worker is in a turn.
-  const inTurn = props.workers.some((worker) => worker.activity === "working");
+  const inTurn = workers.some((worker) => worker.activity === "working");
   return (
     <span
-      ref={props.chipRef}
+      ref={chipRef}
       className="pointer-events-auto inline-flex shrink-0 items-center"
     >
       <ChatDockCompactChip
@@ -213,28 +219,33 @@ function WorkingChip(props: {
         label={`${count} working`}
         tooltipLines={{ name: "Workers", detail: `${count} working` }}
         pulseToken={null}
-        expanded={props.open}
-        controls={props.open ? props.listId : null}
+        expanded={open}
+        controls={open ? listId : null}
         testId="courier-workers-chip"
-        onClick={props.onToggle}
+        onClick={onToggle}
       />
     </span>
   );
 }
 
 /** The chip counting the workers that failed, in the failure tone; none at zero. */
-function FailedChip(props: {
+function FailedChip({
+  count,
+  chipRef,
+  open,
+  listId,
+  onToggle,
+}: {
   readonly count: number;
   readonly chipRef: RefObject<HTMLSpanElement | null>;
   readonly open: boolean;
   readonly listId: string;
   readonly onToggle: () => void;
 }) {
-  const { count } = props;
   if (count === 0) return null;
   return (
     <span
-      ref={props.chipRef}
+      ref={chipRef}
       className="pointer-events-auto inline-flex shrink-0 items-center"
     >
       <ChatDockCompactChip
@@ -252,10 +263,10 @@ function FailedChip(props: {
         label={`${count} failed`}
         tooltipLines={{ name: "Workers", detail: `${count} failed` }}
         pulseToken={null}
-        expanded={props.open}
-        controls={props.open ? props.listId : null}
+        expanded={open}
+        controls={open ? listId : null}
         testId="courier-failed-workers-chip"
-        onClick={props.onToggle}
+        onClick={onToggle}
       />
     </span>
   );
