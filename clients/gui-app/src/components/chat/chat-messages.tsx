@@ -7021,9 +7021,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // would float over that view (z-40), so it steps aside until the view closes.
   const showTurnMinimap =
     props.minimapEnabled !== false &&
-    // An old chat with nothing new yet draws its whole old conversation
-    // classic, so it keeps the classic view's rail.
-    (!courierSkin || oldHistoryCutNow?.kind === "whole") &&
     subagentDrillIn.openId === null &&
     shouldMountChatTurnMinimap({
       hasContent,
