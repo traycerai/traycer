@@ -1,0 +1,887 @@
+import { useEffect, type ReactNode } from "react";
+import { useStore } from "zustand";
+import { TabStrip } from "@/components/epic-canvas/canvas/tab-strip";
+import { PaneDropZone } from "@/components/epic-canvas/dnd/pane-drop-zone";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import type { TileLayoutNode, TilePane } from "@/stores/epics/canvas/tile-tree";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { ChatComposer } from "@/components/chat/composer/chat-composer";
+import { ComposerDropPane } from "@/components/chat/composer/composer-drop-pane";
+import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
+import { useCourierChatSkin } from "@/components/courier/use-courier-chat";
+import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
+import { ChatSessionMessagesSurface } from "@/components/epic-canvas/renderers/chat-tile";
+import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
+import {
+  SAMPLE_RESTORE,
+  sampleNoop,
+} from "@/components/sample-workspace/sample-workspace-scene";
+import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
+import {
+  composerTurnStatus,
+  resolvedTurnStatus,
+} from "@/stores/chats/chat-run-activity";
+import { createChatSessionStore } from "@/stores/chats/chat-session-store";
+import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { useRenderedMessages } from "@/stores/chats/rendered-messages";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { QueryClient } from "@tanstack/react-query";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import type { HostRpcRegistry } from "@/lib/host";
+import * as Y from "yjs";
+import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { BrowserSessionsProvider } from "@/components/epic-canvas/renderers/browser-sessions-provider";
+import { BrowserCatalogContext } from "@/components/epic-canvas/renderers/browser-catalog-context";
+import {
+  BrowserSessionsContext,
+  type BrowserSessionsState,
+} from "@/components/epic-canvas/renderers/browser-sessions-context";
+import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
+import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
+import { useTabsStore } from "@/stores/tabs/store";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
+import { FixtureProviders } from "./chat-tree-fixture-providers";
+import {
+  createFixtureMessengerFactory,
+  createFixtureRunnerHost,
+  createFixtureSessionHostClient,
+  mountFixturePage,
+  openFixtureSession,
+} from "./chat-tree-fixture-session";
+import "@/lib/theme-applier";
+import "@/index.css";
+
+/**
+ * A BOT ROW OF THE TASK COLUMN DRAGGED ONTO ANOTHER BOT'S MESSAGE BOX, in real
+ * Chrome.
+ *
+ * The real `EpicSidebarColumn` over a task of two bots ("Release helper",
+ * "Build runner") and one thread under the first, beside the real
+ * `ChatComposer` of "Release helper" drawn as a bot's chat (the courier skin),
+ * all inside the one `RootDndProvider`, as the app shell has it.
+ * `window.__taskDragProbe` reads the composer's mentions and the drag state.
+ */
+interface TaskDragProbe {
+  readonly ready: true;
+  /** The chat ids mentioned in the composer's draft, in order. */
+  readonly mentions: () => ReadonlyArray<string>;
+  /** Every chip in the draft: what it mentions, whatever its kind. */
+  readonly chips: () => ReadonlyArray<ChipSummary>;
+  /** The canvas's panes, left to right, as the names of their tabs. */
+  readonly panes: () => ReadonlyArray<ReadonlyArray<string>>;
+  /** Whether a drag is in flight in the root provider. */
+  readonly dragging: () => boolean;
+  /** Whether the composer's chat draws as a bot's conversation. */
+  readonly courierSkin: () => boolean;
+  readonly reset: () => void;
+}
+
+interface ChipSummary {
+  readonly contextType: string;
+  readonly key: string;
+  readonly label: string;
+}
+
+declare global {
+  interface Window {
+    __taskDragProbe?: TaskDragProbe;
+  }
+}
+
+const EPIC_ID = "task-drag-epic";
+const HOST_ID = "task-drag-host";
+const OWNER_ID = "task-drag-owner";
+const NOW = Date.now();
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+const runnerHost = createFixtureRunnerHost();
+// The host serves the legacy terminal list: its rows rename through
+// `terminal.rename`.
+recordNegotiatedHostManifest(HOST_ID, {
+  "epic.createChat": { major: 1, minor: 6 },
+});
+const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
+  "terminal.list": () => ({
+    sessions: [
+      {
+        sessionId: "task-drag-terminal",
+        scope: { kind: "epic", epicId: EPIC_ID },
+        sessionKind: "terminal",
+        cwd: "/home/fixture/work",
+        shellCommand: "/bin/zsh",
+        shellArgs: [],
+        cols: 80,
+        rows: 24,
+        status: "running",
+        exitCode: null,
+        createdAt: NOW - 90_000,
+        title: "Integration test watcher running in the release worktree",
+        currentCwd: "/home/fixture/work",
+        lifecycleOwner: "manager",
+      },
+    ],
+    homeCwd: "/home/fixture",
+  }),
+};
+
+const SESSION_HOST_CLIENT = createFixtureSessionHostClient({
+  queryClient,
+  requestId: () => "task-drag-session",
+  bearerToken: "tok-1",
+  handlers: TERMINAL_HANDLERS,
+});
+
+const messengerFactory = createFixtureMessengerFactory({
+  requestIdPrefix: "task-column",
+  extra: TERMINAL_HANDLERS,
+});
+
+function encodeBase64(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes));
+}
+
+function makeMeta(): SnapshotMetaEpic {
+  return {
+    schemaVersion: "1.0",
+    epicLight: {
+      id: EPIC_ID,
+      title: "Task",
+      initialUserPrompt: "",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "open",
+      createdAt: 0,
+      updatedAt: 0,
+      createdBy: "u",
+      version: "1",
+    },
+    permissionRole: "editor",
+    repos: [],
+    workspaces: [],
+    repoMapping: [],
+    workspaceFolders: [],
+    unresolvedRepos: [],
+    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
+  };
+}
+
+const SESSION = openFixtureSession({
+  epicId: EPIC_ID,
+  userId: null,
+  meta: makeMeta(),
+  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+});
+handleHostIds.set(SESSION, HOST_ID);
+
+function artifact(
+  id: string,
+  title: string,
+  age: number,
+  kind: ArtifactProjection["kind"],
+  status: number | null,
+): ArtifactProjection {
+  return {
+    id,
+    kind,
+    title,
+    layout: "file",
+    folderName: id,
+    parentId: null,
+    artifactRoomId: `${id}-room`,
+    createdAt: NOW - age,
+    updatedAt: NOW - age,
+    status,
+    createdManually: false,
+  };
+}
+
+const ARTIFACTS = [
+  artifact("task-drag-plan", "Release plan", 3_600_000, "spec", null),
+  artifact("task-drag-notes", "Rollout notes", 7_200_000, "spec", null),
+  artifact("task-drag-ticket", "Fix checkout", 5_000_000, "ticket", 1),
+  // Nested under the plan, so the tree has a second level.
+  {
+    ...artifact(
+      "task-drag-appendix",
+      "Rollback appendix",
+      3_000_000,
+      "spec",
+      null,
+    ),
+    parentId: "task-drag-plan",
+  },
+  // A skill: its file sits at `skills/<name>/SKILL.md`, which Skills lists and
+  // Artifacts leaves out.
+  {
+    ...artifact("task-drag-skill", "SKILL.md", 10_800_000, "spec", null),
+    relativePath: "skills/greeter/SKILL.md",
+  },
+];
+
+const BOT_ID = "task-drag-bot";
+const OTHER_BOT_ID = "task-drag-other-bot";
+const OTHER_BOT_NAME = "Build runner";
+
+const CHATS = [
+  chatProjection(BOT_ID, {
+    title: "Release helper",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    chatKind: "bot",
+    createdAt: NOW - 120_000,
+    updatedAt: NOW - 60_000,
+  }),
+  chatProjection(OTHER_BOT_ID, {
+    title: OTHER_BOT_NAME,
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    chatKind: "bot",
+    createdAt: NOW - 110_000,
+    updatedAt: NOW - 55_000,
+  }),
+  // A worker the other bot started: a child row in the Agents panel.
+  chatProjection("task-drag-worker", {
+    title: "Release reviewer",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    chatKind: "agent",
+    parentId: OTHER_BOT_ID,
+    createdAt: NOW - 105_000,
+    updatedAt: NOW - 52_000,
+  }),
+  chatProjection("task-drag-thread", {
+    title: "Fix the login page",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    chatKind: "thread",
+    threadOf: BOT_ID,
+    createdAt: NOW - 100_000,
+    updatedAt: NOW - 50_000,
+  }),
+];
+
+interface TreeEntry {
+  readonly id: string;
+  readonly parentId: string | null;
+  readonly title: string;
+  readonly type: "chat" | ArtifactProjection["kind"];
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+// The Artifacts and Agents panels' trees read the tree index, which the
+// projector derives from the task's documents: the plain artifacts and the
+// chats, each under its parent.
+const TREE_ENTRIES: ReadonlyArray<TreeEntry> = [
+  ...ARTIFACTS.filter((entry) => entry.relativePath === undefined).map(
+    (entry): TreeEntry => ({
+      id: entry.id,
+      parentId: entry.parentId,
+      title: entry.title,
+      type: entry.kind,
+      createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
+    }),
+  ),
+  ...CHATS.map((chat): TreeEntry => ({
+    id: chat.id,
+    parentId: chat.parentId,
+    title: chat.title,
+    type: "chat",
+    createdAt: chat.createdAt,
+    updatedAt: chat.updatedAt,
+  })),
+];
+
+function childIdsOf(parentId: string | null): ReadonlyArray<string> {
+  return TREE_ENTRIES.filter((entry) => entry.parentId === parentId).map(
+    (entry) => entry.id,
+  );
+}
+
+SESSION.store.setState({
+  tree: {
+    rootIds: childIdsOf(null),
+    childrenByParent: Object.fromEntries(
+      TREE_ENTRIES.filter((entry) => childIdsOf(entry.id).length > 0).map(
+        (entry) => [entry.id, childIdsOf(entry.id)],
+      ),
+    ),
+    nodeById: Object.fromEntries(
+      TREE_ENTRIES.map((entry) => [entry.id, { ...entry, status: null }]),
+    ),
+  },
+  artifacts: {
+    allIds: ARTIFACTS.map((entry) => entry.id),
+    byId: Object.fromEntries(ARTIFACTS.map((entry) => [entry.id, entry])),
+  },
+  chats: {
+    allIds: CHATS.map((chat) => chat.id),
+    byId: Object.fromEntries(CHATS.map((chat) => [chat.id, chat])),
+  },
+});
+
+// One open browser, so the Browsers panel has something to search: the header's
+// search button waits for a row.
+const BROWSER_SESSIONS: BrowserSessionsState = {
+  hostId: HOST_ID,
+  lifecycle: "live",
+  inventoryReady: false,
+  canMaterializeElectron: false,
+  remoteDesktopAcceptance: null,
+  remoteDesktopPlacementPending: false,
+  reopenTabHere: null,
+  openTabOnWindow: () => Promise.reject(new Error("not used")),
+  prepareOpenTabOnWindow: () => {
+    throw new Error("not used");
+  },
+  connectionGeneration: 0,
+  items: [],
+  viewports: {},
+  setViewport: () => Promise.reject(new Error("not used")),
+  reportViewport: () => undefined,
+  errorMessage: null,
+  retry: () => undefined,
+  openTab: () => Promise.reject(new Error("not used")),
+  prepareOpenTab: () => {
+    throw new Error("not used");
+  },
+  closeTab: () => Promise.reject(new Error("not used")),
+  attachTab: () => Promise.reject(new Error("not used")),
+  moveTab: () => Promise.reject(new Error("not used")),
+};
+
+const BROWSER_CATALOG = {
+  status: "ready" as const,
+  scope: "cloud" as const,
+  records: [
+    {
+      epicId: EPIC_ID,
+      hostId: HOST_ID,
+      sessionId: "task-drag-browser-session",
+      inventoryRevision: 1,
+      lastActivityAt: 1,
+      tabs: [
+        {
+          tabId: "task-drag-docs",
+          title: "Docs",
+          url: "https://docs.example.com",
+        },
+      ],
+    },
+  ],
+  refetch: () => undefined,
+};
+
+const VIEW_TAB_ID = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+// The header's chip and title read the task's tab from the strip's own store.
+useTabsStore.getState().ensurePresent({ kind: "epic", id: VIEW_TAB_ID });
+
+const PANE_ID = "task-drag-pane";
+const RELEASE_TILE_ID = "task-drag-tile-release";
+const RUNNER_TILE_ID = "task-drag-tile-runner";
+
+function chatTile(
+  id: string,
+  instanceId: string,
+  name: string,
+): EpicCanvasTileRef {
+  return { id, instanceId, type: "chat", name, hostId: HOST_ID };
+}
+
+// The task's canvas: one pane holding the tabs of both bots, the first active.
+function seedCanvas(): void {
+  const tiles = [
+    chatTile(BOT_ID, RELEASE_TILE_ID, "Release helper"),
+    chatTile(OTHER_BOT_ID, RUNNER_TILE_ID, OTHER_BOT_NAME),
+  ];
+  useEpicCanvasStore.setState((state) => ({
+    canvasByTabId: {
+      ...state.canvasByTabId,
+      [VIEW_TAB_ID]: {
+        activePaneId: PANE_ID,
+        root: {
+          kind: "pane",
+          id: PANE_ID,
+          tabInstanceIds: tiles.map((tile) => tile.instanceId),
+          activeTabId: RELEASE_TILE_ID,
+          previewTabId: null,
+          activationHistory: [RELEASE_TILE_ID],
+        },
+        tilesByInstanceId: Object.fromEntries(
+          tiles.map((tile) => [tile.instanceId, tile] as const),
+        ),
+        sizesByGroupId: {},
+      },
+    },
+  }));
+}
+seedCanvas();
+
+function panesOf(node: TileLayoutNode | null): ReadonlyArray<TilePane> {
+  if (node === null) return [];
+  return node.kind === "pane" ? [node] : node.children.flatMap(panesOf);
+}
+
+function paneTabNames(): ReadonlyArray<ReadonlyArray<string>> {
+  const canvas = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
+  if (canvas === undefined) return [];
+  return panesOf(canvas.root).map((pane) =>
+    pane.tabInstanceIds.map(
+      (instanceId) => canvas.tilesByInstanceId[instanceId]?.name ?? instanceId,
+    ),
+  );
+}
+
+// A bot made before this device first ran opens in Detailed view; the person's
+// own choice of the conversation is what makes this one a conversation.
+setCourierDetailedView(BOT_ID, false);
+
+const SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "claude",
+  model: "claude-sonnet-4-5",
+  permissionMode: "supervised",
+  reasoningEffort: null,
+  serviceTier: null,
+  agentMode: "regular",
+  profileId: null,
+};
+
+let streamCallbacks: ChatStreamCallbacks | null = null;
+const handle = createChatSessionStore({
+  environment: CHAT_STORE_TEST_ENVIRONMENT,
+  hostId: HOST_ID,
+  epicId: EPIC_ID,
+  chatId: BOT_ID,
+  userId: OWNER_ID,
+  onAuthError: null,
+  onProviderAuthError: null,
+  wakeTransport: null,
+  streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+  streamClientFactory: (_epicId, _chatId, next) => {
+    streamCallbacks = next;
+    return {
+      sendAction: () => undefined,
+      sameTurnSteeringProtocolSupported: () => true,
+      draftBlobBridgeSupported: () => false,
+      requestTranscriptRange: () => undefined,
+      requestResnapshot: () => undefined,
+      close: () => undefined,
+    };
+  },
+});
+
+function promptContent(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function chatRecord(): Chat {
+  return {
+    id: BOT_ID,
+    parentId: null,
+    userId: OWNER_ID,
+    hostId: HOST_ID,
+    title: "Release helper",
+    createdAt: 1,
+    updatedAt: 1,
+    isTitleEditedByUser: false,
+    settings: null,
+    activeSessionChain: null,
+    claudePendingWakes: [],
+    messages: Array.from({ length: 4 }, (_, index) => ({
+      role: "user" as const,
+      messageId: `message-${String(index)}`,
+      sender: { type: "user" as const, userId: OWNER_ID },
+      message: {
+        kind: "user" as const,
+        content: promptContent(`Earlier prompt number ${String(index + 1)}`),
+        browserAnnotations: [],
+      },
+      timestamp: 50 + index,
+      sessionAnchor: null,
+    })),
+    events: [],
+    archivedAt: null,
+    pinnedUserProviderHandle: null,
+    lastDeliveredRolesDigest: null,
+  };
+}
+
+function openSnapshot(): void {
+  if (streamCallbacks === null) throw new Error("the store has no stream yet");
+  streamCallbacks.onConnectionStatus("open", null, null, null);
+  streamCallbacks.onSnapshot({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: BOT_ID,
+    snapshot: {
+      chat: chatRecord(),
+      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      queue: { status: "idle", items: [] },
+      runStatus: "idle",
+      turnInProgress: false,
+      sendWouldQueue: false,
+      activeTurn: null,
+      pendingApprovals: [],
+      pendingInterviews: [],
+      pendingRequests: [],
+      worktreeBinding: null,
+      missingWorktreePaths: [],
+      pendingFileEditApprovals: [],
+      accumulatedFileChanges: [],
+      managedCommands: [],
+      heldUpdates: [],
+      portForwards: [],
+    },
+  });
+}
+
+const RESTORE: ChatRestoreContextValue = {
+  ...SAMPLE_RESTORE,
+  activeHostId: HOST_ID,
+  accumulatedFileChanges: [],
+};
+const EMPTY_SET: ReadonlySet<string> = new Set();
+
+function draftChips(): ReadonlyArray<ChipSummary> {
+  const chips: ChipSummary[] = [];
+  const visit = (node: JsonContent): void => {
+    if (node.type === "mention") {
+      const attrs = node.attrs ?? {};
+      const read = (name: string): string => {
+        const value: unknown = attrs[name];
+        return typeof value === "string" ? value : "";
+      };
+      chips.push({
+        contextType: read("contextType"),
+        key: read("chatId") || read("artifactId") || read("path"),
+        label: read("label"),
+      });
+    }
+    for (const child of node.content ?? []) visit(child);
+  };
+  for (const draft of Object.values(useComposerDraftStore.getState().drafts)) {
+    if (draft !== undefined) visit(draft.content);
+  }
+  return chips;
+}
+
+function mentionedChatIds(): ReadonlyArray<string> {
+  const ids: string[] = [];
+  const visit = (node: JsonContent): void => {
+    if (node.type === "mention" && typeof node.attrs?.chatId === "string") {
+      ids.push(node.attrs.chatId);
+    }
+    for (const child of node.content ?? []) visit(child);
+  };
+  for (const draft of Object.values(useComposerDraftStore.getState().drafts)) {
+    if (draft !== undefined) visit(draft.content);
+  }
+  return ids;
+}
+
+let courierSkinNow = false;
+
+function CourierSkinMirror(): ReactNode {
+  const skin = useCourierChatSkin(BOT_ID);
+  useEffect(() => {
+    courierSkinNow = skin;
+  }, [skin]);
+  return null;
+}
+
+export function Pane(): ReactNode {
+  const state = useStore(handle.store);
+  const drillIn = useSubagentDrillIn(state.snapshotLoaded);
+  const { setElement: setLowerSurfacesElement, height: lowerSurfacesHeight } =
+    useMeasuredElementHeight(false);
+  const composerStatus = resolvedTurnStatus(
+    state,
+    composerTurnStatus(state.runStatus),
+  );
+  const rendered = useRenderedMessages(
+    {
+      messages: state.messages,
+      events: state.events,
+      rowContext: state.transcriptRowContext,
+      setupCardWindows: state.transcriptDerived?.setupCardWindows ?? [],
+      pendingUserMessages: state.pendingUserMessages,
+      pendingTurn: state.pendingTurn,
+      turnObservedAt: state.turnObservedAt,
+      queuedPromptMessageIds: EMPTY_SET,
+      withdrawnMessageId: null,
+      liveAssistantMessage: state.liveAssistantMessage,
+      activeTurn: state.activeTurn,
+      pendingApprovals: state.pendingApprovals,
+      pendingFileEditApprovals: state.pendingFileEditApprovals,
+      pendingInterviews: state.pendingInterviews,
+      runStatus: composerStatus ?? "idle",
+      chatWorking: state.runStatus !== "idle",
+      epicId: EPIC_ID,
+      ownerId: BOT_ID,
+      ownerKind: "chat",
+      viewTabId: VIEW_TAB_ID,
+    },
+    {
+      resolveUserSenderLabel: () => "You",
+      resolveUserSenderAvatarUrl: () => null,
+      resolveAgentSenderDisplay: () => ({
+        senderLabel: "Claude",
+        providerLabel: "Claude Code",
+        modelLabel: "Sonnet",
+      }),
+      resolveAgentReasoningLabel: () => null,
+      resolveAgentServiceTierLabel: () => null,
+      contentBlocksPreview: () => "",
+    },
+  );
+  return (
+    <ComposerDropPane
+      data-chat-pane=""
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col [container-type:size]"
+    >
+      <>
+        <ChatSessionMessagesSurface
+          oldHistory={null}
+          snapshotLoaded={state.snapshotLoaded}
+          messageInput
+          layoutHandleRef={null}
+          thinkingTokensSource={handle.store}
+          connectionStatus="open"
+          fatalClose={null}
+          preSnapshotRetries={null}
+          preSnapshotReloadStartedAt={null}
+          onRetry={sampleNoop}
+          preContent={null}
+          restoreContext={RESTORE}
+          node={{ id: BOT_ID, instanceId: "task-drag-instance", name: "Chat" }}
+          taskTitle="Task"
+          epicId={EPIC_ID}
+          viewTabId={VIEW_TAB_ID}
+          tabHostId={HOST_ID}
+          workspaceRoots={[]}
+          messages={rendered}
+          activeTurnId={state.activeTurn?.turnId ?? null}
+          transcriptWindow={null}
+          onVisibleOrdinalRangeChange={sampleNoop}
+          onFindReadOrdinalChange={sampleNoop}
+          baselineEpoch={state.transcriptBaselineEpoch}
+          hydrationSequence={state.transcriptHydrationSequence}
+          coldRewrittenMessageIds={EMPTY_SET}
+          backgroundItems={state.backgroundItems}
+          scrollRequest={null}
+          onScrollRequestSettled={sampleNoop}
+          surfaceVisible
+          systemOverlayActive={false}
+          getMessageActions={() => null}
+          nextStepActions={{ canSend: false, onSend: () => false }}
+          planActions={{
+            epicId: EPIC_ID,
+            chatId: BOT_ID,
+            canSend: false,
+            pending: false,
+            onImplement: () => false,
+          }}
+          composerOverlayHeight={lowerSurfacesHeight}
+          subagentDrillIn={drillIn}
+        />
+        {state.snapshotLoaded ? (
+          <div
+            ref={setLowerSurfacesElement}
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
+            data-chat-lower-surfaces-overlay=""
+          >
+            <div className="pointer-events-none">
+              <ChatComposer
+                taskId={BOT_ID}
+                isActive
+                sendDisabled={false}
+                sendDisabledHint={null}
+                mentionRoots={[]}
+                runWorkingDirectory={null}
+                fallbackToGlobalMentionRoots={false}
+                currentEpicId={EPIC_ID}
+                viewTabId={VIEW_TAB_ID}
+                settingsSeed={SETTINGS}
+                fallbackSettingsSeed={SETTINGS}
+                providerFallback={NO_PROVIDER_FALLBACK}
+                onSubmitMessage={() => false}
+                onSideChat={null}
+                onSettingsChange={null}
+                activeTurnStatus={composerStatus}
+                steerCapable={false}
+                steerProtocolSupported={false}
+                autoPermissionModeProtocolSupported={null}
+                ultracodeProtocolSupported={false}
+                getDraftBlobBridgeSupported={() => false}
+                getActiveTurnForSteer={() => null}
+                editingQueueItemId={null}
+                onCancelQueueEdit={null}
+                hasPendingApprovals={false}
+                stopDisabled={false}
+                onStopTurn={sampleNoop}
+                workspaceControls={null}
+                workspaceAvailability={{ status: "ready", disabledHint: null }}
+                topSpacing="normal"
+                topSlot={null}
+                restingSandbox={null}
+              />
+            </div>
+          </div>
+        ) : null}
+      </>
+    </ComposerDropPane>
+  );
+}
+
+/**
+ * The task's canvas panes: each the production tab strip over a body and the
+ * production pane drop zone. The first pane's body is the bot's conversation;
+ * a pane a tab was split into has an empty body.
+ */
+export function CanvasPanes(): ReactNode {
+  const root = useEpicCanvasStore(
+    (state) => state.canvasByTabId[VIEW_TAB_ID]?.root ?? null,
+  );
+  const tilesByInstanceId = useEpicCanvasStore(
+    (state) => state.canvasByTabId[VIEW_TAB_ID]?.tilesByInstanceId,
+  );
+  const panes = panesOf(root);
+  return (
+    <div className="flex min-h-0 flex-1">
+      {panes.map((pane) => (
+        <div
+          key={pane.id}
+          data-testid="canvas-pane"
+          data-pane-id={pane.id}
+          className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+        >
+          <TabStrip
+            epicId={EPIC_ID}
+            tabId={VIEW_TAB_ID}
+            groupId={pane.id}
+            tabs={pane.tabInstanceIds.flatMap((instanceId) => {
+              const tile = tilesByInstanceId?.[instanceId];
+              return tile === undefined ? [] : [tile];
+            })}
+            activeTabId={pane.activeTabId}
+            onSelectTab={() => undefined}
+            onCloseTab={() => undefined}
+            onPromotePreview={() => undefined}
+            onSplit={() => undefined}
+            onCloseGroup={() => undefined}
+            onOpenBlankTab={() => undefined}
+            canRenameTabs={false}
+            menuHandlers={{
+              onClose: () => undefined,
+              onCloseOthers: () => undefined,
+              onCloseRight: () => undefined,
+              onCloseAll: () => undefined,
+              onSplit: () => undefined,
+              onRevealInSidebar: () => undefined,
+              onRename: () => undefined,
+            }}
+          />
+          <div className="relative flex min-h-0 flex-1 flex-col">
+            {pane.tabInstanceIds.includes(RELEASE_TILE_ID) ? <Pane /> : null}
+            <PaneDropZone
+              paneId={pane.id}
+              viewTabId={VIEW_TAB_ID}
+              tabCount={pane.tabInstanceIds.length}
+            />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function Column(): ReactNode {
+  useEffect(() => {
+    openSnapshot();
+    window.__taskDragProbe = {
+      ready: true,
+      mentions: mentionedChatIds,
+      chips: draftChips,
+      panes: paneTabNames,
+      dragging: () => useEpicDndStore.getState().activeSource !== null,
+      courierSkin: () => courierSkinNow,
+      reset: () => {
+        useComposerDraftStore
+          .getState()
+          .clearDraft({ epicId: EPIC_ID, chatId: BOT_ID });
+        seedCanvas();
+      },
+    };
+    return () => {
+      window.__taskDragProbe = undefined;
+    };
+  }, []);
+  return (
+    <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
+      <RootDndProvider>
+        <EpicSidebarColumn epicId={EPIC_ID} tabId={VIEW_TAB_ID} side="left" />
+        <main
+          data-testid="task-drag-main"
+          className="flex min-w-0 flex-1 flex-col"
+        >
+          <CourierSkinMirror />
+          <CanvasPanes />
+        </main>
+      </RootDndProvider>
+    </div>
+  );
+}
+
+export function ColumnFixture(): ReactNode {
+  return (
+    <FixtureProviders
+      queryClient={queryClient}
+      runnerHost={runnerHost}
+      messengerFactory={messengerFactory}
+    >
+      <EpicSessionContext value={SESSION}>
+        <EpicSessionHostClientContext value={SESSION_HOST_CLIENT}>
+          <EpicViewTabContext value={VIEW_TAB_ID}>
+            <TabHostContext value={HOST_ID}>
+              <BrowserSessionsProvider epicId={EPIC_ID}>
+                <BrowserCatalogContext.Provider value={BROWSER_CATALOG}>
+                  <BrowserSessionsContext.Provider value={BROWSER_SESSIONS}>
+                    <Column />
+                  </BrowserSessionsContext.Provider>
+                </BrowserCatalogContext.Provider>
+              </BrowserSessionsProvider>
+            </TabHostContext>
+          </EpicViewTabContext>
+        </EpicSessionHostClientContext>
+      </EpicSessionContext>
+    </FixtureProviders>
+  );
+}
+
+mountFixturePage(() => <ColumnFixture />);
