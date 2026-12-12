@@ -69,9 +69,8 @@ const inUseSchema = z.object({
 export type SkillInUse = z.infer<typeof inUseSchema>;
 
 /**
- * Set on this environment's copy of a skill Traycer ships. The Built-in tab
- * lists these, so the Skills tab leaves them out. A server that predates
- * built-ins leaves it out, which reads as null.
+ * Set on this environment's copy of a skill Traycer ships. A server that
+ * predates built-ins leaves it out, which reads as null.
  */
 const builtInSchema = z.object({
   /** The shipped name the copy stands for. */
@@ -91,10 +90,10 @@ const listedSkillFields = {
 };
 
 /**
- * A skill with a copy in use here has a row; one without is a new skill that
- * only waits, listed for the change waiting on it, so it always has one.
- * A built-in's copy that follows the app has nothing in use either, and is
- * listed for its Frozen switch even with nothing waiting.
+ * A skill has a copy in use here or nothing in use. With nothing in use, an
+ * ordinary skill is a new one that only waits, listed for the change waiting
+ * on it, so it always has one; a built-in's copy that follows the app is
+ * listed for its Frozen switch, even with nothing waiting.
  * Waiting changes are oldest first.
  */
 const listedSkillSchema = z.union([
@@ -119,7 +118,7 @@ const listedSkillSchema = z.union([
 ]);
 export type ListedSkill = z.infer<typeof listedSkillSchema>;
 
-/** A listed skill with a copy in use here: the only kind that has a row, so the only kind that opens. */
+/** A listed skill with a copy in use here: the only kind that opens. */
 export type SkillWithCopy = Extract<
   ListedSkill,
   { readonly inUse: SkillInUse }

@@ -69,7 +69,9 @@ export interface SkillRow {
  * built-in's copy: the Built-in tab lists those. The rows, their search and
  * the tab's count all follow this.
  */
-export function hasSkillRow(skill: ListedSkill): skill is SkillWithCopy {
+export function hasSkillRow(
+  skill: ListedSkill,
+): skill is SkillWithCopy & { readonly builtIn: null } {
   return skill.inUse !== null && skill.builtIn === null;
 }
 
