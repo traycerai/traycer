@@ -1,4 +1,5 @@
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { focusManager, queryOptions, useQuery } from "@tanstack/react-query";
+import { isDocumentVisible } from "@/lib/dom/document-visibility";
 import { useHostBinding } from "@/lib/host";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useSandboxResourcesQuery } from "@/hooks/sandboxes/use-sandbox-resources-query";
@@ -459,6 +460,12 @@ function SandboxResources(props: { readonly sandboxId: string }): ReactNode {
   const client = useEpicSessionHostClient();
   const [hours, setHours] = useState(24);
   const [end, setEnd] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (isDocumentVisible() && focusManager.isFocused()) setEnd(Date.now());
+    }, 300_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const query = useSandboxResourcesQuery({
     client,
     params: {
@@ -475,28 +482,29 @@ function SandboxResources(props: { readonly sandboxId: string }): ReactNode {
     <section className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 className="text-ui-sm font-semibold">Resources</h4>
-        <div className="flex gap-1">
+        <div className="inline-flex overflow-hidden rounded-lg border">
           {[
             [6, "6h"],
             [24, "24h"],
             [168, "7d"],
             [720, "30d"],
           ].map(([value, label]) => (
-            <Button
-              key={value}
-              type="button"
-              size="sm"
-              variant={hours === value ? "secondary" : "ghost"}
-              aria-pressed={hours === value}
-              onClick={() => {
-                if (typeof value === "number") {
-                  setHours(value);
-                  setEnd(Date.now());
-                }
-              }}
-            >
-              {label}
-            </Button>
+            <div key={value} className="border-l first:border-l-0">
+              <Button
+                type="button"
+                size="sm"
+                variant={hours === value ? "secondary" : "ghost"}
+                aria-pressed={hours === value}
+                onClick={() => {
+                  if (typeof value === "number") {
+                    setHours(value);
+                    setEnd(Date.now());
+                  }
+                }}
+              >
+                {label}
+              </Button>
+            </div>
           ))}
         </div>
       </div>

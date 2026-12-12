@@ -95,6 +95,98 @@ describe("resource charts", () => {
       markArea: { data: [[{ xAxis: 0.5, name: "Asleep" }, { xAxis: 1.5 }]] },
     });
   });
+  it("formats tooltip values and the served grain", () => {
+    const view = render(
+      <ResourceCharts
+        data={response}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals
+        layout="totals"
+      />,
+    );
+    const tooltip = calls.options[0].tooltip;
+    if (
+      tooltip === undefined ||
+      Array.isArray(tooltip) ||
+      typeof tooltip.formatter !== "function"
+    )
+      throw new Error("Expected tooltip formatter");
+    const point = {
+      componentType: "series",
+      componentSubType: "line",
+      componentIndex: 0,
+      name: "",
+      dataIndex: 0,
+      data: 1,
+      value: 1,
+      $vars: [],
+    };
+    const hourly = tooltip.formatter([point], "", () => {});
+    expect(hourly).toContain(
+      "Used 1 · Peak 2 · Given 1 vCPU · 1 of 1 sandboxes",
+    );
+    expect(hourly).toMatch(/\d{2}:\d{2}/);
+    calls.options = [];
+    view.rerender(
+      <ResourceCharts
+        data={{ ...response, grain: "day" }}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals
+        layout="totals"
+      />,
+    );
+    expect(screen.getAllByText("Daily")).toHaveLength(3);
+    const dailyTooltip = calls.options[0].tooltip;
+    if (
+      dailyTooltip === undefined ||
+      Array.isArray(dailyTooltip) ||
+      typeof dailyTooltip.formatter !== "function"
+    )
+      throw new Error("Expected tooltip formatter");
+    expect(dailyTooltip.formatter([point], "", () => {})).not.toMatch(
+      /\d{2}:\d{2}/,
+    );
+  });
+  it("renders the asleep area through ECharts", async () => {
+    render(
+      <ResourceCharts
+        data={response}
+        loading={false}
+        unavailable={false}
+        retry={() => {}}
+        totals={false}
+        layout="detail"
+      />,
+    );
+    const [echarts, charts, components, renderers] = await Promise.all([
+      vi.importActual<typeof import("echarts/core")>("echarts/core"),
+      vi.importActual<typeof import("echarts/charts")>("echarts/charts"),
+      vi.importActual<typeof import("echarts/components")>(
+        "echarts/components",
+      ),
+      vi.importActual<typeof import("echarts/renderers")>("echarts/renderers"),
+    ]);
+    echarts.use([
+      charts.LineChart,
+      components.GridComponent,
+      components.TooltipComponent,
+      components.MarkAreaComponent,
+      renderers.SVGRenderer,
+    ]);
+    const chart = echarts.init(null, null, {
+      renderer: "svg",
+      ssr: true,
+      width: 320,
+      height: 132,
+    });
+    chart.setOption(calls.options[0]);
+    expect(chart.renderToSVGString()).toContain("Asleep");
+    chart.dispose();
+  });
   it("shows loading and unavailable states in the frames", () => {
     const view = render(
       <ResourceCharts

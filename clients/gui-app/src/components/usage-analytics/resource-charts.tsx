@@ -18,20 +18,18 @@ type Metric = {
   kept: Series | null;
 };
 
-const usedColor = "var(--chart-1)";
-const writeColor = "var(--chart-2)";
-const keptColor = "var(--chart-3)";
+const usedColor = "#3b82f6";
+const writeColor = "#f59e0b";
+const keptColor = "#10b981";
 
 const numberFormatter = new Intl.NumberFormat(undefined, {
   maximumFractionDigits: 1,
 });
-const dayFormatter = new Intl.DateTimeFormat(undefined, {
+const dayFormatter = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
   month: "short",
 });
-const timeFormatter = new Intl.DateTimeFormat(undefined, {
-  day: "numeric",
-  month: "short",
+const timeFormatter = new Intl.DateTimeFormat("en-GB", {
   hour: "2-digit",
   minute: "2-digit",
   hourCycle: "h23",
@@ -42,7 +40,8 @@ function number(value: number): string {
 }
 
 function date(at: number, grain: Response["grain"]): string {
-  return (grain === "day" ? dayFormatter : timeFormatter).format(at);
+  const day = dayFormatter.format(at);
+  return grain === "day" ? day : `${day} ${timeFormatter.format(at)}`;
 }
 
 function option(
@@ -168,7 +167,7 @@ function option(
           add("Peak", metric.used.peak[index]);
           if (metric.given !== null) add("Given", metric.given.avg[index]);
         }
-        parts.push(metric.unit);
+        if (parts.length > 1) parts[parts.length - 1] += ` ${metric.unit}`;
         const count = metric.used.sandboxes[index];
         if (totals && count !== null)
           parts.push(`${count} of ${data.sandboxes.length} sandboxes`);
@@ -312,13 +311,13 @@ function ChartFrame(
 }
 
 function legendClass(label: string): string {
-  if (label === "Peak") return "h-2 bg-chart-1/20";
-  if (label === "Kept asleep") return "h-2 bg-chart-3/30";
+  if (label === "Peak") return "h-2 bg-[#3b82f6] opacity-20";
+  if (label === "Kept asleep") return "h-2 bg-[#10b981] opacity-30";
   if (label === "Asleep") return "h-2 border bg-foreground/8";
   if (label === "Given")
     return "border-t border-dashed border-muted-foreground";
-  if (label === "Write") return "border-t-2 border-chart-2";
-  return "border-t-2 border-chart-1";
+  if (label === "Write") return "border-t-2 border-[#f59e0b]";
+  return "border-t-2 border-[#3b82f6]";
 }
 
 export function ResourceCharts(props: ResourceChartsProps): ReactNode {
@@ -329,7 +328,7 @@ export function ResourceCharts(props: ResourceChartsProps): ReactNode {
   const labels = ["Used", "Peak", "Given", "Kept asleep", "Asleep"];
   if (props.data?.diskActivityMeasured !== false) labels.push("Read", "Write");
   return (
-    <div className="space-y-3">
+    <div className="@container space-y-3">
       <div className={cn("grid grid-cols-1 gap-3", columns)}>
         {frames(props.data).map((frame, index) => (
           <ChartFrame

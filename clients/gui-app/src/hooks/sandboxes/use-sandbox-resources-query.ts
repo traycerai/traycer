@@ -1,3 +1,8 @@
+import { useSyncExternalStore } from "react";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostSandboxResourcesRequest } from "@traycer/protocol/host/usage-analytics/schemas";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -17,26 +22,24 @@ export function useSandboxResourcesQuery(input: {
 }) {
   const viewerId = useCloudChatViewerId();
   const authorized = useCloudChatHasCloudAuthorization() && viewerId.length > 0;
+  const visible = useSyncExternalStore(
+    subscribeDocumentVisibility,
+    isDocumentVisible,
+    isDocumentVisible,
+  );
   return useHostQuery<HostRpcRegistry, "host.usage.sandboxResources">({
     client: input.client,
     method: "host.usage.sandboxResources",
     params: input.params,
-    buildRequest: input.rolling
-      ? (params) => {
-          const toAtMs = Date.now();
-          return {
-            ...params,
-            fromAtMs: toAtMs - (params.toAtMs - params.fromAtMs),
-            toAtMs,
-          };
-        }
-      : undefined,
     cacheKeyIdentity: [viewerId],
     preflight: cloudVerdictPreflight("host.usage.sandboxResources"),
     responseTimeoutMs: USAGE_SUMMARY_RESPONSE_TIMEOUT_MS,
     options: {
-      enabled: input.enabled && authorized,
-      poll: true,
+      enabled: input.enabled && authorized && visible,
+      poll: !input.rolling,
+      staleTime: 300_000,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
       refetchIntervalInBackground: false,
       retry: false,
     },
