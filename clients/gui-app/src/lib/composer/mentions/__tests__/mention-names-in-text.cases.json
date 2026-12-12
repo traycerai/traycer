@@ -1176,6 +1176,36 @@
    "input": "`@chat:t/b`",
    "kept": "`@Ada`",
    "dropped": "@Ada"
+  },
+  {
+   "input": "[docs](<my folder/@chat:t/b>)",
+   "kept": "[docs](<my folder/@chat:t/b>)",
+   "dropped": "[docs](<my folder/@chat:t/b>)"
+  },
+  {
+   "input": "@git:working-treehouse",
+   "kept": "@git:working-treehouse",
+   "dropped": "@git:working-treehouse"
+  },
+  {
+   "input": "@git:working-tree.",
+   "kept": "@uncommitted changes.",
+   "dropped": "@uncommitted changes."
+  },
+  {
+   "input": "@git:commit:abcdef12zz",
+   "kept": "@git:commit:abcdef12zz",
+   "dropped": "@git:commit:abcdef12zz"
+  },
+  {
+   "input": "@chat:t/你好—thanks",
+   "kept": "@agent—thanks",
+   "dropped": "@agent—thanks"
+  },
+  {
+   "input": "@chat:t/你好…",
+   "kept": "@agent…",
+   "dropped": "@agent…"
   }
  ]
 }

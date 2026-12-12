@@ -239,6 +239,14 @@ describe("mentionNamesInText: a regression set", () => {
       Object.hasOwn(TASKS, epicId) ? TASKS[epicId] : null,
   };
 
+  it("reads a task between two runs of underscores as its title", () => {
+    const text = `${"_".repeat(32)}@epic:t${"_".repeat(32)}`;
+    expect(mentionNamesInText(text, lookup, "kept")).toBe(
+      `${"_".repeat(32)}@Task${"_".repeat(32)}`,
+    );
+    expect(mentionNamesInText(text, lookup, "dropped")).toBe("@Task");
+  });
+
   it.each(REGRESSION.cases.map((row) => [row.input, row] as const))(
     "reads %j",
     (_input, row) => {
@@ -293,6 +301,7 @@ describe("mentionNamesInText: long lines and caps", () => {
       `@git:branch:${LONG_BRANCH}b,`,
     ],
     ["a pull request number of 11 digits", "@github-pr:o/r#12345678901"],
+    ["a task of 129 characters", `@chat:t${"_".repeat(128)}/b`],
   ])("leaves %s as written", (_what, text) => {
     expect(mentionNamesInText(text, lookup, "kept")).toBe(text);
     expect(mentionNamesInText(text, lookup, "dropped")).toBe(text);
@@ -315,34 +324,36 @@ describe("mentionNamesInText: long lines and caps", () => {
 });
 
 describe("mentionNamesInText: the tasks a line is read from", () => {
-  it.each(["_@epic:t__", "_@epic:t_.", "@git:branch:main,@chat:t/b"])(
-    "are all in mentionedEpicIds for %s",
-    (input) => {
-      const asked: string[] = [];
-      const recording: MentionNameLookup = {
-        chatTitle: (epicId) => {
-          asked.push(epicId);
-          return null;
-        },
-        artifactTitle: (epicId) => {
-          asked.push(epicId);
-          return null;
-        },
-        taskTitle: (epicId) => {
-          asked.push(epicId);
-          return null;
-        },
-      };
+  it.each([
+    "_@epic:t__",
+    "_@epic:t_.",
+    "@git:branch:main,@chat:t/b",
+    `${"_".repeat(32)}@epic:t${"_".repeat(32)}`,
+  ])("are all in mentionedEpicIds for %s", (input) => {
+    const asked: string[] = [];
+    const recording: MentionNameLookup = {
+      chatTitle: (epicId) => {
+        asked.push(epicId);
+        return null;
+      },
+      artifactTitle: (epicId) => {
+        asked.push(epicId);
+        return null;
+      },
+      taskTitle: (epicId) => {
+        asked.push(epicId);
+        return null;
+      },
+    };
 
-      mentionNamesInText(input, recording, "kept");
-      mentionNamesInText(input, recording, "dropped");
+    mentionNamesInText(input, recording, "kept");
+    mentionNamesInText(input, recording, "dropped");
 
-      expect(asked.length).toBeGreaterThan(0);
-      for (const epicId of asked) {
-        expect(mentionedEpicIds(input)).toContain(epicId);
-      }
-    },
-  );
+    expect(asked.length).toBeGreaterThan(0);
+    for (const epicId of asked) {
+      expect(mentionedEpicIds(input)).toContain(epicId);
+    }
+  });
 });
 
 describe("mentionNamesInText: a line projected from composer nodes", () => {
@@ -417,6 +428,8 @@ describe("mentionNamesInText: long adversarial input", () => {
     ["a branch of commas", `@git:branch:m${",".repeat(N)}`],
     ["a path before many chats", `@src/x${",@chat:t/b".repeat(N / 10)}`],
     ["a link of open brackets", `[a](${"(".repeat(N)}`],
+    ["repeated angle-bracket link openers", "](< ".repeat(25_000)],
+    ["an unclosed angle-bracket link", `[a](<${"x".repeat(N)}`],
     ["a scope of CJK characters", `@chat:${"\u4f60".repeat(N)}/x`],
   ];
 
