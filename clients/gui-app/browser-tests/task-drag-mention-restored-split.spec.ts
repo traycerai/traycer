@@ -133,23 +133,6 @@ for (const focusedFirst of [false, true]) {
 
     await confirmRestore(page);
 
-    await page.waitForTimeout(1500);
-    console.log(
-      "VERDICT",
-      await page.locator('[data-testid="restore-verdict"]').evaluateAll((all) =>
-        all.map((el) => ({
-          ...(el instanceof HTMLElement ? el.dataset : {}),
-        })),
-      ),
-      JSON.stringify(await draftOf(page, OTHER_BOT_ID)),
-      JSON.stringify(
-        await page.evaluate(() => window.__taskDragProbe?.chips() ?? []),
-      ),
-      JSON.stringify([
-        await editorText(page, RUNNER_TILE_ID),
-        await editorText(page, RELEASE_TILE_ID),
-      ]),
-    );
     await expect
       .poll(() => draftOf(page, OTHER_BOT_ID))
       .toMatchObject([{ contextType: "chat", key: BOT_ID }]);

@@ -589,7 +589,9 @@ function RestoreVerdictBody(): ReactNode {
     subscribeToConfirm,
     () => confirmRequested,
   );
-  useLayoutEffect(() => {
+  // After the commit's layout effects, where the composer registers what it
+  // does on confirmation: a live chat's verdict arrives after its first paint.
+  useEffect(() => {
     if (requested) owner?.settle(true);
   }, [owner, requested]);
   return (
