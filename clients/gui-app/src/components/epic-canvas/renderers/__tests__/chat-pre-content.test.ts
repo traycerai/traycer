@@ -1183,7 +1183,7 @@ describe("the headline names the chat by its kind", () => {
   const nouns = [
     ["bot", "bot"],
     ["thread", "thread"],
-    ["agent", "agent"],
+    ["agent", "worker"],
     ["chat", "agent"],
   ] as const;
 

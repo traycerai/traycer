@@ -150,7 +150,7 @@ describe("resolveAnnotationRoute", () => {
       },
     },
     {
-      name: "an untitled chat under a chat of the task is Untitled agent",
+      name: "an untitled chat under a chat of the task is Untitled worker",
       orderedChatIds: ["Parent", "child"],
       preferredChatId: null,
       lastFocusedChatId: null,
@@ -161,7 +161,7 @@ describe("resolveAnnotationRoute", () => {
       expected: {
         targets: [
           { chatId: "Parent", label: "Parent" },
-          { chatId: "child", label: "Untitled agent" },
+          { chatId: "child", label: "Untitled worker" },
         ],
         defaultChatId: "Parent",
       },

@@ -307,7 +307,7 @@ function ArchivedBotRow(props: {
             threads === 1 ? "1 thread" : `${String(threads)} threads`,
             ...(agents === 0
               ? []
-              : [agents === 1 ? "1 agent" : `${String(agents)} agents`]),
+              : [agents === 1 ? "1 worker" : `${String(agents)} workers`]),
           ].join(", ")}
         </span>
       </div>
@@ -778,16 +778,18 @@ function TaskBotRowLine(props: {
   const { epicId, bot, line, powers } = props;
   if (powers !== "full") return <ChatPowersLine powers={powers} />;
   if (bot.state.kind === "working") {
+    // A bot working alone has no workers to list: the press just opens it.
+    const action = bot.state.agents === 0 ? "Open bot" : "Show these workers";
     return (
       <TooltipWrapper
-        label="Show these agents"
+        label={action}
         side="top"
         sideOffset={undefined}
         align={undefined}
       >
         <button
           type="button"
-          aria-label={`${line}: show these agents`}
+          aria-label={`${line}: ${action.toLowerCase()}`}
           className="relative -mx-1 flex w-fit max-w-full min-w-0 items-center gap-1.5 truncate rounded-sm px-1 text-start text-ui-xs text-muted-foreground outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
           onPointerDown={stopRowDrag}
           onClick={() => {

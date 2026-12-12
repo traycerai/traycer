@@ -587,7 +587,7 @@ describe("a real sidebar popover under a right sidebar (D7)", () => {
 
     // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
     fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Filter agents" }),
+      screen.getByRole("button", { name: "Filter workers" }),
       { button: 0 },
     );
 

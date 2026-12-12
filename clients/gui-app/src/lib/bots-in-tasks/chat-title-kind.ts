@@ -9,7 +9,7 @@ import {
 
 /**
  * The kind a chat is named by (`displayTitle`'s kind for it): a `bot` reads
- * "New bot" untitled, a `thread` "New thread", an `agent` "Untitled agent".
+ * "New bot" untitled, a `thread` "New thread", an `agent` (a bot's worker) "Untitled worker".
  * `chat` is a chat whose kind is not settled - an old chat on an artifact, one
  * whose parent has not arrived, one still being moved in - and keeps the
  * word every other chat surface uses, "Untitled agent".
@@ -24,7 +24,7 @@ export type ChatTitleKind = "bot" | "thread" | "agent" | "chat";
 export const CHAT_TITLE_KIND_LABELS: Readonly<Record<ChatTitleKind, string>> = {
   bot: "Bot",
   thread: "Thread",
-  agent: "Agent",
+  agent: "Worker",
   chat: "Agent",
 };
 

@@ -98,7 +98,7 @@ describe("an untitled waiting agent is named by its kind", () => {
   it.each([
     ["bot", "Approve · New bot"],
     ["thread", "Approve · New thread"],
-    ["agent", "Approve · Untitled agent"],
+    ["agent", "Approve · Untitled worker"],
     ["chat", "Approve · Untitled agent"],
   ] as const)("a %s reads %s on a task's line", (kind, expected) => {
     render(<NeedsYouDetail row={needsYou("approval", "", 5, kind)} />);

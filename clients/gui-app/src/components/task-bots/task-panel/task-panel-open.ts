@@ -239,7 +239,8 @@ export function openTaskChat(
   const node = taskChatTileRef({
     taskId,
     chatId,
-    name: displayTitle(chat.title, role === "thread" ? "thread" : "agent"),
+    // An artifact's chat has no bot, so it keeps the general "Untitled agent".
+    name: displayTitle(chat.title, role === "artifact-chat" ? "chat" : role),
     ownerHostId: chat.hostId,
     ownerUserId: chat.userId,
     sessionHostId: handle.hostId,

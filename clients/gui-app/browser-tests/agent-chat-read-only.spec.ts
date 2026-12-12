@@ -18,7 +18,7 @@ const DESKTOP = { width: 1000, height: 700 };
 const PHONE = { width: 390, height: 844 };
 const SHOTS_DIR = process.env.AGENT_CHAT_SHOTS_DIR;
 const NOTICE =
-  "Agents take their work from their bot. Message the bot instead.";
+  "Workers take their work from their bot. Message the bot instead.";
 
 declare global {
   interface Window {

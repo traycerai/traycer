@@ -417,16 +417,16 @@ function archiveEmptyStateCopy(
 ): { readonly title: string; readonly description: string | null } {
   if (visibility === CHAT_ARCHIVE_VISIBILITY.Archived) {
     return {
-      title: "No archived agents match this view.",
+      title: "No archived workers match this view.",
       description: canArchive
-        ? 'Choose "Unarchived only" or "All agents" under Show.'
+        ? 'Choose "Unarchived only" or "All workers" under Show.'
         : null,
     };
   }
   return {
-    title: "Every agent here is archived.",
+    title: "Every worker here is archived.",
     description: canArchive
-      ? 'Choose "Archived only" or "All agents" under Show.'
+      ? 'Choose "Archived only" or "All workers" under Show.'
       : null,
   };
 }
@@ -1427,7 +1427,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     panelContent = (
       <SidebarPanelEmptyState
         icon={MessagesSquare}
-        title="No agents yet."
+        title="No workers yet."
         description="Add an agent to start a conversation."
         action={null}
         testId="epic-chat-sidebar-empty"
@@ -1437,8 +1437,8 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     panelContent = (
       <SidebarPanelEmptyState
         icon={MessagesSquare}
-        title="No agents on this device."
-        description="Agents on your other devices can't be checked until your sign-in is confirmed. Add an agent to start one here."
+        title="No workers on this device."
+        description="Workers on your other devices can't be checked until your sign-in is confirmed. Add an agent to start a conversation here."
         action={null}
         testId="epic-chat-sidebar-cloud-unchecked-empty"
       />
@@ -1449,13 +1449,13 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     // a query that matches nothing would send them to the wrong control.
     //
     // Unless the message hits below have something, or are still fetching it:
-    // the search DID match then, and "No agents match your search." is simply
+    // the search DID match then, and "No workers match your search." is simply
     // false. The section is the content in that case, so this renders nothing
     // rather than falling through to the filter's empty state.
     panelContent = messageHitsMatched ? null : (
       <SidebarPanelEmptyState
         icon={SearchX}
-        title="No agents match your search."
+        title="No workers match your search."
         description={chatSearchEmptyStateDescription(
           isChatFilterActive(chatFilter),
           messageHits.state === "empty",

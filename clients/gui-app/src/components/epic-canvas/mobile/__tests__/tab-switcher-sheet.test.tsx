@@ -187,9 +187,9 @@ describe("<TabSwitcherSheet />", () => {
     expect(embed.dataset.category).toBe("sharing");
   });
 
-  it("labels the chats category 'Chats' and renders the active tab as an underline, not a box", () => {
+  it("labels the chats category 'Workers' and renders the active tab as an underline, not a box", () => {
     renderSheet(true, () => {});
-    const active = screen.getByRole("tab", { name: "Agents" });
+    const active = screen.getByRole("tab", { name: "Workers" });
     expect(active.getAttribute("data-state")).toBe("active");
     // The visible active indicator is a collision-free `::before` underline. The
     // trigger's single `::after` is claimed by the mobile touch hit-slop, so
@@ -241,7 +241,7 @@ describe("<TabSwitcherSheet />", () => {
     expect(slotLists[0]).toEqual(slotLists[1]);
   });
 
-  it("defaults to the Agents category and shows its body", () => {
+  it("defaults to the Workers category and shows its body", () => {
     renderSheet(true, () => {});
     expect(screen.getByTestId("mock-agents-list")).toBeTruthy();
   });
@@ -281,7 +281,7 @@ describe("<TabSwitcherSheet />", () => {
 
   it("opens straight onto a browsers selection the desktop rail persisted", () => {
     // Selection is shared with the rail through this one store; clamping it
-    // away would strand a phone user on Agents after choosing Browsers on the
+    // away would strand a phone user on Workers after choosing Browsers on the
     // desktop.
     useLeftPanelStore.setState({
       activePanelIdByTabId: { [TAB_ID]: "browsers" },
@@ -623,7 +623,7 @@ describe("<TabSwitcherSheet /> category rail pan", () => {
     it("does not drag the sheet when a rightward pan starts on the rail", () => {
       renderSheet(true, () => {});
       expect(
-        pan(screen.getByRole("tab", { name: "Agents" }), { x: 220, y: 300 }),
+        pan(screen.getByRole("tab", { name: "Workers" }), { x: 220, y: 300 }),
       ).toBe("");
     });
 
@@ -646,7 +646,7 @@ describe("<TabSwitcherSheet /> category rail pan", () => {
     it("drags the sheet down when a downward pan starts on the rail", () => {
       renderPastOpenGuard();
       expect(
-        pan(screen.getByRole("tab", { name: "Agents" }), { x: 100, y: 420 }),
+        pan(screen.getByRole("tab", { name: "Workers" }), { x: 100, y: 420 }),
       ).toBe("translate3d(0, 120px, 0)");
     });
 

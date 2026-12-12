@@ -590,6 +590,7 @@ import { chatTileCatalogActivity } from "./chat-tile-surface-activity";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { chatNoun } from "@/lib/display-title";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 
@@ -2169,9 +2170,11 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const courierDoing = useMemo(
     () =>
       courierSkin
-        ? courierBotDoing(view.messages, view.activeTurnId)
+        ? courierBotDoing(view.messages, view.activeTurnId, (chatId) =>
+            chatTitleKindForTask(view.currentEpicId, chatId),
+          )
         : "working",
-    [courierSkin, view.messages, view.activeTurnId],
+    [courierSkin, view.messages, view.activeTurnId, view.currentEpicId],
   );
   const hostId = useTabHostId();
   // The BUILD, not just the id: a host can be upgraded in place under the same

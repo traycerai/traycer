@@ -2116,7 +2116,7 @@ describe("sandbox usage process owners that are chats", () => {
   it.each([
     ["bot-1", "Release bot", "Bot"],
     ["thread-1", "Fix flake", "Thread"],
-    ["agent-1", "Runner", "Agent"],
+    ["agent-1", "Runner", "Worker"],
   ])(
     "names the titled chat %s by its title and kind",
     async (id, title, kind) => {
@@ -2128,7 +2128,7 @@ describe("sandbox usage process owners that are chats", () => {
   it.each([
     ["bot-2", "New bot", "Bot"],
     ["thread-2", "New thread", "Thread"],
-    ["agent-2", "Agent", "Agent"],
+    ["agent-2", "Worker", "Worker"],
   ])("names the untitled chat %s by its kind", async (id, name, kind) => {
     const section = await showOwner(ownerRow("chat", id, {}), store());
     expect(nameAndKind(section, name)).toBe(`${name}${kind}`);

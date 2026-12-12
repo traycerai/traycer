@@ -324,7 +324,7 @@ describe("messageHitsTreeState: what the tree is told", () => {
 });
 
 describe("EpicSidebarMessageHits", () => {
-  it("heads the section with how many agents matched", () => {
+  it("heads the section with how many workers matched", () => {
     render(
       <EpicSidebarMessageHits
         state={sectionState(
@@ -334,7 +334,7 @@ describe("EpicSidebarMessageHits", () => {
     );
 
     expect(screen.getByLabelText("In messages")).not.toBeNull();
-    expect(screen.getByText("· 2 agents", { exact: false })).not.toBeNull();
+    expect(screen.getByText("· 2 workers", { exact: false })).not.toBeNull();
   });
 
   it("opens a hit on the session host, with the effective host as context", async () => {

@@ -92,7 +92,7 @@ describe("ManagedCommandChatBacklink names its chat", () => {
   it.each([
     ["bot-chat", "New bot"],
     ["thread-chat", "New thread"],
-    ["agent-chat", "Untitled agent"],
+    ["agent-chat", "Untitled worker"],
   ])("reads an untitled %s as %s", (chatId, expected) => {
     renderBacklink(untitledTask, chatId);
     const link = screen.getByTestId("backlink");

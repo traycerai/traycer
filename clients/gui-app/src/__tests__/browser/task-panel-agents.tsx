@@ -28,7 +28,7 @@ import "@/index.css";
  * The real `TaskPanelAgentsTab` in a phone-width column over a task of two
  * bots: one with two agents, the second of them with an agent of its own, and
  * one with none (its heading is left out); and a removed bot whose agent sits
- * in the last group, "Agents". A press on a row opens the agent's chat as a
+ * in the last group, "Workers". A press on a row opens the agent's chat as a
  * tab of the task's side pane; `window.__agentsTabProbe` reads the chat tiles
  * and their panes back and `reset` puts the canvas back to the seeded state.
  */

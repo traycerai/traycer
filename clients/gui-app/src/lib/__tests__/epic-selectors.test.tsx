@@ -95,7 +95,7 @@ describe("useRegisteredEpicLiveAgents", () => {
       registry.acquire("epic-late-handle", () => handle);
     });
     expect(result.current).toEqual([
-      { title: null, hostId: "host-a", userId: null },
+      { title: null, hostId: "host-a", userId: null, titleKind: "bot" },
     ]);
 
     act(() => {
@@ -118,6 +118,7 @@ describe("useRegisteredEpicLiveAgents", () => {
         title: "Generated title",
         hostId: "host-a",
         userId: "user-1",
+        titleKind: "bot",
       },
     ]);
   });
@@ -155,7 +156,7 @@ describe("useRegisteredEpicLiveAgents", () => {
       registry.acquire("epic-stable-refs", () => handle);
     });
     expect(result.current).toEqual([
-      { title: null, hostId: "host-a", userId: null },
+      { title: null, hostId: "host-a", userId: null, titleKind: "bot" },
     ]);
 
     act(() => {
@@ -174,7 +175,35 @@ describe("useRegisteredEpicLiveAgents", () => {
         title: "Stable refs title",
         hostId: "host-a",
         userId: null,
+        titleKind: "bot",
       },
+    ]);
+  });
+
+  it("names a chat by its kind from the record that gives its host: a worker under another chat, a bot at the top", () => {
+    const handle = createHandle("epic-title-kinds");
+    handle.store.setState({
+      chats: {
+        allIds: ["bot-1", "worker-1"],
+        byId: {
+          "bot-1": chat("bot-1", null),
+          "worker-1": { ...chat("worker-1", null), parentId: "bot-1" },
+        },
+      },
+    });
+    const registry = __getOpenEpicRegistryForTests();
+    act(() => {
+      registry.acquire("epic-title-kinds", () => handle);
+    });
+    const { result } = renderHook(() =>
+      useRegisteredEpicLiveAgents([
+        { epicId: "epic-title-kinds", agentId: "bot-1" },
+        { epicId: "epic-title-kinds", agentId: "worker-1" },
+      ]),
+    );
+    expect(result.current.map((live) => live?.titleKind)).toEqual([
+      "bot",
+      "agent",
     ]);
   });
 });

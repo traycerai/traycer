@@ -172,7 +172,7 @@ function MessageHitsBody(props: {
   );
 }
 
-/** A hit is one AGENT, however many of its messages matched. */
+/** A hit is one WORKER row, however many of its messages matched. */
 function agentCountLabel(count: number): string {
-  return count === 1 ? "1 agent" : `${count} agents`;
+  return count === 1 ? "1 worker" : `${count} workers`;
 }

@@ -315,7 +315,7 @@ describe("published-copy substitution renders exactly one dead-tile banner", () 
       `published-chat-dead-tile-${CHAT.id}`,
     ).textContent;
     expect(bannerText).toContain(
-      "Clone this agent to continue while the host is offline; the original stays there.",
+      "Clone this worker to continue while the host is offline; the original stays there.",
     );
     expect(bannerText).not.toContain("host-A");
   });

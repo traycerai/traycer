@@ -167,7 +167,7 @@ describe("the set-aside card of a published copy names the chat by its kind", ()
   it.each([
     ["a bot", {}, "bot"],
     ["a thread", { chatKind: "thread" }, "thread"],
-    ["an agent", { parentId: "parent-chat" }, "agent"],
+    ["a worker", { parentId: "parent-chat" }, "worker"],
   ] as const)("says %s as %s", (_label, overrides, noun) => {
     copyHasNothingPublished();
     const handle = sessionHolding(NODE.ownerHostId, [

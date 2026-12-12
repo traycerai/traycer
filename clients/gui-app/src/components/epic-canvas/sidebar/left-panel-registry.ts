@@ -82,7 +82,7 @@ export const LEFT_PANEL_DEFINITIONS: ReadonlyArray<LeftPanelMetadataDefinition> 
       // (persisted layout, selection state, command ids) - only the product
       // copy moves to the Agent model.
       id: "chats",
-      title: "Agents",
+      title: "Workers",
       icon: BotMessageSquare,
       isAutoVisible: () => true,
       forcedOnHint: null,

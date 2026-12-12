@@ -59,6 +59,7 @@ import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { teammateTaskBots, type TeammateTaskBot } from "../teammate-task-chats";
 import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
 import { useOpenTaskBots } from "../use-task-bots";
+import type { TaskBotState } from "../task-bots-model";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 
 const navigateSpy = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
@@ -550,7 +551,7 @@ describe("TaskPanelBotsTab task search", () => {
     const user = userEvent.setup();
     renderPanel();
     await user.type(searchInput(), "Omega");
-    await user.click(resultNamed(/^Agent of Needle helper:\s*Omega runner$/));
+    await user.click(resultNamed(/^Worker of Needle helper:\s*Omega runner$/));
     expect(sidePaneChatIds()).toEqual([AGENT_ID]);
   });
 
@@ -762,7 +763,7 @@ describe("TaskPanelBotsTab task search", () => {
     ).toBeTruthy();
     expect(
       results.getByRole("button", {
-        name: /^Agent of Needle helper:\s*Omega runner$/,
+        name: /^Worker of Needle helper:\s*Omega runner$/,
       }),
     ).toBeTruthy();
   });
@@ -775,7 +776,7 @@ describe("TaskPanelBotsTab task search", () => {
       await screen.findByRole("region", { name: "Results" }),
     );
     const agent = results.getByRole("button", {
-      name: /^Agent of Needle helper:\s*Omega runner$/,
+      name: /^Worker of Needle helper:\s*Omega runner$/,
     });
     expect(agent.querySelector(".lucide-bot-message-square")).not.toBeNull();
     const thread = results.getByRole("button", {
@@ -984,5 +985,29 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
       ),
     ).toBeTruthy();
     expect(within(result).queryByTestId("task-panel-not-updated")).toBeNull();
+  });
+});
+
+describe("TaskPanelBotsTab a working bot's state line", () => {
+  function WorkingPanel(props: { readonly agents: number }): ReactNode {
+    const bots = useOpenTaskBots(EPIC_ID);
+    const working: TaskBotState = { kind: "working", agents: props.agents };
+    return (
+      <TaskPanelBotsTab
+        epicId={EPIC_ID}
+        tabId={tabId}
+        sessionHostId={sessionHostId}
+        bots={bots.map((bot) => ({ ...bot, state: working }))}
+        frontBotId={null}
+      />
+    );
+  }
+
+  it.each([
+    [0, /: open bot$/],
+    [2, /: show these workers$/],
+  ] as const)("with %s workers, names the state link %s", (agents, name) => {
+    render(<WorkingPanel agents={agents} />, { wrapper: Providers });
+    expect(screen.getByRole("button", { name })).toBeTruthy();
   });
 });

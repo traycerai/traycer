@@ -58,7 +58,7 @@ test("expanded: the rail row, the task's header, and a Close that collapses", as
   // A stack shows as its top member's icon, named for all its members.
   for (const name of [
     /^Bots/,
-    /^Agents$/,
+    /^Workers$/,
     /^Threads$/,
     /^Skills$/,
     /^Terminals/,
@@ -308,11 +308,11 @@ test("Artifacts: a nested artifact sits inside its parent's group, one level dow
   expect(childBox.x).toBeGreaterThan(planBox.x);
 });
 
-test("Agents: a child agent is a level-2 row under its parent", async ({
+test("Workers: a child worker is a level-2 row under its parent", async ({
   page,
 }) => {
   await openColumn(page);
-  // Agents is the panel a task opens on, and its icon is the one that is lit:
+  // Workers is the panel a task opens on, and its icon is the one that is lit:
   // pressing a lit icon would collapse the column.
   await expect(panel(page)).toHaveAttribute("data-left-panel-id", "chats");
 
@@ -330,13 +330,16 @@ test("Agents: a child agent is a level-2 row under its parent", async ({
   expect(childBox.y).toBeGreaterThan(parentBox.y);
 });
 
-test("the Agents header's menus open to the right of their buttons", async ({
+test("the Workers header's menus open to the right of their buttons", async ({
   page,
 }) => {
   await openColumn(page);
   await expect(panel(page)).toHaveAttribute("data-left-panel-id", "chats");
 
-  await expectHeaderMenusBeside(page, ["More agent actions", "Filter agents"]);
+  await expectHeaderMenusBeside(page, [
+    "More worker actions",
+    "Filter workers",
+  ]);
 });
 
 test("the Artifacts header's menus open to the right of their buttons", async ({

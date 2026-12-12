@@ -66,7 +66,7 @@ function renderCategoryBar(): { list: HTMLElement; trigger: HTMLElement } {
   const scope = within(container);
   return {
     list: scope.getByRole("tablist", { name: "Tab categories" }),
-    trigger: scope.getByRole("tab", { name: "Agents" }),
+    trigger: scope.getByRole("tab", { name: "Workers" }),
   };
 }
 

@@ -1634,7 +1634,7 @@ function SharingPanelBody(props: LeftPanelBodyProps) {
 }
 
 // Display title for a projection: artifacts carry a `kind`; a chat falls back
-// to its kind's untitled name ("New bot", "New thread", "Untitled agent") when
+// to its kind's untitled name ("New bot", "New thread", "Untitled worker") when
 // its stored title is empty.
 function epicArtifactRecordDisplayTitle(
   record: EpicArtifactProjection | EpicChatProjection,
@@ -2000,8 +2000,9 @@ function sidebarBulkDeleteCopy(
 ): OwnerHostBatchWriteCopy {
   const hasArtifacts = targets.some((target) => target.kind === "artifact");
   const hasAgents = targets.some((target) => target.kind !== "artifact");
-  let noun = "agents";
-  let single = "Couldn't delete agent.";
+  // The Workers panel's own noun, as its confirmation counts the selection.
+  let noun = panelRowNoun("chats", 2);
+  let single = `Couldn't delete ${panelRowNoun("chats", 1)}.`;
   if (hasArtifacts && hasAgents) {
     noun = "items";
     single = "Couldn't delete item.";
@@ -2223,14 +2224,13 @@ function describeSidebarBulkDeleteTitle(
  * Deliberately NOT the panel `id`: the id is an internal identifier on the
  * compatibility boundary (`"chats"`), and interpolating it directly produced
  * "Delete 3 selected chats" - copy that silently drifts from the panel's own
- * title. A mixed Chat/Terminal selection summarizes as **agents**, because
- * Agent is the durable entity being deleted and the interface is incidental.
+ * title, so the Workers panel's rows are **workers**.
  *
  * `count` selects number: the delete button is enabled from one row, so a
- * plural-only noun produced "Delete 1 selected agents".
+ * plural-only noun produced "Delete 1 selected workers".
  */
 function panelRowNoun(panelId: LeftPanelId, count: number): string {
-  if (panelId === "chats") return count === 1 ? "agent" : "agents";
+  if (panelId === "chats") return count === 1 ? "worker" : "workers";
   return count === 1 ? "artifact" : "artifacts";
 }
 
@@ -2666,7 +2666,7 @@ function ChatHeaderMoreMenu(props: {
   return (
     <DropdownMenu open={menu.open} onOpenChange={menu.handleOpenChange}>
       <PanelHeaderMoreMenuTrigger
-        label="More agent actions"
+        label="More worker actions"
         testId="epic-sidebar-more-chats"
       />
       <DropdownMenuContent
@@ -2682,7 +2682,7 @@ function ChatHeaderMoreMenu(props: {
             data-testid="epic-sidebar-more-search-chats"
           >
             <Search className="size-4" />
-            Search agents
+            Search workers
           </DropdownMenuItem>
         )}
         <CommGraphOpenMenuItem epicId={props.epicId} disabled={false} />
@@ -2696,7 +2696,7 @@ function ChatHeaderMoreMenu(props: {
             onSelect={selection.enterSelectionMode}
           >
             <ListChecks className="size-4" />
-            Select agents
+            Select workers
           </DropdownMenuItem>
         ) : null}
       </DropdownMenuContent>
@@ -2808,13 +2808,13 @@ function SidebarSelectedChatArchiveButton(props: {
   const label =
     props.selectedCount > 0
       ? `Archive ${props.selectedCount} selected ${panelRowNoun("chats", props.selectedCount)}`
-      : "Archive selected agents";
+      : "Archive selected workers";
   return (
     <TooltipWrapper
       label={
         props.action.selectedHasActiveAgent
-          ? "Wait for selected agents to finish"
-          : "Archive selected agents"
+          ? "Wait for selected workers to finish"
+          : "Archive selected workers"
       }
       side="top"
       sideOffset={undefined}

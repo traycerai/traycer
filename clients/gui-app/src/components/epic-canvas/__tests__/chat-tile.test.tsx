@@ -10993,7 +10993,7 @@ describe("<ChatTile />", () => {
 
   describe("a chat whose stated kind is agent", () => {
     const AGENT_NOTICE =
-      "Agents take their work from their bot. Message the bot instead.";
+      "Workers take their work from their bot. Message the bot instead.";
     const BOT_ID = "bot-of-chat-1";
 
     /** A chat record as the store takes it, with the kind it may state. */

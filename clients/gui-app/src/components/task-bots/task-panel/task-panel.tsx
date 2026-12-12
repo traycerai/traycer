@@ -115,7 +115,7 @@ import {
 
 const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
   bots: "Bots",
-  agents: "Agents",
+  agents: "Workers",
   artifacts: "Artifacts",
   skills: "Skills",
   threads: "Threads",
@@ -787,6 +787,11 @@ function useFocusFollowsView(
  * opened on it, a reveal, the menu) could sit past the row's edge, named
  * nowhere on screen, so the shown tab is brought into the row's view as the
  * header's tab strip brings its active tab. The focus stays where it is.
+ *
+ * The row or its tabs can change width after the first layout (the web font
+ * arriving widens every label), which would leave a tab brought to the row's
+ * end partly cut off again, so the shown tab is brought back whenever one of
+ * them is resized.
  */
 function useShownTabInView(
   tabList: RefObject<HTMLDivElement | null>,
@@ -794,10 +799,22 @@ function useShownTabInView(
   inDrawer: boolean,
 ): void {
   useLayoutEffect(() => {
-    if (!inDrawer) return;
-    tabList.current
-      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const list = tabList.current;
+    if (!inDrawer || list === null) return;
+    const reveal = () => {
+      list
+        .querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    for (const tab of list.querySelectorAll('[role="tab"]')) {
+      observer.observe(tab);
+    }
+    return () => {
+      observer.disconnect();
+    };
   }, [inDrawer, tabList, view]);
 }
 
