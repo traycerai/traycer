@@ -212,18 +212,17 @@ export interface ChatTreeBotPick {
 }
 
 /**
- * What a pick is tied to: the local bot of the chat in front, read from the
- * task's own tree, or for a chat only the cloud lists, that row. The panel
- * and a reveal both read it this way, so a pick either writes holds in both.
+ * What a pick is tied to: the bot the chat in front belongs to, by the
+ * panel's own rows (a local bot's chat id, a cloud bot's row key), or that
+ * chat itself when no bot is known for it. So a pick holds while the person
+ * moves between chats of one bot.
  */
 export function chatTreeFrontAnchor(
   front: ChatTreeFront,
-  tree: TreeSlice,
-  kindOf: (chatId: string) => ChatTitleKind,
+  frontBot: string | null,
 ): string | null {
-  if (front === null) return null;
-  if (front.kind === "cloud") return front.rowKey;
-  return localBotOfChat(tree, kindOf, front.chatId);
+  if (frontBot !== null || front === null) return frontBot;
+  return front.kind === "local" ? front.chatId : front.rowKey;
 }
 
 /**
@@ -246,26 +245,6 @@ export function shownTreeBot(input: {
     return pick.bot;
   }
   return frontBot !== null && botKeys.has(frontBot) ? frontBot : null;
-}
-
-/**
- * The local bot a chat belongs to: itself when it is a bot, else the nearest
- * bot above it. For a caller outside the panel (a reveal), which reads the
- * task's own tree.
- */
-export function localBotOfChat(
-  tree: TreeSlice,
-  kindOf: (chatId: string) => ChatTitleKind,
-  chatId: string | null,
-): string | null {
-  const seen = new Set<string>();
-  let id = chatId;
-  while (id !== null && !seen.has(id) && Object.hasOwn(tree.nodeById, id)) {
-    if (kindOf(id) === "bot") return id;
-    seen.add(id);
-    id = tree.nodeById[id].parentId;
-  }
-  return null;
 }
 
 /**

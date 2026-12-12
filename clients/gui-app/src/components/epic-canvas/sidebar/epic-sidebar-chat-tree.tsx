@@ -1104,13 +1104,11 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     (chatId) => chatRow(chatKindState.chats.byId, chatId)?.userId,
   );
   const frontBot = bots.botOfFront(front);
-  const frontAnchor = chatTreeFrontAnchor(front, tree, (id) =>
-    chatTitleKindIn(chatKindState, id),
-  );
+  const frontAnchor = chatTreeFrontAnchor(front, frontBot);
   const filterBarShown = ownsFilterBar && !searchActive && bots.keys.size > 0;
   // The picker follows the bot in front until the person picks by hand; with
   // one bot listed there is nothing to pick and the tree shows it whole.
-  const shownBot =
+  const pickedBot =
     filterBarShown && bots.keys.size > 1
       ? shownTreeBot({
           pick: treeView.pick,
@@ -1119,20 +1117,66 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
           botKeys: bots.keys,
         })
       : null;
+  const workingPicked = filterBarShown && treeView.working;
+  // A chat of this tree waiting to be revealed: both filters step aside until
+  // its row is served, so the row is there to serve; the person's choice is
+  // left as it is, and serving the reveal widens it as far as hides the chat.
+  const revealPending =
+    revealRequest !== null &&
+    ((Object.hasOwn(tree.nodeById, revealRequest.nodeId) &&
+      CHATS_TREE_FILTER(tree.nodeById[revealRequest.nodeId].type)) ||
+      visibleCloudChats.some(
+        (chat) => chat.identity.chatId === revealRequest.nodeId,
+      ));
+  const shownBot = revealPending ? null : pickedBot;
   // One bot shown: the rows under it, down to the next bot. Its children
   // are the top of the tree, and the bot itself draws no row - the picker
   // names it.
   const scopeIds = shownBot === null ? null : bots.localRowsOf(shownBot);
   // "Working": the chats that work or wait on the person, within the bot
   // shown, with the rows above them.
-  const workingVisibleIds = useMemo(() => {
-    if (!filterBarShown || !treeView.working) return null;
-    const matches =
-      scopeIds === null
-        ? props.workingIds
-        : new Set([...props.workingIds].filter((id) => scopeIds.has(id)));
-    return expandMatchesToVisibleIds(matches, tree.nodeById);
-  }, [filterBarShown, props.workingIds, scopeIds, tree, treeView.working]);
+  const workingVisibleIds = useMemo(
+    () =>
+      workingPicked && !revealPending
+        ? workingRowsIn(props.workingIds, scopeIds, tree)
+        : null,
+    [props.workingIds, revealPending, scopeIds, tree, workingPicked],
+  );
+  // Serving a reveal makes it stick, by the rows this tree draws: "All bots"
+  // when the bot picked does not hold the chat, "Working" off when the chat
+  // is not among the working rows. A choice that already shows it stays.
+  const onRevealServed = useCallback(
+    (chatId: string) => {
+      if (pickedBot !== null) {
+        const local = bots.localRowsOf(pickedBot);
+        const holds =
+          (local?.has(chatId) ?? false) ||
+          bots
+            .cloudRowsOf(pickedBot)
+            .some((chat) => chat.identity.chatId === chatId);
+        if (!holds) pickBot(tabId, { bot: null, anchor: frontAnchor });
+      }
+      if (workingPicked) {
+        const kept = workingRowsIn(
+          props.workingIds,
+          pickedBot === null ? null : bots.localRowsOf(pickedBot),
+          tree,
+        );
+        if (kept === null || !kept.has(chatId)) setWorking(tabId, false);
+      }
+    },
+    [
+      bots,
+      frontAnchor,
+      pickBot,
+      pickedBot,
+      props.workingIds,
+      setWorking,
+      tabId,
+      tree,
+      workingPicked,
+    ],
+  );
   const rootIds = useMemo(() => {
     let roots = unscopedRootIds;
     if (shownBot !== null) {
@@ -1594,8 +1638,8 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   const filterBar = filterBarShown ? (
     <ChatTreeFilterBar
       options={bots.keys.size > 1 ? bots.options : null}
-      bot={shownBot}
-      working={workingVisibleIds !== null}
+      bot={pickedBot}
+      working={workingPicked}
       onPickBot={(bot) => {
         pickBot(tabId, { bot, anchor: frontAnchor });
       }}
@@ -1720,6 +1764,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
               regionRef={treeRegionRef}
               renderRow={renderRow}
               isRowGone={isRowGone}
+              onRevealServed={onRevealServed}
             />
           </m.div>
         )}
@@ -1795,6 +1840,22 @@ function sameIdSet(
   if (left.size !== right.size) return false;
   for (const id of left) if (!right.has(id)) return false;
   return true;
+}
+
+/**
+ * The rows "Working" keeps: the chats that work or wait on the person, within
+ * `scopeIds` when a bot is shown, with the rows above them.
+ */
+function workingRowsIn(
+  workingIds: ReadonlySet<string>,
+  scopeIds: ReadonlySet<string> | null,
+  tree: TreeSlice,
+): ReadonlySet<string> | null {
+  const matches =
+    scopeIds === null
+      ? workingIds
+      : new Set([...workingIds].filter((id) => scopeIds.has(id)));
+  return expandMatchesToVisibleIds(matches, tree.nodeById);
 }
 
 /** Rows both sets let through; `null` lets every row through. */

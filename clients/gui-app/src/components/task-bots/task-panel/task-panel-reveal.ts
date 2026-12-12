@@ -26,20 +26,6 @@ import {
   useThreadReadStore,
 } from "@/stores/task-bots/thread-read-store";
 import { taskSkillRowId } from "./task-artifacts-model";
-import {
-  chatTreeFrontAnchor,
-  chatTreeFrontOf,
-  localBotOfChat,
-  shownTreeBot,
-} from "@/components/epic-canvas/sidebar/chat-tree-bot-scope";
-import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
-import { getEpicAgentActivity } from "@/stores/agent-activity-store";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { makeSelectActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
-import {
-  chatTreeViewOf,
-  useChatTreeViewStore,
-} from "@/stores/epics/chat-tree-view-store";
 
 /** The chat a tile shows, whose row a reveal lands on; null for any other tile. */
 export function revealedChatIdOf(tab: EpicCanvasTileRef): string | null {
@@ -88,57 +74,10 @@ export function revealChatInTaskPanel(
   }
   if (isMobileViewport()) {
     if (list === null) return;
-    if (list === "agents") widenWorkersFilter(handle, tabId, chatId);
     revealInDrawer(tabId, list, chatId);
     return;
   }
-  const panelId = railPanelForChatList(list);
-  if (panelId === "chats") widenWorkersFilter(handle, tabId, chatId);
-  revealOnRail(tabId, panelId, chatId);
-}
-
-/**
- * Before the Workers tree reveals `chatId`, widens its filter as far as hides
- * the chat: "All bots" when the bot the tree shows is not the chat's, and
- * "Working" off when the chat is not working. The pick and what is in front
- * are read as the tree reads them (`shownTreeBot`), from the task's own tree;
- * when the chat in front is one only the cloud lists, the bot it belongs to
- * is not known here, so the filter widens to "All bots".
- */
-function widenWorkersFilter(
-  handle: OpenEpicStoreHandle,
-  tabId: string,
-  chatId: string,
-): void {
-  const state = handle.store.getState();
-  const kindOf = (id: string) => chatTitleKindIn(state, id);
-  const view = chatTreeViewOf(tabId);
-  const front = chatTreeFrontOf(
-    makeSelectActiveTileRef(tabId)(useEpicCanvasStore.getState()),
-    (id) =>
-      Object.hasOwn(state.chats.byId, id) ? state.chats.byId[id].userId : null,
-  );
-  const anchor = chatTreeFrontAnchor(front, state.tree, kindOf);
-  const botKeys = new Set(
-    state.chats.allIds.filter((id) => kindOf(id) === "bot"),
-  );
-  const shown =
-    front?.kind !== "cloud" && botKeys.size > 1
-      ? shownTreeBot({ pick: view.pick, anchor, frontBot: anchor, botKeys })
-      : null;
-  const hidden =
-    front?.kind === "cloud" ||
-    (shown !== null &&
-      (chatId === shown ||
-        localBotOfChat(state.tree, kindOf, chatId) !== shown));
-  const store = useChatTreeViewStore.getState();
-  if (hidden) store.pickBot(tabId, { bot: null, anchor });
-  if (
-    view.working &&
-    !getEpicAgentActivity(handle.epicId).working.has(chatId)
-  ) {
-    store.setWorking(tabId, false);
-  }
+  revealOnRail(tabId, railPanelForChatList(list), chatId);
 }
 
 function railPanelForChatList(list: TaskPanelChatList): LeftPanelId {

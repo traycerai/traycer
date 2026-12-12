@@ -4,9 +4,9 @@ import type { ChatTreeBotPick } from "@/components/epic-canvas/sidebar/chat-tree
 /**
  * What the person chose in the Workers tree's filter row, per task view tab
  * and in memory only: the bot they picked (with the bot that was in front
- * when they picked it) and the "Working" switch. Nothing else writes it but
- * a reveal of a chat the filter hides. Which bot the tree shows is derived
- * from this at each render (`shownTreeBot`).
+ * when they picked it) and the "Working" switch. The tree writes it too, when
+ * it serves a reveal of a chat the choice hides. Which bot the tree shows is
+ * derived from this at each render (`shownTreeBot`).
  */
 export interface ChatTreeView {
   readonly pick: ChatTreeBotPick | null;
@@ -51,8 +51,4 @@ export const useChatTreeViewStore = create<ChatTreeViewState>()((set) => ({
 
 export function useChatTreeView(tabId: string): ChatTreeView {
   return useChatTreeViewStore((state) => viewOf(state, tabId));
-}
-
-export function chatTreeViewOf(tabId: string): ChatTreeView {
-  return viewOf(useChatTreeViewStore.getState(), tabId);
 }
