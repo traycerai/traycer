@@ -23,10 +23,16 @@ import type { MascotLook } from "@/lib/task-bots/mascot-mark";
 import { mascotPng } from "@/lib/task-bots/mascot-png";
 
 /**
- * Whether traycer-server serves the bot picture routes. Off (the app's
- * default) until they deploy: no picture is read or sent.
+ * Whether traycer-server serves the bot picture routes. False until they
+ * are deployed to production: no picture is read or sent. The client change
+ * that follows that deploy sets it true, and a later one removes it and the
+ * context with it, so a picture is part of every look Save and Connect. It
+ * is never a setting.
  */
-export const BotPictureRoutesContext = createContext(false);
+const PICTURE_ROUTES_SERVED = false;
+
+/** The picture routes switch; tests turn it on beneath a provider. */
+export const BotPictureRoutesContext = createContext(PICTURE_ROUTES_SERVED);
 
 /**
  * One action's picture, sent as part of that action and held by it alone:
