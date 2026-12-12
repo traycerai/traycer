@@ -82,9 +82,11 @@ vi.mock("../../host/local-host-endpoint", async (importOriginal) => {
   };
 });
 
-// The broadcast's check interval: 5 s less one endpoint budget, so a hang
-// seen only by the check is published within 5 s plus one probe.
-const CHANGE_CHECK_MS = 5_000 - HOST_ENDPOINT_CHECK_TIMEOUT_MS;
+// The broadcast's check interval: 5 s less two endpoint budgets, so a hang
+// seen only by the check is published within 5 s.
+const CHANGE_CHECK_MS = 5_000 - 2 * HOST_ENDPOINT_CHECK_TIMEOUT_MS;
+// The broadcast's fast lane while a download or a probed attempt is in flight.
+const ACTIVE_POLL_MS = 750;
 const INSTALL_FILE = "/status/install.json";
 const STAGED_FILE = "/status/staged.json";
 const HOST_URL = "ws://127.0.0.1:4000/rpc";
@@ -195,6 +197,8 @@ type FakeHostController = IpcHostController & {
   getStatusError: Error | null;
   /** The deadline each read names; `null` unless a test sets one. */
   expiresAtMs: number | null;
+  /** How long a read takes to answer; it reports what it saw when it began. */
+  readLatencyMs: number;
   files: readonly string[];
   readCount(): number;
   emitStatusInputsChanged(): void;
@@ -218,6 +222,7 @@ function fakeHostController(withMutationStatus: boolean): FakeHostController {
     status: fakeStatus(null, null),
     getStatusError: null,
     expiresAtMs: null,
+    readLatencyMs: 0,
     files: [],
     readCount(): number {
       return statusReads;
@@ -228,7 +233,13 @@ function fakeHostController(withMutationStatus: boolean): FakeHostController {
     async readTimedStatus() {
       statusReads += 1;
       if (base.getStatusError !== null) throw base.getStatusError;
-      return { status: base.status, expiresAtMs: base.expiresAtMs };
+      const read = { status: base.status, expiresAtMs: base.expiresAtMs };
+      if (base.readLatencyMs > 0) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, base.readLatencyMs);
+        });
+      }
+      return read;
     },
     statusInputFiles: () => base.files,
     onStatusInputsChanged(listener: () => void): () => void {
@@ -637,6 +648,9 @@ describe("registerHostControllerStatusBroadcast", () => {
     const hostController = fakeHostController(false);
     const bridge = fakeBridge(hostController);
     registerHostControllerStatusBroadcast(bridge);
+    // With the first check behind it, a check that finds nothing changed reads
+    // nothing, so where the next one falls cannot move the count.
+    await runFirstCheck();
 
     hostController.status = fakeStatus(
       {
@@ -650,9 +664,8 @@ describe("registerHostControllerStatusBroadcast", () => {
     await vi.advanceTimersByTimeAsync(0);
     const afterFirstTick = bridge.fanOutCalls.length;
 
-    // Active-download cadence (750ms) is tighter than the change check (5s) -
-    // advancing by ~2.5 active intervals should produce multiple more ticks
-    // without reaching a change check.
+    // Active-download cadence (750ms): ~2.5 active intervals produce several
+    // more ticks.
     await vi.advanceTimersByTimeAsync(1_900);
     expect(bridge.fanOutCalls.length).toBeGreaterThan(afterFirstTick + 1);
 
@@ -738,6 +751,8 @@ describe("registerHostControllerStatusBroadcast", () => {
     const hostController = fakeHostController(false);
     const bridge = fakeBridge(hostController);
     registerHostControllerStatusBroadcast(bridge);
+    // The clock now sits one probe budget past a check.
+    await runFirstCheck();
     hostController.status = fakeStatus(
       {
         version: "1.5.0",
@@ -754,12 +769,15 @@ describe("registerHostControllerStatusBroadcast", () => {
     // The next active tick observes the failure and must drop the tight
     // cadence rather than keep hammering an unhealthy controller.
     hostController.getStatusError = new Error("controller unreachable");
-    await vi.advanceTimersByTimeAsync(750);
+    await vi.advanceTimersByTimeAsync(ACTIVE_POLL_MS);
     const readsAfterFailure = hostController.readCount();
 
-    // Still short of the first change check: an intact active timer would have
-    // produced several more reads here.
-    await vi.advanceTimersByTimeAsync(3_000);
+    // Up to the next change check, which re-reads after a failed read whatever
+    // the cadence: an intact active timer would still read twice here.
+    const untilNextCheck =
+      CHANGE_CHECK_MS - HOST_ENDPOINT_CHECK_TIMEOUT_MS - ACTIVE_POLL_MS;
+    expect(untilNextCheck).toBeGreaterThanOrEqual(2 * ACTIVE_POLL_MS);
+    await vi.advanceTimersByTimeAsync(untilNextCheck - 1);
     expect(hostController.readCount()).toBe(readsAfterFailure);
   });
 });
@@ -878,6 +896,42 @@ describe("registerHostControllerStatusBroadcast: change check", () => {
       dispose(bridge);
     },
   );
+
+  it("publishes a host that starts hanging just after a check as unreachable within 5 s, and not before the next check plus both probe budgets", async () => {
+    const hostController = fakeHostController(false);
+    hostController.readLatencyMs = HOST_ENDPOINT_CHECK_TIMEOUT_MS;
+    publishReachable(hostController, true);
+    const bridge = fakeBridge(hostController);
+    bridge.host.snapshot = snapshotAt(HOST_URL);
+    registerHostControllerStatusBroadcast(bridge);
+    const published: Array<{
+      readonly at: number;
+      readonly reachable: boolean;
+    }> = [];
+    onHostControllerStatusBroadcast(bridge, (status) => {
+      published.push({ at: Date.now(), reachable: status.reachable });
+    });
+    // The first check answers; its read is still in flight when the host hangs.
+    await vi.advanceTimersByTimeAsync(CHANGE_CHECK_MS);
+    const hangStartedAt = Date.now();
+    probeStub.answer = "hangs";
+    publishReachable(hostController, false);
+
+    // The next check's probe times out, then the read's own probe does.
+    await vi.advanceTimersByTimeAsync(
+      CHANGE_CHECK_MS + 2 * HOST_ENDPOINT_CHECK_TIMEOUT_MS - 1,
+    );
+    expect(published.filter((entry) => !entry.reachable)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+
+    const unreachable = published.filter((entry) => !entry.reachable);
+    expect(unreachable).toHaveLength(1);
+    expect(unreachable[0].at - hangStartedAt).toBe(
+      CHANGE_CHECK_MS + 2 * HOST_ENDPOINT_CHECK_TIMEOUT_MS,
+    );
+    expect(unreachable[0].at - hangStartedAt).toBeLessThanOrEqual(5_000);
+    dispose(bridge);
+  });
 
   // The snapshot is replaced without a `change` event, so only the check can
   // see it.

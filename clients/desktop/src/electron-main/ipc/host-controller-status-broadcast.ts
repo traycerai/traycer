@@ -53,11 +53,11 @@ import { probeLocalHostEndpoint } from "../host/local-host-endpoint";
 const ACTIVE_POLL_MS = 750;
 /**
  * A change that only the check sees (a hang) is published after the check's
- * request times out and the read's own probe does, each within the endpoint
- * budget. Checking this much sooner than every 5 s keeps that whole path
- * inside 5 s plus one probe, the most it took when every read probed.
+ * request times out and then the read's own probe does, each within the
+ * endpoint budget. Checking two budgets sooner than every 5 s keeps that whole
+ * path inside 5 s.
  */
-const CHANGE_CHECK_MS = 5_000 - HOST_ENDPOINT_CHECK_TIMEOUT_MS;
+const CHANGE_CHECK_MS = 5_000 - 2 * HOST_ENDPOINT_CHECK_TIMEOUT_MS;
 
 /**
  * The full read's own endpoint budget, so a host that stops answering is seen
