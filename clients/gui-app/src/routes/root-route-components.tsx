@@ -35,6 +35,7 @@ import { LocalStoreRepairDialogHost } from "@/components/local-store/local-store
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";
 import { StartupKeysBridge } from "@/components/layout/bridges/startup-keys-bridge";
 import { TrayOpenEpicBridge } from "@/components/layout/bridges/tray-open-epic-bridge";
+import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-bridge";
 import { ProviderProfileAddFlowHost } from "@/components/providers/provider-profile-add-flow-host";
 import { EpicAccessCoordinator } from "@/providers/epic-access-coordinator";
 import { TeamRemovalTileCloser } from "@/providers/team-removal-tile-closer";
@@ -222,7 +223,7 @@ function DeliveredNotificationsFeedTrigger(): null {
   return null;
 }
 
-function RootSurface(props: {
+export function RootSurface(props: {
   readonly showOnboarding: boolean;
   readonly isStandalone: boolean;
   /**
@@ -241,36 +242,47 @@ function RootSurface(props: {
    */
   readonly admissionRefusal: ShellAdmissionRefusal | null;
 }) {
-  if (!props.isStandalone) {
-    return (
-      <SampleSceneProvider>
-        <AppShell>
-          {/*
-           * Mounted HERE and not inside AppShell or RootDndProvider, on purpose.
-           * It owns the tear-off flow, which reaches `useRouterState` and so
-           * throws without a router. This is a route component - it renders under
-           * `<Outlet />` and cannot exist outside `RouterProvider` - which makes
-           * the router requirement structural rather than a runtime check.
-           * Rendered by the provider instead, it would mount wherever the
-           * provider mounts, which is the provider-light case the move fixes.
-           */}
-          <TabDetachOwner />
-          <Outlet />
-        </AppShell>
-      </SampleSceneProvider>
-    );
-  }
-  // Sign-in and the onboarding tour render without AppShell, so they lose the
-  // Windows/Linux title bar the app header provides. Give them the same
-  // full-width band - menu strip, drag region, native window controls in one
-  // strip - instead of floating a chip over the artwork.
+  // One quit bridge for every shell, mounted above the split: sign-in and the
+  // tour render without `AppShell`, and a window that never answers the quit's
+  // fresh read leaves Quit asking for the system box. Answering from the live
+  // registry (it holds nothing for a signed-out window, and reports whatever a
+  // mixed window still holds) means the bridge must not be remounted when the
+  // window moves between the shells: a fence it holds across a sign-in or a
+  // sign-out is the same fence. Inside `HostReadyGate`, so a window whose host
+  // is not ready still answers nothing and gets the one box.
   return (
-    <StandaloneShell>
-      <StandaloneBody
-        showOnboarding={props.showOnboarding}
-        admissionRefusal={props.admissionRefusal}
-      />
-    </StandaloneShell>
+    <>
+      <QuitInterceptBridge />
+      {props.isStandalone ? (
+        // Sign-in and the onboarding tour render without AppShell, so they lose
+        // the Windows/Linux title bar the app header provides. Give them the
+        // same full-width band - menu strip, drag region, native window
+        // controls in one strip - instead of floating a chip over the artwork.
+        <StandaloneShell>
+          <StandaloneBody
+            showOnboarding={props.showOnboarding}
+            admissionRefusal={props.admissionRefusal}
+          />
+        </StandaloneShell>
+      ) : (
+        <SampleSceneProvider>
+          <AppShell>
+            {/*
+             * Mounted HERE and not inside AppShell or RootDndProvider, on
+             * purpose. It owns the tear-off flow, which reaches `useRouterState`
+             * and so throws without a router. This is a route component - it
+             * renders under `<Outlet />` and cannot exist outside
+             * `RouterProvider` - which makes the router requirement structural
+             * rather than a runtime check. Rendered by the provider instead, it
+             * would mount wherever the provider mounts, which is the
+             * provider-light case the move fixes.
+             */}
+            <TabDetachOwner />
+            <Outlet />
+          </AppShell>
+        </SampleSceneProvider>
+      )}
+    </>
   );
 }
 

@@ -1,3 +1,4 @@
+import { HELD_BODY_RESTORE_HOLD_MS } from "@/stores/epics/open-epic/held-body-restore-hold";
 import { parseEpicCanvasState } from "@/stores/epics/canvas/migrate-canvas";
 import { INERT_ROOT_STATE_PORT } from "@/stores/epics/open-epic/test-support/root-state-port-fixture";
 import {
@@ -1081,6 +1082,7 @@ describe("QuitInterceptBridge", () => {
     act(() => {
       fake.emitQuitRequest({
         requestId: "quit-stuck-1",
+        kind: "quit",
         snapshot: [{ epicId: "eStuck", title: "Stuck Epic", queueSize: 5 }],
       });
     });
@@ -1093,6 +1095,131 @@ describe("QuitInterceptBridge", () => {
 
     expect(fake.respondToQuitRequest).not.toHaveBeenCalled();
     expect(screen.getByTestId("quit-intercept-dialog")).not.toBeNull();
+  });
+
+  it("keeps the app open, and drops the question with the previous person's titles, when a sign-out empties the registry under an open Quit", () => {
+    const fake = installAppLifecycleFake();
+    const registry = __getOpenEpicRegistryForTests();
+    const handle = buildHandle("eGone", "Previous person's task");
+    registry.acquire("eGone", () => handle);
+    handle.setDirty(true, 2);
+    render(<QuitInterceptBridge />);
+    act(() => {
+      fake.emitQuitRequest({
+        requestId: "quit-signout-1",
+        kind: "quit",
+        snapshot: [
+          { epicId: "eGone", title: "Previous person's task", queueSize: 2 },
+        ],
+      });
+    });
+    expect(screen.getByText("Previous person's task")).not.toBeNull();
+
+    act(() => {
+      registry.disposeAll();
+    });
+
+    // An emptied registry is not the work having synced: nothing proceeds.
+    expect(fake.respondToQuitRequest).toHaveBeenCalledTimes(1);
+    expect(fake.respondToQuitRequest).toHaveBeenCalledWith({
+      requestId: "quit-signout-1",
+      decision: "userCancelled",
+    });
+    expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+    expect(screen.queryByText("Previous person's task")).toBeNull();
+  });
+
+  describe("a Quit with only journaled edits awaiting sync", () => {
+    const BOUND = HELD_BODY_RESTORE_HOLD_MS;
+    const ROW = {
+      epicId: "eHeld",
+      title: "Held",
+      queueSize: 0,
+      isDirty: true,
+      workRevision: "same",
+      unsyncable: false,
+    };
+
+    /**
+     * The registry as a Quit sees it when the ordinary rows are empty and the
+     * stored cuts are all that is left. The row is the same one throughout, so
+     * a partial save is visible only in the count of outstanding cuts.
+     */
+    function waitingForSync(cuts: { count: number }) {
+      const fake = installAppLifecycleFake();
+      const registry = __getOpenEpicRegistryForTests();
+      vi.spyOn(registry, "getUnsyncedExitSnapshot").mockReturnValue([]);
+      vi.spyOn(registry, "getUnsyncedQuitSnapshot").mockReturnValue([ROW]);
+      vi.spyOn(registry, "hasUnresolvedHeldBodyReads").mockReturnValue(false);
+      vi.spyOn(registry, "countJournaledCutsAwaitingSync").mockImplementation(
+        () => cuts.count,
+      );
+      // Any registry change reaches the open dialog, as any other task's would.
+      let traffic = 0;
+      const unrelated = () => {
+        traffic += 1;
+        const id = `eOther${traffic}`;
+        registry.acquire(id, () => buildHandle(id, "Other"));
+      };
+      render(<QuitInterceptBridge />);
+      act(() => {
+        fake.emitQuitRequest({
+          requestId: "held-1",
+          kind: "quit",
+          snapshot: [ROW],
+        });
+      });
+      return { fake, unrelated };
+    }
+
+    const advance = (ms: number) =>
+      act(() => {
+        vi.advanceTimersByTime(ms);
+      });
+
+    it("gives the cut still held a full interval after a partial acknowledgement, whatever else the app does meanwhile", () => {
+      const cuts = { count: 2 };
+      const { fake, unrelated } = waitingForSync(cuts);
+
+      advance(BOUND - 1);
+      // The host takes one cut just before the bound; the row does not change.
+      cuts.count = 1;
+      act(unrelated);
+      advance(1);
+      expect(fake.respondToQuitRequest).not.toHaveBeenCalled();
+
+      // Traffic that moves nothing about the cuts does not postpone it.
+      advance(2_000);
+      act(unrelated);
+      advance(BOUND - 2_000 - 2);
+      expect(fake.respondToQuitRequest).not.toHaveBeenCalled();
+      advance(1);
+      expect(fake.respondToQuitRequest).toHaveBeenCalledTimes(1);
+      expect(fake.respondToQuitRequest).toHaveBeenCalledWith({
+        requestId: "held-1",
+        decision: "userCancelled",
+      });
+    });
+
+    it("leaves the choice open while restored words still need placement", () => {
+      const { fake, unrelated } = waitingForSync({ count: 0 });
+
+      advance(BOUND * 3);
+      act(unrelated);
+      advance(BOUND * 3);
+
+      expect(fake.respondToQuitRequest).not.toHaveBeenCalled();
+      expect(screen.getByTestId("quit-intercept-dialog")).not.toBeNull();
+    });
+
+    it("keeps the app open when a journaled edit stops making progress", () => {
+      const { fake } = waitingForSync({ count: 1 });
+
+      advance(BOUND - 1);
+      expect(fake.respondToQuitRequest).not.toHaveBeenCalled();
+      advance(1);
+      expect(fake.respondToQuitRequest).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("the close (X) button responds userCancelled and unmounts the dialog", () => {

@@ -121,6 +121,13 @@ async function quitRefusedAtTheLastCheck(
   }
   await cancelTheSystemBox(hostQuestions);
   expect(await quitOutcome()).toBe("app stayed open");
+  // The words nobody was asked about were seen by the check that found them: a
+  // read taken under this attempt's fence carried that Epic.
+  expect(
+    late.freshReads.some(
+      ({ fenced, epicIds }) => fenced && epicIds.includes("epic-other"),
+    ),
+  ).toBe(true);
   return { a, b, late };
 }
 
@@ -267,21 +274,7 @@ describe("a quit the person refuses at the last check", () => {
       "the window that agreed",
       false,
     );
-    const asked = b.quitEpicIds.length;
-    const stayedOpen = shell.quitStayedOpen;
-    shell.dialogDeferred = false;
-
-    shell.quit();
-    await held(b, 1);
-
-    expect(b.quitEpicIds.at(asked)).toEqual(["epic-words", "epic-other"]);
-    await b.answerHeld("userCancelled");
-    await vi.waitFor(
-      () => {
-        expect(shell.quitStayedOpen).toBeGreaterThan(stayedOpen);
-      },
-      { timeout: 3_000 },
-    );
+    await nextQuitAsksAboutAll(b);
   });
 });
 
@@ -384,6 +377,24 @@ describe("a window close the person refuses at the last check", () => {
   });
 });
 
+/** After the box's Cancel, the next Quit asks the window about everything it holds. */
+async function nextQuitAsksAboutAll(b: FakeRenderer): Promise<void> {
+  const asked = b.quitEpicIds.length;
+  const stayedOpen = shell.quitStayedOpen;
+  shell.dialogDeferred = false;
+  shell.quit();
+  await held(b, 1);
+  expect(b.quitEpicIds.at(asked)).toEqual(["epic-words", "epic-other"]);
+  await b.answerHeld("userCancelled");
+  await vi.waitFor(
+    () => {
+      expect(shell.quitStayedOpen).toBeGreaterThan(stayedOpen);
+    },
+    { timeout: 3_000 },
+  );
+  expect(await quitOutcome()).toBe("app stayed open");
+}
+
 // The fix must hold nothing back except between the last answer and the
 // teardown: the person types in a window whose question is on screen, and
 // after Keep open, and the words are counted.
@@ -403,6 +414,12 @@ describe("typing while the app asks, and after the person keeps it open", () => 
 
     expect(await quitOutcome()).toBe("app stayed open");
     expect(b.quitEpicIds).toEqual([["epic-words"]]);
+    expect(
+      b.freshReads.some(
+        ({ fenced, epicIds }) => fenced && epicIds.includes("epic-other"),
+      ),
+    ).toBe(true);
+    await nextQuitAsksAboutAll(b);
   });
 
   // The same for words typed while the host question is on screen.
@@ -414,6 +431,7 @@ describe("typing while the app asks, and after the person keeps it open", () => 
     );
 
     expect(b.quitEpicIds).toEqual([["epic-words"]]);
+    await nextQuitAsksAboutAll(b);
   });
 
   // GUARD (passes today): no fence after Keep open.

@@ -1,5 +1,12 @@
+import type { UnsyncedExitRow } from "@/stores/epics/open-epic/session-registry";
+
 // The renderer admits input normally until main requests the final exit snapshot.
-const fences = new Set<string>();
+interface ExitFence {
+  snapshot: readonly UnsyncedExitRow[] | null;
+  subscription: { dispose(): void } | null;
+}
+
+const fences = new Map<string, ExitFence>();
 const events = [
   "beforeinput",
   "keydown",
@@ -18,7 +25,9 @@ function blockInput(event: Event): void {
   event.stopImmediatePropagation();
 }
 
-export function holdUnsyncedExitFence(fenceId: string): void {
+export function holdUnsyncedExitFence(fenceId: string): ExitFence {
+  const held = fences.get(fenceId);
+  if (held) return held;
   if (fences.size === 0) {
     const pending = Promise.withResolvers<void>();
     released = pending.promise;
@@ -26,11 +35,18 @@ export function holdUnsyncedExitFence(fenceId: string): void {
     for (const event of events)
       window.addEventListener(event, blockInput, true);
   }
-  fences.add(fenceId);
+  const fence: ExitFence = { snapshot: null, subscription: null };
+  fences.set(fenceId, fence);
+  return fence;
 }
 
 export function releaseUnsyncedExitFence(fenceId: string): void {
-  if (!fences.delete(fenceId) || fences.size > 0) return;
+  const fence = fences.get(fenceId);
+  if (!fence) return;
+  fences.delete(fenceId);
+  fence.subscription?.dispose();
+  fence.subscription = null;
+  if (fences.size > 0) return;
   for (const event of events)
     window.removeEventListener(event, blockInput, true);
   const unblock = release;
