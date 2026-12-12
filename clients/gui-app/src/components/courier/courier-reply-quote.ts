@@ -146,13 +146,20 @@ export function withCourierReplyTarget(
     before === null ||
     before.quoted === null ||
     after === null ||
-    after.quoted !== null ||
-    after.author !== before.author ||
-    after.lines.join("\n") !== before.lines.join("\n")
+    after.quoted !== null
   ) {
     return edited;
   }
   const [first, ...rest] = edited.content ?? [];
+  const [quoteBefore] = original?.content ?? [];
+  // Compared whole, inline nodes included: a mention added to a quoted line
+  // is a change the plain text of its lines does not show.
+  if (
+    canonicalContent(first.content ?? []) !==
+    canonicalContent(quoteBefore.content ?? [])
+  ) {
+    return edited;
+  }
   return {
     ...edited,
     content: [
@@ -163,6 +170,27 @@ export function withCourierReplyTarget(
       ...rest,
     ],
   };
+}
+
+/**
+ * Content as one string that two equal documents share: keys in order, and
+ * an attribute with no value left out, as an editor may add or drop one.
+ */
+function canonicalContent(nodes: ReadonlyArray<JsonContent>): string {
+  return JSON.stringify(nodes.map(canonicalNode));
+}
+
+function canonicalNode(node: JsonContent): unknown {
+  const attrs = Object.entries(node.attrs ?? {})
+    .filter(([, value]) => value !== null && value !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return [
+    node.type,
+    node.text ?? null,
+    attrs,
+    (node.marks ?? []).map((mark) => canonicalNode(mark)),
+    (node.content ?? []).map((child) => canonicalNode(child)),
+  ];
 }
 
 /**
