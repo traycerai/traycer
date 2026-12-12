@@ -6,9 +6,11 @@ import {
   useRef,
   useState,
   type ReactElement,
+  type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
 import { useStore } from "zustand";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
 import type {
@@ -34,6 +36,8 @@ import {
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
+import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { buildPinnedTodoRenderState } from "@/components/chat/chat-pinned-todos";
 import { queuedPromptMessageIds } from "@/components/chat/chat-queue-utils";
 import { withholdUnpaintedRows } from "@/components/chat/chat-special-segment";
@@ -57,7 +61,11 @@ import {
 } from "@/stores/chats/chat-tab-state-cache";
 import { flushChatTabViewportHandoff } from "@/stores/chats/chat-tab-viewport-handoff";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
-import type { OrdinalRange } from "@/stores/chats/transcript-window";
+import type {
+  OrdinalRange,
+  TranscriptWindow,
+} from "@/stores/chats/transcript-window";
+import type { ChatMessage } from "@/stores/composer/chat-store";
 import {
   BROWSER_STREAM_FLUSH_TIMERS,
   createStreamFlushCoordinator,
@@ -74,6 +82,7 @@ import {
   TASK_ID,
   type HideKind,
 } from "./chat-scroll-model-support";
+import { BotsViewProviders } from "./chat-scroll-model-bots";
 
 /**
  * THE WINDOWED LINE of `chat-scroll-model.tsx` (`?line=windowed`): the line
@@ -153,12 +162,27 @@ function dockHeightFor(lines: number): number {
  */
 const NO_DOCK = params.get("dock") === "none";
 
+/**
+ * `?view=bots`: the chat is drawn in the bots view of a bot's chat (the
+ * courier skin), which shows only what the bot sent the person and what the
+ * person wrote. Without it every row is drawn. The probe's `setView` switches
+ * it live, as the eye toggle does.
+ */
+type FixtureView = "bots" | "detailed";
+const INITIAL_VIEW: FixtureView =
+  params.get("view") === "bots" ? "bots" : "detailed";
+
 /** How many times the list has reported that the reader moved it. A module
  *  counter with one stable reporter, so counting re-renders nothing. */
 let readerMovedReports = 0;
 function noteReaderMoved(): void {
   readerMovedReports += 1;
 }
+
+/** The message id of the person's message steered into a running turn. */
+const STEERED_MESSAGE_ID = "steered-person-message";
+
+const APPEND_SNAPSHOT = params.get("appendSnapshot") !== "none";
 
 const SETTINGS: ChatRunSettings = {
   ultracode: false,
@@ -686,9 +710,18 @@ class WindowedHostDouble {
 
   private heldRanges: Array<() => void> | null = null;
 
-  private answerRange(request: ChatLoadRangeRequest): void {
+  private answerRange(requested: ChatLoadRangeRequest): void {
+    const rows = this.rows();
+    const request = this.siblingFirst
+      ? {
+          ...requested,
+          fromOrdinal: rows.length - 1,
+          toOrdinal: rows.length - 1,
+        }
+      : requested;
+    this.siblingFirst = false;
     const slice = sliceTranscriptRange(
-      this.rows(),
+      rows,
       buildTranscriptRecordLookup(this.records, []),
       {
         fromOrdinal: request.fromOrdinal,
@@ -854,9 +887,12 @@ class WindowedHostDouble {
     });
   }
 
-  /** The append republish: snapshot at the held revision, then the delta. */
+  /** The append republish: snapshot at the held revision, then the delta.
+   *  `?appendSnapshot=none` sends the delta alone, as an append whose rows the
+   *  bounded tail does not reach: every appended row is then in the index
+   *  before its body. */
   private broadcastAppend(): void {
-    this.sendSnapshot();
+    if (APPEND_SNAPSHOT) this.sendSnapshot();
     this.sendIndexDelta();
   }
 
@@ -1102,6 +1138,213 @@ class WindowedHostDouble {
     );
     this.broadcastAppend();
   }
+
+  /** The rows the burst appended that the bots view never draws, by row id. */
+  readonly hiddenAgentRowIds: string[] = [];
+  readonly hiddenToolRowIds: string[] = [];
+
+  /** The next id of a row the burst appends. */
+  private burstCount = 0;
+
+  private nextBurstId(): { messageId: string; turnId: string } {
+    this.burstCount += 1;
+    const n = String(this.burstCount);
+    return { messageId: `burst-${n}`, turnId: `turn-burst-${n}` };
+  }
+
+  /**
+   * A message another agent sends to this chat's bot: a user record whose
+   * sender is an agent. The host accepts it (`messageAccepted`, so the client
+   * holds the record at once) and then republishes the append.
+   */
+  appendAgentMessage(text: string): void {
+    const { messageId } = this.nextBurstId();
+    const record: UserRecord = {
+      role: "user",
+      messageId,
+      sender: {
+        type: "agent",
+        harnessId: "claude",
+        agentId: "other-agent",
+        displayName: "Other agent",
+        reply: { expectsReply: false },
+        inReplyTo: null,
+      },
+      message: {
+        kind: "agent",
+        content: promptContent(text),
+        fromAgentId: "other-agent",
+        senderTitle: null,
+        senderHarnessId: null,
+        reply: { expectsReply: false },
+      },
+      timestamp: this.now(),
+      sessionAnchor: null,
+    };
+    this.records.push(record);
+    this.hiddenAgentRowIds.push(record.messageId);
+    this.note(`messageAccepted ${record.messageId} (agent)`);
+    this.cb().onMessageAccepted({
+      kind: "messageAccepted",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      message: record,
+    });
+    this.broadcastAppend();
+  }
+
+  /**
+   * A finished bot turn that holds one tool call: with `sendToPerson`, a
+   * message to the person, which the bots view draws; without, a plain tool
+   * call, which it leaves out.
+   */
+  appendToolTurn(sendToPerson: string | null): void {
+    const { messageId, turnId } = this.nextBurstId();
+    this.appendToolTurnRecord(messageId, turnId, sendToPerson);
+  }
+
+  private appendToolTurnRecord(
+    messageId: string,
+    turnId: string,
+    sendToPerson: string | null,
+  ): void {
+    const timestamp = this.now();
+    const blockId = `${messageId}:tool`;
+    const toolName =
+      sendToPerson === null ? "Bash" : "mcp__traycer_a2a__traycer_send_message";
+    const agentMessageSend =
+      sendToPerson === null
+        ? null
+        : {
+            receiverAgentId: COURIER_PERSON_RECIPIENT,
+            message: sendToPerson,
+            responseId: null,
+            expectReply: false,
+          };
+    const blocks = accumulateEvent(
+      accumulateEvent([], {
+        type: "tool_call.started" as const,
+        blockId,
+        timestamp,
+        toolName,
+        input:
+          sendToPerson === null
+            ? { command: "ls -la" }
+            : {
+                receiverAgentId: COURIER_PERSON_RECIPIENT,
+                message: sendToPerson,
+              },
+        agentMessageSend,
+      }),
+      {
+        type: "tool_call.completed" as const,
+        blockId,
+        timestamp: timestamp + 1,
+        toolName,
+        agentMessageSend,
+        imageResults: [],
+      },
+    );
+    this.records.push({
+      ...assistantRecord(messageId, turnId, timestamp),
+      blocks,
+    });
+    if (sendToPerson === null) {
+      this.hiddenToolRowIds.push(`assistant:${turnId}`);
+    }
+    this.note(
+      `append ${messageId} (${sendToPerson === null ? "tool" : "send to person"})`,
+    );
+    this.broadcastAppend();
+  }
+
+  /**
+   * A bot turn that starts running: its reply holds one tool call, a message
+   * to the person with `sendToPerson` (which the bots view draws) or a plain
+   * tool call (which it hides). `finishTurn` ends it, as the host's
+   * `turn.completed` does.
+   */
+  beginBotTurn(sendToPerson: string | null): void {
+    const { messageId, turnId } = this.nextBurstId();
+    const user = this.records.findLast((record) => record.role === "user");
+    this.activeTurnId = turnId;
+    this.activeUserMessageId = user?.messageId ?? null;
+    this.sendTurnState();
+    this.appendToolTurnRecord(messageId, turnId, sendToPerson);
+  }
+
+  /**
+   * A message the person sends while the bot's turn runs, steered into the
+   * turn: the turn's reply is a slice before the message, the message's own
+   * row, and a slice after it. The host accepts the message (the client holds
+   * it as a live record) and publishes the index delta; the first range the
+   * client then asks for is answered for the slice AFTER the steer alone,
+   * which carries the steered record without drawing its row. The message's
+   * own row is served by the range the client asks for next.
+   */
+  appendSteeredTurn(text: string): void {
+    const { messageId, turnId } = this.nextBurstId();
+    const timestamp = this.now();
+    const completedText = (blockId: string, body: string) =>
+      accumulateEvent(
+        accumulateEvent([], textDelta(blockId, body, timestamp)),
+        textCompleted(blockId, timestamp),
+      );
+    const user: UserRecord = userRecord(
+      STEERED_MESSAGE_ID,
+      promptContent(text),
+      timestamp + 1,
+    );
+    const reply = assistantRecord(messageId, turnId, timestamp);
+    this.records.push({
+      ...reply,
+      blocks: [
+        ...completedText(`${messageId}:before`, "Working on it."),
+        {
+          type: "steer" as const,
+          blockId: `${messageId}:steer`,
+          status: "completed" as const,
+          timestamp: timestamp + 1,
+          queueItemId: `${messageId}:queue`,
+          messageId: STEERED_MESSAGE_ID,
+          content: promptContent(text),
+          mode: "safe_point" as const,
+          sender: null,
+        },
+        ...completedText(`${messageId}:after`, "Taking that into account."),
+      ],
+    });
+    this.records.push(user);
+    this.note(`messageAccepted ${user.messageId} (steered)`);
+    this.cb().onMessageAccepted({
+      kind: "messageAccepted",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: TASK_ID,
+      message: acceptedCopy(user),
+    });
+    this.sendIndexDelta();
+    this.siblingFirst = true;
+  }
+
+  /** The next range request is answered for the last row alone. */
+  private siblingFirst = false;
+
+  /**
+   * The stream drops and resumes: the connection reports `reconnecting`, and
+   * `afterMs` later opens again with a fresh bounded snapshot and the index
+   * streamed over, as a host that resubscribes serves.
+   */
+  dropAndResume(afterMs: number): void {
+    this.note("stream dropped");
+    this.cb().onConnectionStatus("reconnecting", null, null, null);
+    window.setTimeout(() => {
+      this.note("stream resumed");
+      this.cb().onConnectionStatus("open", null, null, null);
+      this.restream();
+    }, afterMs);
+  }
 }
 
 const host = new WindowedHostDouble();
@@ -1137,6 +1380,60 @@ const handle: ChatSessionStoreHandle = createChatSessionStore({
   },
 });
 host.bootstrap();
+
+/** One host-side event of a burst: `agent` a message another agent sends, `tool`
+ *  a bot turn of one plain tool call, `bot-send` a bot turn whose tool call
+ *  messages the person, `person` a send from this device, `steer` a person's
+ *  message steered into a running bot turn, `drop` a stream drop
+ *  that resumes `text` ms later. */
+interface BurstStep {
+  readonly atMs: number;
+  readonly op:
+    | "agent"
+    | "tool"
+    | "bot-send"
+    | "person"
+    | "steer"
+    | "drop"
+    | "reindex"
+    | "turn-start"
+    | "turn-end";
+  readonly text: string;
+}
+
+function runBurstStep(step: BurstStep): void {
+  switch (step.op) {
+    case "agent":
+      host.appendAgentMessage(step.text);
+      return;
+    case "tool":
+      host.appendToolTurn(null);
+      return;
+    case "bot-send":
+      host.appendToolTurn(step.text);
+      return;
+    case "person":
+      sendFromComposer(step.text);
+      window.setTimeout(() => host.accept(), 80);
+      window.setTimeout(() => host.finishTurn(false), 300);
+      return;
+    case "steer":
+      host.appendSteeredTurn(step.text);
+      return;
+    case "reindex":
+      host.reindex();
+      return;
+    case "turn-start":
+      host.beginBotTurn(step.text === "" ? null : step.text);
+      return;
+    case "turn-end":
+      host.finishTurn(false);
+      return;
+    case "drop":
+      host.dropAndResume(Number(step.text));
+      return;
+  }
+}
 
 /** What the tile's `dispatchUserSend` does with a composer submit. */
 function sendFromComposer(text: string): string {
@@ -1287,11 +1584,46 @@ function watchSliceIntegrity() {
 }
 
 export function WindowedFixture(): ReactElement {
+  const body = useMemo(() => <WindowedFixtureBody />, []);
+  return params.has("view") ? (
+    <BotsViewProviders epicId={EPIC_ID} chatId={TASK_ID} hostId={HOST_ID}>
+      {body}
+    </BotsViewProviders>
+  ) : (
+    body
+  );
+}
+
+/** The bot conversation's scope, around the transcript in the bots view only. */
+function BotsScope(props: {
+  readonly bots: boolean;
+  readonly messages: ReadonlyArray<ChatMessage>;
+  readonly transcriptWindow: TranscriptWindow | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  if (!props.bots) return props.children;
+  return (
+    <CourierConversationScope
+      taskId={EPIC_ID}
+      chatId={TASK_ID}
+      sessionHostId={HOST_ID}
+      messageInput
+      loaded
+      messages={props.messages}
+      transcriptWindow={props.transcriptWindow}
+    >
+      {props.children}
+    </CourierConversationScope>
+  );
+}
+
+function WindowedFixtureBody(): ReactElement {
   const state = useStore(handle.store);
   const [hideKind, setHideKind] = useState<HideKind>("none");
   const [instance, setInstance] = useState({ id: "tile-1", mount: 1 });
   const [blank, setBlank] = useState(MOUNT_LATER);
   const [draftLines, setDraftLines] = useState(1);
+  const [view, setView] = useState<FixtureView>(INITIAL_VIEW);
   const streamTimer = useRef<number | null>(null);
   const subagentDrillIn = useSubagentDrillIn(state.snapshotLoaded);
   const turnStatus = composerTurnStatus(state.runStatus);
@@ -1525,10 +1857,39 @@ export function WindowedFixture(): ReactElement {
         host.finishTurn(false);
       },
     };
+    // The bots view's burst: the host appends the steps' rows on the page's
+    // own clock, `atMs` after the call, so what a frame sampler sees is not
+    // paced by a round trip to the test. Resolves after the last step.
+    Object.assign(window, {
+      __burstProbe: {
+        setView: (next: FixtureView): void => setView(next),
+        hiddenRows: () => ({
+          agent: [...host.hiddenAgentRowIds],
+          tool: [...host.hiddenToolRowIds],
+        }),
+        runBurst: (steps: readonly BurstStep[]): Promise<void> =>
+          new Promise((resolve) => {
+            let remaining = steps.length;
+            const done = (): void => {
+              remaining -= 1;
+              if (remaining === 0) resolve();
+            };
+            for (const step of steps) {
+              window.setTimeout(() => {
+                runBurstStep(step);
+                done();
+              }, step.atMs);
+            }
+          }),
+      },
+    });
     // Production's other remount paths, as the legacy line has them: the tile
     // unmounts in one commit and mounts in a later one (eviction, close and
     // reopen), or a structural move flushes the live capture first.
     Object.assign(window.__chatScrollProbe, {
+      // The bots view's burst: the host appends the steps' rows on the page's
+      // own clock, `atMs` after the call, so what a frame sampler sees is not
+      // paced by a round trip to the test. Resolves after the last step.
       remountLater: (sameInstance: boolean): void => {
         setBlank(true);
         if (!sameInstance) setInstanceLive(instance.id, false);
@@ -1653,33 +2014,43 @@ export function WindowedFixture(): ReactElement {
         {blank ? null : (
           <TileMinimapScope tileInstanceId={instance.id}>
             <ElementHeightCapOverrideContext value={HEIGHT_CAP}>
-              <ChatMessages
-                key={`${instance.id}:${String(instance.mount)}`}
-                taskTitle="Chat scroll model"
-                taskId={TASK_ID}
-                epicId={EPIC_ID}
-                hostId={null}
-                payerHostId={null}
-                messages={messages}
-                transcriptWindow={transcriptWindow}
-                onVisibleOrdinalRangeChange={reportVisibleRange}
-                onFindReadOrdinalChange={reportFindReadOrdinal}
-                baselineEpoch={state.transcriptBaselineEpoch}
-                hydrationSequence={state.transcriptHydrationSequence}
-                coldRewrittenMessageIds={state.coldRewrittenMessageIds}
-                backgroundItems={state.backgroundItems}
-                getMessageActions={noMessageActions}
-                nextStepActions={null}
-                instanceId={instance.id}
-                visible={!hidden}
-                systemOverlayActive={false}
-                scrollRequest={null}
-                onScrollRequestSettled={null}
-                layoutHandleRef={null}
-                composerOverlayHeight={NO_DOCK ? 0 : dockHeightFor(draftLines)}
-                onReaderMoved={noteReaderMoved}
-                subagentDrillIn={subagentDrillIn}
-              />
+              <CourierSkinContext value={view === "bots"}>
+                <BotsScope
+                  bots={view === "bots"}
+                  messages={messages}
+                  transcriptWindow={transcriptWindow}
+                >
+                  <ChatMessages
+                    key={`${instance.id}:${String(instance.mount)}`}
+                    taskTitle="Chat scroll model"
+                    taskId={TASK_ID}
+                    epicId={EPIC_ID}
+                    hostId={null}
+                    payerHostId={null}
+                    messages={messages}
+                    transcriptWindow={transcriptWindow}
+                    onVisibleOrdinalRangeChange={reportVisibleRange}
+                    onFindReadOrdinalChange={reportFindReadOrdinal}
+                    baselineEpoch={state.transcriptBaselineEpoch}
+                    hydrationSequence={state.transcriptHydrationSequence}
+                    coldRewrittenMessageIds={state.coldRewrittenMessageIds}
+                    backgroundItems={state.backgroundItems}
+                    getMessageActions={noMessageActions}
+                    nextStepActions={null}
+                    instanceId={instance.id}
+                    visible={!hidden}
+                    systemOverlayActive={false}
+                    scrollRequest={null}
+                    onScrollRequestSettled={null}
+                    layoutHandleRef={null}
+                    composerOverlayHeight={
+                      NO_DOCK ? 0 : dockHeightFor(draftLines)
+                    }
+                    onReaderMoved={noteReaderMoved}
+                    subagentDrillIn={subagentDrillIn}
+                  />
+                </BotsScope>
+              </CourierSkinContext>
             </ElementHeightCapOverrideContext>
           </TileMinimapScope>
         )}

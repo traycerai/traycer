@@ -40,8 +40,10 @@ import {
 import {
   isUnplacedRowKey,
   transcriptListRows,
+  transcriptRowsForView,
   visibleOrdinalRange,
   type TranscriptListRow,
+  type TranscriptRowView,
 } from "@/stores/chats/transcript-list-rows";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -231,7 +233,12 @@ import {
   useCourierSkin,
 } from "@/components/courier/courier-skin-context";
 import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
-import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
+import {
+  courierGreetingEndRowId,
+  courierHidesUnloadedRow,
+  projectCourierTranscript,
+} from "@/components/courier/courier-transcript-projection";
 import {
   RequestAnswerPlacementsContext,
   requestAnswerPlacements,
@@ -427,6 +434,43 @@ function courierRenderedMessages(input: {
       judgingApprovalIds,
     }),
   ];
+}
+
+/**
+ * The bot view's {@link TranscriptRowView}: the rows its projection dropped,
+ * and the index's word on a row not loaded yet. An old chat's old part is
+ * drawn classic, so every row of it is drawn.
+ */
+function courierRowView(
+  messages: readonly ChatMessageModel[],
+  drawn: readonly ChatMessageModel[],
+  cut: OldHistoryCut | null,
+  skeleton: readonly (RowSkeletonEntry | undefined)[],
+): TranscriptRowView {
+  const drawnIds = new Set(drawn.map((message) => message.id));
+  const withheldRowIds = new Set<string>();
+  for (const message of messages) {
+    if (drawnIds.has(message.id)) continue;
+    // A turn's transient live copy is not its body: the stored turn can hold
+    // a send the copy missed, so its row keeps its placeholder and loads.
+    if (
+      message.persistentMessageId !== null &&
+      isTransientLiveAssistantMessageId(message.persistentMessageId)
+    ) {
+      continue;
+    }
+    withheldRowIds.add(message.id);
+  }
+  // The row that ends the greeting turn decides how the rows after it are
+  // drawn, so it loads even when it is a message the bot view hides.
+  const greetingEndRowId = courierGreetingEndRowId(skeleton);
+  return {
+    withheldRowIds,
+    hidesUnloadedRow: (entry) =>
+      !(cut?.kind === "fold" && entry.createdAt < cut.before) &&
+      entry.rowId !== greetingEndRowId &&
+      courierHidesUnloadedRow(entry),
+  };
 }
 
 function renderedWindow(state: LegendListState): RenderedWindow {
@@ -2658,23 +2702,43 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     () => withoutHiddenRequestAnswers(viewMessages, requestAnswers),
     [viewMessages, requestAnswers],
   );
-  // Every row of the chat. The list is given a slice of these (`listRows`
-  // below); anything that reasons about the whole chat reads this.
+  // The placeholders a bot view leaves out: rows it hides whose bodies are
+  // held, and rows the index already marks as never drawn. `null` where every
+  // row is drawn.
+  const viewSkeleton = transcriptWindow?.skeleton ?? EMPTY_ROW_SKELETON;
+  const rowView = useMemo(
+    () =>
+      courierSkin && oldHistoryCutNow?.kind !== "whole"
+        ? courierRowView(
+            messages,
+            renderedMessages,
+            oldHistoryCutNow,
+            viewSkeleton,
+          )
+        : null,
+    [courierSkin, messages, oldHistoryCutNow, renderedMessages, viewSkeleton],
+  );
+  // Every row of the chat this view draws. The list is given a slice of these
+  // (`listRows` below); anything that reasons about the whole chat reads this.
   const chatRows = useMemo(
     () =>
-      transcriptListRows({
-        window: transcriptWindow,
-        rendered: renderedMessages,
-        splitLongTurns,
-        oldHistory:
-          oldHistoryCutNow?.kind === "fold"
-            ? { cut: oldHistoryCutNow, open: oldHistoryOpen }
-            : null,
-      }),
+      transcriptRowsForView(
+        transcriptListRows({
+          window: transcriptWindow,
+          rendered: renderedMessages,
+          splitLongTurns,
+          oldHistory:
+            oldHistoryCutNow?.kind === "fold"
+              ? { cut: oldHistoryCutNow, open: oldHistoryOpen }
+              : null,
+        }),
+        rowView,
+      ),
     [
       oldHistoryCutNow,
       oldHistoryOpen,
       renderedMessages,
+      rowView,
       splitLongTurns,
       transcriptWindow,
     ],
@@ -4614,8 +4678,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           // candidate for the human-only gate, so at the tail the natural
           // role-agnostic anchor is simply the last row, any role.
           setScrolledActiveUserMessageIdIfChanged(
-            selectActiveUserMessageId(messages, null, true) ??
-              messages.at(-1)?.id ??
+            selectActiveUserMessageId(renderedMessages, null, true) ??
+              renderedMessages.at(-1)?.id ??
               null,
           );
           return;
@@ -4632,13 +4696,13 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         const nextActiveUserMessageId = viewportActiveUserMessageId(
           state,
           listRows,
-          messages,
+          renderedMessages,
         );
         if (nextActiveUserMessageId !== null) {
           setScrolledActiveUserMessageIdIfChanged(nextActiveUserMessageId);
         }
       },
-      [listRows, messages, setScrolledActiveUserMessageIdIfChanged],
+      [listRows, renderedMessages, setScrolledActiveUserMessageIdIfChanged],
     ),
   );
 
@@ -6897,9 +6961,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   // The transcript observer uses the store's provenance to identify live
   // completions. They feed both the shared region and the "New reply" latch;
-  // the separate fallback observer never changes that latch.
+  // the separate fallback observer never changes that latch. It reads the rows
+  // this view draws, so a bot turn the bot view hides announces nothing.
   const announcement = useChatAnnouncements({
-    messages,
+    messages: renderedMessages,
     baselineEpoch,
     coldRewrittenMessageIds,
     hydrationSequence,
@@ -6908,10 +6973,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // fold is no new reply.
   const newestCompletionFolded = useRef(false);
   useLayoutEffect(() => {
-    const newest = messages.findLast((message) => message.role === "assistant");
+    const newest = renderedMessages.findLast(
+      (message) => message.role === "assistant",
+    );
     newestCompletionFolded.current =
       newest !== undefined && hiddenByFold(newest);
-  }, [hiddenByFold, messages]);
+  }, [hiddenByFold, renderedMessages]);
   useLayoutEffect(() => {
     if (announcement === null) return;
     // Turn completion below the fold stays anchored - no
@@ -6924,7 +6991,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   // --- Stateful scroll-to-end pill -------------------------------------------
 
-  const lastAssistantMessage = messages
+  // The last reply this view draws: a bot turn the bot view hides neither
+  // runs nor rests as far as its reader is concerned.
+  const lastAssistantMessage = renderedMessages
     .filter((message) => message.role === "assistant" && !hiddenByFold(message))
     .at(-1);
   const turnRunning =

@@ -1,5 +1,9 @@
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import {
+  COURIER_PERSON_RECIPIENT,
+  isBotGreetingMessageId,
+} from "@traycer/protocol/host/courier/constants";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
@@ -109,6 +113,44 @@ function greetingTurnRow(row: ChatMessage): ChatMessage | null {
   );
   if (kept.length === 0) return null;
   return kept.length === row.segments.length ? row : { ...row, segments: kept };
+}
+
+/**
+ * Whether the bot view never draws a row, from its index entry alone, before
+ * its body loads: a message another agent sent, which
+ * {@link projectCourierTranscript} drops unless it is the person's answer to
+ * a request. Every other row is decided by its body, and so is a new bot's
+ * greeting instruction: never drawn, but the projection reads it to draw the
+ * greeting turn after it, so it keeps its placeholder and loads.
+ */
+export function courierHidesUnloadedRow(entry: RowSkeletonEntry): boolean {
+  return (
+    entry.role === "user" &&
+    entry.sentByAgent === true &&
+    requestIdOfAnswerMessage(entry.rowId) === null &&
+    !isBotGreetingMessageId(entry.rowId)
+  );
+}
+
+/**
+ * The row that ends a new bot's greeting turn in an index that opens with the
+ * greeting instruction: the first user row after it, whoever sent it, or
+ * `null`. {@link projectCourierTranscript} ends the greeting treatment at the
+ * first user row it reads, so this row must load before the rows after it are
+ * drawn right, even when the bot view never draws it.
+ */
+export function courierGreetingEndRowId(
+  skeleton: readonly (RowSkeletonEntry | undefined)[],
+): string | null {
+  const opening = skeleton[0];
+  if (opening === undefined || !isBotGreetingMessageId(opening.rowId)) {
+    return null;
+  }
+  for (let ordinal = 1; ordinal < skeleton.length; ordinal += 1) {
+    const entry = skeleton[ordinal];
+    if (entry?.role === "user") return entry.rowId;
+  }
+  return null;
 }
 
 /** What a row's projection reads beyond the row itself. */

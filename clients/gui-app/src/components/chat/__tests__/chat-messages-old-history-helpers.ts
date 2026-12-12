@@ -226,6 +226,8 @@ export function mount(initial: SceneProps): Mounted {
   };
 }
 
+function noViewportReport(): void {}
+
 export function scene(
   oldHistory: ChatOldHistory | null,
   messages: readonly ChatMessage[],
@@ -241,6 +243,7 @@ export function scene(
     heightCap: null,
     courierSkin: true,
     getMessageActions: null,
+    onVisibleOrdinalRangeChange: noViewportReport,
   };
 }
 
