@@ -1,5 +1,11 @@
 import "../../../../__tests__/test-browser-apis";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -303,7 +309,79 @@ describe("BrowserPeekTile input capture", () => {
 
   afterEach(() => {
     cleanup();
+    Reflect.deleteProperty(navigator, "clipboard");
     vi.restoreAllMocks();
+  });
+
+  it("uses one viewer identity and one paste action through the textarea tile", async () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    const readText = vi.fn(() => Promise.resolve("pasted once"));
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { readText },
+    });
+
+    renderInputTile();
+    const stream = liveStream();
+    const openParams = hookState.streamClient?.subscribes.find(
+      (subscription) => subscription.method === "browser.screencast",
+    )?.params;
+    if (
+      typeof openParams !== "object" ||
+      openParams === null ||
+      !("viewerId" in openParams) ||
+      typeof openParams.viewerId !== "string"
+    ) {
+      throw new Error("screencast open omitted its viewer identity");
+    }
+    expect(openParams.viewerId).toContain(PEEK_NODE.instanceId);
+
+    expect(imeInput().tagName).toBe("TEXTAREA");
+    armPeekTile(stream);
+    act(() => {
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        {
+          kind: "textField",
+          hasBinaryPayload: false,
+          documentToken: "document-1",
+          targetToken: "field-1",
+          mode: "mirrored",
+          inputType: "textarea",
+          inputMode: null,
+          enterKeyHint: null,
+          autocapitalize: null,
+          autocorrect: null,
+          spellcheck: null,
+          multiline: true,
+          text: "",
+          windowStart: 0,
+          selectionStart: 0,
+          selectionEnd: 0,
+          composingStart: null,
+          composingEnd: null,
+          rect: { x: 10, y: 20, width: 120, height: 32 },
+          appliedSeq: 0,
+        },
+        null,
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    await waitFor(() => {
+      expect(framesOfKind(stream, "textEdit")).toHaveLength(1);
+    });
+    expect(framesOfKind(stream, "textEdit")).toMatchObject([
+      { kind: "textEdit", editSeq: 1, text: "pasted once" },
+    ]);
+    expect(readText).toHaveBeenCalledTimes(1);
   });
 
   it("captures pointerId 1 on the overlay button at pointerdown", () => {

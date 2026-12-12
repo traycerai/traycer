@@ -111,6 +111,7 @@ function Harness(props: {
     hostId: TAB.hostId,
     sessionId: TAB.sessionId,
     tabId: TAB.tabId,
+    viewerId: "viewer-1",
     visible: true,
     onRequestNewTab: null,
     onRequestCloseTab: null,
@@ -133,7 +134,7 @@ function Harness(props: {
         <video ref={videoRef} />
         <img ref={imageRef} alt="surface" />
         <button ref={overlayButtonRef} type="button" />
-        <input ref={imeInputRef} />
+        <textarea ref={imeInputRef} />
       </div>
     </div>
   );

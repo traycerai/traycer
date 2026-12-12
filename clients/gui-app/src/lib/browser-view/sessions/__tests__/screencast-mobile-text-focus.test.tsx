@@ -27,7 +27,7 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
   it("closes immediately when the page reports noneditable during composition", async () => {
     setMobileAppPlatform("ios");
     const mounted = mountController(undefined);
-    const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
+    const { controller, overlay, imeInput, sent } = mounted;
     armViaGesture(mounted, 4);
     controller.noteTextFocusReady(true);
     controller.noteTextFocus({
@@ -87,7 +87,6 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       await Promise.resolve();
     });
     expect(document.activeElement).not.toBe(imeInput);
-    expect(document.activeElement).not.toBe(imeSpareInput);
   });
 
   it("ignores a focus reply from the wrong arm or an older document", () => {
@@ -634,7 +633,7 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
         isComposing: true,
       }),
     );
-    expect(sent.some((frame) => frame.kind === "composition")).toBe(true);
+    expect(sent.some((frame) => frame.kind === "composition")).toBe(false);
 
     controller.noteTextFocus({
       kind: "textFocus",
@@ -1157,7 +1156,7 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
     setMobileApp(true);
     setMobileAppPlatform("android");
     const mounted = mountController(undefined);
-    const { controller, overlay, imeInput, imeSpareInput, sent } = mounted;
+    const { controller, overlay, imeInput, sent } = mounted;
     controller.noteTextFocusReady(true);
     controller.setVisible(true);
     controller.notePresentedFrame(presentedAt(31));
@@ -1205,11 +1204,11 @@ describe("mobile screencast keyboard follows the settled remote field", () => {
       }),
     );
     imeInput.blur();
-    const spareFocus = vi.fn();
-    imeSpareInput.addEventListener("focus", spareFocus);
+    const restoredFocus = vi.fn();
+    imeInput.addEventListener("focus", restoredFocus);
 
     const next = tapField();
-    expect(spareFocus).not.toHaveBeenCalled();
+    expect(restoredFocus).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(document.body);
 
     answer(next);

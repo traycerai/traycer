@@ -20,7 +20,7 @@ import type { ScreencastController } from "@/lib/browser-view/sessions/screencas
 const CLICK_POINT = { clientX: 200, clientY: 300 } as const;
 
 function fireInput(
-  imeInput: HTMLInputElement,
+  imeInput: HTMLInputElement | HTMLTextAreaElement,
   inputType: string,
   data: string,
 ): void {
@@ -229,12 +229,13 @@ describe("screencast input correlation", () => {
   it.each([
     [
       "its input",
-      (imeInput: HTMLInputElement) => fireInput(imeInput, "insertText", "a"),
+      (imeInput: HTMLInputElement | HTMLTextAreaElement) =>
+        fireInput(imeInput, "insertText", "a"),
       [],
     ],
     [
       "its release",
-      (imeInput: HTMLInputElement) =>
+      (imeInput: HTMLInputElement | HTMLTextAreaElement) =>
         fireEvent.keyUp(imeInput, { key: "a", code: "KeyA" }),
       ["keyUp"],
     ],
