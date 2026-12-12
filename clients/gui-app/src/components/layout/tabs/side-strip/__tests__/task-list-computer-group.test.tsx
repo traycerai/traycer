@@ -373,6 +373,7 @@ function TaskListGroups(props: {
     introDrafts: NO_DRAFTS,
     environments,
     tickedIds,
+    activeItemId: null,
   });
   const model = groupTaskList({
     rows,

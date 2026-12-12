@@ -211,6 +211,8 @@ function publishedOwnRow(
     settings: null,
     workspace: emptyLandingDraftWorkspaceSnapshot(),
     ...freshLandingMirrorState(),
+    // Closed: the device keeps one open draft, and an empty open row is dropped.
+    closed: true,
     adoption: { state: "adopted", hostId: HOST_ID },
     ownerHostId: HOST_ID,
     origin: "own",

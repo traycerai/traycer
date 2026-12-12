@@ -357,7 +357,31 @@ describe("home Send across an account change", () => {
     if (main === null) throw new Error("desktop landing sends main is missing");
 
     const otherDraftId = "other-draft-with-pending-delete";
-    useLandingDraftStore.getState().createDraftWithId(otherDraftId, null);
+    // A second open draft would close the one being sent (and end its send),
+    // so the other one is a closed draft of the Drafts control.
+    const sending = useLandingDraftStore
+      .getState()
+      .drafts.find(({ id }) => id === draftId);
+    if (sending === undefined) throw new Error("sending draft is missing");
+    useLandingDraftStore.setState((state) => ({
+      drafts: [
+        ...state.drafts,
+        {
+          ...sending,
+          id: otherDraftId,
+          closed: true,
+          content: {
+            type: "doc",
+            content: [
+              {
+                type: "paragraph",
+                content: [{ type: "text", text: "another message" }],
+              },
+            ],
+          },
+        },
+      ],
+    }));
     await flushLandingDraftProjection();
     const otherDraft = useLandingDraftStore
       .getState()

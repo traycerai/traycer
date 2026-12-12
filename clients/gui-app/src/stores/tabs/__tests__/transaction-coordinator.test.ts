@@ -19,7 +19,6 @@ import {
   browserTabId,
   resetBrowserTabIdentityForTesting,
 } from "@/lib/browser-tab-identity";
-import { setMobileApp } from "@/lib/mobile-app";
 import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
 import { createEmptyCanvas } from "@/stores/epics/canvas/canvas-state";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -205,6 +204,28 @@ function openEpicSource(
 ): { readonly tabId: string; readonly ref: TabRef } {
   const tabId = useEpicCanvasStore.getState().openEpicTab(epicId, name);
   return { tabId, ref: { kind: "epic", id: tabId } };
+}
+
+// A closed draft with text under `id`: it holds the id without becoming a
+// second open draft, which the store would close in favour of the first.
+function occupyDraftId(id: string): void {
+  useLandingDraftStore.getState().installLandingDraft({
+    id,
+    content: {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "occupant" }] },
+      ],
+    },
+    selection: null,
+    lastTouchedAt: Date.now(),
+    settings: null,
+    workspace: emptyLandingDraftWorkspaceSnapshot(),
+    closed: true,
+    returnedSandbox: null,
+    namedHostId: null,
+    durability: "saved",
+  });
 }
 
 function openDraftSource(): TabRef {
@@ -501,9 +522,9 @@ describe("tab command coordinator transactions", () => {
 
   it("replaceDraftWithDraft returns null and retires nothing when nextDraftId already exists in the landing store", () => {
     const draftRef = openDraftSource();
-    // A second draft already occupying the id we would fork into - the
+    // A closed draft already occupying the id we would fork into - the
     // command must refuse rather than clobber it.
-    useLandingDraftStore.getState().createDraftWithId("already-exists", null);
+    occupyDraftId("already-exists");
 
     const nextRef = tabCommandCoordinator.replaceDraftWithDraft({
       previousDraftId: draftRef.id,
@@ -544,7 +565,7 @@ describe("tab command coordinator transactions", () => {
       // The pre-checks in `replaceDraftWithDraft` ran before this, the
       // transaction's first notify - only this re-entrant path can make the
       // successor id taken in time to refuse the fork.
-      useLandingDraftStore.getState().createDraftWithId(nextDraftId, null);
+      occupyDraftId(nextDraftId);
     });
 
     expect(() =>
@@ -619,9 +640,7 @@ describe("tab command coordinator transactions", () => {
 
   it("replaceDraftWithDocument returns null and never runs installNext when nextDraftId already exists in the landing store", () => {
     const draftRef = openDraftSource();
-    useLandingDraftStore
-      .getState()
-      .createDraftWithId("document-already-exists", null);
+    occupyDraftId("document-already-exists");
     let installNextRan = false;
 
     const nextRef = tabCommandCoordinator.replaceDraftWithDocument({
@@ -1755,11 +1774,7 @@ describe("tab command coordinator transactions", () => {
     });
   });
 
-  describe("the installed mobile app's id-less new-draft activation", () => {
-    afterEach(() => {
-      setMobileApp(false);
-    });
-
+  describe("an id-less new-draft activation", () => {
     function newTask(): string {
       const activation = tabCommandCoordinator.activateTab({
         kind: "draft",
@@ -1773,8 +1788,7 @@ describe("tab command coordinator transactions", () => {
       return activation.ref.id;
     }
 
-    it("mints its own draft instead of landing on one mirrored from another device, and mints again once that draft is gone", () => {
-      setMobileApp(true);
+    it("lands on the one open draft, whichever device made it, and mints a new one once that draft is gone", () => {
       useLandingDraftStore.getState().installLandingDraft({
         id: "mirrored",
         content: {
@@ -1796,20 +1810,17 @@ describe("tab command coordinator transactions", () => {
         durability: "saved",
       });
 
-      const first = newTask();
+      expect(newTask()).toBe("mirrored");
+      expect(newTask()).toBe("mirrored");
 
-      expect(first).not.toBe("mirrored");
-      const minted = useLandingDraftStore
-        .getState()
-        .drafts.find((draft) => draft.id === first);
-      expect(minted?.content).toEqual(EMPTY_LANDING_DRAFT_CONTENT);
-      expect(newTask()).toBe(first);
-
-      useLandingDraftStore.getState().deleteDraft(first);
+      useLandingDraftStore.getState().deleteDraft("mirrored");
 
       const next = newTask();
-      expect(next).not.toBe(first);
       expect(next).not.toBe("mirrored");
+      const minted = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === next);
+      expect(minted?.content).toEqual(EMPTY_LANDING_DRAFT_CONTENT);
     });
   });
 });

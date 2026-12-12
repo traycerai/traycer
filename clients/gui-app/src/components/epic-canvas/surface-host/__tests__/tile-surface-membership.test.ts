@@ -937,53 +937,65 @@ describe("design-review F1: global MRU cap spans every top-level kind, not just 
   beforeEach(() => resetAll());
   afterEach(() => resetAll());
 
-  it("evicts an epic chat once the global cap-5 is exceeded by mixed-kind activations (epic-old -> 4 drafts -> epic-new)", () => {
+  it("evicts an epic chat once the global cap-5 is exceeded by mixed-kind activations (epic-old -> draft, history, settings, epic-mid -> epic-new)", () => {
     useEpicCanvasStore.setState({
       tabsById: {
         "epic-old": { tabId: "epic-old", epicId: "epic-old", name: "Epic Old" },
+        "epic-mid": { tabId: "epic-mid", epicId: "epic-mid", name: "Epic Mid" },
         "epic-new": { tabId: "epic-new", epicId: "epic-new", name: "Epic New" },
       },
       canvasByTabId: {
         "epic-old": canvasWithChat("chat-old", "p1"),
+        "epic-mid": canvasWithChat("chat-mid", "p1"),
         "epic-new": canvasWithChat("chat-new", "p1"),
       },
-      openTabOrder: ["epic-old", "epic-new"],
+      openTabOrder: ["epic-old", "epic-mid", "epic-new"],
       activeTabId: "epic-old",
     });
-    const draftId1 = useLandingDraftStore
+    // The device keeps one open draft, so the other recency slots are the
+    // other top-level kinds.
+    useTabsStore.setState({
+      systemTabs: {
+        history: {
+          id: "history",
+          kind: "history",
+          name: "History",
+          lastPath: null,
+        },
+        settings: {
+          id: "settings",
+          kind: "settings",
+          name: "Settings",
+          lastPath: null,
+        },
+      },
+    });
+    const draftId = useLandingDraftStore
       .getState()
       .createDraftWithId("draft-1", null);
-    const draftId2 = useLandingDraftStore
-      .getState()
-      .createDraftWithId("draft-2", null);
-    const draftId3 = useLandingDraftStore
-      .getState()
-      .createDraftWithId("draft-3", null);
-    const draftId4 = useLandingDraftStore
-      .getState()
-      .createDraftWithId("draft-4", null);
 
     const epicOldRef: TabRef = { kind: "epic", id: "epic-old" };
+    const epicMidRef: TabRef = { kind: "epic", id: "epic-mid" };
     const epicNewRef: TabRef = { kind: "epic", id: "epic-new" };
-    const draftRefs: ReadonlyArray<TabRef> = [
-      { kind: "draft", id: draftId1 },
-      { kind: "draft", id: draftId2 },
-      { kind: "draft", id: draftId3 },
-      { kind: "draft", id: draftId4 },
+    const otherRefs: ReadonlyArray<TabRef> = [
+      { kind: "draft", id: draftId },
+      { kind: "history", id: "history" },
+      { kind: "settings", id: "settings" },
+      epicMidRef,
     ];
-    const allRefs = [epicOldRef, ...draftRefs, epicNewRef];
+    const allRefs = [epicOldRef, ...otherRefs, epicNewRef];
 
     seedSingleTabStrip(allRefs, epicOldRef);
     expect(getTileSurfaceMembership().has("chat-old")).toBe(true);
 
-    for (const draftRef of draftRefs) {
-      seedSingleTabStrip(allRefs, draftRef);
+    for (const otherRef of otherRefs) {
+      seedSingleTabStrip(allRefs, otherRef);
     }
     seedSingleTabStrip(allRefs, epicNewRef);
 
-    // Real global cap-5 recency: epic-old, draft-1..4, epic-new is 6 distinct
-    // activations - epic-old (least recently active) must be evicted, and
-    // its chat must leave membership with it.
+    // Real global cap-5 recency: epic-old, draft, history, settings, epic-mid,
+    // epic-new is 6 distinct activations - epic-old (least recently active)
+    // must be evicted, and its chat must leave membership with it.
     expect(getTileSurfaceMembership().has("chat-old")).toBe(false);
     expect(getTileSurfaceMembership().has("chat-new")).toBe(true);
   });

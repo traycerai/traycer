@@ -619,89 +619,86 @@ describe("tab recovery through the command coordinator", () => {
     });
   });
 
-  it("restores saved draft references with their latest text and image content", () => {
-    const taskId = useEpicCanvasStore
-      .getState()
-      .openEpicTab("epic-preserve-drafts", "Task with drafts");
-    const textDraftId = useLandingDraftStore.getState().createDraft(null);
-    const imageDraftId = useLandingDraftStore.getState().createDraft(null);
-    const textContent: JsonContent = {
-      type: "doc",
-      content: [
-        { type: "paragraph", content: [{ type: "text", text: "keep" }] },
-      ],
-    };
-    const imageContent: JsonContent = {
-      type: "doc",
-      content: [
-        {
-          type: "paragraph",
-          content: [
-            {
-              type: "imageAttachment",
-              attrs: {
-                id: "image-to-keep",
-                fileName: "keep.png",
-                hash: "keep-image-hash",
-                mimeType: "image/png",
-                size: 3,
-              },
+  const KEEP_TEXT_CONTENT: JsonContent = {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text: "keep" }] }],
+  };
+  const LATEST_TEXT_CONTENT: JsonContent = {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "latest" }] },
+    ],
+  };
+  const IMAGE_CONTENT: JsonContent = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          {
+            type: "imageAttachment",
+            attrs: {
+              id: "image-to-keep",
+              fileName: "keep.png",
+              hash: "keep-image-hash",
+              mimeType: "image/png",
+              size: 3,
             },
-          ],
-        },
-      ],
-    };
-    useLandingDraftStore
-      .getState()
-      .setDraftContent(textDraftId, textContent, null);
-    useLandingDraftStore
-      .getState()
-      .setDraftContent(imageDraftId, imageContent, null);
-    const latestTextContent: JsonContent = {
-      type: "doc",
-      content: [
-        { type: "paragraph", content: [{ type: "text", text: "latest" }] },
-      ],
-    };
-    useLandingDraftStore
-      .getState()
-      .setDraftContent(textDraftId, latestTextContent, null);
-    const taskRef: TabRef = { kind: "epic", id: taskId };
-    const textRef: TabRef = { kind: "draft", id: textDraftId };
-    const imageRef: TabRef = { kind: "draft", id: imageDraftId };
-    seedStrip([taskRef, textRef, imageRef], taskRef);
+          },
+        ],
+      },
+    ],
+  };
 
-    batchHeaderTabRecovery(() => {
-      expect(tabCommandCoordinator.closeRefAfterConfirmed(textRef)).toBe(true);
-      expect(tabCommandCoordinator.closeRefAfterConfirmed(imageRef)).toBe(true);
-    }, readTabStripLayout());
-    const recovery = useTabRecoveryHistory.getState().entries.at(0);
-    if (recovery === undefined) {
-      throw new Error("expected the closed draft recovery entry");
-    }
-    expect(recovery.items).toEqual([
-      { kind: "draft", draftId: textDraftId, hostId: null, index: 1 },
-      { kind: "draft", draftId: imageDraftId, hostId: null, index: 2 },
-    ]);
-
-    seedStrip([taskRef], taskRef);
-    tabCommandCoordinator.restoreClosedHeaderTabs(recovery.items, null);
-
-    expect(useLandingDraftStore.getState().drafts).toHaveLength(2);
-    expect(
-      useLandingDraftStore.getState().drafts.map((draft) => draft.id),
-    ).toEqual([textDraftId, imageDraftId]);
-    expect(
-      useLandingDraftStore
+  it.each([
+    {
+      claim: "latest text",
+      saved: [KEEP_TEXT_CONTENT, LATEST_TEXT_CONTENT],
+      expected: LATEST_TEXT_CONTENT,
+    },
+    {
+      claim: "image content",
+      saved: [IMAGE_CONTENT],
+      expected: IMAGE_CONTENT,
+    },
+  ])(
+    "restores a saved draft reference with its $claim",
+    ({ saved, expected }) => {
+      const taskId = useEpicCanvasStore
         .getState()
-        .drafts.find((draft) => draft.id === textDraftId)?.content,
-    ).toEqual(latestTextContent);
-    expect(
-      useLandingDraftStore
-        .getState()
-        .drafts.find((draft) => draft.id === imageDraftId)?.content,
-    ).toEqual(imageContent);
-  });
+        .openEpicTab("epic-preserve-drafts", "Task with a draft");
+      const draftId = useLandingDraftStore.getState().createDraft(null);
+      for (const content of saved) {
+        useLandingDraftStore.getState().setDraftContent(draftId, content, null);
+      }
+      const taskRef: TabRef = { kind: "epic", id: taskId };
+      const draftRef: TabRef = { kind: "draft", id: draftId };
+      seedStrip([taskRef, draftRef], taskRef);
+
+      batchHeaderTabRecovery(() => {
+        expect(tabCommandCoordinator.closeRefAfterConfirmed(draftRef)).toBe(
+          true,
+        );
+      }, readTabStripLayout());
+      const recovery = useTabRecoveryHistory.getState().entries.at(0);
+      if (recovery === undefined) {
+        throw new Error("expected the closed draft recovery entry");
+      }
+      expect(recovery.items).toEqual([
+        { kind: "draft", draftId, hostId: null, index: 1 },
+      ]);
+
+      seedStrip([taskRef], taskRef);
+      tabCommandCoordinator.restoreClosedHeaderTabs(recovery.items, null);
+
+      expect(
+        useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+      ).toEqual([draftId]);
+      expect(useLandingDraftStore.getState().drafts[0]?.content).toEqual(
+        expected,
+      );
+    },
+  );
 
   it("keeps the surviving bulk header selection while restoring closed tasks", () => {
     const taskA = useEpicCanvasStore.getState().openEpicTab("epic-bulk-a", "A");

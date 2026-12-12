@@ -99,6 +99,7 @@ import {
   type PersistedTabStripLayout,
 } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { TabRef } from "@/stores/tabs/types";
 import { useHeaderTabForRef } from "@/stores/tabs/use-header-tabs";
 import {
@@ -163,6 +164,24 @@ async function reloadWebLandingAndTabs(): Promise<void> {
   await ready.promise;
 }
 
+const SPLIT_TASK_TAB_ID = "saved-split-task";
+
+/** A task tab to sit beside a draft in a split: two drafts cannot be open. */
+function openSplitTaskTab(): TabRef {
+  useEpicCanvasStore
+    .getState()
+    .openEpicTabWithId(SPLIT_TASK_TAB_ID, "saved-split-epic", "Task");
+  return { kind: "epic", id: SPLIT_TASK_TAB_ID };
+}
+
+/**
+ * A mirror row the person has closed. The device keeps one open draft, so
+ * tests that need many mirrors beside the cap seed them closed.
+ */
+function closedMirrorState() {
+  return { ...freshLandingMirrorState(), closed: true };
+}
+
 function listedWebLandingDrafts(count: number) {
   return Array.from({ length: count }, (_, index) => {
     const document = landingDocument(
@@ -173,10 +192,11 @@ function listedWebLandingDrafts(count: number) {
     return {
       ...document,
       lastTouchedAt: index,
+      // The oldest is the one open draft; the others are closed rows.
       portable:
         index === 0
           ? { ...document.portable, content: EMPTY_LANDING_DRAFT_CONTENT }
-          : document.portable,
+          : { ...document.portable, closed: true },
     };
   });
 }
@@ -469,6 +489,8 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(settingsOf(draftId)).toMatchObject({ ultracode: true });
 
     const nextDraftId = "landing-after-frozen-echo";
+    // The device keeps one open draft, so the first one goes before the next.
+    useLandingDraftStore.getState().closeDraft(draftId);
     expect(
       applyLandingHostDocument(
         frozenLandingHostDocument(nextDraftId, 1, FROZEN_CLAUDE_SETTINGS),
@@ -543,6 +565,13 @@ describe("landing draft host-mirror bookkeeping", () => {
         ),
         ownerHostId: hostId,
         adoption: { state: "adopted" as const, hostId },
+        // Closed rows: the device keeps one open draft, and a listing of open
+        // ones would close all but one as it lands.
+        portable: {
+          ...frozenLandingHostDocument("listed", 1, FROZEN_CLAUDE_SETTINGS)
+            .portable,
+          closed: true,
+        },
       }));
       let commits = 0;
       const view = render(
@@ -886,6 +915,7 @@ describe("landing draft host-mirror bookkeeping", () => {
             composerMode: "chat",
             workspace: emptyLandingDraftWorkspaceSnapshot(),
             ...freshLandingMirrorState(),
+            closed: true,
             adoption: { state: "adopted", hostId: "host-a" },
             origin: "own",
           },
@@ -915,7 +945,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         runSettings: null,
         composerMode: "chat",
         blobHashes: [],
-        closed: false,
+        closed: true,
       },
     };
     applyLandingHostDocument(incoming, EMPTY_LANDING_DRAFT_CONTENT);
@@ -925,12 +955,6 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(ids).toContain("adopted-0");
     expect(persistedLandingDraftIds()).not.toContain("adopted-0");
     useLandingDraftStore.getState().setResumeDraft("adopted-0");
-    expect(persistedLandingDraftIds()).toContain("adopted-0");
-    useLandingDraftStore.setState((state) => ({
-      drafts: state.drafts.map((draft) =>
-        draft.id === "adopted-0" ? { ...draft, closed: true } : draft,
-      ),
-    }));
     expect(persistedLandingDraftIds()).not.toContain("adopted-0");
   });
 
@@ -945,6 +969,7 @@ describe("landing draft host-mirror bookkeeping", () => {
 
     afterEach(() => {
       useTabsStore.setState(useTabsStore.getInitialState(), true);
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
       __resetTabSyncCoordinatorForTesting();
     });
 
@@ -955,7 +980,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         const rows = [oldest, retained, ...newer];
         await listDraftsOnHost(rows, [], OWNER_HOST_ID);
         const left: TabRef = { kind: "draft", id: oldest.draftId };
-        const right: TabRef = { kind: "draft", id: retained.draftId };
+        const right = openSplitTaskTab();
         expect(
           tabCommandCoordinator.pairTabs({
             left,
@@ -1047,7 +1072,8 @@ describe("landing draft host-mirror bookkeeping", () => {
         const store = useLandingDraftStore.getState();
         if (closed) store.closeDraft(oldest.draftId);
         else store.openDraft(oldest.draftId);
-        store.openDraft(retained.draftId);
+        store.clearActiveDraft();
+        useLandingDraftStore.setState({ resumeDraftId: null });
         omitLegacyListedDraft(oldest.draftId);
         expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
 
@@ -1215,7 +1241,8 @@ describe("landing draft host-mirror bookkeeping", () => {
         const store = useLandingDraftStore.getState();
         if (view === "close") store.closeDraft(oldest.draftId);
         if (view === "reopen") store.openDraft(oldest.draftId);
-        store.openDraft(retained.draftId);
+        store.clearActiveDraft();
+        useLandingDraftStore.setState({ resumeDraftId: null });
         omitLegacyListedDraft(oldest.draftId);
         expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
 
@@ -1258,7 +1285,8 @@ describe("landing draft host-mirror bookkeeping", () => {
         bindLandingAdoptionHost("placement-host");
         await listDraftsOnHost(rows, [], OWNER_HOST_ID);
         useLandingDraftStore.getState().openDraft(oldest.draftId);
-        useLandingDraftStore.getState().openDraft(retained.draftId);
+        useLandingDraftStore.getState().clearActiveDraft();
+        useLandingDraftStore.setState({ resumeDraftId: null });
         expect(persistedLandingDraftIds()).not.toContain(oldest.draftId);
 
         await reloadWebLandingAndTabs();
@@ -1314,7 +1342,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         settings: null,
         composerMode: "chat" as const,
         workspace: emptyLandingDraftWorkspaceSnapshot(),
-        ...freshLandingMirrorState(),
+        ...closedMirrorState(),
         adoption: { state: "adopted" as const, hostId: "host-a" },
         origin: "own" as const,
       }),
@@ -1325,6 +1353,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       id: string,
       generation: number,
       syncedGeneration: number,
+      closed: boolean,
     ) => ({
       id,
       content: EMPTY_LANDING_DRAFT_CONTENT,
@@ -1334,13 +1363,18 @@ describe("landing draft host-mirror bookkeeping", () => {
       composerMode: "chat" as const,
       workspace: emptyLandingDraftWorkspaceSnapshot(),
       ...freshLandingMirrorState(),
+      closed,
       generation,
       syncedGeneration,
       adoption: { state: "adopted" as const, hostId: "host-a" },
       origin: "own" as const,
     });
     useLandingDraftStore.setState({
-      drafts: [...clean, mirror(activeId, 0, 0), mirror(dirtyId, 1, 0)],
+      drafts: [
+        ...clean,
+        mirror(activeId, 0, 0, false),
+        mirror(dirtyId, 1, 0, true),
+      ],
       activeDraftId: activeId,
     });
 
@@ -1396,7 +1430,7 @@ describe("landing draft host-mirror bookkeeping", () => {
             settings: null,
             composerMode: "chat",
             workspace: emptyLandingDraftWorkspaceSnapshot(),
-            ...freshLandingMirrorState(),
+            ...closedMirrorState(),
             adoption: { state: "adopted", hostId: "host-a" },
             origin: "own",
           },
@@ -1426,7 +1460,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         runSettings: null,
         composerMode: "chat",
         blobHashes: [],
-        closed: false,
+        closed: true,
       },
     };
     applyLandingHostDocument(incoming, EMPTY_LANDING_DRAFT_CONTENT);
@@ -1480,7 +1514,7 @@ describe("landing draft host-mirror bookkeeping", () => {
             settings: null,
             composerMode: "chat",
             workspace: emptyLandingDraftWorkspaceSnapshot(),
-            ...freshLandingMirrorState(),
+            ...closedMirrorState(),
             adoption: { state: "adopted", hostId: "host-a" },
             origin: "own",
           },
@@ -1510,7 +1544,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         runSettings: null,
         composerMode: "chat",
         blobHashes: [],
-        closed: false,
+        closed: true,
       },
     };
 
@@ -1539,7 +1573,7 @@ describe("landing draft host-mirror bookkeeping", () => {
             settings: null,
             composerMode: "chat",
             workspace: emptyLandingDraftWorkspaceSnapshot(),
-            ...freshLandingMirrorState(),
+            ...closedMirrorState(),
             adoption: { state: "adopted", hostId: "host-b" },
             origin: "replica",
           },
@@ -1571,7 +1605,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         runSettings: null,
         composerMode: "chat",
         blobHashes: [],
-        closed: false,
+        closed: true,
       },
     };
     applyLandingHostDocument(incoming, EMPTY_LANDING_DRAFT_CONTENT);
@@ -1607,6 +1641,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         portable: {
           ...own.portable,
           content: index === 0 ? EMPTY_LANDING_DRAFT_CONTENT : content,
+          closed: index !== 0,
         },
       }),
     );
@@ -1626,7 +1661,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         selection: null,
         settings: null,
         workspace: null,
-        closed: false,
+        closed: index !== 0,
       })),
     });
     const rows = () => useLandingDraftStore.getState().drafts;
@@ -1676,7 +1711,7 @@ describe("landing draft host-mirror bookkeeping", () => {
             settings: null,
             composerMode: "chat",
             workspace: emptyLandingDraftWorkspaceSnapshot(),
-            ...freshLandingMirrorState(),
+            ...closedMirrorState(),
             adoption: { state: "adopted", hostId: "host-a" },
             origin: "own",
           },
@@ -1707,7 +1742,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         runSettings: null,
         composerMode: "chat",
         blobHashes: [],
-        closed: false,
+        closed: true,
       },
     };
     applyLandingHostDocument(incoming, EMPTY_LANDING_DRAFT_CONTENT);
@@ -1735,7 +1770,10 @@ describe("landing draft host-mirror bookkeeping", () => {
     expect(persistedIds).toContain("from-host-replica-trigger");
   });
 
-  /** Apply the host's listing of its own clean drafts, in the order given. */
+  /**
+   * Apply the host's listing of its own clean drafts, in the order given.
+   * They are listed closed: the device keeps one open draft.
+   */
   async function applyOwnListing(
     drafts: ReadonlyArray<{
       readonly id: string;
@@ -1763,7 +1801,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       ...base,
       draftId: id,
       lastTouchedAt: index + 1,
-      portable: { ...base.portable, content },
+      portable: { ...base.portable, content, closed: true },
     }));
     acquireDraftMirrorSession({
       hostId: base.ownerHostId,
@@ -1878,7 +1916,7 @@ describe("landing draft host-mirror bookkeeping", () => {
           ownerHostId: hostId,
           adoption: { state: "adopted" as const, hostId },
           lastTouchedAt: index,
-          portable: { ...row.portable, content },
+          portable: { ...row.portable, content, closed: index !== 0 },
         };
       },
     );
@@ -1887,7 +1925,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       activeTabId: null,
       canvasByTabId: {},
       activeLandingDraftId: null,
-      landingDrafts: documents.map((document) => ({
+      landingDrafts: documents.map((document, index) => ({
         id: document.draftId,
         mirrorHostId: hostId,
         lastTouchedAt: document.lastTouchedAt,
@@ -1895,7 +1933,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         selection: null,
         settings: null,
         workspace: null,
-        closed: false,
+        closed: index !== 0,
       })),
     });
     await listDraftsOnHost(documents, [], hostId);
@@ -3868,6 +3906,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         activationHistory: [],
         stripOrder: [],
       });
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
       __resetTabSyncCoordinatorForTesting();
     });
 
@@ -3877,15 +3916,12 @@ describe("landing draft host-mirror bookkeeping", () => {
       const newId = "rekey-inplace-new";
       const siblingId = "rekey-inplace-sibling";
 
-      // Two open draft tabs side by side, so the re-keyed item's position is
-      // observable: the sibling first, then the ancestor - and the ancestor
-      // is the one left active.
-      tabCommandCoordinator.activateTab({
-        kind: "draft",
-        draftId: siblingId,
-        settings: null,
-        create: true,
-      });
+      // A task tab and the draft tab side by side, so the re-keyed item's
+      // position is observable: the task first, then the ancestor - and the
+      // ancestor is the one left active.
+      useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId(siblingId, "rekey-inplace-epic", "Task");
       tabCommandCoordinator.activateTab({
         kind: "draft",
         draftId: oldId,
@@ -3893,7 +3929,7 @@ describe("landing draft host-mirror bookkeeping", () => {
         create: true,
       });
 
-      const siblingRef: TabRef = { kind: "draft", id: siblingId };
+      const siblingRef: TabRef = { kind: "epic", id: siblingId };
       const oldRef: TabRef = { kind: "draft", id: oldId };
       expect(flattenLayoutRefs(layoutOf()).map(tabRefKey)).toEqual(
         [siblingRef, oldRef].map(tabRefKey),
@@ -4005,25 +4041,26 @@ describe("landing draft host-mirror bookkeeping", () => {
       const oldId = "rekey-batched-old";
       const newId = "rekey-batched-new";
       const siblingId = "rekey-batched-sibling";
-      tabCommandCoordinator.activateTab({
-        kind: "draft",
-        draftId: siblingId,
-        settings: null,
-        create: true,
-      });
+      useEpicCanvasStore
+        .getState()
+        .openEpicTabWithId(siblingId, "rekey-batched-epic", "Task");
       tabCommandCoordinator.activateTab({
         kind: "draft",
         draftId: oldId,
         settings: null,
         create: true,
       });
-      const siblingRef: TabRef = { kind: "draft", id: siblingId };
+      const siblingRef: TabRef = { kind: "epic", id: siblingId };
       const successorRef: TabRef = { kind: "draft", id: newId };
-      const plainRef: TabRef = { kind: "draft", id: "batch-plain-row" };
+      const plainId = "batch-plain-row";
       const plain = {
-        ...frozenLandingHostDocument(plainRef.id, 1, null),
+        ...frozenLandingHostDocument(plainId, 1, null),
         ownerHostId: hostId,
         adoption: { state: "adopted" as const, hostId },
+        portable: {
+          ...frozenLandingHostDocument("plain", 1, null).portable,
+          closed: true,
+        },
       };
       const successor = {
         ...frozenLandingHostDocument(newId, 1, null),
@@ -4034,7 +4071,7 @@ describe("landing draft host-mirror bookkeeping", () => {
       await listDraftsOnHost([plain, successor], [], hostId);
       expect(useLandingDraftStore.getState().activeDraftId).toBe(newId);
       expect(flattenLayoutRefs(layoutOf()).map(tabRefKey)).toEqual(
-        [siblingRef, successorRef, plainRef].map(tabRefKey),
+        [siblingRef, successorRef].map(tabRefKey),
       );
       expect(
         useLandingDraftStore.getState().drafts.some(({ id }) => id === oldId),

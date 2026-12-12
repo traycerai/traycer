@@ -605,6 +605,8 @@ const CLAUDE_PICK: ChatRunSettings = {
 describe("a landing composer that is not on screen, with a sandbox staged", () => {
   it("keeps its own Traycer pick through the stage and after it is shown", async () => {
     const firstDraft = useLandingDraftStore.getState().createDraft(PICK);
+    // The hidden draft closes the first, which is dropped unless it has text.
+    useLandingDraftStore.getState().setDraftContent(firstDraft, TYPED, null);
     const hiddenDraft = useLandingDraftStore
       .getState()
       .createDraft(TRAYCER_PICK);

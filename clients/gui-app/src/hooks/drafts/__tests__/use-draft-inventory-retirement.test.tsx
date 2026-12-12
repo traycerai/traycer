@@ -24,9 +24,13 @@ import {
 import { useTabsStore } from "@/stores/tabs/store";
 import { useHeaderTabs } from "@/stores/tabs/use-header-tabs";
 
-it("presents 40 draft rows and header tabs from pushed retirement state without synchronous checks", () => {
+it("presents 40 draft rows and the one open draft's header tab from pushed retirement state without synchronous checks", () => {
   const store = useLandingDraftStore.getState();
-  const draftIds = Array.from({ length: 40 }, (_, index) => `saved-${index}`);
+  // `saved-0` is created last, so it is the one open draft the rest close under.
+  const draftIds = Array.from(
+    { length: 40 },
+    (_, index) => `saved-${39 - index}`,
+  );
   const content = {
     type: "doc",
     content: [
@@ -37,8 +41,13 @@ it("presents 40 draft rows and header tabs from pushed retirement state without 
     store.createDraftWithId(id, null);
     store.setDraftContent(id, content, null);
   }
+  // The device keeps one open draft; the other 39 are closed and listed only
+  // in the inventory.
   useTabsStore.setState({
-    stripOrder: draftIds.map((id) => ({ kind: "draft", id })),
+    stripOrder: useLandingDraftStore
+      .getState()
+      .drafts.filter((draft) => !draft.closed)
+      .map(({ id }) => ({ kind: "draft", id })),
   });
   let snapshot: LandingDraftRetirementSnapshot = {
     revision: 1,
@@ -96,9 +105,9 @@ it("presents 40 draft rows and header tabs from pushed retirement state without 
     mounted.result.current.inventory.length,
     mounted.result.current.tabs.length,
   ];
-  expect(counts()).toEqual([40, 40]);
+  expect(counts()).toEqual([40, 1]);
   mounted.rerender({ activeDraftId: "saved-2" });
-  expect(counts()).toEqual([39, 40]);
+  expect(counts()).toEqual([39, 1]);
   const update = vi.fn(() => Promise.resolve());
   setLandingDraftDesktopProjectionBridge({
     update,
@@ -113,7 +122,7 @@ it("presents 40 draft rows and header tabs from pushed retirement state without 
   } finally {
     setLandingDraftDesktopProjectionBridge(null);
   }
-  expect(counts()).toEqual([38, 40]);
+  expect(counts()).toEqual([38, 1]);
   expect(call).not.toHaveBeenCalled();
 
   // The renderer can be one delivery behind. An action still asks main.
@@ -125,7 +134,7 @@ it("presents 40 draft rows and header tabs from pushed retirement state without 
   });
   call.mockClear();
   act(() => publish(snapshot));
-  expect(counts()).toEqual([37, 39]);
+  expect(counts()).toEqual([37, 0]);
   act(() => {
     snapshot = { revision: 4, retiredIds: null };
     publish(snapshot);
@@ -137,7 +146,7 @@ it("presents 40 draft rows and header tabs from pushed retirement state without 
     snapshot = { revision: 5, retiredIds: ["saved-0"] };
     publish(snapshot);
   });
-  expect(counts()).toEqual([37, 39]);
+  expect(counts()).toEqual([37, 0]);
   expect(call).not.toHaveBeenCalled();
 });
 

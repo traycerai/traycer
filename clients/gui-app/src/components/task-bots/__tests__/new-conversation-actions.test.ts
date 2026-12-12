@@ -698,6 +698,8 @@ describe("newTaskSendHold: what a send from a provisional new task waits for", (
     vi.useFakeTimers();
     const { actions, useLandingDraftStore, navigate, draftId } =
       await provisionalTask();
+    // The second draft closes the first, which keeps its text and its marker.
+    useLandingDraftStore.getState().setDraftContent(draftId, TYPED, null);
     const otherId = useLandingDraftStore.getState().createDraft(null);
     actions.markNewDraftAsNewTask(otherId);
     const released: string[] = [];
