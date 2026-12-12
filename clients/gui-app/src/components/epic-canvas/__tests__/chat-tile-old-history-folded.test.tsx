@@ -20,6 +20,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, render, screen, within } from "@testing-library/react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  installAnimationDouble,
+  type AnimationDoubles,
+} from "@/components/chat/__tests__/animation-double";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
   CHAT_ARTIFACT,
@@ -40,12 +44,17 @@ import {
   publishBot,
 } from "./chat-tile-old-history-harness";
 
+let animations: AnimationDoubles | null = null;
+
 beforeEach(() => {
+  animations = installAnimationDouble();
   resetQueueEditTileTest();
   hostState.turnRunning = false;
   setCourierDetailedView(CHAT_ARTIFACT.id, false);
 });
 afterEach(() => {
+  animations?.restore();
+  animations = null;
   cleanUpQueueEditTileTest();
 });
 

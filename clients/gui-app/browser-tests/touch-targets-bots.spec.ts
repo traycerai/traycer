@@ -38,6 +38,7 @@ declare global {
       readonly ready: true;
       readonly setOldHistory: (state: "unfolded" | "folded") => void;
       readonly reopen: (state: "unfolded" | "folded") => void;
+      readonly setPaneVisible: (visible: boolean) => void;
     };
   }
 }

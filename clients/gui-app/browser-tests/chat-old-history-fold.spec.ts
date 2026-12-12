@@ -17,6 +17,7 @@ declare global {
       readonly ready: true;
       readonly setOldHistory: (state: "unfolded" | "folded") => void;
       readonly reopen: (state: "unfolded" | "folded") => void;
+      readonly setPaneVisible: (visible: boolean) => void;
     };
   }
 }
@@ -67,7 +68,9 @@ async function distanceFromEnd(page: Page): Promise<number> {
 async function foldHasSettled(page: Page): Promise<void> {
   await fold(page).evaluate(async (element) => {
     await Promise.allSettled(
-      element.getAnimations().map((animation) => animation.finished),
+      element
+        .getAnimations({ subtree: true })
+        .map((animation) => animation.finished),
     );
   });
 }
@@ -103,61 +106,35 @@ test("once its host records the cut, the old conversation folds into one block a
   expect(await distanceFromEnd(page)).toBeLessThanOrEqual(2);
 });
 
-/** Records the fold's height every frame from before it arrives. */
-async function sampleFoldHeights(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const heights: number[] = [];
-    Reflect.set(window, "__foldHeights", heights);
-    const tick = (): void => {
-      const node = document.querySelector('[data-testid="old-history-fold"]');
-      if (node !== null) heights.push(node.getBoundingClientRect().height);
-      requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-  });
-}
-
-async function foldHeights(page: Page): Promise<readonly number[]> {
-  return page.evaluate(() => {
-    const heights: unknown = Reflect.get(window, "__foldHeights");
-    return Array.isArray(heights)
-      ? heights.filter((height): height is number => typeof height === "number")
-      : [];
-  });
-}
-
-test("the fold fades in, and stands at its full height from its first frame", async ({
+test("the fold stands at its full height and opacity from its first frame, with no CSS transition", async ({
   page,
 }) => {
-  await sampleFoldHeights(page);
+  await watchTheDivider(page);
   await openFixture(page, 0);
 
   await setOldHistory(page, "folded");
 
   await expect(fold(page)).toHaveCount(1);
-  const transition = await fold(page).evaluate((node) => {
-    const style = getComputedStyle(node);
-    return {
-      properties: style.transitionProperty,
-      duration: style.transitionDuration,
-    };
-  });
-  expect(transition.properties).toContain("opacity");
-  expect(transition.properties).not.toContain("grid-template-rows");
-  expect(transition.duration).not.toBe("0s");
-  await foldHasSettled(page);
-  await nextFrames(page, 3);
-  const heights = await foldHeights(page);
-  const first = heights.at(0);
-  const rest = heights.at(-1);
-  if (first === undefined || rest === undefined) {
+  const transition = await fold(page).evaluate(
+    (node) => getComputedStyle(node).transitionDuration,
+  );
+  expect(transition).toBe("0s");
+  await nextFrames(page, 30);
+  const { frames } = await motionRecord(page);
+  const shown = frames.filter((frame) => frame.divider !== null);
+  const rest = shown.at(-1);
+  if (rest === undefined || rest.dividerHeight === null) {
     throw new Error("the fold was never sampled");
   }
-  expect(rest).toBeGreaterThan(20);
-  expect(Math.abs(first - rest)).toBeLessThanOrEqual(0.5);
-  for (const height of heights) {
-    expect(Math.abs(height - rest)).toBeLessThanOrEqual(0.5);
+  expect(rest.dividerHeight).toBeGreaterThan(20);
+  for (const frame of shown) {
+    expect(
+      Math.abs((frame.dividerHeight ?? 0) - rest.dividerHeight),
+    ).toBeLessThanOrEqual(0.5);
   }
+  // Its own box is fully opaque from its first frame; its label fades itself
+  // in, which is the arrival's animation and not a transition of the box.
+  for (const frame of shown) expect(frame.dividerOpacity).toBe(1);
 });
 
 test("with reduced motion the fold is simply there, with no transition", async ({
@@ -710,3 +687,515 @@ for (const [label, viewport] of [
     });
   });
 }
+
+// The fold's arrival, seen on the divider: its rules draw out from the label
+// and the label settles in, all on its own parts and inside its own box. Only
+// when the divider is drawn as the fold arrives; opened, closed, reopened or
+// scrolled to, it is simply there.
+
+interface PartAnimation {
+  readonly at: number;
+  readonly part: "rule" | "label";
+  readonly keyframes: string;
+}
+
+interface ArrivalFrame {
+  readonly at: number;
+  readonly scrollHeight: number;
+  readonly scrollTop: number;
+  readonly divider: number | null;
+  readonly her: number | null;
+  readonly reply: number | null;
+  readonly dividerHeight: number | null;
+  /** The divider's and its label's computed opacity. */
+  readonly dividerOpacity: number | null;
+  readonly labelOpacity: number | null;
+  /** Animations and transitions running on the divider or anything in it. */
+  readonly dividerAnimations: number;
+}
+
+declare global {
+  interface Window {
+    __motion?: {
+      readonly animations: PartAnimation[];
+      readonly frames: ArrivalFrame[];
+      readonly listeners: () => number;
+    };
+  }
+}
+
+const CONTAINER = '[data-testid="chat-transcript-container"]';
+const DIVIDER = '[data-testid="old-history-fold"]';
+
+/**
+ * Before the page's own scripts: records every `animate` call on the
+ * divider's rules and label, counts the listeners on the transcript container,
+ * and samples the list's geometry every frame.
+ */
+async function watchTheDivider(page: Page): Promise<void> {
+  await page.addInitScript(
+    ({ container, divider, scroller }) => {
+      const animations: PartAnimation[] = [];
+      const frames: ArrivalFrame[] = [];
+      const live = new Set<string>();
+      const ids = new WeakMap<object, number>();
+      let nextId = 0;
+      const idOf = (listener: unknown): number => {
+        if (typeof listener !== "object" && typeof listener !== "function") {
+          return 0;
+        }
+        if (listener === null) return 0;
+        const known = ids.get(listener);
+        if (known !== undefined) return known;
+        nextId += 1;
+        ids.set(listener, nextId);
+        return nextId;
+      };
+      const keyOf = (
+        type: string,
+        listener: unknown,
+        options: unknown,
+      ): string => {
+        const capture =
+          options === true ||
+          (typeof options === "object" &&
+            options !== null &&
+            Reflect.get(options, "capture") === true);
+        return `${type}:${String(idOf(listener))}:${String(capture)}`;
+      };
+      const wrap = (method: "addEventListener" | "removeEventListener") => {
+        const original: unknown = Reflect.get(EventTarget.prototype, method);
+        if (typeof original !== "function") return;
+        Reflect.set(
+          EventTarget.prototype,
+          method,
+          function (
+            this: EventTarget,
+            type: string,
+            listener: unknown,
+            options: unknown,
+          ): unknown {
+            if (this instanceof Element && this.matches(container)) {
+              const key = keyOf(type, listener, options);
+              if (method === "addEventListener") live.add(key);
+              else live.delete(key);
+            }
+            const result: unknown = Reflect.apply(original, this, [
+              type,
+              listener,
+              options,
+            ]);
+            return result;
+          },
+        );
+      };
+      wrap("addEventListener");
+      wrap("removeEventListener");
+      const animate: unknown = Reflect.get(Element.prototype, "animate");
+      if (typeof animate === "function") {
+        Reflect.set(
+          Element.prototype,
+          "animate",
+          function (this: Element, keyframes: unknown, options: unknown) {
+            const partOf = (): "rule" | "label" | null => {
+              if (this.closest(divider) === null) return null;
+              if (this.matches("span.h-px")) return "rule";
+              if (this.matches("button")) return "label";
+              return null;
+            };
+            const part = partOf();
+            if (part !== null) {
+              animations.push({
+                at: performance.now(),
+                part,
+                keyframes: JSON.stringify(keyframes),
+              });
+            }
+            const started: unknown = Reflect.apply(animate, this, [
+              keyframes,
+              options,
+            ]);
+            return started;
+          },
+        );
+      }
+      const top = (selector: string): number | null =>
+        document.querySelector(selector)?.getBoundingClientRect().top ?? null;
+      const opacityOf = (selector: string): number | null => {
+        const node = document.querySelector(selector);
+        return node === null ? null : Number(getComputedStyle(node).opacity);
+      };
+      const tick = (): void => {
+        const node = document.querySelector(scroller);
+        frames.push({
+          at: performance.now(),
+          scrollHeight: node instanceof HTMLElement ? node.scrollHeight : 0,
+          scrollTop: node instanceof HTMLElement ? node.scrollTop : 0,
+          divider: top(divider),
+          her: top('[data-message-id="message-80"]'),
+          reply: top('[data-message-id="assistant:turn-81"]'),
+          dividerHeight:
+            document.querySelector(divider)?.getBoundingClientRect().height ??
+            null,
+          dividerOpacity: opacityOf(divider),
+          labelOpacity: opacityOf(`${divider} button`),
+          dividerAnimations: document.getAnimations().filter((animation) => {
+            const effect = animation.effect;
+            if (!(effect instanceof KeyframeEffect)) return false;
+            const target = effect.target;
+            return target !== null && target.closest(divider) !== null;
+          }).length,
+        });
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+      Reflect.set(window, "__motion", {
+        animations,
+        frames,
+        listeners: () => live.size,
+      });
+    },
+    { container: CONTAINER, divider: DIVIDER, scroller: SCROLLER },
+  );
+}
+
+async function motionRecord(page: Page) {
+  return page.evaluate(() => {
+    const motion = window.__motion;
+    if (motion === undefined) throw new Error("the divider is not watched");
+    return {
+      animations: motion.animations.map((each) => ({ ...each })),
+      frames: motion.frames.map((each) => ({ ...each })),
+      listeners: motion.listeners(),
+    };
+  });
+}
+
+/** The divider's own animations that are running now (not its transitions). */
+async function runningOnTheDivider(page: Page): Promise<number> {
+  return page.evaluate((divider) => {
+    return document
+      .getAnimations()
+      .filter(
+        (animation) =>
+          !(animation instanceof CSSTransition) &&
+          animation.effect instanceof KeyframeEffect &&
+          animation.effect.target?.closest(divider) !== null &&
+          animation.effect.target?.closest(divider) !== undefined,
+      ).length;
+  }, DIVIDER);
+}
+
+async function forgetAnimations(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    window.__motion?.animations.splice(0);
+  });
+}
+
+/**
+ * From the first frame the divider is drawn in: it is visible, fully opaque,
+ * its label too, and nothing is running on it.
+ */
+function expectStandsAtOnce(frames: readonly ArrivalFrame[]): void {
+  const shown = frames.filter((frame) => (frame.dividerHeight ?? 0) > 0);
+  expect(shown.length).toBeGreaterThan(10);
+  for (const frame of shown) {
+    expect(frame.dividerOpacity).toBe(1);
+    expect(frame.labelOpacity).toBe(1);
+    expect(frame.dividerAnimations).toBe(0);
+    expect(frame.dividerHeight ?? 0).toBeGreaterThan(20);
+  }
+}
+
+const MOTION_FRAMES = 40;
+
+/** Frames sampled after the point the divider is first drawn. */
+async function framesAfterTheDivider(page: Page, count: number) {
+  await expect
+    .poll(async () => {
+      const { frames } = await motionRecord(page);
+      const first = frames.findIndex((frame) => frame.divider !== null);
+      return first === -1 ? 0 : frames.length - first;
+    })
+    .toBeGreaterThanOrEqual(count);
+  const { frames } = await motionRecord(page);
+  const first = frames.findIndex((frame) => frame.divider !== null);
+  return frames.slice(first, first + count);
+}
+
+const MOTION_VIEWPORTS = [
+  ["desktop", { width: 1100, height: 760 }],
+  ["phone 390", { width: 390, height: 780 }],
+] as const;
+
+test.describe("the divider draws itself in when the fold arrives", () => {
+  for (const [label, viewport] of MOTION_VIEWPORTS) {
+    test.describe(label, () => {
+      test.use({ viewport });
+
+      test("each rule and the label are animated once, in the arrival's frame", async ({
+        page,
+      }) => {
+        await watchTheDivider(page);
+        await openFixture(page, 0);
+        await waitForListAtRest(page);
+
+        await setOldHistory(page, "folded");
+
+        await expect(fold(page)).toHaveCount(1);
+        const { animations } = await motionRecord(page);
+        expect(animations.filter((each) => each.part === "rule")).toHaveLength(
+          2,
+        );
+        const labels = animations.filter((each) => each.part === "label");
+        expect(labels).toHaveLength(1);
+        // Opacity from nothing to full, as the label settles in.
+        const settle = labels.at(0)?.keyframes ?? "";
+        expect(settle).toContain('"opacity":0');
+        expect(settle).toContain('"opacity":1');
+        // All three in the one frame: the divider's mount.
+        const times = animations.map((each) => each.at);
+        expect(Math.max(...times) - Math.min(...times)).toBeLessThan(20);
+      });
+
+      test("leaves the list exactly as it is with reduced motion, frame for frame", async ({
+        browser,
+      }) => {
+        const moving = await browser.newContext({ viewport });
+        const still = await browser.newContext({
+          viewport,
+          reducedMotion: "reduce",
+        });
+        try {
+          const series = [];
+          for (const context of [moving, still]) {
+            const page = await context.newPage();
+            await watchTheDivider(page);
+            await openFixture(page, 0);
+            await waitForListAtRest(page);
+            await setOldHistory(page, "folded");
+            series.push(await framesAfterTheDivider(page, MOTION_FRAMES));
+          }
+          const [a, b] = series;
+          for (let index = 0; index < MOTION_FRAMES; index += 1) {
+            const left = a[index];
+            const right = b[index];
+            for (const field of [
+              "scrollHeight",
+              "scrollTop",
+              "divider",
+              "her",
+              "reply",
+            ] as const) {
+              const x = left[field];
+              const y = right[field];
+              if (x === null || y === null) {
+                expect(x, `${field} at frame ${String(index)}`).toBe(y);
+              } else {
+                expect(
+                  Math.abs(x - y),
+                  `${field} at frame ${String(index)}`,
+                ).toBeLessThanOrEqual(0.5);
+              }
+            }
+          }
+        } finally {
+          await moving.close();
+          await still.close();
+        }
+      });
+    });
+  }
+
+  test("leaves no listener, no animation and no movement behind", async ({
+    page,
+  }) => {
+    await watchTheDivider(page);
+    await openFixture(page, 0);
+    await waitForListAtRest(page);
+    const before = (await motionRecord(page)).listeners;
+
+    await setOldHistory(page, "folded");
+    await expect(fold(page)).toHaveCount(1);
+    await expect
+      .poll(() => motionRecord(page).then((r) => r.animations.length))
+      .toBe(3);
+    // Past its length: nothing of it is running, and the list is still.
+    await expect.poll(() => runningOnTheDivider(page)).toBe(0);
+    await nextFrames(page, 45);
+
+    const after = await motionRecord(page);
+    expect(after.listeners).toBe(before);
+    const tail = after.frames.slice(-40);
+    const rest = tail.at(-1);
+    if (rest === undefined) throw new Error("no frame was sampled");
+    for (const frame of tail) {
+      expect(Math.abs(frame.scrollHeight - rest.scrollHeight)).toBeLessThan(
+        0.5,
+      );
+      expect(Math.abs(frame.scrollTop - rest.scrollTop)).toBeLessThan(0.5);
+      expect(Math.abs((frame.divider ?? 0) - (rest.divider ?? 0))).toBeLessThan(
+        0.5,
+      );
+    }
+  });
+});
+
+test.describe("a divider that is simply there", () => {
+  test("drawn late, for a reader who scrolls up to it, draws nothing", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 780 });
+    await watchTheDivider(page);
+    await openFixture(page, 14);
+    await waitForListAtRest(page);
+
+    await setOldHistory(page, "folded");
+    const point = await centreOf(page.locator(SCROLLER));
+    await page.mouse.move(point.x, point.y);
+    for (let step = 0; step < 60; step += 1) {
+      if ((await scrollTopOf(page)) <= 0) break;
+      await page.mouse.wheel(0, -600);
+      await nextFrames(page, 2);
+    }
+    await expect(fold(page)).toBeInViewport();
+    await nextFrames(page, 30);
+
+    const record = await motionRecord(page);
+    expect(record.animations).toEqual([]);
+    expectStandsAtOnce(record.frames);
+  });
+
+  test("opened and closed again, after it has settled, draws nothing", async ({
+    page,
+  }) => {
+    await watchTheDivider(page);
+    await openFixture(page, 0);
+    await waitForListAtRest(page);
+    await setOldHistory(page, "folded");
+    await expect(fold(page)).toHaveCount(1);
+    await expect.poll(() => runningOnTheDivider(page)).toBe(0);
+    await forgetAnimations(page);
+
+    const toggle = fold(page).getByRole("button");
+    await toggle.click();
+    await expect(oldAnswer(page).first()).toBeVisible();
+    await nextFrames(page, 10);
+    await page.evaluate((selector) => {
+      document.querySelector<HTMLElement>(`${selector} button`)?.click();
+    }, DIVIDER);
+    await nextFrames(page, 10);
+
+    expect((await motionRecord(page)).animations).toEqual([]);
+  });
+
+  test("in a chat opened already folded, draws nothing", async ({ page }) => {
+    await watchTheDivider(page);
+    await openFixture(page, 0);
+    await waitForListAtRest(page);
+
+    await page.evaluate(() => {
+      window.__foldProbe?.reopen("folded");
+    });
+    await expect(fold(page)).toHaveCount(1);
+    await nextFrames(page, 30);
+
+    const record = await motionRecord(page);
+    expect(record.animations).toEqual([]);
+    expectStandsAtOnce(record.frames);
+  });
+});
+
+test.describe("an arrival that plays nothing", () => {
+  test("with reduced motion", async ({ browser }) => {
+    const context = await browser.newContext({ reducedMotion: "reduce" });
+    try {
+      const page = await context.newPage();
+      await watchTheDivider(page);
+      await openFixture(page, 0);
+      await waitForListAtRest(page);
+
+      await setOldHistory(page, "folded");
+      await expect(fold(page)).toHaveCount(1);
+      await nextFrames(page, 30);
+
+      const record = await motionRecord(page);
+      expect(record.animations).toEqual([]);
+      expectStandsAtOnce(record.frames);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("in a hidden pane, even when it is shown again at once", async ({
+    page,
+  }) => {
+    await watchTheDivider(page);
+    await openFixture(page, 0);
+    await waitForListAtRest(page);
+    await page.evaluate(() => {
+      window.__foldProbe?.setPaneVisible(false);
+    });
+    await nextFrames(page, 2);
+
+    await setOldHistory(page, "folded");
+    await nextFrames(page, 2);
+    await page.evaluate(() => {
+      window.__foldProbe?.setPaneVisible(true);
+    });
+    await expect(fold(page)).toHaveCount(1);
+    await nextFrames(page, 30);
+
+    const record = await motionRecord(page);
+    expect(record.animations).toEqual([]);
+    expectStandsAtOnce(record.frames);
+  });
+});
+
+test.describe("the divider has no fade of its own to be caught in", () => {
+  test.use({ viewport: { width: 390, height: 780 } });
+
+  test("scrolled to at once after the fold, it is drawn fully opaque", async ({
+    page,
+  }) => {
+    await watchTheDivider(page);
+    await openFixture(page, 14);
+    await waitForListAtRest(page);
+
+    await setOldHistory(page, "folded");
+    await nextFrames(page, 4);
+    const point = await centreOf(page.locator(SCROLLER));
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.wheel(0, -3500);
+    await expect(fold(page)).toBeInViewport();
+    await nextFrames(page, 40);
+
+    const record = await motionRecord(page);
+    expect(record.animations).toEqual([]);
+    expectStandsAtOnce(record.frames);
+  });
+
+  test("shown a few frames after the fold in a pane that was hidden, it is drawn fully opaque", async ({
+    page,
+  }) => {
+    await watchTheDivider(page);
+    await openFixture(page, 0);
+    await waitForListAtRest(page);
+    await page.evaluate(() => {
+      window.__foldProbe?.setPaneVisible(false);
+    });
+    await nextFrames(page, 2);
+
+    await setOldHistory(page, "folded");
+    await nextFrames(page, 3);
+    await page.evaluate(() => {
+      window.__foldProbe?.setPaneVisible(true);
+    });
+    await expect(fold(page)).toHaveCount(1);
+    await nextFrames(page, 40);
+
+    const record = await motionRecord(page);
+    expect(record.animations).toEqual([]);
+    expectStandsAtOnce(record.frames);
+  });
+});

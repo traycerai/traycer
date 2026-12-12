@@ -23,51 +23,37 @@ afterEach(() => {
   cleanUpOldHistoryEnvironment();
 });
 
-/** Whether the fold block carries the classes that ease it in. */
-function foldEases(): boolean {
+/** Whether the divider carries a CSS transition: it has none, its parts are animated instead. */
+function foldHasCssTransition(): boolean {
   return screen
     .getByTestId("old-history-fold")
-    .className.includes("transition-opacity");
+    .className.includes("transition");
 }
 
 const EASE_MS = 300;
 
 describe("how an old chat's fold arrives", () => {
-  it("is simply there in a chat opened already folded", async () => {
+  it("has no CSS transition on the divider in a chat opened already folded", async () => {
     mount(scene(FOLDED, TRANSCRIPT));
     await settle();
 
     expect(screen.getAllByTestId("old-history-fold")).toHaveLength(1);
-    expect(foldEases()).toBe(false);
+    expect(foldHasCssTransition()).toBe(false);
   });
 
-  it("eases in when the old conversation folds while the chat is open, and stops easing once it has", async () => {
+  it("has no CSS transition on the divider as the chat folds in front of the reader, or after", async () => {
     const view = mount(scene(UNFOLDED, TRANSCRIPT));
     await settle();
-
     view.update({ oldHistory: FOLDED });
     await settle();
     expect(screen.getAllByTestId("old-history-fold")).toHaveLength(1);
-    expect(foldEases()).toBe(true);
+    expect(foldHasCssTransition()).toBe(false);
 
     await act(async () => {
       await advanceLegendListTime(EASE_MS + 50);
     });
-    expect(foldEases()).toBe(false);
-  });
-
-  it("does not ease the fold in again when a message arrives after it has eased in", async () => {
-    const view = mount(scene(UNFOLDED, TRANSCRIPT));
-    await settle();
-    view.update({ oldHistory: FOLDED });
-    await settle();
-    await act(async () => {
-      await advanceLegendListTime(EASE_MS + 50);
-    });
-
     view.update({ messages: [...TRANSCRIPT] });
     await settle();
-
-    expect(foldEases()).toBe(false);
+    expect(foldHasCssTransition()).toBe(false);
   });
 });
