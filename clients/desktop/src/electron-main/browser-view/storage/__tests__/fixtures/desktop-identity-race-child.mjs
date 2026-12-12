@@ -19,6 +19,16 @@ const mode = process.env.TRAYCER_RACE_MODE;
 const modulePath = process.env.TRAYCER_RACE_MODULE;
 const hostId = process.env.TRAYCER_RACE_HOST_ID;
 const nonce = process.env.TRAYCER_RACE_NONCE;
+// Which exclusive publication the parent controls: the hybrid "sidecar", or
+// the "classical" identity record. The other link runs unhindered.
+const hold = process.env.TRAYCER_RACE_HOLD;
+if (hold !== "sidecar" && hold !== "classical")
+  throw new Error("race child: missing hold");
+// The parent decides how long a control wait may last, so a slow peer can
+// never make this process give up before the parent does.
+const controlTimeoutMs = Number(process.env.TRAYCER_RACE_CONTROL_TIMEOUT_MS);
+if (!Number.isFinite(controlTimeoutMs) || controlTimeoutMs <= 0)
+  throw new Error("race child: missing control timeout");
 if (!userData || !modulePath || !hostId || !nonce)
   throw new Error("race child: missing environment");
 
@@ -49,7 +59,7 @@ plugin({
 });
 
 async function until(condition) {
-  const deadline = Date.now() + 30_000;
+  const deadline = Date.now() + controlTimeoutMs;
   while (!condition()) {
     if (Date.now() > deadline) throw new Error("race child: control timeout");
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -65,7 +75,10 @@ if (role) {
   const realLink = fsPromises.link;
   const realOpen = fsPromises.open;
   fsPromises.link = async (existing, target) => {
-    if (String(target).endsWith("browser-desktop-identity.json"))
+    const isClassical = String(target).endsWith(
+      "browser-desktop-identity.json",
+    );
+    if (isClassical !== (hold === "classical"))
       return realLink(existing, target);
     writeFileSync(join(control, `arrived-${role}`), "1");
     await until(() => existsSync(join(control, `release-${role}`)));

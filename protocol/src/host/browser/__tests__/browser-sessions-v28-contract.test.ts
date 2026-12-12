@@ -2,11 +2,14 @@ import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   browserSessionsServerFrameSchema,
+  browserSessionsV27,
   browserSessionsV28,
   canonicalDesktopIdentityAttestBytes,
   canonicalHybridDesktopIdentityAttestBytes,
   projectBrowserSessionsClientFrameToV26,
+  projectBrowserSessionsClientFrameToV27,
   projectBrowserSessionsServerFrameToV26,
+  projectBrowserSessionsServerFrameToV27,
 } from "@traycer/protocol/host/browser/contracts";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import {
@@ -109,6 +112,46 @@ describe("browser.sessions@2.8 hybrid desktop identity contract", () => {
         browserSessionsV28.clientFrameSchema.parse(hybridAttest),
       ),
     ).toBeNull();
+  });
+
+  it("projects a live frame to a 2.7 peer: the 2.8 frames are dropped and every other frame stays valid for 2.7", () => {
+    expect(
+      projectBrowserSessionsServerFrameToV27(
+        browserSessionsV28.serverFrameSchema.parse(hybridChallenge),
+      ),
+    ).toBeNull();
+    expect(
+      projectBrowserSessionsClientFrameToV27(
+        browserSessionsV28.clientFrameSchema.parse(hybridAttest),
+      ),
+    ).toBeNull();
+
+    const classicChallenge = browserSessionsV28.serverFrameSchema.parse({
+      kind: "desktopIdentityChallenge",
+      hasBinaryPayload: false,
+      requestId: "request-1",
+      nonce: NONCE,
+    });
+    const classicAttest = browserSessionsV28.clientFrameSchema.parse({
+      kind: "desktopIdentityAttest",
+      hasBinaryPayload: false,
+      requestId: "request-1",
+      publicKey: LEGACY_PUBLIC_KEY,
+      keystoreId: "slot-1",
+      signature: LEGACY_SIGNATURE,
+      jarEligible: true,
+    });
+    const serverOut = projectBrowserSessionsServerFrameToV27(classicChallenge);
+    const clientOut = projectBrowserSessionsClientFrameToV27(classicAttest);
+    expect(serverOut).toEqual(classicChallenge);
+    expect(clientOut).toEqual(classicAttest);
+    // What a 2.7 peer receives must parse under its own strict schema.
+    expect(
+      browserSessionsV27.serverFrameSchema.safeParse(serverOut).success,
+    ).toBe(true);
+    expect(
+      browserSessionsV27.clientFrameSchema.safeParse(clientOut).success,
+    ).toBe(true);
   });
 
   it("accepts only canonical base64 with exact raw ML-DSA-65 public-key and signature lengths", () => {

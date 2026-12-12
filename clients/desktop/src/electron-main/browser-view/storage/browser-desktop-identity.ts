@@ -207,7 +207,6 @@ async function publishIdentityIfAbsent(
   record: unknown,
 ): Promise<void> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await syncDirectory(dirname(dirname(path)));
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     const handle = await open(temporary, "wx", 0o600);
@@ -323,7 +322,21 @@ async function mintIdentity(): Promise<DesktopIdentityRecord | null> {
   // Durable first: an identity that attested but was never written would be
   // re-minted on the next launch, and the host would refuse the new key over
   // the relay for the rest of that host's life.
-  await publishIdentityIfAbsent(browserDesktopIdentityFilePath(), record);
+  const path = browserDesktopIdentityFilePath();
+  try {
+    await publishIdentityIfAbsent(path, record);
+  } catch (error) {
+    if (
+      typeof error !== "object" ||
+      error === null ||
+      !("code" in error) ||
+      error.code !== "EEXIST"
+    )
+      throw error;
+    const published = await readIdentityFile(path);
+    if (published.kind !== "data") return null;
+    return recordSchema.safeParse(published.value).data ?? null;
+  }
   log.info("[browser-view] minted this installation's browser identity");
   return record;
 }
@@ -402,8 +415,10 @@ async function loadOrMintHybridIdentity(
   hybridIdentity ??= (async () => {
     const path = browserDesktopHybridIdentityFilePath(classicalPublicKey);
     const file = await readIdentityFile(path);
-    if (file.kind === "data")
-      return hybridRecordSchema.safeParse(file.value).data ?? null;
+    if (file.kind === "data") {
+      const record = hybridRecordSchema.safeParse(file.value).data ?? null;
+      return record?.classicalPublicKey === classicalPublicKey ? record : null;
+    }
     if (file.kind !== "missing") return null;
     const pair = generateMlDsa65KeyPair();
     const encrypted = isKeystoreAvailable();
@@ -439,7 +454,8 @@ async function loadOrMintHybridIdentity(
         throw error;
       const published = await readIdentityFile(path);
       if (published.kind !== "data") return null;
-      return hybridRecordSchema.safeParse(published.value).data ?? null;
+      const winner = hybridRecordSchema.safeParse(published.value).data ?? null;
+      return winner?.classicalPublicKey === classicalPublicKey ? winner : null;
     }
   })().then(
     (record) => {

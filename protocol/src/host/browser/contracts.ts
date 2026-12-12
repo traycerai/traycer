@@ -2241,7 +2241,9 @@ export type BrowserSessionsServerFrameV27 = z.infer<
 
 /**
  * On 2.8 the host sends the hybrid challenge, and the desktop ignores the
- * classical challenge. The host must reject classical attestations.
+ * classical challenge. A 2.8 host rejects classical attestations. Once a
+ * desktop's classical key has a hybrid pin, the host must reject its classical
+ * attestation on every version, including @1.
  */
 export const browserSessionsServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -2696,9 +2698,9 @@ export function projectBrowserSessionsClientFrameToV27(
 }
 
 /**
- * A live client frame as a 2.6 peer may receive it, or null for a 2.8 kind:
- * removed keys without the
- * 2.7 value digest, which that peer's strict arms reject, a delta without its
+ * A live client frame as a 2.6 peer may receive it, or null for a 2.8 kind.
+ * Removed keys omit the 2.7 value digest, which that peer's strict arms reject;
+ * a delta omits its
  * removal id or removals-only mark, and a forget without its writer.
  * The removal is then unconditional, as every removal was before 2.7, and
  * never answered.
