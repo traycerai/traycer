@@ -65,6 +65,7 @@ import {
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useAppDialogStore } from "@/stores/dialogs/app-dialog-store";
@@ -1736,6 +1737,7 @@ function setActivityTiers(next: Map<string, "turn" | "background">): void {
 
 beforeEach(() => {
   queryClient.clear();
+  useChatTreeViewStore.setState({ viewByTabId: {} });
   useAuthStore.setState({ status: "signed-in" });
 });
 
@@ -5963,6 +5965,17 @@ describe("chat row archive", () => {
   it("does not close the open tab when archiving the active chat (B10)", () => {
     seedChatTree();
     testState.activeArtifactId = "chat-root";
+    // The bot in front would draw no row of its own; All bots, picked while
+    // that bot was in front, keeps it.
+    useChatTreeViewStore.setState({
+      viewByTabId: {
+        [TAB_ID]: {
+          followed: "chat-root",
+          pick: { bot: null, anchor: "chat-root" },
+          working: false,
+        },
+      },
+    });
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 

@@ -16,6 +16,7 @@ import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
 import { CHAT_TREE_MESSAGE_HITS_NONE } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import { SidebarBulkSelectionProvider } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
+import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
 import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
@@ -117,6 +118,7 @@ export function cleanUpChatTreeWindow(): void {
     visibleByViewTabId: {},
   });
   useEpicCanvasStore.setState({ pendingRootCreatesByEpic: {} });
+  useChatTreeViewStore.setState({ viewByTabId: {} });
   usePanelHeaderSearchStore.getState().closeSearch(TAB_ID, "chats");
   useEpicSidebarExpansionStore.setState({
     userExpandedByScope: {},
