@@ -57,6 +57,7 @@ import {
   PanelEmpty,
   PanelGroupHeading,
   PanelIconButton,
+  PanelListHeading,
   PanelNeedsYouDot,
 } from "./task-panel-parts";
 import {
@@ -131,10 +132,9 @@ function TaskBotsList(props: {
   const teammateBots = use(TeammateTaskBotsContext);
   return (
     <>
-      <PanelGroupHeading
+      <PanelListHeading
         label="Bots"
         count={props.bots.length + teammateBots.length}
-        end={null}
         add={
           addBot === null ? null : (
             <PanelIconButton

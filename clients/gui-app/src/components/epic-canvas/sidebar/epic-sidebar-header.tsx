@@ -93,24 +93,36 @@ function PanelHeaderSearchRow(props: {
 }
 
 /**
- * The icon, the name and the panel's own subtitle - the part of the row that
- * reads the same whether the row is a plain box or a collapse button.
+ * The icon, the name with the panel's count after it, and the panel's own
+ * subtitle - the part of the row that reads the same whether the row is a
+ * plain box or a collapse button.
  */
 function LeftPanelSectionTitle(props: {
   readonly icon: LucideIcon;
   readonly title: string;
   readonly epicId: string;
   readonly tabId: string;
+  readonly Count: ComponentType<LeftPanelSlotProps> | null;
   readonly Subtitle: ComponentType<LeftPanelSlotProps> | null;
 }) {
-  const { icon: Icon, Subtitle } = props;
+  const { icon: Icon, Count, Subtitle } = props;
+  const title = (
+    <p className="truncate text-ui-xs font-normal uppercase tracking-wide text-muted-foreground">
+      {props.title}
+    </p>
+  );
   return (
     <>
       <Icon className="size-4 shrink-0 text-muted-foreground/80 @max-[14rem]:hidden" />
       <div className="min-w-0">
-        <p className="truncate text-ui-xs font-normal uppercase tracking-wide text-muted-foreground">
-          {props.title}
-        </p>
+        {Count === null ? (
+          title
+        ) : (
+          <div className="flex min-w-0 items-center gap-1.5">
+            {title}
+            <Count epicId={props.epicId} tabId={props.tabId} />
+          </div>
+        )}
         {Subtitle === null ? null : (
           <Subtitle epicId={props.epicId} tabId={props.tabId} />
         )}
@@ -125,7 +137,7 @@ export function LeftPanelSectionHeader(props: LeftPanelSectionHeaderProps) {
   const toggleCollapsed = useEpicLeftPanelStore(
     (s) => s.togglePanelSectionCollapsed,
   );
-  const { Add, Actions } = props.panel;
+  const { Add, Actions, Count } = props.panel;
   const Subtitle = props.panel.Subtitle;
   const dragData = useMemo<EpicCanvasLeftPanelRailDragData>(
     () => ({
@@ -231,6 +243,7 @@ export function LeftPanelSectionHeader(props: LeftPanelSectionHeaderProps) {
             title={props.panel.title}
             epicId={props.epicId}
             tabId={props.tabId}
+            Count={Count}
             Subtitle={collapsed ? null : Subtitle}
           />
         </button>
@@ -244,6 +257,7 @@ export function LeftPanelSectionHeader(props: LeftPanelSectionHeaderProps) {
             title={props.panel.title}
             epicId={props.epicId}
             tabId={props.tabId}
+            Count={Count}
             Subtitle={Subtitle}
           />
         </div>

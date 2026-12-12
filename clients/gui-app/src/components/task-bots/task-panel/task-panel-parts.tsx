@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { createContext, use, type ReactNode } from "react";
 import { NeedsYouDot } from "@/components/layout/tabs/side-strip/task-list-row";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,33 @@ import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
 import type { TaskPanelChatDrag } from "./use-task-panel-chat-drag";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+
+/**
+ * Whether a list is drawn under a header that already names it and carries
+ * its count and add control: the desktop column's panel header does, the
+ * phone drawer's tab row does not.
+ */
+export const ListNamedByPanelHeaderContext = createContext(false);
+
+/**
+ * A list's own heading, which steps aside where the panel's header already
+ * says the same (`ListNamedByPanelHeaderContext`).
+ */
+export function PanelListHeading(props: {
+  readonly label: string;
+  readonly count: number;
+  readonly add: ReactNode;
+}): ReactNode {
+  if (use(ListNamedByPanelHeaderContext)) return null;
+  return (
+    <PanelGroupHeading
+      label={props.label}
+      count={props.count}
+      add={props.add}
+      end={null}
+    />
+  );
+}
 
 /**
  * A section's uppercase label and its count, with the section's add button
