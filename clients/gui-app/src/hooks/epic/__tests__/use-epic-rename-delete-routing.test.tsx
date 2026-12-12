@@ -921,10 +921,11 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
       await settleSubtreeLists();
 
       await act(async () => {
-        await result.current.deleteSubtree(SUBTREE_PARENT_ID, [
-          SUBTREE_CHILD_ID,
+        await result.current.deleteSubtree(
           SUBTREE_PARENT_ID,
-        ]);
+          [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+          null,
+        );
       });
 
       expect(fixture.deleteChatCalls).toEqual([]);
@@ -940,7 +941,11 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
     await settleSubtreeLists();
 
     await act(async () => {
-      await result.current.deleteSubtree(SUBTREE_PARENT_ID, [SUBTREE_CHILD_ID]);
+      await result.current.deleteSubtree(
+        SUBTREE_PARENT_ID,
+        [SUBTREE_CHILD_ID],
+        null,
+      );
     });
 
     expect(fixture.deleteChatCalls).toEqual([]);
@@ -966,10 +971,11 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
     ).toBe("unavailable");
 
     await act(async () => {
-      await result.current.deleteSubtree(SUBTREE_PARENT_ID, [
-        SUBTREE_CHILD_ID,
+      await result.current.deleteSubtree(
         SUBTREE_PARENT_ID,
-      ]);
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+        null,
+      );
     });
 
     expect(fixture.deleteChatCalls).toEqual([]);
@@ -1010,10 +1016,11 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
     ).toBe(LOCAL.hostId);
 
     await act(async () => {
-      await result.current.deleteSubtree(SUBTREE_PARENT_ID, [
-        SUBTREE_CHILD_ID,
+      await result.current.deleteSubtree(
         SUBTREE_PARENT_ID,
-      ]);
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+        null,
+      );
     });
 
     expect(fixture.deleteChatCalls).toEqual([]);
@@ -1029,10 +1036,11 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
     await settleSubtreeLists();
 
     await act(async () => {
-      await result.current.deleteSubtree(SUBTREE_PARENT_ID, [
-        SUBTREE_CHILD_ID,
+      await result.current.deleteSubtree(
         SUBTREE_PARENT_ID,
-      ]);
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+        null,
+      );
     });
 
     expect(fixture.deleteChatCalls.map(({ params }) => params)).toEqual([
@@ -1057,10 +1065,11 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
     await settleSubtreeLists();
 
     await act(async () => {
-      await result.current.deleteSubtree(SUBTREE_PARENT_ID, [
-        SUBTREE_CHILD_ID,
+      await result.current.deleteSubtree(
         SUBTREE_PARENT_ID,
-      ]);
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+        null,
+      );
     });
 
     expect(fixture.deleteChatCalls.map(({ params }) => params)).toEqual([
@@ -1081,10 +1090,11 @@ describe("useEpicDeleteAgentSubtree preflight and progress", () => {
     await settleSubtreeLists();
 
     await act(async () => {
-      await result.current.deleteSubtree(SUBTREE_PARENT_ID, [
-        SUBTREE_CHILD_ID,
+      await result.current.deleteSubtree(
         SUBTREE_PARENT_ID,
-      ]);
+        [SUBTREE_CHILD_ID, SUBTREE_PARENT_ID],
+        null,
+      );
     });
 
     expect(fixture.deleteChatCalls.map(({ params }) => params)).toEqual([

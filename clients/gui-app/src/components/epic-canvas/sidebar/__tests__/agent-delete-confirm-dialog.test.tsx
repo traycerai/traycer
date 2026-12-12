@@ -64,6 +64,7 @@ vi.mock("@/hooks/epic/use-epic-delete-agent-subtree", () => ({
       deleteSubtree: async (
         nodeId: string,
         confirmedIds: readonly string[],
+        _recheck: null,
       ) => {
         const deleted = await dialogRuntime.deleteSubtree(nodeId, confirmedIds);
         if (!deleted) {

@@ -186,6 +186,11 @@ interface TestState {
    * states no number.
    */
   chatRecordListAuthoritative: boolean;
+  /**
+   * Whether the task holds a bot beyond the rows drawn, so deleting a bot row
+   * leaves the task a bot. A case about a task's only bot turns it off.
+   */
+  survivingBot: boolean;
   chatRecordListFailed: boolean;
   chatPublicationRedirectRevision: string | null;
   chatPublicationRedirectRevisionSupported: boolean | null;
@@ -296,6 +301,7 @@ const testState = vi.hoisted<TestState>(() => ({
   sessionReady: true,
   snapshotLoaded: true,
   chatRecordListAuthoritative: true,
+  survivingBot: true,
   chatRecordListFailed: false,
   chatPublicationRedirectRevision: null,
   chatPublicationRedirectRevisionSupported: null,
@@ -1380,16 +1386,40 @@ function fakeEpicStoreState() {
     chatRecordPublicIds: {},
     recordStandIns: EMPTY_RECORD_STAND_INS,
     chats: {
-      allIds: chatRecords.map((record) => record.id),
+      allIds: [
+        ...chatRecords.map((record) => record.id),
+        ...(testState.survivingBot ? ["chat-survivor"] : []),
+      ],
       byId: Object.fromEntries(
         // Each chat states its kind, as every chat a host has labelled does:
         // a kind-less one would carry "Not ready yet", which is not what
         // these rows are about.
-        chatRecords.map((record) => [
-          record.id,
-          {
+        [
+          ...chatRecords.map((record) => ({
+            id: record.id,
+            title: record.name,
             hostId: record.hostId,
             chatKind: record.parentId === null ? "bot" : "agent",
+          })),
+          ...(testState.survivingBot
+            ? [
+                {
+                  id: "chat-survivor",
+                  title: "Survivor bot",
+                  hostId: testState.rowHostId,
+                  chatKind: "bot",
+                },
+              ]
+            : []),
+        ].map((chat) => [
+          chat.id,
+          {
+            ...chat,
+            // What the bot rule reads of a chat: active, settled, not moving.
+            archivedAt: null,
+            pendingMove: false,
+            createdAt: 0,
+            updatedAt: 0,
           },
         ]),
       ),
@@ -1760,6 +1790,7 @@ afterEach(() => {
   // file inside the same worker.
   useAuthStore.setState({ status: "signed-out" });
   useSelectionAuthorityStore.getState().reset();
+  testState.survivingBot = true;
 });
 
 describe("epic sidebar selection mode", () => {
@@ -2030,6 +2061,36 @@ describe("epic sidebar selection mode", () => {
       hostId: null,
     });
     expect(testState.deleteChatMutateAsync).toHaveBeenCalledTimes(3);
+  });
+
+  it("disables Delete in the menu of the task's only bot", () => {
+    seedGuiChatTree();
+    testState.survivingBot = false;
+
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const entry = dropdownItem("delete-chat-root");
+
+    expect(isMenuItemUnavailable(entry)).toBe(true);
+    fireEvent.click(entry);
+    expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
+    expect(testState.deleteChatMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("refuses a bulk delete that holds the task's only bot, naming it, and sends nothing", async () => {
+    seedGuiChatTree();
+    testState.survivingBot = false;
+
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
+    const dialog = await screen.findByTestId("confirm-destructive-dialog");
+    fireEvent.click(within(dialog).getByTestId("confirm-action"));
+
+    expect(dialog.textContent).toContain(
+      "“Root chat” is the task's last bot. A task needs at least one bot.",
+    );
+    expect(testState.deleteChatMutateAsync).not.toHaveBeenCalled();
   });
 
   it("keeps deleting the other selected agents when one delete fails", async () => {

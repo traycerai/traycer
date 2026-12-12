@@ -40,6 +40,9 @@ import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { fixtureTreeSlice } from "@/__tests__/browser/chat-tree-fixture-session";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useBotDeleteStore } from "@/stores/task-bots/bot-delete-store";
+import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 /**
  * The bot settings dialog, on a host that supports the old Memory methods and
@@ -151,6 +154,36 @@ interface Mounted {
   readonly renames: string[];
   /** The chat of each `epic.deleteChat` the host received, in order. */
   readonly deletes: string[];
+  readonly store: OpenedStoreForTest["store"];
+  /** Holds the host's answer to `epic.deleteChat` for `chatId`; calling the result lets it answer. */
+  readonly hold: (chatId: string) => () => void;
+}
+
+/** The task's chats and tree, as the projector would leave them. */
+function seedTask(
+  store: OpenedStoreForTest["store"],
+  chats: ReadonlyArray<ChatProjection>,
+  notInTree: ReadonlyArray<string>,
+): void {
+  store.setState({
+    chats: {
+      allIds: chats.map((chat) => chat.id),
+      byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+    },
+    tree: fixtureTreeSlice(
+      chats
+        .filter((chat) => !notInTree.includes(chat.id))
+        .map((chat) => ({
+          id: chat.id,
+          parentId: chat.parentId,
+          title: chat.title,
+          type: "chat",
+          createdAt: 0,
+          updatedAt: 0,
+        })),
+    ),
+    chatRecordListAuthoritative: true,
+  });
 }
 
 /** A task with the one bot, and nothing under it. */
@@ -169,6 +202,7 @@ function mountScenario(scenario: Scenario): Mounted {
   const requested: string[] = [];
   const renames: string[] = [];
   const deletes: string[] = [];
+  const held = new Map<string, Promise<void>>();
   const record = <T,>(method: string, answer: T) => {
     return (request: unknown): T => {
       requested.push(method);
@@ -200,9 +234,10 @@ function mountScenario(scenario: Scenario): Mounted {
         updated: true,
       }),
       "epic.renameChat": record("epic.renameChat", { updated: true }),
-      "epic.deleteChat": (request) => {
+      "epic.deleteChat": async (request) => {
         requested.push("epic.deleteChat");
         deletes.push(request.chatId);
+        await held.get(request.chatId);
         return {
           deleted: !scenario.refusedDeletes.includes(request.chatId),
           publicationChatId: null,
@@ -229,25 +264,7 @@ function mountScenario(scenario: Scenario): Mounted {
   spineRef.value = spine;
   recordNegotiatedHostManifest(hostId, MANIFEST);
   const epic = newEmptyEpicSession(TASK_ID, hostId);
-  epic.store.setState({
-    chats: {
-      allIds: chats.map((chat) => chat.id),
-      byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
-    },
-    tree: fixtureTreeSlice(
-      chats
-        .filter((chat) => !scenario.notInTree.includes(chat.id))
-        .map((chat) => ({
-          id: chat.id,
-          parentId: chat.parentId,
-          title: chat.title,
-          type: "chat",
-          createdAt: 0,
-          updatedAt: 0,
-        })),
-    ),
-    chatRecordListAuthoritative: true,
-  });
+  seedTask(epic.store, chats, scenario.notInTree);
   const viewTabId = useEpicCanvasStore.getState().openEpicTab(TASK_ID, "Task");
   render(
     <QueryClientProvider client={queryClient}>
@@ -265,7 +282,22 @@ function mountScenario(scenario: Scenario): Mounted {
   act(() => {
     openBotSettings(TASK_ID, BOT_ID);
   });
-  return { requested, renames, deletes };
+  return {
+    requested,
+    renames,
+    deletes,
+    store: epic.store,
+    hold: (chatId) => {
+      let release: () => void = () => undefined;
+      held.set(
+        chatId,
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      );
+      return release;
+    },
+  };
 }
 
 let viewerBefore: AuthContextMetadata | null = null;
@@ -286,6 +318,8 @@ afterEach(() => {
   cleanup();
   closeBotSettings();
   __setAgentActivityStateForTests({}, "local", null);
+  useBotDeleteStore.setState({ deleting: {} });
+  useSelectionAuthorityStore.getState().reset();
   useAuthStore.setState({ contextMetadata: viewerBefore });
 });
 
@@ -374,14 +408,13 @@ describe("a bot's settings dialog, on a host that supports the Memory methods", 
   });
 });
 
-/** The reason Delete bot gives for being disabled: its wrapper's tooltip. */
-async function deleteBotReason(): Promise<string> {
+/** Delete bot is off, and the form's note (`note`) says why and is what describes the button. */
+function expectDeleteBotOff(note: string): void {
   const button = screen.getByRole("button", { name: "Delete bot" });
   expect(button.hasAttribute("disabled")).toBe(true);
-  const wrapper = button.parentElement;
-  if (wrapper === null) throw new Error("Delete bot has no wrapper");
-  fireEvent.focus(wrapper);
-  return (await screen.findByRole("tooltip")).textContent;
+  expect(button.getAttribute("aria-describedby")).toBe(
+    screen.getByText(note).id,
+  );
 }
 
 async function openDeleteConfirm(): Promise<HTMLElement> {
@@ -390,26 +423,54 @@ async function openDeleteConfirm(): Promise<HTMLElement> {
   return screen.findByRole("dialog", { name: "Delete Release helper?" });
 }
 
+/** Presses Delete in the confirm while the host holds its answer for the worker. */
+async function pressDeleteHoldingWorker(
+  mounted: Mounted,
+): Promise<{ readonly confirm: HTMLElement; readonly release: () => void }> {
+  const release = mounted.hold(WORKER_ID);
+  const confirm = await openDeleteConfirm();
+  fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
+  await waitFor(() => {
+    expect(mounted.deletes).toEqual([WORKER_ID]);
+  });
+  return { confirm, release };
+}
+
+/** A second bot, filed under `parentId`. */
+function nestedBot(parentId: string): ChatProjection {
+  return botChat({
+    id: "bot-settings-nested",
+    title: "Inner helper",
+    parentId,
+  });
+}
+
+function scenarioOf(
+  chats: ReadonlyArray<ChatProjection>,
+  rest: Partial<Scenario>,
+): Scenario {
+  return {
+    mascotWriteLands: true,
+    chats,
+    notInTree: [],
+    refusedDeletes: [],
+    ...rest,
+  };
+}
+
 describe("a bot's Delete bot", () => {
   const ownFamily = botFamily({ bot: {}, thread: {} });
 
-  it("names the bot and what goes with it, deletes the worker, the thread and then the bot, and closes the settings", async () => {
-    const mounted = mountScenario({
-      mascotWriteLands: true,
-      chats: ownFamily,
-      notInTree: [],
-      refusedDeletes: [],
-    });
+  it("names what goes with the bot, deletes the worker, the thread and then the bot, and closes the settings", async () => {
+    const mounted = mountScenario(scenarioOf(ownFamily, {}));
 
     const confirm = await openDeleteConfirm();
 
     expect(
       within(confirm).getByText(
-        "It is deleted for good, with everything that belongs to it:",
+        "It is deleted for good, with its 1 thread and 1 worker. This can't be undone.",
       ),
     ).toBeTruthy();
-    expect(within(confirm).getByText("1 thread")).toBeTruthy();
-    expect(within(confirm).getByText("1 worker it started")).toBeTruthy();
     fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
 
     await waitFor(() => {
@@ -419,12 +480,9 @@ describe("a bot's Delete bot", () => {
   });
 
   it("stops at a refused thread: the bot is not requested, the confirm stays open and says how far it got", async () => {
-    const mounted = mountScenario({
-      mascotWriteLands: true,
-      chats: ownFamily,
-      notInTree: [],
-      refusedDeletes: [THREAD_ID],
-    });
+    const mounted = mountScenario(
+      scenarioOf(ownFamily, { refusedDeletes: [THREAD_ID] }),
+    );
 
     const confirm = await openDeleteConfirm();
     fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }));
@@ -439,12 +497,7 @@ describe("a bot's Delete bot", () => {
   });
 
   it("is blocked while a chat under the bot is working", async () => {
-    mountScenario({
-      mascotWriteLands: true,
-      chats: ownFamily,
-      notInTree: [],
-      refusedDeletes: [],
-    });
+    mountScenario(scenarioOf(ownFamily, {}));
     act(() => {
       __setAgentActivityStateForTests(
         { [TASK_ID]: { working: [WORKER_ID], turn: [] } },
@@ -465,41 +518,182 @@ describe("a bot's Delete bot", () => {
     ).toBe(true);
   });
 
+  it("is blocked while a thread is still moving", async () => {
+    mountScenario(
+      scenarioOf(botFamily({ bot: {}, thread: { pendingMove: true } }), {}),
+    );
+
+    const confirm = await openDeleteConfirm();
+
+    expect(
+      within(confirm).getByText("“Changelog thread” is still moving."),
+    ).toBeTruthy();
+  });
+
+  it("is blocked while a chat is on a computer that cannot take the delete, when Traycer cloud serves", async () => {
+    mountScenario(scenarioOf(ownFamily, {}));
+    act(() => {
+      useSelectionAuthorityStore.setState({
+        servingPeer: { kind: "pool" },
+        leases: [{ hostId: HOST_ID, status: "connecting", dead: null }],
+        returnWatchHostIds: [HOST_ID],
+      });
+    });
+
+    const confirm = await openDeleteConfirm();
+
+    expect(
+      within(confirm).getByText(
+        "“Notes worker” is on a computer that isn't available. Wait for it to connect.",
+      ),
+    ).toBeTruthy();
+  });
+
   it.each([
     {
       why: "the bot is someone else's",
       chats: botFamily({ bot: NOT_THEIRS, thread: {} }),
       notInTree: [] as string[],
-      reason: "Only the bot's owner can delete it.",
+      note: "Delete bot: Only the bot's owner can delete it.",
     },
     {
       why: "a thread under the bot is someone else's",
       chats: botFamily({ bot: {}, thread: NOT_THEIRS }),
       notInTree: [] as string[],
-      reason: "Someone else has a chat under this bot.",
+      note: "Delete bot: Someone else has a chat under this bot.",
     },
     {
       why: "it is the task's only bot",
       chats: [botChat({})],
       notInTree: [] as string[],
-      reason: "A task needs at least one bot.",
+      note: "A task needs at least one bot.",
     },
     {
       why: "the bot has no row in the task's tree yet",
       chats: ownFamily,
       notInTree: [BOT_ID],
-      reason: "It is still loading.",
+      note: "Delete bot: It is still loading.",
     },
-  ])("is disabled, and says why, when $why", async (scenario) => {
-    mountScenario({
-      mascotWriteLands: true,
-      chats: scenario.chats,
-      notInTree: scenario.notInTree,
-      refusedDeletes: [],
+    {
+      why: "another bot is directly under it",
+      chats: [...ownFamily, nestedBot(BOT_ID)],
+      notInTree: [] as string[],
+      note: "Delete bot: Another bot is under this one.",
+    },
+    {
+      why: "another bot is under its worker",
+      chats: [...ownFamily, nestedBot(WORKER_ID)],
+      notInTree: [] as string[],
+      note: "Delete bot: Another bot is under this one.",
+    },
+  ])("is off, with the form's note saying why, when $why", async (row) => {
+    const mounted = mountScenario(
+      scenarioOf(row.chats, { notInTree: row.notInTree }),
+    );
+    await screen.findByRole("dialog");
+
+    expectDeleteBotOff(row.note);
+    expect(mounted.deletes).toEqual([]);
+  });
+
+  it("is off when the only other bot is a provisional stand-in", async () => {
+    const mounted = mountScenario(scenarioOf(ownFamily, {}));
+    act(() => {
+      mounted.store.setState((state) => ({
+        recordStandIns: {
+          ...state.recordStandIns,
+          provisionalChatSourceHosts: { [SIBLING_ID]: HOST_ID },
+        },
+      }));
     });
     await screen.findByRole("dialog");
 
-    expect(await deleteBotReason()).toBe(scenario.reason);
+    expectDeleteBotOff("Delete bot: A task needs at least one bot.");
+  });
+
+  it("stops before the thread when the only other bot is archived while the worker's delete is in flight", async () => {
+    const mounted = mountScenario(scenarioOf(ownFamily, {}));
+    const { confirm, release } = await pressDeleteHoldingWorker(mounted);
+
+    act(() => {
+      mounted.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            [SIBLING_ID]: { ...state.chats.byId[SIBLING_ID], archivedAt: 1 },
+          },
+        },
+      }));
+    });
+    release();
+
+    expect((await within(confirm).findByRole("alert")).textContent).toBe(
+      "Deleted 1 of 3 agents; stopped at “Changelog thread”: “Release helper” is the task's last bot. A task needs at least one bot.",
+    );
+    expect(mounted.deletes).toEqual([WORKER_ID]);
+  });
+
+  it.each([
+    {
+      what: "the thread is moved under another bot",
+      change: (chats: ReadonlyArray<ChatProjection>) =>
+        chats.map((chat) =>
+          chat.id === THREAD_ID ? { ...chat, parentId: SIBLING_ID } : chat,
+        ),
+      reason: "One of its threads is under another chat.",
+    },
+    {
+      what: "the thread is removed",
+      change: (chats: ReadonlyArray<ChatProjection>) =>
+        chats.filter((chat) => chat.id !== THREAD_ID),
+      reason: "Its threads or workers changed. Review them and try again.",
+    },
+    {
+      what: "the thread stops being the viewer's",
+      change: (chats: ReadonlyArray<ChatProjection>) =>
+        chats.map((chat) =>
+          chat.id === THREAD_ID ? { ...chat, ...NOT_THEIRS } : chat,
+        ),
+      reason: "Someone else has a chat under this bot.",
+    },
+  ])(
+    "stops before the next request when $what while the worker's delete is in flight",
+    async ({ change, reason }) => {
+      const mounted = mountScenario(scenarioOf(ownFamily, {}));
+      const { confirm, release } = await pressDeleteHoldingWorker(mounted);
+
+      act(() => {
+        seedTask(mounted.store, change(ownFamily), []);
+      });
+      release();
+
+      expect((await within(confirm).findByRole("alert")).textContent).toBe(
+        `Deleted 1 of 3 agents; stopped at “Changelog thread”: ${reason}`,
+      );
+      expect(mounted.deletes).toEqual([WORKER_ID]);
+    },
+  );
+
+  it("is off while a delete of the bot runs, even in a reopened dialog, and each chat is requested once", async () => {
+    const mounted = mountScenario(scenarioOf(ownFamily, {}));
+    const { release } = await pressDeleteHoldingWorker(mounted);
+
+    act(() => {
+      closeBotSettings();
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => {
+      openBotSettings(TASK_ID, BOT_ID);
+    });
+    await screen.findByRole("dialog");
+
+    expectDeleteBotOff("Delete bot: It is being deleted.");
+    release();
+
+    await waitFor(() => {
+      expect(mounted.deletes).toEqual([WORKER_ID, THREAD_ID, BOT_ID]);
+    });
   });
 });
 
