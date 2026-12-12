@@ -26,7 +26,10 @@ import {
   toHostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostMutation } from "@/hooks/host/use-host-query";
-import { CREATE_CHAT_ANNOTATION_REQUIREMENT } from "@/lib/host/read-negotiated-method-version";
+import {
+  CREATE_CHAT_ANNOTATION_REQUIREMENT,
+  CREATE_CHAT_THREAD_REQUIREMENT,
+} from "@/lib/host/read-negotiated-method-version";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
@@ -310,10 +313,15 @@ function useCreateChatForClient(
   >({
     client,
     method: "epic.createChat",
-    requiredHostMethodVersion: (params) =>
-      (params.initialMessage?.browserAnnotations?.length ?? 0) > 0
+    // A thread needs 1.6 (which covers the annotations' 1.5): an older
+    // host's schema strips `thread` and would make a plain chat instead.
+    requiredHostMethodVersion: (params) => {
+      if ((params.thread ?? null) !== null)
+        return CREATE_CHAT_THREAD_REQUIREMENT;
+      return (params.initialMessage?.browserAnnotations?.length ?? 0) > 0
         ? CREATE_CHAT_ANNOTATION_REQUIREMENT
-        : null,
+        : null;
+    },
     mapVariables: (params) => {
       if (ownerAway()) {
         throw new HostRpcError({

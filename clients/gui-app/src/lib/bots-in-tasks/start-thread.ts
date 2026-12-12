@@ -8,6 +8,7 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { WorktreeBindingWorkspaceMode } from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
+  HostMethodVersionUnsatisfiedError,
   toHostRpcError,
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -23,7 +24,10 @@ import {
   markdownToPlainText,
 } from "@/lib/markdown/markdown-to-plain-text";
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
-import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
+import {
+  CREATE_CHAT_THREAD_REQUIREMENT,
+  readNegotiatedMethodVersion,
+} from "@/lib/host/read-negotiated-method-version";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { toastFromHostErrorWithDetail } from "@/lib/host-error-toast";
 import { deriveWorkspaceMode } from "@/lib/worktree/workspace-mode";
@@ -93,15 +97,23 @@ const TITLE_MAX_CHARS = 48;
 const THREADS_NOT_YET_HELD_MESSAGE = "This task can't hold threads yet.";
 
 /**
+ * What a person reads when the bot's computer turns out, as the thread is
+ * sent, to run a Traycer that cannot make threads: nothing was sent.
+ */
+const THREAD_NEEDS_NEWER_COMPUTER_MESSAGE =
+  "This bot's computer runs an older Traycer, so it can't start a thread. Update Traycer there to start one.";
+
+/**
  * Whether a host's `epic.createChat` reads `thread`. A host below `@1.6`
  * strips the key and makes a plain chat, so nothing may offer a thread there.
  */
 export function createsThreads(version: NegotiatedMethodVersion): boolean {
+  const required = CREATE_CHAT_THREAD_REQUIREMENT.version;
   return (
     version !== null &&
     version !== false &&
-    version.major === 1 &&
-    version.minor >= 6
+    version.major === required.major &&
+    version.minor >= required.minor
   );
 }
 
@@ -373,15 +385,20 @@ export function openAskedThread(input: {
 }
 
 /**
- * Say why the host refused to make a thread, for the two refusals only a
- * thread meets. Returns whether it was one of them; any other error is the
- * caller's to report.
+ * Say why a thread was not made, for the refusals only a thread meets: its
+ * computer turned out to run a Traycer that cannot make threads, its store
+ * cannot hold one yet, or its task is being updated. Returns whether it was
+ * one of them; any other error is the caller's to report.
  */
 export function reportThreadCreateRefusal(
   taskId: string,
   hostId: string,
   error: HostRpcError,
 ): boolean {
+  if (error instanceof HostMethodVersionUnsatisfiedError) {
+    toast.error(THREAD_NEEDS_NEWER_COMPUTER_MESSAGE);
+    return true;
+  }
   if (error.code === "CHAT_STORE_FEATURE_UNAVAILABLE") {
     toast.error(THREADS_NOT_YET_HELD_MESSAGE);
     return true;
@@ -574,10 +591,18 @@ function sendTaskChatCreate(input: {
   workspaceMode
     .then((mode) => {
       refuseChatOnOlderComputer(taskId, hostId);
-      return client.request(
-        "epic.createChat",
-        mode === null ? request : { ...request, workspaceMode: mode },
-      );
+      const payload =
+        mode === null ? request : { ...request, workspaceMode: mode };
+      // A thread goes only to a host that reads it, checked on the handshake
+      // the request itself rides: an older one would make a plain chat.
+      return thread === undefined
+        ? client.request("epic.createChat", payload)
+        : client.requestWithSignalRequiringHostMethodVersion(
+            "epic.createChat",
+            payload,
+            undefined,
+            CREATE_CHAT_THREAD_REQUIREMENT,
+          );
     })
     .then((response) => {
       if (response.refusal !== undefined) {
@@ -607,14 +632,17 @@ function sendTaskChatCreate(input: {
         return;
       }
       const hostError = toHostRpcError(error, "epic.createChat");
-      // Only a thread meets it: the host refuses a thread origin its store
-      // has no column for, and writes nothing. Expected, so nothing to report.
-      if (hostError.code === "CHAT_STORE_FEATURE_UNAVAILABLE") {
-        toast.error(THREADS_NOT_YET_HELD_MESSAGE);
+      // The refusals only a thread meets: an older computer, a store with no
+      // column for a thread's origin, a task still being updated. Expected,
+      // and nothing was written, so nothing to report.
+      if (
+        thread !== undefined &&
+        reportThreadCreateRefusal(taskId, hostId, hostError)
+      ) {
         return;
       }
       // The task's chat file is still in its old format: the host makes no
-      // thread or nested chat in it until it is updated, and writes nothing.
+      // nested chat in it until it is updated, and writes nothing.
       if (hostError.code === "TASK_UPDATING") {
         showTaskUpdatingToast(handle, hostId);
         return;
