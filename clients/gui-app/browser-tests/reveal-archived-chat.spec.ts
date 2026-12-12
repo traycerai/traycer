@@ -126,6 +126,7 @@ for (const archive of ["", "&archive=all"]) {
 
     // The fixture does draw the teammate's row: with every bot shown and
     // Working off it is in the tree, and no reveal lit it.
+    await page.keyboard.press("Escape");
     await page.getByTestId("chat-tree-bot-picker").click();
     await page.getByRole("option", { name: /All bots/ }).click();
     const working = page.getByRole("switch", { name: "Working" });
