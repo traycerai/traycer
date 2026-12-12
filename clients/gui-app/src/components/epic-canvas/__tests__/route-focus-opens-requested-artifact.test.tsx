@@ -178,11 +178,11 @@ vi.mock("@/lib/persistent-history", () => ({
   getHistoryController: () => persistentHistoryState.controller,
 }));
 
-vi.mock("@/providers/use-open-epic-handle", () => ({
-  useOpenEpicHandle: () => ({
-    store: { getState: () => openEpicHandleState },
-  }),
-}));
+vi.mock("@/providers/use-open-epic-handle", async () => {
+  const { createStore } = await import("zustand/vanilla");
+  const handle = { store: createStore(() => openEpicHandleState) };
+  return { useOpenEpicHandle: () => handle };
+});
 
 vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
   useCanvasHostId: () => HOST_ID,
