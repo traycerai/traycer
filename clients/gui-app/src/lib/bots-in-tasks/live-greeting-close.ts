@@ -72,6 +72,7 @@ function greetingTurnToStop(state: ChatSessionState): boolean {
   const turn = state.activeTurn;
   return (
     turn !== null &&
+    turn.userMessageId !== null &&
     isBotGreetingMessageId(turn.userMessageId) &&
     state.pendingUserMessages.length === 0 &&
     state.queue.items.length === 0 &&
