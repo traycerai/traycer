@@ -11,8 +11,6 @@ import {
   useStreamMethodSchemaVersionFor,
   useStreamMethodSupportFor,
 } from "@/lib/host/stream-runtime-context";
-import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
-import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import {
   NotificationFeedModeContext,
   NotificationFeedModeSettlingContext,
@@ -32,18 +30,16 @@ type StreamInputAnswer = "pass" | "fail" | "unanswered";
  * One stream projection's answer. A negotiated version is an answer whatever
  * the client-wide support map says, because a live session keeps its version
  * while a sibling's reconnect clears that map. With no version the input is
- * unanswered, unless the host said `unsupported` or the provider's own stream
- * for it closed on a fatal the reconnect engine does not reopen (`refused`):
- * no acknowledgement can arrive, so the input is known to fail. `null` support (no client at all) is a
+ * unanswered, unless the host said `unsupported`, which holds whatever version
+ * the client predicts for the method. `null` support (no client at all) is a
  * settled `fail`: no handshake is in flight to wait for.
  */
 function answerStreamInput(
-  refused: boolean,
   support: StreamMethodSupport | null,
   version: SchemaVersion | null,
   meetsFloor: (version: SchemaVersion) => boolean,
 ): StreamInputAnswer {
-  if (refused || support === null || support === "unsupported") return "fail";
+  if (support === null || support === "unsupported") return "fail";
   if (version === null) return "unanswered";
   return meetsFloor(version) ? "pass" : "fail";
 }
@@ -204,11 +200,11 @@ export interface HeldNotificationFeedModeResult {
  * Every undecided state ends on the next event on the serving or cloud feed
  * client that answers the unanswered input: an acknowledged open (the
  * provider's own feed session, or any other session on that client, which
- * restores the client-wide support and manifest versions), the host's
- * explicit `unsupported`, the client going away, or the provider's own feed
- * stream closing on a fatal that is not reopened (the stores' `streamRefused`),
- * which makes that input a known failure and the answer `local`. A later
- * acknowledged open after a directory version change re-decides as usual.
+ * restores the client-wide support and manifest versions), an explicit
+ * `unsupported` (which includes a terminal `INCOMPATIBLE` refusal the client
+ * records for the method), or the client going away. A retried refusal such as
+ * `UNAUTHORIZED` keeps the input pending until an open is acknowledged: that
+ * is a retry in progress, not a terminal state.
  *
  * Derived state, adjusted during render rather than in an effect, so the
  * settled mode is visible in the same commit as the negotiation change.
@@ -331,12 +327,6 @@ export function useNotificationFeedModeFor(
   const cloudFeedVersion =
     liveCloudFeedVersion ??
     (liveCloudFeedSupport === "unknown" ? cachedCloudFeedVersion : null);
-  const cloudFeedRefused = useCloudNotificationsStore(
-    (state) => state.streamRefused,
-  );
-  const localFeedRefused = useHostNotificationsStore(
-    (state) => state.streamRefused,
-  );
   const localFeedSupport = useStreamMethodSupportFor(
     client,
     "host.notifications.feed.subscribe",
@@ -380,17 +370,11 @@ export function useNotificationFeedModeFor(
    */
   const streamAnswers = [
     answerStreamInput(
-      cloudFeedRefused,
       liveCloudFeedSupport,
       cloudFeedVersion,
       servesCloudNotificationPartition,
     ),
-    answerStreamInput(
-      localFeedRefused,
-      localFeedSupport,
-      localFeedVersion,
-      meetsLocalFeedFloor,
-    ),
+    answerStreamInput(localFeedSupport, localFeedVersion, meetsLocalFeedFloor),
   ];
   const hasPartitionedList = meetsHostFloor(
     listVersions,

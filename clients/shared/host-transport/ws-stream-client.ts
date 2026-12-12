@@ -791,6 +791,8 @@ export class WsStreamClient<
           owner,
           endpointUrl,
         ),
+      onMethodRefused: (method, hostId) =>
+        this.recordMethodRefused(method, hostId),
       mayPreserveManifest: (owner, endpointUrl) => {
         const source = this.manifestSource;
         if (
@@ -1542,6 +1544,24 @@ export class WsStreamClient<
     return true;
   }
 
+  /**
+   * A wire `INCOMPATIBLE` fatal for a subscribed method is the host's
+   * capability answer for it. Recorded as `unsupported` through the same
+   * updates an incompatible manifest uses, and the method's predicted version
+   * is dropped with it. The next acknowledged manifest or a reconnect's
+   * forgetting replaces it like any other entry.
+   */
+  private recordMethodRefused(method: string, hostId: string | null): void {
+    let changed = this.updateMethodSupport(method, "unsupported");
+    changed = this.manifestSchemaVersions.delete(method) || changed;
+    if (hostId !== null) {
+      recordNegotiatedStreamMethodSupport(hostId, method, "unsupported");
+    }
+    if (changed) {
+      this.notifyMethodSupportListeners();
+    }
+  }
+
   private applyHostManifest(
     theirManifest: ConnectionManifest,
     subscribedMethod: string,
@@ -1914,6 +1934,16 @@ interface StreamSessionOptions<Registry extends VersionedStreamRpcRegistry> {
     hostId: string | null,
     owner: HostInstance | null,
     endpointUrl: string | null,
+  ) => void;
+  /**
+   * The host closed `method`'s stream on a terminal `INCOMPATIBLE` fatal
+   * instead of acknowledging an open, which is its capability answer for the
+   * method: the same verdict an incompatible manifest inside an `openAck`
+   * records.
+   */
+  readonly onMethodRefused: (
+    method: keyof Registry & string,
+    hostId: string | null,
   ) => void;
   readonly mayPreserveManifest: (
     owner: HostInstance | null,
@@ -3913,6 +3943,9 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
         revalidateStream(auth, details),
       );
       return;
+    }
+    if (details.code === "INCOMPATIBLE") {
+      this.config.onMethodRefused(this.config.method, this.openFrameHostId);
     }
     this.goTerminal(details, null);
   }
