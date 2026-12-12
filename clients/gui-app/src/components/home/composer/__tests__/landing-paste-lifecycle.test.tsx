@@ -27,6 +27,7 @@ import { createStore } from "zustand/vanilla";
 import type { ModelOption } from "@/components/home/data/landing-options";
 import {
   useState,
+  useSyncExternalStore,
   type ComponentProps,
   type ReactElement,
   type ReactNode,
@@ -105,6 +106,10 @@ import {
 } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 import * as idb from "idb-keyval";
+import {
+  useComposerDictation,
+  type ComposerDictation,
+} from "@/hooks/composer/use-composer-dictation";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { localEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 
@@ -652,49 +657,41 @@ vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useLandingRunWorkingDirectory: () => null,
 }));
 
-vi.mock("@/hooks/composer/use-composer-dictation", async (importOriginal) => {
-  const { useSyncExternalStore } = await import("react");
-  const actual =
-    await importOriginal<
-      typeof import("@/hooks/composer/use-composer-dictation")
-    >();
-  const subscribe = (listener: () => void) => {
-    mocks.dictation.listeners.add(listener);
-    return () => mocks.dictation.listeners.delete(listener);
+vi.mock("@/hooks/composer/use-composer-dictation", () => ({
+  useComposerDictation: vi.fn<typeof useComposerDictation>(),
+}));
+
+function subscribeToDictation(listener: () => void): () => void {
+  mocks.dictation.listeners.add(listener);
+  return () => {
+    mocks.dictation.listeners.delete(listener);
   };
+}
+
+function useFakeComposerDictation(): ComposerDictation {
+  const state = useSyncExternalStore(
+    subscribeToDictation,
+    () => mocks.dictation.state,
+  );
+  const sessionOpen = useSyncExternalStore(
+    subscribeToDictation,
+    () => mocks.dictation.sessionOpen,
+  );
   return {
-    ...actual,
-    // The real hook, over the faked speech boundary, when a case asks for it;
-    // the flag does not change while a case runs.
-    useComposerDictation: (
-      args: Parameters<typeof actual.useComposerDictation>[0],
-    ) => {
-      if (mocks.dictation.real) return actual.useComposerDictation(args);
-      const state = useSyncExternalStore(
-        subscribe,
-        () => mocks.dictation.state,
-      );
-      const sessionOpen = useSyncExternalStore(
-        subscribe,
-        () => mocks.dictation.sessionOpen,
-      );
-      return {
-        dictationControl:
-          state === "idle"
-            ? null
-            : {
-                state,
-                onToggle: () => undefined,
-                onStop: () => undefined,
-                onCancel: () => undefined,
-                getStream: () => null,
-              },
-        dictationPreparing: null,
-        dictationSessionOpen: sessionOpen,
-      };
-    },
+    dictationControl:
+      state === "idle"
+        ? null
+        : {
+            state,
+            onToggle: () => undefined,
+            onStop: () => undefined,
+            onCancel: () => undefined,
+            getStream: () => null,
+          },
+    dictationPreparing: null,
+    dictationSessionOpen: sessionOpen,
   };
-});
+}
 
 // Around the real dictation hook: readiness and the hotkey are not under test.
 vi.mock("@/hooks/composer/use-dictation-availability", () => ({
@@ -874,6 +871,9 @@ beforeEach(async () => {
   mocks.dictation.state = "idle";
   mocks.dictation.sessionOpen = false;
   mocks.dictation.real = false;
+  vi.mocked(useComposerDictation)
+    .mockReset()
+    .mockImplementation(useFakeComposerDictation);
   speech.FakeSpeechStreamClient.instances = [];
   mocks.projectHostDraftFocus.mockClear();
   mocks.deferEditorReady = false;
@@ -4091,7 +4091,13 @@ describe("attachment work and dictation keep their draft open on this device", (
       }
     }
 
-    beforeEach(() => {
+    beforeEach(async () => {
+      const actual = await vi.importActual<
+        typeof import("@/hooks/composer/use-composer-dictation")
+      >("@/hooks/composer/use-composer-dictation");
+      vi.mocked(useComposerDictation).mockImplementation(
+        actual.useComposerDictation,
+      );
       mocks.dictation.real = true;
       useSettingsStore.setState({ voiceInputEnabled: true });
       originalAudioContext = globalWithAudio.AudioContext;
