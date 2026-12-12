@@ -15,13 +15,7 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 // A host from before environments: the skills' own folders are the only place
 // a skill is written.
 vi.mock("../use-skill-environment-route", () => ({
-  useSkillEnvironmentRoute: () => ({
-    hostRunsEnvironments: false,
-    served: null,
-    hostClient: null,
-    writing: false,
-    write: () => Promise.resolve(null),
-  }),
+  useSkillEnvironmentRoute: () => ({ hostRunsEnvironments: false }),
 }));
 
 const fixtures = vi.hoisted(() => ({
