@@ -365,6 +365,7 @@ describe("projectCourierTranscript: a new bot's greeting turn", () => {
     recoverable: false,
     code: null,
     failure: null,
+    hostTimestamp: null,
   };
   const NOTICE: MessageSegment = {
     id: "shell-gate-unchecked:c1",
