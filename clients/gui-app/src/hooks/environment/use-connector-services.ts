@@ -284,6 +284,13 @@ export interface ConnectorServicesAnswerScope {
   readonly generation: number;
   readonly authzEpoch: number;
   readonly authorized: boolean;
+  readonly sequence: number;
+}
+
+/** The rendered list a Connect press checked, including its cache row. */
+export interface ConnectorServicesRenderedContinuation extends ConnectorServicesContinuation {
+  readonly answer: ConnectorServicesAnswerScope;
+  readonly query: Query;
 }
 
 function renderedAnswerMatchesLive(
@@ -303,24 +310,42 @@ function renderedAnswerMatchesLive(
   );
 }
 
+function servicesQuery(
+  client: QueryClient,
+  answer: ConnectorServicesAnswerScope,
+): Query | undefined {
+  return client.getQueryCache().find({
+    queryKey: connectorServicesKey(answer),
+    exact: true,
+  });
+}
+
 function renderedAnswerCached(
   client: QueryClient,
   answer: ConnectorServicesAnswerScope,
 ): boolean {
-  const query = client.getQueryCache().find({
-    queryKey: connectorServicesKey({
-      environmentId: answer.environmentId,
-      viewerId: answer.viewerId,
-      authInstance: answer.authInstance,
-      generation: answer.generation,
-      authzEpoch: answer.authzEpoch,
-      authorized: answer.authorized,
-    }),
-    exact: true,
-  });
+  const query = servicesQuery(client, answer);
   if (query === undefined || query.state.status !== "success") return false;
-  if (query.state.data === undefined) return false;
-  return !deniedAnswers.has(query);
+  const data = client.getQueryData<ConnectorServicesAnswer>(
+    connectorServicesKey(answer),
+  );
+  if (data === undefined || data.sequence !== answer.sequence) return false;
+  const retired = deniedAnswers.get(query);
+  return retired === undefined || data.sequence !== retired;
+}
+
+function renderedAnswerStillCached(
+  client: QueryClient,
+  answer: ConnectorServicesAnswerScope,
+  query: Query,
+): boolean {
+  const current = servicesQuery(client, answer);
+  if (current !== query) return false;
+  if (current.state.status !== "success") return false;
+  const data = client.getQueryData<ConnectorServicesAnswer>(
+    connectorServicesKey(answer),
+  );
+  return data !== undefined && data.sequence === answer.sequence;
 }
 
 /**
@@ -333,13 +358,15 @@ export function captureRenderedConnectorServices(input: {
   readonly cloud: EnvironmentCloud | null;
   readonly authorized: boolean;
   readonly client: QueryClient;
-}): ConnectorServicesContinuation | null {
+}): ConnectorServicesRenderedContinuation | null {
   const answer = input.answer;
   const auth = input.auth;
   const cloud = input.cloud;
   if (answer === null || auth === null || cloud === null) return null;
   if (!renderedAnswerMatchesLive(answer, auth, input.authorized)) return null;
   if (!renderedAnswerCached(input.client, answer)) return null;
+  const query = servicesQuery(input.client, answer);
+  if (query === undefined) return null;
   const era: ConnectorServicesEra = {
     authorized: true,
     cloud,
@@ -357,6 +384,8 @@ export function captureRenderedConnectorServices(input: {
   return {
     environmentId: answer.environmentId,
     viewerId: answer.viewerId,
+    answer,
+    query,
     current: () =>
       connectorServicesEraCurrent(era) &&
       renderedAnswerMatchesLive(answer, auth, input.authorized) &&
@@ -365,24 +394,34 @@ export function captureRenderedConnectorServices(input: {
   };
 }
 
-/** Drops a viewer's cached connector list and remembers the refusal. */
+/** Retires one rendered answer while its cache row and sign-in still match. */
 export function retireConnectorServicesRead(input: {
   readonly client: QueryClient;
-  readonly auth: object | null;
+  readonly auth: ConnectorServicesAuth | null;
   readonly cloud: EnvironmentCloud | null;
-  readonly environmentId: string;
-  readonly viewerId: string;
+  readonly answer: ConnectorServicesAnswerScope;
+  readonly query: Query;
 }): void {
   const auth = input.auth;
   const cloud = input.cloud;
-  if (auth !== null && cloud !== null) {
-    const denied =
-      deniedEnvironments.get(auth) ?? new Map<string, EnvironmentCloud>();
-    denied.set(denialKey(input.environmentId, input.viewerId), cloud);
-    deniedEnvironments.set(auth, denied);
+  if (auth === null || cloud === null) return;
+  const era: ConnectorServicesEra = {
+    authorized: true,
+    cloud,
+    auth,
+    viewerId: input.answer.viewerId,
+    generation: input.answer.generation,
+    authzEpoch: input.answer.authzEpoch,
+  };
+  if (!connectorServicesEraCurrent(era)) return;
+  if (!renderedAnswerMatchesLive(input.answer, auth, true)) return;
+  if (!renderedAnswerStillCached(input.client, input.answer, input.query)) {
+    return;
   }
+  deniedAnswers.set(input.query, input.answer.sequence);
   input.client.removeQueries({
-    queryKey: connectorServicesScopeKey(input.environmentId, input.viewerId),
+    queryKey: connectorServicesKey(input.answer),
+    exact: true,
   });
 }
 
@@ -416,14 +455,14 @@ export function connectorServiceConnected(
 
 function renderedServicesAnswer(input: {
   readonly environmentId: string | null;
-  readonly data: EnvironmentConnectorsResponse | undefined;
+  readonly stored: ConnectorServicesAnswer | undefined;
   readonly viewerId: string;
   readonly authInstance: number;
   readonly generation: number;
   readonly authzEpoch: number;
   readonly authorized: boolean;
 }): ConnectorServicesAnswerScope | null {
-  if (input.environmentId === null || input.data === undefined) return null;
+  if (input.environmentId === null || input.stored === undefined) return null;
   return {
     environmentId: input.environmentId,
     viewerId: input.viewerId,
@@ -431,6 +470,7 @@ function renderedServicesAnswer(input: {
     generation: input.generation,
     authzEpoch: input.authzEpoch,
     authorized: input.authorized,
+    sequence: input.stored.sequence,
   };
 }
 
@@ -574,10 +614,11 @@ export function useConnectorServices(
     (query !== undefined &&
       deniedAnswers.has(query) &&
       (result.data === undefined || result.data.sequence === deniedSequence));
-  const data = !authorized || accessRefused ? undefined : result.data?.value;
+  const stored = !authorized || accessRefused ? undefined : result.data;
+  const data = stored?.value;
   const answer = renderedServicesAnswer({
     environmentId,
-    data,
+    stored,
     viewerId,
     authInstance: instance,
     generation,
