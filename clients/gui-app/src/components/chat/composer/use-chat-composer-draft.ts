@@ -32,10 +32,11 @@ import { containsImageAtoms } from "@/lib/composer/image-atoms";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 
 import {
-  chatComposerFocusRequested,
-  settleChatComposerFocusRequest,
-  subscribeChatComposerFocusRequests,
-} from "@/lib/composer/chat-composer-focus-request";
+  appendMentionToDraftContent,
+  draftEndSelection,
+  subscribeComposerMentions,
+  takeComposerMention,
+} from "@/lib/composer/composer-mention-request";
 
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 
@@ -48,6 +49,12 @@ interface UseChatComposerDraftArgs {
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   /** Bumped by the owner when `ComposerPromptEditor` fires `onEditorReady`. */
   readonly editorReadyTick: number;
+  /**
+   * Whether this box shows and can be written in now, so it takes a chip
+   * another chat left for it (`composer-mention-request.ts`). Absent: it
+   * takes none.
+   */
+  readonly takesMention?: boolean;
   /**
    * Display snapshots recorded on this chat's draft row so the drafts list
    * can name it once this composer is gone (the titles come from the
@@ -176,8 +183,13 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   useEffect(() => {
     applyPendingDraft();
   }, [applyPendingDraft, args.editorReadyTick, draftResetEpoch, heardClear]);
-  // After the draft is in, so the caret goes after what an action appended.
-  useTakeChatComposerFocusRequest(address, editorRef, args.editorReadyTick);
+  useTakeComposerMention({
+    address,
+    editorRef,
+    editorReadyTick: args.editorReadyTick,
+    takesMention: args.takesMention === true,
+    applyPendingDraft,
+  });
 
   useEffect(() => {
     if (awaitingRestoredChat === true) return;
@@ -275,38 +287,58 @@ function shouldSyncDraft(
 }
 
 /**
- * Takes an ask to focus this chat's message box
- * (`chat-composer-focus-request.ts`): the caret goes to the end of the draft,
- * once the editor exists and can hold focus. A frame at a time while it
- * cannot (its tab still coming forward, a menu still closing), until it does
- * or the ask is dropped. Hears only asks for this chat, so no other
- * composer renders for one.
+ * Takes a chip another chat left for this chat's message box
+ * (`composer-mention-request.ts`) while this box shows and can be written in
+ * (`takesMention`): adds it at the end of the draft, keeping what is there,
+ * with the caret after it, and focuses the box unless the person is typing
+ * in another field. A box that cannot be written in never takes it.
  */
-function useTakeChatComposerFocusRequest(
-  address: ChatDraftAddress,
-  editorRef: RefObject<ComposerPromptEditorHandle | null>,
-  editorReadyTick: number,
-): void {
+function useTakeComposerMention(args: {
+  readonly address: ChatDraftAddress;
+  readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
+  readonly editorReadyTick: number;
+  readonly takesMention: boolean;
+  readonly applyPendingDraft: () => void;
+}): void {
+  const {
+    address,
+    editorRef,
+    editorReadyTick,
+    takesMention,
+    applyPendingDraft,
+  } = args;
   useEffect(() => {
-    let frame = 0;
-    const attempt = (): void => {
-      window.cancelAnimationFrame(frame);
-      if (!chatComposerFocusRequested(address)) return;
+    if (!takesMention) return;
+    const take = (): void => {
       const editor = editorRef.current;
-      if (editor !== null && editor.isReady()) {
-        editor.focusAtEnd("reveal-caret");
-        if (editor.hasFocus()) {
-          settleChatComposerFocusRequest(address);
-          return;
-        }
+      if (editor === null || !editor.isReady()) return;
+      const mention = takeComposerMention(address);
+      if (mention === null) return;
+      const next = appendMentionToDraftContent(
+        readComposerDraftSnapshot(address).content,
+        mention,
+      );
+      if (next !== null) {
+        useComposerDraftStore
+          .getState()
+          .replaceDraft(address, next, draftEndSelection(next));
+        applyPendingDraft();
       }
-      frame = window.requestAnimationFrame(attempt);
+      if (editor.hasFocus() || !typingElsewhere()) {
+        editor.focusAtEnd("reveal-caret");
+      }
     };
-    attempt();
-    const unsubscribe = subscribeChatComposerFocusRequests(address, attempt);
-    return () => {
-      unsubscribe();
-      window.cancelAnimationFrame(frame);
-    };
-  }, [address, editorReadyTick, editorRef]);
+    take();
+    return subscribeComposerMentions(address, take);
+  }, [address, applyPendingDraft, editorReadyTick, editorRef, takesMention]);
+}
+
+/** Whether the person's caret is in a field other than a message box's own. */
+function typingElsewhere(): boolean {
+  const active = document.activeElement;
+  return (
+    active instanceof HTMLInputElement ||
+    active instanceof HTMLTextAreaElement ||
+    (active instanceof HTMLElement && active.isContentEditable)
+  );
 }
