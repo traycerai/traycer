@@ -44,13 +44,17 @@ async function start(): Promise<void> {
       () => window.localStorage,
     );
     await openDesktopPreferences(bridge.desktopState);
+    performance.mark("startup:preferences-open");
     await startWithHostPqSignals(bridge.platform.hostKeyPin, async () => {
       const app = await import("./renderer-app");
+      performance.mark("startup:app-module-ready");
       app.bootstrap();
     });
     return;
   }
+  performance.mark("startup:preferences-open");
   const app = await import("./renderer-app");
+  performance.mark("startup:app-module-ready");
   app.bootstrap();
 }
 

@@ -47,6 +47,10 @@ import {
   waitCloudDraftTurn,
 } from "@/lib/drafts/cloud-draft-read-admission";
 import { useCloudDraftsDirectory } from "./use-cloud-drafts-directory";
+import {
+  MAX_CLOUD_DRAFT_HEAD_READS,
+  queueCloudDraftHeadRead,
+} from "./cloud-draft-head-reads";
 
 /**
  * Whether a mount may skip a listed row: it has no head yet (nothing to
@@ -119,16 +123,16 @@ export function useCloudDraftsIngest(
       accountLifetime !== readDesktopDraftMirrorAccountLifetime()
     )
       return;
-    // The verdict is re-read by the port before every head and part request,
-    // as `use-cloud-chat-queries` does: a session demoted mid-ingest stops the
-    // next read rather than the reads already in flight.
-    const port = createHostCloudChatReadPort(client, () =>
-      authorizesCloudCapability(useAuthStore.getState().status),
-    );
     // The reads below are detached, so a host or scope change while one is in
     // flight would otherwise let it hand a stale record to the global draft
     // stores. The same lifetime guards both the read and the eventual install.
     const scope = new AbortController();
+    const isDesktopProjection = accountLifetime !== null;
+    const port = createHostCloudChatReadPort(
+      client,
+      () => authorizesCloudCapability(useAuthStore.getState().status),
+      isDesktopProjection ? scope.signal : undefined,
+    );
     const accountIsCurrent = captureDraftMirrorApplyLifetime();
     const readIsCurrent = () =>
       !scope.signal.aborted && (accountLifetime === null || accountIsCurrent());
@@ -167,6 +171,7 @@ export function useCloudDraftsIngest(
     const foreign = directory.chats.filter(
       (chat) => chat.ownerHostId !== hostId,
     );
+    const bulkIngest = foreign.length > MAX_CLOUD_DRAFT_HEAD_READS;
     // A replica whose row the directory no longer lists was deleted on its
     // owner; drop the mirror so it leaves the list here too. Only against a
     // fetched directory - an empty pending one lists nothing. The absence
@@ -273,6 +278,21 @@ export function useCloudDraftsIngest(
         settle();
         abandonCloudDraftHeadRead(summary, "released");
       };
+      const enqueue = (attempt: number): void => {
+        if (!isDesktopProjection) {
+          void attemptRead(attempt, false);
+          return;
+        }
+        queueCloudDraftHeadRead(
+          {
+            identity: summary.identity,
+            ownerHostId: summary.ownerHostId,
+            signal: scope.signal,
+            run: (focused) => attemptRead(attempt, focused),
+          },
+          bulkIngest && attempt === 0,
+        );
+      };
       // The store is the only projection this row has on this device, so a
       // failed read or apply is retried on the same bounded schedule; nothing
       // else would re-run this effect. Out of attempts, give the claim back
@@ -299,7 +319,7 @@ export function useCloudDraftsIngest(
         const timer = setTimeout(
           () => {
             pendingTimers.delete(timer);
-            void attemptRead(nextAttempt);
+            enqueue(nextAttempt);
           },
           HEAD_READ_RETRY_BASE_MS * 2 ** attempt,
         );
@@ -354,10 +374,17 @@ export function useCloudDraftsIngest(
           failAttempt(attempt, error, "apply");
         }
       };
-      const attemptRead = async (attempt: number): Promise<void> => {
+      const attemptRead = async (
+        attempt: number,
+        focused: boolean,
+      ): Promise<void> => {
         if (!readIsCurrent()) return;
-        // A retry runs on a timer, and the claim it is retrying may be gone
-        // by then. Two ways, told apart by what the guard says about the
+        if (isDesktopProjection && cloudDraftListingSuperseded(summary)) {
+          dropCancelledClaim();
+          return;
+        }
+        // A queued desktop read or retry can outlive its claim.
+        // The guard distinguishes two cases for the
         // head now. A newer head's read displaced it and is applying: the
         // retry must not advance the ingest fence below, because that fence
         // is also the apply's supersession check, and advancing it would
@@ -367,9 +394,11 @@ export function useCloudDraftsIngest(
         // mount - a torn-down mount's apply, superseded by this very claim's
         // fence reservation, released the row by digest - and nothing holds
         // the head: the guard answers not settled, and the retry claims it
-        // again rather than leaving the head to nobody. The first attempt
-        // holds the claim it just made.
-        if (attempt > 0 && !cloudDraftHeadReading(summary)) {
+        // again rather than leaving the head to nobody.
+        if (
+          (isDesktopProjection || attempt > 0) &&
+          !cloudDraftHeadReading(summary)
+        ) {
           if (cloudDraftHeadSettled(summary)) {
             settle();
             return;
@@ -384,15 +413,16 @@ export function useCloudDraftsIngest(
           accountLifetime === null
             ? { readOwner: currentDraftBlobOwnerId() }
             : { readIsCurrent };
+        const priority = cloudDraftWorkPriority({
+          chatId: summary.identity.chatId,
+          hash: null,
+        });
         const turnInput = {
           chatId: summary.identity.chatId,
           identityKey: cloudDraftIdentityKey(summary),
           headSha256: summary.headSha256,
           hash: null,
-          priority: cloudDraftWorkPriority({
-            chatId: summary.identity.chatId,
-            hash: null,
-          }),
+          priority: focused ? ("foreground" as const) : priority,
           isCurrent: () =>
             readIsCurrent() && !cloudDraftListingSuperseded(summary),
         };
@@ -401,6 +431,12 @@ export function useCloudDraftsIngest(
           claimCloudDraftTurn(turnInput) ??
           (await waitCloudDraftTurn(turnInput));
         if (turn.status === "cancelled") {
+          dropCancelledClaim();
+          return;
+        }
+        // A queued grant can become stale before this continuation runs.
+        if (isDesktopProjection && !turnInput.isCurrent()) {
+          turn.release();
           dropCancelledClaim();
           return;
         }
@@ -418,10 +454,11 @@ export function useCloudDraftsIngest(
           failAttempt(attempt, error, "read");
           return;
         }
+        // Applying a draft can acquire another shared turn for its images.
         turn.release();
         await finishAdmittedRead(outcome, attempt, readAdmission);
       };
-      void attemptRead(0);
+      enqueue(0);
     };
     for (const summary of foreign) {
       if (guardMaySkip(summary)) {

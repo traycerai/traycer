@@ -83,9 +83,10 @@ const NOW = 1_700_000_000_000;
 const PHONE_INNER_WIDTH = 390;
 const HOST_PAGE_LIMIT = 50;
 /** More rows than the window mounts, so a walk this long leaves the mounted set. */
-const KEYBOARD_WALK_ROWS = 80;
-/** Rows per section in the boundary walk: more than the window mounts of Attention. */
-const BOUNDARY_SECTION_ROWS = 40;
+const KEYBOARD_WALK_ROWS = 24;
+/** More Attention rows than the window mounts, so the last one starts out of the document. */
+const BOUNDARY_ATTENTION_ROWS = 20;
+const BOUNDARY_RECENT_ROWS = 10;
 
 const reconnectEngine = createHostReconnectEngine();
 
@@ -883,21 +884,33 @@ describe("bounded notification rows", () => {
   });
 
   it("walks off the last Attention row, unmounted at the start, onto the first Recent row", async () => {
-    const feed = seedCenter(BOUNDARY_SECTION_ROWS, BOUNDARY_SECTION_ROWS, {
+    const feed = seedCenter(BOUNDARY_ATTENTION_ROWS, BOUNDARY_RECENT_ROWS, {
       recentCursor: null,
       attentionCursor: null,
     });
     renderCenter();
 
     const shell = await screen.findByTestId("notifications-popover");
-    const lastAttentionId = feed.orderedIds[BOUNDARY_SECTION_ROWS - 1];
+    const lastAttentionId = feed.orderedIds[BOUNDARY_ATTENTION_ROWS - 1];
     expect(
       shell.querySelector(
         `[data-notification-id="${CSS.escape(lastAttentionId)}"]`,
       ),
     ).toBeNull();
 
-    for (const id of feed.orderedIds) {
+    for (const id of feed.orderedIds.slice(0, BOUNDARY_ATTENTION_ROWS)) {
+      fireEvent.keyDown(shell, { key: "ArrowDown", bubbles: false });
+      expect(focusedNotificationId()).toBe(id);
+    }
+    // The walk scrolled Recent's first row out of the document, so the next
+    // step focuses a row that has to be mounted first.
+    const firstRecentId = feed.orderedIds[BOUNDARY_ATTENTION_ROWS];
+    expect(
+      shell.querySelector(
+        `[data-notification-id="${CSS.escape(firstRecentId)}"]`,
+      ),
+    ).toBeNull();
+    for (const id of feed.orderedIds.slice(BOUNDARY_ATTENTION_ROWS)) {
       fireEvent.keyDown(shell, { key: "ArrowDown", bubbles: false });
       expect(focusedNotificationId()).toBe(id);
     }

@@ -16,6 +16,10 @@ import {
   readStreamClientViewer,
 } from "@/lib/host/stream-runtime-context";
 import { useGuestResourceReadings } from "@/stores/resources/guest-resource-readings";
+import {
+  areResourcesSuspended,
+  subscribeResourcesSuspension,
+} from "@/stores/resources/resources-window-suspension";
 
 type Client = IHostStreamClient<HostStreamRpcRegistry>;
 interface Holder {
@@ -38,9 +42,41 @@ interface Entry {
   guestSampledAt: number | null;
   guestReceivedAt: number | null;
   interactive: boolean;
+  // Publishing a reading carried over from before its window's suspension,
+  // until its own first reading replaces it.
+  carried: boolean;
 }
 const entries = new WeakMap<Client, Map<string | null, Entry>>();
 const guestPublishers = new Map<string, Entry[]>();
+// Hosts whose reading a suspension kept on screen, for the resumed stream's
+// publisher to take over.
+const keptThroughSuspension = new Set<string>();
+// Kept hosts not yet stamped as carried: each is stamped on the first resume
+// edge after its keep, once, so a host no stream ever reclaims ages out.
+const awaitingCarryStamp = new Set<string>();
+let stampingOnResume = false;
+
+/**
+ * On the suspension's resume edge, a kept reading is stamped as carried at
+ * once: a reader re-samples its clock the moment the window is seen again,
+ * before the resumed stream has opened and its publisher has claimed it. The
+ * closed entry is still the publisher, so its own token re-puts the reading.
+ */
+function stampKeptReadingsOnResume(): void {
+  if (stampingOnResume) return;
+  stampingOnResume = true;
+  subscribeResourcesSuspension(() => {
+    if (areResourcesSuspended()) return;
+    const readings = useGuestResourceReadings.getState();
+    for (const hostId of awaitingCarryStamp) {
+      const reading = readings.byHost.get(hostId);
+      const publisher = readings.publishers.get(hostId);
+      if (reading === undefined || publisher === undefined) continue;
+      readings.put(hostId, { ...reading, carriedAt: Date.now() }, publisher);
+    }
+    awaitingCarryStamp.clear();
+  });
+}
 
 function updateDemand(entry: Entry): void {
   const requested = [...entry.holders].some(
@@ -56,9 +92,12 @@ function updateDemand(entry: Entry): void {
     const publishers = guestPublishers.get(entry.hostId) ?? [];
     publishers.push(entry);
     guestPublishers.set(entry.hostId, publishers);
-    useGuestResourceReadings.getState().claim(entry.hostId, entry);
+    entry.carried = keptThroughSuspension.delete(entry.hostId);
+    useGuestResourceReadings
+      .getState()
+      .claim(entry.hostId, entry, entry.carried);
   }
-  if (!interactive && entry.interactive) releasePublisher(entry);
+  if (!interactive && entry.interactive) releasePublisher(entry, false);
   entry.interactive = interactive;
   entry.stream?.setDemand(requested ? "interactive" : "background");
 }
@@ -66,11 +105,17 @@ function updateDemand(entry: Entry): void {
 function clearGuest(entry: Entry): void {
   if (entry.hostId !== null)
     useGuestResourceReadings.getState().put(entry.hostId, null, entry);
+  entry.carried = false;
   entry.guestSampledAt = null;
   entry.guestReceivedAt = null;
 }
 
-function releasePublisher(entry: Entry): void {
+/**
+ * `keepReading` is for a close caused by the window's streams suspending: the
+ * reading stays on screen, and the resumed stream's publisher takes it over
+ * (`claim` keeps it) until that stream's own reading replaces it.
+ */
+function releasePublisher(entry: Entry, keepReading: boolean): void {
   if (entry.hostId !== null) {
     const publishers = guestPublishers.get(entry.hostId);
     if (publishers !== undefined) {
@@ -80,13 +125,20 @@ function releasePublisher(entry: Entry): void {
         .getState()
         .publishers.get(entry.hostId);
       if (publishers.length === 0) guestPublishers.delete(entry.hostId);
-      if (current === entry)
-        useGuestResourceReadings
-          .getState()
-          .claim(entry.hostId, publishers.at(-1) ?? null);
+      const next = publishers.at(-1) ?? null;
+      if (current === entry && (next !== null || !keepReading))
+        useGuestResourceReadings.getState().claim(entry.hostId, next, false);
+      if (keepReading && next === null) {
+        keptThroughSuspension.add(entry.hostId);
+        awaitingCarryStamp.add(entry.hostId);
+        stampKeptReadingsOnResume();
+      } else {
+        keptThroughSuspension.delete(entry.hostId);
+        awaitingCarryStamp.delete(entry.hostId);
+      }
     }
   }
-  clearGuest(entry);
+  if (!keepReading) clearGuest(entry);
 }
 
 function publishGuest(entry: Entry, value: ResourcesProjectionPayload): void {
@@ -100,6 +152,9 @@ function publishGuest(entry: Entry, value: ResourcesProjectionPayload): void {
   )
     return;
   if (guest === undefined) {
+    // A frame without a reading (a resumed stream's first snapshot) leaves a
+    // carried reading on screen for the entry's own first one to replace.
+    if (entry.carried) return;
     useGuestResourceReadings.getState().put(entry.hostId, null, entry);
     entry.guestSampledAt = null;
     entry.guestReceivedAt = null;
@@ -116,6 +171,7 @@ function publishGuest(entry: Entry, value: ResourcesProjectionPayload): void {
     entry.guestReceivedAt = Math.min(now, guest.sampledAt);
   }
   if (entry.guestReceivedAt === null) return;
+  entry.carried = false;
   useGuestResourceReadings.getState().put(
     entry.hostId,
     {
@@ -124,6 +180,7 @@ function publishGuest(entry: Entry, value: ResourcesProjectionPayload): void {
       transportIdentity: entry.transportIdentity,
       token: entry,
       receivedAt: entry.guestReceivedAt,
+      carriedAt: null,
       guest,
       trackedCount: value.owners.filter((owner) => owner.processCount > 0)
         .length,
@@ -159,7 +216,7 @@ function start(entry: Entry): void {
         entry.reason = reason;
         if (status === "reconnecting" || status === "closed") {
           entry.snapshot = null;
-          releasePublisher(entry);
+          releasePublisher(entry, false);
           entry.interactive = false;
           entry.reconnecting = status === "reconnecting";
         }
@@ -225,6 +282,7 @@ export function acquireSharedGlobalResourceStream(
       guestSampledAt: null,
       guestReceivedAt: null,
       interactive: false,
+      carried: false,
     };
     byHost.set(hostId, entry);
     start(entry);
@@ -264,7 +322,8 @@ export function acquireSharedGlobalResourceStream(
       if (held.holders.size === 0) {
         heldByHost.delete(hostId);
         if (heldByHost.size === 0) entries.delete(client);
-        releasePublisher(held);
+        // Every holder closes when the window's streams suspend.
+        releasePublisher(held, areResourcesSuspended());
         held.generation += 1;
         held.stream?.close();
         held.stream = null;

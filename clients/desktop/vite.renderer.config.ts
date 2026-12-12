@@ -44,6 +44,12 @@ export default defineConfig((): UserConfig => {
     "packages",
     "html-source",
   );
+  const rendererApp = resolve(
+    __dirname,
+    "src",
+    "renderer-shell",
+    "renderer-app.tsx",
+  );
 
   return {
     root: resolve(__dirname, "src", "renderer-shell"),
@@ -67,6 +73,34 @@ export default defineConfig((): UserConfig => {
               injectTo: "head-prepend",
             },
           ];
+        },
+      },
+      {
+        name: "traycer-preload-renderer-app",
+        transformIndexHtml: {
+          order: "post",
+          handler(_html, { bundle }): HtmlTagDescriptor[] {
+            if (bundle === undefined) return [];
+            const chunk = Object.values(bundle).find(
+              (output) =>
+                output.type === "chunk" &&
+                output.facadeModuleId === rendererApp,
+            );
+            if (chunk === undefined) return [];
+            // Fetch and parse alongside preference IPC. The dynamic import
+            // still evaluates the app only after the preference store opens.
+            return [
+              {
+                tag: "link",
+                attrs: {
+                  rel: "modulepreload",
+                  crossorigin: true,
+                  href: `./${chunk.fileName}`,
+                },
+                injectTo: "head",
+              },
+            ];
+          },
         },
       },
       tanstackRouter({

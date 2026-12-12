@@ -44,6 +44,9 @@ export function useSandboxGuestReading(
   // while a visible surface has a reading and adds no independent timer.
   const now = useSampledNowWhen(usable);
   if (!usable) return null;
-  const age = Math.max(0, now - reading.receivedAt);
+  const age = Math.max(
+    0,
+    now - Math.max(reading.receivedAt, reading.carriedAt ?? 0),
+  );
   return age > 60_000 ? null : reading;
 }
