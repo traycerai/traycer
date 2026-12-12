@@ -587,6 +587,7 @@ type PendingInput =
       readonly gesture: HeldPointer;
       readonly frame: ScreencastPointerInput;
     }
+  | { readonly kind: "touch"; readonly frame: ScreencastPointerInput }
   | { readonly kind: "lostPress" }
   | { readonly kind: "claim" }
   | { readonly kind: "text"; readonly text: string; readonly stamp: TypedStamp }
@@ -659,6 +660,7 @@ export function createScreencastController(options: {
    * only once the stream is open.
    */
   readonly readHostJudgesStalePress: () => boolean;
+  readonly readNativeTouch?: () => boolean;
   /**
    * What the surface hosting this tile does with `mod+t`, or `null` where it
    * has no answer and the key belongs to the page.
@@ -692,6 +694,7 @@ export function createScreencastController(options: {
     listeners,
     readRequestCloseTab,
     readHostJudgesStalePress,
+    readNativeTouch,
     readRequestNewTab,
     readVideoPainting,
     refs,
@@ -789,6 +792,14 @@ export function createScreencastController(options: {
   let frameSize: ScreencastFrameSize | null = null;
   let capturedPointer: CapturedPointer | null = null;
   let activeTouch: ActiveTouch | null = null;
+  let nativeTouch: {
+    readonly id: number;
+    readonly startX: number;
+    readonly startY: number;
+    readonly localFocus: LocalTouchFocus;
+    lastFrame: ScreencastPointerInput;
+    moved: boolean;
+  } | null = null;
   let focusPress: FocusPress | null = null;
   let pendingInput: PendingInput[] = [];
   /** The last press frame sent, under its arm, until an `inputAck` covers it. */
@@ -939,7 +950,7 @@ export function createScreencastController(options: {
     channel: BrowserInputChannelLabel | null,
   ): void => {
     if (activeArmEpoch === null) return;
-    if (frame.kind === "pointer" && frame.type === "down") {
+    if (isPointerPressStart(frame)) {
       textTargetLost = false;
       setPendingKey(null);
     }
@@ -1126,6 +1137,7 @@ export function createScreencastController(options: {
       textTargetLost = true;
     }
     activeTouch = null;
+    nativeTouch = null;
     focusPress = null;
     pendingInput = [];
     setPendingKey(null);
@@ -1346,6 +1358,9 @@ export function createScreencastController(options: {
         return replayHeldTap(entry);
       case "pointer":
         return replayHeldPointer(entry);
+      case "touch":
+        sendInput(entry.frame);
+        break;
       case "lostPress":
         noteLostPress();
         break;
@@ -2175,6 +2190,14 @@ export function createScreencastController(options: {
   };
 
   const abandonPointers = (): void => {
+    if (nativeTouch !== null) {
+      sendNativeTouch({
+        ...nativeTouch.lastFrame,
+        type: "touchCancel",
+        clientTimeMs: performance.now(),
+      });
+      nativeTouch = null;
+    }
     if (activeTouch !== null && !activeTouch.scrolling) noteLostPress();
     activeTouch = null;
     focusPress = null;
@@ -2718,6 +2741,105 @@ export function createScreencastController(options: {
           : null,
     };
     return { focusTapId };
+  };
+
+  const sendNativeTouch = (frame: ScreencastPointerInput): void => {
+    if (activeArmEpoch === null) {
+      const last = pendingInput.at(-1);
+      if (
+        frame.type === "touchMove" &&
+        last?.kind === "touch" &&
+        last.frame.type === "touchMove"
+      ) {
+        pendingInput[pendingInput.length - 1] = { kind: "touch", frame };
+      } else pendingInput.push({ kind: "touch", frame });
+    } else if (frame.type === "touchMove") moveInput.schedule(frame);
+    else sendInput(frame);
+  };
+
+  const nativeTouchFrame = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
+  ): ScreencastPointerInput | null => {
+    const frame = buildPointerFrame({
+      event,
+      type,
+      clampToEdge: true,
+      deltaX: 0,
+      deltaY: 0,
+    });
+    return frame === null
+      ? null
+      : { ...frame, touchId: event.pointerId, clientTimeMs: event.timeStamp };
+  };
+
+  const onNativeTouchDown = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): void => {
+    event.preventDefault();
+    if (nativeTouch !== null) {
+      sendNativeTouch({
+        ...nativeTouch.lastFrame,
+        type: "touchCancel",
+        clientTimeMs: event.timeStamp,
+      });
+      nativeTouch = null;
+      return;
+    }
+    const frame = nativeTouchFrame(event, "touchStart");
+    if (frame === null) return;
+    capturePointer(event);
+    nativeTouch = {
+      id: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      localFocus: {
+        holder: focusedLocalElement(event.currentTarget.ownerDocument),
+        version: localFocusVersion,
+      },
+      lastFrame: frame,
+      moved: false,
+    };
+    armForGesture();
+    sendNativeTouch(frame);
+  };
+
+  const onNativeTouchMove = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ): void => {
+    const touch = nativeTouch;
+    if (touch === null || touch.id !== event.pointerId) return;
+    const frame = nativeTouchFrame(event, "touchMove");
+    if (frame === null) return;
+    touch.moved ||=
+      Math.abs(event.clientX - touch.startX) > TOUCH_SCROLL_SLOP_PX ||
+      Math.abs(event.clientY - touch.startY) > TOUCH_SCROLL_SLOP_PX;
+    touch.lastFrame = frame;
+    sendNativeTouch(frame);
+  };
+
+  const onNativeTouchEnd = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    cancelled: boolean,
+  ): void => {
+    const touch = nativeTouch;
+    if (touch === null || touch.id !== event.pointerId) return;
+    nativeTouch = null;
+    releaseCapturedPointer();
+    const frame = nativeTouchFrame(
+      event,
+      cancelled ? "touchCancel" : "touchEnd",
+    );
+    if (frame === null) return;
+    const moved =
+      touch.moved ||
+      Math.abs(event.clientX - touch.startX) > TOUCH_SCROLL_SLOP_PX ||
+      Math.abs(event.clientY - touch.startY) > TOUCH_SCROLL_SLOP_PX;
+    const focus =
+      cancelled || moved
+        ? {}
+        : focusTapFor(commitCompositionForPress(), true, touch.localFocus);
+    sendNativeTouch({ ...frame, ...focus });
   };
 
   const onTouchPointerUp = (
@@ -3331,6 +3453,10 @@ export function createScreencastController(options: {
       // settlement when the touch viewer can read page focus; its other
       // buttons keep the pointer path and their button.
       onPointerDown: (event) => {
+        if (event.pointerType === "touch" && readNativeTouch?.() === true) {
+          onNativeTouchDown(event);
+          return;
+        }
         if (
           event.pointerType === "touch" ||
           (event.pointerType === "pen" &&
@@ -3344,6 +3470,13 @@ export function createScreencastController(options: {
       },
       onPointerMove: (event) => {
         if (
+          event.pointerType === "touch" &&
+          (nativeTouch !== null || readNativeTouch?.() === true)
+        ) {
+          onNativeTouchMove(event);
+          return;
+        }
+        if (
           event.pointerType === "touch" ||
           activeTouch?.pointerId === event.pointerId
         ) {
@@ -3353,6 +3486,14 @@ export function createScreencastController(options: {
         onPointerMove(event);
       },
       onPointerUp: (event) => {
+        if (
+          event.pointerType === "touch" &&
+          (nativeTouch !== null || readNativeTouch?.() === true)
+        ) {
+          onNativeTouchEnd(event, false);
+          settlePressWaiters();
+          return;
+        }
         if (
           event.pointerType === "touch" ||
           activeTouch?.pointerId === event.pointerId
@@ -3364,6 +3505,14 @@ export function createScreencastController(options: {
         settlePressWaiters();
       },
       onPointerCancel: (event) => {
+        if (
+          event.pointerType === "touch" &&
+          (nativeTouch !== null || readNativeTouch?.() === true)
+        ) {
+          onNativeTouchEnd(event, true);
+          settlePressWaiters();
+          return;
+        }
         if (
           event.pointerType === "touch" ||
           activeTouch?.pointerId === event.pointerId
@@ -3634,7 +3783,18 @@ function rafCoalescer(
 /** A pointer's press or release, which the host aims at the layout it saw. */
 function isPressFrame(frame: ScreencastInputFrame): boolean {
   return (
-    frame.kind === "pointer" && (frame.type === "down" || frame.type === "up")
+    frame.kind === "pointer" &&
+    (frame.type === "down" ||
+      frame.type === "up" ||
+      frame.type === "touchStart" ||
+      frame.type === "touchEnd")
+  );
+}
+
+function isPointerPressStart(frame: ScreencastInputFrame): boolean {
+  return (
+    frame.kind === "pointer" &&
+    (frame.type === "down" || frame.type === "touchStart")
   );
 }
 
@@ -3648,7 +3808,9 @@ function inputTransportLabel(
     return frame.castSequence === undefined ? "input-reliable" : null;
   }
   if (frame.kind !== "pointer") return null;
-  return frame.type === "move" || frame.type === "wheel"
+  return frame.type === "move" ||
+    frame.type === "wheel" ||
+    frame.type === "touchMove"
     ? "input-lossy"
     : "input-reliable";
 }

@@ -38,6 +38,8 @@ import {
   subscribeDocumentVisibility,
 } from "@/lib/dom/document-visibility";
 import { isMac } from "@/lib/keybindings/platform";
+import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
+import { useMaybeBrowserSessionsContext } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { subscribeWakeSignals } from "@/lib/host/stream-wake-reconnect";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
@@ -129,6 +131,12 @@ export interface ScreencastImage extends ScreencastPresentedFrame {
 }
 
 export interface ScreencastSession {
+  readonly textFieldRect?: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  } | null;
   readonly refs: ScreencastSessionRefs;
   /** The latest JPEG, kept available for negotiation and fallback. */
   readonly image: ScreencastImage | null;
@@ -246,6 +254,7 @@ export interface ScreencastSessionOptions {
   readonly hostId: string;
   readonly sessionId: string;
   readonly tabId: string;
+  readonly viewerId?: string;
   readonly visible: boolean;
   /**
    * Called from the `<video>` attach effect's cleanup, before `srcObject` is
@@ -325,6 +334,16 @@ function scopeEpicId(scope: HostResourceScope): string | null {
   }
 }
 
+function useAppliedNativeTouch(tabId: string): RefObject<boolean> {
+  const sessions = useMaybeBrowserSessionsContext();
+  const touch = sessions?.viewports[tabId]?.touch === true;
+  const current = useRef(touch);
+  useLayoutEffect(() => {
+    current.current = touch;
+  }, [touch]);
+  return current;
+}
+
 /**
  * Headless `browser.screencast` viewer. This hook owns only what a render
  * reads - the frame image, the lifecycle, the armed epoch and the composing
@@ -336,7 +355,8 @@ function scopeEpicId(scope: HostResourceScope): string | null {
 export function useScreencastSession(
   options: ScreencastSessionOptions,
 ): ScreencastSession {
-  const { client, hostId, sessionId, tabId, visible } = options;
+  const { client, hostId, sessionId, tabId, visible, viewerId } = options;
+  const appliedTouchRef = useAppliedNativeTouch(tabId);
   const runnerHost = useRunnerHostOrNull();
   const [networkGeneration, setNetworkGeneration] = useState(0);
   const hostEntry = useHostDirectoryEntry(hostId);
@@ -505,6 +525,10 @@ export function useScreencastSession(
       readVideoPainting: () => videoActiveRef.current,
       readHostJudgesStalePress: () =>
         streamRef.current?.servesPresentedInput() ?? false,
+      readNativeTouch: () =>
+        appliedTouchRef.current &&
+        isCoarsePointer() &&
+        (streamRef.current?.supportsNativeTouch() ?? false),
       readRequestNewTab: () => requestNewTabRef.current,
       readRequestCloseTab: () => requestCloseTabRef.current,
       listeners: {
@@ -988,7 +1012,7 @@ export function useScreencastSession(
       scope,
       sessionId,
       tabId,
-      viewerId: null,
+      viewerId: viewerId ?? null,
       maxWidth: profile.maxWidth,
       maxHeight: profile.maxHeight,
       quality: profile.quality,
@@ -1062,6 +1086,7 @@ export function useScreencastSession(
     sessionId,
     tabId,
     visible,
+    viewerId,
   ]);
 
   const sendViewport = useCallback((viewport: ScreencastViewportInput) => {

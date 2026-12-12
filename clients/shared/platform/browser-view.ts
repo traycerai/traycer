@@ -970,6 +970,7 @@ export type BrowserSessionsStreamEvent =
       readonly errorMessage: string | null;
       readonly remoteDesktopPlacementPending: boolean;
       readonly supportsReopenTabHere: boolean;
+      readonly supportsNativeBrowserShape?: boolean;
     }
   | { readonly kind: "frame"; readonly frame: BrowserSessionsUxServerFrame }
   | {

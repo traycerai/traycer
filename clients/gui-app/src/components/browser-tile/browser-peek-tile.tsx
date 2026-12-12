@@ -1,6 +1,10 @@
 import { useBrowserViewport } from "./use-browser-viewport";
+import { useBrowserViewerId } from "./use-browser-viewer-id";
 import { BrowserViewportToolbar } from "./browser-viewport-toolbar";
-import { BrowserViewportFrame } from "./browser-viewport-frame";
+import {
+  BrowserReleaseButton,
+  BrowserViewportFrame,
+} from "./browser-viewport-frame";
 import {
   useCallback,
   useEffect,
@@ -367,18 +371,28 @@ function useBrowserPeekRetryTimer(
   }, [delay, tileRef, visible]);
 }
 
-/**
- * The streamed browser viewer, for both pointer grades.
- *
- * The transport, arm/epoch protocol, viewport bridge and nav-state derivation
- * are device-agnostic, and so is the input path: the controller translates a
- * finger into scroll and tap frames itself, keyed off `pointerType`. What
- * `useCoarsePointer()` picks is the chrome and the dialog containers a finger
- * can actually reach.
- */
+function useScreencastWatchOnly(
+  watchOnly: boolean,
+  disarm: () => void,
+  refs: ScreencastSession["refs"],
+): void {
+  useEffect(() => {
+    if (!watchOnly) return;
+    disarm();
+    const focused = document.activeElement;
+    if (
+      focused instanceof HTMLElement &&
+      (focused === refs.imeInputRef.current ||
+        focused === refs.imeSpareInputRef.current)
+    )
+      focused.blur();
+  }, [watchOnly, disarm, refs]);
+}
+
 function BrowserPeekViewer(props: BrowserPeekViewerProps) {
   const { node, visible } = props;
   const coarsePointer = useCoarsePointer();
+  const viewerId = useBrowserViewerId(node.instanceId);
   const hostEntry = useHostDirectoryEntry(node.hostId);
   const auth = useStreamAuthRevalidator();
   const client = useHostStreamClientFor(hostEntry, auth);
@@ -397,6 +411,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     hostId: node.hostId,
     sessionId: node.sessionId,
     tabId: node.tabId,
+    viewerId,
     visible: props.streamVisible,
     captureDormantSnapshot: (video, wasActivePlane) => {
       snapshotVideoFrameIntoPeekCache(frameCacheKey, video, wasActivePlane);
@@ -434,6 +449,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     registrationId: null,
   });
   const { tileRef, viewportRef } = session.refs;
+  useScreencastWatchOnly(viewport.watchOnly, session.disarm, session.refs);
   useBrowserPeekRetryTimer(tileRef, visible, props.retryDelay, props.onRetry);
   useRetainLastBrowserPeekFrame(frameCacheKey, image);
   const inputOwnerId =
@@ -499,7 +515,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     navState,
     navigationsEnded: session.navigationsEnded,
     initialUrl: node.initialUrl,
-    disabled: client === null,
+    disabled: viewport.inputDisabled,
     onNavigateUrl: (url) => {
       session.requestNav({ kind: "navigate", url });
       return true;
@@ -600,18 +616,27 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
       data-testid={`browser-peek-tile-${node.instanceId}`}
     >
       {coarsePointer ? (
-        <BrowserTileToolbarCompact
-          controller={controller}
-          loading={navState.loading}
-          openOnPhone={
-            <OpenOnThisPhoneButton
-              scope={props.scope}
-              hostId={node.hostId}
-              url={chrome.controller.url}
-              streamClient={client}
-            />
-          }
-        />
+        <>
+          <BrowserTileToolbarCompact
+            controller={controller}
+            loading={navState.loading}
+            openOnPhone={
+              <OpenOnThisPhoneButton
+                scope={props.scope}
+                hostId={node.hostId}
+                url={chrome.controller.url}
+                streamClient={client}
+              />
+            }
+          />
+          <BrowserReleaseButton
+            shown={viewport.canRelease}
+            onRelease={() => {
+              viewport.release();
+              session.disarm();
+            }}
+          />
+        </>
       ) : (
         <ScreencastPeekChromeBar
           controller={controller}
@@ -624,8 +649,12 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
           }}
           loading={navState.loading}
           armed={armedEpoch !== null}
+          canRelease={viewport.canRelease}
           status={status}
-          onRelease={session.disarm}
+          onRelease={() => {
+            viewport.release();
+            session.disarm();
+          }}
           continueHere={
             <HeadlessContinueHere
               sessionId={node.sessionId}
@@ -635,7 +664,11 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
         />
       )}
       <BrowserViewportToolbar controller={viewport.controller} />
-      <BrowserViewportFrame viewport={viewport} surfaceRef={null}>
+      <BrowserViewportFrame
+        viewport={viewport}
+        surfaceRef={null}
+        focusRect={session.textFieldRect}
+      >
         <div
           ref={viewportRef}
           className={cn(
@@ -807,6 +840,7 @@ function ScreencastPeekChromeBar(props: {
   readonly pictureInPicture: BrowserPictureInPictureControl;
   readonly loading: boolean;
   readonly armed: boolean;
+  readonly canRelease: boolean;
   readonly status: BrowserPeekStatus;
   readonly onRelease: () => void;
   readonly continueHere: ReactNode;
@@ -823,7 +857,7 @@ function ScreencastPeekChromeBar(props: {
         </div>
         <div className="flex shrink-0 items-center gap-2 pr-2">
           {props.continueHere}
-          {props.armed ? (
+          {props.armed || props.canRelease ? (
             <div className="flex shrink-0 items-center gap-1">
               <Badge variant="outline">Controlling</Badge>
               <Button

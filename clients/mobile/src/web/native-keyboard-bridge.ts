@@ -1,6 +1,9 @@
 import type { PluginListenerHandle } from "@capacitor/core";
 import type { KeyboardInfo } from "@capacitor/keyboard";
-import { setNativeKeyboardState } from "@traycer-clients/gui-app";
+import {
+  setNativeKeyboardHeight,
+  setNativeKeyboardState,
+} from "@traycer-clients/gui-app";
 
 /**
  * Feeds gui-app's native keyboard state from the Capacitor Keyboard plugin's
@@ -71,6 +74,7 @@ export function startNativeKeyboardBridge(input: {
    */
   function publish(nextOpen: boolean, transitioning: boolean): void {
     open = nextOpen;
+    setNativeKeyboardHeight(nextOpen ? heightPx : 0);
     if (drivesInset) {
       document.documentElement.style.setProperty(
         "--keyboard-inset",

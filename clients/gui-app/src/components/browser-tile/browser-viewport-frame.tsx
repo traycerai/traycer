@@ -1,12 +1,22 @@
 import {
   useLayoutEffect,
   useRef,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
   type RefObject,
+  type WheelEvent,
 } from "react";
 import { cn } from "@/lib/utils";
+import { wheelDeltaToPixels } from "@/lib/wheel-delta-to-pixels";
 import { BrowserViewportHandles } from "./browser-viewport-handles";
+import { Button } from "@/components/ui/button";
+import { OverGuestPage } from "./over-guest-page";
+import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
+import {
+  readNativeKeyboardHeight,
+  subscribeNativeKeyboardState,
+} from "@/lib/native-keyboard";
 import type {
   BrowserViewportOrigin,
   BrowserViewportPresentation,
@@ -17,17 +27,39 @@ export function BrowserViewportFrame({
   viewport,
   surfaceRef,
   children,
+  focusRect,
+  registrationId,
 }: {
   readonly viewport: BrowserViewportPresentation;
   readonly surfaceRef: RefObject<HTMLDivElement | null> | null;
   readonly children: ReactNode;
+  readonly focusRect?: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  } | null;
+  readonly registrationId?: string | null;
 }) {
   const { areaRef, scrollRef, controller, paintedSize } = viewport;
-  const expanded = controller?.expanded === true;
-  const origin = controller?.previewOrigin ?? null;
+  const { expanded, origin, width, height } = viewportFrameGeometry(viewport);
   const previousOrigin = useRef<BrowserViewportOrigin | null>(null);
-  const width = paintedSize?.width ?? 0;
-  const height = paintedSize?.height ?? 0;
+  const takingPressRef = useRef<{
+    readonly id: number;
+    readonly x: number;
+    readonly y: number;
+    lastX: number;
+    lastY: number;
+    moved: boolean;
+  } | null>(null);
+  const fingers = useRef(new Map<number, { x: number; y: number }>());
+  const pinch = useRef<{
+    readonly distance: number;
+    readonly scale: number;
+  } | null>(null);
+  const pinchedRef = useRef(false);
+  const frameRef = useRef<HTMLDivElement | null>(null);
+  const lastTap = useRef<{ x: number; y: number } | null>(null);
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (scroll === null) return;
@@ -44,9 +76,82 @@ export function BrowserViewportFrame({
       origin.scrollLeft + Math.max(0, width * origin.anchor - origin.x);
     scroll.scrollTop = origin.scrollTop;
   }, [scrollRef, origin, width, height]);
+  const keyboardPanInset = useKeyboardPan({
+    viewport,
+    focusRect,
+    frameRef,
+    lastTap,
+    width,
+    height,
+  });
   return (
     <div
       ref={areaRef}
+      onWheelCapture={(event) =>
+        panWatcherWheel(event, scrollRef, viewport.watchOnly)
+      }
+      onPointerDownCapture={(event) => {
+        if (!viewport.nativeShape || event.pointerType !== "touch") return;
+        const frame = frameRef.current;
+        const applied = controller?.state.applied;
+        if (frame !== null && applied !== null && applied !== undefined) {
+          const box = frame.getBoundingClientRect();
+          if (box.width > 0 && box.height > 0)
+            lastTap.current = {
+              x: ((event.clientX - box.left) / box.width) * applied.width,
+              y: ((event.clientY - box.top) / box.height) * applied.height,
+            };
+        }
+        fingers.current.set(event.pointerId, {
+          x: event.clientX,
+          y: event.clientY,
+        });
+        const points = [...fingers.current.values()];
+        if (points.length !== 2 || controller === null) return;
+        const [first, second] = points;
+        pinchedRef.current = true;
+        takingPressRef.current = null;
+        pinch.current = {
+          distance: Math.hypot(first.x - second.x, first.y - second.y),
+          scale: controller.previewScale,
+        };
+      }}
+      onPointerMoveCapture={(event) => {
+        if (!fingers.current.has(event.pointerId)) return;
+        fingers.current.set(event.pointerId, {
+          x: event.clientX,
+          y: event.clientY,
+        });
+        const gesture = pinch.current;
+        const points = [...fingers.current.values()];
+        const [first, second] = points;
+        if (
+          gesture === null ||
+          controller === null ||
+          points.length < 2 ||
+          gesture.distance === 0
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        const distance = Math.hypot(first.x - second.x, first.y - second.y);
+        controller.setPreviewScale(
+          Math.max(
+            0.25,
+            Math.min(4, (gesture.scale * distance) / gesture.distance),
+          ),
+        );
+      }}
+      onPointerUpCapture={(event) => {
+        fingers.current.delete(event.pointerId);
+        if (fingers.current.size < 2) pinch.current = null;
+        if (fingers.current.size === 0) pinchedRef.current = false;
+      }}
+      onPointerCancelCapture={(event) => {
+        fingers.current.delete(event.pointerId);
+        if (fingers.current.size < 2) pinch.current = null;
+        if (fingers.current.size === 0) pinchedRef.current = false;
+      }}
       className={cn(
         "relative min-h-0 flex-1 overflow-hidden",
         expanded && "bg-foreground/8",
@@ -62,13 +167,16 @@ export function BrowserViewportFrame({
           className={cn(
             "flex",
             origin === null ? "justify-center" : "justify-start",
-            expanded
-              ? "min-h-full w-max min-w-full items-start p-6"
-              : "h-full w-full",
+            expanded && "min-h-full w-max min-w-full items-start p-6",
+            !expanded && viewport.nativeShape && "h-full w-max min-w-full",
+            !expanded && !viewport.nativeShape && "h-full w-full",
           )}
         >
           <div
-            ref={surfaceRef}
+            ref={(element) => {
+              frameRef.current = element;
+              if (surfaceRef !== null) surfaceRef.current = element;
+            }}
             className={cn(
               "relative min-h-0 shrink-0 bg-background",
               paintedSize === null && "h-full w-full",
@@ -81,10 +189,240 @@ export function BrowserViewportFrame({
               scrollRef={scrollRef}
             />
             {children}
+            <ViewportGate
+              viewport={viewport}
+              registrationId={registrationId ?? null}
+              scrollRef={scrollRef}
+              takingPressRef={takingPressRef}
+              pinchedRef={pinchedRef}
+            />
           </div>
         </div>
+        <div aria-hidden="true" style={{ height: keyboardPanInset }} />
       </div>
     </div>
+  );
+}
+
+interface TakingPress {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  lastX: number;
+  lastY: number;
+  moved: boolean;
+}
+
+function panWatcherWheel(
+  event: WheelEvent<HTMLDivElement>,
+  scrollRef: RefObject<HTMLDivElement | null>,
+  watchOnly: boolean,
+): void {
+  const scroll = scrollRef.current;
+  if (!watchOnly || scroll === null) return;
+  event.preventDefault();
+  scroll.scrollLeft += wheelDeltaToPixels(
+    event.deltaX,
+    event.deltaMode,
+    scroll.clientWidth,
+    16,
+  );
+  scroll.scrollTop += wheelDeltaToPixels(
+    event.deltaY,
+    event.deltaMode,
+    scroll.clientHeight,
+    16,
+  );
+}
+
+function ViewportGate({
+  viewport,
+  registrationId,
+  scrollRef,
+  takingPressRef,
+  pinchedRef,
+}: {
+  readonly viewport: BrowserViewportPresentation;
+  readonly registrationId: string | null;
+  readonly scrollRef: RefObject<HTMLDivElement | null>;
+  readonly takingPressRef: RefObject<TakingPress | null>;
+  readonly pinchedRef: RefObject<boolean>;
+}): ReactNode {
+  return (
+    <ViewportGateLayer registrationId={registrationId}>
+      {viewport.takeoverRequired ? (
+        <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center">
+          <Button type="button" onClick={viewport.takeOver}>
+            Take over
+          </Button>
+        </div>
+      ) : null}
+      {viewport.claimRequired ? (
+        <div
+          aria-hidden="true"
+          className="pointer-events-auto absolute inset-0 z-30 touch-none"
+          onPointerDown={(event) => {
+            event.preventDefault();
+            if (pinchedRef.current) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            takingPressRef.current = {
+              id: event.pointerId,
+              x: event.clientX,
+              y: event.clientY,
+              lastX: event.clientX,
+              lastY: event.clientY,
+              moved: false,
+            };
+          }}
+          onPointerMove={(event) => {
+            const press = takingPressRef.current;
+            const scroll = scrollRef.current;
+            if (
+              press === null ||
+              press.id !== event.pointerId ||
+              scroll === null
+            )
+              return;
+            press.moved =
+              press.moved ||
+              Math.abs(event.clientX - press.x) > 4 ||
+              Math.abs(event.clientY - press.y) > 4;
+            if (press.moved) {
+              scroll.scrollLeft -= event.clientX - press.lastX;
+              scroll.scrollTop -= event.clientY - press.lastY;
+            }
+            press.lastX = event.clientX;
+            press.lastY = event.clientY;
+          }}
+          onPointerUp={(event) => {
+            const press = takingPressRef.current;
+            takingPressRef.current = null;
+            if (
+              press?.id === event.pointerId &&
+              !press.moved &&
+              Math.abs(event.clientX - press.x) <= 4 &&
+              Math.abs(event.clientY - press.y) <= 4
+            )
+              viewport.takeOver();
+          }}
+          onPointerCancel={() => {
+            takingPressRef.current = null;
+          }}
+        />
+      ) : null}
+    </ViewportGateLayer>
+  );
+}
+
+function viewportFrameGeometry(viewport: BrowserViewportPresentation): {
+  readonly expanded: boolean;
+  readonly origin: BrowserViewportOrigin | null;
+  readonly width: number;
+  readonly height: number;
+} {
+  return {
+    expanded: viewport.controller?.expanded === true,
+    origin: viewport.controller?.previewOrigin ?? null,
+    width: viewport.paintedSize?.width ?? 0,
+    height: viewport.paintedSize?.height ?? 0,
+  };
+}
+
+function useKeyboardPan({
+  viewport,
+  focusRect,
+  frameRef,
+  lastTap,
+  width,
+  height,
+}: {
+  readonly viewport: BrowserViewportPresentation;
+  readonly focusRect:
+    | {
+        readonly x: number;
+        readonly y: number;
+        readonly width: number;
+        readonly height: number;
+      }
+    | null
+    | undefined;
+  readonly frameRef: RefObject<HTMLDivElement | null>;
+  readonly lastTap: RefObject<{ x: number; y: number } | null>;
+  readonly width: number;
+  readonly height: number;
+}): number {
+  const { scrollRef } = viewport;
+  const nativeKeyboardHeight = useSyncExternalStore(
+    subscribeNativeKeyboardState,
+    readNativeKeyboardHeight,
+    () => 0,
+  );
+  const browserKeyboardInset = useVirtualKeyboardInset();
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    const frame = frameRef.current;
+    const applied = viewport.controller?.state.applied;
+    if (
+      !viewport.nativeShape ||
+      scroll === null ||
+      frame === null ||
+      applied === null ||
+      applied === undefined
+    )
+      return;
+    if (nativeKeyboardHeight === 0 && browserKeyboardInset === 0) return;
+    const point =
+      focusRect === null || focusRect === undefined
+        ? lastTap.current
+        : { x: focusRect.x, y: focusRect.y + focusRect.height };
+    if (point === null) return;
+    const frameBox = frame.getBoundingClientRect();
+    const scrollBox = scroll.getBoundingClientRect();
+    const visualViewport = window.visualViewport ?? null;
+    const visualBottom =
+      visualViewport === null
+        ? scrollBox.bottom
+        : visualViewport.offsetTop + visualViewport.height;
+    const bottom = Math.min(scrollBox.bottom, visualBottom);
+    const target = frameBox.top + (point.y / applied.height) * frameBox.height;
+    scroll.scrollTop += Math.max(0, target - bottom + 16);
+  }, [
+    browserKeyboardInset,
+    viewport.controller?.state.applied,
+    focusRect,
+    height,
+    frameRef,
+    lastTap,
+    nativeKeyboardHeight,
+    scrollRef,
+    viewport.nativeShape,
+    width,
+  ]);
+  return viewport.nativeShape ? browserKeyboardInset : 0;
+}
+
+function ViewportGateLayer(props: {
+  readonly registrationId: string | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  return props.registrationId === null ? (
+    props.children
+  ) : (
+    <OverGuestPage registrationId={props.registrationId}>
+      {props.children}
+    </OverGuestPage>
+  );
+}
+
+export function BrowserReleaseButton(props: {
+  readonly shown: boolean;
+  readonly onRelease: () => void;
+}): ReactNode {
+  if (!props.shown) return null;
+  return (
+    <Button type="button" variant="ghost" size="xs" onClick={props.onRelease}>
+      Release
+    </Button>
   );
 }
 
