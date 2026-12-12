@@ -29,17 +29,26 @@ declare global {
       readonly chips: (botId: string) => ReadonlyArray<string>;
       readonly draftText: (botId: string) => string;
       readonly front: () => string | null;
-      readonly reset: (botId: string) => void;
+      readonly reset: (botId: string, retained: boolean) => void;
+      readonly caret: (botId: string) => { from: number; to: number } | null;
+      readonly focusedBot: () => string | null;
     };
   }
 }
 
-async function open(page: Page, front: string): Promise<void> {
-  await page.goto(fixture("worker-message-bot"));
+async function open(
+  page: Page,
+  front: string,
+  options: { readonly retained: boolean; readonly query: string },
+): Promise<void> {
+  await page.goto(`${fixture("worker-message-bot")}${options.query}`);
   await page.waitForFunction(() => window.__workerBot?.ready === true);
-  await page.evaluate((botId) => {
-    window.__workerBot?.reset(botId);
-  }, front);
+  await page.evaluate(
+    ([botId, retained]) => {
+      window.__workerBot?.reset(String(botId), retained === true);
+    },
+    [front, options.retained],
+  );
   await expect(page.getByTestId("message-bot-primary")).toBeVisible();
 }
 
@@ -82,7 +91,7 @@ test.use({ viewport: DESKTOP, deviceScaleFactor: 1, colorScheme: "dark" });
 test("Message <bot> brings the worker's bot forward with the worker's chip, once", async ({
   page,
 }, testInfo) => {
-  await open(page, BUILD_ID);
+  await open(page, BUILD_ID, { retained: false, query: "" });
   await expect(page.getByTestId("message-bot-primary")).toHaveText(
     "Message Release helper",
   );
@@ -101,7 +110,7 @@ test("Message <bot> brings the worker's bot forward with the worker's chip, once
 test("the caret's menu does the same in another bot and leaves the first bot's box alone", async ({
   page,
 }, testInfo) => {
-  await open(page, RELEASE_ID);
+  await open(page, RELEASE_ID, { retained: false, query: "" });
   await page.getByTestId("message-bot-more").click();
   const menu = page.getByTestId("message-bot-menu");
   await expect(menu).toBeVisible();
@@ -117,7 +126,7 @@ test("the caret's menu does the same in another bot and leaves the first bot's b
 test("the keyboard reaches the caret, opens the menu and Escape gives focus back", async ({
   page,
 }, testInfo) => {
-  await open(page, RELEASE_ID);
+  await open(page, RELEASE_ID, { retained: false, query: "" });
   const more = page.getByTestId("message-bot-more");
   await page.getByTestId("message-bot-primary").focus();
   await page.keyboard.press("Tab");
@@ -141,7 +150,7 @@ test("the keyboard reaches the caret, opens the menu and Escape gives focus back
 test("what was typed in the bot stays, and the chip follows it after a space", async ({
   page,
 }, testInfo) => {
-  await open(page, RELEASE_ID);
+  await open(page, RELEASE_ID, { retained: false, query: "" });
   const box = page.getByTestId("bots-pane").getByRole("textbox");
   await box.click();
   await page.keyboard.type("Please look at");
@@ -159,7 +168,7 @@ test("what was typed in the bot stays, and the chip follows it after a space", a
 test("the bot's message box has focus with the caret after the chip", async ({
   page,
 }) => {
-  await open(page, BUILD_ID);
+  await open(page, BUILD_ID, { retained: false, query: "" });
   await page.getByTestId("message-bot-primary").click();
   await expect.poll(() => front(page)).toBe(RELEASE_ID);
   await expect(
@@ -168,4 +177,60 @@ test("the bot's message box has focus with the caret after the chip", async ({
   // The caret is after the chip: typing continues the line.
   await page.keyboard.type("now");
   await expect.poll(() => draftText(page, RELEASE_ID)).toMatch(/@.*\s+now$/);
+});
+
+test("a bot picked from the menu with the keyboard takes the focus, the chip and what is typed next", async ({
+  page,
+}) => {
+  // Both bots' boxes stay mounted, the one behind hidden, as the app keeps a
+  // pane's tabs: focus has to go to the right editor, not just to an editor.
+  await open(page, RELEASE_ID, { retained: true, query: "" });
+  const more = page.getByTestId("message-bot-more");
+  await page.getByTestId("message-bot-primary").focus();
+  await page.keyboard.press("Tab");
+  await expect(more).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("message-bot-menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(more).toBeFocused();
+
+  await page.keyboard.press("ArrowDown");
+  const item = page.getByRole("menuitem", { name: "Build runner" });
+  await expect(item).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  await expect.poll(() => front(page)).toBe(BUILD_ID);
+  await expect
+    .poll(() => page.evaluate(() => window.__workerBot?.focusedBot()))
+    .toBe(BUILD_ID);
+  await page.keyboard.type("now");
+  await expect.poll(() => chips(page, BUILD_ID)).toEqual([WORKER_ID]);
+  await expect.poll(() => draftText(page, BUILD_ID)).toMatch(/@.*\s+now$/);
+  expect(await draftText(page, RELEASE_ID)).toBe("");
+});
+
+test("a message box opened cold on the phone app starts with its caret after the chip", async ({
+  page,
+}) => {
+  // The phone app does not focus a box that becomes the active one, and here
+  // nothing else does either (the button's own ask for focus is dropped): the
+  // caret can only come from the draft the button wrote. Release helper's
+  // editor is mounted by the press, after the draft is in.
+  await open(page, BUILD_ID, {
+    retained: false,
+    query: "?mobile=1&nofocus=1",
+  });
+  await page.getByTestId("message-bot-primary").click();
+  await expect.poll(() => front(page)).toBe(RELEASE_ID);
+
+  // A paragraph holds the chip and the space after it: the caret is at 3.
+  await expect
+    .poll(() =>
+      page.evaluate((id) => window.__workerBot?.caret(id), RELEASE_ID),
+    )
+    .toEqual({ from: 3, to: 3 });
+  expect(
+    await page.evaluate(() => window.__workerBot?.focusedBot()),
+  ).toBeNull();
 });

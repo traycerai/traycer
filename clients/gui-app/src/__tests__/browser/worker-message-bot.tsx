@@ -38,8 +38,14 @@ import {
   mountFixturePage,
   openFixtureSession,
 } from "./chat-tree-fixture-session";
+import { Editor } from "@tiptap/core";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { setMobileApp } from "@/lib/mobile-app";
+import {
+  settleChatComposerFocusRequest,
+  subscribeChatComposerFocusRequests,
+} from "@/lib/composer/chat-composer-focus-request";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -67,7 +73,11 @@ interface WorkerBotProbe {
   /** The id of the bots pane's front tab. */
   readonly front: () => string | null;
   /** Puts `botId` alone in the bots pane, as its front tab, with no drafts. */
-  readonly reset: (botId: string) => void;
+  readonly reset: (botId: string, retained: boolean) => void;
+  /** The caret of a bot's editor, as ProseMirror positions. */
+  readonly caret: (botId: string) => { from: number; to: number } | null;
+  /** The bot whose message box holds the focus. */
+  readonly focusedBot: () => string | null;
 }
 
 declare global {
@@ -86,6 +96,20 @@ const NAMES: Readonly<Record<string, string>> = {
   [RELEASE_ID]: "Release helper",
   [BUILD_ID]: "Build runner",
 };
+// `?mobile=1` is the installed phone app, where a box that becomes the active
+// one does not take focus itself. `?nofocus=1` drops the button's own ask for
+// focus the moment it is made, so the only thing that can place a caret is
+// the draft the button wrote.
+const PARAMS = new URLSearchParams(window.location.search);
+if (PARAMS.get("mobile") === "1") setMobileApp(true);
+if (PARAMS.get("nofocus") === "1") {
+  subscribeChatComposerFocusRequests(() => {
+    for (const chatId of [RELEASE_ID, BUILD_ID]) {
+      settleChatComposerFocusRequest({ epicId: EPIC_ID, chatId });
+    }
+  });
+}
+
 const NOW = Date.now();
 
 const SETTINGS: ChatRunSettings = {
@@ -194,9 +218,13 @@ function tileOf(botId: string): EpicCanvasTileRef {
   };
 }
 
-/** The task's canvas: one bots pane holding `botId`'s tab, in front. */
-function seedBotsPane(botId: string): void {
+/**
+ * The task's canvas: one bots pane with `botId`'s tab in front, alone, or (when
+ * `retained`) beside the other bot's, whose box stays mounted and hidden.
+ */
+function seedBotsPane(botId: string, retained: boolean): void {
   const tile = tileOf(botId);
+  const tiles = retained ? [RELEASE_ID, BUILD_ID].map(tileOf) : [tile];
   useEpicCanvasStore.setState((state) => ({
     canvasByTabId: {
       ...state.canvasByTabId,
@@ -206,18 +234,20 @@ function seedBotsPane(botId: string): void {
           kind: "pane",
           id: PANE_ID,
           role: "bots",
-          tabInstanceIds: [tile.instanceId],
+          tabInstanceIds: tiles.map((entry) => entry.instanceId),
           activeTabId: tile.instanceId,
           previewTabId: null,
           activationHistory: [tile.instanceId],
         },
-        tilesByInstanceId: { [tile.instanceId]: tile },
+        tilesByInstanceId: Object.fromEntries(
+          tiles.map((entry) => [entry.instanceId, entry] as const),
+        ),
         sizesByGroupId: {},
       },
     },
   }));
 }
-seedBotsPane(BUILD_ID);
+seedBotsPane(BUILD_ID, false);
 
 function frontBotId(): string | null {
   const canvas = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
@@ -415,43 +445,49 @@ export function BotsPane(): ReactNode {
         }}
       />
       <div className="min-h-0 flex-1" />
-      {front === undefined || front === null ? null : (
-        <ChatComposer
-          key={front.id}
-          taskId={front.id}
-          isActive
-          sendDisabled={false}
-          sendDisabledHint={null}
-          mentionRoots={[]}
-          runWorkingDirectory={null}
-          fallbackToGlobalMentionRoots={false}
-          currentEpicId={EPIC_ID}
-          viewTabId={VIEW_TAB_ID}
-          settingsSeed={SETTINGS}
-          fallbackSettingsSeed={SETTINGS}
-          providerFallback={NO_PROVIDER_FALLBACK}
-          onSubmitMessage={() => false}
-          onSideChat={null}
-          onSettingsChange={null}
-          activeTurnStatus={null}
-          steerCapable={false}
-          steerProtocolSupported={false}
-          autoPermissionModeProtocolSupported={null}
-          ultracodeProtocolSupported={false}
-          getDraftBlobBridgeSupported={() => false}
-          getActiveTurnForSteer={() => null}
-          editingQueueItemId={null}
-          onCancelQueueEdit={null}
-          hasPendingApprovals={false}
-          stopDisabled={false}
-          onStopTurn={sampleNoop}
-          workspaceControls={null}
-          workspaceAvailability={{ status: "ready", disabledHint: null }}
-          topSpacing="normal"
-          topSlot={null}
-          restingSandbox={null}
-        />
-      )}
+      {pane.tabInstanceIds.flatMap((instanceId) => {
+        const tile = canvas.tilesByInstanceId[instanceId];
+        if (tile === undefined) return [];
+        const isFront = tile.id === front?.id;
+        return [
+          <div key={tile.id} data-bot-composer={tile.id} hidden={!isFront}>
+            <ChatComposer
+              taskId={tile.id}
+              isActive={isFront}
+              sendDisabled={false}
+              sendDisabledHint={null}
+              mentionRoots={[]}
+              runWorkingDirectory={null}
+              fallbackToGlobalMentionRoots={false}
+              currentEpicId={EPIC_ID}
+              viewTabId={VIEW_TAB_ID}
+              settingsSeed={SETTINGS}
+              fallbackSettingsSeed={SETTINGS}
+              providerFallback={NO_PROVIDER_FALLBACK}
+              onSubmitMessage={() => false}
+              onSideChat={null}
+              onSettingsChange={null}
+              activeTurnStatus={null}
+              steerCapable={false}
+              steerProtocolSupported={false}
+              autoPermissionModeProtocolSupported={null}
+              ultracodeProtocolSupported={false}
+              getDraftBlobBridgeSupported={() => false}
+              getActiveTurnForSteer={() => null}
+              editingQueueItemId={null}
+              onCancelQueueEdit={null}
+              hasPendingApprovals={false}
+              stopDisabled={false}
+              onStopTurn={sampleNoop}
+              workspaceControls={null}
+              workspaceAvailability={{ status: "ready", disabledHint: null }}
+              topSpacing="normal"
+              topSlot={null}
+              restingSandbox={null}
+            />
+          </div>,
+        ];
+      })}
     </div>
   );
 }
@@ -479,18 +515,48 @@ export function Page(): ReactNode {
   );
 }
 
+/** The label a bot's message box carries: its placeholder. */
+function editorLabelOf(botId: string): string {
+  return `Message ${NAMES[botId] ?? botId}\u2026`;
+}
+
+function editorRootOf(botId: string): Element | null {
+  return (
+    Array.from(document.querySelectorAll("[data-composer-editor]")).find(
+      (root) =>
+        root
+          .getAttribute("aria-label")
+          ?.startsWith(`Message ${NAMES[botId] ?? botId}`) === true,
+    ) ?? null
+  );
+}
+
 window.__workerBot = {
   ready: true,
   chips: chipsOf,
   draftText: textOf,
   front: frontBotId,
-  reset: (botId) => {
+  caret: (botId) => {
+    const root = editorRootOf(botId);
+    if (root === null || !("editor" in root)) return null;
+    if (!(root.editor instanceof Editor)) return null;
+    const { from, to } = root.editor.state.selection;
+    return { from, to };
+  },
+  focusedBot: () => {
+    const label = document.activeElement?.getAttribute("aria-label") ?? null;
+    return (
+      [RELEASE_ID, BUILD_ID].find((botId) => label === editorLabelOf(botId)) ??
+      null
+    );
+  },
+  reset: (botId, retained) => {
     for (const id of [RELEASE_ID, BUILD_ID]) {
       useComposerDraftStore
         .getState()
         .clearDraft({ epicId: EPIC_ID, chatId: id });
     }
-    seedBotsPane(botId);
+    seedBotsPane(botId, retained);
   },
 };
 
