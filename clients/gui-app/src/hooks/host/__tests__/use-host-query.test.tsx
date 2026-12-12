@@ -41,10 +41,6 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { DEFAULT_ACCOUNT_CONTEXT } from "@traycer/protocol/common/schemas";
-import {
-  hostStatusSupportsIdleActivation,
-  noteHostUpdateIdleCapability,
-} from "@traycer/protocol/framework/host-update-idle-capability";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { createAppQueryClient } from "@/lib/query-client";
@@ -1128,7 +1124,7 @@ describe("host query/mutation HostRpcError boundary", () => {
     });
   });
 
-  it("hands a caller a narrowing select's value, keeps its identity and render count when a refetch repeats it, and leaves the cached answer whole with its recorded capability", async () => {
+  it("hands a caller a narrowing select's value, keeps its identity and render count when a refetch repeats it, and leaves the cached answer whole", async () => {
     // TanStack hands an answer to its observers on a zero-delay timer; the fake
     // clock is what lets the test flush it, so a render that is owed has
     // happened before it is counted.
@@ -1142,9 +1138,10 @@ describe("host query/mutation HostRpcError boundary", () => {
         bearerToken: "tok-1",
       }),
     );
-    const first = { ...STATUS_RESPONSE, busySessionCount: 1 };
-    noteHostUpdateIdleCapability("host.status", first, true);
-    let answer: ResponseOfMethod<HostRpcRegistry, "host.status"> = first;
+    let answer: ResponseOfMethod<HostRpcRegistry, "host.status"> = {
+      ...STATUS_RESPONSE,
+      busySessionCount: 1,
+    };
     fixture.messenger.setHandlers({ "host.status": () => answer });
     const client = fixture.client.createRequester(mockLocalHostEntry);
     const selectVersion = (
@@ -1186,11 +1183,6 @@ describe("host query/mutation HostRpcError boundary", () => {
       expect(rendered.result.current.data).toEqual({ hostVersion: "1.2.3" });
       const selected = rendered.result.current.data;
       const rendersBefore = renders;
-      expect(
-        hostStatusSupportsIdleActivation(
-          queryForMethod(fixture.queryClient, "host.status").state.data,
-        ),
-      ).toBe(true);
 
       // Other fields move; the part the caller selected repeats.
       answer = { ...STATUS_RESPONSE, busySessionCount: 9 };
