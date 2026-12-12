@@ -55,17 +55,28 @@ interface Start {
   readonly question?: boolean;
 }
 
-async function open(page: Page, start: Start): Promise<void> {
+const START_DEFAULTS = {
+  view: "bots",
+  agents: 3,
+  background: 0,
+  failed: 0,
+  list: "none",
+  theme: "light",
+  doing: "thinking",
+} as const;
+
+async function open(page: Page, given: Start): Promise<void> {
+  const start = { ...START_DEFAULTS, ...given };
   const query = new URLSearchParams({
     working: start.working,
     chips: start.chips,
-    view: start.view === undefined ? "bots" : start.view,
-    agents: String(start.agents === undefined ? 3 : start.agents),
-    background: String(start.background === undefined ? 0 : start.background),
-    failed: String(start.failed === undefined ? 0 : start.failed),
-    list: start.list === undefined ? "none" : start.list,
-    theme: start.theme === undefined ? "light" : start.theme,
-    doing: start.doing === undefined ? "thinking" : start.doing,
+    view: start.view,
+    agents: String(start.agents),
+    background: String(start.background),
+    failed: String(start.failed),
+    list: start.list,
+    theme: start.theme,
+    doing: start.doing,
     question: start.question === true ? "1" : "0",
   });
   await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
@@ -76,7 +87,7 @@ async function open(page: Page, start: Start): Promise<void> {
   }
   const lineShown =
     start.working !== "none" &&
-    (start.view === undefined || start.view === "bots") &&
+    start.view === "bots" &&
     start.question !== true;
   if (lineShown) {
     await expect(page.locator(WORKING_LINE)).toBeVisible();
@@ -84,7 +95,7 @@ async function open(page: Page, start: Start): Promise<void> {
     if (start.working === "agents" || start.working === "waiting") {
       await expect(page.locator(WORKERS_CHIP)).toHaveAttribute(
         "aria-label",
-        `${String(start.agents === undefined ? 3 : start.agents)} working`,
+        `${String(start.agents)} working`,
       );
     }
   }

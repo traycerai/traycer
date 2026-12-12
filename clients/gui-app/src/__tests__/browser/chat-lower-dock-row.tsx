@@ -80,7 +80,7 @@ import "@/index.css";
  * changes any of:
  * - `working`: `none`, `plain` (the bot's turn runs, no worker), `agents` (its
  *   turn runs and N workers run) or `waiting` (its turn has ended while N
- *   workers run: "Waiting on N workers…");
+ *   workers run: "Waiting on workers…", the count on the chip);
  * - `agents`: how many workers run, for `agents` and `waiting`;
  * - `background`: how many of those workers only wait in the background (a
  *   command, a monitor); the rest are in a turn;
