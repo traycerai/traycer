@@ -2,6 +2,7 @@ import {
   applyAccountWrite,
   captureAccountWriteLifetime,
   accountPreferencesServedByMainProcess,
+  currentDesktopClearRevision,
 } from "@/lib/persist/preference-storage";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
@@ -145,7 +146,11 @@ import {
   pollEpicExistence,
 } from "@/lib/epics/epic-existence-poll";
 import { decideAtDeadline } from "@/lib/epics/held-landing-sends";
-import { desktopLandingSends } from "@/lib/persist/landing-sends-port";
+import {
+  desktopLandingSends,
+  recordDesktopDraftDelivery,
+  type DesktopDraftDelivery,
+} from "@/lib/persist/landing-sends-port";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -336,6 +341,29 @@ export interface LandingPlacementRefusal {
 type LandingEpicCreateResult = CreateEpicResponseV12 & {
   readonly createdOwner: EpicCreateOwner | null;
 };
+
+function landingDeliveryAtDispatch(
+  draftId: string,
+  hostId: string,
+  accountId: string | null,
+): DesktopDraftDelivery | null {
+  if (!desktopLandingSends() || accountId === null) return null;
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((row) => row.id === draftId);
+  if (draft === undefined) return null;
+  const owner =
+    draft.ownerHostId ??
+    (draft.adoption.state === "adopted" ? draft.adoption.hostId : null);
+  if (owner === null) return null;
+  return {
+    draftId,
+    target:
+      owner === hostId
+        ? { hostId: owner, accountId }
+        : { hostId, accountId, retract: true },
+  };
+}
 
 interface FinalizeLandingSubmissionInput {
   /** What the HOST receives: image hashes inlined back to base64. */
@@ -932,6 +960,29 @@ export function useLandingComposerActions(
         // all. A holder rather than a bare `let` so no flow analysis has to
         // reason about an assignment that happens inside a callback.
         const seedRecovery: { run: (() => void) | null } = { run: null };
+        let dispatchedDelivery: DesktopDraftDelivery | null = null;
+        let dispatchClearRevision: number | null = null;
+        const clearedDeliveryIsCurrent = (): boolean => {
+          const revision = currentDesktopClearRevision();
+          return (
+            dispatchedDelivery !== null &&
+            dispatchClearRevision !== null &&
+            dispatchClearRevision >= 0 &&
+            revision !== null &&
+            revision > dispatchClearRevision &&
+            input.press.signIn !== null &&
+            !writePressEnded(input.press) &&
+            userId !== null &&
+            currentDraftBlobOwnerId() === userId &&
+            useAuthStore.getState().profile?.userId === userId &&
+            workspaceContext.lifetime.accountId === userId &&
+            runtime.store.getState().contentRevision === attempt.contentRevision
+          );
+        };
+        const recordClearedDelivery = (): void => {
+          if (dispatchedDelivery !== null && clearedDeliveryIsCurrent())
+            recordDesktopDraftDelivery(dispatchedDelivery);
+        };
 
         const deadline = landingSendHasDeadline(initialMessage !== null)
           ? new AbortController()
@@ -974,6 +1025,7 @@ export function useLandingComposerActions(
                       writePressEnded(input.press) ||
                       settlement.kind === "retired"
                     ) {
+                      if (outcome === "landed") recordClearedDelivery();
                       discardRetiredLandingEpic({ epicId, chatId });
                     } else if (outcome === "landed") {
                       clearConsumedLandingWorktreeIntent(workspaceContext);
@@ -1077,6 +1129,12 @@ export function useLandingComposerActions(
               draftRuntimeRegistry.complete(attempt);
               return;
             }
+            dispatchClearRevision = currentDesktopClearRevision();
+            dispatchedDelivery = landingDeliveryAtDispatch(
+              attempt.draftId,
+              activeHostId,
+              initialMessage === null ? null : userId,
+            );
             // Mark before the one-shot create request so the existence reconciler
             // cannot prune the result while `epic.listTasks` still lags it. The
             // create host rides along so the epic session opens against the machine
@@ -1142,6 +1200,7 @@ export function useLandingComposerActions(
                 if (!finish()) return;
                 const settlement = draftRuntimeRegistry.settlement(attempt);
                 if (settlement.kind === "retired") {
+                  if (response.refusal === undefined) recordClearedDelivery();
                   discardRetiredLandingEpic({ epicId, chatId });
                   draftRuntimeRegistry.complete(attempt);
                   return;
@@ -1215,7 +1274,11 @@ export function useLandingComposerActions(
                 // not - it would mark the outgoing identity's handoff as failed
                 // after its attempt was retired.
                 if (
-                  draftRuntimeRegistry.settlement(attempt).kind === "retired"
+                  draftRuntimeRegistry.settlement(attempt).kind === "retired" &&
+                  (!clearedDeliveryIsCurrent() ||
+                    (!leftToDeadline &&
+                      (!(error instanceof HostRpcError) ||
+                        !createOutcomeIsDecidable(error))))
                 ) {
                   finish();
                   discardRetiredLandingEpic({ epicId, chatId });
@@ -1294,6 +1357,7 @@ export function useLandingComposerActions(
                     // answer would have taken.
                     const settled = draftRuntimeRegistry.settlement(attempt);
                     if (settled.kind === "retired") {
+                      recordClearedDelivery();
                       discardRetiredLandingEpic({ epicId, chatId });
                       draftRuntimeRegistry.complete(attempt);
                       return;

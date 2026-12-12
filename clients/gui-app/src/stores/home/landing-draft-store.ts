@@ -137,6 +137,7 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 import { isWindowComposerSurfaceKey } from "@/stores/host/surface-host-selection-store";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
+import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
 import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
 import {
   sandboxSetupFixFileSchema,
@@ -1403,19 +1404,46 @@ function desktopRetractionPending(draftId: string): boolean {
   );
 }
 
+/** Route a foreign row through an authorized retract host or its owner. */
+function foreignLandingRetirementTarget(
+  draft: LandingDraftTab,
+): string | { readonly hostId: string; readonly retract: true } | null {
+  const ownerHost =
+    draft.ownerHostId ??
+    (draft.origin === "own" && draft.adoption.state === "adopted"
+      ? draft.adoption.hostId
+      : null);
+  if (ownerHost === null) return null;
+  const candidate = landingPlacementHostId() ?? readComposerHostIdSnapshot();
+  if (candidate === null) return ownerHost;
+  if (candidate === ownerHost) return candidate;
+  return { hostId: candidate, retract: true };
+}
+
 function retireRemovedLandingDraft(
   draft: LandingDraftTab,
   routeHostDelete: boolean,
 ): boolean {
-  // An adopted replica cannot issue drafts.delete through its adoption host.
-  const routeDelete = routeHostDelete && !landingRowIsForeign(draft);
+  const foreign = routeHostDelete && landingRowIsForeign(draft);
+  const routeDelete = routeHostDelete && !foreign;
   const hostId =
     routeDelete && draft.adoption.state === "adopted"
       ? draft.adoption.hostId
       : null;
-  const retired = desktopLandingSends()
-    ? retireDesktopDraftOnHost(draft, hostId)
-    : retireLandingDraft(draft.id, hostId);
+  let retired: boolean;
+  if (!desktopLandingSends()) {
+    retired = retireLandingDraft(draft.id, hostId);
+  } else if (foreign) {
+    if (currentDraftBlobOwnerId() === null) return false;
+    // Retirement can synchronously remove the row before local delete routes.
+    retired = recordDesktopLandingDraftRetirement(
+      draft.id,
+      foreignLandingRetirementTarget(draft),
+      false,
+    );
+  } else {
+    retired = retireDesktopDraftOnHost(draft, hostId);
+  }
   if (!retired) return false;
   if (!routeDelete && !desktopLandingSends())
     completeLandingDraftDelete(draft.id);

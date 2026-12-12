@@ -393,6 +393,111 @@ it("retires with the delivery commit and keeps the ID after host confirmation, p
   relaunched.dispose();
 });
 
+it("retries a confirmed Send receipt after Clear without treating an older window ack as final", async () => {
+  const clock = new FakeClock(1_000);
+  const options = {
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger: new LinesLogger(),
+  };
+  service = new DesktopStateService(options);
+  await service.load();
+  const fs = new DeniedReadFs();
+  const store = new LandingSendStore({ ...options, fs, ledger: service });
+  store.load();
+  store.attachWindows(() => ["w1"]);
+
+  const clearRevision = service.clearFence()?.revision;
+  if (clearRevision === undefined)
+    throw new Error("expected a readable Clear fence");
+  await service.clear({ requestId: "Clear while confirmed Send is in flight" });
+  expect(service.clearFence()?.revision).toBeGreaterThan(clearRevision);
+
+  store.call({ kind: "ack", revision: 0 }, "w1", NO_COPIES);
+  fs.deniedWrites = true;
+  expect(
+    store.call(
+      {
+        kind: "retire-draft",
+        draftId: "confirmed-send-after-clear",
+        clearRevision,
+        deleteTarget: {
+          hostId: "placement-host",
+          accountId: "account-a",
+          retract: true,
+        },
+        hostDeleted: false,
+        hostDelivered: true,
+      },
+      "w1",
+      NO_COPIES,
+    ).response.kind,
+  ).toBe("unavailable");
+  expect(store.view()?.deliveries).toEqual([]);
+
+  fs.deniedWrites = false;
+  clock.advance(1_000);
+  const receipt = store
+    .view()
+    ?.deliveries.find(
+      ({ draftId }) => draftId === "confirmed-send-after-clear",
+    );
+  if (receipt === undefined) throw new Error("expected the retried receipt");
+  expect(receipt).toMatchObject({
+    draftId: "confirmed-send-after-clear",
+    revision: 1,
+    deleteTarget: {
+      hostId: "placement-host",
+      accountId: "account-a",
+      retract: true,
+    },
+    final: false,
+  });
+
+  store.call({ kind: "ack", revision: receipt.revision }, "w1", NO_COPIES);
+  expect(
+    store
+      .view()
+      ?.deliveries.find(
+        ({ draftId }) => draftId === "confirmed-send-after-clear",
+      ),
+  ).toMatchObject({ final: true });
+  expect(
+    store.call(
+      {
+        kind: "confirm-delete",
+        draftId: receipt.draftId,
+        revision: receipt.revision,
+        hostId: "placement-host",
+        accountId: "account-a",
+        retract: true,
+      },
+      "w1",
+      NO_COPIES,
+    ).response.kind,
+  ).toBe("delete-confirmed");
+  store.removalsWritten(receipt.revision);
+  expect(store.view()?.deliveries).toEqual([]);
+  expect(
+    JSON.parse(
+      await readFile(join(directory, LANDING_SENDS_FILE_NAME), "utf8"),
+    ),
+  ).toMatchObject({
+    body: {
+      retirements: {
+        entries: {
+          "confirmed-send-after-clear": {
+            hostDeleteConfirmedAt: 2_000,
+          },
+        },
+      },
+    },
+  });
+  store.dispose();
+});
+
 it("holds known retirements until account evidence is readable", async () => {
   const clock = new FakeClock(1_000);
   const options = {
@@ -486,7 +591,30 @@ it("preserves confirmed retirement fields when rewriting an older envelope", asy
     ledger: service,
   });
   store.load();
-  await service.clear({ requestId: "rewrite older landing ledger" });
+  const send = {
+    hostId: "host",
+    accountId: "account",
+    epicId: "epic",
+    chatId: "chat",
+    messageId: "rewrite-trigger",
+    drafts: [
+      {
+        draftId: "rewrite-trigger-draft",
+        target: { hostId: "host", accountId: "account" },
+        source: {
+          address: { kind: "new-chat" as const, key: "epic" },
+          draftId: "rewrite-trigger-draft",
+          row: JSON.stringify({ draftId: "rewrite-trigger-draft" }),
+          clearRevision: 0,
+          observedEditId: null,
+        },
+      },
+    ],
+  };
+  expect(
+    store.call({ kind: "track-chat-draft-send", send }, "w1", NO_COPIES)
+      .response.kind,
+  ).toBe("chat-draft-send-tracked");
   expect(store.retiredState("completed")).toBe("retired");
   expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({
     formatVersion: 2,

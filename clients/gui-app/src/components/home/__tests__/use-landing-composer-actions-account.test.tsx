@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { DraftDocument } from "@traycer/protocol/host";
 import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 
@@ -26,7 +27,20 @@ import type { LandingPlacementTarget } from "@/lib/composer/landing-placement";
 import * as landingSendsPort from "@/lib/persist/landing-sends-port";
 import { installDesktopLandingSends } from "@/lib/persist/landing-sends-port";
 import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
+import { ManualSendsClock } from "@/lib/persist/__tests__/undelivered-sends-test-main";
+import {
+  DesktopStateTestAuthSession,
+  DesktopStateTestMain,
+} from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import {
+  applyDesktopClear,
+  installedAccountPreferences,
+  openDesktopPreferences,
+  requestDesktopClear,
+  subscribeAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import { startAccountPreferenceEdge } from "@/providers/account-preference-edge";
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import {
   createAccountHost,
@@ -34,6 +48,7 @@ import {
 } from "@/lib/host/__tests__/account-host-fixtures";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import {
+  applyLandingHostDocument,
   applyLandingDraftDesktopProjection,
   flushLandingDraftProjection,
   setLandingDraftDesktopProjectionBridge,
@@ -47,12 +62,16 @@ import {
   createRealSignInBinding,
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { startHeldLandingSends } from "@/lib/epics/held-landing-sends";
+import { setLandingPlacementHostReader } from "@/lib/drafts/draft-local-edits";
 
 const IMAGE_BYTES = new Uint8Array([104, 101, 108, 108, 111]);
 const IMAGE_HASH = "d".repeat(64);
 const PROMPT = "send this across the switch";
 let signIn: RealSignInBinding | null = null;
 let desktopSends: LandingSendsTestMain | null = null;
+let preferenceMain: DesktopStateTestMain | null = null;
+let stopPreferenceEdge: (() => void) | null = null;
 
 function imageEditor(byHashEligible: boolean): ComposerPromptEditorHandle {
   const content: JsonContent = {
@@ -249,7 +268,12 @@ describe("home Send across an account change", () => {
   afterEach(async () => {
     cleanup();
     setLandingDraftDesktopProjectionBridge(null);
+    setLandingPlacementHostReader(null);
     vi.restoreAllMocks();
+    stopPreferenceEdge?.();
+    stopPreferenceEdge = null;
+    await preferenceMain?.quit();
+    preferenceMain = null;
     signIn?.dispose();
     signIn = null;
     landingMocks.writePressBinding = null;
@@ -272,6 +296,86 @@ describe("home Send across an account change", () => {
     preload.onSnapshot(applyLandingDraftDesktopProjection);
     useLandingDraftStore.getState().createDraftWithId("owner-read-send", null);
     await flushLandingDraftProjection();
+  }
+
+  function landingHostDocument(input: {
+    readonly draftId: string;
+    readonly ownerHostId: string;
+    readonly origin: "own" | "replica";
+    readonly revision: number;
+    readonly content: JsonContent;
+  }): Extract<DraftDocument, { readonly kind: "landing" }> {
+    return {
+      draftId: input.draftId,
+      kind: "landing",
+      target: { epicId: null, chatId: null, blockId: null },
+      revision: input.revision,
+      lastTouchedAt: 1,
+      workspace: null,
+      supersedes: null,
+      ownerHostId: input.ownerHostId,
+      origin: input.origin,
+      adoption: { state: "adopted", hostId: input.ownerHostId },
+      publication: {
+        status: "unpublished",
+        lastPublishedAt: null,
+        publishedRevision: null,
+        halted: null,
+      },
+      portable: {
+        content: input.content,
+        selection: null,
+        runSettings: null,
+        composerMode: "chat",
+        blobHashes: [],
+        closed: false,
+      },
+    };
+  }
+
+  async function installAccountLandingSendsMain(): Promise<void> {
+    const session = new DesktopStateTestAuthSession();
+    session.set({
+      status: "signed-in",
+      token: "test-token",
+      profile: {
+        userId: "user-a",
+        userName: "user-a",
+        email: "user-a@example.com",
+      },
+      credentialVersion: 0,
+    });
+    const preferences = await DesktopStateTestMain.createWithSession(session);
+    preferenceMain = preferences;
+    const main = await LandingSendsTestMain.attachWithDraftAccount(
+      preferences.service,
+      preferences.directory,
+      new ManualSendsClock(),
+      session,
+    );
+    desktopSends = main;
+    const preload = main.openWindow("account-switch");
+    installDesktopLandingSends(preload.landingSends);
+    setLandingDraftDesktopProjectionBridge(
+      createDesktopPerWindowProjectionBridge({
+        update: preload.updateWindowState,
+      }),
+    );
+    applyLandingDraftDesktopProjection(preload.firstSnapshot());
+    preload.onSnapshot(applyLandingDraftDesktopProjection);
+    await openDesktopPreferences(preferences.bridge);
+
+    const accountInstalled = Promise.withResolvers<void>();
+    const stopWatching = subscribeAccountPreferences(() => {
+      if (installedAccountPreferences() === "user-a")
+        accountInstalled.resolve();
+    });
+    stopPreferenceEdge = startAccountPreferenceEdge({
+      onLaterEdge: () => undefined,
+    });
+    if (installedAccountPreferences() === "user-a") accountInstalled.resolve();
+    await accountInstalled.promise;
+    stopWatching();
   }
 
   function holdOwnerRead(hostId: string): {
@@ -737,5 +841,252 @@ describe("home Send across an account change", () => {
         .landingProjection("account-switch")
         .landingDrafts.find(({ id }) => id === draftId)?.content,
     ).toEqual(editor.getJSON());
+  });
+  it("keeps the sent draft's owner receipt when Clear lands before create succeeds", async () => {
+    const createStarted = Promise.withResolvers<void>();
+    const createReply = Promise.withResolvers<{ roomInfo: null; task: null }>();
+    const host = createAccountHost({
+      "epic.create": () => {
+        createStarted.resolve();
+        return createReply.promise;
+      },
+      "drafts.delete": () => ({ deleted: true }),
+    });
+    host.signIn("user-a");
+    await installAccountLandingSendsMain();
+    setLandingPlacementHostReader(() => host.hostId);
+    recordNegotiatedHostManifest(host.hostId, {
+      "epic.create": { major: 1, minor: 2 },
+      "drafts.delete": { major: 1, minor: 0 },
+    });
+
+    const editor = editorHandleForPrompt(PROMPT);
+    const draftId = "account-start-clear-receipt";
+    expect(
+      applyLandingHostDocument(
+        landingHostDocument({
+          draftId,
+          ownerHostId: host.hostId,
+          origin: "own",
+          revision: 1,
+          content: editor.getJSON(),
+        }),
+        editor.getJSON(),
+      ),
+    ).toBe(true);
+    await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
+    await flushLandingDraftProjection();
+
+    const completion = observeSubmissionCompletion();
+    const { send, settled } = mountLanding(host);
+    send(editor);
+    await createStarted.promise;
+    expect(host.sent()).toEqual([{ method: "epic.create", account: "user-a" }]);
+
+    const clear = await requestDesktopClear();
+    expect(clear).not.toBeNull();
+    applyDesktopClear(clear);
+
+    createReply.resolve({ roomInfo: null, task: null });
+    await completion;
+    await waitFor(() => expect(settled).toHaveBeenCalledWith(true));
+
+    expect(useLandingDraftStore.getState().drafts).not.toContainEqual(
+      expect.objectContaining({ id: draftId }),
+    );
+    expect(landingMocks.navigate).not.toHaveBeenCalled();
+    const main = desktopSends;
+    if (main === null) throw new Error("landing sends main is missing");
+    await waitFor(() => {
+      expect(
+        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
+      ).toMatchObject({
+        deleteTarget: { hostId: host.hostId, accountId: "user-a" },
+      });
+    });
+    const stopAcknowledgement = startHeldLandingSends({
+      clientFor: () => null,
+      deleteClientFor: () => null,
+    });
+    try {
+      await waitFor(() => {
+        expect(
+          main
+            .view()
+            .deliveries.find((delivery) => delivery.draftId === draftId),
+        ).toMatchObject({
+          final: true,
+          deleteTarget: { hostId: host.hostId, accountId: "user-a" },
+        });
+      });
+    } finally {
+      stopAcknowledgement();
+    }
+
+    const stopSends = startHeldLandingSends({
+      clientFor: (hostId) => (hostId === host.hostId ? host.client : null),
+      deleteClientFor: (hostId) =>
+        hostId === host.hostId ? host.client : null,
+    });
+    try {
+      await waitFor(() => {
+        expect(host.sent()).toContainEqual({
+          method: "drafts.delete",
+          account: "user-a",
+        });
+        expect(
+          main
+            .view()
+            .deliveries.some((delivery) => delivery.draftId === draftId),
+        ).toBe(false);
+      });
+    } finally {
+      stopSends();
+    }
+  });
+
+  it("routes an unchanged foreign Send receipt to its current placement host and retries it", async () => {
+    let retractCalls = 0;
+    const host = createAccountHost({
+      "epic.create": () => ({ roomInfo: null, task: null }),
+      "drafts.retract": () => {
+        retractCalls += 1;
+        if (retractCalls === 1)
+          return Promise.reject(new Error("temporary retract failure"));
+        return { retracted: true };
+      },
+    });
+    host.signIn("user-a");
+    await installAccountLandingSendsMain();
+    setLandingPlacementHostReader(() => host.hostId);
+    recordNegotiatedHostManifest(host.hostId, {
+      "epic.create": { major: 1, minor: 2 },
+      "drafts.delete": { major: 1, minor: 0 },
+      "drafts.retract": { major: 1, minor: 0 },
+    });
+
+    const editor = editorHandleForPrompt(PROMPT);
+    const draftId = "unchanged-foreign-send";
+    expect(
+      applyLandingHostDocument(
+        landingHostDocument({
+          draftId,
+          ownerHostId: "offline-owner-a",
+          origin: "replica",
+          revision: 0,
+          content: editor.getJSON(),
+        }),
+        editor.getJSON(),
+      ),
+    ).toBe(true);
+    await editBoundDraftBeforeSubmit(draftId, editor.getJSON());
+    await flushLandingDraftProjection();
+    expect(
+      useLandingDraftStore.getState().drafts.find(({ id }) => id === draftId),
+    ).toMatchObject({
+      id: draftId,
+      ownerHostId: "offline-owner-a",
+      origin: "replica",
+      hostRevision: 0,
+      content: editor.getJSON(),
+    });
+
+    const { send, settled } = mountLanding(host);
+    recordNegotiatedHostManifest(host.hostId, {
+      "epic.create": { major: 1, minor: 2 },
+      "drafts.delete": { major: 1, minor: 0 },
+      "drafts.retract": { major: 1, minor: 0 },
+    });
+    send(editor);
+    await waitFor(() => expect(settled).toHaveBeenCalledWith(true));
+
+    const main = desktopSends;
+    if (main === null) throw new Error("landing sends main is missing");
+    await waitFor(() => {
+      expect(
+        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
+      ).toMatchObject({
+        deleteTarget: {
+          hostId: host.hostId,
+          accountId: "user-a",
+          retract: true,
+        },
+      });
+    });
+    expect(host.sent()).toContainEqual({
+      method: "epic.create",
+      account: "user-a",
+    });
+    expect(retractCalls).toBe(0);
+
+    const stopAcknowledgement = startHeldLandingSends({
+      clientFor: () => null,
+      deleteClientFor: () => null,
+    });
+    try {
+      await waitFor(() => {
+        expect(
+          main
+            .view()
+            .deliveries.find((delivery) => delivery.draftId === draftId),
+        ).toMatchObject({
+          final: true,
+          deleteTarget: {
+            hostId: host.hostId,
+            accountId: "user-a",
+            retract: true,
+          },
+        });
+      });
+    } finally {
+      stopAcknowledgement();
+    }
+
+    const stopFirstAttempt = startHeldLandingSends({
+      clientFor: (hostId) => (hostId === host.hostId ? host.client : null),
+      deleteClientFor: (hostId) =>
+        hostId === host.hostId ? host.client : null,
+    });
+    try {
+      await waitFor(() => expect(retractCalls).toBe(1));
+      expect(
+        main.view().deliveries.find((delivery) => delivery.draftId === draftId),
+      ).toMatchObject({
+        deleteTarget: {
+          hostId: host.hostId,
+          accountId: "user-a",
+          retract: true,
+        },
+      });
+    } finally {
+      stopFirstAttempt();
+    }
+
+    const stopRetry = startHeldLandingSends({
+      clientFor: (hostId) => (hostId === host.hostId ? host.client : null),
+      deleteClientFor: (hostId) =>
+        hostId === host.hostId ? host.client : null,
+    });
+    try {
+      await waitFor(() => {
+        expect(retractCalls).toBe(2);
+        expect(
+          main
+            .view()
+            .deliveries.some((delivery) => delivery.draftId === draftId),
+        ).toBe(false);
+      });
+    } finally {
+      stopRetry();
+    }
+    expect(
+      host.sent().filter((request) => request.method === "drafts.retract"),
+    ).toEqual([
+      { method: "drafts.retract", account: "user-a" },
+      { method: "drafts.retract", account: "user-a" },
+    ]);
+    expect(
+      host.sent().some((request) => request.method === "drafts.delete"),
+    ).toBe(false);
   });
 });
