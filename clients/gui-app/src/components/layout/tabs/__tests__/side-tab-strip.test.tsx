@@ -110,6 +110,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { useTitleBarDragStore } from "@/stores/layout/title-bar-drag-store";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import type { TabRef } from "@/stores/tabs/types";
+import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
@@ -4479,6 +4480,13 @@ describe("<SideTabStrip />", () => {
     describe("the task list's environment headings", () => {
       const VIEWER = "user-1";
       const OTHER = "user-2";
+      const EMPTY_COMPUTER_LIST = "empty-computer-list";
+
+      afterEach(() => {
+        useHostLocalTasksStore
+          .getState()
+          .forgetLocalGroupHosts(EMPTY_COMPUTER_LIST);
+      });
 
       function listedCloudTask(
         id: string,
@@ -4514,7 +4522,10 @@ describe("<SideTabStrip />", () => {
         };
       }
 
-      it("draws rows flush in the tablist while every task is in one group", async () => {
+      it("draws rows flush in the tablist while every task is in one group, whatever empty groups the switcher holds", async () => {
+        useHostLocalTasksStore
+          .getState()
+          .reportLocalGroupHosts(EMPTY_COMPUTER_LIST, ["host-empty"]);
         listing.viewerId = VIEWER;
         listing.tasks = [
           listedCloudTask("e-alpha", VIEWER, null),
