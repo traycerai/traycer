@@ -200,6 +200,36 @@ describe("bounded automatic return retries", () => {
     expect(rig.servingHostId()).toBe(POOL_HOST_ID);
   });
 
+  it("keeps the next ladder rung across a selection flap to pool and back", async () => {
+    vi.useFakeTimers();
+    const { rig, candidate: first } = await automaticReturn(
+      "return-selection-flap-keeps-ladder",
+    );
+
+    await rig.computerDiesAndWait(first);
+    expect(rig.spy.sessions).toHaveLength(4);
+
+    rig.computerGoesAway();
+    rig.republishSelection();
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+    rig.computerComesBack();
+    expect(rig.spy.sessions).toHaveLength(5);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+
+    const second = rig.candidateAt(4);
+    await rig.computerDiesAndWait(second);
+    await advance(4_999);
+    expect(rig.spy.sessions).toHaveLength(5);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    await advance(1);
+    expect(rig.spy.sessions).toHaveLength(6);
+    await advance(5_000);
+    expect(rig.spy.sessions).toHaveLength(6);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+  });
+
   it("retries a candidate that never publishes a snapshot after 15 seconds", async () => {
     vi.useFakeTimers();
     const info = vi.spyOn(appLogger, "info");

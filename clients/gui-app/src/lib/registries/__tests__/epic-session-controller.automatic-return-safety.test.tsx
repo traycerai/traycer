@@ -3,12 +3,14 @@ import { describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
 import {
   documentParagraphs,
+  openWaitRigWithLocalHostClient,
   WAIT_RIG_BASE_TEXT,
   useWaitRigHooks,
   type WaitRig,
 } from "@/lib/registries/test-support/epic-session-wait-rig";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import {
+  expectTypedWordsOnce,
   openAllOnPoolWithLocalHostClient,
   setTaskLanes,
 } from "@/lib/registries/test-support/epic-session-wait-rig-more";
@@ -20,6 +22,7 @@ const advance = (ms: number) =>
   act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
   });
+const POOL_SESSION = 1;
 
 function waitForBodyProgressToClear(
   rig: WaitRig,
@@ -154,7 +157,7 @@ describe("automatic return safety and progress", () => {
     rig.insert(artifactId, " w01");
     await rig.waitForPoolUpdates(artifactId, 1);
     expect(rig.poolTakes(artifactId)).toBe(1);
-    setTaskLanes(rig, 1, "reconnecting");
+    setTaskLanes(rig, POOL_SESSION, "reconnecting");
     const candidate = await rig.beginReturn({
       sessionIndex: 2,
       explicit: false,
@@ -285,6 +288,84 @@ describe("automatic return safety and progress", () => {
     expect(rig.servingHostId()).toBe("host-a");
     expect(rig.shown(artifactId)).toEqual([`${WAIT_RIG_BASE_TEXT} w01`]);
     expect(first.session.statusClosed).toBe(true);
+  });
+
+  it("lets a manual candidate finish a settled document during pool-away while offline", async () => {
+    vi.useFakeTimers();
+    const rig = await openWaitRigWithLocalHostClient({
+      name: "return-manual-pool-away-reconnecting",
+      documentCount: 2,
+      openDocumentCount: 2,
+      newOnPoolCount: 0,
+      deletedOnComputerCount: 0,
+      withUnchangedParagraph: false,
+      statesPositions: { pool: true, computer: true },
+      withoutPositionCount: 0,
+    });
+    const [progressed, stalled] = rig.documents.map((doc) => doc.artifactId);
+    for (const artifactId of [progressed, stalled]) {
+      rig.insert(artifactId, " w01");
+      await rig.waitForPoolUpdates(artifactId, 1);
+      expect(rig.poolTakes(artifactId)).toBe(1);
+    }
+
+    const candidate = await rig.beginReturnAndWait({
+      sessionIndex: 2,
+      explicit: true,
+    });
+    for (const artifactId of [progressed, stalled])
+      await rig.computerSeedsAndWait(candidate, artifactId);
+    for (const artifactId of [progressed, stalled])
+      await rig.poolAnswersAndWait(artifactId);
+    await rig.computerTakesPoolSaveAndWait(candidate, progressed);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+
+    const candidateTransport = fakeDurableStreamTransports().records.findLast(
+      (record) => record.hostId === "host-a",
+    );
+    assertTestFixture(
+      candidateTransport,
+      "expected the manual candidate transport",
+    );
+    candidateTransport.setReady(false);
+    setTaskLanes(rig, candidate.index, "reconnecting");
+    const poolLane = rig.poolLaneOf(stalled);
+    act(() => {
+      poolLane.callbacks.onConnectionStatus("reconnecting", null, null, null);
+    });
+    setTaskLanes(rig, POOL_SESSION, "reconnecting");
+    await advance(0);
+    await rig.computerTakesPoolSaveAndWait(candidate, stalled);
+    await rig.computerSeedsAndWait(candidate, stalled);
+    await advance(0);
+
+    expect(rig.servingHostId()).toBe("host-a");
+    const installed = rig.registry.peek(rig.epicId);
+    assertTestFixture(installed, "expected the installed manual candidate");
+    expect(installed.store.getState().hostTransportStatus).not.toBe("open");
+    for (const artifactId of [progressed, stalled]) {
+      expect(rig.shown(artifactId)).toEqual([`${WAIT_RIG_BASE_TEXT} w01`]);
+      expectTypedWordsOnce(rig, artifactId);
+    }
+  });
+
+  it("keeps manual return outside the local automatic retry watchdog", async () => {
+    vi.useFakeTimers();
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-manual-no-watchdog",
+      1,
+    );
+    const candidate = await rig.triggerReturn({
+      sessionIndex: 2,
+      explicit: true,
+    });
+    setTaskLanes(rig, candidate.index, "reconnecting");
+    setTaskLanes(rig, candidate.index, "open");
+    await advance(90_000);
+
+    expect(rig.spy.sessions).toHaveLength(3);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
   });
 
   it("does not swap to a disconnected local candidate when the pool-away budget expires", async () => {

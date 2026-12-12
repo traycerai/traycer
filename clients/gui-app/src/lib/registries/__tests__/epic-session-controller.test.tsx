@@ -21541,8 +21541,8 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     );
   });
 
-  it("lets the original candidate publish after a pre-deadline relay recovery", async () => {
-    vi.useFakeTimers();
+  it("restarts at the deadline when the relay recovered before it, holding the pool as ready throughout", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const EPIC_ID = "epic-return-relay-early";
     const TAB_ID = "tab-return-relay-early";
     const { controller, registry, spy, poolHandle } = await openPoolServedTask(
@@ -21553,9 +21553,9 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     const readiness = { ready: false, listeners: new Set<() => void>() };
     remoteReadiness.override = readiness;
 
-    const stalledReady = spy.waitForSession(2);
     setTestEffectiveHost("host-a", true);
-    const stalled = await stalledReady;
+    await waitFor(() => expect(spy.sessions).toHaveLength(3));
+    const stalled = spy.sessions.at(2);
     assertPoolTaskLanes(stalled, "expected the stalled candidate lanes");
     expect(read().presentation).toMatchObject({
       kind: "ready",
@@ -21574,16 +21574,25 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       kind: "ready",
       targetHostId: POOL_HOST_ID,
     });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS - 10_000);
+    });
+    await waitFor(() => expect(spy.sessions).toHaveLength(4), {
+      timeout: 500,
+    });
+    const fresh = spy.sessions.at(3);
+    assertTestFixture(fresh, "expected the restarted candidate");
+    expect(fresh).not.toBe(stalled);
+    expect(read().presentation).toMatchObject({
+      kind: "ready",
+      targetHostId: POOL_HOST_ID,
+    });
     expect(registry.peek(EPIC_ID)).toBe(poolHandle);
 
-    const returned = waitForRegistryState(
-      registry,
-      () => registry.peek(EPIC_ID) !== poolHandle,
-    );
-    openLanes(stalled, "return-relay-early-epoch");
+    openLanes(fresh, "return-relay-early-epoch");
     expect(read().presentation.kind).toBe("ready");
-    deliverTaskSnapshot(stalled, "return-relay-early-epoch", "Return task");
-    await returned;
+    deliverTaskSnapshot(fresh, "return-relay-early-epoch", "Return task");
+    await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBe(poolHandle));
     expect(read().sessionHostId).toBe("host-a");
   });
 

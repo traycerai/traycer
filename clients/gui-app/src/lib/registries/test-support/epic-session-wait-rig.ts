@@ -316,6 +316,8 @@ export interface WaitRig {
   openCandidateAndWait(sessionIndex: number): Promise<WaitRigComputer>;
   /** The pool's runtime dies. */
   poolDies(): void;
+  /** Reopens a pool document lane with its current document and waits for it. */
+  poolDocumentComesBack(artifactId: string): Promise<void>;
   /** The computer's records now have a document made on the pool. */
   computerLearnsRecord(
     computer: WaitRigComputer,
@@ -1435,6 +1437,18 @@ async function openWaitRigForHostClientKind(
         await Promise.resolve();
       });
       await flush();
+    },
+    poolDocumentComesBack: async (artifactId) => {
+      const d = document(artifactId);
+      const lane = poolLaneOf(artifactId);
+      const worker = spy.workers.at(1);
+      assertTestFixture(worker, "expected the pool worker");
+      await act(async () => {
+        lane.callbacks.onConnectionStatus("open", null, null, null);
+        deliverPoolDoc(lane, d);
+        await Promise.resolve();
+      });
+      await waitForWorkerOutcome(Promise.resolve(), worker);
     },
     poolConnectionReturnsAt: async (
       artifactId,

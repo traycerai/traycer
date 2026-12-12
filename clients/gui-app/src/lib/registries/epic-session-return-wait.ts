@@ -726,9 +726,10 @@ export function createEpicSessionReturnWait({
    * document's connection to it reconnects.
    */
   function stepWhilePoolAway(involved: readonly string[]): boolean {
-    // The pool-away budget preserves delivery custody; it cannot establish
-    // that the target transport is live at the moment of the move.
-    if (!computerConnected()) {
+    // Local automatic returns only: the pool-away budget preserves delivery
+    // custody; it cannot establish that the target transport is live at the
+    // moment of the move. Remote and manual returns keep their own guards.
+    if (poolAwayState !== undefined && !computerConnected()) {
       blocker = "target-transport";
       sendAgain("the computer's connection is away");
       return false;

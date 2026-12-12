@@ -1,0 +1,111 @@
+/** Pool-side flaps cannot extend a stalled target's progress budget. */
+import { describe, expect, it, vi } from "vitest";
+import { act } from "@testing-library/react";
+import {
+  useWaitRigHooks,
+  type WaitRig,
+} from "@/lib/registries/test-support/epic-session-wait-rig";
+import {
+  openAllOnPoolWithLocalHostClient,
+  setTaskLanes,
+} from "@/lib/registries/test-support/epic-session-wait-rig-more";
+import { appLogger } from "@/lib/logger";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+
+const POOL_SESSION = 1;
+
+const advance = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+
+function setPoolDocumentStatus(
+  rig: WaitRig,
+  artifactId: string,
+  status: "reconnecting" | "open",
+): void {
+  const lane = rig.poolLaneOf(artifactId);
+  act(() => {
+    lane.callbacks.onConnectionStatus(status, null, null, null);
+  });
+}
+
+describe("automatic return progress deadlines", () => {
+  useWaitRigHooks();
+
+  it("keeps the target's 90 second deadline across repeated pool reconnects", async () => {
+    vi.useFakeTimers();
+    const info = vi.spyOn(appLogger, "info");
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-pool-flaps-keep-target-deadline",
+      2,
+    );
+    const [progressed, behind] = rig.documents.map(
+      (document) => document.artifactId,
+    );
+    for (const artifactId of [progressed, behind]) {
+      rig.insert(artifactId, " w01");
+      await rig.waitForPoolUpdates(artifactId, 1);
+      expect(rig.poolTakes(artifactId)).toBe(1);
+    }
+
+    const candidate = await rig.beginReturnAndWait({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    for (const artifactId of [progressed, behind])
+      await rig.computerSeedsAndWait(candidate, artifactId);
+    for (const artifactId of [progressed, behind])
+      await rig.poolAnswersAndWait(artifactId);
+    await rig.computerTakesPoolSaveAndWait(candidate, progressed);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(info).toHaveBeenCalledWith(
+      "[epic-return] waiting",
+      expect.objectContaining({
+        epic: rig.epicId,
+        blocker: "target-position",
+      }),
+    );
+
+    await advance(85_000);
+    info.mockClear();
+    setPoolDocumentStatus(rig, behind, "reconnecting");
+    setTaskLanes(rig, POOL_SESSION, "reconnecting");
+    await advance(0);
+    expect(info).toHaveBeenCalledWith(
+      "[epic-return] waiting",
+      expect.objectContaining({ epic: rig.epicId, blocker: "pool-away" }),
+    );
+    await advance(2_000);
+    info.mockClear();
+    await rig.poolDocumentComesBack(behind);
+    setTaskLanes(rig, POOL_SESSION, "open");
+    await advance(0);
+    expect(info).toHaveBeenCalledWith(
+      "[epic-return] waiting",
+      expect.objectContaining({
+        epic: rig.epicId,
+        blocker: "target-position",
+      }),
+    );
+    await advance(1_000);
+    info.mockClear();
+    setPoolDocumentStatus(rig, behind, "reconnecting");
+    setTaskLanes(rig, POOL_SESSION, "reconnecting");
+    await advance(0);
+    await advance(1_000);
+    info.mockClear();
+    await rig.poolDocumentComesBack(behind);
+    setTaskLanes(rig, POOL_SESSION, "open");
+    await advance(0);
+
+    await advance(999);
+    expect(rig.spy.sessions).toHaveLength(3);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    await advance(1);
+    await advance(0);
+    expect(rig.spy.sessions).toHaveLength(4);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+  });
+});

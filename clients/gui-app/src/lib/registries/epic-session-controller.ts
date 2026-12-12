@@ -491,7 +491,14 @@ interface AutomaticReturn {
   readonly outgoing: OpenEpicStoreHandle;
   readonly targetHostId: string;
   readonly poolAway: ReturnPoolAway;
+  /** The ladder rung; it outlives selection flaps and blocker changes. */
   attempts: number;
+  /** The attempt's absolute snapshot deadline starts here. */
+  attemptStartedAt: number;
+  /** Only the candidate's own progress advances this. */
+  lastProgressAt: number;
+  /** A retry was scheduled: the next candidate starts a new attempt. */
+  freshAttempt: boolean;
 }
 
 interface ControllerEntry {
@@ -1886,7 +1893,18 @@ function createEpicSessionController(): EpicSessionController {
     entry.backoffScopeKey = scopeKey;
     if (previous !== null && previous !== scopeKey) {
       entry.backoff.cancel();
-      clearAutomaticReturn(entry);
+      // A move to the pool and back to the same computer keeps the return's
+      // ladder and deadlines; the task going home or another computer ends it.
+      const automatic = entry.automaticReturn;
+      const sameOwner =
+        previous.split(KEY_SEPARATOR).slice(0, 2).join(KEY_SEPARATOR) ===
+        scopeKey.split(KEY_SEPARATOR).slice(0, 2).join(KEY_SEPARATOR);
+      const keeps =
+        automatic !== null &&
+        sameOwner &&
+        (inputs.targetHostId === POOL_HOST_ID ||
+          inputs.targetHostId === automatic.targetHostId);
+      if (!keeps) clearAutomaticReturn(entry);
     }
   }
 
@@ -2643,9 +2661,23 @@ function createEpicSessionController(): EpicSessionController {
       targetHostId,
       poolAway: createReturnPoolAway(),
       attempts: 0,
+      attemptStartedAt: Date.now(),
+      lastProgressAt: Date.now(),
+      freshAttempt: false,
     };
     entry.automaticReturn = next;
     return next;
+  }
+
+  /** A flap continues the record's attempt; only a retry starts a new one. */
+  function beginAutomaticAttempt(automatic: AutomaticReturn | null): number {
+    if (automatic === null) return Date.now();
+    if (automatic.freshAttempt) {
+      automatic.freshAttempt = false;
+      automatic.attemptStartedAt = Date.now();
+      automatic.lastProgressAt = automatic.attemptStartedAt;
+    }
+    return automatic.attemptStartedAt;
   }
 
   function scheduleAutomaticReturnRetry(
@@ -2659,6 +2691,7 @@ function createEpicSessionController(): EpicSessionController {
       [0, 5_000, 15_000, 30_000][Math.min(automatic.attempts, 3)] ?? 30_000;
     const delayMs = rung;
     automatic.attempts += 1;
+    automatic.freshAttempt = true;
     appLogger.info("[epic-return] retrying", {
       epic: entry.epicId,
       attempt,
@@ -2797,7 +2830,7 @@ function createEpicSessionController(): EpicSessionController {
     let lostReturnTimer: number | null = null;
     let cancelAutomaticRetry: (() => void) | null = null;
     let returnStallTimer: number | null = null;
-    const returnStartedAt = Date.now();
+    const returnStartedAt = beginAutomaticAttempt(automatic);
     const returnAttempt = automatic === null ? 0 : automatic.attempts + 1;
     let returnBlocker: ReturnWaitBlocker | "snapshot" | "handoff" = "snapshot";
     let loggedBlocker: ReturnWaitBlocker | "snapshot" | "handoff" | null = null;
@@ -2873,7 +2906,11 @@ function createEpicSessionController(): EpicSessionController {
       return progress;
     }
 
-    function armReturnStall(progress: boolean, snapshotLoaded: boolean): void {
+    function armReturnStall(
+      automaticReturn: AutomaticReturn,
+      progress: boolean,
+      snapshotLoaded: boolean,
+    ): void {
       const targetBlocked =
         returnBlocker === "snapshot" ||
         returnBlocker === "target-transport" ||
@@ -2908,12 +2945,14 @@ function createEpicSessionController(): EpicSessionController {
           });
           beginReturnAgain("stalled");
         },
-        snapshotLoaded
-          ? 90_000
-          : Math.max(
-              0,
-              returnStartedAt + ESTABLISHING_DEADLINE_MS - Date.now(),
-            ),
+        // Measured from the record, so a pool-side blocker change that
+        // paused the timer never grants the candidate a fresh budget.
+        Math.max(
+          0,
+          (snapshotLoaded
+            ? automaticReturn.lastProgressAt + 90_000
+            : returnStartedAt + ESTABLISHING_DEADLINE_MS) - Date.now(),
+        ),
       );
     }
 
@@ -2923,6 +2962,7 @@ function createEpicSessionController(): EpicSessionController {
       const state = nextHandle.store.getState();
       const inspection = returnWait.inspect();
       const progress = candidateProgress(inspection);
+      if (progress) automatic.lastProgressAt = Date.now();
       if (leavesChainBodyBehind()) returnBlocker = "too-old";
       else if (!state.snapshotLoaded) returnBlocker = "snapshot";
       else returnBlocker = inspection.blocker;
@@ -2939,7 +2979,7 @@ function createEpicSessionController(): EpicSessionController {
           poolAwayMs: inspection.poolAwayMs,
         });
       }
-      armReturnStall(progress, state.snapshotLoaded);
+      armReturnStall(automatic, progress, state.snapshotLoaded);
     }
 
     function beginReturnHandoff(): void {
