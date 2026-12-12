@@ -23,12 +23,12 @@ export interface BotDeleteBlock {
  * surface sends it: no bot is deleted while another bot sits anywhere under
  * it, and none when no other bot of the task would be left. A survivor is
  * active and settled, not a provisional stand-in, not among `ids` and not
- * being deleted elsewhere (`deletingBotIds`).
+ * being deleted or archived elsewhere (`leavingBotIds`).
  */
 export function botDeleteBlock(
   state: OpenEpicState,
   ids: readonly string[],
-  deletingBotIds: ReadonlySet<string>,
+  leavingBotIds: ReadonlySet<string>,
 ): BotDeleteBlock | null {
   const census = taskChatCensus(state);
   const isBot = (id: string): boolean => isBotIn(state, census, id);
@@ -39,7 +39,7 @@ export function botDeleteBlock(
       return { botId, reason: "nested-bot" };
     }
   }
-  return keepsBot(state, ids, deletingBotIds)
+  return keepsBot(state, ids, leavingBotIds)
     ? null
     : { botId: doomedBots[0], reason: "last" };
 }
@@ -47,13 +47,14 @@ export function botDeleteBlock(
 /**
  * Whether the task keeps a bot when `goneIds` go: another bot that is
  * active and settled, not a stand-in for a record still to come (provisional,
- * or a creation not landed yet), not among `goneIds` and not being deleted
- * (`deletingBotIds`). Archive and every delete ask this one question.
+ * or a creation not landed yet), not among `goneIds` and not leaving
+ * by a delete or an archive (`leavingBotIds`). Archive and every delete ask
+ * this one question.
  */
 export function keepsBot(
   state: OpenEpicState,
   goneIds: readonly string[],
-  deletingBotIds: ReadonlySet<string>,
+  leavingBotIds: ReadonlySet<string>,
 ): boolean {
   const census = taskChatCensus(state);
   const gone = new Set(goneIds);
@@ -64,7 +65,7 @@ export function keepsBot(
   return botsForPane(records, census).some(
     (bot) =>
       !gone.has(bot.id) &&
-      !deletingBotIds.has(bot.id) &&
+      !leavingBotIds.has(bot.id) &&
       !pending.has(bot.id) &&
       !isProvisionalRecordRow(state, bot.id),
   );

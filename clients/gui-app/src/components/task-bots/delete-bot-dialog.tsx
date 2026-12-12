@@ -11,10 +11,12 @@ import { displayTitle } from "@/lib/display-title";
 import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { botDeletePlan } from "@/lib/task-bots/bot-delete-guard";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
-  beginBotDelete,
-  endBotDelete,
-} from "@/stores/task-bots/bot-delete-store";
+  beginBotLeaving,
+  endBotLeaving,
+  endBotLeavingWhenShown,
+} from "@/stores/task-bots/bot-leaving-store";
 
 /**
  * Delete bot's confirm: the bot, its threads and the workers started under
@@ -35,23 +37,38 @@ export function DeleteBotDialog(props: {
   const offer = useBotDeleteOffer(epicId, bot);
   const blockedReason = useAgentSubtreeDeleteBlocker(offer.ids);
   const deletion = useEpicDeleteAgentSubtree();
+  const handle = useOpenEpicHandle();
   const error = deletion.mutation.error;
   const shownError =
     error === null
       ? null
       : (reportedSaveFailure(error, error.message)?.message ?? null);
   const confirm = (): void => {
-    if (!beginBotDelete(epicId, bot.id)) return;
+    if (!beginBotLeaving(epicId, bot.id, "delete")) return;
     const confirmed = offer.ids;
     settleDetachedEpicMutation(
       deletion
         .deleteSubtree(bot.id, confirmed, recheckBotDelete(bot.id, confirmed))
-        .then((deleted) => {
-          if (deleted) props.onDeleted();
-        })
-        .finally(() => {
-          endBotDelete(epicId, bot.id);
-        }),
+        .then(
+          (deleted) => {
+            if (!deleted) {
+              endBotLeaving(epicId, bot.id);
+              return;
+            }
+            // Still leaving until the task no longer lists it.
+            endBotLeavingWhenShown(
+              epicId,
+              bot.id,
+              handle.store,
+              (state) => !Object.hasOwn(state.chats.byId, bot.id),
+            );
+            props.onDeleted();
+          },
+          (error: unknown) => {
+            endBotLeaving(epicId, bot.id);
+            throw error;
+          },
+        ),
       "bot settings",
       "delete bot",
     );

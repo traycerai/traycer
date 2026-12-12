@@ -16,7 +16,7 @@ import {
   botDeleteBlock,
   describeBotDeleteBlock,
 } from "@/lib/task-bots/bot-delete-guard";
-import { deletingBotIds } from "@/stores/task-bots/bot-delete-store";
+import { leavingBotIds } from "@/stores/task-bots/bot-leaving-store";
 
 export interface AgentDeleteTarget {
   readonly id: string;
@@ -55,7 +55,7 @@ export function agentSubtreeDeleteBlockedReason(
 ): string | null {
   if (!selectNestedAgentsKnown(state))
     return "Nested agents are still loading.";
-  const bots = botDeleteBlock(state, ids, deletingBotIds(epicId));
+  const bots = botDeleteBlock(state, ids, leavingBotIds(epicId));
   if (bots !== null) return describeBotDeleteBlock(state, bots);
   const awareness = agentActivityTiers(getEpicAgentActivity(epicId));
   const fleet = readSelectionFleetSnapshot();

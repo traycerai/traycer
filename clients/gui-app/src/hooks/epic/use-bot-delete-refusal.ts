@@ -8,10 +8,10 @@ import {
 } from "@/lib/task-bots/bot-delete-guard";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
-  deletingBotIdsOf,
-  isBotDeleting,
-  useBotDeleteStore,
-} from "@/stores/task-bots/bot-delete-store";
+  leavingBotIdsOf,
+  botLeavingIn,
+  useBotLeavingStore,
+} from "@/stores/task-bots/bot-leaving-store";
 
 /**
  * Why a delete of the chat `chatId` alone would take a bot the task cannot
@@ -22,12 +22,12 @@ export function useBotRowDeleteReason(
   taskId: string,
   chatId: string,
 ): string | null {
-  const deleting = useBotDeleteStore((state) => state.deleting);
+  const leaving = useBotLeavingStore((state) => state.leaving);
   return useEpicStore((state) => {
     const block = botDeleteBlock(
       state,
       [chatId],
-      deletingBotIdsOf(deleting, taskId),
+      leavingBotIdsOf(leaving, taskId),
     );
     return block === null ? null : botDeleteBlockReason(block);
   });
@@ -36,12 +36,12 @@ export function useBotRowDeleteReason(
 /**
  * Whether the bot is the task's last: no other bot would be left were it
  * archived or deleted, by the one rule every delete keeps ({@link keepsBot}),
- * so a bot whose delete is running elsewhere does not count.
+ * so a bot that is being deleted or archived does not count.
  */
 export function useIsLastBot(taskId: string, botId: string): boolean {
-  const deleting = useBotDeleteStore((state) => state.deleting);
+  const leaving = useBotLeavingStore((state) => state.leaving);
   return useEpicStore(
-    (state) => !keepsBot(state, [botId], deletingBotIdsOf(deleting, taskId)),
+    (state) => !keepsBot(state, [botId], leavingBotIdsOf(leaving, taskId)),
   );
 }
 
@@ -58,24 +58,28 @@ export interface BotDeleteOffer {
  * Only the owner deletes a bot, and only when every chat it would take is
  * theirs and plainly the bot's own: the host refuses another person's chat,
  * and the delete goes one chat at a time, so a refusal there would stop it
- * with part of the bot already gone. One delete of a bot runs at a time.
+ * with part of the bot already gone. A bot leaves one way at a time.
  */
 export function useBotDeleteOffer(
   taskId: string,
   bot: ChatProjection,
 ): BotDeleteOffer {
-  const deleting = useBotDeleteStore((state) => state.deleting);
+  const leaving = useBotLeavingStore((state) => state.leaving);
   const offer = useEpicStore(
     useShallow((state) => {
       const plan = botDeletePlan(state, bot.id);
       const block = botDeleteBlock(
         state,
         plan.ids,
-        deletingBotIdsOf(deleting, taskId),
+        leavingBotIdsOf(leaving, taskId),
       );
+      const leavingNow = botLeavingIn(leaving, taskId, bot.id);
       let refusal: string | null = null;
-      if (isBotDeleting({ deleting }, taskId, bot.id)) {
-        refusal = "It is being deleted.";
+      if (leavingNow !== null) {
+        refusal =
+          leavingNow === "delete"
+            ? "It is being deleted."
+            : "It is being archived.";
       } else if (block !== null) {
         refusal = botDeleteBlockReason(block);
       } else if (!bot.ownedByViewer) {

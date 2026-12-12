@@ -121,10 +121,10 @@ import {
   describeBotDeleteBlock,
 } from "@/lib/task-bots/bot-delete-guard";
 import {
-  deletingBotIds,
-  deletingBotIdsOf,
-  useBotDeleteStore,
-} from "@/stores/task-bots/bot-delete-store";
+  leavingBotIds,
+  leavingBotIdsOf,
+  useBotLeavingStore,
+} from "@/stores/task-bots/bot-leaving-store";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { ArtifactsPanelSkeleton } from "@/components/epic-canvas/skeletons/artifacts-panel-skeleton";
@@ -1737,13 +1737,13 @@ function SidebarBulkDeleteController(props: {
           }),
     [pendingDeleteIds, recordById, tree],
   );
-  const botDeleting = useBotDeleteStore((state) => state.deleting);
+  const botLeaving = useBotLeavingStore((state) => state.leaving);
   const botBlockedReason = useEpicStore((state) => {
     if (pendingBulkDeleteIds === null) return null;
     const block = botDeleteBlock(
       state,
       pendingBulkDeleteIds,
-      deletingBotIdsOf(botDeleting, props.epicId),
+      leavingBotIdsOf(botLeaving, props.epicId),
     );
     return block === null ? null : describeBotDeleteBlock(state, block);
   });
@@ -1785,7 +1785,7 @@ function SidebarBulkDeleteController(props: {
       botDeleteBlock(
         epicHandle.store.getState(),
         deleteIds,
-        deletingBotIds(props.epicId),
+        leavingBotIds(props.epicId),
       ) !== null
     ) {
       return;

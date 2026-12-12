@@ -71,7 +71,7 @@ import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutati
 import { useChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { useBotRowDeleteReason } from "@/hooks/epic/use-bot-delete-refusal";
 import { botDeleteBlock } from "@/lib/task-bots/bot-delete-guard";
-import { deletingBotIds } from "@/stores/task-bots/bot-delete-store";
+import { leavingBotIds } from "@/stores/task-bots/bot-leaving-store";
 import {
   CHAT_NOT_ADOPTED_COPY,
   type ChatWriteRoute,
@@ -2370,7 +2370,7 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
     if (artifactType !== "chat") return;
     const now = epicHandle.store.getState();
     if (isProvisionalRecordRow(now, nodeId)) return;
-    if (botDeleteBlock(now, [nodeId], deletingBotIds(epicId)) !== null) return;
+    if (botDeleteBlock(now, [nodeId], leavingBotIds(epicId)) !== null) return;
     const rollback = prepareAgentDelete(nodeId);
     const deletion = deleteChat.mutateAsync({
       epicId,

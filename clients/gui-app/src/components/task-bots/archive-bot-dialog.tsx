@@ -4,7 +4,12 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { keepsBot, LAST_BOT_REASON } from "@/lib/task-bots/bot-delete-guard";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { deletingBotIds } from "@/stores/task-bots/bot-delete-store";
+import {
+  beginBotLeaving,
+  endBotLeaving,
+  endBotLeavingWhenShown,
+  leavingBotIds,
+} from "@/stores/task-bots/bot-leaving-store";
 import type { BotGroupMember } from "@/components/task-bots/task-panel/task-bots-model";
 import { useActiveBotGroup } from "@/components/task-bots/task-panel/use-task-bots";
 import { useEpicArchiveChats } from "@/hooks/epic/use-epic-chat-mutations";
@@ -79,91 +84,119 @@ export function ArchiveBotDialog(props: {
   );
   const handle = useOpenEpicHandle();
   // The task keeps another bot, by the rule every delete keeps, asked again
-  // when the archive starts and before the bot itself goes: a bot whose
-  // delete is running is not one the task keeps.
+  // when the archive starts and before the bot itself goes: a bot that is
+  // being deleted or archived is not one the task keeps.
   const keepsAnotherBot = (): boolean =>
-    keepsBot(handle.store.getState(), [bot.id], deletingBotIds(epicId));
+    keepsBot(handle.store.getState(), [bot.id], leavingBotIds(epicId));
   const recordClient = useEpicRecordMutationClient();
   const archiveChats = useEpicArchiveChats();
   const hostOf = (entry: BotGroupMember): string => entry.hostId ?? hostId;
+  // Stops what is working, then archives the workers, the threads and the
+  // bot, each step only once the one before it succeeded.
+  const archiveBotAndGroup = async (): Promise<ArchiveBotResult> => {
+    const stopped = await Promise.allSettled(
+      busy.map(async (entry) => {
+        const client = recordClient({ hostId: hostOf(entry) });
+        if (client === null) throw new Error("no client for its host");
+        await client.request("agent.stop", {
+          epicId,
+          agentId: entry.id,
+          cascade: true,
+        });
+      }),
+    );
+    const notStopped = busy.filter(
+      (_entry, index) => stopped[index].status === "rejected",
+    );
+    if (notStopped.length > 0) {
+      return failed(
+        `Couldn't stop ${notStopped.map((entry) => entry.name).join(", ")}.`,
+        botName,
+      );
+    }
+    await whenIdle(
+      epicId,
+      [self, ...threads, ...agents].map((entry) => entry.id),
+    );
+    const archived = new Set<GroupEntry>();
+    const archiveStep = async (
+      entries: ReadonlyArray<GroupEntry>,
+    ): Promise<number> => {
+      if (entries.length === 0) return 0;
+      const results = await archiveChats.mutateAsync({
+        epicId,
+        archived: true,
+        chats: entries.map((entry) => ({
+          chatId: entry.id,
+          hostId: hostOf(entry),
+          selectedRows: 1,
+          coveredRows: () => 1,
+        })),
+      });
+      let failures = 0;
+      for (const [index, entry] of entries.entries()) {
+        if (results[index].status === "fulfilled") archived.add(entry);
+        else failures += 1;
+      }
+      return failures;
+    };
+    try {
+      const agentFailures = await archiveStep(agents);
+      if (agentFailures > 0) {
+        return failed(
+          `Couldn't archive ${String(agentFailures)} of its workers.`,
+          botName,
+        );
+      }
+      const threadFailures = await archiveStep(threads);
+      if (threadFailures > 0) {
+        return failed(
+          `Couldn't archive ${String(threadFailures)} of its threads.`,
+          botName,
+        );
+      }
+      if (!keepsAnotherBot()) return lastBot(botName);
+      if ((await archiveStep([self])) > 0) {
+        return failed(`Couldn't archive ${botName}.`, botName);
+      }
+      return { kind: "archived" };
+    } finally {
+      closeChatTiles(
+        epicId,
+        [...archived].map((entry) => ({
+          id: entry.id,
+          hostId: hostOf(entry),
+        })),
+      );
+    }
+  };
   const archive = useMutation<ArchiveBotResult>({
     mutationKey: epicMutationKeys.removeBot(),
     mutationFn: async () => {
       if (!keepsAnotherBot()) return lastBot(botName);
-      const stopped = await Promise.allSettled(
-        busy.map(async (entry) => {
-          const client = recordClient({ hostId: hostOf(entry) });
-          if (client === null) throw new Error("no client for its host");
-          await client.request("agent.stop", {
-            epicId,
-            agentId: entry.id,
-            cascade: true,
-          });
-        }),
-      );
-      const notStopped = busy.filter(
-        (_entry, index) => stopped[index].status === "rejected",
-      );
-      if (notStopped.length > 0) {
-        return failed(
-          `Couldn't stop ${notStopped.map((entry) => entry.name).join(", ")}.`,
-          botName,
-        );
+      // This bot is leaving from here on, so no other bot counts on it.
+      if (!beginBotLeaving(epicId, bot.id, "archive")) {
+        return {
+          kind: "failed",
+          reason: `${botName} is already being deleted or archived.`,
+        };
       }
-      await whenIdle(
-        epicId,
-        [self, ...threads, ...agents].map((entry) => entry.id),
-      );
-      const archived = new Set<GroupEntry>();
-      const archiveStep = async (
-        entries: ReadonlyArray<GroupEntry>,
-      ): Promise<number> => {
-        if (entries.length === 0) return 0;
-        const results = await archiveChats.mutateAsync({
-          epicId,
-          archived: true,
-          chats: entries.map((entry) => ({
-            chatId: entry.id,
-            hostId: hostOf(entry),
-            selectedRows: 1,
-            coveredRows: () => 1,
-          })),
-        });
-        let failures = 0;
-        for (const [index, entry] of entries.entries()) {
-          if (results[index].status === "fulfilled") archived.add(entry);
-          else failures += 1;
-        }
-        return failures;
-      };
+      let result: ArchiveBotResult | null = null;
       try {
-        const agentFailures = await archiveStep(agents);
-        if (agentFailures > 0) {
-          return failed(
-            `Couldn't archive ${String(agentFailures)} of its workers.`,
-            botName,
-          );
-        }
-        const threadFailures = await archiveStep(threads);
-        if (threadFailures > 0) {
-          return failed(
-            `Couldn't archive ${String(threadFailures)} of its threads.`,
-            botName,
-          );
-        }
-        if (!keepsAnotherBot()) return lastBot(botName);
-        if ((await archiveStep([self])) > 0) {
-          return failed(`Couldn't archive ${botName}.`, botName);
-        }
-        return { kind: "archived" };
+        result = await archiveBotAndGroup();
+        return result;
       } finally {
-        closeChatTiles(
-          epicId,
-          [...archived].map((entry) => ({
-            id: entry.id,
-            hostId: hostOf(entry),
-          })),
-        );
+        // Only an archived result archived the bot itself.
+        if (result?.kind === "archived") {
+          // Still leaving until the task shows it archived, or gone.
+          endBotLeavingWhenShown(epicId, bot.id, handle.store, (state) =>
+            Object.hasOwn(state.chats.byId, bot.id)
+              ? state.chats.byId[bot.id].archivedAt !== null
+              : true,
+          );
+        } else {
+          endBotLeaving(epicId, bot.id);
+        }
       }
     },
     onSuccess: (result) => {
