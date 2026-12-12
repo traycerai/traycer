@@ -32,7 +32,12 @@ import {
 } from "@traycer-clients/shared/host-client/host-directory";
 import { signInRecoveryForStream } from "@/lib/host/stream-presents-sign-in";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { useAuthService, useHostClient } from "@/lib/host";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { readHostOlderThanDataRefusalVersion } from "@/lib/chats/host-older-than-data-refusals";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -757,13 +762,41 @@ export function retryUnresolvedChatOwnerProbe(
     return;
   }
   const state = handle.store.getState();
+  const verdict = ownerStreamVerdict(state, expectedOwnerUserId);
   if (
-    ownerStreamVerdict(state, expectedOwnerUserId) !== "unproven" ||
+    (verdict !== "unproven" && !canRetryRefusalOnNewBuild(handle, verdict)) ||
+    !ownerReadAllowed(handle, getOpenEpicRegistry().peek(handle.epicId)) ||
     !canRestartOwnerRead(state)
   ) {
     return;
   }
   state.retryKeepingTranscript();
+}
+
+function canRetryRefusalOnNewBuild(
+  handle: ChatSessionStoreHandle,
+  verdict: OwnerStreamVerdict,
+): boolean {
+  if (typeof verdict !== "object") return false;
+  const refusedVersion = readHostOlderThanDataRefusalVersion(verdict);
+  const currentVersion = handle.readServingHostVersion?.() ?? null;
+  return (
+    refusedVersion !== undefined &&
+    currentVersion !== null &&
+    currentVersion !== refusedVersion
+  );
+}
+
+function ownerReadAllowed(
+  handle: ChatSessionStoreHandle,
+  epic: OpenEpicStoreHandle | null,
+): boolean {
+  return (
+    !isEpicParked(handle.epicId) &&
+    (epic?.epicId !== handle.epicId ||
+      readChatPowers(epic, handle.chatId, handle.servingHostId ?? null) !==
+        "set-aside")
+  );
 }
 
 function canRestartOwnerRead(state: ChatSessionState): boolean {
@@ -800,31 +833,16 @@ export function useOwnerProbeStoreRefusal(input: {
   readonly verdict: OwnerStreamVerdict;
   readonly observing: boolean;
   readonly clearOnSnapshot: boolean;
-}): void {
+}): (() => void) | null {
   const { hostId, epicId, hostVersion, handle, verdict, observing } = input;
   const epic = useMaybeOpenEpicHandle();
-  const retry = useCallback(() => {
-    if (
-      handle === null ||
-      isEpicParked(epicId) ||
-      (epic?.epicId === epicId &&
-        readChatPowers(epic, handle.chatId, hostId) === "set-aside")
-    ) {
-      return;
-    }
+  const retry = useCallback((): boolean => {
+    if (handle === null || !ownerReadAllowed(handle, epic)) return false;
     const state = handle.store.getState();
-    if (state.fatalClose === verdict && canRestartOwnerRead(state)) {
-      try {
-        state.retryKeepingTranscript();
-      } catch (cause) {
-        appLogger.error(
-          "[chat] Owner retry after upgrade failed",
-          { hostId, epicId },
-          cause,
-        );
-      }
-    }
-  }, [epic, epicId, handle, hostId, verdict]);
+    if (state.fatalClose !== verdict || !canRestartOwnerRead(state))
+      return false;
+    return state.retryKeepingTranscript() === true;
+  }, [epic, handle, verdict]);
   useRecordHostOlderThanDataRefusal({
     hostId,
     epicId,
@@ -834,6 +852,31 @@ export function useOwnerProbeStoreRefusal(input: {
     isLiveSession: observing && handle !== null,
     retry,
   });
+  if (
+    !observing ||
+    handle === null ||
+    !canRetryRefusalOnNewBuild(handle, verdict)
+  ) {
+    return null;
+  }
+  // The automatic reopen may have failed before a stream was created. A
+  // click may retry only that close, still owned by the signed-in viewer.
+  return () => {
+    if (
+      useAuthStore.getState().profile?.userId !== handle.userId ||
+      !canRetryRefusalOnNewBuild(handle, verdict)
+    )
+      return;
+    try {
+      retry();
+    } catch (cause) {
+      appLogger.error(
+        "[chat] Could not reopen the upgraded computer's chat",
+        { hostId, epicId },
+        cause,
+      );
+    }
+  };
 }
 
 type ChatRoutePhase = "initial" | "pool" | "owner";
@@ -1045,6 +1088,7 @@ function usePrimaryChatSessionBinding(
 
 interface ChatSessionRuntime {
   readonly authServiceRef: RefObject<AuthService>;
+  readonly hostClientRef: RefObject<HostClient<HostRpcRegistry>>;
   readonly userId: string | null;
   readonly openTransport: (
     hostId: string,
@@ -1061,6 +1105,7 @@ function useChatSessionRuntime(): ChatSessionRuntime {
   // opener wires the shared "durable stream = auth + wake" recovery; the returned
   // handle's `close()` tears it all down when the session disposes.
   const globalClient = useHostClient();
+  const hostClientRef = useRef(globalClient);
   const authService = useAuthService();
   const authServiceRef = useRef(authService);
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
@@ -1069,9 +1114,11 @@ function useChatSessionRuntime(): ChatSessionRuntime {
   const requestContextUserId = useRequestContextUserId(globalClient);
   useEffect(() => {
     authServiceRef.current = authService;
-  }, [authService]);
+    hostClientRef.current = globalClient;
+  }, [authService, globalClient]);
   return {
     authServiceRef,
+    hostClientRef,
     userId,
     openTransport,
     queryClient,
@@ -1159,6 +1206,7 @@ function useChatSessionBinding(
   const { servingHostId, hostEntry, settled, expectedRestart } = peer;
   const {
     authServiceRef,
+    hostClientRef,
     userId,
     openTransport,
     queryClient,
@@ -1420,6 +1468,15 @@ function useChatSessionBinding(
             chatId: factoryChatId,
             userId,
             servingHostId,
+            readServingHostVersion: () => {
+              const entry =
+                readHostDirectoryEntry(servingHostId) ??
+                resolveNamedHostClient(
+                  { hostClient: hostClientRef.current },
+                  servingHostId,
+                )?.getActiveHost();
+              return entry?.version ?? null;
+            },
             environment: createRendererRuntimeEnvironment(),
             streamClientFactory: factory,
             streamFlushCoordinator: STREAM_FLUSH_COORDINATOR,
@@ -1550,6 +1607,7 @@ function useChatSessionBinding(
     enabled,
     openTransport,
     authServiceRef,
+    hostClientRef,
     queryClient,
     fatalCloseNotification,
     backgroundRecovery,

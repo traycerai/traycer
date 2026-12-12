@@ -394,6 +394,9 @@ function remoteTarget(publicKey: string): RemoteHostDirectoryEntry {
 function buildGlobalClient(): HostClient<HostRpcRegistry> {
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
+    // A warm owner still reads its directory row after the tile unmounts.
+    findHostById: (hostId) =>
+      hostEntryRef.value?.hostId === hostId ? hostEntryRef.value : null,
     invalidator: { invalidateHostScope: () => undefined },
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,

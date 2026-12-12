@@ -18924,6 +18924,58 @@ describe("<ChatTile />", () => {
       ).toBe(true);
     });
 
+    it("keeps a refused build blocked during a transcript-preserving retry until a new baseline lands", async () => {
+      resetHostOlderThanDataRefusalsForTests();
+      await mountHiddenStreamingTile();
+      const handle = __getChatSessionRegistryForTests().peek(
+        EPIC_ID,
+        CHAT_ARTIFACT.id,
+        HOST_ID,
+      );
+      if (handle === null) throw new Error("expected live chat");
+      const refused = () =>
+        hostRefusesEpicStore({
+          hostId: HOST_ID,
+          epicId: EPIC_ID,
+          hostVersion: null,
+        });
+      act(() => {
+        chatHarness.callbacks().onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: HOST_OLDER_THAN_DATA_FATAL_CODE,
+              reason: "The host is older than the data",
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+      });
+      expect(refused()).toBe(true);
+      chatHarness.installDeferred();
+      act(() => {
+        handle.store.getState().retryKeepingTranscript();
+        chatHarness.callbacks().onConnectionStatus("open", null, null, null);
+      });
+      expect(handle.store.getState().snapshotLoaded).toBe(true);
+      expect(handle.store.getState().fatalClose).toBeNull();
+      expect(refused()).toBe(true);
+      act(() => {
+        emitChatSnapshot(
+          chatHarness.callbacks(),
+          "owner",
+          [],
+          SESSION_SETTINGS,
+        );
+      });
+      expect(refused()).toBe(false);
+    });
+
     it("B6 - an accepted inline edit ends while hidden, releasing the epic's park veto", async () => {
       // The message's Edit is in the transcript's Detailed view.
       setCourierDetailedView(CHAT_ARTIFACT.id, true);

@@ -10,9 +10,11 @@ import {
   clearHostOlderThanDataRefusal,
   hostOlderThanDataRefusalKey,
   hostRefusesEpicStore,
+  readHostOlderThanDataRefusalVersion,
   recordHostOlderThanDataRefusal,
   subscribeHostOlderThanDataRefusal,
 } from "@/lib/chats/host-older-than-data-refusals";
+import { appLogger } from "@/lib/logger";
 
 /**
  * Whether `hostId`, as the build the directory currently reports, is known to
@@ -98,28 +100,44 @@ function observeRefusal(input: {
   readonly hostId: string;
   readonly epicId: string;
   readonly hostVersion: string | null;
-  readonly retry: () => void;
+  readonly retry: () => boolean | void;
 }): void {
   const { fatalClose, hostId, epicId, hostVersion, retry } = input;
   const key = hostOlderThanDataRefusalKey(hostId, epicId);
   const scopes =
     observedRefusals.get(fatalClose) ?? new Map<string, Set<string | null>>();
-  const versions = scopes.get(key);
+  let versions = scopes.get(key);
   if (versions === undefined) {
-    scopes.set(key, new Set([hostVersion]));
+    const refusedVersion = readHostOlderThanDataRefusalVersion(fatalClose);
+    versions = new Set([
+      refusedVersion === undefined ? hostVersion : refusedVersion,
+    ]);
+    scopes.set(key, versions);
     observedRefusals.set(fatalClose, scopes);
-    recordHostOlderThanDataRefusal({
-      hostId,
-      epicId,
-      hostVersion,
-      now: Date.now(),
-    });
-    return;
+    if (refusedVersion === undefined) {
+      recordHostOlderThanDataRefusal({
+        hostId,
+        epicId,
+        hostVersion,
+        now: Date.now(),
+      });
+    }
   }
   if (versions.has(hostVersion)) return;
   // Claim the build before retrying. More than one surface can see this close.
   versions.add(hostVersion);
-  retry();
+  let started = false;
+  try {
+    started = retry() !== false;
+  } catch (cause) {
+    appLogger.error(
+      "[chat] Owner retry after upgrade failed",
+      { hostId, epicId },
+      cause,
+    );
+  } finally {
+    if (!started) versions.delete(hostVersion);
+  }
 }
 
 /**
@@ -175,7 +193,7 @@ export function useRecordHostOlderThanDataRefusal(input: {
    * host moves while a refusal close is showing - see the effect for why the
    * client asks the host again instead of guessing what the move meant.
    */
-  readonly retry: () => void;
+  readonly retry: () => boolean | void;
 }): void {
   const {
     hostId,

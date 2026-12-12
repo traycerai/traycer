@@ -1503,7 +1503,7 @@ function useOwnerStoreRefusal(input: {
   readonly fatalCode: string | null;
   readonly expectation: ChatOpenExpectationEntry | null;
   readonly expectedOwner: string | null;
-}): boolean {
+}) {
   const {
     activeTab,
     epicId,
@@ -1541,7 +1541,7 @@ function useOwnerStoreRefusal(input: {
   );
   // A published fallback can replace the live reader after a refusal. The
   // tab still observes the admitted owner through an in-place upgrade.
-  useOwnerProbeStoreRefusal({
+  const retryUpgradedOwner = useOwnerProbeStoreRefusal({
     hostId: activeTab.hostId,
     epicId,
     hostVersion: ownerHostEntry?.version ?? null,
@@ -1554,25 +1554,29 @@ function useOwnerStoreRefusal(input: {
     activeTab.instanceId,
     probe,
     typeof verdict === "object",
-    verdict === "unproven",
+    verdict === "snapshot",
   );
   const refusedOwnerStore =
     holdingRefusedOwner || fatalCode === "HOST_OLDER_THAN_DATA";
-  return ownerState === "ready" && (recordedRefusal || refusedOwnerStore);
+  return {
+    ownerRefusesStore:
+      ownerState === "ready" && (recordedRefusal || refusedOwnerStore),
+    retryUpgradedOwner: recordedRefusal ? null : retryUpgradedOwner,
+  };
 }
 
 function useHoldRefusedOwnerCopy(
   instanceId: string,
   probe: ChatSessionStoreHandle | null,
   refused: boolean,
-  unproven: boolean,
+  proven: boolean,
 ): boolean {
   const generation = probe?.sessionGeneration ?? null;
   // Reopening the refused stream clears its close before the owner can prove
   // a new baseline. Keep the copy through that interval on the same store.
   const holding =
     generation !== null &&
-    (refused || (unproven && holdsRefusedReader(instanceId, generation)));
+    (refused || (!proven && holdsRefusedReader(instanceId, generation)));
   useLayoutEffect(() => {
     if (generation !== null)
       recordRefusedReader(instanceId, holding ? generation : null);
@@ -1615,19 +1619,57 @@ function useCurrentOwnerProof(args: {
   return lease?.status === "ready" && snapshot;
 }
 
+function useCopyOwnerAvailable(node: PublishedChatTileRef): boolean {
+  const parked = useEpicParked(node.taskId);
+  // A chat set aside reads nothing: by its row, or by the copy's identity as
+  // the published tile beside this reads it.
+  const setAside = useSetAsideChat(node.chatId, node.ownerHostId);
+  const copySetAside = usePublishedChatSetAside(node);
+  return !parked && !setAside && !copySetAside;
+}
+
+function CopyOwnerRecovery({
+  node,
+  occurrenceId,
+  probe,
+  retry,
+}: {
+  readonly node: PublishedChatTileRef;
+  readonly occurrenceId: string;
+  readonly probe: boolean;
+  readonly retry: (() => void) | null;
+}): ReactNode {
+  if (probe)
+    return <PoolCopyOwnerProbe node={node} occurrenceId={occurrenceId} />;
+  if (retry === null) return null;
+  return <RetryUpgradedOwner node={node} retry={retry} />;
+}
+
+function RetryUpgradedOwner({
+  node,
+  retry,
+}: {
+  readonly node: PublishedChatTileRef;
+  readonly retry: () => void;
+}): ReactNode {
+  if (!useCopyOwnerAvailable(node)) return null;
+  return (
+    <div className="flex shrink-0 justify-end px-3 py-1">
+      <Button type="button" variant="outline" size="sm" onClick={retry}>
+        Retry loading chat
+      </Button>
+    </div>
+  );
+}
+
 function PoolCopyOwnerProbe(props: {
   readonly node: PublishedChatTileRef;
   readonly occurrenceId: string;
 }): ReactNode {
   const { node } = props;
   const ownerLease = useHostLease(node.ownerHostId);
-  const parked = useEpicParked(node.taskId);
-  // A chat set aside reads nothing: by its row, or by the copy's identity as
-  // the published tile beside this reads it.
-  const setAside = useSetAsideChat(node.chatId, node.ownerHostId);
-  const copySetAside = usePublishedChatSetAside(node);
   const [ownerProbeRequest, setOwnerProbeRequest] = useState(0);
-  const available = !parked && !setAside && !copySetAside;
+  const available = useCopyOwnerAvailable(node);
   const handle = useChatSessionHandle(node.chatId, node.ownerHostId, {
     enabled: ownerLease?.status === "ready" && available,
     instanceId: node.instanceId,
@@ -1855,6 +1897,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   /** Why a team sandbox's chat is catching up, shown above a substituted copy. */
   readonly catchingUp: ChatCatchingUpReason | null;
   readonly probePoolCopyOwner: boolean;
+  readonly retryUpgradedOwner: (() => void) | null;
   readonly poolProbeHandshake: PoolChatStreamHandshake | null;
   readonly poolRecoveryOwner: string | undefined;
   readonly poolCopyEpisodeId: number | null;
@@ -1976,6 +2019,7 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
     isRemoteDeleted,
     catchingUp: tabServing.catchingUp,
     ...poolCopySurface,
+    retryUpgradedOwner: scoped.retryUpgradedOwner,
     ...(poolCopy.identityMismatch
       ? { poolProbeHandshake: null, probePoolCopyOwner: false }
       : {}),
@@ -2027,7 +2071,7 @@ function useFallbackIdentity(
     activeTab,
     expectedOwner,
   );
-  const ownerRefusesStore = useOwnerStoreRefusal({
+  const refusal = useOwnerStoreRefusal({
     activeTab,
     epicId,
     ownerState: ownerScope.ownerState,
@@ -2035,7 +2079,7 @@ function useFallbackIdentity(
     expectation: addressEntry,
     expectedOwner,
   });
-  const scoped = { ...ownerScope, ownerRefusesStore };
+  const scoped = { ...ownerScope, ...refusal };
   const hostUnreachable = !scoped.managed && tabServingUnreachable;
   const addressOpen = useAddressOpenEvidence({
     activeTab,
@@ -2407,6 +2451,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     isRemoteDeleted,
     catchingUp,
     probePoolCopyOwner,
+    retryUpgradedOwner,
     poolProbeHandshake,
     poolRecoveryOwner,
     poolCopyEpisodeId,
@@ -2633,12 +2678,12 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
               />
             </SubstitutedChatOccurrenceContext>
           </QualifiedPublishedCopyContext>
-          {probePoolCopyOwner ? (
-            <PoolCopyOwnerProbe
-              node={publishedFallbackRef}
-              occurrenceId={activeTab.instanceId}
-            />
-          ) : null}
+          <CopyOwnerRecovery
+            node={publishedFallbackRef}
+            occurrenceId={activeTab.instanceId}
+            probe={probePoolCopyOwner}
+            retry={retryUpgradedOwner}
+          />
         </div>
       </>
     );

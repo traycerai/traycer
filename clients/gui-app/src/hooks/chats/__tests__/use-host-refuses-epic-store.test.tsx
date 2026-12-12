@@ -218,6 +218,40 @@ describe("useRecordHostOlderThanDataRefusal", () => {
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves a newer build eligible when the first observer starts no retry", () => {
+    const fatalClose = fatalDetails(HOST_OLDER_THAN_DATA_FATAL_CODE);
+    const tryAgain = vi
+      .fn<() => boolean>(() => true)
+      .mockReturnValueOnce(false);
+    function useRefusal(): boolean {
+      useRecordHostOlderThanDataRefusal({
+        hostId: HOST_ID,
+        epicId: EPIC_ID,
+        hostVersion: directoryState.version,
+        fatalClose,
+        snapshotLoaded: false,
+        isLiveSession: true,
+        retry: tryAgain,
+      });
+      return useHostRefusesEpicStore(HOST_ID, EPIC_ID);
+    }
+
+    const first = renderHook(useRefusal);
+    expect(first.result.current).toBe(true);
+    directoryState.version = "2.0.0";
+    first.rerender();
+    expect(tryAgain).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    const second = renderHook(useRefusal);
+    expect(tryAgain).toHaveBeenCalledTimes(2);
+    expect(second.result.current).toBe(false);
+    second.unmount();
+
+    renderHook(useRefusal);
+    expect(tryAgain).toHaveBeenCalledTimes(2);
+  });
+
   it("a host version move reaches retry and never wakeTransport", async () => {
     const wakeTransport = vi.fn();
     const handle = createChatSessionStore({

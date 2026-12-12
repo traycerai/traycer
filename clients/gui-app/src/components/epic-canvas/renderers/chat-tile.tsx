@@ -2219,9 +2219,15 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   // The transcript's hidden-row rule reads its OWN session's answer, from
   // whichever handle this view renders - a published or replica handle is
   // never registered, so this is the only route that reaches it.
-  const queuePauseReasonSupport = useStore(
+  const { queuePauseReasonSupport, currentSnapshot } = useStore(
     viewHandle.store,
-    (s) => s.queuePauseReasonProtocolSupported,
+    useShallow((s) => ({
+      queuePauseReasonSupport: s.queuePauseReasonProtocolSupported,
+      currentSnapshot:
+        s.snapshotLoaded &&
+        s.connectionStatus === "open" &&
+        s.transcriptBaselineEpoch === s.connectionEpoch,
+    })),
   );
   const judgingApprovalIdList = useStore(
     viewHandle.store,
@@ -2264,7 +2270,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     epicId: view.currentEpicId,
     hostVersion,
     fatalClose: view.fatalClose,
-    snapshotLoaded: view.snapshotLoaded,
+    snapshotLoaded: currentSnapshot,
     isLiveSession: props.isLiveSession,
     servingHostId: viewHandle.servingHostId,
     retry: view.onChatRetry,

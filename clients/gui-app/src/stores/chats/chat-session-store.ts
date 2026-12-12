@@ -347,6 +347,10 @@ import type {
   WorktreeIntent,
 } from "@traycer/protocol/host/worktree-schemas";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { stampHostOlderThanDataRefusal } from "@/lib/chats/host-older-than-data-refusals";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { RestoreResultEntry } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
 import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -2328,8 +2332,8 @@ export interface ChatSessionState {
    * would hand both a redial as a side effect.
    */
   retryFromUser: () => void;
-  /** Reopen an owner proof stream while keeping its cached transcript readable. */
-  retryKeepingTranscript: () => void;
+  /** Keep the cached transcript readable and report whether a live read started. */
+  retryKeepingTranscript: () => boolean | void;
   /**
    * Stops this session's transport waiting out its backoff and re-dials now.
    *
@@ -2656,6 +2660,8 @@ export interface ChatSessionStoreOptions {
   readonly epicId: string;
   readonly chatId: string;
   readonly userId: string | null;
+  /** A live directory read, also usable while the chat has no mounted reader. */
+  readonly readServingHostVersion?: (() => string | null) | undefined;
   /**
    * Injected so this factory never touches `window`. Production passes
    * `createRendererRuntimeEnvironment()`; tests pass a fake.
@@ -2796,6 +2802,7 @@ export interface ChatSessionStoreHandle {
   readonly epicId: string;
   readonly chatId: string;
   readonly servingHostId?: string;
+  readonly readServingHostVersion?: () => string | null;
   readonly userId: string | null;
   readonly readOnlyPool?: true;
   readonly poolOwnerUserId?: string | null;
@@ -4008,6 +4015,37 @@ export function createChatSessionStoreWithNotificationDependencies(
   options: ChatSessionStoreOptions,
   notificationDependencies: ChatSessionNotificationDependencies,
 ): ChatSessionStoreHandle {
+  const servingHostId = options.servingHostId ?? options.hostId;
+  const readServingHostVersion =
+    options.readServingHostVersion ??
+    (() => readHostDirectoryEntry(servingHostId)?.version ?? null);
+  let ownerCloses: WeakMap<FatalErrorDetails, FatalErrorDetails> | null = null;
+  const recordFatalClose = ({
+    status,
+    reason,
+  }: ChatStreamStatus): FatalErrorDetails | null => {
+    if (status !== "closed" || reason?.kind !== "fatalError") return null;
+    const { details } = reason;
+    if (
+      details.code !== HOST_OLDER_THAN_DATA_FATAL_CODE ||
+      servingHostId !== options.hostId ||
+      servingHostId === POOL_HOST_ID
+    ) {
+      return details;
+    }
+    const previous = ownerCloses?.get(details);
+    if (previous !== undefined) return previous;
+    const fatalClose = { ...details };
+    (ownerCloses ??= new WeakMap()).set(details, fatalClose);
+    stampHostOlderThanDataRefusal({
+      fatalClose,
+      hostId: servingHostId,
+      epicId: options.epicId,
+      hostVersion: readServingHostVersion(),
+      now: Date.now(),
+    });
+    return fatalClose;
+  };
   // What this chat is called in the sentences the store writes ("the bot
   // closed"), read when each is written: its task's panel names it then.
   const chatNounNow = (): string =>
@@ -11468,6 +11506,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       applyStatus: (event, poolCopyRefusal) => {
         if (disposed) return;
         const { status, reason, retryCause, continuity, poolHandshake } = event;
+        const receivedFatalClose = recordFatalClose(event);
         const keepsPoolCopyRefusal =
           status === "closed" && reason?.kind !== "fatalError";
         const lostConnection =
@@ -11497,8 +11536,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // (caller teardown) keeps any prior value; any (re)connect clears it.
           const resolveFatalClose = () => {
             if (status !== "closed") return null;
-            if (reason?.kind === "fatalError") return reason.details;
-            return state.fatalClose;
+            return receivedFatalClose ?? state.fatalClose;
           };
           // The negotiated `chat.subscribe` version is stable per connection and
           // available once the handshake completes (status `open`). Capture the
@@ -11903,8 +11941,8 @@ export function createChatSessionStoreWithNotificationDependencies(
       handshake: PoolChatStreamHandshake | undefined,
       background: boolean,
       keepTranscript: boolean,
-    ): void => {
-      if (disposed) return;
+    ): boolean => {
+      if (disposed) return false;
       const prior = get();
       closeStreamClient();
       clearBufferedDeltas();
@@ -11967,7 +12005,9 @@ export function createChatSessionStoreWithNotificationDependencies(
           preSnapshotReloadStartedAt: prior.preSnapshotReloadStartedAt,
         });
         if (!(cause instanceof PoolChatHandshakeChanged)) throw cause;
+        return false;
       }
+      return true;
     };
 
     try {
@@ -14290,6 +14330,7 @@ export function createChatSessionStoreWithNotificationDependencies(
     ...(options.servingHostId === undefined
       ? {}
       : { servingHostId: options.servingHostId }),
+    readServingHostVersion,
     ...(expectedPoolOwner === null ? {} : { readOnlyPool: true }),
     userId: options.userId,
     sessionGeneration: chatSessionsBuilt,

@@ -1,3 +1,5 @@
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+
 /**
  * Which (host, epic) pairs a REACHABLE host has refused to serve because the
  * epic's chat store was written by a newer build than the one running there.
@@ -60,6 +62,25 @@ const refusalsByHostId = new Map<
   Map<string, HostOlderThanDataRefusal>
 >();
 const listenersByKey = new Map<string, Set<() => void>>();
+const refusalVersions = new WeakMap<FatalErrorDetails, string | null>();
+
+/** Capture the named owner's build while its stream is receiving the close. */
+export function stampHostOlderThanDataRefusal(input: {
+  readonly fatalClose: FatalErrorDetails;
+  readonly hostId: string;
+  readonly epicId: string;
+  readonly hostVersion: string | null;
+  readonly now: number;
+}): void {
+  refusalVersions.set(input.fatalClose, input.hostVersion);
+  recordHostOlderThanDataRefusal(input);
+}
+
+export function readHostOlderThanDataRefusalVersion(
+  fatalClose: FatalErrorDetails,
+): string | null | undefined {
+  return refusalVersions.get(fatalClose);
+}
 
 /**
  * The (host, epic) key the registry, its subscriptions and the recorder share.
