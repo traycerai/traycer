@@ -1676,6 +1676,10 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
       ref={dragRef}
       {...attributes}
       {...listeners}
+      // dnd-kit marks a row whose drag is off (always, on touch) as
+      // aria-disabled, which a screen reader reads as the row's own state;
+      // the row still opens.
+      aria-disabled={undefined}
       type="button"
       data-testid={`epic-sidebar-item-${nodeId}`}
       data-sidebar-node-id={nodeId}

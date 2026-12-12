@@ -130,7 +130,14 @@ export function SidebarReparentRowDropWrapper(props: {
     if (contextMenu === null || !fromRow(event)) return;
     clearLongPress();
     event.preventDefault();
-    openAt(event.clientX, event.clientY);
+    // Android's own long-press arrives here as a touch `contextmenu`.
+    const pointerType =
+      "pointerType" in event.nativeEvent ? event.nativeEvent.pointerType : null;
+    const byFinger = pointerType === "touch" || pointerType === "pen";
+    openAt(
+      byFinger ? trailingEdgeOf(event.currentTarget) : event.clientX,
+      event.clientY,
+    );
   };
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>): void => {
     if (
@@ -141,10 +148,11 @@ export function SidebarReparentRowDropWrapper(props: {
       return;
     }
     clearLongPress();
-    const { clientX, clientY } = event;
+    const { clientY } = event;
+    const x = trailingEdgeOf(event.currentTarget);
     longPressRef.current = window.setTimeout(() => {
       longPressRef.current = null;
-      openAt(clientX, clientY);
+      openAt(x, clientY);
     }, LONG_PRESS_MS);
   };
   const handlePointerEnd = (event: PointerEvent<HTMLDivElement>): void => {
@@ -181,4 +189,15 @@ export function SidebarReparentRowDropWrapper(props: {
         : null}
     </div>
   );
+}
+
+/**
+ * Where a finger's menu opens: the row's trailing edge, not the finger. A
+ * menu opens to the right of its point and turns to the left only where it
+ * does not fit, and from a finger in the middle of a phone's row it fits on
+ * neither side. From the trailing edge it turns left and sits over the row,
+ * under the row's "…".
+ */
+function trailingEdgeOf(row: HTMLElement): number {
+  return row.getBoundingClientRect().right;
 }

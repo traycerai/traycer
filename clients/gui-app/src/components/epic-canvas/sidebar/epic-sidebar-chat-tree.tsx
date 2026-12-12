@@ -3136,6 +3136,10 @@ function ChatRowButton(props: ChatRowButtonProps) {
       ref={dragRef}
       {...attributes}
       {...listeners}
+      // dnd-kit marks a row whose drag is off (always, on touch) as
+      // aria-disabled, which a screen reader reads as the row's own state;
+      // the row still opens.
+      aria-disabled={undefined}
       type="button"
       // Explicit, so the row's accessible name is its title plus archive state
       // rather than a concatenation of every resource chip and timestamp.
