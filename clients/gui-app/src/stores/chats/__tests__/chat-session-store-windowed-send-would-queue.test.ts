@@ -133,6 +133,7 @@ function windowedSnapshot(
       turnInProgress: bit.turnInProgress,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],

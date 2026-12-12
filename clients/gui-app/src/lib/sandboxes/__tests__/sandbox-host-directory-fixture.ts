@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import {
   installHostConnectionRegistrySource,
   resetHostConnectionRegistryForTest,
@@ -16,6 +17,7 @@ export function sandboxHostEntry(
   team: { readonly id: string; readonly name: string } | null,
 ): RemoteHostDirectoryEntry {
   return {
+    ...keylessDirectoryPq,
     hostId,
     label: "Sandbox",
     kind: "remote",

@@ -527,6 +527,7 @@ vi.mock("../../browser-view/storage/browser-saved-logins", () => ({
 }));
 vi.mock("../../browser-view/storage/browser-forget-ledger", () => ({
   browserForgetLedgerFilePath: () => "/tmp/browser-forget-ledger.json",
+  flushBrowserForgetLedger: () => Promise.resolve(),
   initBrowserForgetLedger: () => Promise.resolve(),
 }));
 vi.mock(
@@ -538,6 +539,7 @@ vi.mock(
   }),
 );
 vi.mock("../../browser-view/storage/browser-legacy-jar", () => ({
+  flushLegacyBrowserForgets: () => Promise.resolve(),
   keepLegacyBrowserForgets: () => Promise.resolve(),
   retireLegacyBrowserJar: () => Promise.resolve(false),
 }));

@@ -264,7 +264,10 @@ function mountProviderInPane(
     <PaneSurfaceActivityContext value={{ visible: true, focused }}>
       <QueryClientProvider client={queryClient}>
         <CanvasFrameEventsContext value={parentEvents}>
-          <CanvasSelectionProvider {...scope(artifactId)}>
+          <CanvasSelectionProvider
+            {...scope(artifactId)}
+            draftOwner={artifactId}
+          >
             <Probe />
           </CanvasSelectionProvider>
         </CanvasFrameEventsContext>
@@ -492,6 +495,7 @@ function reportCommentingView(
     provider.events().onCanvasView?.({
       tool: "select",
       play: false,
+      playedBoard: null,
       commenting,
       setCommenting,
       order: [],
@@ -598,6 +602,7 @@ describe("CanvasSelectionProvider Escape", () => {
       provider.events().onCanvasView?.({
         tool: "select",
         play: false,
+        playedBoard: null,
         commenting: false,
         setCommenting: () => undefined,
         order: [],
@@ -623,6 +628,7 @@ describe("CanvasSelectionProvider Escape", () => {
       provider.events().onCanvasView?.({
         tool: "select",
         play: false,
+        playedBoard: null,
         commenting: false,
         setCommenting: () => undefined,
         order: [],

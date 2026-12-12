@@ -53,7 +53,11 @@ import {
   verifyStepUpChallengeViaHttp,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import { validateAuthTokenIdentityAccessOnly } from "@traycer-clients/shared/auth/auth-validation";
-import { fetchRegisteredHostsViaHttp } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  applyHostKeyPinsGuarded,
+  isHostKeyRowAdmitted,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import { updateHostVersionPolicyViaHttp } from "@traycer-clients/shared/host-client/host-version-policy-fetcher";
 import { deregisterHostViaHttp } from "@traycer-clients/shared/host-client/host-deregister-fetcher";
 import {
@@ -1190,10 +1194,37 @@ export function registerAuthIpc(bridge: RunnerIpcBridge): void {
       assertString(bearerToken, "listRegisteredHosts.bearerToken");
       // Run in main so renderer-origin CORS does not block authn-v3's
       // `GET /api/v3/hosts` (Remote Host Support §7).
-      return fetchRegisteredHostsViaHttp(
+      const session = bridge.authSession.get();
+      if (!session.verified || session.token !== bearerToken)
+        return { kind: "network-error" };
+      const result = await fetchRegisteredHostsUnpinned(
         bridge.options.authnBaseUrl,
         bearerToken,
       );
+      if (bridge.authSession.get() !== session)
+        return { kind: "network-error" };
+      if (result.kind !== "ok") return result;
+      const isCurrent = (): boolean => bridge.authSession.get() === session;
+      const admitted = await applyHostKeyPinsGuarded(
+        result.response.hosts,
+        isCurrent,
+      );
+      if (!isCurrent()) return { kind: "network-error" };
+      admitted.notify();
+      if (!isCurrent()) return { kind: "network-error" };
+      return {
+        kind: "ok",
+        response: {
+          ...result.response,
+          hosts: admitted.hosts.filter((host) =>
+            isHostKeyRowAdmitted(
+              host.hostId,
+              host.publicKey,
+              host.pqPublicKey ?? null,
+            ),
+          ),
+        },
+      };
     },
   );
 

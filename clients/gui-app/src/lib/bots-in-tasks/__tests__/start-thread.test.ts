@@ -492,6 +492,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
               activeTurn: null,
               pendingApprovals: [],
               pendingInterviews: [],
+              pendingRequests: [],
               worktreeBinding: null,
               missingWorktreePaths: [],
               pendingFileEditApprovals: [],

@@ -179,8 +179,8 @@ test.describe("the canvas at the top placement", () => {
 
     // The pipeline end to end, with real moves onto three regions of three
     // kinds: a rail icon, a composer control and a dock member. The sweep
-    // above is what makes each of the twenty one of them work.
-    for (const regionId of ["railBrowsers", "mic", "changedFiles"]) {
+    // above is what makes each of the twenty-two of them work.
+    for (const regionId of ["railThreads", "mic", "changedFiles"]) {
       const box = await requireRect(page, regionSelector(regionId));
       await moveTo(page, box.cx, box.cy);
       await expect
@@ -208,7 +208,7 @@ test.describe("the canvas at the top placement", () => {
       "model",
       "access",
       "mic",
-      "railBrowsers",
+      "railThreads",
       "changedFiles",
     ];
     const names = await probeValue<Readonly<Partial<Record<string, string>>>>(
@@ -321,8 +321,8 @@ test.describe("the canvas at the top placement", () => {
 
   test("a real drag of a rail icon across a divider is one history step", async () => {
     // The tight geometry, on the rail as it is measured: the divider sits
-    // right before Terminals (a 4px gap, an 8px divider, a 4px gap), Files and
-    // the Agents group (a stacked pair draws one icon, G3) before it.
+    // right before Terminals (a 4px gap, an 8px divider, a 4px gap), the Bots
+    // stack and Agents, Threads and Skills before it.
     // Terminals' leading edge is aimed DROP_OVERSHOOT past the divider and the
     // pointer placed half a member behind it, so the pointer travels further
     // than the member (`drag-engine.ts` takes its grab point at the move that
@@ -791,8 +791,9 @@ test.describe("the canvas at the top placement", () => {
  * The regions the sample scene draws, in the order the assertions walk them.
  * The three it does not draw (`homeTab`, `usageLimits`, `resourceMonitor`)
  * are shell chrome the app column draws outside the sample tab, which this
- * fixture has no host for. `railArtifacts` and `railPullRequests` are inside
- * their stacks' group icons, and `railFileTree` is off in the shipped layout.
+ * fixture has no host for. `railArtifacts`, `railBrowsers` and
+ * `railPullRequests` are inside their stacks' group icons, and `railFileTree`
+ * is off in the shipped layout.
  * `railSimulators` is out for a rule of its own: the panel draws where a
  * machine can run a simulator or the task holds one, and the sample task holds
  * none on a machine that runs none, so the rail draws no icon for it.
@@ -802,9 +803,11 @@ test.describe("the canvas at the top placement", () => {
  * instead of failing as "no node on the canvas".
  */
 const CANVAS_REGIONS = [
+  "railBots",
   "railAgents",
+  "railThreads",
+  "railSkills",
   "railTerminals",
-  "railBrowsers",
   "railGitDiff",
   "railSharing",
   "railComments",
@@ -978,27 +981,33 @@ const DROP_OVERSHOOT = 18;
 
 /**
  * `railTerminals` ended up above the divider, however the gesture got it there.
+ * Terminals heads a three-member stack, so dragging its icon carries the whole
+ * stack (Terminals, Browsers, Simulators) above the divider together.
  *
  * The shipped rail carries no dividers (L-155), so the rail plan puts one in
- * first through the product's own add-divider action - between Files and
- * Terminals, so Terminals is the icon beside the divider as it was before
- * Files joined the rail, and the measured geometry the overshoot is tuned on
- * is unchanged.
+ * first through the product's own add-divider action - between Skills and
+ * Terminals, so Terminals is the icon beside the divider and the measured
+ * geometry the overshoot is tuned on is unchanged.
  *
- * `stack:railAgents+railArtifacts`, `stack:railBrowsers+railSimulators` and
+ * `stack:railBots+railArtifacts`,
+ * `stack:railTerminals+railBrowsers+railSimulators` and
  * `stack:railGitDiff+railPullRequests` are the shipped rail's stack LINKS
- * (L-166), each named after the PAIR it joins. A link is a member of the order like any other entry, so they are
- * named here; the rail draws each pair as one icon (G3).
+ * (L-166), each named after the members it joins. A link is a member of the
+ * order like any other entry, so they are named here; the rail draws each
+ * stack as one icon (G3).
  */
 const TERMINALS_ABOVE_THE_DIVIDER = [
-  "railAgents",
-  "stack:railAgents+railArtifacts",
+  "railBots",
+  "stack:railBots+railArtifacts",
   "railArtifacts",
+  "railAgents",
+  "railThreads",
+  "railSkills",
   "railTerminals",
-  "divider:1",
+  "stack:railTerminals+railBrowsers+railSimulators",
   "railBrowsers",
-  "stack:railBrowsers+railSimulators",
   "railSimulators",
+  "divider:1",
   "railGitDiff",
   "stack:railGitDiff+railPullRequests",
   "railPullRequests",

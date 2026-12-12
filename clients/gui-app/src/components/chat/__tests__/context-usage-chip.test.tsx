@@ -6,7 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   domAnimation,
   hasReducedMotionListener,
@@ -347,14 +347,15 @@ describe("buildContextUsageRows", () => {
 
 describe("ContextUsageChip", () => {
   it("renders nothing when usage is null", () => {
-    const { container } = render(
-      <ContextUsageChip usage={null} onCompact={null} />,
-    );
+    const { container } = render(<ContextUsageChip usage={null} />);
     expect(container.firstChild).toBe(null);
   });
 
   it("renders a compact button for a usage with a contextWindow", () => {
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    useLayoutStore
+      .getState()
+      .setRegionValues("contextUsage", { style: "text" });
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
     const button = screen.getByRole("button", {
       name: /Context window 75% left/,
     });
@@ -377,9 +378,7 @@ describe("ContextUsageChip", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { shown: "hidden" });
-    const { container } = render(
-      <ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />,
-    );
+    const { container } = render(<ContextUsageChip usage={RELIABLE_USAGE} />);
     expect(container.firstChild).toBe(null);
     expect(screen.queryByTestId("context-usage-chip")).toBeNull();
   });
@@ -389,7 +388,7 @@ describe("ContextUsageChip", () => {
       .getState()
       .setRegionValues("contextUsage", { shown: "hidden" });
     requestContextUsageGhost();
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     expect(screen.getByTestId("context-usage-chip")).toBeTruthy();
     expect(
@@ -410,7 +409,6 @@ describe("ContextUsageChip", () => {
           totalTokens: 51_000,
           contextTokens: 50_000,
         }}
-        onCompact={null}
       />,
     );
     expect(container.firstChild).toBe(null);
@@ -428,7 +426,6 @@ describe("ContextUsageChip", () => {
           cacheReadInputTokens: 100_000,
           contextWindow: 258_000,
         }}
-        onCompact={null}
       />,
     );
     fireEvent.click(
@@ -448,7 +445,7 @@ describe("ContextUsageChip", () => {
   });
 
   it("updates the pinned context usage setting from the popover action", async () => {
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     fireEvent.click(
       screen.getByRole("button", {
@@ -480,7 +477,7 @@ describe("ContextUsageChip", () => {
   });
 
   it("preserves trigger focus when the popover opens from a pointer action", async () => {
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     const trigger = screen.getByRole("button", {
       name: /Context window 75% left/,
@@ -496,7 +493,7 @@ describe("ContextUsageChip", () => {
   });
 
   it("moves focus to the popover action when the popover opens from keyboard activation", async () => {
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     const trigger = screen.getByRole("button", {
       name: /Context window 75% left/,
@@ -515,7 +512,7 @@ describe("ContextUsageChip", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { pinBreakdown: true });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     expect(
       screen.queryByRole("button", {
@@ -544,7 +541,7 @@ describe("ContextUsageChip", () => {
   });
 
   it("keeps detailed popover values on the static text path", async () => {
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     fireEvent.click(
       screen.getByRole("button", {
@@ -575,7 +572,6 @@ describe("ContextUsageChip", () => {
           totalTokens: 51_000,
           contextTokens: 50_000,
         }}
-        onCompact={null}
       />,
     );
 
@@ -587,7 +583,7 @@ describe("ContextUsageChip", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { pinBreakdown: true });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     fireEvent.click(
       screen.getByRole("button", {
@@ -608,7 +604,7 @@ describe("ContextUsageChip", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { pinBreakdown: true });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     const unpinButton = screen.getByRole("button", {
       name: "Unpin context usage breakdown",
@@ -626,7 +622,7 @@ describe("ContextUsageChip", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { pinBreakdown: true });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     const strip = screen.getByTestId("context-usage-pinned-strip");
     expect(within(strip).getByText("Used")).toBeTruthy();
@@ -640,9 +636,7 @@ describe("ContextUsageChip", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { pinBreakdown: true });
-    const { rerender } = render(
-      <ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />,
-    );
+    const { rerender } = render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     expect(queryCompactContextTrigger()).toBeNull();
     expect(screen.getByText("50K / 200K used")).toBeTruthy();
@@ -656,7 +650,6 @@ describe("ContextUsageChip", () => {
           contextTokens: 150_000,
           contextWindow: 200_000,
         }}
-        onCompact={null}
       />,
     );
 
@@ -675,9 +668,7 @@ describe("ContextUsageChip", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { pinBreakdown: true });
-    const { rerender } = render(
-      <ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />,
-    );
+    const { rerender } = render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     expect(
       screen.getByTestId("context-usage-pinned-percent-value").textContent,
@@ -692,7 +683,6 @@ describe("ContextUsageChip", () => {
           contextTokens: 150_000,
           contextWindow: 200_000,
         }}
-        onCompact={null}
       />,
     );
 
@@ -705,7 +695,7 @@ describe("ContextUsageChip", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { pinBreakdown: true });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     expect(
       screen.getByTestId("context-usage-pinned-summary").className,
@@ -722,7 +712,7 @@ describe("ContextUsageChip", () => {
   // null" is now also the guard for - a wrapped null would leave a
   // `display: contents` span behind.
   it("offers the region's quick verbs on right-click", async () => {
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     fireEvent.contextMenu(screen.getByTestId("context-usage-chip"));
 
@@ -734,34 +724,26 @@ describe("ContextUsageChip", () => {
     expect(within(menu).getByText("Customize layout...")).toBeTruthy();
   });
 
-  it("omits the compact action entirely when the harness cannot compact on demand", () => {
-    // Absent, not disabled: a greyed-out control reads as "try again later"
-    // when the truth is that this harness has no manual compaction at all.
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+  it("draws no compact action in the inline form", () => {
+    // The composer's compact button is gone; `/compact` is the way in.
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
     expect(screen.queryByTestId("context-usage-compact-action")).toBe(null);
   });
 
-  it("renders the compact action before the chip and invokes it on click", () => {
-    const onCompact = vi.fn();
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={onCompact} />);
-
-    const action = screen.getByTestId("context-usage-compact-action");
-    const trigger = screen.getByTestId("context-usage-chip");
-    // Leading position, per the composer-dock layout.
-    expect(
-      action.compareDocumentPosition(trigger) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-
-    fireEvent.click(action);
-    expect(onCompact).toHaveBeenCalledTimes(1);
+  it("draws no compact action in the pinned form", () => {
+    useLayoutStore
+      .getState()
+      .setRegionValues("contextUsage", { pinBreakdown: true });
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
+    expect(screen.getByTestId("context-usage-pinned-strip")).toBeTruthy();
+    expect(screen.queryByTestId("context-usage-compact-action")).toBe(null);
   });
 
   it("prints every breakdown field in the pinned strip by default", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { pinBreakdown: true });
-    render(<ContextUsageChip usage={CACHED_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={CACHED_USAGE} />);
 
     const details = screen.getByTestId("context-usage-pinned-details");
     expect(pinnedFieldLabels(details)).toEqual([
@@ -778,7 +760,7 @@ describe("ContextUsageChip", () => {
       pinBreakdown: true,
       pinnedFields: ["cacheRead", "used"],
     });
-    render(<ContextUsageChip usage={CACHED_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={CACHED_USAGE} />);
 
     const strip = screen.getByTestId("context-usage-pinned-strip");
     const details = within(strip).getByTestId("context-usage-pinned-details");
@@ -810,7 +792,7 @@ describe("ContextUsageChip", () => {
         "used",
       ],
     });
-    render(<ContextUsageChip usage={CACHED_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={CACHED_USAGE} />);
 
     const details = screen.getByTestId("context-usage-pinned-details");
     expect(pinnedFieldLabels(details)).toEqual([
@@ -825,7 +807,7 @@ describe("ContextUsageChip", () => {
       pinBreakdown: true,
       pinnedFields: ["output"],
     });
-    render(<ContextUsageChip usage={CACHED_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={CACHED_USAGE} />);
 
     const strip = screen.getByTestId("context-usage-pinned-strip");
     expect(
@@ -842,7 +824,7 @@ describe("ContextUsageChip", () => {
     useLayoutStore.getState().setRegionValues("contextUsage", {
       pinnedFields: ["output"],
     });
-    render(<ContextUsageChip usage={CACHED_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={CACHED_USAGE} />);
 
     fireEvent.click(screen.getByTestId("context-usage-chip"));
 
@@ -852,26 +834,6 @@ describe("ContextUsageChip", () => {
     expect(screen.getByText("Cache read")).toBeTruthy();
     expect(screen.getByText("Cache write")).toBeTruthy();
     expect(screen.getByText("Output")).toBeTruthy();
-  });
-
-  it("trails the usage figures with the compact action in the pinned strip", () => {
-    useLayoutStore
-      .getState()
-      .setRegionValues("contextUsage", { pinBreakdown: true });
-    const onCompact = vi.fn();
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={onCompact} />);
-
-    const strip = screen.getByTestId("context-usage-pinned-strip");
-    const action = within(strip).getByTestId("context-usage-compact-action");
-    const details = within(strip).getByTestId("context-usage-pinned-details");
-    // Pinned, the action sits AFTER the usage data rather than before it.
-    expect(
-      details.compareDocumentPosition(action) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-
-    fireEvent.click(action);
-    expect(onCompact).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -884,7 +846,7 @@ describe("ContextUsageChip in a read-only session", () => {
     requestContextUsageGhost();
     render(
       <ChatStatusReadOnlyContext value>
-        <ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />
+        <ContextUsageChip usage={RELIABLE_USAGE} />
       </ChatStatusReadOnlyContext>,
     );
     const button = screen.getByTestId("context-usage-chip");
@@ -905,7 +867,10 @@ describe("ContextUsageChip in a read-only session", () => {
 
 describe("ContextUsageChip indicator styles", () => {
   it("renders the sentence and the container-query meter in the text style", () => {
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    useLayoutStore
+      .getState()
+      .setRegionValues("contextUsage", { style: "text" });
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     const trigger = screen.getByTestId("context-usage-chip");
     expect(trigger.getAttribute("data-indicator-style")).toBe("text");
@@ -918,7 +883,7 @@ describe("ContextUsageChip indicator styles", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { style: "ring" });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     const trigger = screen.getByRole("button", {
       name: "Context window 75% left. Open context usage breakdown",
@@ -953,9 +918,7 @@ describe("ContextUsageChip indicator styles", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { style: "ring" });
-    const { rerender } = render(
-      <ContextUsageChip usage={EXHAUSTED_USAGE} onCompact={null} />,
-    );
+    const { rerender } = render(<ContextUsageChip usage={EXHAUSTED_USAGE} />);
 
     const exhaustedArc = screen.getByTestId("context-usage-ring-arc");
     expect(exhaustedArc.getAttribute("data-percent-left")).toBe("0");
@@ -969,7 +932,7 @@ describe("ContextUsageChip indicator styles", () => {
       "0",
     );
 
-    rerender(<ContextUsageChip usage={UNTOUCHED_USAGE} onCompact={null} />);
+    rerender(<ContextUsageChip usage={UNTOUCHED_USAGE} />);
 
     const fullArc = screen.getByTestId("context-usage-ring-arc");
     expect(fullArc.getAttribute("data-percent-left")).toBe("100");
@@ -981,15 +944,16 @@ describe("ContextUsageChip indicator styles", () => {
   });
 
   it("keeps the chip at full strength at the destructive threshold, dimming it only for a healthy sentence", () => {
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    useLayoutStore
+      .getState()
+      .setRegionValues("contextUsage", { style: "text" });
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
     expect(
       screen.getByTestId("context-usage-chip").classList.contains("opacity-70"),
     ).toBe(true);
     cleanup();
 
-    render(
-      <ContextUsageChip usage={NEARLY_EXHAUSTED_USAGE} onCompact={null} />,
-    );
+    render(<ContextUsageChip usage={NEARLY_EXHAUSTED_USAGE} />);
     expect(
       screen.getByTestId("context-usage-chip").classList.contains("opacity-70"),
     ).toBe(false);
@@ -998,7 +962,7 @@ describe("ContextUsageChip indicator styles", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { style: "ring" });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
     expect(
       screen.getByTestId("context-usage-chip").classList.contains("opacity-70"),
     ).toBe(false);
@@ -1008,7 +972,7 @@ describe("ContextUsageChip indicator styles", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { style: "ring-only" });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     const trigger = screen.getByRole("button", {
       name: "Context window 75% left. Open context usage breakdown",
@@ -1031,7 +995,7 @@ describe("ContextUsageChip indicator styles", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { style: "ring-only" });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     fireEvent.focus(screen.getByTestId("context-usage-chip"));
 
@@ -1047,7 +1011,7 @@ describe("ContextUsageChip indicator styles", () => {
       style: "ring-only",
       pinBreakdown: true,
     });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     const unpinButton = screen.getByRole("button", {
       name: "Unpin context usage breakdown",
@@ -1065,7 +1029,7 @@ describe("ContextUsageChip indicator styles", () => {
       style: "ring",
       pinBreakdown: true,
     });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     expect(screen.getByTestId("context-usage-pinned-strip")).toBeTruthy();
     expect(screen.queryByTestId("context-usage-ring")).toBeNull();
@@ -1073,24 +1037,15 @@ describe("ContextUsageChip indicator styles", () => {
   });
 
   it.each(["text", "ring", "ring-only"] as const)(
-    "carries the severity tone on the trigger and keeps compaction reachable in the %s style",
+    "carries the severity tone on the trigger and in the %s style",
     (style) => {
       useLayoutStore.getState().setRegionValues("contextUsage", { style });
-      const onCompact = vi.fn();
-      render(
-        <ContextUsageChip
-          usage={NEARLY_EXHAUSTED_USAGE}
-          onCompact={onCompact}
-        />,
-      );
+      render(<ContextUsageChip usage={NEARLY_EXHAUSTED_USAGE} />);
 
       const trigger = screen.getByRole("button", {
         name: "Context window 5% left. Open context usage breakdown",
       });
       expect(trigger.classList.contains("text-destructive")).toBe(true);
-
-      fireEvent.click(screen.getByTestId("context-usage-compact-action"));
-      expect(onCompact).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -1099,7 +1054,10 @@ describe("ContextUsageChip indicator styles", () => {
   // the same way. Each site is asserted through the primitive's OWN test id,
   // which is absent if a site went back to printing `{percent}` itself.
   it("prints the same percentage through the shared primitive at all four number sites", async () => {
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    useLayoutStore
+      .getState()
+      .setRegionValues("contextUsage", { style: "text" });
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
     expect(
       screen.getByTestId("context-usage-chip-percent-value").textContent,
     ).toBe("75");
@@ -1113,7 +1071,7 @@ describe("ContextUsageChip indicator styles", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { style: "ring" });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
     expect(
       screen.getByTestId("context-usage-ring-percent-value").textContent,
     ).toBe("75");
@@ -1122,7 +1080,7 @@ describe("ContextUsageChip indicator styles", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { pinBreakdown: true });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
     expect(
       screen.getByTestId("context-usage-pinned-percent-value").textContent,
     ).toBe("75");
@@ -1136,14 +1094,14 @@ describe("ContextUsageChip indicator styles", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { style: "ring" });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
     expect(
       screen.getByTestId("context-usage-ring-arc").getAttribute("class"),
     ).toContain("transition-[stroke-dashoffset]");
     cleanup();
 
     useThemeLibraryStore.setState({ panelAnimations: false });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
     expect(
       screen.getByTestId("context-usage-ring-arc").getAttribute("class"),
     ).toBe(null);
@@ -1153,7 +1111,7 @@ describe("ContextUsageChip indicator styles", () => {
     useLayoutStore
       .getState()
       .setRegionValues("contextUsage", { style: "ring-only" });
-    render(<ContextUsageChip usage={RELIABLE_USAGE} onCompact={null} />);
+    render(<ContextUsageChip usage={RELIABLE_USAGE} />);
 
     fireEvent.click(screen.getByTestId("context-usage-chip"));
 

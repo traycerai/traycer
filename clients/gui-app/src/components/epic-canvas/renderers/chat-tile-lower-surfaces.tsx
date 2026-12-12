@@ -94,9 +94,6 @@ import {
 } from "@/hooks/agent/use-agent-stop-controls";
 import { useAgentStop } from "@/hooks/agent/use-stop-agent-mutation";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
-import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
-import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
-import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { StopChildrenDialog } from "@/components/chat/chat-stop-children-dialog";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -115,6 +112,16 @@ import { useFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { UnanswerableInterviewNotice } from "@/components/chat/segments/pending-interview/unanswerable-interview-notice";
 import { ComposerSlotApprovalQueue } from "@/components/chat/segments/composer-slot-approval-queue";
+import { useApprovalSettingsReach } from "@/components/chat/segments/use-approval-settings-reach";
+import {
+  ChildRequestSessions,
+  OpenRequestsAnnouncer,
+  OpenRequestsBar,
+} from "@/components/chat/open-requests-bar";
+import {
+  useChildChatRequests,
+  useOpenChatRequests,
+} from "@/components/chat/use-open-chat-requests";
 import type { AutoModeRuleDraftWorkspace } from "@/lib/auto-mode/auto-mode-rule-copy";
 import type { TabHostSettingsOpts } from "@/stores/tabs/system-overlay-types";
 import { ComposerSlotFileEditApprovalQueue } from "@/components/chat/segments/composer-slot-file-edit-approval-queue";
@@ -1453,7 +1460,43 @@ function ComposerSurface(props: {
   return (
     <>
       {escapeHatch}
-      {renderComposer(belowSpacing)}
+      <ComposerWithOpenRequestsBar
+        topSpacing={belowSpacing}
+        renderComposer={renderComposer}
+      />
+    </>
+  );
+}
+
+/**
+ * The composer, under the open-requests bar while the chat or one of its
+ * child agents has any.
+ */
+function ComposerWithOpenRequestsBar(props: {
+  readonly topSpacing: ChatLowerSurfaceTopSpacing;
+  readonly renderComposer: (
+    topSpacing: ChatLowerSurfaceTopSpacing,
+  ) => ReactNode;
+}): ReactNode {
+  const openRequests = useOpenChatRequests();
+  const children = useChildChatRequests();
+  const count = openRequests.length + children.requests.length;
+  const shown = count > 0;
+  // No MCP App may stay fullscreen over a request the person has to answer.
+  useFullscreenBlocker(shown);
+  return (
+    <>
+      <ChildRequestSessions chats={children.asking} />
+      <OpenRequestsAnnouncer count={count} />
+      {shown ? (
+        <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="none">
+          <OpenRequestsBar
+            requests={openRequests}
+            childRequests={children.requests}
+          />
+        </ComposerSlotShell>
+      ) : null}
+      {props.renderComposer(shown ? "connected" : props.topSpacing)}
     </>
   );
 }
@@ -1918,25 +1961,7 @@ function PendingApprovalQueues(props: {
   readonly ruleDraftWorkspace: AutoModeRuleDraftWorkspace;
   readonly onOpenSettings: (opts: TabHostSettingsOpts) => void;
 }) {
-  const hostId = useTabHostId();
-  const client = useTabHostClient();
-  const windowHostId = useReactiveLocalHostId();
-  const readiness = useReactiveHostReadiness(client);
-  const placement = useEnvironmentHostReadQuery(client, hostId, true);
-  const canOpenJudge =
-    readiness.canExecute &&
-    (placement.kind === "own_settings" ||
-      (hostId === windowHostId &&
-        placement.kind === "binding" &&
-        !placement.query.isError &&
-        placement.query.data !== undefined));
-  const canDraftRule =
-    readiness.canExecute &&
-    (placement.kind === "own_settings" ||
-      (hostId === windowHostId &&
-        placement.kind === "binding" &&
-        !placement.query.isError &&
-        placement.query.data?.environment.ownerKind === "user"));
+  const { canOpenJudge, canDraftRule } = useApprovalSettingsReach();
   return (
     <div className="flex flex-col gap-2">
       <ComposerSlotFileEditApprovalQueue

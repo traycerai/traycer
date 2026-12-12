@@ -4,6 +4,8 @@ import {
   HOST_SANDBOX_STATES,
   hostListItemSchema,
   hostListItemSchemaV10,
+  hostListItemSchemaV11,
+  hostListItemSchemaV12,
   hostListResponseSchema,
   hostSandboxStateSchema,
 } from "../host-status";
@@ -331,5 +333,39 @@ describe("sandbox fields - why they ride the `include=sandboxState` opt-in", () 
       hostListItemSchemaV10.safeParse(HOST_LIST_ITEM_GOLDEN_FIXTURE).success,
     ).toBe(true);
     expect(hostListItemSchemaV10.safeParse(SANDBOX_ROW).success).toBe(false);
+  });
+});
+
+describe("pqPublicKey - why it rides the `include=pqKey` opt-in", () => {
+  const FROZEN_ROW_SCHEMAS = {
+    V10: hostListItemSchemaV10,
+    V11: hostListItemSchemaV11,
+    V12: hostListItemSchemaV12,
+  } as const;
+
+  it.each([
+    { label: "a stored key", pqPublicKey: "stored-key-text" },
+    { label: "null", pqPublicKey: null },
+  ])(
+    "is refused by every frozen row and accepted by the live one when $label",
+    ({ pqPublicKey }) => {
+      const row = { ...HOST_LIST_ITEM_GOLDEN_FIXTURE, pqPublicKey };
+
+      expect(hostListItemSchema.parse(row)).toEqual(row);
+      for (const schema of Object.values(FROZEN_ROW_SCHEMAS)) {
+        expect(schema.safeParse(row).success).toBe(false);
+      }
+    },
+  );
+
+  it("leaves a row without the key parsing under all four schemas", () => {
+    for (const schema of [
+      hostListItemSchema,
+      ...Object.values(FROZEN_ROW_SCHEMAS),
+    ]) {
+      expect(schema.safeParse(HOST_LIST_ITEM_GOLDEN_FIXTURE).success).toBe(
+        true,
+      );
+    }
   });
 });

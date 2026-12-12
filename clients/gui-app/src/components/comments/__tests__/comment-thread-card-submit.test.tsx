@@ -7,7 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
@@ -83,6 +83,8 @@ const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
   close: () => undefined,
 });
 
+const expandedChanges = vi.fn<(next: boolean) => void>();
+
 let queryClient: QueryClient;
 let epicHandle: OpenEpicStoreHandle;
 let hostClient: HostClient<HostRpcRegistry>;
@@ -149,6 +151,7 @@ const thread: CommentThreadWire = {
 };
 
 beforeEach(() => {
+  expandedChanges.mockClear();
   replies = [];
   edits = [];
   createCount = 0;
@@ -310,7 +313,7 @@ function cardElement(
           canModerate={false}
           isExpanded={isExpanded}
           hasAnchor
-          onExpandedChange={() => undefined}
+          onExpandedChange={expandedChanges}
           onActivateAnchor={() => undefined}
         />
       </EpicSessionContext.Provider>
@@ -883,6 +886,36 @@ describe("<CommentThreadCard /> other comment verbs", () => {
       expect(createCount).toBe(0);
     },
   );
+});
+
+describe("<CommentThreadCard /> resolving closes the card", () => {
+  // A resolved thread keeps its pin only while it is the open one, so
+  // resolving the open card is what takes its pin away.
+  it("collapses an expanded card when it is resolved, not when it is reopened", async () => {
+    await renderExpandedCard(thread, false);
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    await waitFor(() =>
+      expect(
+        messenger.calls.some(
+          (call) => call.method === "epic.setCommentThreadResolved",
+        ),
+      ).toBe(true),
+    );
+    expect(expandedChanges).toHaveBeenCalledExactlyOnceWith(false);
+
+    cleanup();
+    expandedChanges.mockClear();
+    await renderExpandedCard({ ...thread, resolved: true }, false);
+    fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
+    await waitFor(() =>
+      expect(
+        messenger.calls.filter(
+          (call) => call.method === "epic.setCommentThreadResolved",
+        ),
+      ).toHaveLength(2),
+    );
+    expect(expandedChanges).not.toHaveBeenCalled();
+  });
 });
 
 describe("<CommentThreadCard /> sharing a draft across two mounted instances", () => {

@@ -1,0 +1,170 @@
+import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, render, screen } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+
+// The drawer draws only for the task on screen; which task that is, is the
+// tab strip's, not under test here.
+vi.mock("@/components/epic-canvas/mobile/use-tab-presented", () => ({
+  useTabPresented: () => true,
+}));
+
+// The panel's connection status reads host runtimes this test does not mount.
+vi.mock("@/components/epic-canvas/panels/epic-connection-pill", () => ({
+  EpicConnectionStatusDot: () => null,
+  EpicConnectionStatusLine: () => null,
+  EpicConnectionStatusReader: (props: {
+    readonly children: (status: {
+      readonly text: string;
+      readonly sentences: ReadonlyArray<string>;
+      readonly severity: "steady";
+      readonly announcement: null;
+    }) => ReactNode;
+  }) =>
+    props.children({
+      text: "Connected",
+      sentences: [],
+      severity: "steady",
+      announcement: null,
+    }),
+}));
+
+// The footer asks the task list whether this task is a factory.
+vi.mock("@/components/task-bots/listed-task", () => ({
+  useListedTask: () => ({ row: null, reading: false }),
+}));
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => () => Promise.resolve(),
+}));
+
+const EPIC_ID = "drawer-escape-task";
+const HOST_ID = mockLocalHostEntry.hostId;
+const BOT_ID = "drawer-escape-bot";
+
+let queryClient: QueryClient;
+let tabId = "";
+
+function warmTask(): void {
+  warmEpic(EPIC_ID, [
+    chatProjection(BOT_ID, {
+      title: "Needle helper",
+      userId: "drawer-escape-owner",
+      hostId: HOST_ID,
+      chatKind: "bot",
+    }),
+  ]);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  handleHostIds.set(handle, HOST_ID);
+  handle.store.setState({ snapshotLoaded: true });
+  tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+}
+
+function Providers(props: { readonly children: ReactNode }): ReactNode {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  return (
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <EpicSessionContext.Provider value={handle}>
+          <EpicViewTabContext.Provider value={tabId}>
+            {props.children}
+          </EpicViewTabContext.Provider>
+        </EpicSessionContext.Provider>
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+}
+
+function renderOpenDrawer(): void {
+  useMobileTaskPanelStore.getState().setOpen(tabId, true);
+  render(
+    <MobileTaskPanelDrawer
+      epicId={EPIC_ID}
+      tabId={tabId}
+      frontInstanceId={null}
+    />,
+    { wrapper: Providers },
+  );
+}
+
+function searchInput(): HTMLInputElement {
+  const input = screen.getByTestId("task-panel-bots-search-input");
+  if (!(input instanceof HTMLInputElement)) {
+    throw new Error("the search field is not an input");
+  }
+  return input;
+}
+
+beforeEach(() => {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  warmTask();
+});
+
+afterEach(() => {
+  cleanup();
+  disposeAllChatSessions();
+  coolAllEpics();
+  queryClient.clear();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
+  useMobileTaskPanelStore.setState({ openTabId: null });
+});
+
+describe("the phone's task drawer with the Bots search box", () => {
+  it("keeps the drawer open when Escape clears a box with text", async () => {
+    const user = userEvent.setup();
+    renderOpenDrawer();
+    await user.type(searchInput(), "Needle");
+    await user.keyboard("{Escape}");
+    expect(searchInput().value).toBe("");
+    expect(screen.getByTestId("mobile-task-panel-drawer")).toBeTruthy();
+    expect(useMobileTaskPanelStore.getState().openTabId).toBe(tabId);
+  });
+
+  it("closes the drawer when Escape is pressed in an empty box", async () => {
+    const user = userEvent.setup();
+    renderOpenDrawer();
+    searchInput().focus();
+    await user.keyboard("{Escape}");
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+    expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+  });
+
+  it("closes the drawer when a result is opened", async () => {
+    const user = userEvent.setup();
+    renderOpenDrawer();
+    await user.type(searchInput(), "Needle");
+    await user.click(
+      await screen.findByTestId("task-panel-bots-search-result").then((row) => {
+        const button = row.querySelector("button");
+        if (button === null) throw new Error("the result has no button");
+        return button;
+      }),
+    );
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+  });
+});

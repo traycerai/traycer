@@ -376,7 +376,7 @@ describe("agent list run tuple", () => {
   it("carries profile and permissionMode in --json exactly as sent", async () => {
     rpcMock.mockResolvedValue(
       tupleListing([
-        { id: "known", profile: "ambient", permissionMode: "supervised" },
+        { id: "known", profile: "ambient", permissionMode: "auto" },
         { id: "unknown", profile: null, permissionMode: null },
       ]),
     );
@@ -398,7 +398,7 @@ describe("agent list run tuple", () => {
           id: "known",
           title: "known",
           profile: "ambient",
-          permissionMode: "supervised",
+          permissionMode: "auto",
         },
         { ...child, id: "unknown", title: "unknown" },
       ],
@@ -408,7 +408,7 @@ describe("agent list run tuple", () => {
   it("renders the tuple on the row and explains it in the legend", async () => {
     rpcMock.mockResolvedValue(
       tupleListing([
-        { id: "known", profile: "ambient", permissionMode: "supervised" },
+        { id: "known", profile: "ambient", permissionMode: "auto" },
         { id: "unknown", profile: null, permissionMode: null },
       ]),
     );
@@ -417,7 +417,7 @@ describe("agent list run tuple", () => {
 
     const lines = (result.human ?? "").split("\n");
     expect(lines.find((line) => line.startsWith("known "))).toContain(
-      "profile: ambient mode: supervised",
+      "profile: ambient mode: auto",
     );
     expect(lines.filter((line) => line.startsWith(TUPLE_LEGEND))).toHaveLength(
       1,
@@ -427,7 +427,7 @@ describe("agent list run tuple", () => {
   it("renders null run-tuple fields as unobservable", async () => {
     rpcMock.mockResolvedValue(
       tupleListing([
-        { id: "known", profile: "ambient", permissionMode: "supervised" },
+        { id: "known", profile: "ambient", permissionMode: "auto" },
         { id: "unknown", profile: null, permissionMode: null },
       ]),
     );

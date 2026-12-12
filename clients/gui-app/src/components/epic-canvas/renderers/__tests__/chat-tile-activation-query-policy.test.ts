@@ -9,13 +9,11 @@ describe("chatTileActivationQueryPolicy", () => {
         readOnlyNotice: "This is a read-only synced copy.",
         surfaceVisible: true,
         surfaceFocused: true,
-        tileActive: true,
         hasWorktreeBinding: true,
       }),
     ).toEqual({
       refreshMissingWorktreePaths: false,
       discoverActionSlashCommands: false,
-      discoverCompactSlashCommands: false,
     });
   });
 
@@ -26,13 +24,11 @@ describe("chatTileActivationQueryPolicy", () => {
         readOnlyNotice: null,
         surfaceVisible: true,
         surfaceFocused: true,
-        tileActive: true,
         hasWorktreeBinding: true,
       }),
     ).toEqual({
       refreshMissingWorktreePaths: true,
       discoverActionSlashCommands: true,
-      discoverCompactSlashCommands: true,
     });
   });
 
@@ -43,13 +39,11 @@ describe("chatTileActivationQueryPolicy", () => {
         readOnlyNotice: null,
         surfaceVisible: false,
         surfaceFocused: false,
-        tileActive: false,
         hasWorktreeBinding: true,
       }),
     ).toEqual({
       refreshMissingWorktreePaths: false,
       discoverActionSlashCommands: false,
-      discoverCompactSlashCommands: false,
     });
   });
 
@@ -60,13 +54,11 @@ describe("chatTileActivationQueryPolicy", () => {
         readOnlyNotice: null,
         surfaceVisible: true,
         surfaceFocused: true,
-        tileActive: true,
         hasWorktreeBinding: true,
       }),
     ).toEqual({
       refreshMissingWorktreePaths: false,
       discoverActionSlashCommands: false,
-      discoverCompactSlashCommands: false,
     });
   });
 });

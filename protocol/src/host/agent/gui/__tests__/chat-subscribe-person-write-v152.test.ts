@@ -4,7 +4,8 @@ import {
   chatSubscribeServerFrameSchema,
   chatSubscribeV151,
   chatSubscribeV152,
-  chatSubscribeV153,
+  chatSubscribeV154,
+  chatSubscribeV155,
   chatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
@@ -31,29 +32,29 @@ const REFUSAL = {
   reason: "This chat is read-only until its update finishes.",
 };
 
-describe("the retirement hold on 1.53", () => {
-  it("is available only on the negotiated 1.53 line or later", () => {
+describe("the retirement hold on 1.55", () => {
+  it("is available only on the negotiated 1.55 line or later", () => {
     expect(chatSubscribeSupportsRetirementHold(null)).toBe(false);
-    expect(chatSubscribeSupportsRetirementHold({ major: 1, minor: 52 })).toBe(
+    expect(chatSubscribeSupportsRetirementHold({ major: 1, minor: 54 })).toBe(
       false,
     );
-    expect(chatSubscribeSupportsRetirementHold({ major: 1, minor: 53 })).toBe(
+    expect(chatSubscribeSupportsRetirementHold({ major: 1, minor: 55 })).toBe(
       true,
     );
-    expect(chatSubscribeSupportsRetirementHold({ major: 2, minor: 53 })).toBe(
+    expect(chatSubscribeSupportsRetirementHold({ major: 2, minor: 55 })).toBe(
       false,
     );
   });
   it.each([null, { kind: "previous_run" }] as const)(
     "carries %s on snapshots and turn states",
     (retirementHold) => {
-      const snapshot = chatSubscribeV153.serverFrameSchema.parse(
+      const snapshot = chatSubscribeV155.serverFrameSchema.parse(
         snapshotFrame({ retirementHold }),
       );
       expect(asRecord(asRecord(snapshot).snapshot).retirementHold).toEqual(
         retirementHold,
       );
-      const changed = chatSubscribeV153.serverFrameSchema.parse({
+      const changed = chatSubscribeV155.serverFrameSchema.parse({
         kind: "turnStateChanged",
         hasBinaryPayload: false,
         epicId: "epic-1",
@@ -69,28 +70,28 @@ describe("the retirement hold on 1.53", () => {
   it("leaves old hosts absent and rejects other kinds", () => {
     expect(
       asRecord(
-        asRecord(chatSubscribeV153.serverFrameSchema.parse(snapshotFrame({})))
+        asRecord(chatSubscribeV155.serverFrameSchema.parse(snapshotFrame({})))
           .snapshot,
       ),
     ).not.toHaveProperty("retirementHold");
     expect(
-      chatSubscribeV153.serverFrameSchema.safeParse(
+      chatSubscribeV155.serverFrameSchema.safeParse(
         snapshotFrame({ retirementHold: { kind: "other" } }),
       ).success,
     ).toBe(false);
   });
 
-  it("keeps the frozen 1.52 decoder free of the field", () => {
+  it("keeps the frozen 1.54 decoder free of the field", () => {
     expect(
       asRecord(
         asRecord(
-          chatSubscribeV152.serverFrameSchema.parse(
+          chatSubscribeV154.serverFrameSchema.parse(
             snapshotFrame({ retirementHold: { kind: "previous_run" } }),
           ),
         ).snapshot,
       ),
     ).not.toHaveProperty("retirementHold");
-    const frame = chatSubscribeV152.serverFrameSchema.parse({
+    const frame = chatSubscribeV154.serverFrameSchema.parse({
       kind: "turnStateChanged",
       hasBinaryPayload: false,
       epicId: "epic-1",

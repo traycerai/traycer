@@ -739,8 +739,11 @@ function testPermission(
   readonly permissionMode: PermissionMode;
 } {
   const supported = harness === null ? null : harness.supportedPermissionModes;
-  const permissionModes = PERMISSION_OPTIONS.flatMap((option) =>
-    composerOffersPermissionMode(supported, option.id, null) ? [option.id] : [],
+  const permissionModes = PERMISSION_OPTIONS.flatMap<PermissionMode>(
+    (option) =>
+      composerOffersPermissionMode(supported, option.id, null)
+        ? [option.id]
+        : [],
   );
   const permissionMode =
     picked !== null && permissionModes.includes(picked)

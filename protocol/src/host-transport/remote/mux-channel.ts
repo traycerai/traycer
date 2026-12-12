@@ -1,3 +1,5 @@
+import type { NoiseSuite } from "@traycer/protocol/crypto/noise";
+
 /**
  * What the remote session's mux rides on between its socket and itself.
  *
@@ -5,7 +7,7 @@
  *
  *  - {@link NoiseChannel} for a host behind the relay: the relay forwards
  *    bytes it must not read, so every mux frame is sealed end to end, after a
- *    Noise-NK handshake against the host's published static key.
+ *    Noise handshake against the host's published keys.
  *  - {@link PLAIN_MUX_CHANNEL} for the server pool, dialed directly over
  *    `wss:`: nothing sits between the client and the peer that TLS does not
  *    already cover, the pool is trusted infrastructure with no static key to
@@ -32,6 +34,8 @@ export interface MuxChannel {
   decrypt(transportFrame: Uint8Array): Promise<Uint8Array>;
   /** Releases key material; the channel is unusable afterwards. */
   wipe(): void;
+  /** The Noise suite the channel's handshake negotiated; `null` before it completes, and always for a channel with no handshake. */
+  noiseSuite(): NoiseSuite | null;
 }
 
 /** The initiator half of a two-message handshake carried on the socket. */
@@ -50,4 +54,5 @@ export const PLAIN_MUX_CHANNEL: MuxChannel = Object.freeze({
   encrypt: (muxFrame: Uint8Array) => Promise.resolve(muxFrame),
   decrypt: (transportFrame: Uint8Array) => Promise.resolve(transportFrame),
   wipe: () => undefined,
+  noiseSuite: () => null,
 });

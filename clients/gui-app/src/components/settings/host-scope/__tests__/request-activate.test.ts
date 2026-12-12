@@ -4,9 +4,19 @@ import type {
   SelectionAuthorityClient,
   SelectionSubscription,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  readDialInitiator,
+  resetDialInitiatorsForTests,
+} from "@traycer-clients/shared/host-transport/remote/dial-initiator";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { requestActivate } from "@/components/settings/host-scope/use-host-scope";
+import {
+  OTHER_ORIGIN_FEED_DIAL_LIMIT,
+  otherOriginDialsInFlight,
+  resetOtherOriginFeedAdmissionForTests,
+  tryAcquireOtherOriginDial,
+} from "@/providers/other-origin-feed-admission";
 
 vi.mock("sonner", () => ({
   toast: {
@@ -40,9 +50,37 @@ function fakeAuthority(
 
 afterEach(() => {
   vi.clearAllMocks();
+  resetDialInitiatorsForTests();
+  resetOtherOriginFeedAdmissionForTests();
 });
 
 describe("requestActivate (Settings ▸ Activate, the only preferred-host write path)", () => {
+  it("notes initiator explicit-open immediately before activate, without waiting on other-origin feed slots", async () => {
+    for (let index = 0; index < OTHER_ORIGIN_FEED_DIAL_LIMIT; index += 1) {
+      expect(tryAcquireOtherOriginDial(`feed-${String(index)}`)).toBe(true);
+    }
+    expect(otherOriginDialsInFlight()).toBe(OTHER_ORIGIN_FEED_DIAL_LIMIT);
+    const seenAtActivate: string[] = [];
+    const activate = vi.fn((hostId: string): Promise<ActivateResult> => {
+      // Read at the entry of activate: the note has to be in place before
+      // the authority call, not after it resolves.
+      seenAtActivate.push(readDialInitiator(hostId));
+      return Promise.resolve({ ok: true });
+    });
+    const remoteOption = hostScopeOptionFixture({
+      hostId: "remote-1",
+      isLocalMachine: false,
+    });
+
+    await expect(
+      requestActivate(fakeAuthority(activate), "remote-1", remoteOption),
+    ).resolves.toBe(true);
+
+    expect(seenAtActivate).toEqual(["explicit-open"]);
+    expect(activate).toHaveBeenCalledTimes(1);
+    expect(otherOriginDialsInFlight()).toBe(OTHER_ORIGIN_FEED_DIAL_LIMIT);
+  });
+
   it("ok:true tracks exactly one HostSelected, following the option's host_kind, and toasts nothing", async () => {
     const trackSpy = vi.spyOn(Analytics.getInstance(), "track");
     const activate = vi.fn((): Promise<ActivateResult> =>

@@ -346,6 +346,7 @@ function mountEditing() {
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
         <CanvasSelectionProvider
+          draftOwner="cloud-tile"
           epicId="epic-1"
           artifactId={ARTIFACT_ID}
           artifactTitle="Wiring"

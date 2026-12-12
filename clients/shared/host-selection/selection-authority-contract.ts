@@ -1480,6 +1480,8 @@ export interface HostFleetSnapshot {
   hosts: readonly HostFleetEntry[];
   /** False while a staged fleet read can still add registry membership. */
   registryComplete?: boolean;
+  /** Registry presence, including rows withheld from routing by key admission. */
+  registryHostIds?: readonly string[];
 }
 
 /**

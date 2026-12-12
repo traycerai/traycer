@@ -32,10 +32,10 @@ const REFUSAL = {
   reason: "This chat is read-only until its update finishes.",
 };
 
-it("delivers a 1.53 retirement hold and its clear to turn-state consumers", () => {
+it("delivers a 1.55 retirement hold and its clear to turn-state consumers", () => {
   const { wsStreamClient, session } = stubClientAtVersion({
     major: 1,
-    minor: 53,
+    minor: 55,
   });
   const calls: Array<{ name: string; frame: unknown }> = [];
   const client = new ChatStreamClient({

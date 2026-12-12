@@ -8,6 +8,7 @@ import {
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { useFrameCommentsEnabled } from "@/hooks/comments/use-frame-comments-enabled";
 import {
+  ownsAnchoredDraft,
   useAnchoredDraftStore,
   yieldOpenDraft,
 } from "@/stores/comments/anchored-draft-store";
@@ -83,6 +84,8 @@ function sameSelectedBoard(
 export function CanvasSelectionProvider(
   props: CanvasAnnotationScope & {
     readonly children: ReactNode;
+    readonly draftOwner: string;
+    readonly commentCardId?: string;
     readonly viewOnly?: boolean;
   },
 ) {
@@ -99,6 +102,10 @@ export function CanvasSelectionProvider(
     }),
     [epicId, artifactId, artifactTitle, artifactType, hostId, viewTabId],
   );
+  const owner = useMemo(
+    () => ({ tileId: props.draftOwner, commentCardId: props.commentCardId }),
+    [props.draftOwner, props.commentCardId],
+  );
   const parent = useContext(CanvasFrameEventsContext);
   const [registry] = useState(() => new CanvasFrameRegistry());
   // Comments belong to the task session. This layer also mounts inside a chat
@@ -108,7 +115,6 @@ export function CanvasSelectionProvider(
   const queryClient = useQueryClient();
   const paneFocused = usePaneFocused();
   const commentsEnabled = useFrameCommentsEnabled() && props.viewOnly !== true;
-  const [draftOwner] = useState(() => crypto.randomUUID());
   const [commentMessage, setCommentMessage] = useState<string | null>(null);
   const openComment = useCallback(
     (selection: CanvasSelection): void => {
@@ -118,7 +124,7 @@ export function CanvasSelectionProvider(
       const generation = useCanvasSelectionStore.getState().generation;
       void openFrameCommentDraft({
         epicId,
-        tileId: draftOwner,
+        ...owner,
         artifactType,
         selection,
         bridge: entry.bridge,
@@ -135,7 +141,7 @@ export function CanvasSelectionProvider(
           setCommentMessage("The page changed. Select the element again."),
         );
     },
-    [commentsEnabled, registry, epicId, artifactType, draftOwner, queryClient],
+    [commentsEnabled, registry, epicId, artifactType, owner, queryClient],
   );
   const [selectionOwner] = useState(() => Symbol("canvas-selection"));
   // The revision each board's LIVE document adopted in place (a stamped
@@ -326,7 +332,7 @@ export function CanvasSelectionProvider(
         useCommentThreadsStore.getState().setActiveThread(epicId, null);
         useAnchoredDraftStore.getState().setDraft(epicId, {
           draftId: crypto.randomUUID(),
-          tileId: draftOwner,
+          ...owner,
           artifactId,
           artifactType: "canvas",
           anchor: {
@@ -343,21 +349,22 @@ export function CanvasSelectionProvider(
         });
       },
       renderCanvasPins: (page, viewport) => (
-        <CanvasCommentPointPins
-          scope={scope}
-          page={page}
-          viewport={viewport}
-          registry={registry}
-        />
+        <CanvasCommentPointPins scope={scope} page={page} viewport={viewport} />
       ),
-      renderToolbarControls: () =>
-        commentsEnabled ? <CanvasCommentsControl registry={registry} /> : null,
+      renderToolbarControls: (fullscreenBoard) =>
+        commentsEnabled ? (
+          <CanvasCommentsControl
+            scope={scope}
+            registry={registry}
+            fullscreenBoard={fullscreenBoard}
+          />
+        ) : null,
       renderCommentDraft: () =>
         props.viewOnly === true ? null : (
           <AnchoredDraftPopover
             epicId={epicId}
             artifactId={artifactId}
-            tileId={draftOwner}
+            {...owner}
             hostClient={hostClient}
             onCreated={() => undefined}
             onClosed={() => undefined}
@@ -552,7 +559,7 @@ export function CanvasSelectionProvider(
         if (
           range !== null &&
           selection?.artifactId === artifactId &&
-          (registry.view?.tool === "comment" || draft?.tileId === draftOwner)
+          (registry.view?.tool === "comment" || ownsAnchoredDraft(draft, owner))
         )
           openComment(selection);
         parent?.onTextSelection?.(path, range);
@@ -566,7 +573,7 @@ export function CanvasSelectionProvider(
           {editing && props.viewOnly !== true ? (
             <CanvasEditingOverlay
               scope={scope}
-              tileId={draftOwner}
+              {...owner}
               boardPath={path}
               registry={registry}
               pointerInPage={artifactType === "html"}
@@ -604,7 +611,7 @@ export function CanvasSelectionProvider(
       selectionOwner,
       commentsEnabled,
       epicId,
-      draftOwner,
+      owner,
       openComment,
       adoptInsertedTid,
       props.viewOnly,
@@ -665,7 +672,10 @@ export function CanvasSelectionProvider(
       if (event.key !== "Escape" || event.defaultPrevented || !paneFocused)
         return;
       if (
-        useAnchoredDraftStore.getState().byEpicId[epicId]?.tileId === draftOwner
+        ownsAnchoredDraft(
+          useAnchoredDraftStore.getState().byEpicId[epicId],
+          owner,
+        )
       )
         return;
       // A surface raised over the task owns the key, its draft included: a
@@ -693,7 +703,7 @@ export function CanvasSelectionProvider(
       window.removeEventListener("keydown", escape);
       useCanvasSelectionStore.getState().retire(selectionOwner, null);
     };
-  }, [selectionOwner, paneFocused, escapeSelection, epicId, draftOwner]);
+  }, [selectionOwner, paneFocused, escapeSelection, epicId, owner]);
   return (
     <CanvasFrameEventsContext value={events}>
       <div ref={root} className="relative h-full w-full">
@@ -706,11 +716,7 @@ export function CanvasSelectionProvider(
             {props.children}
           </CanvasClipboardBoundary>
         )}
-        <CanvasCommentIndex
-          scope={scope}
-          tileId={draftOwner}
-          registry={registry}
-        />
+        <CanvasCommentIndex scope={scope} registry={registry} />
         {commentMessage === null ? null : (
           <div
             role="status"

@@ -89,6 +89,7 @@ import { handPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
 import { takeReturnedSandboxRestored } from "@/lib/sandboxes/returned-sandbox";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hostQueryKeys } from "@/lib/query-keys";
 
@@ -435,6 +436,9 @@ const mocks = vi.hoisted(() => ({
   nullClientHosts: new Set<string>(),
   /** The account every host client's requests go out under; null: the signed-in one. */
   requestContextUserId: null as string | null,
+  hostClient: null as {
+    readonly getRequestContextUserId: () => string | null;
+  } | null,
   /**
    * What the backend answers to the NEXT model read, per host. A query keeps
    * its first answer fixed (like the host catalog's, which never goes stale)
@@ -822,12 +826,24 @@ const hostBinding = vi.hoisted(() => {
   return {
     auth: {
       ...stagedAuth,
+      chosenSignIn: (): ChosenSignIn => ({
+        identityGeneration: sandboxSession.generation,
+        accountGeneration: sandboxSession.generation,
+        sessionFamily: null,
+        userId: useAuthStore.getState().contextMetadata?.userId ?? null,
+      }),
+      signInCurrent: (chosen: ChosenSignIn): boolean =>
+        chosen.identityGeneration === sandboxSession.generation &&
+        chosen.accountGeneration === sandboxSession.generation,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
       readSandboxSetupBuildLog: mocks.readSetupLog,
     },
     directory: {
       refresh: () => Promise.resolve(),
       findById: (hostId: string) => mocks.findById(hostId),
+    },
+    get hostClient() {
+      return mocks.hostClient;
     },
   };
 });
@@ -1651,6 +1667,7 @@ beforeEach(() => {
   mocks.readSetupLog.mockReset();
   mocks.nullClientHosts.clear();
   mocks.requestContextUserId = null;
+  mocks.hostClient = null;
   mocks.modelsByHost.clear();
   mocks.modelsByHostProfile.clear();
   mocks.modelReadErrorHosts.clear();
@@ -1691,6 +1708,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   mocks.useRuntimeBinding = false;
+  mocks.hostClient = null;
   useAuthStore.getState().setSignedOut();
 });
 

@@ -213,7 +213,7 @@ export const ACCESS_REGION: LayoutRegion<"access"> = {
   where: "Composer - toolbar, left",
   whereByHost: null,
   hint: null,
-  keywords: ["access", "supervised", "permissions", "approval"],
+  keywords: ["access", "auto", "permissions", "approval"],
   rows: [TOOLBAR_LEFT_ORDER_ROW],
   shellGate: alwaysAvailable,
   availability: alwaysLive,

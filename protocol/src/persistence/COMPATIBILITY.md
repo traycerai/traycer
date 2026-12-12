@@ -786,3 +786,68 @@ No reader floor: an older chat-sync reader keeps the raw block, which its
 preserved variant re-emits verbatim. The legacy epic record is
 unchanged and never carries the key; a reader of it shows the send without a
 quote.
+
+### Reactions (chat-sync 1.20)
+
+A tool block for the bot's `traycer_react` call may carry an optional
+`personReaction`: the id of the person's message it reacts to and the emoji,
+or `null` for a cleared reaction. The host stamps it only on a call it
+accepted. A chat's later stamp on the same message replaces its earlier one.
+
+The emoji is a short string on the wire and in storage, not an enumeration:
+the fixed set (`PERSON_REACTION_EMOJI`) is enforced where a reaction is
+written, and a reader that meets an emoji it does not know keeps the record
+valid and draws nothing for it. A later emoji therefore needs no reader floor.
+
+`chat.subscribe` 1.53 and later carry it on rows in full snapshots, tails and ranges
+and on `tool_call.completed`. Every line through 1.52 keeps its frozen
+tool-block and completed-event leaves, and outbound projection removes the
+key for them. No reader floor: an older chat-sync reader keeps the raw block,
+which its preserved variant re-emits verbatim.
+
+The person's own reaction to a bot's send changes no persisted shape: it is a
+user row whose content is exactly one `personReaction` node (attributes: the
+assistant row, the send's tool block, the emoji or `null`) whose only text is
+the emoji itself, so every reader keeps it and one that does not know the node
+shows the same emoji. A reader cannot vouch for the node's target or author:
+a client resolves the target and requires a person sender.
+
+The row skeleton's `personReaction: true` flag exists on `chat.subscribe` 1.53 and later
+only: every line through 1.52 binds the frozen pre-flag skeleton entry, chunk
+and `indexChanged` frames, and the host removes the flag for them. The skeleton
+resume digest encodes the flag only when present, and the host digests
+entries as projected for the negotiated line, so a 1.52 client and a 1.53 host
+agree on every block. A resume against a skeleton built without the flag (an
+older-pinned producer) disagrees on blocks holding a reaction row and fails
+safe by re-streaming from the first such block.
+
+### Agent requests (chat-sync 1.21)
+
+A `tool_call`, an `approval` and a `file_change` block may carry `request`: the id of the
+request for a person's input, permission or secret that the block raised, and
+its settlement once it settles. The settlement is written once and never
+changes; it names a role (`owner`, `member`, `agent`, `host`), never an
+account, because the block is published. Its `outcome` parses an unheard-of
+value as `unknown`, so a newer writer's outcome cannot fail the block. The key
+defaults to `null`: a block written before it, or one that raised nothing,
+parses unchanged. A secret request's stamp also carries `secret`, the
+variable's name and the agent's reason, never its value; the key defaults to
+`null`, so a stamp written without it parses unchanged. A question's field may
+carry `details` and each option a `description` and a `preview`; each defaults
+to `null`, so a stamp written without them parses unchanged.
+
+The same minor adds three chat-event types: `request.opened`,
+`request.settled` and `request.pass.closed`. The unknown-variant passthrough
+keeps them whole for an older reader.
+
+`chat.subscribe` 1.54 carries the stamp on rows in tails and ranges, and the
+events. Lines 1.44 through 1.53 bind frozen tool-call, approval, file-change and event
+leaves without them, and outbound projection removes them for those peers. An
+`approval` block keeps the decision its request implies on those lines: none
+while the request is open, so the older app answers it on the approval card
+it is shown, then the person's allow or deny. An older app gets no
+notification for a question or a secret request, and is shown neither; a
+permission request stays answerable on its approval card. No
+reader floor: an older chat-sync reader keeps the raw block and event, which
+its preserved variants re-emit verbatim. The legacy epic record is unchanged
+and never carries the key.

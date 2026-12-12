@@ -58,6 +58,12 @@ export const CHAT_EVENT_TYPES = [
   "setup.failed",
   "setup.cancelled",
   "worktree.missing",
+  // A request an agent raised for a person (`chat.subscribe@1.54`): opened,
+  // settled (withdrawn included), and the end of the one-time pass an
+  // approval minted, whether it was used or ran out unused.
+  "request.opened",
+  "request.settled",
+  "request.pass.closed",
 ] as const;
 
 export const chatEventTypeSchema = lazySchema(() => z.enum(CHAT_EVENT_TYPES));
@@ -97,6 +103,78 @@ export const chatEventSchema = lazySchema(() =>
   }),
 );
 export type ChatEvent = z.infer<typeof chatEventSchema>;
+
+/**
+ * The event `chat.subscribe@1.44` through `@1.52` serve: no `request.*` types.
+ * Hand-frozen, not derived from the live shape.
+ */
+export const chatEventSchemaPreRequest = lazySchema(() =>
+  z.object({
+    eventId: z.string(),
+    type: z.enum([
+      "send.accepted",
+      "send.failed",
+      "queue.added",
+      "queue.edited",
+      "queue.reordered",
+      "queue.cancelled",
+      "queue.steerRequested",
+      "queue.steerAborted",
+      "queue.paused",
+      "queue.resumed",
+      "queue.started",
+      "queue.steered",
+      "queue.fallback",
+      "turn.started",
+      "turn.completed",
+      "turn.stopped",
+      "turn.interrupted",
+      "approval.requested",
+      "approval.resolved",
+      "approval.denied",
+      "approval.abandoned",
+      "interview.requested",
+      "interview.resolved",
+      "interview.errored",
+      "checkpoint.captured",
+      "checkpoint.restoreStarted",
+      "checkpoint.restored",
+      "permission.blocked",
+      "harness.error",
+      "history.deleted",
+      "chat.forked",
+      "chat.imported",
+      "setup.creating",
+      "setup.running",
+      "setup.succeeded",
+      "setup.failed",
+      "setup.cancelled",
+      "worktree.missing",
+    ]),
+    timestamp: z.number(),
+    clientActionId: z.string().nullable(),
+    actor: userMessageSenderSchema.nullable(),
+    message: z.string().nullable(),
+    turnId: z.string().nullable(),
+    messageId: z.string().nullable(),
+    queueItemId: z.string().nullable(),
+    approvalId: z.string().nullable(),
+    blockId: z.string().nullable(),
+    severity: z.enum(["info", "warning", "error"]),
+    metadata: z.record(z.string(), z.unknown()).nullable(),
+    providerSelection: z
+      .object({
+        homeAddress: z.string(),
+        bindingVersion: credentialVersionSchema,
+        holderRevision: z.union([
+          z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+          z.literal("self"),
+        ]),
+        dispatchedAt: z.number(),
+      })
+      .optional(),
+  }),
+);
 
 /** The event shape served before chat.subscribe@1.44; persistence stays live. */
 export const chatEventSchemaPreProviderSelection = lazySchema(() =>
