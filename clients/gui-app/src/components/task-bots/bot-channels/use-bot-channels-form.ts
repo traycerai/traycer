@@ -331,7 +331,7 @@ function useBotPictures(args: {
   readonly saved: SavedBotLook;
   readonly viewer: BotConnectorViewer;
   readonly canEdit: boolean;
-  readonly channels: UseQueryResult;
+  readonly channels: UseQueryResult<ReadonlyArray<SlackBotChannel>>;
   /** The connected Slack the last channels answer named. */
   readonly slack: SlackConnectedChannel | null;
   /** The server offers the bot a chat platform. */
@@ -342,23 +342,45 @@ function useBotPictures(args: {
   const routes = useContext(BotPictureRoutesContext);
   const picture = useBotPictureQuery(bot, routes && args.offered);
   const live = args.slack !== null && args.slack.enabled;
+  const channelsKey = botConnectorQueryKeys.channels(viewer, bot);
+  /**
+   * Whether Slack is on as the channels read answers when the step runs,
+   * after the host write it waits behind; null while that read has no
+   * successful answer, including one kept through a failed refetch.
+   */
+  const liveNow = (): boolean | null => {
+    if (queryClient.getQueryState(channelsKey)?.status !== "success") {
+      return null;
+    }
+    const now = connectedSlack(
+      queryClient.getQueryData<ReadonlyArray<SlackBotChannel>>(channelsKey),
+    );
+    return now !== null && now.enabled;
+  };
   return {
     pictureStep: (saved) => {
       if (!routes || !args.canEdit || !live) return null;
-      // A Slack kept from an answer whose refetch failed, or an unread
-      // picture, is not known: the step fails, and the next Save reads
-      // both again.
-      if (!args.channels.isSuccess || !picture.isSuccess) {
-        const unread = [args.channels, picture].filter(
-          (read) => !read.isSuccess,
-        );
+      // An unread picture is not a known one: the step fails, and the next
+      // Save reads it again.
+      if (!picture.isSuccess) {
         return () => {
-          for (const read of unread) void read.refetch();
+          void picture.refetch();
           return Promise.resolve(false);
         };
       }
+      // The version token is the one the press read; Slack's state is the
+      // one current when the step runs. An unknown state fails the step.
       const read = picture.data;
-      return () => publishSavedLook({ queryClient, viewer, bot, saved, read });
+      return () => {
+        const now = liveNow();
+        if (now === null) {
+          void args.channels.refetch();
+          return Promise.resolve(false);
+        }
+        return now
+          ? publishSavedLook({ queryClient, viewer, bot, saved, read })
+          : Promise.resolve(true);
+      };
     },
     connectPicture: routes
       ? () => connectPicture({ queryClient, viewer, bot, saved: args.saved })

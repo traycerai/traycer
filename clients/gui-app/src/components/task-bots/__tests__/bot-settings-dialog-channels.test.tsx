@@ -70,6 +70,8 @@ import {
 const host = vi.hoisted(() => ({
   methods: new Set<string>(),
   appearanceUpdated: true,
+  /** Holds each appearance write's answer until it settles. */
+  appearanceGate: ((): Promise<void> | null => null)(),
   /** The host applies the look, then its answer is lost. */
   appearanceAnswerLost: false,
   /** How many appearance writes the host was asked for. */
@@ -139,13 +141,14 @@ vi.mock(
       typeof import("@/hooks/epic/use-epic-set-chat-appearance-mutation")
     >()),
     useEpicSetChatAppearance: () => ({
-      mutateAsync: (input: { readonly appearance: ChatAppearance }) => {
+      mutateAsync: async (input: { readonly appearance: ChatAppearance }) => {
         host.appearanceWrites += 1;
         host.onAppearanceWrite(input.appearance);
+        if (host.appearanceGate !== null) await host.appearanceGate;
         if (host.appearanceAnswerLost) {
-          return Promise.reject(new Error("the host connection dropped"));
+          throw new Error("the host connection dropped");
         }
-        return Promise.resolve({ updated: host.appearanceUpdated });
+        return { updated: host.appearanceUpdated };
       },
     }),
   }),
@@ -299,6 +302,7 @@ afterEach(() => {
   host.appearanceUpdated = true;
   host.appearanceWrites = 0;
   host.appearanceAnswerLost = false;
+  host.appearanceGate = null;
   storedAppearance = null;
   host.onAppearanceWrite = () => undefined;
   vi.useRealTimers();
@@ -740,26 +744,47 @@ describe("the picture a Save of a changed look sends", () => {
     expect(opsOf(server, "picture.update")).toHaveLength(1);
   });
 
-  it("fails the Save on Mascot, with no stage, while the last channels read failed though Slack was shown enabled; once it recovers, Save again publishes without writing the look again", async () => {
-    const server = newServer({ picture: storedPicture("an-earlier-look") });
-    const user = userEvent.setup();
-    const dialog = await openReady(server, true);
-    const channelsRead = (): ReadonlyArray<{
-      readonly state: { readonly status: string };
-    }> =>
-      queryClient
-        .getQueryCache()
-        .findAll({ queryKey: ["bot-connector-settings", "channels"] });
-    server.state.channelsFailure = { kind: "unavailable" };
+  /** What the channels read holds now: its status and the answer it keeps. */
+  function channelsRead(): Array<{ status: string; data: unknown }> {
+    return queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ["bot-connector-settings", "channels"] })
+      .map((query) => ({ status: query.state.status, data: query.state.data }));
+  }
+
+  async function readChannelsAgain(): Promise<void> {
     await act(async () => {
       await queryClient.invalidateQueries({
         queryKey: ["bot-connector-settings", "channels"],
       });
     });
+  }
+
+  /** Slack was shown enabled, its picture is another look's, and the host write is held. */
+  async function saveWithHeldHostWrite(server: Server): Promise<{
+    readonly dialog: HTMLElement;
+    readonly release: () => void;
+  }> {
+    const gate = Promise.withResolvers<void>();
+    host.appearanceGate = gate.promise;
+    const user = userEvent.setup();
+    const dialog = await openReady(server, true);
+    await pickOtherMascot(user, dialog);
+    await user.click(saveButton());
     await waitFor(() => {
-      expect(channelsRead().map((query) => query.state.status)).toEqual([
-        "error",
-      ]);
+      expect(host.appearanceWrites).toBe(1);
+    });
+    return { dialog, release: gate.resolve };
+  }
+
+  it("fails the Save on Mascot, with no stage, while the last channels read failed though Slack was shown enabled; once it recovers, Save again publishes without writing the look again", async () => {
+    const server = newServer({ picture: storedPicture("an-earlier-look") });
+    const user = userEvent.setup();
+    const dialog = await openReady(server, true);
+    server.state.channelsFailure = { kind: "unavailable" };
+    await readChannelsAgain();
+    await waitFor(() => {
+      expect(channelsRead().map((read) => read.status)).toEqual(["error"]);
     });
 
     await pickOtherMascot(user, dialog);
@@ -769,15 +794,9 @@ describe("the picture a Save of a changed look sends", () => {
     expect(host.appearanceWrites).toBe(1);
     expect(pictureWrites(server)).toEqual([]);
     server.state.channelsFailure = null;
-    await act(async () => {
-      await queryClient.invalidateQueries({
-        queryKey: ["bot-connector-settings", "channels"],
-      });
-    });
+    await readChannelsAgain();
     await waitFor(() => {
-      expect(channelsRead().map((query) => query.state.status)).toEqual([
-        "success",
-      ]);
+      expect(channelsRead().map((read) => read.status)).toEqual(["success"]);
       expect(saveButton().disabled).toBe(false);
     });
     await user.click(saveButton());
@@ -786,6 +805,52 @@ describe("the picture a Save of a changed look sends", () => {
     expect(host.appearanceWrites).toBe(1);
     expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
     expect(opsOf(server, "picture.update")).toHaveLength(1);
+  });
+
+  it("fails the Save on Mascot, with no stage, when the channels read fails while the host write is held; Save again then publishes without writing the look again", async () => {
+    const server = newServer({ picture: storedPicture("an-earlier-look") });
+    const { dialog, release } = await saveWithHeldHostWrite(server);
+    server.state.channelsFailure = { kind: "unavailable" };
+    await readChannelsAgain();
+    await waitFor(() => {
+      expect(channelsRead().map((read) => read.status)).toEqual(["error"]);
+    });
+
+    release();
+
+    await within(dialog).findByText(MASCOT_FAILED);
+    expect(host.appearanceWrites).toBe(1);
+    expect(pictureWrites(server)).toEqual([]);
+    server.state.channelsFailure = null;
+    await readChannelsAgain();
+    await waitFor(() => {
+      expect(channelsRead().map((read) => read.status)).toEqual(["success"]);
+      expect(saveButton().disabled).toBe(false);
+    });
+    await userEvent.setup().click(saveButton());
+
+    await closed();
+    expect(host.appearanceWrites).toBe(1);
+    expect(opsOf(server, "picture.stage")).toEqual([await pickedUpload(STAMP)]);
+    expect(opsOf(server, "picture.update")).toHaveLength(1);
+  });
+
+  it("closes the Save, with no picture sent, when Slack is turned off while the host write is held", async () => {
+    const server = newServer({ picture: storedPicture("an-earlier-look") });
+    const { release } = await saveWithHeldHostWrite(server);
+    server.state.channels = [DISABLED_SLACK];
+    await readChannelsAgain();
+    await waitFor(() => {
+      expect(channelsRead().map((read) => read.data)).toEqual([
+        [DISABLED_SLACK],
+      ]);
+    });
+
+    release();
+
+    await closed();
+    expect(host.appearanceWrites).toBe(1);
+    expect(pictureWrites(server)).toEqual([]);
   });
 
   it("keeps the dialog open when the upload fails after the host saved the look; Save again sends the picture without writing the look again", async () => {
