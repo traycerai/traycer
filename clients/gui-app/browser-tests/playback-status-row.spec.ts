@@ -195,6 +195,47 @@ test("at 34rem the buttons are still shown and nothing overflows or wraps", asyn
   expect(await heights(page, [...BUTTONS, ...NEIGHBOURS])).toEqual(wide);
 });
 
+test("in a short row the sync pill and pending changes stay whole inside the row, and Usage, Export and sweep leave before them", async ({
+  page,
+}) => {
+  await open(page);
+  const optional = [
+    "epic-usage-entry-point",
+    "epic-durability-export",
+    "epic-sweep-action",
+  ];
+  const kept = [PILL, "epic-write-commands-entry-point"];
+
+  async function expectInsideRow(ids: readonly string[]): Promise<void> {
+    const row = await boxOf(page.getByTestId("epic-shell-status-row"));
+    for (const id of ids) {
+      const box = await boxOf(page.getByTestId(id));
+      expect(box.left, `${id} left`).toBeGreaterThanOrEqual(row.left);
+      expect(box.right, `${id} right`).toBeLessThanOrEqual(row.right);
+    }
+  }
+
+  for (const width of [120, 144, 180]) {
+    await page.evaluate(
+      (pixels) => window.__playbackRowProbe?.setColumnWidth(pixels),
+      width,
+    );
+    await nextFrames(page, 2);
+    await expectInsideRow(kept);
+    if (width === 144) {
+      for (const id of optional)
+        await expect(page.getByTestId(id)).toBeHidden();
+    }
+  }
+
+  await page.evaluate(() => window.__playbackRowProbe?.setColumnWidth(260));
+  await nextFrames(page, 2);
+  for (const id of [...kept, ...optional]) {
+    await expect(page.getByTestId(id)).toBeVisible();
+  }
+  await expectInsideRow([...kept, ...optional]);
+});
+
 /** Pauses with the real button, at the wide width. */
 async function pause(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Pause" }).click();

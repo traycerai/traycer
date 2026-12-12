@@ -11,7 +11,7 @@ import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
-import { TaskPanel, TaskPanelMoreMenu } from "../task-panel";
+import { TaskColumnMoreMenu, TaskPanel } from "../task-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -36,11 +36,12 @@ import {
 } from "@/stores/sandboxes/sandbox-usage-navigation";
 
 /**
- * The task panel's More menu opens the task's Usage dialog on its overview; a
- * sandbox picked in that dialog is a request the shell's one request dialog
+ * The phone drawer's More menu opens the task's Usage dialog on its overview;
+ * a sandbox picked in that dialog is a request the status row's Usage dialog
  * answers, so the menu's dialog gives way to it rather than stack under it.
- * The real task panel and the real shell over one real session; only the
- * canvas under the shell is a stub.
+ * The desktop column's menu offers the factory and archived bots alone. The
+ * real task panel and the real shell over one real session; only the canvas
+ * under the shell is a stub.
  */
 
 // Whether the open task offers "Make this task a factory": its listing and its
@@ -205,6 +206,8 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/components/epic-canvas/panels/epic-connection-pill")
     >()),
+    // The pill reads the host runtime, which this suite does not provide.
+    EpicConnectionPill: () => null,
     // The reading of the connection, calm: the menu is drawn from it.
     EpicConnectionStatusReader: (props: {
       readonly children: (status: {
@@ -433,38 +436,48 @@ describe("the task panel's More menu, Usage", () => {
   });
 });
 
-describe("the task panel's More menu, Show archived bots on the desktop", () => {
-  /** A live task holding one archived bot, with its ⋯ menu open. */
-  async function openMenuWithAnArchivedBot(): Promise<void> {
+describe("the desktop column's task menu", () => {
+  /** A live task with the column's menu drawn, and its ⋯ pressed if there is one. */
+  async function renderColumnMenu(
+    archivedBot: boolean,
+  ): Promise<HTMLElement | null> {
     const controlled = installControlledFactory();
     renderTask(
       <>
         <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
         <EpicSessionGate fallback={null}>
           <EpicViewTabContext.Provider value={TAB_ID}>
-            <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
-              <TaskPanel epicId={EPIC_ID} tabId={TAB_ID} />
-            </SnapshotLoadingProvider>
+            <TaskColumnMoreMenu epicId={EPIC_ID} tabId={TAB_ID} />
           </EpicViewTabContext.Provider>
         </EpicSessionGate>
       </>,
     );
     await liveSession(controlled);
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (handle === null) throw new Error("the task has no session");
-    const archivedBot = chatProjection("bot-archived", {
-      chatKind: "bot",
-      archivedAt: 9,
-    });
-    act(() => {
-      handle.store.setState({
-        chats: {
-          allIds: [archivedBot.id],
-          byId: { [archivedBot.id]: archivedBot },
-        },
+    if (archivedBot) {
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error("the task has no session");
+      const bot = chatProjection("bot-archived", {
+        chatKind: "bot",
+        archivedAt: 9,
       });
-    });
-    await userEvent.setup().click(await screen.findByTestId("task-panel-more"));
+      act(() => {
+        handle.store.setState({
+          chats: { allIds: [bot.id], byId: { [bot.id]: bot } },
+        });
+      });
+    }
+    const more = screen.queryByTestId("task-panel-more");
+    if (more === null) return null;
+    await userEvent.setup().click(more);
+    return screen.findByRole("menu");
+  }
+
+  function itemNames(menu: HTMLElement | null): string[] {
+    if (menu === null) throw new Error("the column menu is not drawn");
+    return Array.from(
+      menu.querySelectorAll('[role^="menuitem"]'),
+      (item) => item.textContent,
+    );
   }
 
   function switchOff(...regions: ReadonlyArray<"railBots" | "railAgents">) {
@@ -473,9 +486,32 @@ describe("the task panel's More menu, Show archived bots on the desktop", () => 
     }
   }
 
-  it("opens the Bots panel", async () => {
+  it("draws no ⋯ while the task offers no factory and holds no archived bot", async () => {
+    expect(await renderColumnMenu(false)).toBeNull();
+  });
+
+  it("offers only the factory when the task can become one", async () => {
+    factory.offered = true;
+    const menu = await renderColumnMenu(false);
+
+    expect(itemNames(menu)).toEqual(["Make this task a factory"]);
+  });
+
+  it("offers Show archived bots, and nothing of the status row, once a bot is archived", async () => {
+    factory.offered = true;
+    const menu = await renderColumnMenu(true);
+
+    expect(itemNames(menu)).toEqual([
+      "Make this task a factory",
+      "Show archived bots",
+    ]);
+    expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
+    expect(screen.queryByTestId("epic-sweep-menu-item")).toBeNull();
+  });
+
+  it("opens the Bots panel from Show archived bots", async () => {
     useLeftPanelStore.getState().setActivePanelIdAndExpand(TAB_ID, "artifacts");
-    await openMenuWithAnArchivedBot();
+    await renderColumnMenu(true);
 
     await userEvent
       .setup()
@@ -489,7 +525,7 @@ describe("the task panel's More menu, Show archived bots on the desktop", () => 
   it("opens Agents' tree while Bots is switched off", async () => {
     switchOff("railBots");
     useLeftPanelStore.getState().setActivePanelIdAndExpand(TAB_ID, "artifacts");
-    await openMenuWithAnArchivedBot();
+    await renderColumnMenu(true);
 
     await userEvent
       .setup()
@@ -500,63 +536,9 @@ describe("the task panel's More menu, Show archived bots on the desktop", () => 
     );
   });
 
-  it("is left out while Bots and Agents are both switched off", async () => {
+  it("draws no ⋯ for an archived bot while Bots and Agents are both switched off", async () => {
     switchOff("railBots", "railAgents");
-    await openMenuWithAnArchivedBot();
-    await screen.findByTestId("epic-usage-menu-item");
 
-    expect(screen.queryByText("Show archived bots")).toBeNull();
-  });
-});
-
-describe("the column's task menu, its separators", () => {
-  async function openColumnMenu(): Promise<HTMLElement> {
-    const controlled = installControlledFactory();
-    renderTask(
-      <>
-        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
-        <EpicSessionGate fallback={null}>
-          <EpicViewTabContext.Provider value={TAB_ID}>
-            <TaskPanelMoreMenu
-              epicId={EPIC_ID}
-              tabId={TAB_ID}
-              moreRegion={null}
-            />
-          </EpicViewTabContext.Provider>
-        </EpicSessionGate>
-      </>,
-    );
-    await liveSession(controlled);
-    await userEvent.setup().click(await screen.findByTestId("task-panel-more"));
-    return screen.findByRole("menu");
-  }
-
-  function separatorsInARow(menu: HTMLElement): number {
-    const items = Array.from(menu.children);
-    return items.filter(
-      (item, index) =>
-        item.getAttribute("role") === "separator" &&
-        items[index - 1]?.getAttribute("role") === "separator",
-    ).length;
-  }
-
-  it("draws no two separators in a row where the desktop offers no views and no factory", async () => {
-    const menu = await openColumnMenu();
-
-    expect(menu.querySelectorAll('[role="separator"]').length).toBeGreaterThan(
-      0,
-    );
-    expect(separatorsInARow(menu)).toBe(0);
-    expect(screen.queryByText("Make this task a factory")).toBeNull();
-  });
-
-  it("draws a separator before the factory item when the task offers one", async () => {
-    factory.offered = true;
-    const menu = await openColumnMenu();
-
-    const item = await screen.findByText("Make this task a factory");
-    const row = item.closest('[role="menuitem"]');
-    expect(row?.previousElementSibling?.getAttribute("role")).toBe("separator");
-    expect(separatorsInARow(menu)).toBe(0);
+    expect(await renderColumnMenu(true)).toBeNull();
   });
 });

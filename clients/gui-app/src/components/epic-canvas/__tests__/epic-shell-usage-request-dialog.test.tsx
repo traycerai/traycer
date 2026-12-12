@@ -32,11 +32,12 @@ import {
 
 /**
  * A sandbox's Usage request opens the Usage dialog on that sandbox, from the
- * task's one request dialog that the shell mounts for the active task: the
- * "sandbox created" card and the live sandbox status row both set the request,
- * and no status row holds a Usage button any more. The real shell over a real
- * session; only the canvas under it is a stub that draws one box per pane, so
- * a canvas of several panes can be seen to draw one dialog.
+ * Usage entry in the status row of the task's active shell: the "sandbox
+ * created" card and the live sandbox status row both set the request, and a
+ * shell that is not active draws no entry, so a task shown twice opens one
+ * dialog. The real shell over a real session; only the canvas under it is a
+ * stub that draws one box per pane, so a canvas of several panes can be seen
+ * to draw one dialog.
  */
 
 vi.mock("@/components/epic-canvas/chat-stream-prewarm", () => ({
@@ -98,6 +99,18 @@ vi.mock("@/hooks/epic/use-epic-title-mutation", () => ({
 vi.mock("@/components/epic-canvas/panels/epic-connection-toasts", () => ({
   EpicConnectionToasts: () => null,
 }));
+
+// The pill reads the host runtime and the router, which this suite does not
+// provide; the status row's Usage entry is what these cases are about.
+vi.mock(
+  "@/components/epic-canvas/panels/epic-connection-pill",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/epic-canvas/panels/epic-connection-pill")
+    >()),
+    EpicConnectionPill: () => null,
+  }),
+);
 
 vi.mock("@/providers/resources-stream-mount", () => ({
   EpicResourcesFallbackMount: () => null,
@@ -318,7 +331,7 @@ afterEach(() => {
 });
 
 describe("the task's Usage dialog for a sandbox's request", () => {
-  it("opens on the sandbox a card asks for, in the shell of the active task, with no Usage button beside it", async () => {
+  it("opens on the sandbox a card asks for, in the shell of the active task, from the one dialog the status row's Usage entry owns", async () => {
     recordNegotiatedHostMethods("host-test", ["host.usage.summary"]);
     const controlled = installControlledFactory();
     renderTask(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
@@ -334,8 +347,8 @@ describe("the task's Usage dialog for a sandbox's request", () => {
       await screen.findByRole("heading", { name: "Build box" }),
     ).not.toBeNull();
     expect(usageDialogs()).toHaveLength(1);
-    // The dialog has no button of its own, where Usage is offered.
-    expect(screen.queryByTestId("epic-usage-entry-point")).toBeNull();
+    // The row's Usage button is drawn beside it and opens none of its own.
+    expect(screen.getAllByTestId("epic-usage-entry-point")).toHaveLength(1);
   });
 
   it("opens from a press on the live sandbox status row", async () => {
