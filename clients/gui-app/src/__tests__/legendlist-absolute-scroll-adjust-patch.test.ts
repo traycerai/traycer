@@ -2979,6 +2979,129 @@ recheckReaderAnchor(ctx);`,
       },
     );
 
+    it.each([
+      { layout: "before-width", adjustment: -50 },
+      { layout: "after-width", adjustment: -50 },
+      { layout: "outstanding", adjustment: -150 },
+    ])(
+      `${file} preserves the width-only report after same-width growth, layout $layout`,
+      ({ layout, adjustment }) => {
+        const { apply, update, prepare, adjustments, state, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        const row = ctx.viewRefs.get(1)?.current;
+        if (!row) throw new Error("missing reader row");
+        row.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: state.positions[7] - 780, height: 240 });
+        const scroller = document.createElement("div");
+        scroller.scrollTop = 780;
+        scroller.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: 0, height: 400, width: 900 });
+        Object.assign(state, {
+          scroll: 780,
+          refScroller: {
+            current: {
+              getScrollableNode: () => scroller,
+              getCurrentScrollOffset: () => scroller.scrollTop,
+            },
+          },
+        });
+        apply(ctx, "r7", 400, 600);
+        if (layout === "before-width")
+          update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        apply(ctx, "r7", 400, 900);
+        if (layout === "after-width")
+          update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        apply(ctx, "r7", 240, 900);
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        state.positions[7] = 550;
+        state.positions[8] = 790;
+        pass?.();
+        expect(adjustments).toEqual([adjustment]);
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([adjustment]);
+      },
+    );
+
+    it.each([
+      {
+        report: "eligible",
+        height: 235,
+        width: 599.625,
+        layout: "before",
+        adjustment: -50,
+      },
+      {
+        report: "eligible",
+        height: 235,
+        width: 599.625,
+        layout: "after",
+        adjustment: -50,
+      },
+      {
+        report: "new extent",
+        height: 230,
+        width: 599.625,
+        layout: "before",
+        adjustment: -50,
+      },
+      {
+        report: "incompatible",
+        height: 235,
+        width: 700,
+        layout: "before",
+        adjustment: -295,
+      },
+    ])(
+      `${file} chooses a later $report batch after provisional same-width verification, layout $layout`,
+      ({ height, width, layout, adjustment }) => {
+        const { apply, update, prepare, adjustments, state, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        const row = ctx.viewRefs.get(1)?.current;
+        if (!row) throw new Error("missing reader row");
+        row.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: state.positions[7] - 780, height });
+        const scroller = document.createElement("div");
+        scroller.scrollTop = 780;
+        scroller.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: 0, height: 400, width: 600 });
+        Object.assign(state, {
+          scroll: 780,
+          refScroller: {
+            current: {
+              getScrollableNode: () => scroller,
+              getCurrentScrollOffset: () => scroller.scrollTop,
+            },
+          },
+        });
+        apply(ctx, "r7", 240, undefined);
+        apply(ctx, "r7", 240, 600);
+        apply(ctx, "r7", 240, 600.375);
+        update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        apply(ctx, "r7", 235, 599.625);
+        if (layout === "before")
+          update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        if (height !== 235 || width !== 599.625)
+          apply(ctx, "r7", height, width);
+        if (layout === "after")
+          update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        state.positions[7] = 550;
+        state.positions[8] = 785;
+        pass?.();
+        expect(adjustments).toEqual([adjustment]);
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([adjustment]);
+      },
+    );
+
     it(`${file} selects the saved row using unreported native scroll`, () => {
       const { prepare, adjustments } = loadPrepareEdgePass(
         readFileSync(join(packageDir, file), "utf8"),
