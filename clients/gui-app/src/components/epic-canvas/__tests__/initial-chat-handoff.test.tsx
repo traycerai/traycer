@@ -809,7 +809,7 @@ describe("initial chat handoff route coordinator", () => {
 
     // The real action asks the question in a new thread of a bot, and opens
     // the thread where threads open, as the tile does.
-    let created: CreateChatMutationInput | null = null;
+    const creates: CreateChatMutationInput[] = [];
     startSideChat({
       epicId: EPIC_ID,
       tabId: EPIC_ID,
@@ -825,7 +825,7 @@ describe("initial chat handoff route coordinator", () => {
       worktreeIntent: null,
       placement: null,
       createChat: (request) => {
-        created = request;
+        creates.push(request);
       },
       onHistoryUnavailable: () => undefined,
       thread: {
@@ -840,8 +840,9 @@ describe("initial chat handoff route coordinator", () => {
         },
       },
     });
-    if (created === null) throw new Error("expected the create");
-    const threadId = (created as CreateChatMutationInput).chatId;
+    const create = creates.at(0);
+    if (create === undefined) throw new Error("expected the create");
+    const threadId = create.chatId;
     const threadTabs = (): string[] =>
       canvasChatTabs().flatMap((tab) => (tab.id === threadId ? [tab.id] : []));
     expect(threadTabs()).toEqual([threadId]);

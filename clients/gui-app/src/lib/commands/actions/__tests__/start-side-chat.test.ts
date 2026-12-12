@@ -443,11 +443,11 @@ describe("startSideChat", () => {
         hostId: HOST_ID,
         parentId: BOT_CHAT_ID,
         title: "",
-        chatId: expect.any(String),
+        chatId: request.chatId,
         settings: SETTINGS,
         initialMessage: {
-          messageId: expect.any(String),
-          clientActionId: expect.any(String),
+          messageId: request.initialMessage?.messageId,
+          clientActionId: request.initialMessage?.clientActionId,
           content: QUESTION_CONTENT,
           sender: { type: "user", userId: USER_ID },
           settings: SETTINGS,
@@ -460,6 +460,15 @@ describe("startSideChat", () => {
           anchorAt: null,
         },
       });
+
+      // The ids are minted per call; each is a uuid.
+      for (const id of [
+        request.chatId,
+        request.initialMessage?.messageId,
+        request.initialMessage?.clientActionId,
+      ]) {
+        expect(id).toMatch(/^[0-9a-f-]{36}$/);
+      }
 
       const handoff = selectInitialChatHandoff(
         useInitialChatHandoffStore.getState(),

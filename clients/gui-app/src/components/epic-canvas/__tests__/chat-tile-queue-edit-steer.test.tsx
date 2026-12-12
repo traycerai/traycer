@@ -705,7 +705,8 @@ describe("chat-tile composer folders while a queued message is edited", () => {
     }
 
     act(() => {
-      onSideChat({
+      // The promise of the create, which this case leaves out.
+      void onSideChat({
         command: "side",
         content: SIDE_CHAT_CONTENT,
         settings: QUEUED_SETTINGS,
