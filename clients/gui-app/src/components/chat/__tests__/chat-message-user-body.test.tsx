@@ -80,7 +80,10 @@ import { resetLandingImageBudgetReservationsForTesting } from "@/lib/composer/la
 import { formatFullTimestamp, formatMessageTime } from "@/lib/relative-time";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
-import { unacceptedLocalSend } from "@/stores/chats/__tests__/unaccepted-local-send";
+import {
+  acceptedLocalSend,
+  unacceptedLocalSend,
+} from "@/stores/chats/__tests__/unaccepted-local-send";
 import { PaneFocusProbeContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   focusRegisteredActiveComposer,
@@ -3194,7 +3197,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     screen.getByRole("button", { name: "Reply" });
   });
 
-  it("draws a stored message the host has not started as Sending…, not fainter, and keeps Reply", () => {
+  it("draws a stored message the host has not started as Sent · waiting for the bot, not fainter, and keeps Reply", () => {
     render(
       <Conversation bubbles>
         <UserMessageBody
@@ -3204,9 +3207,131 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       </Conversation>,
     );
 
-    screen.getByText("Sending…");
+    screen.getByText("Sent · waiting for Deploy bot");
+    expect(screen.queryByText(/Sending/u)).toBeNull();
     expect(document.querySelector(".opacity-55")).toBeNull();
     screen.getByRole("button", { name: "Reply" });
+  });
+
+  it("draws a send the host has acknowledged as Sent · waiting for the bot, with no ellipsis, not fainter, and Copy only", () => {
+    const send = acceptedLocalSend({
+      messageId: "message-sent",
+      text: "Investigate this failure.",
+      timestamp: 1,
+    });
+
+    render(
+      <Conversation bubbles>
+        <UserMessageBody actions={null} message={send} />
+      </Conversation>,
+    );
+
+    screen.getByText("Sent · waiting for Deploy bot");
+    expect(screen.queryByText(/…/u)).toBeNull();
+    expect(document.querySelector(".opacity-55")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
+    expectCopyTextButtonOnly();
+  });
+
+  it("names the bot as the bot when the conversation has no scope", () => {
+    const send = acceptedLocalSend({
+      messageId: "message-sent",
+      text: "Investigate this failure.",
+      timestamp: 1,
+    });
+
+    render(
+      <CourierSkinContext value>
+        <UserMessageBody actions={null} message={send} />
+      </CourierSkinContext>,
+    );
+
+    screen.getByText("Sent · waiting for the bot");
+  });
+
+  it("draws a Setting up delivery phase as Setting up…, and a pending one as waiting for the bot", () => {
+    const view = render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={deliveryUserActions("preparing")}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+    screen.getByText("Setting up…");
+
+    view.rerender(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={deliveryUserActions("pending")}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+    screen.getByText("Sent · waiting for Deploy bot");
+    expect(screen.queryByText("Setting up…")).toBeNull();
+  });
+
+  it("keeps Sending in a chat drawn without bubbles, for a send the host has acknowledged and for a pending phase", () => {
+    const send = acceptedLocalSend({
+      messageId: "message-sent",
+      text: "Investigate this failure.",
+      timestamp: 1,
+    });
+    const view = render(
+      <Conversation bubbles={false}>
+        <ChatMessage
+          message={send}
+          actions={null}
+          backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+          nextStepActions={null}
+        />
+      </Conversation>,
+    );
+    screen.getByText("You - Sending");
+    expect(screen.queryByText(/waiting for/u)).toBeNull();
+
+    view.rerender(
+      <Conversation bubbles={false}>
+        <ChatMessage
+          message={plainUserMessage("Investigate this failure.")}
+          actions={deliveryUserActions("pending")}
+          backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+          nextStepActions={null}
+        />
+      </Conversation>,
+    );
+    screen.getByText("You - Sending");
+    expect(screen.queryByText(/waiting for/u)).toBeNull();
+  });
+
+  it("announces a send's status once per change from the one live region: Sending, Sent · waiting for the bot, then none", () => {
+    const input = {
+      messageId: "message-sent",
+      text: "Investigate this failure.",
+      timestamp: 1,
+    };
+    const mount = (message: ChatMessageModel) => (
+      <Conversation bubbles>
+        <ChatMessage
+          message={message}
+          actions={null}
+          backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+          nextStepActions={null}
+        />
+      </Conversation>
+    );
+    const view = render(mount(unacceptedLocalSend(input)));
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("Sending");
+
+    view.rerender(mount(acceptedLocalSend(input)));
+    expect(screen.getByRole("status")).toBe(region);
+    expect(region.textContent).toBe("Sent · waiting for Deploy bot");
+
+    view.rerender(mount(plainUserMessage(input.text)));
+    expect(screen.getByRole("status")).toBe(region);
+    expect(region.textContent).toBe("");
   });
 
   it("draws an ordinary message with no status mark and not fainter", () => {

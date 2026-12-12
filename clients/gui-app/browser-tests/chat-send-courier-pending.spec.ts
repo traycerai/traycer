@@ -4,7 +4,8 @@ import { fixture } from "./support/fixtures.ts";
 
 // A message the person sends into a bot's chat, drawn under the Courier skin
 // (the bubble view), shows at once as on its way: the bubble and its
-// "Sending…" mark, before the host has accepted it.
+// "Sending…" mark, before the host has accepted it. Once the host has a
+// message the turn has not taken, it reads "Sent · waiting for" the bot.
 
 async function openCourier(page: Page): Promise<void> {
   await page.goto(`${fixture("chat-send-follow")}?courier`);
@@ -39,19 +40,97 @@ test("a message parked for a chat whose host dropped its records is drawn as sen
   await expect(page.getByText("Sending…")).toBeVisible();
 });
 
-// A message sent into a bot's chat while a turn runs is steered into it, and
-// the host lists it as waiting: it stays the one sent message with its
-// "Sending…" mark, and the queue panel lists no row for it.
-test("a message sent while a turn runs stays a sending message and is not listed as a queued row", async ({
+// A message sent into a bot's chat while a turn runs is steered into it. Until
+// the host lists it as waiting it reads "Sending…"; then it is the one sent
+// message with "Sent · waiting for" the bot, and the queue panel lists no row
+// for it.
+test("a message sent while a turn runs reads sent and waiting for the bot once the host has it, and is not listed as a queued row", async ({
   page,
 }) => {
-  await page.goto(`${fixture("chat-send-follow")}?courier`);
+  const messageId = await sendWhileRunning(page, "?courier", "while it works");
+
+  await expect(page.getByText("while it works")).toHaveCount(1);
+  await expect(page.getByText("Sending…")).toBeVisible();
+  await queueOnHost(page, messageId);
+
+  await expect(page.getByText("while it works")).toHaveCount(1);
+  await expect(page.getByText("Sent · waiting for the bot")).toBeVisible();
+  await expect(page.getByText("Sending…")).toHaveCount(0);
+  await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
+});
+
+// The bot's name is the one the chat's scope gives; once the turn takes the
+// message (the host stores it and its queue drops it) the line is gone.
+test("a waiting message names its bot, and loses the line when the turn takes it", async ({
+  page,
+}, testInfo) => {
+  const messageId = await sendWhileRunning(
+    page,
+    "?courier&bot=Deploy%20bot",
+    "take this next",
+  );
+  await queueOnHost(page, messageId);
+  const line = page.getByText("Sent · waiting for Deploy bot");
+  await expect(line).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("waiting-desktop.png") });
+
+  await deliverOnHost(page, messageId);
+  await expect(page.getByText("take this next")).toHaveCount(1);
+  await expect(page.getByText(/waiting for/u)).toHaveCount(0);
+  await expect(page.getByText(/Sending/u)).toHaveCount(0);
+});
+
+// On a phone a long bot name must not wrap the line to a second one or push
+// the bubble's actions off it: the name ends in an ellipsis.
+test("at 390 px a long bot name keeps the waiting line to one line", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  const name = "Quarterly infrastructure reliability and cost review assistant";
+  const messageId = await sendWhileRunning(
+    page,
+    `?courier&bot=${encodeURIComponent(name)}`,
+    "a phone message",
+  );
+  await queueOnHost(page, messageId);
+  const line = page.getByText(`Sent · waiting for ${name}`);
+  await expect(line).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("waiting-390.png") });
+
+  const shape = await line.evaluate((node) => {
+    const el = node as HTMLElement;
+    return {
+      lineHeight: parseFloat(getComputedStyle(el).lineHeight),
+      height: el.getBoundingClientRect().height,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    };
+  });
+  expect(shape.height).toBeLessThanOrEqual(shape.lineHeight + 1);
+  expect(shape.scrollWidth).toBeGreaterThan(shape.clientWidth);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
+
+  await deliverOnHost(page, messageId);
+  await expect(page.getByText(/waiting for/u)).toHaveCount(0);
+});
+
+/** Opens a bot's chat mid-turn and sends `text`; returns its message id. */
+async function sendWhileRunning(
+  page: Page,
+  query: string,
+  text: string,
+): Promise<string> {
+  await page.goto(`${fixture("chat-send-follow")}${query}`);
   await page.waitForFunction(() => window.__followDriver?.ready === true);
   await page.evaluate(() => {
     window.__followDriver?.open("running");
   });
   await page.getByRole("textbox").click();
-  await page.keyboard.type("a message sent while it works");
+  await page.keyboard.type(text);
   await page.keyboard.press("Enter");
   await page.waitForFunction(
     () => window.__followDriver?.lastMessageId() !== null,
@@ -60,11 +139,20 @@ test("a message sent while a turn runs stays a sending message and is not listed
     () => window.__followDriver?.lastMessageId() ?? null,
   );
   expect(messageId).not.toBeNull();
-  await page.evaluate((id) => {
-    if (id !== null) window.__followDriver?.host.queueAdded(id);
-  }, messageId);
+  return messageId ?? "";
+}
 
-  await expect(page.getByText("a message sent while it works")).toHaveCount(1);
-  await expect(page.getByText("Sending…")).toBeVisible();
-  await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
-});
+/** The host lists the message as waiting in its queue. */
+async function queueOnHost(page: Page, messageId: string): Promise<void> {
+  await page.evaluate((id) => {
+    window.__followDriver?.host.queueAdded(id);
+  }, messageId);
+}
+
+/** The turn takes the message: the host stores it and its queue lets go. */
+async function deliverOnHost(page: Page, messageId: string): Promise<void> {
+  await page.evaluate((id) => {
+    window.__followDriver?.host.accept(id);
+    window.__followDriver?.host.queueRemoved();
+  }, messageId);
+}

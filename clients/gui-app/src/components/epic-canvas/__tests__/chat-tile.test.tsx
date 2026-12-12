@@ -14006,6 +14006,9 @@ describe("<ChatTile />", () => {
       targetTurnId: null,
     });
 
+    /** What a waiting message of hers reads in the conversation. */
+    const WAITING_FOR_BOT = /^Sent · waiting for /u;
+
     async function openWith(items: ChatQueuedItem[]): Promise<void> {
       chatHarness.teardown();
       chatHarness.installWithSettings("owner", items, QUEUED_SETTINGS);
@@ -14013,18 +14016,18 @@ describe("<ChatTile />", () => {
       await waitForChatTileLoaded();
     }
 
-    it("is a sent message with Sending in the conversation, and no row in the queue", async () => {
+    it("is a sent message waiting for the bot in the conversation, and no row in the queue", async () => {
       await openWith(TWO_WAITING);
 
       expect(screen.queryByTestId("queued-message-rows")).toBeNull();
       expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
-      expect(screen.getAllByText("Sending…")).toHaveLength(2);
+      expect(screen.getAllByText(WAITING_FOR_BOT)).toHaveLength(2);
       expect(screen.getAllByText("Queued prompt").length).toBeGreaterThan(0);
-      // A message the host downgraded to run next says only Sending.
+      // A message the host downgraded to run next says only that it waits.
       expect(screen.queryByText(REASON)).toBeNull();
     });
 
-    it("is a queue row with Edit, Delete and Steer now in the Detailed view, and no Sending row", async () => {
+    it("is a queue row with Edit, Delete and Steer now in the Detailed view, and no waiting row", async () => {
       setCourierDetailedView(CHAT_ARTIFACT.id, true);
       await openWith([NEXT_TURN_WAITING]);
 
@@ -14049,7 +14052,7 @@ describe("<ChatTile />", () => {
       expect(screen.queryByText(REASON)).not.toBeNull();
     });
 
-    it("moves from a Sending row to a queue row when the view switches to Detailed, and back out of the queue when it returns", async () => {
+    it("moves from a waiting row to a queue row when the view switches to Detailed, and back out of the queue when it returns", async () => {
       const text = "Queued prompt";
       await openWith([NEXT_TURN_WAITING]);
       const shown = (): number =>
@@ -14073,7 +14076,7 @@ describe("<ChatTile />", () => {
       };
 
       await waitFor(() => {
-        expect(screen.getAllByText("Sending…")).toHaveLength(1);
+        expect(screen.getAllByText(WAITING_FOR_BOT)).toHaveLength(1);
       });
       expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
       expect(shown()).toBe(1);
@@ -14088,7 +14091,7 @@ describe("<ChatTile />", () => {
       act(() => setCourierDetailedView(CHAT_ARTIFACT.id, false));
       await hostAnswers();
 
-      // The panel lets go of it at once. Its Sending row coming back is pinned
+      // The panel lets go of it at once. Its waiting row coming back is pinned
       // where the rows are made (rendered-messages-waiting-sends): jsdom draws
       // no rows in a conversation list that is mounted over a loaded chat.
       expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
@@ -14144,7 +14147,7 @@ describe("<ChatTile />", () => {
       ).toBeNull();
       expect(within(rows[0]).queryByText("Reviewer")).toBeNull();
       expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
-      expect(screen.getAllByText("Sending…")).toHaveLength(2);
+      expect(screen.getAllByText(WAITING_FOR_BOT)).toHaveLength(2);
     });
   });
 

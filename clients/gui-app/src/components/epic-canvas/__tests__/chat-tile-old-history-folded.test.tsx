@@ -170,12 +170,14 @@ describe("her message sent while an old turn is still running", () => {
     const row = document.querySelector(`[data-message-id="${HER_MESSAGE_ID}"]`);
     if (row === null) throw new Error("expected her waiting row");
     expect(fold.contains(row)).toBe(false);
-    expect(within(row as HTMLElement).getByText("Sending…")).not.toBeNull();
+    expect(
+      within(row as HTMLElement).getByText(/^Sent · waiting for /u),
+    ).not.toBeNull();
     expect(row.textContent).toContain("edited queue item");
     expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
   });
 
-  it("in the Detailed view waits as a queue row, with nothing folded and no Sending row", async () => {
+  it("in the Detailed view waits as a queue row, with nothing folded and no waiting row", async () => {
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
     hostState.turnRunning = true;
     await openTile({ version: 1, state: "unfolded" }, PLAIN);
