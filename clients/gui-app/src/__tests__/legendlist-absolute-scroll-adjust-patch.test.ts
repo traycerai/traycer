@@ -2902,6 +2902,83 @@ recheckReaderAnchor(ctx);`,
       },
     );
 
+    it.each([
+      { batches: 2, layout: "outstanding" },
+      { batches: 2, layout: "before-verification" },
+      { batches: 2, layout: "after-verification" },
+      { batches: 3, layout: "outstanding" },
+      { batches: 3, layout: "before-verification" },
+      { batches: 3, layout: "after-verification" },
+      { batches: 4, layout: "outstanding" },
+      { batches: 4, layout: "before-verification" },
+      { batches: 4, layout: "after-verification" },
+    ])(
+      `${file} holds the newest of $batches batches with $layout layout`,
+      ({ batches, layout }) => {
+        const { apply, update, prepare, adjustments, state, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        const row = ctx.viewRefs.get(1)?.current;
+        if (!row) throw new Error("missing reader row");
+        row.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: state.positions[7] - 780, height: 230 });
+        const scroller = document.createElement("div");
+        scroller.scrollTop = 780;
+        scroller.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: 0, height: 400, width: 900 });
+        Object.assign(state, {
+          scroll: 780,
+          refScroller: {
+            current: {
+              getScrollableNode: () => scroller,
+              getCurrentScrollOffset: () => scroller.scrollTop,
+            },
+          },
+        });
+        apply(ctx, "r7", 240, 900);
+        apply(ctx, "r7", 240, undefined);
+        apply(ctx, "r7", 240, 900.375);
+        update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        apply(ctx, "r7", 235, 899.625);
+        if (batches >= 3) {
+          apply(ctx, "r7", 235, 900.1);
+          update(ctx, { startIndex: 7, scrollVelocity: 0 });
+          apply(ctx, "r7", 230, 899.575);
+          if (batches === 4) {
+            apply(ctx, "r7", 230, 899.9);
+            update(ctx, { startIndex: 7, scrollVelocity: 0 });
+            apply(ctx, "r7", 225, 899.375);
+          }
+        } else {
+          apply(ctx, "r7", 235, undefined);
+        }
+        if (layout === "before-verification")
+          update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        const finalReports: Record<
+          number,
+          { height: number; width: number; successor: number }
+        > = {
+          2: { height: 235, width: 899.25, successor: 785 },
+          3: { height: 230, width: 899.1, successor: 780 },
+          4: { height: 225, width: 898.9, successor: 775 },
+        };
+        const finalReport = finalReports[batches];
+        apply(ctx, "r7", finalReport.height, finalReport.width);
+        if (layout === "after-verification")
+          update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        state.positions[7] = 550;
+        state.positions[8] = finalReport.successor;
+        pass?.();
+        expect(adjustments).toEqual([-50]);
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([-50]);
+      },
+    );
+
     it(`${file} selects the saved row using unreported native scroll`, () => {
       const { prepare, adjustments } = loadPrepareEdgePass(
         readFileSync(join(packageDir, file), "utf8"),
