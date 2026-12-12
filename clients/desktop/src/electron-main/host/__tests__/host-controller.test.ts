@@ -503,6 +503,7 @@ import {
   type MutationProgress,
   type ReprovisionGuardVerdict,
 } from "../host-controller-types";
+import { HOST_UPDATE_NOTICES } from "@traycer-clients/shared/platform/host-service-notices";
 import {
   getHostFsLayout,
   cliLockPath,
@@ -1288,9 +1289,7 @@ describe("mutation lane: wait-never-reject", () => {
       "host download --automatic",
       [
         "host apply --expected-stage-fingerprint stage-1.8.0",
-        ...(process.platform === "linux" || process.platform === "win32"
-          ? ["--desktop-staged-target 1.8.0"]
-          : []),
+        "--desktop-staged-target 1.8.0",
         "--lifecycle-origin desktop",
       ].join(" "),
     ]);
@@ -3393,7 +3392,7 @@ describe("readLocalAttemptFacts: probed liveness (D13, Ticket 05)", () => {
 // `updateReady`, so a yanked stage is never applied post-refresh.
 // ---------------------------------------------------------------------------
 describe("yank/apply ordering", () => {
-  it.each(["linux", "win32"] as const)(
+  it.each(["linux", "win32", "darwin"] as const)(
     "passes the selected stage version and fingerprint to the CLI apply command on %s",
     async (platform) => {
       const originalPlatform = Object.getOwnPropertyDescriptor(
@@ -4657,7 +4656,17 @@ describe("platform matrix", () => {
     );
     vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
       if (opts.args.includes("apply")) {
-        expect(opts.args).toContain("--no-service");
+        expect(opts.args).toEqual([
+          "host",
+          "apply",
+          "--no-service",
+          "--expected-stage-fingerprint",
+          "stage-1.8.0",
+          "--desktop-staged-target",
+          "1.8.0",
+          "--lifecycle-origin",
+          "desktop",
+        ]);
         writeInstallRecord("production", {
           version: "1.8.0",
           runtimeVersion: "1.8.0",
@@ -10479,6 +10488,38 @@ describe("failed outcomes carry the CLI error code", () => {
     });
   }
 
+  it.each([
+    [
+      "waiting-for-work",
+      "The host update is waiting for current work to finish.",
+    ],
+    ["waiting-to-activate", "The host update is waiting for a restart."],
+    ["applying", "A host update is already in progress."],
+  ])(
+    "defers a competing apply with a plain notice for %s",
+    async (phase, message) => {
+      const controller = newController("production");
+      writeInstallRecord("production", {
+        version: "1.7.0",
+        runtimeVersion: "1.7.0",
+      });
+      writeStagedRecord("production", "1.8.0", "1.8.0");
+      stageApplyRefusal(
+        Object.assign(
+          new TraycerCliError(
+            "E_HOST_UPDATE_ATTEMPT_ACTIVE",
+            "attempt abc yielded - run 'traycer host update'",
+          ),
+          { details: { attemptId: "abc", phase } },
+        ),
+      );
+      await expect(controller.applyStaged("manual", false)).resolves.toEqual({
+        kind: "deferred",
+        message,
+      });
+    },
+  );
+
   it("apply: a store-format floor refusal is failed with errorCode E_HOST_STORE_FORMAT_FLOOR and safe Settings › Host copy", async () => {
     const controller = newController("production");
     writeInstallRecord("production", {
@@ -15260,12 +15301,30 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
     // `desktop-activation-maintenance` admission refuses while an attempt is
     // non-terminal, under the lock the CLI's flag reads.
     it.each([
-      ["a pre-apply park", "waiting-for-work", "parked", "resume-apply"],
-      ["a parked activation", "waiting-to-activate", "parked", "activate"],
-      ["an active apply", "applying", "active", null],
+      [
+        "a pre-apply park",
+        "waiting-for-work",
+        "parked",
+        "resume-apply",
+        HOST_UPDATE_NOTICES.waitingForWork,
+      ],
+      [
+        "a parked activation",
+        "waiting-to-activate",
+        "parked",
+        "activate",
+        HOST_UPDATE_NOTICES.waitingToActivate,
+      ],
+      [
+        "an active apply",
+        "applying",
+        "active",
+        null,
+        HOST_UPDATE_NOTICES.inProgress,
+      ],
     ] as const)(
-      "defers, naming the update attempt, and registers nothing over %s",
-      async (_name, phase, execution, continuation) => {
+      "explains the delay and registers nothing over %s",
+      async (_name, phase, execution, continuation, message) => {
         const { controller } = stageNoLaunchdJobWorld();
         writeNonterminalAttemptRecord({ phase, execution, continuation });
 
@@ -15274,13 +15333,7 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
           "force",
         );
 
-        expect(outcome).toEqual({
-          kind: "deferred",
-          message: expect.stringContaining("no-job-attempt-1"),
-        });
-        if (outcome.kind === "deferred") {
-          expect(outcome.message).toContain(phase);
-        }
+        expect(outcome).toEqual({ kind: "deferred", message });
         expect(registerHostLoginItem).not.toHaveBeenCalled();
         expect(spawnedRestarts()).toEqual([]);
       },
@@ -15304,7 +15357,7 @@ describe("restart with no launchd job to restart (packaged macOS, neither host l
 
       expect(outcome).toEqual({
         kind: "deferred",
-        message: expect.stringContaining("no-job-attempt-1"),
+        message: HOST_UPDATE_NOTICES.waitingToActivate,
       });
       expect(registerHostLoginItem).not.toHaveBeenCalled();
       expect(spawnedRestarts()).toEqual([]);

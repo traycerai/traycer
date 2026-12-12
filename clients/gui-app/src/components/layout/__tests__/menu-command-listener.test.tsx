@@ -26,6 +26,7 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import {
   HOST_UPDATED_SERVICE_DISABLED_MESSAGE,
+  HOST_UPDATE_NOTICES,
   SERVICE_TASK_NOT_OWNED_MESSAGE,
 } from "@traycer-clients/shared/platform/host-service-notices";
 import { MenuCommandListener } from "@/components/layout/bridges/menu-command-listener";
@@ -1110,9 +1111,9 @@ describe("<MenuCommandListener />", () => {
     expect(management.activateInstalled).not.toHaveBeenCalled();
   });
 
-  // A disabled task the apply left off, or another Windows user's task, is a
-  // notice (warning / info) - never `toast.error` - from the native menu too.
   it.each([
+    ["a paused update", HOST_UPDATE_NOTICES.waitingForWork, toastMocks.info],
+    ["an active update", HOST_UPDATE_NOTICES.inProgress, toastMocks.info],
     [
       "a disabled task",
       HOST_UPDATED_SERVICE_DISABLED_MESSAGE,

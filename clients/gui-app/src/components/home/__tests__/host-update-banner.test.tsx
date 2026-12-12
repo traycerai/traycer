@@ -42,6 +42,7 @@ import { toast } from "sonner";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
   HOST_UPDATED_SERVICE_DISABLED_MESSAGE,
+  HOST_UPDATE_NOTICES,
   HOST_UPDATE_SERVICE_DISABLED_MESSAGE,
   SERVICE_TASK_NOT_OWNED_MESSAGE,
 } from "@traycer-clients/shared/platform/host-service-notices";
@@ -1003,16 +1004,11 @@ describe("HostUpdateBanner (Host Update Layer Redesign, D4)", () => {
   });
 });
 
-// A service-registration notice is not a failed update. Whichever surface ran
-// the apply, a `deferred` carrying one of the desktop's three notices is said
-// once as a toast and never becomes the failure banner, Retry, or a
-// `HostUpdateFailed` event (retrying cannot change a disabled task or another
-// user's task).
 // T08 ruling 13's sentence, spelled out so a copy change is a test change.
 const UNCONFIRMED =
   "Traycer couldn't confirm that the Traycer Host task on this PC belongs to your Windows account, so it left the task alone. Try again, or run `traycer host doctor`.";
 
-describe("HostUpdateBanner: service-registration notices are not failures", () => {
+describe("HostUpdateBanner: host update notices", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useHostUpdateBannerStore.setState({ snoozeUntilByVersion: {} });
@@ -1034,6 +1030,11 @@ describe("HostUpdateBanner: service-registration notices are not failures", () =
       "warning",
     ],
     ["another Windows user's task", SERVICE_TASK_NOT_OWNED_MESSAGE, "info"],
+    [
+      "an update awaiting restart",
+      HOST_UPDATE_NOTICES.waitingToActivate,
+      "info",
+    ],
     // T08 ruling 13: an owner that could not be confirmed is a notice too.
     ["a task whose owner could not be confirmed", UNCONFIRMED, "info"],
   ] as const)(
@@ -1126,34 +1127,37 @@ describe("HostUpdateBanner: service-registration notices are not failures", () =
   // on `updateDeferral.code === "E_SERVICE_REGISTRATION_DISABLED"` AND a
   // known local host.
   describe("the Enable background service action", () => {
-    // Enabling the service cannot make a task this account's, so a not-owned
-    // notice - either reason - never carries the action, even with a local
-    // host to fence it to.
-    it("an Update now deferred over a task whose owner could not be confirmed is an info toast with no Enable action, even with a local host known", async () => {
-      const applyStaged = vi.fn(() =>
-        Promise.resolve<MutationOutcome<ApplyStagedOk>>({
-          kind: "deferred",
-          message: UNCONFIRMED,
-        }),
-      );
-      const management = makeManagement({ status: READY_STATUS, applyStaged });
-      renderBannerWithLocalHostBinding(makeHostWithLocalHost(management));
+    it.each([UNCONFIRMED, HOST_UPDATE_NOTICES.waitingForWork])(
+      "omits Enable for an informational notice even with a local host known: %s",
+      async (message) => {
+        const applyStaged = vi.fn(() =>
+          Promise.resolve<MutationOutcome<ApplyStagedOk>>({
+            kind: "deferred",
+            message,
+          }),
+        );
+        const management = makeManagement({
+          status: READY_STATUS,
+          applyStaged,
+        });
+        renderBannerWithLocalHostBinding(makeHostWithLocalHost(management));
 
-      fireEvent.click(
-        await screen.findByRole("button", { name: /Update now/i }),
-      );
+        fireEvent.click(
+          await screen.findByRole("button", { name: /Update now/i }),
+        );
 
-      await waitFor(() => {
-        expect(vi.mocked(toast.info)).toHaveBeenCalledWith(UNCONFIRMED);
-      });
-      expect(vi.mocked(toast.warning)).not.toHaveBeenCalled();
-      expect(screen.queryByTestId("host-update-banner-deferred")).toBeNull();
-      expect(
-        screen.queryByTestId("host-update-banner-enable-service"),
-      ).toBeNull();
-      expect(screen.queryByRole("button", { name: /force/i })).toBeNull();
-      expect(document.body.textContent).not.toMatch(/another Windows user/i);
-    });
+        await waitFor(() => {
+          expect(vi.mocked(toast.info)).toHaveBeenCalledWith(message);
+        });
+        expect(vi.mocked(toast.warning)).not.toHaveBeenCalled();
+        expect(screen.queryByTestId("host-update-banner-deferred")).toBeNull();
+        expect(
+          screen.queryByTestId("host-update-banner-enable-service"),
+        ).toBeNull();
+        expect(screen.queryByRole("button", { name: /force/i })).toBeNull();
+        expect(document.body.textContent).not.toMatch(/another Windows user/i);
+      },
+    );
 
     it("shows for E_SERVICE_REGISTRATION_DISABLED with a local host known, and clicking it dispatches register-service for that host", async () => {
       const runDoctorRepairQueued = vi.fn(() =>

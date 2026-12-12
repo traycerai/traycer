@@ -51,6 +51,7 @@ import {
   type HostInstallPlatform,
 } from "../manifest/host-install";
 import type { ApplyHostOutcome } from "../installer/apply";
+import { assertHostNotBusy } from "./busy-check";
 import { decideUpdateExecutorCohort } from "./update-executor-cohort";
 import {
   observeAttemptRecoveryEvidence,
@@ -230,6 +231,7 @@ async function commitCliExecutorRecoveryMutation(
 export interface DesktopStagedApply {
   readonly targetVersion: string;
   readonly stageFingerprint: string;
+  readonly noService: boolean;
   readonly respectHold: boolean;
   readonly acceptStoreFormatLoss: boolean;
 }
@@ -273,6 +275,26 @@ export function runDesktopStagedApply(
             },
             exitCode: 75,
           });
+        }
+        // A bytes-only apply skips the service's idle check. Keep the pause
+        // for the host's idle reconciler while work is still running, so a
+        // click cannot trade an automatic resume for a manual restart.
+        if (previous !== null && staged.noService) {
+          try {
+            await assertHostNotBusy(environment);
+          } catch (err) {
+            if (
+              err instanceof CliError &&
+              err.code === CLI_ERROR_CODES.HOST_BUSY
+            ) {
+              throw nonterminalCliAttemptError(
+                options.reason,
+                "yield",
+                previous,
+              );
+            }
+            throw err;
+          }
         }
         let outcome: ApplyHostOutcome;
         try {

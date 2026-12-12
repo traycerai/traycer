@@ -154,10 +154,11 @@ export function buildHostApplyCommand(args: HostApplyArgs): CommandFn {
       if (
         reported.outcome === "applied" &&
         args.noService &&
+        args.respectHold &&
         args.desktopStagedTarget !== undefined
       ) {
         try {
-          // The swap child owns the cooperative restart and its busy park.
+          // Only launch hands off the restart. Update now activates in Desktop.
           const result = await submitDesktopActivationHandoff(
             ctx,
             reported.record.version,
@@ -273,11 +274,9 @@ async function runHostApply(
 ): Promise<ApplyHostOutcome> {
   const desktopTarget = args.desktopStagedTarget;
   const fingerprint = args.expectedStageFingerprint;
-  const macLaunch =
-    process.platform === "darwin" &&
-    args.noService &&
-    args.respectHold &&
-    !args.force;
+  // A manual Mac apply may finish the exact waiting-for-work stage under
+  // the same locks as a service apply. Launch must still yield to any park.
+  const macLaunch = args.noService && args.respectHold;
   if (
     desktopTarget !== undefined &&
     (desktopTarget === "" ||
@@ -285,7 +284,7 @@ async function runHostApply(
       fingerprint === "" ||
       args.attemptAdoption !== null ||
       args.lifecycleOrigin !== "desktop" ||
-      (process.platform === "darwin" ? !macLaunch : args.noService))
+      (args.noService && (process.platform !== "darwin" || args.force)))
   ) {
     throw cliError({
       code: CLI_ERROR_CODES.INVALID_ARGUMENT,
@@ -423,6 +422,7 @@ async function runHostApply(
       : {
           targetVersion: desktopTarget,
           stageFingerprint: fingerprint,
+          noService: args.noService,
           respectHold: args.respectHold,
           acceptStoreFormatLoss: args.acceptStoreFormatLoss,
         };

@@ -1,7 +1,16 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import type { HostInstallRecord } from "../../manifest/host-install";
 import type { HostStagedRecord } from "../../manifest/host-staged";
 import type { UpdateMutationCapability } from "@traycer-clients/shared/host-update";
@@ -31,8 +40,7 @@ vi.mock("../../host/busy-check", async (importOriginal) => {
     ...actual,
     assertHostNotBusy: async () => {
       const busyError = fixture.busyError;
-      if (busyError === null) throw new Error("the busy fixture was not set");
-      throw busyError;
+      if (busyError !== null) throw busyError;
     },
   };
 });
@@ -95,7 +103,10 @@ import {
   currentInstallArch,
   currentInstallPlatform,
 } from "../../installer/install";
-import { writeHostInstallRecord } from "../../manifest/host-install";
+import {
+  readHostInstallRecord,
+  writeHostInstallRecord,
+} from "../../manifest/host-install";
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
 import type { CommandContext } from "../../runner/runner";
 import { buildHostApplyCommand } from "../host-apply";
@@ -216,6 +227,92 @@ afterEach(async () => {
 });
 
 describe("Desktop's selected staged apply", () => {
+  describe("packaged macOS Update now", () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+
+    beforeAll(() => {
+      Object.defineProperty(process, "platform", { value: "darwin" });
+    });
+
+    beforeEach(async () => {
+      await expect(command(TARGET_VERSION)(context())).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_BUSY,
+      });
+    });
+
+    afterAll(() => {
+      if (platform !== undefined)
+        Object.defineProperty(process, "platform", platform);
+    });
+
+    function packagedApply(respectHold: boolean) {
+      return buildHostApplyCommand({
+        force: false,
+        noService: true,
+        expectedStageFingerprint: STAGE_FINGERPRINT,
+        desktopStagedTarget: TARGET_VERSION,
+        acceptStoreFormatLoss: false,
+        respectHold,
+        attemptAdoption: null,
+        lifecycleOrigin: "desktop",
+      })(context());
+    }
+
+    it("keeps the automatic resume while busy, then applies when idle and leaves activation to Desktop", async () => {
+      const home = hostHomeDir(ENVIRONMENT);
+      const parked = await readUpdateAttemptRecord(home);
+      await expect(packagedApply(false)).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+        details: { phase: "waiting-for-work" },
+      });
+      expect(await readUpdateAttemptRecord(home)).toEqual(parked);
+      expect(await readHostStagedRecord(ENVIRONMENT)).toEqual(stagedRecord());
+
+      fixture.busyError = null;
+      const result = await packagedApply(false);
+      expect(result.data).toMatchObject({
+        outcome: "applied",
+        record: { version: TARGET_VERSION },
+        runningActivated: false,
+      });
+      expect(result.data).not.toHaveProperty("desktopActivationHandoff");
+      expect(await readFile(installRecord().executablePath, "utf8")).toBe(
+        "staged host",
+      );
+      expect(await readUpdateAttemptRecord(home)).toMatchObject({
+        kind: "valid",
+        value: { execution: "terminal", phase: "superseded" },
+      });
+    });
+
+    it("preserves a pause for a different installation of the same version", async () => {
+      fixture.busyError = null;
+      const home = hostHomeDir(ENVIRONMENT);
+      const parked = await readUpdateAttemptRecord(home);
+      const replacement = { ...installRecord(), installId: "replacement" };
+      await writeHostInstallRecord(ENVIRONMENT, replacement);
+      await expect(packagedApply(false)).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+      expect(await readHostInstallRecord(ENVIRONMENT)).toMatchObject(
+        replacement,
+      );
+      expect(await readHostStagedRecord(ENVIRONMENT)).toEqual(stagedRecord());
+      expect(await readUpdateAttemptRecord(home)).toEqual(parked);
+    });
+
+    it("leaves the same pause for its owner on an implicit launch even when idle", async () => {
+      fixture.busyError = null;
+      const home = hostHomeDir(ENVIRONMENT);
+      const parked = await readUpdateAttemptRecord(home);
+      await expect(packagedApply(true)).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+      expect(await readUpdateAttemptRecord(home)).toEqual(parked);
+      expect(await readHostStagedRecord(ENVIRONMENT)).toEqual(stagedRecord());
+    });
+  });
+
   it("leaves a manual claimed resume-apply park when the final busy gate refuses", async () => {
     const installed = installRecord();
     await expect(command(TARGET_VERSION)(context())).rejects.toMatchObject({
