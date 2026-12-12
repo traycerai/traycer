@@ -1,0 +1,664 @@
+import { useState, type ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
+import { Toaster } from "sonner";
+import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
+import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
+import {
+  mountTeamPage,
+  poolSource,
+  resetTeamPageHarness,
+  type TeamPageHarness,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { SkillReviewItem } from "@/components/notifications/skill-review-item";
+import { useSkillReviewReader } from "@/hooks/skill-store/use-skill-review-reader";
+import { useSkillListQuery } from "@/hooks/skill-store/use-skill-store-reads";
+import { useSkillSettle } from "@/hooks/skill-store/use-skill-store-writes";
+import {
+  __resetDocumentVisibilitySubscribersForTests,
+  __setBrowserDocumentHiddenForTests,
+} from "@/lib/dom/document-visibility";
+import {
+  skillName,
+  type ListedSkill,
+} from "@/lib/skill-store/skill-store-answers";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  skillReviewFeedId,
+  useSkillReviewRequests,
+  useSkillReviewRequestsStore,
+} from "@/stores/notifications/skill-review-requests-store";
+import { byBot, listedSkill, waitingChange } from "./skill-store-test-support";
+
+// The directory hook, the reader and the page list stay real. The cloud viewer
+// id is the account the directory refuses to read without.
+const viewer = vi.hoisted(() => ({ current: "" }));
+
+vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
+  useCloudChatViewerId: () => viewer.current,
+}));
+
+const USER_A = "user-a";
+const USER_B = "user-b";
+const PERSONAL = "env-personal";
+const TEAM = "env-team";
+const THREE_MINUTES = 3 * 60 * 1000;
+
+interface DirectoryRow {
+  readonly environmentId: string;
+  readonly ownerKind: "user" | "organization";
+  readonly ownerId: string;
+  readonly roomId: string;
+  readonly label: string;
+}
+
+type ListAnswer =
+  | { readonly kind: "skills"; readonly skills: readonly ListedSkill[] }
+  | { readonly kind: "forbidden" }
+  | { readonly kind: "silent" };
+
+interface ListCall {
+  readonly environmentId: string;
+  readonly userId: string;
+  /** Captured when the call starts, so a late answer keeps what it asked for. */
+  readonly generation: number;
+}
+
+interface HeldCall extends ListCall {
+  release(): void;
+}
+
+const lists = new Map<string, ListAnswer>();
+const listCalls: ListCall[] = [];
+const heldCalls: HeldCall[] = [];
+const writes: Record<string, unknown>[] = [];
+let holdLists = false;
+let readGeneration = 0;
+let session = 0;
+let hasFocus: MockInstance<typeof document.hasFocus>;
+
+function proposal(
+  name: string,
+  version: string,
+  at: number,
+  reviewer: boolean,
+): ListedSkill {
+  return listedSkill({
+    skillId: name.toLowerCase(),
+    reviewer,
+    shared: "v1",
+    inUse: {
+      version: "v1",
+      name,
+      description: null,
+      places: [{ kind: "environment" }],
+      changedAt: at,
+      usedInstead: null,
+    },
+    waiting: [waitingChange({ version, name, at, by: byBot("Scribe") })],
+  }) as ListedSkill;
+}
+
+function settled(skill: ListedSkill): ListAnswer {
+  return { kind: "skills", skills: [{ ...skill, waiting: [] }] };
+}
+
+function personalAndTeam(): DirectoryRow[] {
+  return [
+    {
+      environmentId: PERSONAL,
+      ownerKind: "user",
+      ownerId: USER_A,
+      roomId: "room-personal",
+      label: "Personal",
+    },
+    {
+      environmentId: TEAM,
+      ownerKind: "organization",
+      ownerId: "team-a",
+      roomId: "room-team",
+      label: "Acme",
+    },
+  ];
+}
+
+function manyTeams(count: number): DirectoryRow[] {
+  return Array.from({ length: count }, (_, index) => ({
+    environmentId: `env-${String(index)}`,
+    ownerKind: "organization" as const,
+    ownerId: `team-${String(index)}`,
+    roomId: `room-${String(index)}`,
+    label: `Team ${String(index)}`,
+  }));
+}
+
+function signIn(userId: string): void {
+  viewer.current = userId;
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId, userName: userId, email: `${userId}@example.test` },
+    contextMetadata: { userId, username: userId },
+    shareableTeams: [],
+    subscriptionStatus: null,
+  });
+}
+
+function signOut(): void {
+  useAuthStore.setState({
+    status: "signed-out",
+    profile: null,
+    contextMetadata: null,
+    shareableTeams: [],
+    subscriptionStatus: null,
+  });
+}
+
+function setAttended(attended: boolean): void {
+  act(() => {
+    hasFocus.mockReturnValue(attended);
+    __setBrowserDocumentHiddenForTests(!attended);
+    window.dispatchEvent(new Event(attended ? "focus" : "blur"));
+  });
+}
+
+function environmentOf(body: object): string {
+  if (!("caller" in body)) return "";
+  const caller = body.caller;
+  if (
+    typeof caller !== "object" ||
+    caller === null ||
+    !("environmentId" in caller)
+  )
+    return "";
+  const { environmentId } = caller;
+  return typeof environmentId === "string" ? environmentId : "";
+}
+
+function operationOf(body: object): Record<string, unknown> {
+  if (!("operation" in body)) return {};
+  const { operation } = body;
+  if (typeof operation !== "object" || operation === null) return {};
+  return Object.fromEntries(Object.entries(operation));
+}
+
+function listResult(answer: ListAnswer): SkillsRequestResult {
+  if (answer.kind === "silent") return { kind: "no_response" };
+  if (answer.kind === "forbidden") {
+    return {
+      kind: "answered",
+      status: 403,
+      text: JSON.stringify({ code: "environment_action_forbidden" }),
+    };
+  }
+  return {
+    kind: "answered",
+    status: 200,
+    text: JSON.stringify({ skills: answer.skills }),
+  };
+}
+
+function answerFor(environmentId: string): ListAnswer {
+  return lists.get(environmentId) ?? { kind: "skills", skills: [] };
+}
+
+function installSkills(harness: TeamPageHarness): void {
+  const mine = session;
+  const skillsRequest = vi.spyOn(harness.auth, "skillsRequest");
+  skillsRequest.mockImplementation(async (route, body, userId) => {
+    // A round left running by the previous test must not count as this one.
+    if (mine !== session) return { kind: "no_response" };
+    if (route === "write") {
+      writes.push(operationOf(body));
+      return {
+        kind: "answered",
+        status: 200,
+        text: JSON.stringify({ outcome: "live" }),
+      };
+    }
+    if (route !== "list") return { kind: "answered", status: 404, text: null };
+    const environmentId = environmentOf(body);
+    const answer = answerFor(environmentId);
+    const call: ListCall = {
+      environmentId,
+      userId,
+      generation: readGeneration,
+    };
+    listCalls.push(call);
+    if (holdLists) {
+      await new Promise<void>((resolve) => {
+        heldCalls.push({ ...call, release: resolve });
+      });
+    }
+    return listResult(answer);
+  });
+}
+
+interface BellExtras {
+  readonly page: boolean;
+  readonly accept: ListedSkill | null;
+}
+
+const LIST_ONLY: BellExtras = { page: false, accept: null };
+
+function mountBell(
+  environments: readonly DirectoryRow[],
+  extras: BellExtras,
+): TeamPageHarness {
+  const harness = mountTeamPage(poolSource("admin"), {});
+  harness.auth.listEnvironments = (): Promise<EnvironmentDirectoryResult> =>
+    Promise.resolve({ kind: "ok", list: { environments } });
+  installSkills(harness);
+  render(
+    <harness.Wrapper>
+      <ReviewBell page={extras.page} accept={extras.accept} />
+      <Toaster />
+    </harness.Wrapper>,
+  );
+  return harness;
+}
+
+/** Hide, age the last read, and come back: the eligible read after a refusal or outage. */
+async function returnAfterThreeMinutes(): Promise<void> {
+  const before = listCalls.length;
+  setAttended(false);
+  await vi.advanceTimersByTimeAsync(THREE_MINUTES + 1000);
+  expect(listCalls).toHaveLength(before);
+  setAttended(true);
+  await waitFor(() => expect(listCalls.length).toBeGreaterThan(before));
+}
+
+function ReviewBell(props: {
+  readonly page: boolean;
+  readonly accept: ListedSkill | null;
+}): ReactNode {
+  useSkillReviewReader();
+  const requests = useSkillReviewRequests();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <ul aria-label="Needs you">
+        {requests.map((request) => (
+          <li
+            key={skillReviewFeedId(request)}
+            aria-label={`${skillName(request.skill)} ${request.change.version} ${request.configurationId}`}
+          >
+            <SkillReviewItem request={request} onReview={() => undefined} />
+          </li>
+        ))}
+      </ul>
+      {props.page ? (
+        <button type="button" onClick={() => setOpen(true)}>
+          Open skills
+        </button>
+      ) : null}
+      {props.page && open ? <OpenedSkills environmentId={TEAM} /> : null}
+      {props.accept === null ? null : (
+        <AcceptChange environmentId={TEAM} skill={props.accept} />
+      )}
+    </>
+  );
+}
+
+function OpenedSkills(props: { readonly environmentId: string }): ReactNode {
+  const list = useSkillListQuery(props.environmentId);
+  const first = list.data?.skills[0];
+  return (
+    <p aria-label="Opened skills">
+      {first === undefined ? "unread" : skillName(first)}{" "}
+      {list.isFetching ? "fetching" : "settled"}
+    </p>
+  );
+}
+
+function AcceptChange(props: {
+  readonly environmentId: string;
+  readonly skill: ListedSkill;
+}): ReactNode {
+  const settle = useSkillSettle(props.environmentId, props.skill);
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        const change = props.skill.waiting[0];
+        settle.mutate({ choice: "accept", change });
+      }}
+    >
+      Accept
+    </button>
+  );
+}
+
+beforeEach(() => {
+  hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  __setBrowserDocumentHiddenForTests(false);
+  lists.clear();
+  listCalls.splice(0);
+  writes.splice(0);
+  readGeneration = 0;
+});
+
+afterEach(() => {
+  session += 1;
+  holdLists = false;
+  for (const call of heldCalls.splice(0)) call.release();
+  cleanup();
+  resetTeamPageHarness();
+  vi.useRealTimers();
+  hasFocus.mockRestore();
+  __setBrowserDocumentHiddenForTests(false);
+  __resetDocumentVisibilitySubscribersForTests();
+  viewer.current = "";
+  useSkillReviewRequestsStore.setState({ userId: null, requests: [] });
+  signOut();
+});
+
+describe("the bell's skill requests", () => {
+  it("reads when the window is attended and the last read is three minutes old", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const notes = proposal("Notes", "w1", 1_000, true);
+    lists.set(PERSONAL, { kind: "skills", skills: [] });
+    lists.set(TEAM, { kind: "skills", skills: [notes] });
+    signIn(USER_A);
+    hasFocus.mockReturnValue(false);
+    __setBrowserDocumentHiddenForTests(true);
+    mountBell(personalAndTeam(), LIST_ONLY);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(listCalls).toHaveLength(0);
+    expect(screen.queryByRole("listitem")).toBeNull();
+
+    setAttended(true);
+    expect(
+      await screen.findByRole("listitem", { name: "Notes w1 env-team" }),
+    ).toBeTruthy();
+    expect(listCalls).toHaveLength(2);
+
+    setAttended(false);
+    await vi.advanceTimersByTimeAsync(2 * 60 * 1000);
+    expect(listCalls).toHaveLength(2);
+    setAttended(true);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(listCalls).toHaveLength(2);
+
+    setAttended(false);
+    await vi.advanceTimersByTimeAsync(2 * 60 * 1000);
+    expect(listCalls).toHaveLength(2);
+    setAttended(true);
+    await waitFor(() => expect(listCalls).toHaveLength(4));
+
+    await vi.advanceTimersByTimeAsync(THREE_MINUTES);
+    await waitFor(() => expect(listCalls).toHaveLength(6));
+  });
+
+  it("reads again when the same person signs back in, and not while they are signed out", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    lists.set(PERSONAL, { kind: "skills", skills: [] });
+    lists.set(TEAM, {
+      kind: "skills",
+      skills: [proposal("Notes", "w1", 1_000, true)],
+    });
+    signIn(USER_A);
+    mountBell(personalAndTeam(), LIST_ONLY);
+    await screen.findByRole("listitem", { name: "Notes w1 env-team" });
+    const read = listCalls.length;
+
+    act(() => signOut());
+    expect(screen.queryByRole("listitem")).toBeNull();
+    await vi.advanceTimersByTimeAsync(THREE_MINUTES);
+    expect(listCalls).toHaveLength(read);
+
+    act(() => signIn(USER_A));
+    await waitFor(() => expect(listCalls.length).toBeGreaterThan(read));
+    expect(
+      await screen.findByRole("listitem", { name: "Notes w1 env-team" }),
+    ).toBeTruthy();
+    expect(listCalls.every((call) => call.userId === USER_A)).toBe(true);
+  });
+
+  it("hides the previous person's requests before the next person's lists return", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const notes = proposal("Notes", "w1", 1_000, true);
+    lists.set(PERSONAL, { kind: "skills", skills: [notes] });
+    lists.set(TEAM, { kind: "skills", skills: [notes] });
+    signIn(USER_A);
+    mountBell(personalAndTeam(), LIST_ONLY);
+    await screen.findByRole("listitem", { name: "Notes w1 env-team" });
+    holdLists = true;
+    await vi.advanceTimersByTimeAsync(THREE_MINUTES);
+    await waitFor(() =>
+      expect(heldCalls.some((call) => call.userId === USER_A)).toBe(true),
+    );
+
+    act(() => signIn(USER_B));
+    expect(screen.queryByRole("listitem")).toBeNull();
+    await waitFor(() =>
+      expect(heldCalls.some((call) => call.userId === USER_B)).toBe(true),
+    );
+    const lateForA = heldCalls.filter((call) => call.userId === USER_A);
+    await act(async () => {
+      for (const call of lateForA) {
+        heldCalls.splice(heldCalls.indexOf(call), 1);
+        call.release();
+      }
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByRole("listitem")).toBeNull();
+  });
+
+  it("does not dispatch a queued list after the window hides", async () => {
+    await expectQueuedConfigurationsStayPut(() => setAttended(false));
+  });
+
+  it("does not dispatch a queued list after the person signs out", async () => {
+    await expectQueuedConfigurationsStayPut(() => {
+      act(() => signOut());
+    });
+  });
+
+  it("shows a shared proposal once, on the team, and two versions as two items", async () => {
+    const notes = proposal("Notes", "w1", 1_000, true);
+    const draft = listedSkill({
+      skillId: "draft",
+      shared: "v1",
+      inUse: {
+        version: "v1",
+        name: "Draft",
+        description: null,
+        places: [{ kind: "environment" }],
+        changedAt: 2_000,
+        usedInstead: null,
+      },
+      waiting: [
+        waitingChange({
+          version: "w-old",
+          name: "Draft",
+          at: 2_000,
+          by: byBot("Scribe"),
+        }),
+        waitingChange({
+          version: "w-new",
+          name: "Draft",
+          at: 3_000,
+          by: byBot("Scribe"),
+        }),
+      ],
+    }) as ListedSkill;
+    lists.set(PERSONAL, { kind: "skills", skills: [notes] });
+    lists.set(TEAM, {
+      kind: "skills",
+      skills: [notes, draft, proposal("Quiet", "w-quiet", 500, false)],
+    });
+    signIn(USER_A);
+    mountBell(personalAndTeam(), LIST_ONLY);
+
+    expect(await screen.findAllByRole("listitem")).toHaveLength(3);
+    expect(
+      screen.getByRole("listitem", { name: "Notes w1 env-team" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("listitem", { name: "Notes w1 personal" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("listitem", { name: "Draft w-new env-team" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("listitem", { name: "Draft w-old env-team" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("Quiet")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Review" })).toHaveLength(3);
+  });
+
+  it("shows the bell's list on the Skills page while that page's own read is still out", async () => {
+    lists.set(PERSONAL, { kind: "skills", skills: [] });
+    lists.set(TEAM, {
+      kind: "skills",
+      skills: [proposal("Notes", "w1", 1_000, true)],
+    });
+    signIn(USER_A);
+    mountBell(personalAndTeam(), { page: true, accept: null });
+    await screen.findByRole("listitem", { name: "Notes w1 env-team" });
+    holdLists = true;
+
+    fireEvent.click(screen.getByRole("button", { name: "Open skills" }));
+
+    expect((await screen.findByLabelText("Opened skills")).textContent).toBe(
+      "Notes fetching",
+    );
+  });
+
+  it("keeps the last list when a background read cannot reach Traycer", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    lists.set(PERSONAL, { kind: "skills", skills: [] });
+    lists.set(TEAM, {
+      kind: "skills",
+      skills: [proposal("Notes", "w1", 1_000, true)],
+    });
+    signIn(USER_A);
+    mountBell(personalAndTeam(), LIST_ONLY);
+    await screen.findByRole("listitem", { name: "Notes w1 env-team" });
+    lists.set(TEAM, { kind: "silent" });
+
+    await returnAfterThreeMinutes();
+
+    expect(
+      screen.getByRole("listitem", { name: "Notes w1 env-team" }),
+    ).toBeTruthy();
+    expect(document.querySelector("[data-sonner-toast]")).toBeNull();
+  });
+
+  it("drops a refused configuration, and a later outage does not bring it back", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    lists.set(PERSONAL, { kind: "skills", skills: [] });
+    lists.set(TEAM, {
+      kind: "skills",
+      skills: [proposal("Notes", "w1", 1_000, true)],
+    });
+    signIn(USER_A);
+    mountBell(personalAndTeam(), LIST_ONLY);
+    await screen.findByRole("listitem", { name: "Notes w1 env-team" });
+    lists.set(TEAM, { kind: "forbidden" });
+
+    await returnAfterThreeMinutes();
+    await waitFor(() => expect(screen.queryByRole("listitem")).toBeNull());
+
+    lists.set(TEAM, { kind: "silent" });
+    await returnAfterThreeMinutes();
+    expect(screen.queryByRole("listitem")).toBeNull();
+
+    lists.set(TEAM, {
+      kind: "skills",
+      skills: [proposal("Fresh", "w2", 4_000, true)],
+    });
+    await returnAfterThreeMinutes();
+    expect(
+      await screen.findByRole("listitem", { name: "Fresh w2 env-team" }),
+    ).toBeTruthy();
+  });
+
+  it("drops the request after a decision even when an earlier read returns the old lists", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const notes = proposal("Notes", "w1", 1_000, true);
+    lists.set(PERSONAL, { kind: "skills", skills: [notes] });
+    lists.set(TEAM, { kind: "skills", skills: [notes] });
+    signIn(USER_A);
+    mountBell(personalAndTeam(), { page: false, accept: notes });
+    await screen.findByRole("listitem", { name: "Notes w1 env-team" });
+    holdLists = true;
+    await vi.advanceTimersByTimeAsync(THREE_MINUTES);
+    await waitFor(() => expect(heldCalls).toHaveLength(2));
+    lists.set(PERSONAL, settled(notes));
+    lists.set(TEAM, settled(notes));
+    readGeneration += 1;
+
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    expect(await screen.findByText("Accepted")).toBeTruthy();
+    await act(async () => {
+      await Promise.resolve();
+      const earlier = heldCalls.filter((call) => call.generation === 0);
+      const later = heldCalls.filter((call) => call.generation > 0);
+      for (const call of earlier) {
+        heldCalls.splice(heldCalls.indexOf(call), 1);
+        call.release();
+      }
+      await Promise.resolve();
+      for (const call of later) {
+        heldCalls.splice(heldCalls.indexOf(call), 1);
+        call.release();
+      }
+      await Promise.resolve();
+    });
+
+    expect(writes).toHaveLength(1);
+    expect(
+      screen.queryAllByRole("listitem").flatMap((item) => {
+        const label = item.getAttribute("aria-label");
+        return label === null ? [] : [label];
+      }),
+    ).toEqual([]);
+  });
+});
+
+/**
+ * Four lists are already in flight. Finishing one must not start a fifth once
+ * the window is no longer a place the bell reads.
+ */
+async function expectQueuedConfigurationsStayPut(
+  leave: () => void,
+): Promise<void> {
+  holdLists = true;
+  signIn(USER_A);
+  mountBell(manyTeams(6), LIST_ONLY);
+  await waitFor(() => expect(listCalls).toHaveLength(4));
+  const dispatched = listCalls.map((call) => call.environmentId);
+
+  leave();
+  await act(async () => {
+    const first = heldCalls.shift();
+    if (first === undefined) throw new Error("no list was in flight");
+    first.release();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(listCalls.map((call) => call.environmentId)).toEqual(dispatched);
+}
