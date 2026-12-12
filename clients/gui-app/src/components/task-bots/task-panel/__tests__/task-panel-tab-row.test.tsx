@@ -23,7 +23,10 @@ import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { TaskPanel } from "../task-panel";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-client-for-host-id")
+  >()),
   useHostClientForHostId: () => null,
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({

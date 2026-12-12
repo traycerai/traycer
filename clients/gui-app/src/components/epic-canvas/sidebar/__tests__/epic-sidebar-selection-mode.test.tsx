@@ -1060,6 +1060,8 @@ vi.mock("@/stores/epics/canvas/store", () => ({
   useEpicCanvasStore: Object.assign(
     (selector: (state: unknown) => unknown) =>
       selector({
+        // No tile is in front for the panel's follow rule to read.
+        canvasByTabId: {},
         closeCanvasTab: testState.closeCanvasTab,
         markArtifactSelfDeleted: testState.markArtifactSelfDeleted,
         openTilePreviewInTab: vi.fn(),
@@ -5965,20 +5967,18 @@ describe("chat row archive", () => {
   it("does not close the open tab when archiving the active chat (B10)", () => {
     seedChatTree();
     testState.activeArtifactId = "chat-root";
-    // The bot in front would draw no row of its own; All bots, picked while
-    // that bot was in front, keeps it.
     useChatTreeViewStore.setState({
       viewByTabId: {
-        [TAB_ID]: {
-          followed: "chat-root",
-          pick: { bot: null, anchor: "chat-root" },
-          working: false,
-        },
+        [TAB_ID]: { followed: "chat-root", pick: null, working: false },
       },
     });
 
     render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
 
+    // The bot in front draws no row of its own; picking All bots keeps it.
+    act(() => {
+      useChatTreeViewStore.getState().pickBot(TAB_ID, null);
+    });
     fireEvent.click(screen.getByTestId("epic-sidebar-archive-chat-root"));
 
     expect(testState.archiveMutate).toHaveBeenCalled();
