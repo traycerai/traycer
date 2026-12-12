@@ -8,12 +8,6 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // Working on, so the row is out of the tree until the reveal. The menu is the
 // real tab menu in a fixture over the Workers panel.
 
-declare global {
-  interface Window {
-    __workersPanelProbe?: { readonly ready: true };
-  }
-}
-
 test.use({
   viewport: { width: 1280, height: 800 },
   colorScheme: "dark",
