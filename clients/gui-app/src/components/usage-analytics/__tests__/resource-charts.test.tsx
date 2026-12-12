@@ -484,7 +484,7 @@ describe("resource charts", () => {
     ).toHaveLength(1);
     chart.dispose();
   });
-  it("draws Given, Kept asleep and asleep when Used is absent, and reserves the empty state for an empty frame", () => {
+  it("draws Given, Kept asleep and asleep when Used is absent, and shows text for an empty frame", () => {
     const view = render(
       <ResourceCharts
         data={{

@@ -154,11 +154,14 @@ function option(
   if (metric.kept !== null)
     series.push({
       ...line("Kept asleep", values(metric.kept, "avg"), keptColor),
-      data: values(metric.kept, "avg").flatMap((value, index) => [
-        [index, value],
-        [index + 1, value],
-        [index + 1, null],
-      ]),
+      data: values(metric.kept, "avg").flatMap((value, index) =>
+        value === null
+          ? [[index, null]]
+          : [
+              [index, value],
+              [index + 1, value],
+            ],
+      ),
       showSymbol: false,
       silent: true,
       tooltip: { show: false },
@@ -193,6 +196,9 @@ function option(
     },
     tooltip: {
       trigger: "axis",
+      confine: true,
+      extraCssText:
+        "max-width: 100%; box-sizing: border-box; white-space: normal; overflow-wrap: anywhere;",
       formatter: (params) => {
         if (Array.isArray(params) && params.length === 0) return "";
         const first = Array.isArray(params) ? params[0] : params;
@@ -311,6 +317,19 @@ function isEmpty(metric: Metric | null, data: Response | null): boolean {
   );
 }
 
+function missingUsed(metric: Metric, data: Response): boolean {
+  const used =
+    metric.write === null ? [metric.used] : [metric.used, metric.write];
+  return (
+    (data.asleep.length === 0 || data.asleep.some((asleep) => !asleep)) &&
+    used.every(
+      (series) =>
+        series.avg.every((value) => value === null) &&
+        (metric.write !== null || series.peak.every((value) => value === null)),
+    )
+  );
+}
+
 function ChartFrame(
   props: ResourceChartsProps & {
     readonly frame: Frame;
@@ -334,12 +353,19 @@ function ChartFrame(
     content = "No resource data yet";
   else
     content = (
-      <EChartsContainer
-        option={option(data, metric, props.totals)}
-        className="h-[clamp(7rem,16vh,9rem)] w-full"
-        ariaLabel={`${frame.title} over time`}
-        testId={`resource-chart-${props.index}`}
-      />
+      <div className="relative">
+        <EChartsContainer
+          option={option(data, metric, props.totals)}
+          className="h-[clamp(7rem,16vh,9rem)] w-full"
+          ariaLabel={`${frame.title} over time`}
+          testId={`resource-chart-${props.index}`}
+        />
+        {missingUsed(metric, data) ? (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-ui-xs text-muted-foreground">
+            <span className="bg-background px-1">No resource data yet</span>
+          </div>
+        ) : null}
+      </div>
     );
   let caption: string | null = null;
   if (data?.grain === "hour") caption = "Hourly";
