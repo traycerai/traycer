@@ -61,6 +61,7 @@ export interface SetupOriginClient {
   getRequestContext(): object;
   getRequestContextUserId(): string;
   createRequester(target: SetupOriginHostEntry): {
+    getRequestContextUserId(): string;
     readonly requestWithSignalRequiringHostMethodVersion: SetupOriginRecordRequest;
   };
 }
@@ -92,7 +93,10 @@ export function setupOriginClient(
     getRequestContextUserId: () => userId,
     createRequester: (target) => {
       requestedHostIds.push(target.hostId);
-      return { requestWithSignalRequiringHostMethodVersion: recordRequest };
+      return {
+        getRequestContextUserId: () => userId,
+        requestWithSignalRequiringHostMethodVersion: recordRequest,
+      };
     },
   };
 }

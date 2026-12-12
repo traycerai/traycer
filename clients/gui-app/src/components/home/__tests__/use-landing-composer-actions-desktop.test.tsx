@@ -54,10 +54,17 @@ import {
   RetryableTransportError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
+  HELD_LANDING_SEND_DEADLINE_MS,
   landingDraftContentFingerprint,
   type LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
-import { LandingSendsTestMain } from "@/lib/persist/__tests__/landing-sends-test-main";
+import {
+  FaultyLandingSendsFs,
+  LandingSendsTestMain,
+} from "@/lib/persist/__tests__/landing-sends-test-main";
+import { UndeliveredSendsTestMain } from "@/lib/persist/__tests__/undelivered-sends-test-main";
+import { UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT } from "../../../../../desktop/src/electron-main/desktop-state/undelivered-sends-store";
+import { z } from "zod";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import {
@@ -72,6 +79,8 @@ import {
 } from "@/lib/epics/held-landing-sends";
 import { closeAllNewChatPrestarts } from "@/lib/epics/new-chat-prestart";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import { createDesktopRecordMapStorage } from "@/lib/persist/desktop-record-map-storage";
+import { createJSONStorage } from "zustand/middleware";
 
 describe("useLandingComposerActions", () => {
   setupLandingComposerActions();
@@ -79,13 +88,20 @@ describe("useLandingComposerActions", () => {
   describe("a Send stamped in main (desktop)", () => {
     let main: LandingSendsTestMain | null = null;
     let stopWatchingDelivery: (() => void) | null = null;
+    let observeLandingCall: ((kind: string) => void) | null = null;
 
     /** This window's preload over a fresh main, as the desktop entry wires it. */
     async function openDesktopWindow(): Promise<LandingSendsTestMain> {
       const started = await LandingSendsTestMain.start(null);
       main = started;
       const preload = started.openWindow("w1");
-      installDesktopLandingSends(preload.landingSends);
+      installDesktopLandingSends({
+        ...preload.landingSends,
+        call: (request) => {
+          observeLandingCall?.(request.kind);
+          return preload.landingSends.call(request);
+        },
+      });
       setLandingDraftDesktopProjectionBridge(
         createDesktopPerWindowProjectionBridge({
           update: preload.updateWindowState,
@@ -99,6 +115,7 @@ describe("useLandingComposerActions", () => {
     afterEach(async () => {
       stopWatchingDelivery?.();
       stopWatchingDelivery = null;
+      observeLandingCall = null;
       vi.useRealTimers();
       setLandingDraftDesktopProjectionBridge(null);
       await main?.remove();
@@ -137,6 +154,188 @@ describe("useLandingComposerActions", () => {
         (call) => call[0] === "epic.create",
       );
     }
+
+    it.each(["pending", "advanced"] as const)(
+      "preserves deadline ownership when registration crosses settlement (%s)",
+      async (recordState) => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        const desktop = await openDesktopWindow();
+        const draftId = `draft-crossing-${recordState}`;
+        openDraftTab(draftId);
+        await flushLandingDraftProjection();
+        const queryClient = new QueryClient({
+          defaultOptions: { queries: { retry: false, gcTime: 0 } },
+        });
+        const originalStorage =
+          useInitialChatHandoffStore.persist.getOptions().storage;
+        if (originalStorage === undefined)
+          throw new Error("handoff storage missing");
+        const sends = await UndeliveredSendsTestMain.attach({
+          folder: desktop.directory,
+          service: desktop.service,
+          clock: desktop.clock,
+          fs: new FaultyLandingSendsFs(),
+          staleTombstonesKept: UNDELIVERED_SENDS_STALE_TOMBSTONES_KEPT,
+        });
+        let resetSibling: () => void = () => undefined;
+        try {
+          const sender = sends.bridgeFor("w1");
+          const siblingSends = sends.bridgeFor("w2");
+          const siblingLanding = desktop.openWindow("w2").landingSends;
+          let siblingMarkFailed: (
+            epicId: string,
+            hostId: string,
+            userId: string | null,
+          ) => boolean = () => {
+            throw new Error("sibling handoff store not initialized");
+          };
+          vi.resetModules();
+          const port = await import("@/lib/persist/undelivered-sends-port");
+          port.installDesktopUndeliveredSends(siblingSends);
+          resetSibling = port.resetUndeliveredSendsForTests;
+          const { useInitialChatHandoffStore: siblingStore } =
+            await import("@/stores/epics/initial-chat-handoff-store");
+          await siblingStore.persist.rehydrate();
+          siblingMarkFailed = (epicId, hostId, userId) =>
+            siblingStore
+              .getState()
+              .markFailed(
+                { epicId, hostId, userId },
+                "Couldn't create the task.",
+              );
+          vi.resetModules();
+          let intercepted = false;
+          const handoffKey = deferred<string>();
+          let settlementCalls = 0;
+          let senderSettlementCalls = 0;
+          let stampCalls = 0;
+          let registrationReads = 0;
+          let submitted = false;
+          observeLandingCall = (kind) => {
+            if (kind === "settle") senderSettlementCalls += 1;
+            if (kind === "stamp") stampCalls += 1;
+          };
+          installDesktopUndeliveredSends({
+            ...sender,
+            call: (request) => {
+              if (
+                submitted &&
+                request.kind === "get" &&
+                request.key === persistKey(STORE_KEYS.initialChatHandoff)
+              )
+                registrationReads += 1;
+              if (request.kind !== "write" || intercepted)
+                return sender.call(request);
+              const creation = request.writes.find(
+                (write) =>
+                  write.kind === "create" &&
+                  write.key.startsWith(
+                    persistKey(STORE_KEYS.initialChatHandoff),
+                  ),
+              );
+              if (creation === undefined || creation.kind !== "create")
+                return sender.call(request);
+              intercepted = true;
+              handoffKey.resolve(creation.key);
+              expect(stampCalls).toBe(1);
+              expect(registrationReads).toBeGreaterThan(0);
+              expect(createCalls()).toEqual([]);
+              expect(sends.read(creation.key)).toBeNull();
+              const stamp = Object.entries(desktop.stamps()).find(
+                ([id]) => id === draftId,
+              )?.[1];
+              expect(stamp).toBeDefined();
+              if (stamp === undefined)
+                throw new Error("stamp missing at registration");
+              expect(HELD_LANDING_SEND_DEADLINE_MS).toBe(90_000);
+              vi.setSystemTime(stamp.sentAt + HELD_LANDING_SEND_DEADLINE_MS);
+              expect(Date.now()).toBe(
+                stamp.sentAt + HELD_LANDING_SEND_DEADLINE_MS,
+              );
+              settlementCalls += 1;
+              expect(
+                siblingLanding.call({
+                  kind: "settle",
+                  draftId,
+                  epicId: stamp.epicId,
+                  sentAt: stamp.sentAt,
+                  outcome: "deadline-given-up",
+                }).kind,
+              ).toBe("settled");
+              expect(
+                siblingMarkFailed(stamp.epicId, stamp.hostId, stamp.accountId),
+              ).toBe(false);
+              const answer = sender.call(request);
+              if (recordState === "advanced") {
+                const original = z
+                  .looseObject({
+                    chatId: z.string(),
+                    clientActionId: z.string(),
+                  })
+                  .parse(JSON.parse(creation.value));
+                siblingSends.call({ kind: "get", key: creation.key });
+                const changed = siblingSends.call({
+                  kind: "write",
+                  clearRevision: request.clearRevision,
+                  writes: [
+                    {
+                      kind: "put",
+                      key: creation.key,
+                      expected: creation.value,
+                      value: JSON.stringify({ ...original, status: "sending" }),
+                    },
+                  ],
+                });
+                expect(changed.kind).toBe("written");
+                if (changed.kind === "written")
+                  expect(changed.outcomes).toEqual(["written"]);
+              }
+              return answer;
+            },
+          });
+          useInitialChatHandoffStore.persist.setOptions({
+            storage: createJSONStorage(() =>
+              createDesktopRecordMapStorage("handoffs", () => []),
+            ),
+          });
+          await useInitialChatHandoffStore.persist.rehydrate();
+          const { result } = renderHook(
+            () => useLandingComposerActions(useTestPlacementTarget()),
+            { wrapper: queryClientWrapper(queryClient) },
+          );
+          submitted = true;
+          submitDraft(result, draftId);
+          await waitFor(() => expect(intercepted).toBe(true));
+          await waitFor(() =>
+            expect(
+              draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState()
+                .isSubmitting,
+            ).toBe(false),
+          );
+          const recordKey = await handoffKey.promise;
+          const stored = z
+            .looseObject({ status: z.string() })
+            .parse(JSON.parse(sends.read(recordKey) ?? "null"));
+          expect(stored.status).toBe(
+            recordState === "pending" ? "failed" : "sending",
+          );
+          expect(createCalls()).toEqual([]);
+          expect(settlementCalls).toBe(1);
+          expect(senderSettlementCalls).toBe(0);
+          expect(desktop.stamps()[draftId]).toBeUndefined();
+          expect(desktop.draftIds("w1")).toContain(draftId);
+          expect(toast.error).not.toHaveBeenCalled();
+        } finally {
+          useInitialChatHandoffStore.persist.setOptions({
+            storage: originalStorage,
+          });
+          resetUndeliveredSendsForTests();
+          resetSibling();
+          queryClient.clear();
+          await sends.close();
+        }
+      },
+    );
 
     it.each(["refused", "confirmed"])(
       "keeps staging through a sandbox task's optimistic create until the %s answer",

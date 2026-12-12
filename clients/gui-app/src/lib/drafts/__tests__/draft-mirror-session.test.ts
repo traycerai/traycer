@@ -1355,7 +1355,9 @@ describe("DraftMirrorSession", () => {
       now: () => 0,
     });
     session.start();
-    await expect(session.deleteOnHostOutcome("d1")).resolves.toBe("deleted");
+    await expect(session.deleteOnHostOutcome("d1", null)).resolves.toBe(
+      "deleted",
+    );
     session.close();
   });
 
@@ -1376,7 +1378,9 @@ describe("DraftMirrorSession", () => {
       now: () => 0,
     });
     session.start();
-    await expect(session.deleteOnHostOutcome("d1")).resolves.toBe("absent");
+    await expect(session.deleteOnHostOutcome("d1", null)).resolves.toBe(
+      "absent",
+    );
     await expect(session.deleteOnHost("d2")).resolves.toBe(true);
     session.close();
   });
@@ -1398,7 +1402,9 @@ describe("DraftMirrorSession", () => {
       now: () => 0,
     });
     session.start();
-    await expect(session.deleteOnHostOutcome("d1")).resolves.toBe("failed");
+    await expect(session.deleteOnHostOutcome("d1", null)).resolves.toBe(
+      "failed",
+    );
     session.close();
   });
 
@@ -1419,7 +1425,7 @@ describe("DraftMirrorSession", () => {
       now: () => 0,
     });
     session.start();
-    await expect(session.deleteOnHostOutcome("d1")).resolves.toBe(
+    await expect(session.deleteOnHostOutcome("d1", null)).resolves.toBe(
       "unsupported",
     );
     session.close();

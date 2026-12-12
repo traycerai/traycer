@@ -410,7 +410,11 @@ vi.mock("@/hooks/host/use-composer-placement", () => {
   // `stubHostClient`, so closing over it would read a TDZ binding.
   const target = {
     resolvedHostId: "host-1",
-    client: { getActiveHostId: () => "host-1" },
+    client: {
+      getRequestContextUserId: () =>
+        useAuthStore.getState().profile?.userId ?? null,
+      getActiveHostId: () => "host-1",
+    },
     hostLabel: "Local",
     isPinned: false,
     namedHostDead: false,
