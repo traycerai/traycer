@@ -44,6 +44,19 @@ export interface HostRequestSpec<
 > {
   readonly method: Method;
   readonly params: RequestOfMethod<Registry, Method>;
+  /**
+   * Several cache entries can travel in one RPC. Preserve each entry's
+   * normal host and user scope, preflight, cancellation and error boundary.
+   * A named host remains addressable for cached reads while offline.
+   */
+  readonly batch?: {
+    readonly hostId: string | null;
+    readonly tag: string;
+    readonly dispatch: (
+      client: HostRequester<Registry>,
+      signal: AbortSignal,
+    ) => Promise<ResponseOfMethod<Registry, Method>>;
+  };
 }
 
 export interface UseHostQueriesOptions<
@@ -311,11 +324,12 @@ export function hostQueryOptions<
 
   const queryKey: QueryKey = [
     ...queryKeys.hostMethod<Registry, Method>(
-      readiness.hostId,
+      request.batch?.hostId ?? readiness.hostId,
       request.method,
       request.params,
     ),
     ...(args.cacheKeyIdentity === undefined ? [] : [args.cacheKeyIdentity]),
+    ...(request.batch === undefined ? [] : [request.batch.tag]),
   ];
   // Boundary-wrapped like `useHostQueryWithResponseMap`'s request:
   // non-control-flow throws from caller-supplied `mapResponse` are
@@ -349,6 +363,8 @@ export function hostQueryOptions<
             signal,
           },
         );
+      } else if (requirement === null && request.batch !== undefined) {
+        response = await request.batch.dispatch(client, signal);
       } else if (requirement === null) {
         response = await client.requestWithSignal(
           request.method,

@@ -35,7 +35,11 @@
  * facts live in the same store, so the transition back to live is itself a
  * store notification and the store halves flush whatever changed meanwhile.
  */
-import type { QueryCacheNotifyEvent, QueryClient } from "@tanstack/react-query";
+import type {
+  Query,
+  QueryCacheNotifyEvent,
+  QueryClient,
+} from "@tanstack/react-query";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { isRealEpicTitle } from "@/lib/display-title";
@@ -48,7 +52,7 @@ import {
   updateEpicTitleInCloudTaskCaches,
 } from "@/lib/cloud-epic-tasks-query/cache";
 import { setCloudEpicTasksPageLocalHomeForUser } from "@/stores/epics/cloud-epic-tasks-pages-store";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { taskContextsKeyAsksFor } from "@/lib/query-keys/host-query-keys";
 
 export interface EpicSessionWriteThroughSpec {
   readonly epicId: string;
@@ -203,7 +207,7 @@ function attachTitleCacheSync(
     writeThroughTitle(title);
   };
   const syncMatchingQueryUpdate = (event: QueryCacheNotifyEvent): void => {
-    if (event.type !== "updated") return;
+    if (event.type !== "updated" || event.action.type !== "success") return;
     // The half that can REVERT: it re-applies over any differing result, so
     // it must never run for a session that is not the fresh party.
     if (!mayWrite(spec)) return;
@@ -211,7 +215,10 @@ function attachTitleCacheSync(
     if (!Array.isArray(queryKey)) return;
     if (
       !cloudEpicTasksQueryKeyMatchesScope(queryKey, scope) &&
-      !epicTaskContextsQueryKeyMatchesScope(queryKey, scope) &&
+      !(
+        epicTaskContextsQueryKeyMatchesScope(queryKey, scope) &&
+        taskContextsKeyAsksFor(queryKey, epicId)
+      ) &&
       !epicPinReadingQueryKeyMatchesScope(queryKey, scope) &&
       !currentTasksPinTailQueryKeyMatchesScope(queryKey, scope)
     ) {
@@ -313,13 +320,14 @@ function attachHomeCacheSync(
     // kept `home: "local"` (and its cloud-only actions disabled) until a
     // reset or refresh without this half.
     setCloudEpicTasksPageLocalHomeForUser(userId, epicId, localHome);
-    void queryClient.invalidateQueries({
-      predicate: (query) =>
-        hostQueryKeys.matchesMethodOnAnyHost(
-          query.queryKey,
-          "epic.getTaskContexts",
-        ),
-    });
+    const scope = { hostId: null, userId };
+    const predicate = (query: Query) =>
+      epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope) &&
+      taskContextsKeyAsksFor(query.queryKey, epicId);
+    // Invalidation joins a first fetch with no data. Supersede that fetch
+    // before re-asking, or its pre-change answer can become fresh again.
+    void queryClient.cancelQueries({ predicate });
+    void queryClient.invalidateQueries({ predicate });
   };
 
   syncHome();

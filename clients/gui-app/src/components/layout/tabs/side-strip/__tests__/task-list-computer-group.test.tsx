@@ -25,7 +25,7 @@ import type {
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   hostQueryKeys,
-  taskListReadKey,
+  openTaskContextReadKey,
 } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { hostTaskReadOf, type HostTaskRead } from "@/lib/epics/host-task-reads";
@@ -674,9 +674,11 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     disconnect(HOST_A);
 
     await laterOn();
-    // The list's read of A keeps its last answer while A has no client.
+    // The list's read of the task keeps its last answer while A has no client.
     expect(
-      queryClient.getQueryData(taskListReadKey(HOST_A, USER_1)),
+      queryClient.getQueryData(
+        openTaskContextReadKey(HOST_A, USER_1, "epic-a1"),
+      ),
     ).toBeDefined();
     expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1"]]]);
     expect(askedOf(HOST_A)).toHaveLength(askedBefore);
@@ -709,7 +711,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     expect(groupKeys()).toEqual([`task:${localEnvironmentId(HOST_A)}`]);
   });
 
-  it("asks again once the open tasks change after a failed first answer", async () => {
+  it("asks only about the added task after a failed first answer, leaving the failed one to its back-off", async () => {
     const hostA = connect(HOST_A, "Ada's Mac");
     hostA.keeps.add("epic-a1");
     hostA.keeps.add("epic-a2");
@@ -730,7 +732,12 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     await waitFor(() => {
       expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1", "epic-a2"]]]);
     });
-    expect(askedOf(HOST_A)).toContainEqual(["epic-a1", "epic-a2"]);
+    // The added task is the only one asked: the failed one is not part of a
+    // whole-list re-ask, and its own retry is the list hook's back-off.
+    await waitFor(() => {
+      expect(heldRead(USER_1, HOST_A, "epic-a2")).toBeDefined();
+    });
+    expect(askedOf(HOST_A)).toEqual([["epic-a1"], ["epic-a2"]]);
   });
 
   it("asks once for a task the host leaves undecided, and not again in a loop", async () => {
@@ -766,7 +773,7 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     expect(askedOf(HOST_A)).toHaveLength(1);
   });
 
-  it("asks again after a cancelled request: the answer shown is still the one for fewer tasks", async () => {
+  it("asks again after a cancelled request: the answer shown is still the one for the tasks answered before", async () => {
     const hostA = connect(HOST_A, "Ada's Mac");
     hostA.keeps.add("epic-a1");
     hostA.keeps.add("epic-a2");
@@ -778,11 +785,11 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     hostA.mode.hang = true;
     rerender(both);
     await waitFor(() => {
-      expect(askedOf(HOST_A)).toContainEqual(["epic-a1", "epic-a2"]);
+      expect(askedOf(HOST_A)).toContainEqual(["epic-a2"]);
     });
-    // That request is cancelled: the [a1] answer is back in place.
+    // That request is cancelled: the answer for a1 alone is still in place.
     await queryClient.cancelQueries({
-      queryKey: taskListReadKey(HOST_A, USER_1),
+      queryKey: openTaskContextReadKey(HOST_A, USER_1, "epic-a2"),
     });
     cleanup();
     hostA.mode.hang = false;
@@ -793,7 +800,8 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     await waitFor(() => {
       expect(filedGroups()).toEqual([["Ada's Mac", ["epic-a1", "epic-a2"]]]);
     });
-    expect(askedOf(HOST_A).length).toBeGreaterThan(asked);
+    // The cancelled task is asked again, and the answered one is not.
+    expect(askedOf(HOST_A).slice(asked)).toEqual([["epic-a2"]]);
   });
 
   it("is under its computer while its host has been away since the start", async () => {
@@ -892,12 +900,16 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     const rerender = await answeredByA("epic-a1");
     // An older "local" about a1 alone, still fresh in the cache.
     cacheAnotherRead(HOST_A, ["epic-a1"], { local: ["epic-a1"], denied: [] });
-    // Promoted since: A now says it is not kept only there.
+    // Promoted since: A now says it is not kept only there, when asked again
+    // as the promotion's own invalidation asks.
     hosts.get(HOST_A)?.keeps.delete("epic-a1");
     rerender([
       { epicId: "epic-a1", hostId: HOST_A },
       { epicId: "epic-a2", hostId: HOST_A },
     ]);
+    await queryClient.invalidateQueries({
+      queryKey: openTaskContextReadKey(HOST_A, USER_1, "epic-a1"),
+    });
     await waitFor(() => {
       expect(groupKeys()).toEqual([`task:personal`]);
     });
@@ -997,11 +1009,15 @@ describe("a task kept only on one computer, seen from the app on another", () =>
     });
     hostA.denies.add("epic-x");
 
-    // A second tab of A asks again, and A now will not say.
+    // A second tab of A opens, and A is asked about epic-x again, as a home
+    // change or a rename asks: A now will not say.
     rerender([
       { epicId: "epic-x", hostId: HOST_A },
       { epicId: "epic-y", hostId: HOST_A },
     ]);
+    await queryClient.invalidateQueries({
+      queryKey: openTaskContextReadKey(HOST_A, USER_1, "epic-x"),
+    });
 
     await waitFor(() => {
       expect(groupKeys()).toEqual(["task:personal"]);

@@ -127,6 +127,7 @@ import {
   type FatalErrorDetails,
 } from "@traycer/protocol/framework/index";
 import type { TimerHandle } from "./timer-handle";
+import { noteTaskContextSource } from "./task-context-source";
 import { recordNegotiatedHostManifest } from "./negotiated-manifest-registry";
 import {
   HOST_UPDATE_RESUME_ACTIVATION_WHEN_IDLE,
@@ -1515,6 +1516,13 @@ export class WsRpcClient<
   ): Promise<ResponseOfMethod<Registry, Method>> {
     try {
       const response = await session.call(input);
+      if (
+        input.method === "epic.getTaskContexts" &&
+        typeof response === "object" &&
+        response !== null
+      ) {
+        noteTaskContextSource(response, session, owner, this.releasedHosts);
+      }
       noteHostUpdateIdleCapability(
         input.method,
         response,

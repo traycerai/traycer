@@ -598,6 +598,102 @@ describe("HostClient", () => {
     },
   );
 
+  // `"unrelated-stream-reconnect"` ranks between the two: a stream that has
+  // nothing to say about task events coming back outranks a stall, and any
+  // ordinary reconnect outranks it. Cases made only of the narrow kind must
+  // stay that kind, so "always sweep as a reconnect" fails too.
+  it.each([
+    [["stall", "unrelated-stream-reconnect"], "unrelated-stream-reconnect"],
+    [["unrelated-stream-reconnect", "stall"], "unrelated-stream-reconnect"],
+    [["unrelated-stream-reconnect", "reconnect"], "reconnect"],
+    [["reconnect", "unrelated-stream-reconnect"], "reconnect"],
+    [["unrelated-stream-reconnect", "reconnect", "stall"], "reconnect"],
+    [
+      ["unrelated-stream-reconnect", "unrelated-stream-reconnect"],
+      "unrelated-stream-reconnect",
+    ],
+  ] as const)(
+    "same-tick reports %j sweep once, as a %s (with the unrelated-stream kind)",
+    async (kinds, expected) => {
+      const { client, invalidator } = buildHostClientWithMock();
+
+      for (const kind of kinds) {
+        client.notifyHostAvailabilityRecovered("mock-local", kind);
+      }
+      await flushAvailabilityCoalescing();
+
+      expect(invalidator.calls).toEqual(["mock-local"]);
+      expect(invalidator.options).toEqual([
+        { refetchActive: true, recovery: expected },
+      ]);
+    },
+  );
+
+  it("an unannounced sweep merged with an unrelated-stream report runs as a full reconnect", async () => {
+    const { client, invalidator } = buildHostClientWithMock();
+
+    client.notifyHostAvailabilityRecovered(
+      "mock-local",
+      "unrelated-stream-reconnect",
+    );
+    client.invalidateHostScopeUnannounced("mock-local");
+    await flushAvailabilityCoalescing();
+
+    expect(invalidator.options).toEqual([
+      { refetchActive: true, recovery: "reconnect" },
+    ]);
+  });
+
+  it.each([
+    [
+      "stall",
+      ["stall", "unrelated-stream-reconnect", "stall"],
+      "unrelated-stream-reconnect",
+    ],
+    ["unrelated-stream-reconnect", ["stall", "stall"], "stall"],
+    [
+      "stall",
+      ["unrelated-stream-reconnect", "reconnect", "unrelated-stream-reconnect"],
+      "reconnect",
+    ],
+    [
+      "reconnect",
+      ["unrelated-stream-reconnect", "stall"],
+      "unrelated-stream-reconnect",
+    ],
+    [
+      "unrelated-stream-reconnect",
+      ["unrelated-stream-reconnect"],
+      "unrelated-stream-reconnect",
+    ],
+  ] as const)(
+    "a window led by a %s ends with one trailing sweep as the widest kind it held back (%j → %s, with the unrelated-stream kind)",
+    async (lead, heldBack, expected) => {
+      vi.useFakeTimers();
+      try {
+        const { client, invalidator } = buildHostClientWithMock();
+
+        client.notifyHostAvailabilityRecovered("mock-local", lead);
+        await flushAvailabilityCoalescing();
+        for (const kind of heldBack) {
+          await vi.advanceTimersByTimeAsync(1_000);
+          client.notifyHostAvailabilityRecovered("mock-local", kind);
+        }
+        await flushAvailabilityCoalescing();
+        expect(invalidator.calls).toEqual(["mock-local"]);
+
+        await vi.advanceTimersByTimeAsync(HOST_AVAILABILITY_SWEEP_WINDOW_MS);
+        expect(invalidator.options).toEqual([
+          { refetchActive: true, recovery: lead },
+          { refetchActive: true, recovery: expected },
+        ]);
+      } finally {
+        vi.clearAllTimers();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("delegates a requester's unary request to the messenger under that host's authority", async () => {
     const { client, requester, messenger } = buildHostClientWithMock();
     client.setRequestContext(makeContext("user-1", "tok-1"));

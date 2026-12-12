@@ -25,7 +25,12 @@ import {
   isEpicTaskContextsQueryKey,
   queryKeys,
 } from "@/lib/query-keys";
-import { taskReferenceLookupTaskId } from "@/lib/query-keys/host-query-keys";
+import { patchPinReading } from "@/lib/epics/open-task-pin-reading";
+import {
+  taskReferenceLookupTaskId,
+  singleTaskContextId,
+  OPEN_TASK_READ_TAG,
+} from "@/lib/query-keys/host-query-keys";
 import { recordTaskLoss } from "@/stores/epics/task-loss-register-store";
 import {
   removeDeletedEpicsFromCloudTasksResponse,
@@ -103,7 +108,7 @@ export function removeDeletedEpicsFromCloudTaskCaches(
   recordTaskLoss(scope, epicIds, "gone");
   void queryClient.cancelQueries({
     predicate: (query) =>
-      taskReferenceLookupReadsAny(query, scope, deletedEpicIds),
+      singleTaskLookupReadsAny(query, scope, deletedEpicIds),
   });
   patchMatchingQueries(
     queryClient,
@@ -139,30 +144,28 @@ export function recheckTaskContextAnswers(
         taskId,
       ),
     );
-  // A chip's lookup still waiting for its first answer holds nothing yet:
+  // A chip or open-task read still waiting for its first answer holds nothing yet:
   // it is cancelled and read again too, so the answer that counts is sent
   // after the signal (invalidating alone keeps a first read in flight).
   const ownLookups = queryClient.getQueryCache().findAll({
-    predicate: (query) => taskReferenceLookupReadsAny(query, scope, lost),
+    predicate: (query) => singleTaskLookupReadsAny(query, scope, lost),
   });
-  const affected = [
+  const affected = new Set([
     ...queryClient.getQueryCache().findAll({ predicate: holding }),
     ...ownLookups,
-  ];
+  ]);
+  // Cancel before editing the data. Reverting an outstanding refresh
+  // afterwards would restore the answer this signal just withdrew.
+  void queryClient.cancelQueries({ predicate: (query) => affected.has(query) });
   patchMatchingQueries(
     queryClient,
     holding,
     (response: GetTaskContextsResponse) =>
       replaceTaskContexts(response, lost, null),
   );
-  void (async (): Promise<void> => {
-    await queryClient.cancelQueries({
-      predicate: (query) => ownLookups.includes(query),
-    });
-    await queryClient.invalidateQueries({
-      predicate: (query) => affected.includes(query),
-    });
-  })();
+  void queryClient.invalidateQueries({
+    predicate: (query) => affected.has(query),
+  });
 }
 
 /**
@@ -193,12 +196,15 @@ function replaceTaskContexts(
   return { ...response, tasks };
 }
 
-function taskReferenceLookupReadsAny(
+function singleTaskLookupReadsAny(
   query: Query,
   scope: CloudEpicTasksCacheScope,
   taskIds: ReadonlySet<string>,
 ): boolean {
-  const taskId = taskReferenceLookupTaskId(query.queryKey);
+  const taskId =
+    query.queryKey[5] === OPEN_TASK_READ_TAG
+      ? singleTaskContextId(query.queryKey)
+      : taskReferenceLookupTaskId(query.queryKey);
   return (
     taskId !== null &&
     taskIds.has(taskId) &&
@@ -660,7 +666,9 @@ export function setEpicPinnedInTaskContextsCaches(
     queryClient,
     (query) => epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope),
     (response: GetTaskContextsResponse) =>
-      setEpicPinnedInTaskContextsResponse(response, epicId, pinned),
+      patchPinReading(response, (reading) =>
+        setEpicPinnedInTaskContextsResponse(reading, epicId, pinned),
+      ),
   );
 }
 

@@ -1,5 +1,9 @@
 import { useCallback } from "react";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  type QueryClient,
+  type Query,
+} from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { SetTaskKindRequest } from "@traycer/protocol/host/epic/task-kind";
 import { useHostMutation } from "@/hooks/host/use-host-query";
@@ -10,7 +14,7 @@ import {
   cloudEpicTasksQueryKeyMatchesScope,
   epicTaskContextsQueryKeyMatchesScope,
 } from "@/lib/cloud-epic-tasks-query/cache";
-import { isTaskListReadKey } from "@/lib/query-keys/host-query-keys";
+import { taskContextsKeyAsksFor } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /** The request, plus the host that serves the task. */
@@ -30,28 +34,13 @@ export function invalidateTaskListsAfterKindChange(
   const userId = useAuthStore.getState().profile?.userId ?? null;
   if (userId === null) return;
   const scope = { hostId: null, userId };
-  void queryClient.invalidateQueries({
-    predicate: (query) =>
-      cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
-      (epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope) &&
-        readsTask(query.queryKey, epicId)),
-  });
-}
-
-/**
- * Whether an `epic.getTaskContexts` key's request names `epicId`. The task
- * list's read of a host names whichever of its tasks are open, so it counts.
- */
-function readsTask(queryKey: readonly unknown[], epicId: string): boolean {
-  if (isTaskListReadKey(queryKey)) return true;
-  const params = queryKey[3];
-  return (
-    typeof params === "object" &&
-    params !== null &&
-    "taskIds" in params &&
-    Array.isArray(params.taskIds) &&
-    params.taskIds.includes(epicId)
-  );
+  const predicate = (query: Query) =>
+    cloudEpicTasksQueryKeyMatchesScope(query.queryKey, scope) ||
+    (epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope) &&
+      taskContextsKeyAsksFor(query.queryKey, epicId));
+  // Invalidation alone joins a first read with no data.
+  void queryClient.cancelQueries({ predicate });
+  void queryClient.invalidateQueries({ predicate });
 }
 
 const SET_TASK_KIND_FAILED = "Couldn't make this task a factory.";

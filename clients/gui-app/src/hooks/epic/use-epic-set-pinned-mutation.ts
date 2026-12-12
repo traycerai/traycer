@@ -1,3 +1,4 @@
+import { taskContextsKeyAsksFor } from "@/lib/query-keys/host-query-keys";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { accountWideAnswerer } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -344,7 +345,7 @@ function windowComputerPinContexts(
     filters: {
       predicate: (query: Query) =>
         epicTaskContextsQueryKeyMatchesScope(query.queryKey, scope) &&
-        taskContextsQueryKeyAsksFor(query.queryKey, epicId),
+        taskContextsKeyAsksFor(query.queryKey, epicId),
     },
   };
 }
@@ -490,7 +491,7 @@ async function cancelInFlightTaskContextsReads(
           hostId: null,
           userId,
         }) &&
-        taskContextsQueryKeyAsksFor(query.queryKey, epicId),
+        taskContextsKeyAsksFor(query.queryKey, epicId),
     },
     { revert: true },
   );
@@ -528,7 +529,7 @@ async function restartInFlightFirstTaskContextsReads(
           hostId: null,
           userId,
         }) &&
-        taskContextsQueryKeyAsksFor(query.queryKey, epicId),
+        taskContextsKeyAsksFor(query.queryKey, epicId),
     }),
   );
   if (firstReads.size === 0) return;
@@ -538,20 +539,6 @@ async function restartInFlightFirstTaskContextsReads(
   // dispatch the cancellation as a query ERROR (and log it).
   await queryClient.cancelQueries(restarted, { revert: true });
   void queryClient.refetchQueries(restarted);
-}
-
-function taskContextsQueryKeyAsksFor(
-  queryKey: readonly unknown[],
-  epicId: string,
-): boolean {
-  const params = queryKey[3];
-  return (
-    params !== null &&
-    typeof params === "object" &&
-    "taskIds" in params &&
-    Array.isArray(params.taskIds) &&
-    params.taskIds.includes(epicId)
-  );
 }
 
 function applyPinnedPatch(

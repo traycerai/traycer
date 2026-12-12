@@ -1,3 +1,12 @@
+import {
+  taskLossFor,
+  useTaskLossRegister,
+} from "@/stores/epics/task-loss-register-store";
+import { taskContextSourceIsCurrent } from "@traycer-clients/shared/host-transport/task-context-source";
+import {
+  OPEN_TASK_READ_TAG,
+  taskContextsKeyAsksFor,
+} from "@/lib/query-keys/host-query-keys";
 import type { Query, QueryClient } from "@tanstack/react-query";
 import type { IHostQueryInvalidator } from "@traycer-clients/shared/host-client/host-client";
 import type { AvailabilityRecoveryKind } from "@traycer-clients/shared/host-transport/availability-recovery-kind";
@@ -122,6 +131,58 @@ function isReplayCoveredWorktreeRead(query: Query): boolean {
 }
 
 /**
+ * A stream reconnect can leave the unary session that answered a presentation
+ * read untouched. Only an affirmative answer from that same live process can
+ * stand. Missing evidence (including remote replies) keeps the normal sweep.
+ * Existence checks, access losses, errors and explicit invalidations never
+ * take this path.
+ */
+function hasCurrentOpenTaskAnswer(query: Query): boolean {
+  const key = query.queryKey;
+  if (key[5] !== OPEN_TASK_READ_TAG) return false;
+  const hostId = key[1];
+  const { data, status, isInvalidated, fetchStatus, fetchFailureCount } =
+    query.state;
+  if (
+    typeof hostId !== "string" ||
+    status !== "success" ||
+    isInvalidated ||
+    fetchStatus !== "idle" ||
+    fetchFailureCount !== 0 ||
+    typeof data !== "object" ||
+    data === null ||
+    !taskContextSourceIsCurrent(data, hostId)
+  )
+    return false;
+  const taskId = singleFoundTaskId(data);
+  const userId = key[4];
+  return (
+    taskId !== null &&
+    typeof userId === "string" &&
+    taskContextsKeyAsksFor(key, taskId) &&
+    taskLossFor(useTaskLossRegister.getState(), userId, hostId, taskId) === null
+  );
+}
+
+function singleFoundTaskId(data: object): string | null {
+  if (
+    !("tasks" in data) ||
+    typeof data.tasks !== "object" ||
+    data.tasks === null
+  )
+    return null;
+  const entries: [string, unknown][] = Object.entries(data.tasks);
+  if (entries.length !== 1) return null;
+  const [taskId, answer] = entries[0];
+  return typeof answer === "object" &&
+    answer !== null &&
+    "status" in answer &&
+    answer.status === "found"
+    ? taskId
+    : null;
+}
+
+/**
  * A read whose current attempt is still in flight and has not failed.
  * TanStack resets `fetchFailureCount` when a fetch starts and raises it when
  * an attempt fails, so a read parked in retry backoff - still `"fetching"` -
@@ -151,7 +212,7 @@ export function attemptInFlightHasNotFailed(query: Query): boolean {
  * - `"stall"`: the socket survived, so the process answering is the one that
  *   answered before. Only a read that failed is stranded: status `error`, or
  *   a failed attempt in its current fetch.
- * - `"reconnect"`: every settled or failed read, because the host may have
+ * - Either reconnect: every remaining settled or failed read, because the host may have
  *   restarted and a settled read may describe a process that is gone.
  */
 function recoverySweepReaches(
@@ -160,7 +221,7 @@ function recoverySweepReaches(
 ): boolean {
   if (attemptInFlightHasNotFailed(query)) return false;
   return (
-    kind === "reconnect" ||
+    kind !== "stall" ||
     query.state.status === "error" ||
     query.state.fetchFailureCount > 0
   );
@@ -206,7 +267,9 @@ export function createHostQueryInvalidator(
             (query) =>
               !isActiveRefetchExempt(query) &&
               (options.ignoreWorktreeReplayCoverage === true ||
-                !isReplayCoveredWorktreeRead(query)),
+                (!isReplayCoveredWorktreeRead(query) &&
+                  (options.recovery !== "unrelated-stream-reconnect" ||
+                    !hasCurrentOpenTaskAnswer(query)))),
           );
         const affectedQueries = new Set(
           inScope.filter((query) =>

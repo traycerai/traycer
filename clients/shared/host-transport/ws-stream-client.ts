@@ -3443,7 +3443,17 @@ class StreamSession<Registry extends VersionedStreamRpcRegistry>
       // A `"reconnect"`: the host may have restarted while this socket was
       // down, so a read that settled before the drop may describe a process
       // that is gone.
-      this.config.onAvailabilityRecovered("reconnect");
+      // These subscriptions carry no task-context updates. Session import
+      // separately invalidates its host on completion, including a run that
+      // ended while disconnected. Any other stream may have missed a change.
+      const method = this.config.method;
+      this.config.onAvailabilityRecovered(
+        method === "providers.changed" ||
+          method === "sessionImport.run" ||
+          method === "notifications.subscribe"
+          ? "unrelated-stream-reconnect"
+          : "reconnect",
+      );
     }
     // If the bearer rotated DURING the handshake - after the open frame was sent
     // but before we became `subscribed` - that rotation's `notifyBearerRotated`

@@ -1,4 +1,8 @@
-import { queryOptions, QueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  QueryClient,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { beforeEach, describe, expect, it } from "vitest";
 import type {
   GetTaskContextsResponse,
@@ -17,6 +21,7 @@ import { epicPinReadingListQueryOptions } from "@/lib/cloud-epic-tasks-query/rec
 import {
   readEpicTitlesFromCloudTaskCaches,
   reconcileAuthoritativeEpicTitleInCloudTaskCaches,
+  recheckTaskContextAnswers,
   removeDeletedEpicsFromCloudTaskCaches,
   setEpicLocalHomeInCloudTaskCaches,
   setEpicPinnedInCloudTaskCaches,
@@ -25,6 +30,8 @@ import {
   writeCloudEpicTasksLastKnown,
 } from "@/lib/cloud-epic-tasks-query/cache";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
+import { useTaskLossRegister } from "@/stores/epics/task-loss-register-store";
 import {
   cloudEpicTasksPageGeneration,
   cloudEpicTasksPageIdentity,
@@ -901,6 +908,259 @@ function listTaskLight(
     pinned: false,
   };
 }
+
+/**
+ * A person loses a task (a delete, or an access-loss signal) while the first
+ * read of it is still out. That read holds nothing yet, so there is no cached
+ * row to patch; what it brings back was asked before the loss, and a `found`
+ * in it must not be published as the task's answer. Driven through the public
+ * cache entry points with real observers, whose requests each case holds and
+ * answers itself. Every case also holds reads the signal must not touch, and
+ * resolves them LAST: their publication says the earlier answers have been
+ * handled, one way or the other.
+ */
+describe("a presentation read still waiting for its first answer when a task is lost", () => {
+  const USER = "user-lost";
+  const TASK = "task-lost";
+  const HOST_A = "host-a";
+  const HOST_B = "host-b";
+
+  beforeEach(() => {
+    useTaskLossRegister.setState({ byUserId: {} });
+    useCloudEpicTasksPagesStore.setState({
+      pagesByIdentity: {},
+      generationByIdentity: {},
+      deletedEpicIdsByScope: {},
+    });
+  });
+
+  /** One observer on `key` whose every request stays out until answered. */
+  function heldRead(queryClient: QueryClient, key: readonly unknown[]) {
+    const asked: Array<(answer: GetTaskContextsResponse) => void> = [];
+    const waiters: Array<{ count: number; resolve: () => void }> = [];
+    const observer = new QueryObserver<GetTaskContextsResponse>(queryClient, {
+      queryKey: key,
+      queryFn: () =>
+        new Promise<GetTaskContextsResponse>((resolve) => {
+          asked.push(resolve);
+          for (const waiter of waiters) {
+            if (asked.length >= waiter.count) waiter.resolve();
+          }
+        }),
+      staleTime: Infinity,
+      retry: false,
+    });
+    const stop = observer.subscribe(() => undefined);
+    return {
+      asked,
+      stop,
+      /** Settles once the `count`-th request has been sent. */
+      sent: (count: number): Promise<void> =>
+        asked.length >= count
+          ? Promise.resolve()
+          : new Promise<void>((resolve) => {
+              waiters.push({ count, resolve });
+            }),
+    };
+  }
+
+  /** Every answer TanStack publishes to the cache, in the order it is published. */
+  function recordPublications(queryClient: QueryClient) {
+    const published: Array<{
+      readonly queryKey: readonly unknown[];
+      readonly data: unknown;
+    }> = [];
+    const waiters: Array<{ key: string; count: number; resolve: () => void }> =
+      [];
+    const countFor = (key: readonly unknown[]): number =>
+      published.filter(
+        (entry) => JSON.stringify(entry.queryKey) === JSON.stringify(key),
+      ).length;
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.action.type !== "success") return;
+      const queryKey: unknown = event.query.queryKey;
+      if (!Array.isArray(queryKey)) return;
+      published.push({
+        queryKey,
+        data: event.action.data,
+      });
+      for (const waiter of waiters) {
+        if (waiter.key === JSON.stringify(event.query.queryKey)) {
+          if (countFor(queryKey) >= waiter.count) waiter.resolve();
+        }
+      }
+    });
+    return {
+      unsubscribe,
+      /** The titles published for `key` so far. */
+      titlesFor: (key: readonly unknown[]): Array<string | undefined> =>
+        published
+          .filter(
+            (entry) => JSON.stringify(entry.queryKey) === JSON.stringify(key),
+          )
+          .map((entry) => titleOf(entry.data as GetTaskContextsResponse)),
+      /** Settles once `count` answers have been published for `key`. */
+      published: (key: readonly unknown[], count: number): Promise<void> =>
+        countFor(key) >= count
+          ? Promise.resolve()
+          : new Promise<void>((resolve) => {
+              waiters.push({ key: JSON.stringify(key), count, resolve });
+            }),
+    };
+  }
+
+  /** A `found` answer for the task, told apart from another by its title. */
+  function foundTitled(taskId: string, title: string): GetTaskContextsResponse {
+    return {
+      tasks: { [taskId]: foundTask(listTaskLight(taskId, title, USER)) },
+    };
+  }
+
+  function titleOf(response: GetTaskContextsResponse): string | undefined {
+    const resolution = response.tasks[TASK];
+    return isFoundTaskContext(resolution)
+      ? resolution.task.epic?.light?.title
+      : undefined;
+  }
+
+  it("never publishes a late found answer for a deleted task, on any host of the account, and still publishes the reads it did not concern", async () => {
+    const queryClient = new QueryClient();
+    const recorder = recordPublications(queryClient);
+    const keys = {
+      hostA: openTaskContextReadKey(HOST_A, USER, TASK),
+      hostB: openTaskContextReadKey(HOST_B, USER, TASK),
+      otherTask: openTaskContextReadKey(HOST_A, USER, "task-other"),
+      otherAccount: openTaskContextReadKey(HOST_A, "user-other", TASK),
+    };
+    const reads = {
+      hostA: heldRead(queryClient, keys.hostA),
+      hostB: heldRead(queryClient, keys.hostB),
+      otherTask: heldRead(queryClient, keys.otherTask),
+      otherAccount: heldRead(queryClient, keys.otherAccount),
+    };
+    await Promise.all(Object.values(reads).map((read) => read.sent(1)));
+
+    removeDeletedEpicsFromCloudTaskCaches(
+      queryClient,
+      { hostId: null, userId: USER },
+      [TASK],
+    );
+    reads.hostA.asked[0]?.(foundTitled(TASK, "stale"));
+    reads.hostB.asked[0]?.(foundTitled(TASK, "stale"));
+    reads.otherTask.asked[0]?.(foundTitled("task-other", "other"));
+    reads.otherAccount.asked[0]?.(foundTitled(TASK, "theirs"));
+    await recorder.published(keys.otherTask, 1);
+    await recorder.published(keys.otherAccount, 1);
+    recorder.unsubscribe();
+
+    expect(recorder.titlesFor(keys.hostA)).not.toContain("stale");
+    expect(recorder.titlesFor(keys.hostB)).not.toContain("stale");
+    expect(
+      isFoundTaskContext(
+        queryClient.getQueryData<GetTaskContextsResponse>(keys.hostA)?.tasks[
+          TASK
+        ],
+      ),
+    ).toBe(false);
+    // The account's other reads were asked about something else and landed.
+    expect(recorder.titlesFor(keys.otherAccount)).toEqual(["theirs"]);
+    for (const read of Object.values(reads)) read.stop();
+  });
+
+  it.each([
+    ["every host of the account", null, [HOST_A, HOST_B], []],
+    ["the one host it was learned on", HOST_A, [HOST_A], [HOST_B]],
+  ] as const)(
+    "supersedes it with a new request when access may be lost on %s, and never publishes the answer it replaced",
+    async (_label, scopeHostId, superseded, untouched) => {
+      const queryClient = new QueryClient();
+      const recorder = recordPublications(queryClient);
+      const keyOf = (host: string) => openTaskContextReadKey(host, USER, TASK);
+      const reads = new Map(
+        [HOST_A, HOST_B].map((host) => [
+          host,
+          heldRead(queryClient, keyOf(host)),
+        ]),
+      );
+      const readFor = (host: typeof HOST_A | typeof HOST_B) => {
+        const read = reads.get(host);
+        if (read === undefined)
+          throw new Error("No request for this test host.");
+        return read;
+      };
+      const otherTask = heldRead(
+        queryClient,
+        openTaskContextReadKey(HOST_A, USER, "task-other"),
+      );
+      const otherAccount = heldRead(
+        queryClient,
+        openTaskContextReadKey(HOST_A, "user-other", TASK),
+      );
+      await Promise.all([
+        ...[...reads.values()].map((read) => read.sent(1)),
+        otherTask.sent(1),
+        otherAccount.sent(1),
+      ]);
+
+      recheckTaskContextAnswers(
+        queryClient,
+        { hostId: scopeHostId, userId: USER },
+        [TASK],
+      );
+      for (const host of superseded) {
+        // The request sent before the signal is replaced by one sent after.
+        await readFor(host).sent(2);
+      }
+      for (const host of untouched) {
+        expect(readFor(host).asked).toHaveLength(1);
+      }
+      expect(otherTask.asked).toHaveLength(1);
+      expect(otherAccount.asked).toHaveLength(1);
+
+      // The replaced requests answer late, with a `found`; the new ones answer
+      // with the current one; reads the signal did not concern answer once.
+      for (const host of superseded) {
+        readFor(host).asked[0]?.(foundTitled(TASK, "stale"));
+      }
+      for (const host of superseded) {
+        readFor(host).asked[1]?.(foundTitled(TASK, "current"));
+      }
+      for (const host of untouched) {
+        readFor(host).asked[0]?.(foundTitled(TASK, "untouched"));
+      }
+      otherTask.asked[0]?.(foundTitled("task-other", "other"));
+      otherAccount.asked[0]?.(foundTitled(TASK, "theirs"));
+      await recorder.published(
+        openTaskContextReadKey(HOST_A, USER, "task-other"),
+        1,
+      );
+      await recorder.published(
+        openTaskContextReadKey(HOST_A, "user-other", TASK),
+        1,
+      );
+      for (const host of superseded) {
+        await recorder.published(keyOf(host), 1);
+      }
+      for (const host of untouched) {
+        await recorder.published(keyOf(host), 1);
+      }
+      recorder.unsubscribe();
+
+      for (const host of superseded) {
+        expect(recorder.titlesFor(keyOf(host))).toEqual(["current"]);
+      }
+      for (const host of untouched) {
+        expect(recorder.titlesFor(keyOf(host))).toEqual(["untouched"]);
+      }
+      expect(
+        recorder.titlesFor(openTaskContextReadKey(HOST_A, "user-other", TASK)),
+      ).toEqual(["theirs"]);
+      for (const read of [...reads.values(), otherTask, otherAccount]) {
+        read.stop();
+      }
+    },
+  );
+});
 
 function foundTask(
   task: ListTaskLight,

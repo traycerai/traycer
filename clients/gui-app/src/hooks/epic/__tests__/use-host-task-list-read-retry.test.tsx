@@ -1,9 +1,20 @@
 import { createElement, useSyncExternalStore, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  QueryClient,
+  QueryClientProvider,
+  notifyManager,
+  defaultScheduler,
+} from "@tanstack/react-query";
+import {
+  GET_TASK_CONTEXTS_MAX_IDS,
+  type GetTaskContextsResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { createAppQueryClient } from "@/lib/query-client";
 import { useHostTaskListRead } from "@/hooks/epic/use-host-task-list-read";
+import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const HOST_ID = "host-a";
@@ -11,7 +22,13 @@ const USER_ID = "user-test";
 const TASK_IDS = ["task-1", "task-2"];
 const SECOND = 1_000;
 
-const requestWithSignal = vi.fn();
+const requestWithSignal =
+  vi.fn<
+    (
+      _method: string,
+      params: { taskIds: string[] },
+    ) => Promise<GetTaskContextsResponse>
+  >();
 const hostClient = {
   getActiveHostId: () => HOST_ID,
   getRequestContextUserId: () => USER_ID,
@@ -61,15 +78,46 @@ function failure(): Error {
   return new Error("The host did not answer.");
 }
 
-function renderRead() {
+function renderRead(initialTaskIds: readonly string[]) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   const wrapper = ({ children }: { readonly children: ReactNode }): ReactNode =>
     createElement(QueryClientProvider, { client: queryClient }, children);
-  return renderHook(() => useHostTaskListRead(HOST_ID, TASK_IDS, USER_ID), {
-    wrapper,
+  return {
+    ...renderHook(
+      (taskIds: readonly string[]) =>
+        useHostTaskListRead(HOST_ID, taskIds, USER_ID),
+      {
+        wrapper,
+        initialProps: initialTaskIds,
+      },
+    ),
+    queryClient,
+  };
+}
+
+/** Rejects any request that names a task in `failing`, and answers the rest. */
+function serveExceptFailing(failing: Set<string>): void {
+  requestWithSignal.mockImplementation((_method, params) => {
+    if (params.taskIds.some((id) => failing.has(id)))
+      return Promise.reject(failure());
+    return Promise.resolve({
+      tasks: Object.fromEntries(
+        params.taskIds.map((id) => [
+          id,
+          { status: "confirmed-absent" } as const,
+        ]),
+      ),
+    });
   });
+}
+
+/** The ids each request named, in the order they were sent. */
+function askedIds(): string[][] {
+  return requestWithSignal.mock.calls.map(([, params]) =>
+    [...params.taskIds].sort(),
+  );
 }
 
 /** Lets what is due by now run, and what that starts. */
@@ -81,6 +129,9 @@ async function elapse(ms: number): Promise<void> {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  // Deliver observer notifications in the current act without advancing
+  // the clock to a future retry or cache-collection timer.
+  notifyManager.setScheduler(queueMicrotask);
   requestWithSignal.mockReset();
   connection.canExecute = true;
   useAuthStore
@@ -95,17 +146,18 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useAuthStore.getState().setSignedOut();
+  notifyManager.setScheduler(defaultScheduler);
   vi.useRealTimers();
 });
 
 describe("useHostTaskListRead after a failed read", () => {
   it("asks once for the open tasks and not again when the read is answered", async () => {
-    requestWithSignal.mockResolvedValue(answer("first"));
-    const { result } = renderRead();
+    requestWithSignal.mockResolvedValue(answer("task-1"));
+    const { result } = renderRead(TASK_IDS);
     await elapse(0);
 
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
-    expect(result.current).toEqual(answer("first"));
+    expect(result.current).toEqual(answer("task-1"));
 
     await elapse(10 * 60 * SECOND);
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
@@ -113,8 +165,8 @@ describe("useHostTaskListRead after a failed read", () => {
 
   it("asks again after the first back-off step, not before", async () => {
     requestWithSignal.mockRejectedValueOnce(failure());
-    requestWithSignal.mockResolvedValue(answer("second"));
-    renderRead();
+    requestWithSignal.mockResolvedValue(answer("task-1"));
+    renderRead(TASK_IDS);
     await elapse(0);
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
 
@@ -127,7 +179,7 @@ describe("useHostTaskListRead after a failed read", () => {
 
   it("keeps asking at 5 s, 15 s and 45 s, then once a minute, while it keeps failing", async () => {
     requestWithSignal.mockImplementation(() => Promise.reject(failure()));
-    renderRead();
+    renderRead(TASK_IDS);
     await elapse(0);
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
 
@@ -158,8 +210,8 @@ describe("useHostTaskListRead after a failed read", () => {
 
   it("asks again at once when the host's connection comes back (guard: already so through `enabled`)", async () => {
     requestWithSignal.mockRejectedValueOnce(failure());
-    requestWithSignal.mockResolvedValue(answer("after the reconnect"));
-    const { result } = renderRead();
+    requestWithSignal.mockResolvedValue(answer("task-1"));
+    const { result } = renderRead(TASK_IDS);
     await elapse(0);
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
 
@@ -175,25 +227,25 @@ describe("useHostTaskListRead after a failed read", () => {
     await elapse(0);
 
     expect(requestWithSignal).toHaveBeenCalledTimes(2);
-    expect(result.current).toEqual(answer("after the reconnect"));
+    expect(result.current).toEqual(answer("task-1"));
   });
 
   it("shows the answer of a later ask that succeeds", async () => {
     requestWithSignal.mockRejectedValueOnce(failure());
     requestWithSignal.mockRejectedValueOnce(failure());
-    requestWithSignal.mockResolvedValue(answer("third"));
-    const { result } = renderRead();
+    requestWithSignal.mockResolvedValue(answer("task-1"));
+    const { result } = renderRead(TASK_IDS);
     await elapse(0);
     expect(result.current).toBeUndefined();
 
     await elapse(5 * SECOND);
     expect(result.current).toBeUndefined();
+    const due = Date.now() + 15 * SECOND;
     await elapse(15 * SECOND);
-    // React Query hands a result to its observers on a timer of its own.
-    await elapse(0);
+    expect(Date.now()).toBe(due);
 
     expect(requestWithSignal).toHaveBeenCalledTimes(3);
-    expect(result.current).toEqual(answer("third"));
+    expect(result.current).toEqual(answer("task-1"));
 
     // Answered, so the back-off is over.
     await elapse(10 * 60 * SECOND);
@@ -202,7 +254,7 @@ describe("useHostTaskListRead after a failed read", () => {
 
   it("holds no timer once the window shows no open task on the host", async () => {
     requestWithSignal.mockImplementation(() => Promise.reject(failure()));
-    const { unmount } = renderRead();
+    const { unmount } = renderRead(TASK_IDS);
     await elapse(0);
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
 
@@ -211,5 +263,221 @@ describe("useHostTaskListRead after a failed read", () => {
 
     expect(requestWithSignal).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+it("asks only about the task added to a settled task list", async () => {
+  serveExceptFailing(new Set());
+  const { result, rerender } = renderRead(TASK_IDS);
+  await elapse(0);
+  expect(Object.keys(result.current?.tasks ?? {})).toEqual(TASK_IDS);
+
+  rerender([...TASK_IDS, "new-task"]);
+  await elapse(0);
+  expect(
+    requestWithSignal.mock.calls.map(([, params]) => params.taskIds),
+  ).toEqual([TASK_IDS, ["new-task"]]);
+  expect(Object.keys(result.current?.tasks ?? {})).toEqual([
+    ...TASK_IDS,
+    "new-task",
+  ]);
+});
+
+describe("useHostTaskListRead retries only what failed", () => {
+  const wideIds = Array.from(
+    { length: GET_TASK_CONTEXTS_MAX_IDS + 10 },
+    (_value, index) => `task-${String(index).padStart(3, "0")}`,
+  );
+  const failedBatch = wideIds.slice(0, GET_TASK_CONTEXTS_MAX_IDS);
+  const healthyBatch = wideIds.slice(GET_TASK_CONTEXTS_MAX_IDS);
+
+  it("asks again only for the failed batch of a list wider than one request, and stops once it is answered", async () => {
+    const failing = new Set(failedBatch);
+    serveExceptFailing(failing);
+    const { result } = renderRead(wideIds);
+    await elapse(0);
+    expect(askedIds()).toHaveLength(2);
+    expect(askedIds()).toEqual(
+      expect.arrayContaining([failedBatch, healthyBatch]),
+    );
+    // The healthy batch answered, whatever the failed one did.
+    expect(Object.keys(result.current?.tasks ?? {}).sort()).toEqual(
+      healthyBatch,
+    );
+
+    // 5 s after the failure: only the failed batch goes out again.
+    await elapse(5 * SECOND);
+    expect(askedIds()).toHaveLength(3);
+    expect(askedIds()[2]).toEqual(failedBatch);
+
+    // It succeeds the next time, 15 s on.
+    failing.clear();
+    const due = Date.now() + 15 * SECOND;
+    await elapse(15 * SECOND);
+    expect(Date.now()).toBe(due);
+    expect(askedIds()).toHaveLength(4);
+    expect(askedIds()[3]).toEqual(failedBatch);
+    expect(Object.keys(result.current?.tasks ?? {}).sort()).toEqual(wideIds);
+
+    // The back-off is over, and the healthy batch was never asked again.
+    await elapse(10 * 60 * SECOND);
+    expect(askedIds()).toHaveLength(4);
+    expect(
+      askedIds().filter((ids) => ids.includes(healthyBatch[0])),
+    ).toHaveLength(1);
+  });
+
+  it("asks again for each failed task on its own deadline, not all at the earliest", async () => {
+    const failing = new Set(["task-1", "task-2", "task-3"]);
+    serveExceptFailing(failing);
+    const { rerender } = renderRead(["task-1", "task-2"]);
+    await elapse(0);
+    expect(askedIds()).toEqual([["task-1", "task-2"]]);
+
+    // task-3 joins 3 s later and fails too: its first retry is due 5 s after
+    // that, at 8 s, later than the other two's at 5 s.
+    await elapse(3 * SECOND);
+    rerender(["task-1", "task-2", "task-3"]);
+    await elapse(0);
+    expect(askedIds()).toEqual([["task-1", "task-2"], ["task-3"]]);
+
+    await elapse(2 * SECOND - 1);
+    expect(askedIds()).toHaveLength(2);
+    await elapse(1);
+    expect(askedIds()).toHaveLength(3);
+    expect(askedIds()[2]).toEqual(["task-1", "task-2"]);
+
+    await elapse(3 * SECOND - 1);
+    expect(askedIds()).toHaveLength(3);
+    await elapse(1);
+    expect(askedIds()).toHaveLength(4);
+    expect(askedIds()[3]).toEqual(["task-3"]);
+  });
+
+  it("starts the back-off over when a read that had succeeded fails again", async () => {
+    const failing = new Set(TASK_IDS);
+    serveExceptFailing(failing);
+    const { queryClient } = renderRead(TASK_IDS);
+    await elapse(0);
+    await elapse(5 * SECOND);
+    expect(requestWithSignal).toHaveBeenCalledTimes(2);
+
+    // Two failures in, the third ask succeeds.
+    failing.clear();
+    await elapse(15 * SECOND);
+    await elapse(0);
+    expect(requestWithSignal).toHaveBeenCalledTimes(3);
+
+    // Something asks again (a rename, a pin) and the host fails once more.
+    failing.add("task-1");
+    failing.add("task-2");
+    act(() => {
+      for (const id of TASK_IDS) {
+        void queryClient.invalidateQueries({
+          queryKey: openTaskContextReadKey(HOST_ID, USER_ID, id),
+        });
+      }
+    });
+    await elapse(0);
+    expect(requestWithSignal).toHaveBeenCalledTimes(4);
+
+    // This is a first failure of a read that had succeeded: 5 s, not 45.
+    await elapse(5 * SECOND - 1);
+    expect(requestWithSignal).toHaveBeenCalledTimes(4);
+    await elapse(1);
+    expect(requestWithSignal).toHaveBeenCalledTimes(5);
+  });
+});
+
+describe("useHostTaskListRead after one failed read of a full batch, on the app's query defaults", () => {
+  const ids = Array.from(
+    { length: GET_TASK_CONTEXTS_MAX_IDS },
+    (_value, index) => `task-${String(index).padStart(2, "0")}`,
+  );
+  const RETRY_AFTER_MS = SECOND;
+
+  /** The first request fails as the host's RPC layer fails it; later ones answer. */
+  function failFirstRequest(): void {
+    let failed = false;
+    requestWithSignal.mockImplementation((_method, params) => {
+      if (failed) {
+        return Promise.resolve({
+          tasks: Object.fromEntries(
+            params.taskIds.map((id) => [
+              id,
+              { status: "confirmed-absent" } as const,
+            ]),
+          ),
+        });
+      }
+      failed = true;
+      return Promise.reject(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message: "The host did not answer.",
+          requestId: "req-1",
+          method: "epic.getTaskContexts",
+          fatalDetails: null,
+        }),
+      );
+    });
+  }
+
+  function renderAppRead(initialTaskIds: readonly string[]) {
+    failFirstRequest();
+    const wrapper = ({
+      children,
+    }: {
+      readonly children: ReactNode;
+    }): ReactNode =>
+      createElement(
+        QueryClientProvider,
+        { client: createAppQueryClient() },
+        children,
+      );
+    return renderHook(
+      (taskIds: readonly string[]) =>
+        useHostTaskListRead(HOST_ID, taskIds, USER_ID),
+      { wrapper, initialProps: initialTaskIds },
+    );
+  }
+
+  it("retries once, as one request for every task it still shows", async () => {
+    const { result } = renderAppRead(ids);
+    await elapse(0);
+    expect(askedIds()).toEqual([ids]);
+    expect(result.current).toBeUndefined();
+
+    await elapse(RETRY_AFTER_MS - 1);
+    expect(askedIds()).toHaveLength(1);
+    await elapse(1);
+
+    expect(askedIds()).toEqual([ids, ids]);
+    expect(Object.keys(result.current?.tasks ?? {}).sort()).toEqual(ids);
+    await elapse(10 * 60 * SECOND);
+    expect(askedIds()).toHaveLength(2);
+  });
+
+  it("leaves a task that is no longer shown out of the retry", async () => {
+    const { rerender } = renderAppRead(ids);
+    await elapse(0);
+    expect(askedIds()).toEqual([ids]);
+
+    await elapse(RETRY_AFTER_MS / 2);
+    rerender(ids.slice(0, 40));
+    await elapse(RETRY_AFTER_MS / 2);
+
+    expect(askedIds()).toEqual([ids, ids.slice(0, 40)]);
+  });
+
+  it("does not retry once every task is gone", async () => {
+    const { unmount } = renderAppRead(ids);
+    await elapse(0);
+    expect(askedIds()).toEqual([ids]);
+
+    unmount();
+    await elapse(10 * 60 * SECOND);
+
+    expect(askedIds()).toEqual([ids]);
   });
 });
