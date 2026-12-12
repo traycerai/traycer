@@ -545,10 +545,13 @@ function untouched(draft: LandingDraftTab): boolean {
 }
 
 /**
- * The only way an existing draft is made a new task or factory, or moved to
- * another environment or kind: only while it is untouched, so nothing the
- * person wrote or is adding goes somewhere they did not put it. Returns
- * whether it was marked; a draft that was not is left exactly as it is.
+ * The only way a draft is made a new task or factory, or moved to another
+ * environment or kind, a draft just opened as well: only while it is
+ * untouched, so nothing the person wrote or is adding goes somewhere they did
+ * not put it. A draft just minted holds nothing and passes; one restored with
+ * something in it does not. Marks in one write, with the account signed in
+ * and the composer's host now. Returns whether it was marked; a draft that
+ * was not is left exactly as it is.
  */
 function markUntouchedDraft(
   draftId: string,
@@ -559,21 +562,6 @@ function markUntouchedDraft(
     .getState()
     .drafts.find((candidate) => candidate.id === draftId);
   if (draft === undefined || !untouched(draft)) return false;
-  writeIntroMarker(draftId, spec, provisional);
-  return true;
-}
-
-/**
- * Mark draft `draftId` as a new task or factory under `spec`, in one write,
- * with the account signed in and the composer's host now. Only for a draft
- * that holds nothing: one just minted, or one {@link markUntouchedDraft}
- * checked.
- */
-function writeIntroMarker(
-  draftId: string,
-  spec: IntroDraftSpec,
-  provisional: boolean,
-): void {
   useLandingDraftStore.getState().setDraftIntro(draftId, {
     kind: spec.kind,
     environment: spec.environment,
@@ -583,6 +571,7 @@ function writeIntroMarker(
     hostId: readComposerHostIdSnapshot(),
     ...(provisional ? { provisional: true as const } : {}),
   });
+  return true;
 }
 
 /**
@@ -629,11 +618,11 @@ export function confirmProvisionalNewTasks(spec: IntroDraftSpec): void {
 }
 
 /**
- * Mark the draft the new-draft navigation opened, in one write, with the
- * account signed in and the composer's host now. The draft is created when
- * the navigation commits, which may be after this returns. A draft the
- * installed mobile app resumed instead is marked only while untouched; one
- * that is not keeps what it is, and ends the claim, so no later draft is
+ * Mark the draft the new-draft navigation opened, only while it is untouched
+ * (`markUntouchedDraft`): one minted for it, or the one the installed mobile
+ * app resumed, which may hold the person's work, restored or not. The draft is
+ * created when the navigation commits, which may be after this returns. The
+ * first draft it opens ends the claim, marked or not, so no later draft is
  * taken for it.
  */
 function claimOpenedDraft(
@@ -641,13 +630,9 @@ function claimOpenedDraft(
   spec: IntroDraftSpec,
   provisional: boolean,
 ): void {
-  const mark = (opened: OpenedDraft): void => {
-    if (opened.resumed) markUntouchedDraft(opened.id, spec, provisional);
-    else writeIntroMarker(opened.id, spec, provisional);
-  };
-  const opened = openedDraft(before);
+  const opened = openedDraftId(before);
   if (opened !== null) {
-    mark(opened);
+    markUntouchedDraft(opened, spec, provisional);
     return;
   }
   let unsubscribe: () => void = () => undefined;
@@ -658,31 +643,24 @@ function claimOpenedDraft(
   };
   // Stops before it marks: the mark is itself a change of the drafts.
   unsubscribe = useLandingDraftStore.subscribe(() => {
-    const later = openedDraft(before);
+    const later = openedDraftId(before);
     if (later === null) return;
     stop();
-    mark(later);
+    markUntouchedDraft(later, spec, provisional);
   });
   timer = window.setTimeout(stop, DRAFT_CLAIM_WAIT_MS);
 }
 
-/** A draft a new-draft navigation made active: minted by it, or resumed. */
-interface OpenedDraft {
-  readonly id: string;
-  readonly resumed: boolean;
-}
-
 /**
  * The draft a new-draft navigation made active. The installed mobile app
- * resumes its one draft instead of minting, so there the draft already
- * open counts, as a resumed one.
+ * resumes its one draft instead of minting, so there the draft already open
+ * counts.
  */
-function openedDraft(before: ReadonlySet<string>): OpenedDraft | null {
+function openedDraftId(before: ReadonlySet<string>): string | null {
   const state = useLandingDraftStore.getState();
   const active = state.activeDraftId;
   if (active === null) return null;
   const draft = state.drafts.find((candidate) => candidate.id === active);
   if (draft === undefined || !isOpenLandingDraft(draft)) return null;
-  if (!before.has(active)) return { id: active, resumed: false };
-  return isMobileApp() ? { id: active, resumed: true } : null;
+  return !before.has(active) || isMobileApp() ? active : null;
 }
