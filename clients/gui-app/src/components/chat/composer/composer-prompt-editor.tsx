@@ -275,7 +275,7 @@ export interface ComposerPromptEditorHandle {
   /**
    * Starts a path-insertion job anchored to the current caret. The returned
    * one-shot `commit` maps that position through intervening editor changes
-   * and returns `false` if the editor was destroyed before resolution.
+   * and returns `false` if the editor or its draft has changed owners.
    */
   readonly beginPathInsertion: () => PathInsertionCommit | null;
   readonly removeImageAttachmentById: (id: string) => void;
@@ -520,7 +520,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   useLayoutEffect(() => {
     isActiveRef.current = isActive;
   }, [isActive]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     onSubmitRef.current = onSubmit;
     onDocumentChangeRef.current = onDocumentChange;
     onAuthoredDocumentChangeRef.current = onAuthoredDocumentChange;
@@ -720,7 +720,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     editor.view.dispatch(closeHistory(editor.state.tr));
   }, [editor]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (editor === null) return;
     // Tiptap's `setEditable` emits `update` unconditionally when told to -
     // bypassing the normal `docChanged` gate entirely - so toggling `disabled`
@@ -1141,6 +1141,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
 
   const beginPathInsertion = useCallback((): PathInsertionCommit | null => {
     if (editor === null || editor.isDestroyed) return null;
+    const generation = composerDraftGeneration(editor);
     let position = editor.state.selection.to;
     const onTransaction = ({
       transaction,
@@ -1159,7 +1160,8 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       if (settled) return false;
       settled = true;
       unsubscribeFromTransactions();
-      if (editor.isDestroyed) return false;
+      if (editor.isDestroyed || composerDraftGeneration(editor) !== generation)
+        return false;
       if (paths.length > 0) {
         authorComposerCommand(editor, () =>
           insertPathSpansCommand(editor, { paths, position }),

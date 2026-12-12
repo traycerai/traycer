@@ -17483,6 +17483,63 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
     expect(controller.readEntryStatusForTests(EPIC_ID)).toBeNull();
   });
 
+  it("claimRestoredTab claims a named restored tab nothing demands, once, and publishes the claim with no session handle", async () => {
+    const EPIC_ID = "epic-restored-claim";
+    const TAB_ID = "tab-restored-claim";
+    const controller = getEpicSessionController();
+
+    const grants: Array<(result: DesktopOwnershipClaimResult) => void> = [];
+    const calls: TestDesktopBridgeCalls = {
+      claims: [],
+      releases: [],
+      focusRequests: [],
+    };
+    setDesktopEpicOwnershipBridge(
+      createTestDesktopBridge(
+        calls,
+        () =>
+          new Promise<DesktopOwnershipClaimResult>((resolve) => {
+            grants.push(resolve);
+          }),
+      ),
+    );
+    resetAuth("signed-in", "restored-claim@example.com");
+    // No usable host target: the claim must not wait for one.
+    setTestEffectiveHost(null, false);
+
+    openTestEpicTab(TAB_ID, EPIC_ID, "Named restored tab");
+    // The ordinary demand pass sees a named, unsurfaced tab and claims nothing,
+    // however often it runs.
+    pokeCanvasStoreNoOp();
+    expect(calls.claims).toEqual([]);
+    expect(controller.readTabSnapshot(EPIC_ID, TAB_ID)).toMatchObject({
+      desktopOwnershipClaimed: false,
+      handle: null,
+    });
+
+    controller.claimRestoredTab(EPIC_ID, TAB_ID);
+    controller.claimRestoredTab(EPIC_ID, TAB_ID);
+
+    expect(calls.claims).toEqual([{ tabId: TAB_ID, epicId: EPIC_ID }]);
+    expect(controller.readTabSnapshot(EPIC_ID, TAB_ID)).toMatchObject({
+      desktopOwnershipClaimed: false,
+      handle: null,
+    });
+
+    const grant = grants.at(0);
+    if (grant === undefined) throw new Error("expected a pending claim");
+    grant({ ok: true });
+
+    await waitFor(() => {
+      expect(
+        controller.readTabSnapshot(EPIC_ID, TAB_ID).desktopOwnershipClaimed,
+      ).toBe(true);
+    });
+    expect(controller.readTabSnapshot(EPIC_ID, TAB_ID).handle).toBeNull();
+    expect(calls.claims).toHaveLength(1);
+    expect(calls.releases).toEqual([]);
+  });
+
   it("two windows, same epic: per-tab ownership discards the denied tab and keeps the granted one's session", async () => {
     const EPIC_ID = "epic-two-window-ownership";
     const TAB_GRANTED = "tab-two-window-granted";

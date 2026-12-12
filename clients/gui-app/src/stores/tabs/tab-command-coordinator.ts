@@ -42,6 +42,7 @@ import {
   layoutHomeIsActive,
   useTabsStore,
 } from "@/stores/tabs/store";
+import type { LandingComposerHandoff } from "@/stores/tabs/landing-composer-handoff";
 import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import { HOME_TAB_REF } from "@/stores/tabs/kinds/home";
 import {
@@ -152,6 +153,7 @@ export interface ReplaceDraftWithEpicCommand {
   readonly epicId: string;
   readonly epicTabId: string;
   readonly epicName: string | undefined;
+  readonly composerHandoff?: LandingComposerHandoff;
 }
 
 export interface ReplaceDraftWithDraftCommand {
@@ -1412,8 +1414,17 @@ export class TabCommandCoordinator {
     const next = replaceLayoutRef(layout, { previous, next: nextRef });
     if (next === layout) return null;
     const epicExists = sourceHasRef(nextRef);
+    const handoff = command.composerHandoff;
     this.execute({
       layout: next,
+      composerHandoff:
+        handoff !== undefined &&
+        !epicExists &&
+        handoff.sourceDraftId === command.draftId &&
+        handoff.destination.viewTabId === command.epicTabId &&
+        handoff.destination.epicId === command.epicId
+          ? handoff
+          : null,
       reservedAdditions: [nextRef],
       pendingRemovals: [previous],
       projectSourceCompatibility: true,
@@ -2037,6 +2048,7 @@ export class TabCommandCoordinator {
 
   private execute(input: {
     readonly layout: PersistedTabStripLayout | (() => PersistedTabStripLayout);
+    readonly composerHandoff?: LandingComposerHandoff | null;
     readonly reservedAdditions: ReadonlyArray<TabRef>;
     readonly pendingRemovals: ReadonlyArray<TabRef>;
     readonly projectSourceCompatibility: boolean;
@@ -2059,7 +2071,10 @@ export class TabCommandCoordinator {
       input.applySources();
       const layout =
         typeof input.layout === "function" ? input.layout() : input.layout;
-      const layoutFailure = this.replaceLayoutForTransaction(layout);
+      const layoutFailure = this.replaceLayoutForTransaction(
+        layout,
+        input.composerHandoff ?? null,
+      );
       if (layoutFailure !== null) throw layoutFailure;
       this.consumePlacedReservations(layout);
       this.notify();
@@ -2094,7 +2109,17 @@ export class TabCommandCoordinator {
       }
     }
     const failure = primaryFailure(failures);
-    if (failure !== null) throw failure;
+    if (failure === null) return;
+    if (input.composerHandoff !== null && input.composerHandoff !== undefined) {
+      try {
+        useTabsStore
+          .getState()
+          .forgetLandingComposerHandoff(input.composerHandoff);
+      } catch (error) {
+        throw attachSecondaryFailure(failure, transactionError(error));
+      }
+    }
+    throw failure;
   }
 
   private applyExpectedSourceMutation(mutate: () => void): void {
@@ -2187,16 +2212,19 @@ export class TabCommandCoordinator {
     const layout = currentLayout();
     const { next } = this.sourceReconciliationPlan(layout);
     if (next === layout) return null;
-    const layoutFailure = this.replaceLayoutForTransaction(next);
+    const layoutFailure = this.replaceLayoutForTransaction(next, null);
     this.consumePlacedReservations(next);
     return layoutFailure;
   }
 
   private replaceLayoutForTransaction(
     layout: PersistedTabStripLayout,
+    composerHandoff: LandingComposerHandoff | null,
   ): Error | null {
     try {
-      useTabsStore.getState().replaceLayoutForTransaction(layout);
+      useTabsStore
+        .getState()
+        .replaceLayoutForTransaction(layout, composerHandoff);
       return null;
     } catch (error) {
       const primary = transactionError(error);

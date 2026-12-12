@@ -51,6 +51,7 @@ import {
   type SystemTabs,
 } from "@/stores/tabs/layout";
 import type { SystemTab, TabRef } from "@/stores/tabs/types";
+import type { LandingComposerHandoff } from "./landing-composer-handoff";
 import { isHomeTabEnabled } from "@/stores/layout/layout-store";
 import { canMutateTabSplits } from "@/stores/tabs/tab-split-compatibility";
 import { isTabStructurallyLocked } from "@/stores/tabs/tab-structural-lock";
@@ -71,14 +72,20 @@ export interface TabsStoreState extends PersistedTabsStoreState {
    * from `items`; no reducer treats it as grouping or selection authority.
    */
   readonly stripOrder: ReadonlyArray<TabRef>;
+  /** Window-local presentation, owned by the corresponding open Epic view. */
+  readonly landingComposerHandoffs: ReadonlyMap<string, LandingComposerHandoff>;
   /**
    * Coordinator-only layout application. The transaction finalizer performs
    * the one repair + flat compatibility projection after all source changes
    * have settled, so this intentionally leaves `stripOrder` untouched.
    */
-  replaceLayoutForTransaction: (layout: PersistedTabStripLayout) => void;
+  replaceLayoutForTransaction: (
+    layout: PersistedTabStripLayout,
+    composerHandoff: LandingComposerHandoff | null,
+  ) => void;
   /** Complete a coordinator transaction with one repair and flat projection. */
   finalizeTransactionLayout: () => void;
+  forgetLandingComposerHandoff: (handoff: LandingComposerHandoff) => void;
   ensurePresent: (ref: TabRef) => void;
   dropRef: (ref: TabRef) => void;
   setStripOrder: (refs: ReadonlyArray<TabRef>) => void;
@@ -485,11 +492,12 @@ function isValidSystemTabPath(
 
 export const useTabsStore = create<TabsStoreState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       ...committedLayout(emptyTabStripLayout()),
+      landingComposerHandoffs: new Map(),
 
-      replaceLayoutForTransaction: (layout) => {
-        set({
+      replaceLayoutForTransaction: (layout, composerHandoff) => {
+        set((state) => ({
           version: layout.version,
           items: layout.items,
           activeItemId: layout.activeItemId,
@@ -497,12 +505,19 @@ export const useTabsStore = create<TabsStoreState>()(
           activationHistory: layout.activationHistory,
           customizations: layout.customizations,
           groups: layout.groups,
-        });
+          landingComposerHandoffs:
+            composerHandoff === null
+              ? state.landingComposerHandoffs
+              : new Map(state.landingComposerHandoffs).set(
+                  composerHandoff.destination.viewTabId,
+                  composerHandoff,
+                ),
+        }));
       },
 
       finalizeTransactionLayout: () => {
-        set((state) =>
-          committedLayout({
+        set((state) => {
+          const layout = committedLayout({
             version: 2,
             items: state.items,
             activeItemId: state.activeItemId,
@@ -510,8 +525,30 @@ export const useTabsStore = create<TabsStoreState>()(
             activationHistory: state.activationHistory,
             customizations: state.customizations,
             groups: state.groups,
-          }),
-        );
+          });
+          const handoffs = state.landingComposerHandoffs;
+          if (handoffs.size === 0) return layout;
+          const openEpicTabIds = new Set(
+            layout.stripOrder
+              .filter((ref) => ref.kind === "epic")
+              .map((ref) => ref.id),
+          );
+          const retained = [...handoffs].filter(([tabId]) =>
+            openEpicTabIds.has(tabId),
+          );
+          return retained.length === handoffs.size
+            ? layout
+            : { ...layout, landingComposerHandoffs: new Map(retained) };
+        });
+      },
+
+      forgetLandingComposerHandoff: (handoff) => {
+        const current = get().landingComposerHandoffs;
+        const { viewTabId } = handoff.destination;
+        if (current.get(viewTabId) !== handoff) return;
+        const handoffs = new Map(current);
+        handoffs.delete(viewTabId);
+        set({ landingComposerHandoffs: handoffs });
       },
 
       ensurePresent: (ref) => {

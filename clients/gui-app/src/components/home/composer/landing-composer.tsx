@@ -50,7 +50,10 @@ import { useDraftFirstImageFetcher } from "@/lib/attachments/use-draft-image-fet
 import { markLandingEditorMounted } from "@/lib/composer/landing-image-gc";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
-import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
+import {
+  useSendComposerPickerStore,
+  useSendDraftComposerDock,
+} from "@/components/chat/composer/send-composer-dock-context";
 import { useComposerPickerItems } from "@/components/chat/composer/picker/use-composer-picker-items";
 import { NO_LOCAL_SLASH_COMMANDS } from "@/hooks/composer/use-slash-commands";
 import { useProfileRateLimitSwitchPrompt } from "@/components/chat/composer/use-profile-rate-limit-switch-prompt";
@@ -512,7 +515,11 @@ function ComputerLandingComposer(
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
   const createdUnboundDraftIdRef = useRef<string | null>(null);
   const unboundRunPick = useRef<PendingLandingPick | null>(null);
-  const [pickerStore] = useState(() => createComposerPickerStore());
+  const sendDock = useSendDraftComposerDock(
+    props.draftId,
+    props.pendingCreateId,
+  );
+  const pickerStore = useSendComposerPickerStore(sendDock);
   const { placement } = props;
   // READ target for this surface's queries; SUBMIT target (host-frozen client)
   // for anything that creates - see `useComposerPlacement`.
@@ -800,6 +807,7 @@ function ComputerLandingComposer(
   useComposerPickerItems({
     pickerStore,
     hostClient,
+    settingsPending: false,
     harnessId,
     profileId,
     mentionRoots,
@@ -1726,6 +1734,7 @@ function ComputerLandingComposer(
     <ComposerStagedSurfaceKeyProvider surfaceKey={composerSurfaceKey}>
       {prestart.connection}
       <ComposerBody
+        sendDock={sendDock}
         pickerStore={pickerStore}
         editorRef={editorRef}
         toolbarStore={toolbarStore}

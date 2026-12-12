@@ -1069,6 +1069,7 @@ function InlineUserMessageEditor({
   useComposerPickerItems({
     pickerStore,
     hostClient,
+    settingsPending: false,
     harnessId: editing.slashProviderId,
     profileId: editing.slashProfileId,
     mentionRoots: resolvedMentionRoots,

@@ -162,11 +162,25 @@ export interface ReadyTileSurfaceEnvironment {
   readonly services: TileSurfaceServices;
 }
 
-export type TileSurfaceEnvironment = ReadyTileSurfaceEnvironment | null;
+/** A claimed restored tile can publish geometry before its task opens. */
+export interface LocalTileSurfaceEnvironment extends Omit<
+  ReadyTileSurfaceEnvironment,
+  "services"
+> {
+  readonly services: Omit<TileSurfaceServices, "openEpicHandle"> & {
+    readonly openEpicHandle: null;
+  };
+}
+
+type PublishedTileSurfaceEnvironment =
+  | ReadyTileSurfaceEnvironment
+  | LocalTileSurfaceEnvironment;
+
+export type TileSurfaceEnvironment = PublishedTileSurfaceEnvironment | null;
 
 export type TileSurfaceEnvironmentListener = () => void;
 
-const environments = new Map<string, ReadyTileSurfaceEnvironment>();
+const environments = new Map<string, PublishedTileSurfaceEnvironment>();
 const listenersByInstance = new Map<
   string,
   Set<TileSurfaceEnvironmentListener>
@@ -189,12 +203,18 @@ function notify(instanceId: string): void {
  * membership has already removed.
  */
 export function publishTileSurfaceEnvironment(
-  environment: ReadyTileSurfaceEnvironment,
+  environment: PublishedTileSurfaceEnvironment,
 ): void {
   const { instanceId } = environment.identity;
   if (!getTileSurfaceMembership().has(instanceId)) return;
   environments.set(instanceId, environment);
   notify(instanceId);
+}
+
+export function hasLiveTileEnvironment(
+  environment: TileSurfaceEnvironment,
+): environment is ReadyTileSurfaceEnvironment {
+  return environment !== null && environment.services.openEpicHandle !== null;
 }
 
 /**

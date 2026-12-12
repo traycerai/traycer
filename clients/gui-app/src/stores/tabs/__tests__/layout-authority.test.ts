@@ -396,7 +396,7 @@ describe("tabs store transaction layout", () => {
     layout = focusLayoutRef(layout, EPIC_A);
     layout = focusLayoutRef(layout, EPIC_C);
 
-    useTabsStore.getState().replaceLayoutForTransaction(layout);
+    useTabsStore.getState().replaceLayoutForTransaction(layout, null);
     useTabsStore.getState().finalizeTransactionLayout();
 
     expect(tabActivationHistory(useTabsStore.getState())).toEqual([

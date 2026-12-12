@@ -15,7 +15,7 @@ import {
   type RefObject,
 } from "react";
 import { useDroppable } from "@dnd-kit/core";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useShallow } from "zustand/react/shallow";
 import { cn } from "@/lib/utils";
 import { browserGuestCssSheetAnchorName } from "@/lib/browser-view/guest/persistent-browser-guest-host";
@@ -30,6 +30,16 @@ import {
 import { tabSurfaceDescriptor } from "@/stores/tabs/registry";
 import { useHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { useTabsStore } from "@/stores/tabs/store";
+import {
+  registerLandingComposerSource,
+  type LandingComposerHandoff,
+} from "@/stores/tabs/landing-composer-handoff";
+import {
+  accountPreferencesServedByMainProcess,
+  accountWriteLifetimeCurrent,
+  captureAccountWriteLifetime,
+} from "@/lib/persist/preference-storage";
+import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { homeHeaderTab } from "@/stores/tabs/kinds/home";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
@@ -45,7 +55,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 // is keyed on the open tab precisely so that tab is still reachable, and the
 // mirror has to be live whether or not any surface is currently mounted.
 import "@/lib/epics/epic-parking-open-tabs";
-import type { HeaderTab } from "@/stores/tabs/types";
+import type { HeaderTab, TabRef } from "@/stores/tabs/types";
 import { SplitDivider } from "@/components/layout/tabs/split-divider";
 import { SplitSlotChooser } from "@/components/layout/tabs/split-slot-chooser";
 import {
@@ -61,8 +71,12 @@ import { PhaseMigrationSurface } from "@/components/epic-tabs/phase-migration-su
 import {
   PaneActivationFocusIntentContext,
   usePaneActivationOwnership,
-  type PaneActivationFocusIntent,
+  type PaneActivationOwnership,
 } from "@/components/epic-canvas/pane-activation";
+import {
+  SendComposerDockProvider,
+  type SendComposerDockPlacement,
+} from "@/components/chat/composer/send-composer-dock";
 import { TabSurfaceActivityProvider } from "./tab-surface-activity";
 import { SurfacePresentationBoundary } from "./surface-presentation-boundary";
 import {
@@ -98,18 +112,17 @@ type SurfacePlacement =
  * are pinned; all remaining capacity is global MRU across hidden surfaces.
  */
 export function TopLevelTabHost() {
-  const { items, activeItemId } = useTabsStore(
+  const { items, activeItemId, landingComposerHandoffs } = useTabsStore(
     useShallow((state) => ({
       items: state.items,
       activeItemId: state.activeItemId,
+      landingComposerHandoffs: state.landingComposerHandoffs,
     })),
   );
   const headerTabs = useHeaderTabs();
   // Each mounted surface's focus intent, by tab ref key: a hosted claim marks
   // the surface it activates, so that surface's own focus restore yields.
-  const surfaceFocusIntents = useRef(
-    new Map<string, PaneActivationFocusIntent>(),
-  );
+  const surfaceActivations = useRef(new Map<string, PaneActivationOwnership>());
   const homeTabEnabled = useRegionShown("homeTab");
   // Home holds the selection as `activeItemId === null`, so it is the one
   // surface whose visibility is not a question about `items`.
@@ -170,20 +183,31 @@ export function TopLevelTabHost() {
     [homeIsActive],
   );
   const activateSurface = useTopLevelSurfaceActivator();
-  const mounts = mountedRefKeys.flatMap((key) => {
-    const tab = tabsByRefKey.get(key);
-    if (tab === undefined) return [];
-    const placement = placementForRef(renderedActiveItem, tab);
-    return [
-      {
-        tab,
-        placement,
-        activity: {
-          visible: placement.kind !== "hidden",
-          focused: refIsFocused(activeItem, tab),
-        },
-      },
-    ];
+  const mounts = useMemo(
+    () =>
+      mountedRefKeys.flatMap((key) => {
+        const tab = tabsByRefKey.get(key);
+        if (tab === undefined) return [];
+        const placement = placementForRef(renderedActiveItem, tab);
+        return [
+          {
+            tab,
+            placement,
+            activity: {
+              visible: placement.kind !== "hidden",
+              focused: refIsFocused(activeItem, tab),
+            },
+          },
+        ];
+      }),
+    [activeItem, mountedRefKeys, renderedActiveItem, tabsByRefKey],
+  );
+  const composerPlacements = useSendComposerPlacements({
+    items,
+    activeItem,
+    mountedRefKeys,
+    handoffs: landingComposerHandoffs,
+    activations: surfaceActivations,
   });
   useRemeasureMovedSurfaces(
     new Map(
@@ -210,41 +234,43 @@ export function TopLevelTabHost() {
       className="relative flex min-h-0 min-w-0 flex-1 overflow-clip"
       data-testid="top-level-tab-host"
     >
-      <PhaseMigrationControllerHost />
-      {homeIsMounted ? (
-        <TopLevelSurfaceMount
-          mount={homeMount}
-          activateSurface={activateSurface}
-          surfaceFocusIntents={surfaceFocusIntents}
-        />
-      ) : null}
-      {mounts.map((mount) => (
-        <TopLevelSurfaceMount
-          key={tabRefKey(mount.tab)}
-          mount={mount}
-          activateSurface={activateSurface}
-          surfaceFocusIntents={surfaceFocusIntents}
-        />
-      ))}
-      {STABLE_TILE_SURFACE_HOST_ENABLED ? (
-        <HostedTileSurfaceHostMount
-          tabsByRefKey={tabsByRefKey}
-          activeItem={activeItem}
-          activateSurface={activateSurface}
-          surfaceFocusIntents={surfaceFocusIntents}
-        />
-      ) : null}
-      {renderedActiveItem?.kind === "split" ? (
-        <>
-          <FillableSplitSlots item={renderedActiveItem} />
-          <SplitDivider
-            splitId={renderedActiveItem.id}
-            leftRatio={renderedActiveItem.leftRatio}
-            hostBoundsRef={hostBoundsRef}
-            onPreviewRatioChange={setPreviewRatio}
+      <SendComposerDockProvider placements={composerPlacements}>
+        <PhaseMigrationControllerHost />
+        {homeIsMounted ? (
+          <TopLevelSurfaceMount
+            mount={homeMount}
+            activateSurface={activateSurface}
+            surfaceActivations={surfaceActivations}
           />
-        </>
-      ) : null}
+        ) : null}
+        {mounts.map((mount) => (
+          <TopLevelSurfaceMount
+            key={tabRefKey(mount.tab)}
+            mount={mount}
+            activateSurface={activateSurface}
+            surfaceActivations={surfaceActivations}
+          />
+        ))}
+        {STABLE_TILE_SURFACE_HOST_ENABLED ? (
+          <HostedTileSurfaceHostMount
+            tabsByRefKey={tabsByRefKey}
+            activeItem={activeItem}
+            activateSurface={activateSurface}
+            surfaceActivations={surfaceActivations}
+          />
+        ) : null}
+        {renderedActiveItem?.kind === "split" ? (
+          <>
+            <FillableSplitSlots item={renderedActiveItem} />
+            <SplitDivider
+              splitId={renderedActiveItem.id}
+              leftRatio={renderedActiveItem.leftRatio}
+              hostBoundsRef={hostBoundsRef}
+              onPreviewRatioChange={setPreviewRatio}
+            />
+          </>
+        ) : null}
+      </SendComposerDockProvider>
     </div>
   );
 }
@@ -253,20 +279,20 @@ function HostedTileSurfaceHostMount(props: {
   readonly tabsByRefKey: ReadonlyMap<string, HeaderTab>;
   readonly activeItem: StripItem | null;
   readonly activateSurface: TopLevelSurfaceActivator | null;
-  readonly surfaceFocusIntents: RefObject<
-    Map<string, PaneActivationFocusIntent>
-  >;
+  readonly surfaceActivations: RefObject<Map<string, PaneActivationOwnership>>;
 }): ReactNode {
-  const { activateSurface, activeItem, surfaceFocusIntents, tabsByRefKey } =
+  const { activateSurface, activeItem, surfaceActivations, tabsByRefKey } =
     props;
   const pendingTabRef = useRef<HeaderTab | null>(null);
   // When a claim marks the hosted plane's focus intent, the surface it
   // activates gets the same mark, so that surface's own autofocus yields too.
   const markSurfaceFocusIntent = useCallback(
     (tab: HeaderTab, target: EventTarget | null, owner: EventTarget | null) => {
-      surfaceFocusIntents.current.get(tabRefKey(tab))?.mark(target, owner);
+      surfaceActivations.current
+        .get(tabRefKey(tab))
+        ?.focusIntent.mark(target, owner);
     },
-    [surfaceFocusIntents],
+    [surfaceActivations],
   );
   const activatePendingTab = useCallback(() => {
     const tab = pendingTabRef.current;
@@ -399,14 +425,131 @@ interface MountedTopLevelSurface {
   };
 }
 
+function useSendComposerPlacements(input: {
+  readonly items: ReadonlyArray<StripItem>;
+  readonly activeItem: StripItem | null;
+  readonly mountedRefKeys: ReadonlyArray<string>;
+  readonly handoffs: ReadonlyMap<string, LandingComposerHandoff>;
+  readonly activations: RefObject<Map<string, PaneActivationOwnership>>;
+}): readonly SendComposerDockPlacement[] {
+  const { items, activeItem, mountedRefKeys, handoffs, activations } = input;
+  // Header labels may change on every draft edit. Dock ownership and
+  // geometry depend on the mounted refs and their placement.
+  const mountedKeys = useShallow((keys: ReadonlyArray<string>) => keys)(
+    mountedRefKeys,
+  );
+  const overlayOpen = useRouterState({
+    select: (state) => {
+      const overlay = parseSystemTabOverlayView(state.location.search);
+      return overlay.settingsOverlay || overlay.historyOverlay;
+    },
+  });
+  const currentlyAdmitted =
+    accountPreferencesServedByMainProcess() &&
+    typeof CSS !== "undefined" &&
+    CSS.supports("position-anchor", "--send-composer");
+  const { kind, accountId, scope, clearRevision, stagingGeneration } =
+    captureAccountWriteLifetime();
+  return useMemo(() => {
+    if (!currentlyAdmitted || accountId === null) return [];
+    return items
+      .flatMap(flattenStripItemRefs)
+      .flatMap((tab): SendComposerDockPlacement[] => {
+        const key = tabRefKey(tab);
+        if (!mountedKeys.includes(key)) return [];
+        const handoff = currentLandingComposerHandoff(tab, handoffs);
+        if (tab.kind !== "draft" && handoff === undefined) return [];
+        const sourceDraftId = handoff?.sourceDraftId ?? tab.id;
+        const anchorName = CSS.escape(`--send-composer-${sourceDraftId}`);
+        return [
+          {
+            id: sourceDraftId,
+            sourceDraftId,
+            lifetime: handoff?.lifetime ?? {
+              kind,
+              accountId,
+              scope,
+              clearRevision,
+              stagingGeneration,
+            },
+            destination: handoff?.destination ?? null,
+            visible: placementForRef(activeItem, tab).kind !== "hidden",
+            focused: refIsFocused(activeItem, tab) && !overlayOpen,
+            sourceLeaseRef: (lease) =>
+              registerLandingComposerSource(sourceDraftId, lease),
+            onDestinationSlotRemoved:
+              handoff === undefined
+                ? undefined
+                : () => {
+                    const { tileInstanceId, viewTabId } = handoff.destination;
+                    const canvas =
+                      useEpicCanvasStore.getState().canvasByTabId[viewTabId];
+                    if (
+                      canvas?.tilesByInstanceId[tileInstanceId] === undefined
+                    ) {
+                      useTabsStore
+                        .getState()
+                        .forgetLandingComposerHandoff(handoff);
+                    }
+                  },
+            anchor: { style: { anchorName } },
+            wrapper: {
+              className: cn(
+                "absolute z-10 min-w-0",
+                handoff !== undefined && "task-ground-scope canvas-token-scope",
+              ),
+              style: {
+                positionAnchor: anchorName,
+                top: "anchor(top, 200vh)",
+                left: "anchor(left, 0px)",
+                width: "anchor-size(width, 0px)",
+              },
+              onFocusCapture: (event) =>
+                activations.current.get(key)?.onFocusCapture(event),
+              onPointerDownCapture: (event) =>
+                activations.current.get(key)?.onPointerDownCapture(event),
+              onPointerCancelCapture: () =>
+                activations.current.get(key)?.onPointerCancelCapture(),
+            },
+          },
+        ];
+      });
+  }, [
+    accountId,
+    activeItem,
+    activations,
+    clearRevision,
+    currentlyAdmitted,
+    handoffs,
+    items,
+    kind,
+    mountedKeys,
+    overlayOpen,
+    scope,
+    stagingGeneration,
+  ]);
+}
+
+function currentLandingComposerHandoff(
+  tab: TabRef,
+  handoffs: ReadonlyMap<string, LandingComposerHandoff>,
+): LandingComposerHandoff | undefined {
+  if (tab.kind !== "epic") return undefined;
+  const handoff = handoffs.get(tab.id);
+  return handoff !== undefined &&
+    accountWriteLifetimeCurrent(handoff.lifetime) &&
+    useEpicCanvasStore.getState().tabsById[tab.id]?.epicId ===
+      handoff.destination.epicId
+    ? handoff
+    : undefined;
+}
+
 function TopLevelSurfaceMount(props: {
   readonly mount: MountedTopLevelSurface;
   readonly activateSurface: TopLevelSurfaceActivator | null;
-  readonly surfaceFocusIntents: RefObject<
-    Map<string, PaneActivationFocusIntent>
-  >;
+  readonly surfaceActivations: RefObject<Map<string, PaneActivationOwnership>>;
 }): ReactNode {
-  const { mount, activateSurface, surfaceFocusIntents } = props;
+  const { mount, activateSurface, surfaceActivations } = props;
   const activate = useCallback(() => {
     activateSurface?.(mount.tab);
   }, [activateSurface, mount.tab]);
@@ -417,12 +560,13 @@ function TopLevelSurfaceMount(props: {
   const surfaceKey = tabRefKey(mount.tab);
   const { focusIntent } = paneActivation;
   useLayoutEffect(() => {
-    const intents = surfaceFocusIntents.current;
-    intents.set(surfaceKey, focusIntent);
+    const activations = surfaceActivations.current;
+    activations.set(surfaceKey, paneActivation);
     return () => {
-      if (intents.get(surfaceKey) === focusIntent) intents.delete(surfaceKey);
+      if (activations.get(surfaceKey) === paneActivation)
+        activations.delete(surfaceKey);
     };
-  }, [focusIntent, surfaceFocusIntents, surfaceKey]);
+  }, [paneActivation, surfaceActivations, surfaceKey]);
 
   return (
     <PaneActivationFocusIntentContext.Provider value={focusIntent}>
@@ -704,7 +848,7 @@ function EpicTabSurface(props: {
 
 function placementForRef(
   activeItem: StripItem | null,
-  tab: HeaderTab,
+  tab: TabRef,
 ): SurfacePlacement {
   if (activeItem === null) return { kind: "hidden" };
   if (activeItem.kind === "tab") {

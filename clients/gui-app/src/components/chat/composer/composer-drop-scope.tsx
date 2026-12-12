@@ -36,9 +36,13 @@ export interface ComposerDropTarget {
 
 type ComposerDropTargetClaim = (target: ComposerDropTarget | null) => void;
 
-const ComposerDropScopeContext = createContext<ComposerDropTargetClaim | null>(
-  null,
-);
+export interface ComposerDropScopeBinding {
+  readonly claim: ComposerDropTargetClaim;
+  readonly eventsReachPane: boolean;
+}
+
+export const ComposerDropScopeContext =
+  createContext<ComposerDropScopeBinding | null>(null);
 
 type ComposerDropZoneProps = Pick<
   ComposerDropTarget,
@@ -101,6 +105,10 @@ export interface ComposerDropScope {
 /** The pane's half. The box nearest inside it claims the zone. */
 export function useComposerDropScope(): ComposerDropScope {
   const [target, setTarget] = useState<ComposerDropTarget | null>(null);
+  const binding = useMemo<ComposerDropScopeBinding>(
+    () => ({ claim: setTarget, eventsReachPane: true }),
+    [],
+  );
   return useMemo(
     () => ({
       zoneProps:
@@ -119,12 +127,12 @@ export function useComposerDropScope(): ComposerDropScope {
           />
         ),
       provide: (children) => (
-        <ComposerDropScopeContext value={setTarget}>
+        <ComposerDropScopeContext value={binding}>
           {children}
         </ComposerDropScopeContext>
       ),
     }),
-    [target],
+    [binding, target],
   );
 }
 
@@ -149,7 +157,8 @@ const PANE_TAKES_DROPS: ComposerDropTarget = {
 export function useComposerDropScopeTarget(
   target: ComposerDropTarget,
 ): ComposerDropTarget {
-  const claim = use(ComposerDropScopeContext);
+  const binding = use(ComposerDropScopeContext);
+  const claim = binding?.claim ?? null;
   const latest = useRef(target);
   useLayoutEffect(() => {
     latest.current = target;
@@ -166,5 +175,5 @@ export function useComposerDropScopeTarget(
     });
     return () => claim(null);
   }, [claim, overlayVariant]);
-  return claim === null ? target : PANE_TAKES_DROPS;
+  return binding?.eventsReachPane === true ? PANE_TAKES_DROPS : target;
 }

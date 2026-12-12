@@ -43,6 +43,9 @@ import {
 } from "@/lib/bots-in-tasks/chat-title-kind";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { accountWriteLifetimeCurrent } from "@/lib/persist/preference-storage";
+import type { LandingComposerHandoff } from "@/stores/tabs/landing-composer-handoff";
+import { useTabsStore } from "@/stores/tabs/store";
 
 /**
  * How long a `pending` handoff may sit with no projected chat before the
@@ -375,6 +378,7 @@ function runCanvasHandoffTransition(input: CanvasHandoffTransitionInput): void {
   }
   if (input.handoffChatId === null) return;
 
+  const composerHandoff = landingComposerForInitialChat(input);
   if (isHandoffTerminal(input.handoffStatus)) {
     input.unmarkArtifactPendingCreate(input.handoffChatId);
     if (input.markedChatIdRef.current === input.handoffChatId) {
@@ -391,7 +395,7 @@ function runCanvasHandoffTransition(input: CanvasHandoffTransitionInput): void {
   // the mark is cleared.
   const node: EpicCanvasTileRef = {
     id: input.handoffChatId,
-    instanceId: uuidv4(),
+    instanceId: composerHandoff?.destination.tileInstanceId ?? uuidv4(),
     type: "chat",
     // Snapshot fallback label for the node: the projected title when present,
     // else the chat's kind's untitled name ("New bot" for the top-level chat a
@@ -413,6 +417,7 @@ function runCanvasHandoffTransition(input: CanvasHandoffTransitionInput): void {
     input.openedChatIdRef.current = input.handoffChatId;
     openHandoffTile(input, node);
   }
+  releaseReplacedLandingComposerTile(composerHandoff);
   if (input.projectedChatId === null) {
     input.markArtifactPendingCreate(input.handoffChatId);
     input.markedChatIdRef.current = input.handoffChatId;
@@ -424,6 +429,49 @@ function runCanvasHandoffTransition(input: CanvasHandoffTransitionInput): void {
   }
   if (input.handoffStatus === "waitingProjection") {
     useInitialChatHandoffStore.getState().markWaitingChat(input.scope);
+  }
+}
+
+function landingComposerForInitialChat(
+  input: CanvasHandoffTransitionInput,
+): LandingComposerHandoff | null {
+  const tabs = useTabsStore.getState();
+  const handoff = tabs.landingComposerHandoffs.get(input.tabId);
+  if (handoff === undefined) return null;
+  const target = handoff.destination;
+  const sameChat = target.chatId === input.handoffChatId;
+  const matches =
+    sameChat &&
+    target.epicId === input.scope.epicId &&
+    target.userId === input.scope.userId &&
+    target.hostId === input.tileHostId &&
+    accountWriteLifetimeCurrent(handoff.lifetime);
+  if (matches && !isHandoffTerminal(input.handoffStatus)) return handoff;
+  // A later handoff on this Epic may be for a side chat. Keep the earlier
+  // editor when its exact destination already occupies the canvas.
+  if (sameChat || !hasCarriedTile(handoff)) {
+    tabs.forgetLandingComposerHandoff(handoff);
+  }
+  return null;
+}
+
+function hasCarriedTile(handoff: LandingComposerHandoff): boolean {
+  const { viewTabId, tileInstanceId } = handoff.destination;
+  return (
+    useEpicCanvasStore.getState().canvasByTabId[viewTabId]?.tilesByInstanceId[
+      tileInstanceId
+    ] !== undefined
+  );
+}
+
+function releaseReplacedLandingComposerTile(
+  handoff: LandingComposerHandoff | null,
+): void {
+  if (handoff === null || hasCarriedTile(handoff)) return;
+  const { viewTabId, chatId } = handoff.destination;
+  if (tabContainsTile(viewTabId, chatId)) {
+    // An independently seated instance retains its ordinary editor.
+    useTabsStore.getState().forgetLandingComposerHandoff(handoff);
   }
 }
 

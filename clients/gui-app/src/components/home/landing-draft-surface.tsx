@@ -269,7 +269,9 @@ function useComposerFocusPoint(
   useEffect(() => {
     const surface = surfaceRef.current;
     const composer =
-      surface?.querySelector<HTMLElement>("[data-composer-shell]") ?? null;
+      surface?.querySelector<HTMLElement>(
+        "[data-send-composer-slot], [data-composer-shell]",
+      ) ?? null;
     if (surface === null || composer === null) return;
     let frame: number | null = null;
     const measure = (): void => {

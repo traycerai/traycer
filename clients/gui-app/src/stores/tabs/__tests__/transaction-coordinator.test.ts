@@ -56,6 +56,8 @@ import {
   type TabCommandCoordinatorDiagnostics,
 } from "@/stores/tabs/tab-command-coordinator";
 import { useTabsStore } from "@/stores/tabs/store";
+import type { LandingComposerHandoff } from "@/stores/tabs/landing-composer-handoff";
+import { captureAccountWriteLifetime } from "@/lib/persist/preference-storage";
 import type { TabRef } from "@/stores/tabs/types";
 import {
   landingDraftIsRetired,
@@ -459,6 +461,55 @@ describe("tab command coordinator transactions", () => {
       tabRefKey(ref),
     ]);
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
+
+  it("publishes a confirmed composer destination with its layout and forgets it on close", () => {
+    const draft = openDraftSource();
+    const target = { kind: "epic", id: "carried-composer-tab" } as const;
+    const handoff: LandingComposerHandoff = {
+      sourceDraftId: draft.id,
+      lifetime: captureAccountWriteLifetime(),
+      destination: {
+        userId: "account",
+        hostId: "host",
+        epicId: "created-epic",
+        viewTabId: target.id,
+        chatId: "seeded-chat",
+        tileInstanceId: "seeded-tile",
+      },
+    };
+    const published: Array<LandingComposerHandoff | undefined> = [];
+    const unsubscribe = useTabsStore.subscribe((state) => {
+      const hasDestination = flattenLayoutRefs(state).some(
+        (ref) => tabRefKey(ref) === tabRefKey(target),
+      );
+      if (hasDestination)
+        published.push(state.landingComposerHandoffs.get(target.id));
+    });
+    try {
+      expect(
+        tabCommandCoordinator.replaceDraftWithEpic({
+          draftId: draft.id,
+          epicId: handoff.destination.epicId,
+          epicTabId: target.id,
+          epicName: "Created",
+          composerHandoff: handoff,
+        }),
+      ).toEqual(target);
+    } finally {
+      unsubscribe();
+    }
+
+    expect(published.length).toBeGreaterThan(0);
+    expect(published.every((placement) => placement === handoff)).toBe(true);
+    expect(
+      useTabsStore.persist.getOptions().partialize?.(useTabsStore.getState()),
+    ).not.toHaveProperty("landingComposerHandoffs");
+
+    expect(tabCommandCoordinator.closeRef(target)).toBe(true);
+    expect(useTabsStore.getState().landingComposerHandoffs.has(target.id)).toBe(
+      false,
+    );
   });
 
   it("replaceDraftWithDraft re-keys the strip item onto a fresh copy, keeping position and retiring the previous draft", () => {
@@ -1074,8 +1125,8 @@ describe("tab command coordinator transactions", () => {
       },
     });
     useTabsStore.setState({
-      replaceLayoutForTransaction: (layout) => {
-        originalReplaceLayoutForTransaction(layout);
+      replaceLayoutForTransaction: (layout, handoff) => {
+        originalReplaceLayoutForTransaction(layout, handoff);
         recoveryLayoutThrows += 1;
         const error = new Error("The quota has been exceeded.");
         error.name = "QuotaExceededError";
@@ -1277,8 +1328,8 @@ describe("tab command coordinator transactions", () => {
     let fallbackThrows = 0;
 
     useTabsStore.setState({
-      replaceLayoutForTransaction: (layout) => {
-        originalReplaceLayoutForTransaction(layout);
+      replaceLayoutForTransaction: (layout, handoff) => {
+        originalReplaceLayoutForTransaction(layout, handoff);
         if (primaryThrows > 0) return;
         primaryThrows += 1;
         throw primaryError;

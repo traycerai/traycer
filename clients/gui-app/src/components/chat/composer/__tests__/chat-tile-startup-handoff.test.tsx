@@ -7,11 +7,12 @@
  */
 import { useLayoutEffect, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GuiHarnessOption } from "@traycer/protocol/host/index";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
 import type {
   SandboxCatalogue,
   SandboxSummary,
@@ -33,6 +34,10 @@ const answers = vi.hoisted(() => ({
   openedTiles: [] as TileOpenIntent[],
   tabHostId: "serving-host",
   submitDraft: vi.fn<() => void>(),
+  /** What the composer tells the person when its provider is signed out. */
+  signedOutToast: vi.fn<(message: string) => void>(),
+  /** Whether the shell stand-in also draws the composer's toolbar. */
+  showToolbar: false,
   authoredEdits: [] as Array<{ epicId: string; chatId: string }>,
   submit: null as {
     readonly sendDisabled: boolean;
@@ -66,14 +71,26 @@ const MODELS: Readonly<Record<string, { readonly models: unknown[] }>> = {
 };
 
 // The serving host's own lists - the person's machine, not the sandbox.
-vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
-  useGuiHarnessesQueryForClient: () => ({
-    data: { harnesses: answers.harnesses },
+vi.mock(
+  "@/hooks/harnesses/use-gui-harness-catalog",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/harnesses/use-gui-harness-catalog")
+    >()),
+    useGuiHarnessCommandsQuery: () => ({ data: undefined }),
+    useGuiHarnessCatalogForClient: () => ({ harnesses: [], models: new Map() }),
+    useRefreshHarnessCatalogForClient: () => () => undefined,
+    useGuiHarnessesQueryForClient: () => ({
+      data: { harnesses: answers.harnesses },
+    }),
+    useGuiHarnessModelsQueryForClient: (
+      _client: unknown,
+      harnessId: string,
+    ) => ({
+      data: answers.tabHostAnswersModels ? MODELS[harnessId] : undefined,
+    }),
   }),
-  useGuiHarnessModelsQueryForClient: (_client: unknown, harnessId: string) => ({
-    data: answers.tabHostAnswersModels ? MODELS[harnessId] : undefined,
-  }),
-}));
+);
 // The cloud catalog: the Traycer models every sandbox runs.
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
   useSandboxTraycerModels: () => ({ data: answers.cloudTraycerModels }),
@@ -137,6 +154,10 @@ vi.mock("@/hooks/providers/use-providers-set-profile-enabled-mutation", () => ({
   useProviderProfileEnablementPending: () => () => false,
 }));
 
+vi.mock("@/lib/reportable-error-toast", () => ({
+  reportableErrorToast: (message: string) => answers.signedOutToast(message),
+}));
+
 vi.mock("../use-chat-composer-submit", () => ({
   useChatComposerSubmit: (args: {
     readonly sendDisabled: boolean;
@@ -169,7 +190,14 @@ vi.mock("../provider-reauth-banner", () => ({
 vi.mock("@/hooks/chats/use-chat-prestart-runtime", () => ({
   useChatPrestartRuntime: () => ({ mutate: () => undefined }),
 }));
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => null,
+}));
+vi.mock("@/hooks/auto-mode/use-auto-judge-billing", () => ({
+  useAutoJudgeBilling: () => null,
+}));
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
+  useHostSupportsMethod: () => false,
   useHostMethodSupport: () => false,
   useHostMethodSchemaVersion: (hostId: string | null, method: string) => {
     if (hostId === null) return null;
@@ -203,9 +231,6 @@ vi.mock(
 );
 vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useWorkspaceMentionRoots: () => [],
-}));
-vi.mock("@/lib/attachments/use-attachment-blob-src", () => ({
-  useEpicAttachmentBytesPresence: () => null,
 }));
 vi.mock("@/hooks/use-epic-store", () => ({
   useMaybeEpicStore: () => null,
@@ -281,14 +306,22 @@ vi.mock("../composer-attachment-drop-zone", () => ({
 // The shell keeps only its editor slot: the toolbar and menus around it need a
 // host runtime and say nothing about where a draft is saved.
 vi.mock("@/components/home/composer/composer-shell", () => ({
-  ComposerShell: (props: { readonly editor: ReactNode }) => props.editor,
+  ComposerShell: (props: {
+    readonly editor: ReactNode;
+    readonly toolbar: ReactNode;
+  }) => (
+    <>
+      {props.editor}
+      {answers.showToolbar ? props.toolbar : null}
+    </>
+  ),
 }));
 vi.mock("@/components/chat/segments/steer-settings-conflict-dialog", () => ({
   SteerSettingsConflictDialog: () => null,
 }));
 
 vi.mock("@/components/chat/chat-lower-dock", () => ({
-  ChatLowerDock: () => null,
+  ChatLowerDock: () => <div data-testid="live-lower-row" />,
 }));
 vi.mock("@/components/chat/chat-stop-children-dialog", () => ({
   StopChildrenDialog: () => null,
@@ -322,6 +355,7 @@ vi.mock("@/stores/composer/composer-draft-store", async (importOriginal) => {
 type StartupKeys = typeof import("@/lib/composer/startup-keys");
 type Surfaces =
   typeof import("@/components/epic-canvas/renderers/chat-tile-lower-surfaces");
+type Placement = typeof import("../restored-chat-composer");
 type ContextModule = typeof import("../composer-startup-text-context");
 type DraftMirrorModule = typeof import("@/lib/drafts/draft-mirror-coordinator");
 type DraftStoreModule = typeof import("@/stores/composer/composer-draft-store");
@@ -332,8 +366,14 @@ type TooltipModule = typeof import("@/components/ui/tooltip");
 type ReadyModule =
   typeof import("@/lib/composer/workspace-composer-availability");
 type StartupChatTile = import("@/lib/composer/startup-keys").StartupChatTile;
+type RestoredChatDraft =
+  import("@/lib/composer/restored-chat-draft").RestoredChatDraft;
+type BoundRestoredChatDraft =
+  import("@/lib/composer/restored-chat-draft").BoundRestoredChatDraft;
 type SurfaceProps =
   import("@/components/epic-canvas/renderers/chat-tile-lower-surfaces").ChatLowerInteractionSurfacesProps;
+type PendingInterviewView =
+  import("@/components/epic-canvas/renderers/chat-tile-types").PendingInterviewView;
 
 const EPIC = "epic-1";
 const CHAT = "chat-1";
@@ -344,18 +384,30 @@ const TILE: StartupChatTile = {
   viewTabId: "tab-1",
   tileInstanceId: "tile-1",
 };
+const RESTORED_BINDING: BoundRestoredChatDraft = {
+  tile: TILE,
+  hostId: answers.tabHostId,
+  canRetain: () => true,
+  mayConfirm: () => true,
+  mayEdit: () => true,
+};
 
 let keys: StartupKeys;
 let Surfaces: Surfaces["ChatLowerInteractionSurfaces"];
+let RestoredChatComposerOwner: Placement["RestoredChatComposerOwner"];
+let ChatLowerDock: Placement["ChatLowerDock"];
+let RestoredChatComposerSnapshot: Placement["RestoredChatComposerSnapshot"];
 let TileContext: ContextModule["ComposerStartupTileContext"];
 let draftStore: DraftStoreModule;
 let resetDraftMirrorCoordinatorForTests: DraftMirrorModule["resetDraftMirrorCoordinatorForTests"];
+let bindComposerDraftHost: DraftMirrorModule["bindComposerDraftHost"];
 let chatDraftKey: typeof import("@/lib/drafts/chat-draft-address").chatDraftKey;
 let useAuthStore: AuthStoreModule["useAuthStore"];
 let noProviderFallback: FallbackModule["NO_PROVIDER_FALLBACK"];
 let TooltipProvider: TooltipModule["TooltipProvider"];
 let composerReady: ReadyModule["WORKSPACE_COMPOSER_READY"];
 let harnessRow: typeof import("@/lib/sandboxes/__tests__/pending-send-fixtures").harnessRow;
+let providerRow: typeof import("@/lib/sandboxes/__tests__/pending-send-fixtures").providerRow;
 let seen: KeyboardEvent[] = [];
 const noteKey = (event: KeyboardEvent): void => {
   seen.push(event);
@@ -368,10 +420,14 @@ beforeEach(async () => {
   keys = await import("@/lib/composer/startup-keys");
   ({ ChatLowerInteractionSurfaces: Surfaces } =
     await import("@/components/epic-canvas/renderers/chat-tile-lower-surfaces"));
+  ({ RestoredChatComposerOwner, ChatLowerDock, RestoredChatComposerSnapshot } =
+    await import("../restored-chat-composer"));
   ({ ComposerStartupTileContext: TileContext } =
     await import("../composer-startup-text-context"));
   draftStore = await import("@/stores/composer/composer-draft-store");
   ({ resetDraftMirrorCoordinatorForTests } =
+    await import("@/lib/drafts/draft-mirror-coordinator"));
+  ({ bindComposerDraftHost } =
     await import("@/lib/drafts/draft-mirror-coordinator"));
   ({ chatDraftKey } = await import("@/lib/drafts/chat-draft-address"));
   ({ useAuthStore } = await import("@/stores/auth/auth-store"));
@@ -380,7 +436,7 @@ beforeEach(async () => {
   ({ TooltipProvider } = await import("@/components/ui/tooltip"));
   ({ WORKSPACE_COMPOSER_READY: composerReady } =
     await import("@/lib/composer/workspace-composer-availability"));
-  ({ harnessRow } =
+  ({ harnessRow, providerRow } =
     await import("@/lib/sandboxes/__tests__/pending-send-fixtures"));
   window.localStorage.clear();
   draftStore.useComposerDraftStore.setState({
@@ -394,6 +450,9 @@ beforeEach(async () => {
   answers.cloudTraycerModels = undefined;
   answers.authoredEdits = [];
   answers.submitDraft.mockClear();
+  answers.signedOutToast.mockClear();
+  answers.showToolbar = false;
+  committedSettings = null;
   useAuthStore.setState({
     status: "signed-in",
     profile: { userId: USER, userName: "Alice", email: "alice@example.com" },
@@ -414,17 +473,32 @@ afterEach(() => {
   useAuthStore.setState({ status: "signed-out", profile: null });
 });
 
-function surfaceProps(snapshotLoaded: boolean): SurfaceProps {
+/** The chat's own saved settings, once the host has answered; `null` before. */
+let committedSettings: ChatRunSettings | null = null;
+
+function surfaceProps(
+  snapshotLoaded: boolean,
+  options:
+    | {
+        readonly canAct?: boolean;
+        readonly pendingInterview?: PendingInterviewView | null;
+        readonly restoredDraft?: RestoredChatDraft | null;
+      }
+    | undefined,
+): SurfaceProps {
   return {
     epicId: EPIC,
     viewTabId: TILE.viewTabId,
     chatId: CHAT,
     hostId: "host-1",
-    runtime: { snapshotLoaded },
+    runtime: {
+      snapshotLoaded,
+      restoredDraft: snapshotLoaded ? null : (options?.restoredDraft ?? null),
+    },
     access: {
       isCopy: false,
       isViewer: false,
-      canAct: true,
+      canAct: options?.canAct ?? true,
       readOnlyNotice: null,
       messageInput: true,
       sandboxesReadOnly: false,
@@ -446,7 +520,7 @@ function surfaceProps(snapshotLoaded: boolean): SurfaceProps {
       }),
     },
     interview: {
-      pending: null,
+      pending: options?.pendingInterview ?? null,
       isBusy: false,
       unanswerable: [],
       unanswerableBusy: false,
@@ -485,7 +559,7 @@ function surfaceProps(snapshotLoaded: boolean): SurfaceProps {
       onSteerNow: () => undefined,
     },
     composer: {
-      sessionSettingsSeed: null,
+      sessionSettingsSeed: committedSettings,
       fallbackSettingsSeed: null,
       nodeId: CHAT,
       isActive: true,
@@ -525,27 +599,76 @@ function surfaceProps(snapshotLoaded: boolean): SurfaceProps {
   };
 }
 
-function tileUi(tile: StartupChatTile, snapshotLoaded: boolean): ReactNode {
+function tileUi(
+  tile: StartupChatTile,
+  snapshotLoaded: boolean,
+  options: Parameters<typeof surfaceProps>[1],
+): ReactNode {
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider delayDuration={0}>
         <TileContext value={tile}>
-          <Surfaces {...surfaceProps(snapshotLoaded)} />
+          <Surfaces {...surfaceProps(snapshotLoaded, options)} />
         </TileContext>
       </TooltipProvider>
     </QueryClientProvider>
   );
 }
 
+function restoredPlacementUi(
+  verdict: "pending" | "writable" | "refused",
+  hasLiveSlot: boolean,
+): ReactNode {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider delayDuration={0}>
+        <RestoredChatComposerOwner
+          binding={RESTORED_BINDING}
+          showPending
+          liveReadOnly={false}
+        >
+          <RestoredChatComposerSnapshot tile={TILE} verdict={verdict} />
+          {hasLiveSlot ? (
+            <ChatLowerDock tile={TILE} onElement={() => undefined}>
+              <TileContext value={TILE}>
+                <Surfaces
+                  {...surfaceProps(verdict !== "pending", {
+                    restoredDraft: { mayEdit: () => true },
+                  })}
+                />
+              </TileContext>
+            </ChatLowerDock>
+          ) : null}
+        </RestoredChatComposerOwner>
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+}
+
+/** The dock's children as the person sees them, top to bottom. */
+function dockOrder(dock: Element): string[] {
+  return Array.from(dock.children, (child) => {
+    if (child.querySelector("[data-testid='live-lower-row']") !== null)
+      return "rows:live";
+    return child.querySelector("[role='textbox']") !== null
+      ? "editor"
+      : "rows:empty";
+  });
+}
+
 const queryClient = new QueryClient();
 
 const address = { epicId: EPIC, chatId: CHAT };
 
-function savedText(): string {
-  const draft = draftStore.selectComposerDraft(
+function savedDraft() {
+  return draftStore.selectComposerDraft(
     draftStore.useComposerDraftStore.getState().drafts,
     address,
   );
+}
+
+function savedText(): string {
+  const draft = savedDraft();
   return JSON.stringify(draft?.content ?? null);
 }
 
@@ -568,14 +691,339 @@ function composerText(): string {
 }
 
 describe("text typed before the chat's host answers", () => {
+  it("keeps the same editor, parent and text in the dock while the live rows and composer slot arrive", async () => {
+    const user = userEvent.setup();
+    draftStore.useComposerDraftStore.getState().setSnapshot(
+      address,
+      {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "saved" }] },
+        ],
+      },
+      null,
+    );
+    const view = render(restoredPlacementUi("pending", false));
+    const editor = await screen.findByRole("textbox");
+    const parent = editor.parentElement;
+    const dock = editor.closest("[data-restored-chat-composer]");
+    if (dock === null) throw new Error("the pending editor has no dock");
+    expect(dockOrder(dock)).toEqual(["rows:empty", "editor"]);
+
+    await user.click(editor);
+    await user.keyboard(" + unsent");
+    expect(editor.textContent).toContain("saved + unsent");
+    expect(savedText()).not.toContain("unsent");
+
+    view.rerender(restoredPlacementUi("pending", true));
+    expect(await screen.findByTestId("live-lower-row")).toBeTruthy();
+
+    expect(screen.getByRole("textbox")).toBe(editor);
+    expect(editor.parentElement).toBe(parent);
+    expect(editor.closest("[data-restored-chat-composer]")).toBe(dock);
+    expect(dockOrder(dock)).toEqual(["rows:live", "editor"]);
+    expect(document.activeElement).toBe(editor);
+    await user.keyboard(" and more");
+    expect(editor.textContent).toContain("saved + unsent and more");
+
+    view.rerender(restoredPlacementUi("writable", true));
+
+    expect(screen.getByRole("textbox")).toBe(editor);
+    expect(editor.parentElement).toBe(parent);
+    expect(editor.closest("[data-restored-chat-composer]")).toBe(dock);
+    expect(dockOrder(dock)).toEqual(["rows:live", "editor"]);
+    expect(savedText()).toContain("saved + unsent and more");
+    expect(answers.submit?.sendDisabled).toBe(false);
+  });
+
+  describe("a signed-out default provider before the chat's own settings are confirmed", () => {
+    function settingsOf(harnessId: "claude" | "codex"): ChatRunSettings {
+      return {
+        ultracode: false,
+        harnessId,
+        model: harnessId === "claude" ? "sonnet" : "gpt-6.1-sol",
+        permissionMode: "supervised",
+        reasoningEffort: null,
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: null,
+      };
+    }
+
+    function signedOutCodexAndSignedInClaude(): void {
+      answers.harnesses = [harnessRow("claude", {}), harnessRow("codex", {})];
+      answers.providers = [
+        {
+          ...providerRow("claude-code", null),
+          auth: {
+            status: "authenticated",
+            badgeText: null,
+            label: null,
+            detail: null,
+          },
+        },
+        {
+          ...providerRow("codex", null),
+          auth: {
+            status: "unauthenticated",
+            badgeText: null,
+            label: null,
+            detail: null,
+          },
+        },
+      ];
+    }
+
+    it("says nothing about the default provider while pending, nor once the chat confirms a different one", async () => {
+      signedOutCodexAndSignedInClaude();
+      const view = render(restoredPlacementUi("pending", false));
+      await screen.findByRole("textbox");
+
+      expect(answers.signedOutToast).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("provider-reauth-banner")).toBeNull();
+
+      committedSettings = settingsOf("claude");
+      view.rerender(restoredPlacementUi("writable", true));
+      await screen.findByRole("textbox");
+
+      expect(answers.signedOutToast).not.toHaveBeenCalled();
+      expect(screen.queryByTestId("provider-reauth-banner")).toBeNull();
+    });
+
+    it("control: the provider the toolbar falls back to is the signed-out one", async () => {
+      signedOutCodexAndSignedInClaude();
+      render(restoredPlacementUi("pending", false));
+      await screen.findByRole("textbox");
+
+      expect(answers.submit?.toolbarStore.getState().selection.harnessId).toBe(
+        "codex",
+      );
+    });
+
+    it("control: a signed-out provider the chat itself confirmed still gets the notice and banner", async () => {
+      signedOutCodexAndSignedInClaude();
+      const view = render(restoredPlacementUi("pending", false));
+      await screen.findByRole("textbox");
+
+      committedSettings = settingsOf("codex");
+      view.rerender(restoredPlacementUi("writable", true));
+
+      expect(await screen.findByTestId("provider-reauth-banner")).toBeTruthy();
+      expect(answers.signedOutToast).toHaveBeenCalledTimes(1);
+      expect(answers.signedOutToast).toHaveBeenCalledWith(
+        "Codex is signed out",
+      );
+    });
+  });
+
+  describe("an ordinary chat composer, never pending", () => {
+    function savedSettings(
+      permissionMode: ChatRunSettings["permissionMode"],
+    ): ChatRunSettings {
+      return {
+        ultracode: false,
+        harnessId: "claude",
+        model: "sonnet",
+        permissionMode,
+        reasoningEffort: null,
+        serviceTier: null,
+        agentMode: "regular",
+        profileId: null,
+      };
+    }
+
+    it("keeps its model and access triggers when a new saved seed is echoed", async () => {
+      answers.showToolbar = true;
+      answers.harnesses = [harnessRow("claude", {})];
+      committedSettings = savedSettings("supervised");
+      const view = render(tileUi(TILE, true, undefined));
+      const model = await screen.findByRole("button", {
+        name: "sonnet",
+      });
+      const access = await screen.findByRole("button", { name: "Supervised" });
+      const removed: Node[] = [];
+      const watch = new MutationObserver((records) => {
+        for (const record of records) removed.push(...record.removedNodes);
+      });
+      watch.observe(document.body, { childList: true, subtree: true });
+
+      // The person's pick, saved and sent back as the chat's seed.
+      committedSettings = savedSettings("full_access");
+      view.rerender(tileUi(TILE, true, undefined));
+      await screen.findByRole("button", { name: "Full access" });
+      watch.disconnect();
+
+      expect(screen.getByRole("button", { name: "sonnet" })).toBe(model);
+      expect(screen.getByRole("button", { name: "Full access" })).toBe(access);
+      expect(removed.filter((node) => node.contains(model))).toEqual([]);
+    });
+  });
+
+  it("discards window-local input when access is refused", async () => {
+    const user = userEvent.setup();
+    const view = render(restoredPlacementUi("pending", false));
+    const editor = await screen.findByRole("textbox");
+
+    await user.click(editor);
+    await user.keyboard("unsent after refusal");
+    expect(editor.textContent).toContain("unsent after refusal");
+
+    view.rerender(restoredPlacementUi("refused", false));
+
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(savedDraft()).toBeUndefined();
+    expect(draftStore.collectComposerDirtyWrites()).toEqual([]);
+    expect(answers.submitDraft).not.toHaveBeenCalled();
+  });
+
+  it("admits the pending document as the later ordinary edit after another window edits the same chat", async () => {
+    const user = userEvent.setup();
+    const view = render(restoredPlacementUi("pending", false));
+    const editor = await screen.findByRole("textbox");
+
+    await user.click(editor);
+    await user.keyboard("local until confirmed");
+    expect(editor.textContent).toContain("local until confirmed");
+    expect(savedDraft()).toBeUndefined();
+
+    bindComposerDraftHost(address, answers.tabHostId);
+    expect(draftStore.collectComposerDirtyWrites()).toEqual([]);
+    expect(answers.authoredEdits).toEqual([]);
+    act(() => {
+      draftStore.useComposerDraftStore.getState().replaceDraft(
+        address,
+        {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "other window" }],
+            },
+          ],
+        },
+        null,
+      );
+    });
+    expect(savedText()).toContain("other window");
+    expect(editor.textContent).toContain("local until confirmed");
+
+    view.rerender(restoredPlacementUi("writable", true));
+    expect(await screen.findByRole("textbox")).toBe(editor);
+    expect(savedText()).toContain("local until confirmed");
+    expect(editor.textContent).toContain("local until confirmed");
+    expect(answers.authoredEdits).toEqual([address]);
+  });
+
+  it("admits the draft when the writable chat temporarily replaces its editor", async () => {
+    const user = userEvent.setup();
+    const view = render(restoredPlacementUi("pending", false));
+    const editor = await screen.findByRole("textbox");
+    await user.click(editor);
+    await user.keyboard("draft before interview");
+    expect(savedDraft()).toBeUndefined();
+
+    view.rerender(restoredPlacementUi("writable", false));
+
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(savedText()).toContain("draft before interview");
+    expect(answers.authoredEdits).toEqual([address]);
+    expect(answers.submitDraft).not.toHaveBeenCalled();
+  });
+
+  it("keeps one durable owner draft editor through live admission and leaves it unsent on refusal", async () => {
+    const user = userEvent.setup();
+    draftStore.useComposerDraftStore.getState().setSnapshot(
+      address,
+      {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "saved" }] },
+        ],
+      },
+      null,
+    );
+    const restoredDraft = { mayEdit: () => true };
+    const view = render(tileUi(TILE, false, { canAct: false, restoredDraft }));
+
+    const editor = await screen.findByRole("textbox");
+    expect(editor.textContent).toContain("saved");
+    expect(answers.submit?.sendDisabled).toBe(true);
+    await user.click(editor);
+    await user.keyboard(" + unsent");
+    expect(editor.textContent).toContain("saved + unsent");
+    expect(savedText()).not.toContain("unsent");
+    expect(answers.submit?.sendDisabled).toBe(true);
+
+    view.rerender(tileUi(TILE, true, { canAct: true }));
+    expect(await screen.findByRole("textbox")).toBe(editor);
+    expect(answers.submit?.sendDisabled).toBe(false);
+
+    const pendingInterview: PendingInterviewView = {
+      blockId: "pending-block",
+      questions: [
+        {
+          questionId: "question-1",
+          question: "Which option?",
+          header: null,
+          options: [{ label: "A", description: null, preview: null }],
+          multiSelect: false,
+          allowsCustomAnswer: null,
+        },
+      ],
+      assistantMessageId: null,
+    };
+    view.rerender(
+      tileUi(TILE, true, {
+        canAct: false,
+        pendingInterview,
+      }),
+    );
+
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByTestId("interview-card")).toBeTruthy();
+    expect(savedText()).not.toContain("unsent");
+    expect(answers.submitDraft).not.toHaveBeenCalled();
+  });
+
+  it("lets a clear from another window replace the pending text before live admission", async () => {
+    const { DesktopStateTestMain } =
+      await import("@/lib/persist/__tests__/desktop-state-test-bridge");
+    const { openDesktopPreferences } =
+      await import("@/lib/persist/preference-storage");
+    const main = await DesktopStateTestMain.create();
+    try {
+      await openDesktopPreferences(main.bridge);
+      const user = userEvent.setup();
+      const view = render(restoredPlacementUi("pending", false));
+      const editor = await screen.findByRole("textbox");
+
+      await user.click(editor);
+      await user.keyboard("unsent text");
+      expect(editor.textContent).toContain("unsent text");
+
+      await act(async () => {
+        await main.openWindow("window-2").clear({ requestId: "clear" });
+      });
+      await waitFor(() => expect(editor.textContent).toBe(""));
+
+      view.rerender(restoredPlacementUi("writable", true));
+      expect(await screen.findByRole("textbox")).toBe(editor);
+      expect(composerText()).toBe("");
+      expect(draftStore.collectComposerDirtyWrites()).toEqual([]);
+      expect(answers.authoredEdits).toEqual([]);
+    } finally {
+      await main.close();
+    }
+  });
+
   it("lands in the composer when the chat loads, and typing goes on after it", async () => {
     const user = userEvent.setup();
-    const view = render(tileUi(TILE, false));
+    const view = render(tileUi(TILE, false, undefined));
     expect(document.activeElement).toBe(document.body);
 
     await user.keyboard("abc");
     expect(seen).toEqual([]);
-    view.rerender(tileUi(TILE, true));
+    view.rerender(tileUi(TILE, true, undefined));
     const editor = await screen.findByRole("textbox");
     await waitFor(() => {
       expect(editor.textContent).toBe("abc");
@@ -591,10 +1039,10 @@ describe("text typed before the chat's host answers", () => {
 
   it("is delivered as the person's own edit", async () => {
     const user = userEvent.setup();
-    const view = render(tileUi(TILE, false));
+    const view = render(tileUi(TILE, false, undefined));
     await user.keyboard("abc");
 
-    view.rerender(tileUi(TILE, true));
+    view.rerender(tileUi(TILE, true, undefined));
     await waitFor(() => {
       expect(composerText()).toBe("abc");
     });
@@ -604,13 +1052,13 @@ describe("text typed before the chat's host answers", () => {
 
   it("does not send what was typed when Enter is still held after delivery", async () => {
     const user = userEvent.setup();
-    const view = render(tileUi(TILE, false));
+    const view = render(tileUi(TILE, false, undefined));
     await user.keyboard("abc");
     document.body.dispatchEvent(keyEvent("keydown", "Enter", {}));
     // Enter ends keeping: it reaches the page and is a key held from before.
     seen = [];
 
-    view.rerender(tileUi(TILE, true));
+    view.rerender(tileUi(TILE, true, undefined));
     const editor = await screen.findByRole("textbox");
     await waitFor(() => {
       expect(editor.textContent).toBe("abc");
@@ -632,7 +1080,7 @@ describe("text typed before the chat's host answers", () => {
 describe("Command+Enter pressed before the chat's host answers", () => {
   it("does not send what was typed when Command is released while Enter is still held", async () => {
     const user = userEvent.setup();
-    const view = render(tileUi(TILE, false));
+    const view = render(tileUi(TILE, false, undefined));
     await user.keyboard("abc");
     document.body.dispatchEvent(keyEvent("keydown", "Meta", { metaKey: true }));
     document.body.dispatchEvent(
@@ -641,7 +1089,7 @@ describe("Command+Enter pressed before the chat's host answers", () => {
     window.dispatchEvent(keyEvent("keyup", "Meta", {}));
     seen = [];
 
-    view.rerender(tileUi(TILE, true));
+    view.rerender(tileUi(TILE, true, undefined));
     const editor = await screen.findByRole("textbox");
     await waitFor(() => {
       expect(editor.textContent).toBe("abc");
@@ -697,12 +1145,12 @@ describe("a draft that arrives while the editor is being built", () => {
     draftStore.useComposerDraftStore.setState((state) => ({
       drafts: { ...state.drafts, [chatDraftKey(address)]: draftOf("older", 0) },
     }));
-    const view = render(tileUi(TILE, false));
+    const view = render(tileUi(TILE, false, undefined));
     await user.keyboard("abc");
 
     view.rerender(
       <>
-        {tileUi(TILE, true)}
+        {tileUi(TILE, true, undefined)}
         <ReplaceDraftOnMount text="much newer" />
       </>,
     );
@@ -743,10 +1191,10 @@ describe("a saved draft present when the text is delivered", () => {
   it("takes the text at its end when the draft stored no caret", async () => {
     const user = userEvent.setup();
     savedDraft("hello", null);
-    const view = render(tileUi(TILE, false));
+    const view = render(tileUi(TILE, false, undefined));
     await user.keyboard("abc");
 
-    view.rerender(tileUi(TILE, true));
+    view.rerender(tileUi(TILE, true, undefined));
     const editor = await screen.findByRole("textbox");
 
     await waitFor(() => {
@@ -760,10 +1208,10 @@ describe("a saved draft present when the text is delivered", () => {
   it("keeps a restored selected range: the text follows it, and one undo leaves the draft", async () => {
     const user = userEvent.setup();
     savedDraft("hello", { from: 1, to: 6 });
-    const view = render(tileUi(TILE, false));
+    const view = render(tileUi(TILE, false, undefined));
     await user.keyboard("abc");
 
-    view.rerender(tileUi(TILE, true));
+    view.rerender(tileUi(TILE, true, undefined));
     const editor = await screen.findByRole("textbox");
 
     await waitFor(() => {

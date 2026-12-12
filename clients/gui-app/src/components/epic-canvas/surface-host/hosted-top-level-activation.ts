@@ -18,7 +18,7 @@ export interface HostedTopLevelActivationContext {
   readonly activate: TopLevelSurfaceActivator | null;
 }
 
-export function refsMatch(ref: TabRef | SplitSide, tab: HeaderTab): boolean {
+export function refsMatch(ref: TabRef | SplitSide, tab: TabRef): boolean {
   const candidate = ref.kind === "tab" ? ref.ref : ref;
   return (
     candidate.kind === tab.kind && "id" in candidate && candidate.id === tab.id
@@ -27,7 +27,7 @@ export function refsMatch(ref: TabRef | SplitSide, tab: HeaderTab): boolean {
 
 export function refIsFocused(
   activeItem: StripItem | null,
-  tab: HeaderTab,
+  tab: TabRef,
 ): boolean {
   if (activeItem === null) return false;
   if (activeItem.kind === "tab") return refsMatch(activeItem.ref, tab);

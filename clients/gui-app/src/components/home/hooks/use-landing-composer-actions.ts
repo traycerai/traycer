@@ -2,6 +2,8 @@ import {
   applyAccountWrite,
   captureAccountWriteLifetime,
   accountPreferencesServedByMainProcess,
+  accountWriteLifetimeCurrent,
+  type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
@@ -98,6 +100,10 @@ import {
   openExactEpicTabIntent,
 } from "@/lib/tab-navigation";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
+import {
+  landingComposerOwnsEditor,
+  type LandingComposerHandoff,
+} from "@/stores/tabs/landing-composer-handoff";
 import {
   buildSubmittedChatJSONContent,
   extractPlainTextFromComposerJSONContent,
@@ -1042,6 +1048,7 @@ export function useLandingComposerActions(
             // a cloud NOT_FOUND until the create host's background connect lands.
             markEpicCreatedThisSession(epicId, activeHostId);
 
+            let confirmedChat: ConfirmedLandingComposerChat | null = null;
             // Where the epic's tab goes once the create is known to have landed.
             //
             // TWO ARMS REACH IT and they must place identically: the response, and -
@@ -1090,6 +1097,7 @@ export function useLandingComposerActions(
                   epicTitle,
                   editor,
                   placement: attempt.placement,
+                  confirmedChat,
                   activate: () => {
                     // The create continuation can settle after the user opens
                     // Settings / History. Keep the normal underlying transition
@@ -1184,6 +1192,12 @@ export function useLandingComposerActions(
                   draftRuntimeRegistry.settlement(attempt).kind === "current"
                 ) {
                   acquireConfirmedLandingChat({ ...address, userId });
+                  confirmedChat = {
+                    userId,
+                    hostId: address.hostId,
+                    chatId: address.chatId,
+                    lifetime: workspaceContext.lifetime,
+                  };
                 }
               },
               chat: {
@@ -2376,6 +2390,13 @@ function captureSubmissionPlacement(draftId: string): DraftSubmissionPlacement {
   };
 }
 
+interface ConfirmedLandingComposerChat {
+  readonly userId: string;
+  readonly hostId: string;
+  readonly chatId: string;
+  readonly lifetime: AccountWriteLifetime;
+}
+
 function placeCreatedDraftEpic(input: {
   readonly draftId: string;
   readonly epicId: string;
@@ -2383,15 +2404,38 @@ function placeCreatedDraftEpic(input: {
   readonly epicTitle: string;
   readonly editor: ComposerPromptEditorHandle;
   readonly placement: DraftSubmissionPlacement;
+  readonly confirmedChat: ConfirmedLandingComposerChat | null;
   readonly activate: () => void;
 }): void {
   const ownsIntentFocus = placementOwnedFocusedRoute(input.placement);
   const stillFocusedOwner = draftOwnsFocusedRoute(input.draftId);
+  const confirmed = input.confirmedChat;
+  const composerHandoff: LandingComposerHandoff | null =
+    confirmed !== null &&
+    ownsIntentFocus &&
+    stillFocusedOwner &&
+    confirmed.lifetime.accountId === confirmed.userId &&
+    accountWriteLifetimeCurrent(confirmed.lifetime) &&
+    landingComposerOwnsEditor(input.draftId, input.editor)
+      ? {
+          sourceDraftId: input.draftId,
+          lifetime: confirmed.lifetime,
+          destination: {
+            userId: confirmed.userId,
+            hostId: confirmed.hostId,
+            epicId: input.epicId,
+            chatId: confirmed.chatId,
+            viewTabId: input.tabId,
+            tileInstanceId: uuidv4(),
+          },
+        }
+      : null;
   const replaced = tabCommandCoordinator.replaceDraftWithEpic({
     draftId: input.draftId,
     epicId: input.epicId,
     epicTabId: input.tabId,
     epicName: input.epicTitle,
+    ...(composerHandoff === null ? {} : { composerHandoff }),
   });
   markUntitledEpicTitlePending(input.epicId, input.epicTitle);
   scheduleLandingImageReconcile();
@@ -2408,7 +2452,13 @@ function placeCreatedDraftEpic(input: {
     return;
   }
 
-  input.editor.clear();
+  if (
+    composerHandoff === null ||
+    useTabsStore.getState().landingComposerHandoffs.get(input.tabId) !==
+      composerHandoff
+  ) {
+    input.editor.clear();
+  }
   if (!ownsIntentFocus || !stillFocusedOwner) return;
   input.activate();
 }
