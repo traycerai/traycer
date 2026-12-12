@@ -971,7 +971,7 @@ describe("a connected bot's channels", () => {
     expect(pendingFields()).toBe("");
   });
 
-  it("adds a channel from the install's list, leaving out the ones already bound, and creates it on Save with the thread reply always included", async () => {
+  it("adds a channel by keyboard, excluding bound channels, and saves the thread reply", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createServer({ ...enabled, optionsGate: gate.promise });
     const user = userEvent.setup();
