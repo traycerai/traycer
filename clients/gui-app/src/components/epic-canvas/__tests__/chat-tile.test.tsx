@@ -6228,9 +6228,24 @@ describe("<ChatTile />", () => {
     await waitFor(() => {
       expect(chatHarness.streamCreations()).toBe(upgradedOwnerStreamIndex + 1);
     });
-    const upgradedOwnerCallbacks = chatHarness.callbacksAt(
-      upgradedOwnerStreamIndex,
+    const unavailableOwner = chatHarness.callbacksAt(upgradedOwnerStreamIndex);
+    act(() => {
+      unavailableOwner.onConnectionStatus(
+        "closed",
+        poolIndexClose("CHAT_INDEX_UNAVAILABLE"),
+        null,
+        null,
+      );
+    });
+    expect(screen.getByText("Published copy before refusal")).toBeTruthy();
+    const retryIndex = chatHarness.streamCreations();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry original computer" }),
     );
+    await waitFor(() =>
+      expect(chatHarness.streamCreations()).toBe(retryIndex + 1),
+    );
+    const upgradedOwnerCallbacks = chatHarness.callbacksAt(retryIndex);
     act(() => {
       upgradedOwnerCallbacks.onConnectionStatus("open", null, null, null);
     });
@@ -6250,6 +6265,7 @@ describe("<ChatTile />", () => {
     });
     await waitForChatTileLoaded();
     expect(screen.queryByText("Published copy before refusal")).toBeNull();
+    expect(chatHarness.streamCreations()).toBe(retryIndex + 1);
     expect(
       ownerHandle.store.getState().pendingActions[sent.clientActionId],
     ).toBeUndefined();

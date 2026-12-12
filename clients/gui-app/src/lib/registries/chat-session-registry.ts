@@ -48,6 +48,7 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostLease } from "@/hooks/host/use-host-lease";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { hostStreamTransportKeyFor } from "@/hooks/host/use-host-stream-client-for";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import {
@@ -683,15 +684,6 @@ function useChatSessionHandleInContainer(
     holdOwnerReturn: input.holdOwnerReturn === true,
   });
   useRememberChatReader(input, runtime.userId, ownerVerdict, usePool);
-  useOwnerProbeStoreRefusal({
-    hostId,
-    epicId: input.epicId,
-    hostVersion: ownerBinding.hostVersion,
-    handle: ownerHandle,
-    verdict: ownerVerdict,
-    observing: usePool || input.ownerProbe === true,
-    clearOnSnapshot: true,
-  });
   const poolEntry = useHostDirectoryEntry(usePool ? POOL_HOST_ID : null);
   const poolBinding = useChatSessionBinding(
     { ...input, enabled: enabled && usePool },
@@ -704,11 +696,29 @@ function useChatSessionHandleInContainer(
     runtime,
   );
   if (nextPhase !== phase) setPhase(nextPhase);
+  const retryRefusedOwner = useOwnerProbeStoreRefusal({
+    hostId,
+    epicId: input.epicId,
+    hostVersion: ownerBinding.hostVersion,
+    handle: ownerHandle,
+    verdict: ownerVerdict,
+    observing: usePool || input.ownerProbe === true,
+    clearOnSnapshot: true,
+    refusedCopyInstanceId: input.instanceId,
+    livePoolReader: poolBinding.binding,
+  });
   const reacquireOwner = ownerBinding.reacquire;
   const expectedOwner = input.ownerUserId;
   const retryOwnerProbe = useCallback(() => {
+    if (retryRefusedOwner !== null) {
+      const lease = useSelectionAuthorityStore
+        .getState()
+        .leases.find((item) => item.hostId === hostId);
+      if (lease?.status === "ready") retryRefusedOwner();
+      return;
+    }
     retryUnresolvedChatOwnerProbe(ownerHandle, expectedOwner, reacquireOwner);
-  }, [ownerHandle, expectedOwner, reacquireOwner]);
+  }, [hostId, ownerHandle, expectedOwner, reacquireOwner, retryRefusedOwner]);
   return {
     ...(usePool ? poolBinding : ownerBinding),
     retryOwnerProbe:
@@ -857,19 +867,40 @@ interface OwnerProbeStoreRefusal {
   readonly verdict: OwnerStreamVerdict;
   readonly observing: boolean;
   readonly clearOnSnapshot: boolean;
-  readonly refusedCopyInstanceId?: string;
+  readonly refusedCopyInstanceId?: string | undefined;
+  readonly livePoolReader?: AcquiredChatSessionBinding | null;
+}
+
+function hasOwnerRetryReader(
+  input: OwnerProbeStoreRefusal,
+  handle: ChatSessionStoreHandle,
+): boolean {
+  const { refusedCopyInstanceId, livePoolReader, hostId, epicId } = input;
+  if (refusedCopyInstanceId === undefined) return false;
+  if (livePoolReader === undefined) {
+    return holdsRefusedReader(refusedCopyInstanceId, handle.sessionGeneration);
+  }
+  if (livePoolReader === null) return false;
+  const { address, handle: pool } = livePoolReader;
+  return (
+    typeof address !== "string" &&
+    address.tileInstanceId === refusedCopyInstanceId &&
+    address.chatId === handle.chatId &&
+    pool.userId === handle.userId &&
+    pool.servingHostId === POOL_HOST_ID &&
+    registry.peek(epicId, address, hostId) === pool
+  );
 }
 
 function canRetryOwnerIndexRead(
   input: OwnerProbeStoreRefusal,
   handle: ChatSessionStoreHandle,
 ): boolean {
-  const { refusedCopyInstanceId, verdict, hostId, epicId } = input;
+  const { verdict, hostId, epicId } = input;
   if (
-    refusedCopyInstanceId === undefined ||
     typeof verdict !== "object" ||
     verdict.code !== "CHAT_INDEX_UNAVAILABLE" ||
-    !holdsRefusedReader(refusedCopyInstanceId, handle.sessionGeneration)
+    !hasOwnerRetryReader(input, handle)
   ) {
     return false;
   }

@@ -1126,6 +1126,7 @@ function useObservedPoolChat(args: {
   readonly refusal: PoolChatCopyRefusal | null;
   readonly opened: PoolChatStreamHandshake | null;
   readonly identityMismatch: boolean;
+  readonly hasTranscript: boolean;
 } {
   const { epicId, activeTab, hostId, scoped, viewer } = args;
   const address =
@@ -1169,12 +1170,22 @@ function useObservedPoolChat(args: {
     },
     () => null,
   );
-  const identityMismatch = useSyncExternalStore(
+  const transcript = useSyncExternalStore(
     subscribeToPool,
-    () => poolHandle?.store.getState().poolChatIdentityMismatch === true,
-    () => false,
+    () => {
+      const state = poolHandle?.store.getState();
+      if (state?.poolChatIdentityMismatch === true) return "mismatch";
+      return state?.snapshotLoaded === true ? "loaded" : "waiting";
+    },
+    () => "waiting",
   );
-  return { poolHandle, refusal, opened, identityMismatch };
+  return {
+    poolHandle,
+    refusal,
+    opened,
+    identityMismatch: transcript === "mismatch",
+    hasTranscript: transcript === "loaded",
+  };
 }
 
 function hasPoolCopyEpisode(state: PoolFallbackState | null): boolean {
@@ -1343,15 +1354,14 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
     viewer,
     copyOwnerUserId: args.copyOwnerUserId,
   });
-  const { poolHandle, refusal, opened, identityMismatch } = useObservedPoolChat(
-    {
+  const { poolHandle, refusal, opened, identityMismatch, hasTranscript } =
+    useObservedPoolChat({
       epicId,
       activeTab,
       hostId,
       scoped,
       viewer,
-    },
-  );
+    });
   const { ownerWon, readsPool } = selectPoolCopyRoute({
     scoped,
     witnessedPool,
@@ -1406,7 +1416,9 @@ function usePoolCopyFallback(args: PoolCopyFallbackOptions) {
   return {
     ...presentation,
     identityMismatch,
-    holdingPoolRead: readsPool && poolHandle !== null && !identityMismatch,
+    // An open stream without a snapshot has nothing to preserve when
+    // the owner refuses the store. The published copy can serve that gap.
+    holdingPoolRead: readsPool && hasTranscript,
   };
 }
 
