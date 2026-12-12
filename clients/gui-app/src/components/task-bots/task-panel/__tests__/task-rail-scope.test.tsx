@@ -32,6 +32,8 @@ const noopStreamClientFactory: EpicStreamClientFactory = () => ({
   close: () => undefined,
 });
 
+const openedSessions: Array<{ readonly dispose: () => void }> = [];
+
 function openSession() {
   const handle = openStoreForTest({
     epicId: EPIC_ID,
@@ -49,6 +51,7 @@ function openSession() {
       byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
     },
   });
+  openedSessions.push(handle);
   return handle;
 }
 
@@ -93,6 +96,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  for (const handle of openedSessions.splice(0)) handle.dispose();
   __getOpenEpicRegistryForTests().disposeAll();
 });
 

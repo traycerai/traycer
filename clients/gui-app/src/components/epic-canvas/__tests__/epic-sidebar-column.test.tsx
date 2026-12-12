@@ -516,13 +516,19 @@ describe("<EpicSidebarColumn />", () => {
   // rail's own measurement (that measurement is covered in
   // `epic-sidebar-rail.test.tsx`).
   it("widens the panel past the persisted width for a wider mounted rail, and settles back once it unmounts", () => {
+    // Above the default, so the widening is the floor's doing and not the
+    // persisted width's.
+    const floorPx = DEFAULT_SIDEBAR_WIDTH_PX + 80;
+    expect(floorPx).toBeLessThanOrEqual(MAX_SIDEBAR_WIDTH_PX);
     act(() => {
       useSidebarRailWidthStore
         .getState()
-        .setRailNaturalWidthPx("other-tab", 400);
+        .setRailNaturalWidthPx("other-tab", floorPx);
     });
     renderColumn();
-    expect(screen.getByTestId("epic-sidebar-column").style.width).toBe("400px");
+    expect(screen.getByTestId("epic-sidebar-column").style.width).toBe(
+      `${String(floorPx)}px`,
+    );
 
     act(() => {
       useSidebarRailWidthStore.getState().clearRailNaturalWidthPx("other-tab");
