@@ -357,8 +357,9 @@ function getPersistedActivePanelIds(
 }
 
 /**
- * The default shallow merge, except that a tab currently showing the Comments
- * panel keeps showing it.
+ * The default shallow merge, except that a stored active panel this build does
+ * not know is dropped, and a tab currently showing the Comments panel keeps
+ * showing it.
  *
  * `getPersistedActivePanelIds` deliberately never writes a `"comments"` entry:
  * the Comments panel is a TRANSIENT reveal, opened by following a comment, and
@@ -384,9 +385,12 @@ function mergeLeftPanelPersistedState(
 ): LeftPanelStore {
   if (!isRecord(persistedState)) return currentState;
   const merged: LeftPanelStore = { ...currentState, ...persistedState };
-  const activePanelIdByTabId: Record<string, LeftPanelId> = {
-    ...merged.activePanelIdByTabId,
-  };
+  // A panel a later build retired is dropped, so the tab falls back to the
+  // default panel instead of keeping a choice no surface can show.
+  const activePanelIdByTabId: Record<string, LeftPanelId> = {};
+  for (const [tabId, panelId] of Object.entries(merged.activePanelIdByTabId)) {
+    if (isLeftPanelId(panelId)) activePanelIdByTabId[tabId] = panelId;
+  }
   for (const [tabId, panelId] of Object.entries(
     currentState.activePanelIdByTabId,
   )) {
