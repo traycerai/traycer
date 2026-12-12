@@ -103,7 +103,9 @@ describe("messageBotTargets", () => {
 
   it("never lists a bot whose chat is still being moved", () => {
     const moving = { ...GAMMA, pendingMove: true };
-    expect(targetIds([ALPHA, BETA, moving, WORKER_OF_BETA], "worker-b", ANYONE)).toEqual({
+    expect(
+      targetIds([ALPHA, BETA, moving, WORKER_OF_BETA], "worker-b", ANYONE),
+    ).toEqual({
       primary: "bot-b",
       others: ["bot-a"],
     });
