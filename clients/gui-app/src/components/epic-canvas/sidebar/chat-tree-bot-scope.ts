@@ -6,6 +6,7 @@ import { cloudChatRowKey, nestCloudChats } from "@/lib/chats/unified-chat-list";
 import type { AgentActivityTier } from "@/lib/epic-selectors";
 import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
 import type { TreeSlice } from "@/stores/epics/open-epic/types";
+import type { ChatTreePick } from "@/stores/epics/chat-tree-view-store";
 import {
   isPublishedChatTileRef,
   type EpicCanvasTileRef,
@@ -204,45 +205,20 @@ export function chatTreeBots(input: {
 
 const NO_CLOUD_ROWS: readonly CloudChatSummary[] = [];
 
-/** A pick the person made: a bot, or every bot (`bot` null). */
-export interface ChatTreeBotPick {
-  readonly bot: string | null;
-  /** What was in front when the pick was made (`chatTreeFrontAnchor`). */
-  readonly anchor: string | null;
-}
-
 /**
- * What a pick is tied to: the bot the chat in front belongs to, by the
- * panel's own rows (a local bot's chat id, a cloud bot's row key), or that
- * chat itself when no bot is known for it. So a pick holds while the person
- * moves between chats of one bot.
- */
-export function chatTreeFrontAnchor(
-  front: ChatTreeFront,
-  frontBot: string | null,
-): string | null {
-  if (frontBot !== null || front === null) return frontBot;
-  return front.kind === "local" ? front.chatId : front.rowKey;
-}
-
-/**
- * The bot the tree shows, `null` for every bot, derived at each render: the
- * person's pick while its bot is still listed and what is in front is still
- * what was in front when it was made; else the bot in front; else every bot.
+ * The bot the tree shows, `null` for every bot, derived at each render from
+ * the panel's rows: the bot the person picked while it is listed ("All bots"
+ * when it is gone); before any pick, the bot of the chat in front when
+ * listed; else every bot.
  */
 export function shownTreeBot(input: {
-  readonly pick: ChatTreeBotPick | null;
-  readonly anchor: string | null;
+  readonly pick: ChatTreePick | null;
   readonly frontBot: string | null;
   readonly botKeys: ReadonlySet<string>;
 }): string | null {
   const { pick, frontBot, botKeys } = input;
-  if (
-    pick !== null &&
-    pick.anchor === input.anchor &&
-    (pick.bot === null || botKeys.has(pick.bot))
-  ) {
-    return pick.bot;
+  if (pick !== null) {
+    return pick.bot !== null && botKeys.has(pick.bot) ? pick.bot : null;
   }
   return frontBot !== null && botKeys.has(frontBot) ? frontBot : null;
 }

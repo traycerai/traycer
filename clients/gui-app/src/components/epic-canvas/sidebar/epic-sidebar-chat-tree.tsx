@@ -379,7 +379,6 @@ import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import {
   chatIsWorking,
   chatTreeBots,
-  chatTreeFrontAnchor,
   chatTreeFrontOf,
   shownTreeBot,
 } from "./chat-tree-bot-scope";
@@ -1104,31 +1103,13 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     (chatId) => chatRow(chatKindState.chats.byId, chatId)?.userId,
   );
   const frontBot = bots.botOfFront(front);
-  const frontAnchor = chatTreeFrontAnchor(front, frontBot);
   const filterBarShown = ownsFilterBar && !searchActive && bots.keys.size > 0;
-  // The picker follows the bot in front until the person picks by hand; with
-  // one bot listed there is nothing to pick and the tree shows it whole.
-  const pickedBot =
+  // The picker follows the bot in front until the person picks; with one bot
+  // listed there is nothing to pick and the tree shows it whole.
+  const shownBot =
     filterBarShown && bots.keys.size > 1
-      ? shownTreeBot({
-          pick: treeView.pick,
-          anchor: frontAnchor,
-          frontBot,
-          botKeys: bots.keys,
-        })
+      ? shownTreeBot({ pick: treeView.pick, frontBot, botKeys: bots.keys })
       : null;
-  const workingPicked = filterBarShown && treeView.working;
-  // A chat of this tree waiting to be revealed: both filters step aside until
-  // its row is served, so the row is there to serve; the person's choice is
-  // left as it is, and serving the reveal widens it as far as hides the chat.
-  const revealPending =
-    revealRequest !== null &&
-    ((Object.hasOwn(tree.nodeById, revealRequest.nodeId) &&
-      CHATS_TREE_FILTER(tree.nodeById[revealRequest.nodeId].type)) ||
-      visibleCloudChats.some(
-        (chat) => chat.identity.chatId === revealRequest.nodeId,
-      ));
-  const shownBot = revealPending ? null : pickedBot;
   // One bot shown: the rows under it, down to the next bot. Its children
   // are the top of the tree, and the bot itself draws no row - the picker
   // names it.
@@ -1137,49 +1118,10 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   // shown, with the rows above them.
   const workingVisibleIds = useMemo(
     () =>
-      workingPicked && !revealPending
+      filterBarShown && treeView.working
         ? workingRowsIn(props.workingIds, scopeIds, tree)
         : null,
-    [props.workingIds, revealPending, scopeIds, tree, workingPicked],
-  );
-  // Serving a reveal makes it stick, by the rows this tree draws: "All bots"
-  // when the bot picked does not hold the chat, then "Working" off when the
-  // chat is not among the working rows of what is left shown. A choice that
-  // already shows it stays.
-  const onRevealServed = useCallback(
-    (chatId: string) => {
-      let keptBot = pickedBot;
-      if (keptBot !== null) {
-        const holds =
-          (bots.localRowsOf(keptBot)?.has(chatId) ?? false) ||
-          bots
-            .cloudRowsOf(keptBot)
-            .some((chat) => chat.identity.chatId === chatId);
-        if (!holds) {
-          keptBot = null;
-          pickBot(tabId, { bot: null, anchor: frontAnchor });
-        }
-      }
-      if (workingPicked) {
-        const kept = workingRowsIn(
-          props.workingIds,
-          keptBot === null ? null : bots.localRowsOf(keptBot),
-          tree,
-        );
-        if (kept === null || !kept.has(chatId)) setWorking(tabId, false);
-      }
-    },
-    [
-      bots,
-      frontAnchor,
-      pickBot,
-      pickedBot,
-      props.workingIds,
-      setWorking,
-      tabId,
-      tree,
-      workingPicked,
-    ],
+    [filterBarShown, props.workingIds, scopeIds, tree, treeView.working],
   );
   const rootIds = useMemo(() => {
     let roots = unscopedRootIds;
@@ -1642,10 +1584,10 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   const filterBar = filterBarShown ? (
     <ChatTreeFilterBar
       options={bots.keys.size > 1 ? bots.options : null}
-      bot={pickedBot}
-      working={workingPicked}
+      bot={shownBot}
+      working={workingVisibleIds !== null}
       onPickBot={(bot) => {
-        pickBot(tabId, { bot, anchor: frontAnchor });
+        pickBot(tabId, bot);
       }}
       onWorkingChange={(working) => {
         setWorking(tabId, working);
@@ -1768,7 +1710,6 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
               regionRef={treeRegionRef}
               renderRow={renderRow}
               isRowGone={isRowGone}
-              onRevealServed={onRevealServed}
             />
           </m.div>
         )}

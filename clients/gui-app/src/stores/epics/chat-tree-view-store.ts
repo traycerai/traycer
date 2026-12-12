@@ -1,23 +1,31 @@
 import { create } from "zustand";
-import type { ChatTreeBotPick } from "@/components/epic-canvas/sidebar/chat-tree-bot-scope";
 
 /**
  * What the person chose in the Workers tree's filter row, per task view tab
- * and in memory only: the bot they picked (with the bot that was in front
- * when they picked it) and the "Working" switch. The tree writes it too, when
- * it serves a reveal of a chat the choice hides. Which bot the tree shows is
- * derived from this at each render (`shownTreeBot`).
+ * and in memory only (a reload starts over): the bot they picked and the
+ * "Working" switch.
+ *
+ * `pick` is `null` until they pick: the tree then follows the bot whose chat
+ * is in front. Once they pick a bot or "All bots" (`bot: null`), or reveal a
+ * chat in the tree (which picks "All bots"), the pick stays until they change
+ * it. Which bot the tree shows is derived from this at each render
+ * (`shownTreeBot`).
  */
 export interface ChatTreeView {
-  readonly pick: ChatTreeBotPick | null;
+  readonly pick: ChatTreePick | null;
   readonly working: boolean;
+}
+
+/** A bot the person picked, or every bot (`bot` null). */
+export interface ChatTreePick {
+  readonly bot: string | null;
 }
 
 const DEFAULT_CHAT_TREE_VIEW: ChatTreeView = { pick: null, working: false };
 
 interface ChatTreeViewState {
   readonly viewByTabId: Readonly<Record<string, ChatTreeView>>;
-  readonly pickBot: (tabId: string, pick: ChatTreeBotPick) => void;
+  readonly pickBot: (tabId: string, bot: string | null) => void;
   readonly setWorking: (tabId: string, working: boolean) => void;
 }
 
@@ -30,11 +38,11 @@ function viewOf(
 
 export const useChatTreeViewStore = create<ChatTreeViewState>()((set) => ({
   viewByTabId: {},
-  pickBot: (tabId, pick) => {
+  pickBot: (tabId, bot) => {
     set((state) => ({
       viewByTabId: {
         ...state.viewByTabId,
-        [tabId]: { ...viewOf(state, tabId), pick },
+        [tabId]: { ...viewOf(state, tabId), pick: { bot } },
       },
     }));
   },

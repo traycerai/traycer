@@ -26,6 +26,7 @@ import {
   useThreadReadStore,
 } from "@/stores/task-bots/thread-read-store";
 import { taskSkillRowId } from "./task-artifacts-model";
+import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
 
 /** The chat a tile shows, whose row a reveal lands on; null for any other tile. */
 export function revealedChatIdOf(tab: EpicCanvasTileRef): string | null {
@@ -74,10 +75,24 @@ export function revealChatInTaskPanel(
   }
   if (isMobileViewport()) {
     if (list === null) return;
+    if (list === "agents") showEveryWorker(tabId);
     revealInDrawer(tabId, list, chatId);
     return;
   }
-  revealOnRail(tabId, railPanelForChatList(list), chatId);
+  const panelId = railPanelForChatList(list);
+  if (panelId === "chats") showEveryWorker(tabId);
+  revealOnRail(tabId, panelId, chatId);
+}
+
+/**
+ * A chat revealed in the Workers tree: the tree shows every bot with
+ * "Working" off, so the chat's row is there whichever bot or filter was
+ * picked, and stays so until the person picks again.
+ */
+function showEveryWorker(tabId: string): void {
+  const view = useChatTreeViewStore.getState();
+  view.pickBot(tabId, null);
+  view.setWorking(tabId, false);
 }
 
 function railPanelForChatList(list: TaskPanelChatList): LeftPanelId {

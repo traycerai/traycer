@@ -8,8 +8,7 @@ import {
 
 /**
  * Serves the tab's sidebar reveal request: scrolls the row into view, flashes
- * it and clears the request, after telling `onServed` which node it was. The
- * panel has already opened the row's ancestors.
+ * it and clears the request. The panel has already opened the row's ancestors.
  *
  * Only rendered rows are in the DOM. A row outside the window is scrolled to
  * first, and the next run, once the window has moved, finds it and reveals it
@@ -23,7 +22,6 @@ import {
 export function useChatTreeReveal(
   api: ChatTreeVirtualApi,
   tabId: string,
-  onServed: ((nodeId: string) => void) | null,
 ): void {
   const request = useSidebarNodeRevealRequest(tabId);
   const {
@@ -46,7 +44,6 @@ export function useChatTreeReveal(
       return;
     }
     if (revealSidebarNode(region, request.nodeId, request.nonce)) {
-      onServed?.(request.nodeId);
       clearSidebarNodeRevealRequest(tabId, request.nonce);
       return;
     }
@@ -61,6 +58,5 @@ export function useChatTreeReveal(
     indexOfNodeId,
     scrollToIndex,
     rangeVersion,
-    onServed,
   ]);
 }

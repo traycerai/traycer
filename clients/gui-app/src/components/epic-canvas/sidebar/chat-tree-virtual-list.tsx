@@ -155,11 +155,6 @@ interface ChatTreeVirtualListProps {
    * gone), so it goes at once rather than fading out where it stood.
    */
   readonly isRowGone: (row: ChatTreeRow) => boolean;
-  /**
-   * Runs as a reveal lands on its row, just before the request is cleared,
-   * with the revealed node's id; `null` for nothing to do.
-   */
-  readonly onRevealServed: ((nodeId: string) => void) | null;
 }
 
 /**
@@ -173,14 +168,7 @@ interface ChatTreeVirtualListProps {
  * drawn beside the rows; see `ChatTreeGroupRail`.
  */
 export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
-  const {
-    tabId,
-    scrollElement,
-    regionRef,
-    renderRow,
-    isRowGone,
-    onRevealServed,
-  } = props;
+  const { tabId, scrollElement, regionRef, renderRow, isRowGone } = props;
   const { model, departing, motionStamp, completeExit } =
     useChatTreeRowPresence(props.model, isRowGone, !useReducedMotion());
   const { rows, indexByKey } = model;
@@ -292,7 +280,7 @@ export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
   return (
     <ChatTreeVirtualContext.Provider value={api}>
       <VirtualRowPinContext.Provider value={pinStore}>
-        <ChatTreeListEffects tabId={tabId} onRevealServed={onRevealServed} />
+        <ChatTreeListEffects tabId={tabId} />
         <ChatTreeDragSupport tabId={tabId} />
         <ul
           ref={listRef}
@@ -339,13 +327,10 @@ export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
  * Runs everything that works on the rendered tree through the live API, in
  * this order, as its own leaf.
  */
-function ChatTreeListEffects(props: {
-  readonly tabId: string;
-  readonly onRevealServed: ((nodeId: string) => void) | null;
-}): null {
+function ChatTreeListEffects(props: { readonly tabId: string }): null {
   const api = useChatTreeVirtual();
   useChatTreeScrollAnchor(api);
-  useChatTreeReveal(api, props.tabId, props.onRevealServed);
+  useChatTreeReveal(api, props.tabId);
   useChatTreeFocusPins(api);
   return null;
 }
