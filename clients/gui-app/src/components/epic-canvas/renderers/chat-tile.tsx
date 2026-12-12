@@ -33,6 +33,8 @@ import { CourierDetailedViewToggle } from "@/components/courier/courier-detailed
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import { ChatGreetingHeader } from "@/components/task-bots/intro-conversation";
 import { useNewBotUnwritten } from "@/components/task-bots/new-bot-conversation";
+import { transcriptOpening } from "@/lib/bots-in-tasks/bot-greeting-row";
+import { markEmptyBotUngreeted } from "@/stores/task-bots/chat-greeting-store";
 import {
   CourierJudgingApprovalsContext,
   CourierOldHistoryContext,
@@ -3846,6 +3848,13 @@ function useChatTileSessionViewModel(
     useShallow(selectUserMessageIds),
   );
   const transcriptEmpty = useStore(handle.store, selectTranscriptEmpty);
+  // An added bot whose own live session loads empty never showed the fixed
+  // greeting it was recorded with, in either view: none is drawn above the
+  // first message it is later sent. A published copy only reads.
+  const loadedEmptyLive = !isCopy && state.snapshotLoaded && transcriptEmpty;
+  useEffect(() => {
+    if (loadedEmptyLive) markEmptyBotUngreeted(currentEpicId, node.id);
+  }, [currentEpicId, loadedEmptyLive, node.id]);
   const projectedQueue = useMemo(
     () =>
       queueWithoutPersistedPrompts(
@@ -6546,8 +6555,9 @@ export function ChatSessionMessagesSurface(
                     transcriptWindow={props.transcriptWindow}
                   >
                     <ChatGreetingHeader
+                      taskId={props.epicId}
                       chatId={props.node.id}
-                      hasMessages={courierHasMessages(
+                      opening={transcriptOpening(
                         props.messages,
                         props.transcriptWindow,
                       )}

@@ -1,4 +1,4 @@
-import { use, useEffect, useMemo, type ReactNode } from "react";
+import { use, useMemo, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import {
   COURIER_BOT_OUTLINE,
@@ -18,11 +18,10 @@ import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  markEmptyBotUngreeted,
-  useChatGreeting,
-} from "@/stores/task-bots/chat-greeting-store";
+import type { TranscriptOpening } from "@/lib/bots-in-tasks/bot-greeting-row";
+import { useChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import { BotMascot } from "./bot-mascot";
+import { DrawnGreetingAtContext } from "./drawn-greeting-context";
 import { FactoryBadge } from "./factory-badge";
 import {
   chooseIntroChoice,
@@ -72,35 +71,39 @@ export function NewFactoryHero(
 
 /**
  * Above chat `chatId`'s first message, the greeting this device opened it
- * with: its draft's bubble, without the choices. A chat that was not greeted
- * here, or has nothing in it yet, keeps `children`' header.
+ * with: its draft's bubble, without the choices. Drawn only for the task that
+ * recorded it, and only over a transcript known to open with an ordinary row:
+ * a chat that opens with a greeting row of its own shows that instead. Any
+ * other chat keeps `children`' header.
  */
 export function ChatGreetingHeader(props: {
+  readonly taskId: string;
   readonly chatId: string;
-  readonly hasMessages: boolean;
+  readonly opening: TranscriptOpening;
   readonly children: ReactNode;
 }): ReactNode {
   const outer = use(ChatTimelineHeaderContext);
   const recorded = useChatGreeting(props.chatId);
-  const greeting = recorded?.mode === "fixed" ? recorded : null;
-  // An added bot found empty no longer shows its fixed greeting, so none is
-  // drawn above the first message it is later sent.
-  const emptyBot = greeting?.script === "bot" && !props.hasMessages;
-  useEffect(() => {
-    if (emptyBot) markEmptyBotUngreeted(props.chatId);
-  }, [emptyBot, props.chatId]);
+  const greeting =
+    recorded?.mode === "fixed" &&
+    recorded.taskId === props.taskId &&
+    props.opening === "other"
+      ? recorded
+      : null;
   const script = greeting === null ? null : greeting.script;
   const at = greeting === null ? null : greeting.at;
   const header = useMemo(
     () =>
-      script === null || at === null || !props.hasMessages ? null : (
+      script === null || at === null ? null : (
         <ChatGreetingIntro script={INTRO_SCRIPTS[script]} at={at} />
       ),
-    [at, props.hasMessages, script],
+    [at, script],
   );
   return (
     <ChatTimelineHeaderContext value={header ?? outer}>
-      {props.children}
+      <DrawnGreetingAtContext value={at}>
+        {props.children}
+      </DrawnGreetingAtContext>
     </ChatTimelineHeaderContext>
   );
 }

@@ -102,13 +102,15 @@ export function markChatGreetingOpened(chatId: string): void {
 }
 
 /**
- * Bot `chatId` was found empty: an added bot that greeted with the fixed
- * greeting no longer shows it there, so none is drawn above its first message.
+ * Bot `chatId` of task `taskId` was found empty on its own live session: an
+ * added bot that greeted with the fixed greeting no longer shows it there, so
+ * none is drawn above its first message. Another task's chat under the same
+ * id keeps its record.
  */
-export function markEmptyBotUngreeted(chatId: string): void {
+export function markEmptyBotUngreeted(taskId: string, chatId: string): void {
   const greeting = readChatGreeting(chatId);
-  if (greeting === null || greeting.script !== "bot") return;
-  if (greeting.mode === "none") return;
+  if (greeting === null || greeting.taskId !== taskId) return;
+  if (greeting.script !== "bot" || greeting.mode === "none") return;
   useChatGreetingStore.setState((state) => ({
     byChatId: {
       ...state.byChatId,

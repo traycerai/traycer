@@ -24,7 +24,9 @@ export function CourierEmptyStart(props: {
         appearance={props.appearance}
         size="lg"
       />
-      <b className="text-ui font-bold text-foreground">{props.title}</b>
+      <b className="max-w-full min-w-0 text-ui font-bold text-foreground [overflow-wrap:anywhere]">
+        {props.title}
+      </b>
       {props.note === null ? null : (
         <p className="m-0 max-w-100 text-ui-sm text-muted-foreground">
           {props.note}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, type ReactNode } from "react";
+import { use, useCallback, useEffect, useMemo, type ReactNode } from "react";
 import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
 import {
   CourierChatIdContext,
@@ -22,7 +22,7 @@ import {
   useCourierGroupChatStore,
 } from "@/stores/courier/courier-group-chat-store";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
-import { useChatGreeting } from "@/stores/task-bots/chat-greeting-store";
+import { DrawnGreetingAtContext } from "@/components/task-bots/drawn-greeting-context";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
 
 type PullRequestsByAnchor = ReadonlyMap<string, ReadonlyArray<PrLightItem>>;
@@ -89,7 +89,8 @@ export function CourierThreadProvider(props: {
     () => pullRequestAnchors(sourceRows, rows, pullRequests, isOldMessage),
     [sourceRows, rows, pullRequests, isOldMessage],
   );
-  const greetedAt = useChatGreeting(chatId)?.at ?? null;
+  // The day of the fixed greeting drawn above the conversation, if one is.
+  const greetedAt = use(DrawnGreetingAtContext);
   const shownGroup = useCourierGroupChat(chatId);
   const viewerUserId = useAuthStore((s) => s.profile?.userId ?? null);
   // Read where a task is open; a conversation drawn outside one names no owner.
