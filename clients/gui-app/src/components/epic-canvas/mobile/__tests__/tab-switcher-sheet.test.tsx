@@ -212,7 +212,7 @@ describe("<TabSwitcherSheet />", () => {
     // ui/tabs' `after:bg-foreground` active indicator and paints a full-cover,
     // near-white box over the label on touch (coarse-pointer) devices.
     expect(touchTargetsCss).toMatch(
-      /tabs-trigger"\][^)]*\)(?::not\([^)]*\)\))?::after\s*\{[^}]*background:\s*transparent/,
+      /tabs-trigger"\][^)]*\)(?::not\([^)]*\))?::after\s*\{[^}]*background:\s*transparent/,
     );
   });
 
