@@ -191,8 +191,6 @@ function TaskPanelBody(props: {
             {[...categories.bar, ...categories.more].map((definition) => (
               <TaskPanelPanelContent
                 key={definition.id}
-                epicId={epicId}
-                tabId={tabId}
                 panelId={definition.id}
               >
                 <TeammateTaskBotsContext value={teammateBots}>
@@ -221,8 +219,6 @@ function scrollsAsList(panelId: LeftPanelId): boolean {
 }
 
 function TaskPanelPanelContent(props: {
-  readonly epicId: string;
-  readonly tabId: string;
   readonly panelId: LeftPanelId;
   readonly children: ReactNode;
 }): ReactNode {
