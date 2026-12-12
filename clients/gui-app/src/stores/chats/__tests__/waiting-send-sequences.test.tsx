@@ -1,3 +1,4 @@
+import { act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { nextHandoffTransition } from "@/lib/chats/next-handoff-transition";
 import {
@@ -45,7 +46,11 @@ describe("this device's queue echo of a send made while a turn runs", () => {
     harness.ack(sent.clientActionId, "accepted");
     expect(harness.statusOf(sent.messageId)).toBe("Sent");
 
-    harness.state().ackAcceptedAction(sent.clientActionId);
+    // The accepted record is consumed inside `act`, so the rows read next are
+    // the ones drawn after the store's update, not the last ones rendered.
+    act(() => {
+      harness.state().ackAcceptedAction(sent.clientActionId);
+    });
     expect(
       Object.hasOwn(harness.state().acceptedActions, sent.clientActionId),
     ).toBe(false);
@@ -135,8 +140,13 @@ describe("an opening the client sends itself, through the handoff's consumption"
       kind: "consume",
       clientActionId: IDS.clientActionId,
     });
-    useInitialChatHandoffStore.getState().consume(SCOPE);
-    state.ackAcceptedAction(IDS.clientActionId);
+    act(() => {
+      useInitialChatHandoffStore.getState().consume(SCOPE);
+      state.ackAcceptedAction(IDS.clientActionId);
+    });
+    expect(
+      Object.hasOwn(harness.state().acceptedActions, IDS.clientActionId),
+    ).toBe(false);
 
     expect(idsOf(harness, IDS.messageId)).toHaveLength(1);
     expect(harness.statusOf(IDS.messageId)).toBe("Sent");
