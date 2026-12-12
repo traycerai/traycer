@@ -505,7 +505,7 @@ describe("overlay cap and scroll classes", () => {
     );
   });
 
-  it("SandboxShapeSheet content carries the dialog cap and the form body carries the scroll classes", () => {
+  it("SandboxShapeSheet content carries the dialog cap and the form body carries the scroll classes", async () => {
     const harness = mountTeamPage(personalPoolSource(), {});
     render(
       <SandboxShapeSheet
@@ -532,7 +532,8 @@ describe("overlay cap and scroll classes", () => {
       />,
       { wrapper: harness.Wrapper },
     );
-    const dialog = screen.getByTestId("sandbox-shape-sheet");
+    // The harness wrapper mounts its children once its sign-in is ingested.
+    const dialog = await screen.findByTestId("sandbox-shape-sheet");
     assertCapClass(dialog, DIALOG_CAP);
     assertColumn(dialog);
     const form = requireElement(dialog.querySelector("form"), "shape form");

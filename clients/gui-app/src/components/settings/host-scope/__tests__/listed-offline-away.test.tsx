@@ -68,7 +68,10 @@ import {
   resetAwayFixture,
 } from "@/components/settings/personal/__tests__/local-pick-computer-away-support";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
-import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import {
+  teamPageSignedIn,
+  type TeamPageHarness,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
 
 afterEach(() => {
   cleanup();
@@ -106,6 +109,14 @@ function recordingAway() {
   });
   world.clients.set(AWAY_HOST_ID, away.client);
   return away;
+}
+
+async function mountReadyWindowHost(
+  handlers: Parameters<typeof mountWindowHost>[0],
+): Promise<TeamPageHarness> {
+  const harness = mountWindowHost(handlers);
+  await teamPageSignedIn();
+  return harness;
 }
 
 function withHarness(harness: TeamPageHarness) {
@@ -178,10 +189,10 @@ function pickAway() {
 }
 
 describe("A remote computer listed offline, with no lease, on a surface other than the Environment pages", () => {
-  it("the watch scope reads it unreachable and sends it no request", () => {
+  it("the watch scope reads it unreachable and sends it no request", async () => {
     listAway("offline");
     const away = recordingAway();
-    const harness = mountWindowHost(personalStatusHandler("moved"));
+    const harness = await mountReadyWindowHost(personalStatusHandler("moved"));
     useWatchHostStore.setState({
       scopedHostId: AWAY_HOST_ID,
       scopedHostName: "M",
@@ -201,7 +212,7 @@ describe("A remote computer listed offline, with no lease, on a surface other th
   it("the session import dialog says it can't reach the computer and sends it nothing", async () => {
     listAway("offline");
     const away = recordingAway();
-    const harness = mountWindowHost(personalStatusHandler("moved"));
+    const harness = await mountReadyWindowHost(personalStatusHandler("moved"));
     const Wrapper = withHarness(harness);
 
     render(
@@ -220,10 +231,10 @@ describe("A remote computer listed offline, with no lease, on a surface other th
     expect(away.messenger.calls).toEqual([]);
   });
 
-  it("a tour that defaults to the first listed computer reads it unreachable and sends it nothing", () => {
+  it("a tour that defaults to the first listed computer reads it unreachable and sends it nothing", async () => {
     listAway("offline");
     const away = recordingAway();
-    const harness = mountWindowHost(personalStatusHandler("moved"));
+    const harness = await mountReadyWindowHost(personalStatusHandler("moved"));
     // M is the only listed computer, so the tour's first-host default picks it.
     world.registry = world.registry.filter(
       (item) => item.hostId === AWAY_HOST_ID,
@@ -253,11 +264,11 @@ describe("A remote computer listed offline, with no lease, on a surface other th
 });
 
 describe("Guards: the rule leaves a connected or listed-online computer alone", () => {
-  it("a computer listed offline on a stale row, with a ready lease, still reads ready and gets a client", () => {
+  it("a computer listed offline on a stale row, with a ready lease, still reads ready and gets a client", async () => {
     listAway("offline");
     holdLeaseOnAway();
     recordingAway();
-    const harness = mountWindowHost(personalStatusHandler("moved"));
+    const harness = await mountReadyWindowHost(personalStatusHandler("moved"));
 
     const { result } = renderHook(() => useHostScopeFor(pickAway()), {
       wrapper: withHarness(harness),
@@ -272,7 +283,7 @@ describe("Guards: the rule leaves a connected or listed-online computer alone", 
     listAway("offline");
     const away = recordingAway();
     const authority = mountAuthorityWithoutLeaseOnAway();
-    const harness = mountWindowHost(personalStatusHandler("moved"));
+    const harness = await mountReadyWindowHost(personalStatusHandler("moved"));
 
     const { result } = renderHook(() => useHostScopeFor(pickAway()), {
       wrapper: withHarness(harness),
@@ -295,10 +306,10 @@ describe("Guards: the rule leaves a connected or listed-online computer alone", 
     ]);
   });
 
-  it("a computer listed online reads ready and gets a client", () => {
+  it("a computer listed online reads ready and gets a client", async () => {
     listAway("connectable");
     recordingAway();
-    const harness = mountWindowHost(personalStatusHandler("moved"));
+    const harness = await mountReadyWindowHost(personalStatusHandler("moved"));
 
     const { result } = renderHook(() => useHostScopeFor(pickAway()), {
       wrapper: withHarness(harness),

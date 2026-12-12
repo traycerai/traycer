@@ -10,7 +10,9 @@ import {
   type ConnectorInstallListResponse,
   type ConnectorInstallProvidersResponse,
   type ConnectorServiceActionSnapshot,
+  type ConnectorServiceDisconnectResponse,
   type EnvironmentConnectorsResponse,
+  type SentryConnectorInstallStartResponse,
 } from "@traycer/protocol/environment/connector-installs";
 import {
   EnvironmentCloudError,
@@ -18,6 +20,7 @@ import {
   errorBodyCode,
   parseSettings,
   sendSettings,
+  type EnvironmentAnswer,
   type EnvironmentCloud,
 } from "./environment-cloud";
 
@@ -60,13 +63,12 @@ export async function listConfigurationConnectors(
   return response;
 }
 
-/** Slack or Sentry start. The landed answer is the https page to open. */
-export async function startConfigurationConnectorInstall(
+async function postInstallStart(
   cloud: EnvironmentCloud,
   environmentId: string,
   provider: "slack" | "sentry",
   actionSnapshot: ConnectorServiceActionSnapshot,
-): Promise<{ readonly url: string }> {
+): Promise<EnvironmentAnswer> {
   const body = connectorInstallStartBodySchema.safeParse({ actionSnapshot });
   if (!body.success) {
     throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
@@ -89,11 +91,31 @@ export async function startConfigurationConnectorInstall(
   ) {
     throw new EnvironmentCloudError("invalid", CONNECT_FAILED);
   }
+  return answer;
+}
+
+/** Slack start. The answer is the https page to open. */
+export async function startConfigurationConnectorInstall(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  provider: "slack",
+  actionSnapshot: ConnectorServiceActionSnapshot,
+): Promise<{ readonly url: string }> {
   return parseSettings(
-    answer,
-    provider === "slack"
-      ? slackConnectorInstallStartResponseReaderSchema
-      : sentryConnectorInstallStartResponseReaderSchema,
+    await postInstallStart(cloud, environmentId, provider, actionSnapshot),
+    slackConnectorInstallStartResponseReaderSchema,
+  );
+}
+
+/** Sentry start: the consent page to open, or already connected with nothing to open. */
+export async function startSentryConnectorInstall(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  actionSnapshot: ConnectorServiceActionSnapshot,
+): Promise<SentryConnectorInstallStartResponse> {
+  return parseSettings(
+    await postInstallStart(cloud, environmentId, "sentry", actionSnapshot),
+    sentryConnectorInstallStartResponseReaderSchema,
   );
 }
 
@@ -106,7 +128,7 @@ export async function disconnectConfigurationConnectorService(
   environmentId: string,
   catalogueId: "slack" | "sentry" | "github",
   actionSnapshot: ConnectorServiceActionSnapshot,
-): Promise<void> {
+): Promise<ConnectorServiceDisconnectResponse> {
   const body = connectorServiceDisconnectBodySchema.safeParse({
     actionSnapshot,
   });
@@ -131,7 +153,7 @@ export async function disconnectConfigurationConnectorService(
   ) {
     throw new EnvironmentCloudError("invalid", DISCONNECT_FAILED);
   }
-  parseSettings(answer, connectorServiceDisconnectResponseReaderSchema);
+  return parseSettings(answer, connectorServiceDisconnectResponseReaderSchema);
 }
 
 /** Direct installs are scoped to the environment and do not change the MCP list. */

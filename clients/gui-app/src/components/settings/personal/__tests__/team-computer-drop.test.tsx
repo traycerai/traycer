@@ -71,6 +71,7 @@ import type { ReactNode } from "react";
 import {
   answerTeamHostList,
   authnAnswer,
+  teamPageSignedIn,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
@@ -673,6 +674,7 @@ describe("A computer chosen inside a team: when the Host page drops it", () => {
       const live = spec.start === "live";
       const seeded = spec.before !== "none" || spec.inflight;
       const { harness, build } = mountHostPage(true);
+      await teamPageSignedIn();
       const win: PageWindow = { harness, build, id: browserTabId() };
       if (seeded) keepAnswersFresh(win);
       if (!live) saveRestorableChoice(win.id);

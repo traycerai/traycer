@@ -1,7 +1,9 @@
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
   disconnectConfigurationConnectorService,
+  listConfigurationConnectors,
   startConfigurationConnectorInstall,
+  startSentryConnectorInstall,
 } from "@traycer-clients/shared/environment/configuration-connectors";
 import type { ConnectorServiceActionSnapshot } from "@traycer/protocol/environment/connector-installs";
 import {
@@ -9,7 +11,10 @@ import {
   type EnvironmentCloud,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
+import {
+  connectorServiceConnected,
+  connectorServicesScopeKey,
+} from "@/hooks/environment/use-connector-services";
 import {
   onPressedSignIn,
   useCloudSavePress,
@@ -78,9 +83,59 @@ export async function invalidateBotConnectorSettings(
   await queries.invalidateQueries({ queryKey: BOT_CONNECTOR_SETTINGS });
 }
 
+/**
+ * A browser return counts only when that catalogue's row now reads connected
+ * on the same sign-in. Opening the page alone is not a connect.
+ */
+export async function returnedServiceConnected(
+  cloud: EnvironmentCloud,
+  environmentId: string,
+  catalogueId: string,
+  current: () => boolean,
+): Promise<boolean> {
+  if (!current() || !cloud.onOriginSignIn()) return false;
+  let listed;
+  try {
+    listed = await listConfigurationConnectors(cloud, environmentId);
+  } catch {
+    return false;
+  }
+  if (!current() || !cloud.onOriginSignIn()) return false;
+  const row = listed.connectors.find(
+    (item) => item.catalogueId === catalogueId,
+  );
+  return row !== undefined && connectorServiceConnected(row);
+}
+
+/** `sentryUninstallUrl`: the server-built Sentry page a successful Sentry Disconnect may carry. */
 type DirectConnectorResult =
   | { readonly url: string }
-  | { readonly kind: "disconnected" };
+  | { readonly kind: "connected" }
+  | {
+      readonly kind: "disconnected";
+      readonly sentryUninstallUrl: string | null;
+    };
+
+async function directStartUrl(
+  cloud: EnvironmentCloud,
+  action: { readonly environmentId: string; readonly provider: DirectStartProvider; readonly actionSnapshot: ConnectorServiceActionSnapshot },
+): Promise<string | null> {
+  if (action.provider === "slack") {
+    const answer = await startConfigurationConnectorInstall(
+      cloud,
+      action.environmentId,
+      action.provider,
+      action.actionSnapshot,
+    );
+    return answer.url;
+  }
+  const answer = await startSentryConnectorInstall(
+    cloud,
+    action.environmentId,
+    action.actionSnapshot,
+  );
+  return answer.kind === "authorization_required" ? answer.url : null;
+}
 
 async function runDirectConnectorAction(
   cloud: EnvironmentCloud,
@@ -93,7 +148,7 @@ async function runDirectConnectorAction(
     throw new EnvironmentCloudError("no_response", failed);
   }
   if (action.kind === "disconnect") {
-    await disconnectConfigurationConnectorService(
+    const answer = await disconnectConfigurationConnectorService(
       cloud,
       action.environmentId,
       action.catalogueId,
@@ -102,19 +157,21 @@ async function runDirectConnectorAction(
     if (!current()) {
       throw new EnvironmentCloudError("no_response", failed);
     }
-    return { kind: "disconnected" };
+    return {
+      kind: "disconnected",
+      sentryUninstallUrl:
+        action.catalogueId === "sentry"
+          ? (answer.sentryUninstallUrl ?? null)
+          : null,
+    };
   }
-  const answer = await startConfigurationConnectorInstall(
-    cloud,
-    action.environmentId,
-    action.provider,
-    action.actionSnapshot,
-  );
+  const url = await directStartUrl(cloud, action);
   if (!current()) {
     throw new EnvironmentCloudError("no_response", failed);
   }
-  await openLink(answer.url, "auth", null);
-  return answer;
+  if (url === null) return { kind: "connected" };
+  await openLink(url, "auth", null);
+  return { url };
 }
 
 /** Start Slack or Sentry, or remove one service's owned parts, on the sign-in that pressed it. */

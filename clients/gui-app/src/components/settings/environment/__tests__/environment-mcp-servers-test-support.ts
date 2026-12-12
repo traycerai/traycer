@@ -40,7 +40,8 @@ const openConnectorAuthorization = vi.hoisted(() => vi.fn());
 const connectorHandOver = vi.hoisted(() =>
   vi.fn((_environmentId: string) => Promise.resolve()),
 );
-const connectorViewer = vi.hoisted(() => ({ id: "user-me" }));
+// The viewer the team harness signs in as (`TEAM_TEST_VIEWER`).
+const connectorViewer = vi.hoisted(() => ({ id: "team-test-user" }));
 
 // The tool-read spinner is decorative (`aria-hidden`), so it gets a test id here.
 vi.mock("@/components/ui/agent-spinning-dots", async (importOriginal) => ({

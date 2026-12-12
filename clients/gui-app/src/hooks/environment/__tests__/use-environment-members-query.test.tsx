@@ -23,6 +23,7 @@ import {
   mountTeamPage,
   poolSource,
   resetTeamPageHarness,
+  teamPageSignedIn,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
@@ -102,21 +103,21 @@ interface Roster {
 
 type ObserveMembers = (environmentId: string, gate: boolean) => MemberResolver;
 
-function mountMembers(
+async function mountMembers(
   roster: Roster,
   enabled: boolean,
   /** Pages already in the cache when the hook mounts, by cursor. */
   warm: ReadonlyMap<string | null, EnvironmentMembersResponseV12>,
-): MountedMembers {
+): Promise<MountedMembers> {
   return mountObservedMembers(useEnvironmentMembers, roster, enabled, warm);
 }
 
 /** The cache-only read: `readable` is its gate, and it never asks. */
-function mountLoadedMembers(
+async function mountLoadedMembers(
   roster: Roster,
   readable: boolean,
   warm: ReadonlyMap<string | null, EnvironmentMembersResponseV12>,
-): MountedMembers {
+): Promise<MountedMembers> {
   return mountObservedMembers(
     useLoadedEnvironmentMembers,
     roster,
@@ -150,12 +151,12 @@ function cursorOf(queryKey: unknown): string | null | undefined {
   return match === null ? undefined : (match.at(1) ?? null);
 }
 
-function mountObservedMembers(
+async function mountObservedMembers(
   observe: ObserveMembers,
   roster: Roster,
   enabled: boolean,
   warm: ReadonlyMap<string | null, EnvironmentMembersResponseV12>,
-): MountedMembers {
+): Promise<MountedMembers> {
   const harness = mountTeamPage(poolSource("viewer"), {
     "environment.list": () => ({
       environments: [
@@ -177,6 +178,7 @@ function mountObservedMembers(
       return page(roster.ids, null);
     },
   });
+  await teamPageSignedIn();
   const queryClient = harness.queryClient;
   queryClient.setDefaultOptions({
     queries: { queryKeyHashFn: hashAppQueryKey, retry: false },
@@ -259,7 +261,7 @@ function rosterOf(ids: readonly string[]): Roster {
 describe("useEnvironmentMembers", () => {
   it("asks for the next page once the first names its cursor and resolves members from both", async () => {
     const ids = userIds(PAGE_SIZE + 1);
-    const mounted = mountMembers(rosterOf(ids), true, new Map());
+    const mounted = await mountMembers(rosterOf(ids), true, new Map());
 
     await waitFor(() => {
       expect(mounted.resolver()(ids[0])?.displayName).toBe(`Name of ${ids[0]}`);
@@ -270,8 +272,8 @@ describe("useEnvironmentMembers", () => {
     expect(mounted.cursorsAsked()).toEqual([null, ids[PAGE_SIZE - 1]]);
   });
 
-  it("sends no request while disabled and resolves nobody", () => {
-    const mounted = mountMembers(rosterOf(userIds(1)), false, new Map());
+  it("sends no request while disabled and resolves nobody", async () => {
+    const mounted = await mountMembers(rosterOf(userIds(1)), false, new Map());
 
     // The hook holds its first page's query, parked: disabled, never fetched.
     expect(mounted.pageQueries()).toEqual([
@@ -282,7 +284,7 @@ describe("useEnvironmentMembers", () => {
   });
 
   it("resolves nobody when a page is refused, without throwing from the hook", async () => {
-    const mounted = mountMembers(
+    const mounted = await mountMembers(
       { ids: userIds(1), refused: true },
       true,
       new Map(),
@@ -301,7 +303,7 @@ describe("useEnvironmentMembers", () => {
   });
 
   it("names nobody once the gate shuts, though the list answered before", async () => {
-    const mounted = mountMembers(rosterOf(userIds(1)), true, new Map());
+    const mounted = await mountMembers(rosterOf(userIds(1)), true, new Map());
     await waitFor(() => {
       expect(mounted.resolver()(userIdOf(0))?.displayName).toBe(
         `Name of ${userIdOf(0)}`,
@@ -316,7 +318,7 @@ describe("useEnvironmentMembers", () => {
   it("follows the cursor a refetched first page names now, not the one it named before", async () => {
     const ids = userIds(PAGE_SIZE + 1);
     const roster = rosterOf(ids);
-    const mounted = mountMembers(roster, true, new Map());
+    const mounted = await mountMembers(roster, true, new Map());
     await waitFor(() => {
       expect(mounted.resolver()(ids[PAGE_SIZE])?.displayName).toBe(
         `Name of ${ids[PAGE_SIZE]}`,
@@ -343,12 +345,12 @@ describe("useEnvironmentMembers", () => {
     ]);
   });
 
-  it("names nobody from a warm cache while the gate is shut", () => {
+  it("names nobody from a warm cache while the gate is shut", async () => {
     const warm = new Map<string | null, EnvironmentMembersResponseV12>([
       [null, page(userIds(1), null)],
     ]);
 
-    const mounted = mountMembers(rosterOf(userIds(1)), false, warm);
+    const mounted = await mountMembers(rosterOf(userIds(1)), false, warm);
 
     expect(mounted.resolver()(userIdOf(0))).toBeNull();
     expect(mounted.cursorsAsked()).toEqual([]);
@@ -357,7 +359,7 @@ describe("useEnvironmentMembers", () => {
   it("drops the members of a tail an earlier page no longer names", async () => {
     const ids = userIds(PAGE_SIZE + 1);
     const roster = rosterOf(ids);
-    const mounted = mountMembers(roster, true, new Map());
+    const mounted = await mountMembers(roster, true, new Map());
     await waitFor(() => {
       expect(mounted.resolver()(ids[PAGE_SIZE])?.displayName).toBe(
         `Name of ${ids[PAGE_SIZE]}`,
@@ -374,10 +376,10 @@ describe("useEnvironmentMembers", () => {
     expect(mounted.resolver()(ids[0])?.displayName).toBe(`Name of ${ids[0]}`);
   });
 
-  it("follows a warm cache of more pages than React allows re-renders in one go", () => {
+  it("follows a warm cache of more pages than React allows re-renders in one go", async () => {
     const warm = fortyPages();
 
-    const mounted = mountMembers(rosterOf(FORTY_PAGE_ROSTER), true, warm);
+    const mounted = await mountMembers(rosterOf(FORTY_PAGE_ROSTER), true, warm);
 
     // Every cached page is followed on mount, without the re-render limit.
     expect(mounted.resolver()(LAST_FORTY_USER_ID)?.displayName).toBe(
@@ -390,7 +392,7 @@ describe("useEnvironmentMembers", () => {
     const tail = fortyPages();
     const terminalFirst = new Map(tail);
     terminalFirst.set(null, page(FORTY_PAGE_ROSTER.slice(0, PAGE_SIZE), null));
-    const mounted = mountMembers(
+    const mounted = await mountMembers(
       rosterOf(FORTY_PAGE_ROSTER),
       true,
       terminalFirst,
@@ -413,7 +415,7 @@ describe("useEnvironmentMembers", () => {
   it("follows a cached suffix a re-routed first page leads back to, in one go", async () => {
     const pages = fortyPages();
     const roster = rosterOf(FORTY_PAGE_ROSTER);
-    const mounted = mountMembers(roster, true, pages);
+    const mounted = await mountMembers(roster, true, pages);
     expect(mounted.resolver()(LAST_FORTY_USER_ID)?.displayName).toBe(
       `Name of ${LAST_FORTY_USER_ID}`,
     );
@@ -449,7 +451,11 @@ describe("useEnvironmentMembers", () => {
 
   it("follows pages that land in the cache after it mounted, in one go", async () => {
     const pages = fortyPages();
-    const mounted = mountMembers(rosterOf(FORTY_PAGE_ROSTER), true, new Map());
+    const mounted = await mountMembers(
+      rosterOf(FORTY_PAGE_ROSTER),
+      true,
+      new Map(),
+    );
 
     // Every page lands at once, after the cache was first read.
     await mounted.publish(pages);
@@ -464,7 +470,7 @@ describe("useEnvironmentMembers", () => {
 
   it("does not ask again for a cursor a later page repeats", async () => {
     const ids = userIds(PAGE_SIZE + 1);
-    const mounted = mountMembers(rosterOf(ids), true, new Map());
+    const mounted = await mountMembers(rosterOf(ids), true, new Map());
     await waitFor(() => {
       expect(mounted.resolver()(ids[PAGE_SIZE])?.displayName).toBe(
         `Name of ${ids[PAGE_SIZE]}`,
@@ -498,7 +504,7 @@ describe("useLoadedEnvironmentMembers", () => {
   const NO_ROSTER: Roster = { ids: [], refused: true };
 
   it("resolves members from every page of a warm cache without a request", async () => {
-    const mounted = mountLoadedMembers(NO_ROSTER, true, THREE_PAGES);
+    const mounted = await mountLoadedMembers(NO_ROSTER, true, THREE_PAGES);
 
     await waitFor(() => {
       expect(mounted.resolver()(LAST_USER_ID)?.displayName).toBe(
@@ -514,8 +520,8 @@ describe("useLoadedEnvironmentMembers", () => {
     ).toBe(true);
   });
 
-  it("resolves nobody from a cold cache and asks for nothing", () => {
-    const mounted = mountLoadedMembers(NO_ROSTER, true, new Map());
+  it("resolves nobody from a cold cache and asks for nothing", async () => {
+    const mounted = await mountLoadedMembers(NO_ROSTER, true, new Map());
 
     expect(mounted.resolver()(FIRST_USER_ID)).toBeNull();
     expect(mounted.pageQueries()).toEqual([
@@ -525,7 +531,7 @@ describe("useLoadedEnvironmentMembers", () => {
   });
 
   it("resolves members from pages another reader publishes later", async () => {
-    const mounted = mountLoadedMembers(NO_ROSTER, true, new Map());
+    const mounted = await mountLoadedMembers(NO_ROSTER, true, new Map());
 
     await mounted.publish(THREE_PAGES);
 
@@ -537,8 +543,8 @@ describe("useLoadedEnvironmentMembers", () => {
     expect(mounted.cursorsAsked()).toEqual([]);
   });
 
-  it("resolves nobody while the caller's verdict is withheld, whatever the cache holds", () => {
-    const mounted = mountLoadedMembers(NO_ROSTER, false, THREE_PAGES);
+  it("resolves nobody while the caller's verdict is withheld, whatever the cache holds", async () => {
+    const mounted = await mountLoadedMembers(NO_ROSTER, false, THREE_PAGES);
 
     expect(mounted.resolver()(FIRST_USER_ID)).toBeNull();
     expect(mounted.cursorsAsked()).toEqual([]);

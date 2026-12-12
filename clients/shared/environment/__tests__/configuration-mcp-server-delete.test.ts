@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
+  connectConfigurationMcpServer,
+  createConfigurationOAuthMcpServer,
   deleteConfigurationMcpServer,
+  disconnectConfigurationMcpServer,
   putConfigurationMcpServer,
 } from "../configuration-settings";
+import type { EnvironmentConfigurationMcpServerPutRequestV11 } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
   createEnvironmentCloud,
   MCP_SERVER_BODY,
@@ -35,6 +39,21 @@ function expectServerRowDelete(fetchMock: Mock<typeof fetch>): void {
     "application/json",
   );
   expect(init?.body).toBe("{}");
+}
+
+const RELEASED_CREATE_BODY =
+  '{"name":"docs","transport":"http","url":"https://docs.example.test/mcp","command":null,"args":[],"env":[],"toolToggles":{},"pat":null,"customHeaders":null}';
+
+function sentBody(
+  fetchMock: Mock<typeof fetch>,
+  method: string,
+  url: string,
+): BodyInit | null | undefined {
+  const call = fetchMock.mock.calls.find(
+    ([input, init]) => String(input) === url && init?.method === method,
+  );
+  expect(call).toBeDefined();
+  return call?.[1]?.body;
 }
 
 afterEach(() => {
@@ -84,6 +103,9 @@ describe("an MCP server row's DELETE", () => {
       reason: "name_taken",
       serverId: null,
     });
+    expect(sentBody(fetchMock, "POST", `${ENVIRONMENT_URL}/mcp-servers`)).toBe(
+      RELEASED_CREATE_BODY,
+    );
     expectServerRowDelete(fetchMock);
   });
 
@@ -114,5 +136,204 @@ describe("an MCP server row's DELETE", () => {
       catalogueId: "github",
       actionSnapshot,
     });
+  });
+});
+
+describe("a write without a rendered snapshot", () => {
+  const actionSnapshot = {
+    tools: {
+      serverId: MCP_SERVER_BODY.server.id,
+      updatedAt: "2026-12-12T00:00:00.000Z",
+    },
+    install: null,
+  };
+  const HELD_ITEM = {
+    kind: "mcp_server",
+    key: MCP_SERVER_BODY.server.name,
+    os: null,
+    value: {
+      mcpServerId: MCP_SERVER_BODY.server.id,
+      toolToggles: { claude: { search: true } },
+    },
+    revision: 3,
+    updatedAt: 1,
+    writtenBy: { source: "user", hostId: null, hostName: null },
+  };
+
+  function jsonFetch(body: unknown): Mock<typeof fetch> {
+    const fetchMock = vi.fn<typeof fetch>(async () => Response.json(body));
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  /** authn holding `items` as `mcp_server` items; every write succeeds. */
+  function itemsFetch(items: readonly unknown[]): Mock<typeof fetch> {
+    const fetchMock = vi.fn<typeof fetch>(async (_input, init) =>
+      init?.method === "GET"
+        ? Response.json({ items })
+        : Response.json(MCP_SERVER_BODY),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  function putRequest(
+    serverId: string | null,
+    credential: EnvironmentConfigurationMcpServerPutRequestV11["credential"],
+  ): EnvironmentConfigurationMcpServerPutRequestV11 {
+    return {
+      environmentId: ENVIRONMENT_ID,
+      serverId,
+      name: MCP_SERVER_BODY.server.name,
+      transport: "http",
+      url: MCP_SERVER_BODY.server.url,
+      command: null,
+      args: [],
+      env: [],
+      toolToggles: { claude: { search: true } },
+      offFor: [],
+      credential,
+    };
+  }
+
+  it("sends the released OAuth create body with the catalogue alone", async () => {
+    const fetchMock = jsonFetch(MCP_SERVER_BODY);
+
+    await createConfigurationOAuthMcpServer(
+      createEnvironmentCloud("bearer"),
+      ENVIRONMENT_ID,
+      "docs",
+      "https://docs.example.test/mcp",
+      "linear",
+      null,
+    );
+
+    expect(sentBody(fetchMock, "POST", `${ENVIRONMENT_URL}/mcp-servers`)).toBe(
+      '{"name":"docs","transport":"http","url":"https://docs.example.test/mcp","command":null,"args":[],"env":[],"toolToggles":{},"pat":null,"customHeaders":null,"oauth":true,"catalogueId":"linear"}',
+    );
+  });
+
+  it("sends the released create body when a new server has no fence", async () => {
+    const fetchMock = itemsFetch([]);
+
+    await putConfigurationMcpServer(
+      createEnvironmentCloud("bearer"),
+      { ...putRequest(null, { kind: "none" }), toolToggles: {} },
+      null,
+      null,
+    );
+
+    expect(sentBody(fetchMock, "POST", `${ENVIRONMENT_URL}/mcp-servers`)).toBe(
+      RELEASED_CREATE_BODY,
+    );
+  });
+
+  it("sends the released edit body when the server holds no item", async () => {
+    const fetchMock = itemsFetch([]);
+
+    await putConfigurationMcpServer(
+      createEnvironmentCloud("bearer"),
+      putRequest(MCP_SERVER_BODY.server.id, { kind: "unchanged" }),
+      null,
+      null,
+    );
+
+    expect(sentBody(fetchMock, "PATCH", SERVER_URL)).toBe(
+      '{"name":"docs","transport":"http","url":"https://docs.example.test/mcp","command":null,"args":[],"env":[]}',
+    );
+  });
+
+  it("sends the released edit body when the server holds an item", async () => {
+    const fetchMock = itemsFetch([HELD_ITEM]);
+
+    await putConfigurationMcpServer(
+      createEnvironmentCloud("bearer"),
+      putRequest(MCP_SERVER_BODY.server.id, { kind: "unchanged" }),
+      HELD_ITEM.revision,
+      null,
+    );
+
+    expect(sentBody(fetchMock, "PATCH", SERVER_URL)).toBe(
+      '{"name":"docs","transport":"http","url":"https://docs.example.test/mcp","command":null,"args":[],"env":[],"toolToggles":{"claude":{"search":true}},"item":{"key":"docs","value":{"mcpServerId":"server-1","toolToggles":{"claude":{"search":true}}},"revision":3,"retire":null}}',
+    );
+  });
+
+  it("sends the released token body when a pat is saved without a fence", async () => {
+    const fetchMock = itemsFetch([]);
+
+    await putConfigurationMcpServer(
+      createEnvironmentCloud("bearer"),
+      putRequest(MCP_SERVER_BODY.server.id, { kind: "pat", pat: "ghp_token" }),
+      null,
+      null,
+    );
+
+    expect(sentBody(fetchMock, "PATCH", SERVER_URL)).toBe(
+      '{"name":"docs","transport":"http","url":"https://docs.example.test/mcp","command":null,"args":[],"env":[],"pat":"ghp_token","customHeaders":null}',
+    );
+  });
+
+  it("sends an empty JSON object when connect has no snapshot", async () => {
+    const fetchMock = jsonFetch({
+      server: MCP_SERVER_BODY.server,
+      authorizationUrl: null,
+    });
+
+    await connectConfigurationMcpServer(
+      createEnvironmentCloud("bearer"),
+      ENVIRONMENT_ID,
+      MCP_SERVER_BODY.server.id,
+      null,
+    );
+
+    expect(sentBody(fetchMock, "POST", `${SERVER_URL}/connect`)).toBe("{}");
+  });
+
+  it("sends the rendered snapshot when connect has one", async () => {
+    const fetchMock = jsonFetch({
+      server: MCP_SERVER_BODY.server,
+      authorizationUrl: null,
+    });
+
+    await connectConfigurationMcpServer(
+      createEnvironmentCloud("bearer"),
+      ENVIRONMENT_ID,
+      MCP_SERVER_BODY.server.id,
+      { catalogueId: "linear", actionSnapshot },
+    );
+
+    expect(
+      JSON.parse(String(sentBody(fetchMock, "POST", `${SERVER_URL}/connect`))),
+    ).toEqual({ catalogueId: "linear", actionSnapshot });
+  });
+
+  it("sends an empty JSON object when disconnect has no snapshot", async () => {
+    const fetchMock = jsonFetch(MCP_SERVER_BODY);
+
+    await disconnectConfigurationMcpServer(
+      createEnvironmentCloud("bearer"),
+      ENVIRONMENT_ID,
+      MCP_SERVER_BODY.server.id,
+      null,
+    );
+
+    expect(sentBody(fetchMock, "POST", `${SERVER_URL}/disconnect`)).toBe("{}");
+  });
+
+  it("sends the rendered snapshot when disconnect has one", async () => {
+    const fetchMock = jsonFetch(MCP_SERVER_BODY);
+
+    await disconnectConfigurationMcpServer(
+      createEnvironmentCloud("bearer"),
+      ENVIRONMENT_ID,
+      MCP_SERVER_BODY.server.id,
+      { catalogueId: "linear", actionSnapshot },
+    );
+
+    expect(
+      JSON.parse(
+        String(sentBody(fetchMock, "POST", `${SERVER_URL}/disconnect`)),
+      ),
+    ).toEqual({ catalogueId: "linear", actionSnapshot });
   });
 });

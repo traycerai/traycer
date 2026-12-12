@@ -29,6 +29,7 @@ import {
   requireTeamHostClient,
   requireViewingHostClient,
   resetTeamPageHarness,
+  TEAM_TEST_VIEWER,
 } from "./team-configuration-test-support";
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -44,7 +45,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
   >()),
-  useCloudChatViewerId: () => "user-me",
+  useCloudChatViewerId: () => TEAM_TEST_VIEWER,
 }));
 // The viewing host is a second host, so a request's recorded host says which
 // client sent it.

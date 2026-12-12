@@ -870,50 +870,6 @@ describe("useConnectorServices", () => {
     },
   );
 
-  it("does not retire either client when the press supplies no capture", async () => {
-    route = () => jsonResponse(200, connectorResponse("slack"));
-    const { result } = renderHook(() => useConnectorServices(ENVIRONMENT_ID), {
-      wrapper,
-    });
-    await waitFor(() => expect(result.current.data).toBeDefined());
-    const other = createQueryClient();
-    const otherKey = ["environment", "connector-services", "other"] as const;
-    const otherRow = connectorResponse("github");
-    other.setQueryData(otherKey, otherRow);
-    const unbind = bindUnifiedConnectorConnectRuntime(() => ({
-      cloud: () => ({
-        authnBaseUrl: "https://authn.example.test",
-        bearer: { kind: "cloud", getBearerToken: () => "steady" },
-        onOriginSignIn: () => true,
-        transport: () =>
-          Promise.resolve({
-            status: 404,
-            text: JSON.stringify({ code: "environment_not_found" }),
-          }),
-      }),
-      openLink: () => Promise.resolve(),
-      signInUrl: null,
-      teamHandle: () => null,
-      stillCurrent: () => true,
-      invalidate: () => undefined,
-      invalidateBotConnectorSettings: () => undefined,
-    }));
-    try {
-      await expect(
-        connectUnifiedConnectorService({
-          environmentId: ENVIRONMENT_ID,
-          catalogueId: "slack",
-          current: () => true,
-        }),
-      ).rejects.toMatchObject({ kind: "not_readable" });
-      expect(result.current.accessRefused).toBe(false);
-      expect(result.current.data).toBeDefined();
-      expect(other.getQueryData(otherKey)).toEqual(otherRow);
-    } finally {
-      unbind();
-    }
-  });
-
   it("does not publish a refusal after the sign-in era moves", async () => {
     route = (url, method) =>
       url.pathname === CONNECTOR_PATH && method === "GET"

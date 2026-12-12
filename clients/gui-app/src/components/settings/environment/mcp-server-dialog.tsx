@@ -72,7 +72,8 @@ export function McpServerDialog(props: {
   readonly displayName?: string;
   readonly tokenOnly?: boolean;
   readonly enableAfterSave?: boolean;
-  readonly fence: RenderedMcpServerFence | null;
+  /** "pending": the read on screen predates this server, so Save waits for a fresh render. */
+  readonly fence: RenderedMcpServerFence | "pending" | null;
   readonly onSaved?: (enableOutcome: McpServerEnableOutcome) => void;
   readonly onClose: () => void;
 }): ReactNode {
@@ -117,6 +118,7 @@ export function McpServerDialog(props: {
   const submit = (): void => {
     if (
       source.kind !== "pool" ||
+      props.fence === "pending" ||
       credential === null ||
       !validToken ||
       !validSelection
@@ -195,6 +197,7 @@ export function McpServerDialog(props: {
               !mcpServerReady(form, credential) ||
               !validToken ||
               !validSelection ||
+              props.fence === "pending" ||
               put.isPending
             }
             onClick={submit}

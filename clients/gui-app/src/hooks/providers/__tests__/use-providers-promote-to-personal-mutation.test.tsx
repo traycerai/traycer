@@ -29,6 +29,7 @@ import {
   requireViewingHostClient,
   resetTeamPageHarness,
   teamHostBoundary,
+  teamPageSignedIn,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 
 const cloudHarness = vi.hoisted(() => ({
@@ -147,7 +148,7 @@ function installListRead(queryClient: QueryClient): () => boolean {
     false;
 }
 
-function runPromote(args: {
+async function runPromote(args: {
   readonly handlers: MockHandlerMap<HostRpcRegistry>;
   readonly cloud: EnvironmentCloudSource | null;
   readonly entryKind?: "mcp" | "skills";
@@ -158,6 +159,7 @@ function runPromote(args: {
     "providers.nativeMutate": { major: 1, minor: 5 },
   });
   const host = mountTeamPage(poolSource("editor"), args.handlers);
+  await teamPageSignedIn();
   const rendered = renderHook(() => useProvidersPromoteToPersonal("Acme"), {
     wrapper: host.Wrapper,
   });
@@ -169,7 +171,7 @@ function runPromote(args: {
     name: "scratch",
     expectedEnvironmentId: "env-a",
   };
-  return Promise.resolve({ host, rendered, input });
+  return { host, rendered, input };
 }
 
 afterEach(() => {

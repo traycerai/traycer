@@ -59,6 +59,7 @@ import {
   mountTeamPage,
   poolSource,
   resetTeamPageHarness,
+  teamPageSignedIn,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import {
   GIVE_ATTEMPT_ID,
@@ -308,6 +309,12 @@ export function mountSection(
     ...options.handlers,
   };
   const teamPage = mountTeamPage(poolSource("editor"), handlers);
+  // The harness ingests its sign-in after publishing these teams, and the
+  // ingested user names none; the section needs the team it was mounted with.
+  const mountedTeams = useAuthStore.getState().shareableTeams;
+  void teamPageSignedIn().then(() => {
+    useAuthStore.setState({ shareableTeams: mountedTeams });
+  });
   mocks.auth.listEnvironments.mockImplementation(() =>
     teamPage.auth.listEnvironments(),
   );

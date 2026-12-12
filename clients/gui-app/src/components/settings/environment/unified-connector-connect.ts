@@ -1,12 +1,13 @@
-import type { Query, QueryClient } from "@tanstack/react-query";
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
 import type {
+  ConnectorServiceActionSnapshot,
   EnvironmentConnectorSummary,
   EnvironmentConnectorsResponse,
 } from "@traycer/protocol/environment/connector-installs";
 import {
   listConfigurationConnectors,
   startConfigurationConnectorInstall,
+  startSentryConnectorInstall,
 } from "@traycer-clients/shared/environment/configuration-connectors";
 import {
   connectConfigurationMcpServer,
@@ -18,33 +19,19 @@ import {
   EnvironmentCloudError,
   type EnvironmentCloud,
 } from "@traycer-clients/shared/environment/environment-cloud";
+import type {
+  UnifiedConnectorConnectCapture,
+  UnifiedConnectorConnectInput,
+} from "@/components/chat/segments/connector-proposal-connect";
 import {
   connectorServiceConnected,
   retireConnectorServicesRead,
-  type ConnectorServicesAnswerScope,
-  type ConnectorServicesAuth,
 } from "@/hooks/environment/use-connector-services";
 import { teamGithubDashboardUrl } from "@/lib/sandboxes/secrets-dashboard";
 
 const REFUSED = "Couldn't connect. Try again.";
 
 export type OwnedCatalogueId = "slack" | "sentry" | "github";
-
-/** The rendered answer a caller already holds. The action never searches for one. */
-export interface UnifiedConnectorConnectCapture {
-  readonly client: QueryClient;
-  readonly auth: ConnectorServicesAuth;
-  readonly answer: ConnectorServicesAnswerScope;
-  readonly query: Query;
-}
-
-/** What the card captured. `current` is that rendered answer, not a fresh sample. */
-export interface UnifiedConnectorConnectInput {
-  readonly environmentId: string;
-  readonly catalogueId: string;
-  readonly current: () => boolean;
-  readonly captured?: UnifiedConnectorConnectCapture | null;
-}
 
 export type UnifiedConnectStep =
   | { readonly kind: "done" }
@@ -54,7 +41,7 @@ export type UnifiedConnectStep =
   | {
       readonly kind: "tools";
       readonly serverId: string | null;
-      readonly next: "sentry" | "github" | null;
+      readonly next: "github" | null;
     };
 
 /** What the signed-in app supplies. The card never passes these. */
@@ -66,6 +53,12 @@ export interface UnifiedConnectorConnectRuntime {
   readonly stillCurrent: (cloud: EnvironmentCloud) => boolean;
   readonly invalidate: (environmentId: string) => void;
   readonly invalidateBotConnectorSettings: () => void;
+  /** After a browser hand-off: refreshes bot reads only once the row reads connected. */
+  readonly watchReturn: (
+    environmentId: string,
+    catalogueId: string,
+    current: () => boolean,
+  ) => void;
 }
 
 interface ConnectAttempt {
@@ -75,7 +68,7 @@ interface ConnectAttempt {
   readonly signInUrl: string | null;
   readonly teamHandle: string | null;
   readonly runtime: UnifiedConnectorConnectRuntime;
-  readonly captured: UnifiedConnectorConnectCapture | null;
+  readonly captured: UnifiedConnectorConnectCapture;
 }
 
 let readRuntime: (() => UnifiedConnectorConnectRuntime | null) | null = null;
@@ -113,27 +106,26 @@ function hasDirectEvents(service: EnvironmentConnectorSummary): boolean {
   return service.events !== null && !isManagedElsewhere(service.events);
 }
 
-function nextAfterTools(
-  service: EnvironmentConnectorSummary,
-): "sentry" | "github" | null {
+/** Only a navigation follows tools in the same press; a second write waits for a fresh render. */
+function nextAfterTools(service: EnvironmentConnectorSummary): "github" | null {
   if (service.events === null || service.events.status === "connected") {
     return null;
   }
-  if (isManagedElsewhere(service.events)) {
-    return service.catalogueId === "github" ? "github" : null;
-  }
-  if (service.catalogueId === "github") return null;
-  return service.catalogueId === "sentry" ? "sentry" : null;
+  return service.catalogueId === "github" && isManagedElsewhere(service.events)
+    ? "github"
+    : null;
 }
 
 /** One resumed part. Slack with its own events is a single start. */
 export function unifiedConnectStep(
   service: EnvironmentConnectorSummary,
 ): UnifiedConnectStep {
-  if (ownedCatalogueId(service.catalogueId) === null) {
-    return { kind: "unavailable" };
+  if (
+    connectorServiceConnected(service) &&
+    (ownedCatalogueId(service.catalogueId) !== null || service.tools !== null)
+  ) {
+    return { kind: "done" };
   }
-  if (connectorServiceConnected(service)) return { kind: "done" };
   if (service.catalogueId === "slack" && hasDirectEvents(service)) {
     return { kind: "start", provider: "slack" };
   }
@@ -141,8 +133,13 @@ export function unifiedConnectStep(
   if (service.tools !== null && service.tools.status === "disconnected") {
     return { kind: "tools", serverId: service.tools.serverId, next };
   }
+  if (ownedCatalogueId(service.catalogueId) === null) {
+    return { kind: "unavailable" };
+  }
   if (next === "github") return { kind: "github-team" };
-  if (next === "sentry") return { kind: "start", provider: "sentry" };
+  if (service.catalogueId === "sentry" && hasDirectEvents(service)) {
+    return { kind: "start", provider: "sentry" };
+  }
   return { kind: "unavailable" };
 }
 
@@ -164,15 +161,6 @@ function catalogueServerName(id: string, names: readonly string[]): string {
   }
 }
 
-function renderedFence(
-  service: EnvironmentConnectorSummary,
-): RenderedMcpServerFence {
-  return {
-    catalogueId: service.catalogueId,
-    actionSnapshot: service.actionSnapshot,
-  };
-}
-
 function definitiveReadRefusal(error: unknown): error is EnvironmentCloudError {
   return (
     error instanceof EnvironmentCloudError &&
@@ -184,13 +172,18 @@ function definitiveReadRefusal(error: unknown): error is EnvironmentCloudError {
 
 async function retireMissingRead(attempt: ConnectAttempt): Promise<void> {
   const captured = attempt.captured;
-  if (captured === null) return;
   await retireConnectorServicesRead({
     client: captured.client,
     auth: captured.auth,
     cloud: attempt.cloud,
     answer: captured.answer,
     query: captured.query,
+  });
+}
+
+async function reloadCapturedServices(attempt: ConnectAttempt): Promise<void> {
+  await attempt.captured.client.invalidateQueries({
+    queryKey: attempt.captured.query.queryKey,
   });
 }
 
@@ -209,22 +202,71 @@ async function readConnectors(
   }
 }
 
+/** Both stamps compared field by field: the action re-read may only confirm the rendered row. */
+function sameActionSnapshot(
+  left: ConnectorServiceActionSnapshot,
+  right: ConnectorServiceActionSnapshot,
+): boolean {
+  return (
+    left.tools?.serverId === right.tools?.serverId &&
+    left.tools?.updatedAt === right.tools?.updatedAt &&
+    left.install?.installKey === right.install?.installKey &&
+    left.install?.ownershipGeneration === right.install?.ownershipGeneration &&
+    left.install?.credentialRevision === right.install?.credentialRevision
+  );
+}
+
+async function openAuthorization(
+  attempt: ConnectAttempt,
+  catalogueId: string,
+  url: string,
+): Promise<void> {
+  proceed(attempt);
+  attempt.runtime.watchReturn(
+    attempt.environmentId,
+    catalogueId,
+    attempt.current,
+  );
+  await attempt.runtime.openLink(url, "auth");
+}
+
+async function startedInstallUrl(
+  attempt: ConnectAttempt,
+  provider: "slack" | "sentry",
+  actionSnapshot: ConnectorServiceActionSnapshot,
+): Promise<string | null> {
+  if (provider === "slack") {
+    const answer = await startConfigurationConnectorInstall(
+      attempt.cloud,
+      attempt.environmentId,
+      provider,
+      actionSnapshot,
+    );
+    return answer.url;
+  }
+  const answer = await startSentryConnectorInstall(
+    attempt.cloud,
+    attempt.environmentId,
+    actionSnapshot,
+  );
+  return answer.kind === "authorization_required" ? answer.url : null;
+}
+
+/** A start answering connected has nothing to open: that is the confirmed change. */
 async function openStartedInstall(
   attempt: ConnectAttempt,
   provider: "slack" | "sentry",
-  actionSnapshot: EnvironmentConnectorSummary["actionSnapshot"],
+  actionSnapshot: ConnectorServiceActionSnapshot,
 ): Promise<void> {
   proceed(attempt);
-  const answer = await startConfigurationConnectorInstall(
-    attempt.cloud,
-    attempt.environmentId,
-    provider,
-    actionSnapshot,
-  );
+  const url = await startedInstallUrl(attempt, provider, actionSnapshot);
   proceed(attempt);
   attempt.runtime.invalidate(attempt.environmentId);
-  proceed(attempt);
-  await attempt.runtime.openLink(answer.url, "auth");
+  if (url === null) {
+    attempt.runtime.invalidateBotConnectorSettings();
+    return;
+  }
+  await openAuthorization(attempt, provider, url);
 }
 
 async function openGithubTeam(attempt: ConnectAttempt): Promise<void> {
@@ -236,13 +278,11 @@ async function openGithubTeam(attempt: ConnectAttempt): Promise<void> {
   );
 }
 
-async function serverForTools(
+async function createAbsentServer(
   attempt: ConnectAttempt,
-  catalogueId: OwnedCatalogueId,
-  serverId: string | null,
-  fence: RenderedMcpServerFence,
+  catalogueId: string,
+  rendered: ConnectorServiceActionSnapshot,
 ): Promise<string> {
-  if (serverId !== null) return serverId;
   const entry = CONNECTOR_CATALOGUE.find((row) => row.id === catalogueId);
   if (entry === undefined || entry.signIn === "none") refuse();
   proceed(attempt);
@@ -260,26 +300,69 @@ async function serverForTools(
     ),
     entry.url,
     entry.id,
-    fence,
+    { catalogueId: entry.id, actionSnapshot: rendered },
   );
+  if (created.reason === "revision_conflict") {
+    await reloadCapturedServices(attempt);
+    refuse();
+  }
   if (created.outcome !== "saved" || created.serverId === null) refuse();
   return created.serverId;
 }
 
+/** The snapshot on the fresh row whose tools id is the server create just returned. */
+async function freshToolsFence(
+  attempt: ConnectAttempt,
+  catalogueId: string,
+  serverId: string,
+): Promise<RenderedMcpServerFence | null> {
+  if (!attempt.current()) return null;
+  let listed: EnvironmentConnectorsResponse;
+  try {
+    listed = await listConfigurationConnectors(
+      attempt.cloud,
+      attempt.environmentId,
+    );
+  } catch (error) {
+    if (definitiveReadRefusal(error)) await retireMissingRead(attempt);
+    throw error;
+  }
+  if (!attempt.current()) return null;
+  const row = listed.connectors.find(
+    (item) =>
+      item.catalogueId === catalogueId && item.tools?.serverId === serverId,
+  );
+  if (row === undefined) return null;
+  return {
+    catalogueId: row.catalogueId,
+    actionSnapshot: row.actionSnapshot,
+  };
+}
+
 async function connectTools(
   attempt: ConnectAttempt,
-  catalogueId: OwnedCatalogueId,
+  catalogueId: string,
   serverId: string | null,
-  fence: RenderedMcpServerFence,
+  rendered: ConnectorServiceActionSnapshot,
 ): Promise<"opened" | "ready"> {
-  const id = await serverForTools(attempt, catalogueId, serverId, fence);
+  const createdId =
+    serverId ?? (await createAbsentServer(attempt, catalogueId, rendered));
+  const fence =
+    serverId === null
+      ? await freshToolsFence(attempt, catalogueId, createdId)
+      : { catalogueId, actionSnapshot: rendered };
+  if (fence === null) refuse();
   proceed(attempt);
   const connected = await connectConfigurationMcpServer(
     attempt.cloud,
     attempt.environmentId,
-    id,
+    createdId,
     fence,
   );
+  if (connected.reason === "revision_conflict") {
+    await reloadCapturedServices(attempt);
+    refuse();
+  }
   proceed(attempt);
   if (connected.reason !== null) refuse();
   attempt.runtime.invalidate(attempt.environmentId);
@@ -287,29 +370,14 @@ async function connectTools(
     attempt.runtime.invalidateBotConnectorSettings();
     return "ready";
   }
-  proceed(attempt);
-  await attempt.runtime.openLink(connected.authorizationUrl, "auth");
+  await openAuthorization(attempt, catalogueId, connected.authorizationUrl);
   return "opened";
-}
-
-async function resumeSentryAfterTools(
-  attempt: ConnectAttempt,
-  catalogueId: OwnedCatalogueId,
-): Promise<void> {
-  const listed = await readConnectors(attempt);
-  const row = listed.connectors.find(
-    (item) => item.catalogueId === catalogueId,
-  );
-  if (row === undefined) refuse();
-  const resumed = unifiedConnectStep(row);
-  if (resumed.kind === "done") return;
-  if (resumed.kind !== "start" || resumed.provider !== "sentry") refuse();
-  await openStartedInstall(attempt, "sentry", row.actionSnapshot);
 }
 
 async function performUnifiedConnect(
   service: EnvironmentConnectorSummary,
   attempt: ConnectAttempt,
+  rendered: ConnectorServiceActionSnapshot,
 ): Promise<void> {
   const step = unifiedConnectStep(service);
   if (step.kind === "done") return;
@@ -319,30 +387,24 @@ async function performUnifiedConnect(
     return;
   }
   if (step.kind === "start") {
-    await openStartedInstall(attempt, step.provider, service.actionSnapshot);
+    await openStartedInstall(attempt, step.provider, rendered);
     return;
   }
-  const catalogueId = ownedCatalogueId(service.catalogueId);
-  if (catalogueId === null) refuse();
   const tools = await connectTools(
     attempt,
-    catalogueId,
+    service.catalogueId,
     step.serverId,
-    renderedFence(service),
+    rendered,
   );
   if (tools === "opened" || step.next === null) return;
-  proceed(attempt);
-  if (step.next === "github") {
-    await openGithubTeam(attempt);
-    return;
-  }
-  await resumeSentryAfterTools(attempt, catalogueId);
+  await openGithubTeam(attempt);
 }
 
 /**
  * The Connectors row's Connect, for one environment and one catalogue.
- * Re-reads that row, then resumes the missing part. Already connected
- * resolves without a request.
+ * Re-reads that row and continues only while it still carries the rendered
+ * snapshot; a moved row reloads the rendered read and sends nothing.
+ * Already connected resolves without a write.
  */
 export async function connectUnifiedConnectorService(
   input: UnifiedConnectorConnectInput,
@@ -359,12 +421,16 @@ export async function connectUnifiedConnectorService(
     signInUrl: runtime.signInUrl,
     teamHandle: runtime.teamHandle(input.environmentId),
     runtime,
-    captured: input.captured ?? null,
+    captured: input.captured,
   };
   const listed = await readConnectors(attempt);
   const service = listed.connectors.find(
     (row) => row.catalogueId === input.catalogueId,
   );
   if (service === undefined) refuse();
-  await performUnifiedConnect(service, attempt);
+  if (!sameActionSnapshot(service.actionSnapshot, input.actionSnapshot)) {
+    await reloadCapturedServices(attempt);
+    refuse();
+  }
+  await performUnifiedConnect(service, attempt, input.actionSnapshot);
 }

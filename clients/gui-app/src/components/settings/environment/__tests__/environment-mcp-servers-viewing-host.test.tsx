@@ -28,6 +28,7 @@ import {
   requireTeamHostClient,
   requireViewingHostClient,
   resetTeamPageHarness,
+  TEAM_TEST_VIEWER,
 } from "./team-configuration-test-support";
 
 // The page's own host is the local one; the binding the viewing-host binding
@@ -58,7 +59,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
   >()),
-  useCloudChatViewerId: () => "user-me",
+  useCloudChatViewerId: () => TEAM_TEST_VIEWER,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) => {
