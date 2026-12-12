@@ -3072,6 +3072,77 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       );
     });
 
+    // A message waiting for the bot names it in the corner, in room of its
+    // own (its label), and the room goes back to the clock's when the bot
+    // takes the message.
+    it("keeps a waiting message's room as its own label, and the clock's room once the bot takes it", () => {
+      const roomOf = (message: ChatMessageModel, hidden: boolean) => {
+        const { container } = render(
+          <Stamped bubbles hidden={hidden} message={message} />,
+        );
+        const frame = container.querySelector<HTMLElement>(
+          "[data-courier-stamp-frame]",
+        );
+        const room = frame?.style.getPropertyValue("--courier-stamp");
+        cleanup();
+        return room;
+      };
+      const text = plainUserMessage("Investigate this failure.");
+      const sending = roomOf({ ...text, statusLabel: "Sending" }, false);
+      const waiting = roomOf({ ...text, statusLabel: "Sent" }, false);
+      const taken = roomOf(text, false);
+
+      expect(waiting).toBe(JSON.stringify("Sent · waiting for Deploy bot"));
+      expect(taken).toBe(sending);
+      expect(waiting).not.toBe(taken);
+    });
+
+    it("keeps the waiting label with times hidden, and no corner once the bot takes the message", () => {
+      const text = plainUserMessage("Investigate this failure.");
+      const view = render(
+        <Stamped bubbles hidden message={{ ...text, statusLabel: "Sent" }} />,
+      );
+      expect(screen.getByTestId("courier-bubble-stamp").textContent).toBe(
+        "Sent · waiting for Deploy bot",
+      );
+
+      view.rerender(<Stamped bubbles hidden message={text} />);
+      expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+      expect(
+        view.container.querySelector("[data-courier-stamp-frame]"),
+      ).toBeNull();
+    });
+
+    it("reads a waiting message in the stamp, in full strength, and a send not yet acknowledged faded", () => {
+      const text = plainUserMessage("Investigate this failure.");
+      const view = render(
+        <Stamped
+          bubbles
+          hidden={false}
+          message={{ ...text, statusLabel: "Sent" }}
+        />,
+      );
+      const stamp = screen.getByTestId("courier-bubble-stamp");
+      expect(stamp.textContent).toBe("Sent · waiting for Deploy bot");
+      expect(stamp.querySelector("time")).toBeNull();
+      expect(
+        view.container.querySelector("[data-courier-stamp-body].opacity-55"),
+      ).toBeNull();
+
+      view.rerender(
+        <Stamped
+          bubbles
+          hidden={false}
+          message={{ ...text, statusLabel: "Sending" }}
+        />,
+      );
+      expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
+      expect(stamp.textContent).toBe("Sending…");
+      expect(
+        view.container.querySelector("[data-courier-stamp-body].opacity-55"),
+      ).not.toBeNull();
+    });
+
     it("is drawn in no stamp in the Detailed view", () => {
       render(
         <Stamped

@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { fixture } from "./support/fixtures.ts";
+import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // A message the person sends into a bot's chat, drawn under the Courier skin
 // (the bubble view), shows at once as on its way: the bubble and its
@@ -54,71 +54,281 @@ test("a message sent while a turn runs reads sent and waiting for the bot once t
   await queueOnHost(page, messageId);
 
   await expect(page.getByText("while it works")).toHaveCount(1);
-  await expect(waitingLine(page, "Sent · waiting for the bot")).toBeVisible();
+  await expect(stampOf(page, messageId)).toHaveText(
+    "Sent · waiting for the bot",
+  );
   await expect(page.getByText("Sending…")).toHaveCount(0);
   await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
 });
 
-// The bot's name is the one the chat's scope gives; once the turn takes the
-// message (its queue drops it, then the host stores it) the line is gone.
-test("a waiting message names its bot, and loses the line when the turn takes it", async ({
-  page,
-}, testInfo) => {
-  const messageId = await sendWhileRunning(
-    page,
-    "?courier&bot=Deploy%20bot",
-    "take this next",
-  );
-  await queueOnHost(page, messageId);
-  const line = waitingLine(page, "Sent · waiting for Deploy bot");
-  await expect(line).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("waiting-desktop.png") });
+const SHORT_BOT = "Deploy bot";
+const LONG_BOT =
+  "Quarterly infrastructure reliability and cost review assistant";
 
-  await deliverOnHost(page, messageId, "Sent · waiting for Deploy bot");
-  await expect(page.getByText("take this next")).toHaveCount(1);
-  await expect(page.getByText(/Sending/u)).toHaveCount(0);
-});
+const VIEWPORTS = [
+  {
+    name: "desktop 1280",
+    shot: "1280",
+    use: { viewport: { width: 1280, height: 900 } },
+  },
+  {
+    name: "phone 390",
+    shot: "390",
+    use: {
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+      deviceScaleFactor: 1,
+    },
+  },
+] as const;
 
-// On a phone a long bot name must not wrap the line to a second one or push
-// the bubble's actions off it: the name ends in an ellipsis.
-test("at 390 px a long bot name keeps the waiting line to one line", async ({
-  page,
-}, testInfo) => {
-  await page.setViewportSize({ width: 390, height: 800 });
-  const name = "Quarterly infrastructure reliability and cost review assistant";
-  const messageId = await sendWhileRunning(
-    page,
-    `?courier&bot=${encodeURIComponent(name)}`,
-    "a phone message",
-  );
-  await queueOnHost(page, messageId);
-  const line = waitingLine(page, `Sent · waiting for ${name}`);
-  await expect(line).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath("waiting-390.png") });
+for (const { name, shot, use } of VIEWPORTS) {
+  test.describe(name, () => {
+    test.use(use);
 
-  const shape = await line.evaluate((node) => {
-    const el = node as HTMLElement;
-    return {
-      lineHeight: parseFloat(getComputedStyle(el).lineHeight),
-      height: el.getBoundingClientRect().height,
-      scrollWidth: el.scrollWidth,
-      clientWidth: el.clientWidth,
-    };
+    // The corner of the person's bubble names the bot while the turn has not
+    // taken the message, and the content is at full strength; the host's queue
+    // lets go first and the stored message follows, and then the corner shows
+    // the time.
+    test("a short bot name: the corner reads sent and waiting, then the time once the turn takes it", async ({
+      page,
+    }, testInfo) => {
+      const id = await sendWhileRunning(
+        page,
+        `?courier&bot=${encodeURIComponent(SHORT_BOT)}`,
+        "take this next",
+      );
+      await expect(stampOf(page, id)).toHaveText("Sending…");
+      expect(await contentOpacity(page, id)).toBeLessThan(1);
+
+      await queueOnHost(page, id);
+      await expect(stampOf(page, id)).toHaveText(
+        `Sent · waiting for ${SHORT_BOT}`,
+      );
+      expect(await contentOpacity(page, id)).toBe(1);
+      await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
+      await nextFrames(page, 3);
+      await page.screenshot({
+        path: testInfo.outputPath(`v2-${shot}-waiting.png`),
+      });
+
+      // The host's order: its queue lets go first.
+      await dropFromHostQueue(page);
+      await expect(rowOf(page, id)).toHaveCount(1);
+      await expect(stampOf(page, id)).toHaveText(
+        `Sent · waiting for ${SHORT_BOT}`,
+      );
+      await expect(page.getByText(/Sending/u)).toHaveCount(0);
+
+      await storeOnHost(page, id);
+      await expect(rowOf(page, id)).toHaveCount(1);
+      await expect(stampOf(page, id).locator("time")).toHaveCount(1);
+      await expect(stampOf(page, id)).not.toContainText(/Sen[dt]/u);
+      await expect(page.getByText(/waiting for/u)).toHaveCount(0);
+      await nextFrames(page, 3);
+      await page.screenshot({
+        path: testInfo.outputPath(`v2-${shot}-taken.png`),
+      });
+    });
+
+    // A name wider than the bubble ends in an ellipsis inside it: one line,
+    // within the bubble, and the bubble no wider than its cap.
+    test("a long bot name is cut with an ellipsis inside the bubble, on one line", async ({
+      page,
+    }, testInfo) => {
+      const id = await sendWhileRunning(
+        page,
+        `?courier&bot=${encodeURIComponent(LONG_BOT)}`,
+        "a message to a bot with a long name",
+      );
+      await queueOnHost(page, id);
+      const stamp = stampOf(page, id);
+      await expect(stamp).toContainText("Sent · waiting for Quarterly");
+      await nextFrames(page, 3);
+      await page.screenshot({
+        path: testInfo.outputPath(`v2-${shot}-waiting-long.png`),
+      });
+
+      const shape = await rowOf(page, id).evaluate((row) => {
+        const stampEl = row.querySelector<HTMLElement>(
+          '[data-testid="courier-bubble-stamp"]',
+        );
+        const label = stampEl?.querySelector<HTMLElement>("span") ?? null;
+        const frame = row.querySelector<HTMLElement>(
+          '[data-user-message-display] > [tabindex="-1"]',
+        );
+        const column = row.querySelector<HTMLElement>(
+          "[data-user-message-display]",
+        );
+        const bubble = frame?.firstElementChild ?? null;
+        if (
+          stampEl === null ||
+          label === null ||
+          frame === null ||
+          column === null ||
+          bubble === null
+        ) {
+          throw new Error("the row has no stamped bubble");
+        }
+        const stampBox = stampEl.getBoundingClientRect();
+        const bubbleBox = bubble.getBoundingClientRect();
+        return {
+          overflowing: label.scrollWidth > label.clientWidth,
+          labelHeight: label.getBoundingClientRect().height,
+          labelLineHeight: parseFloat(getComputedStyle(label).lineHeight),
+          stampLeft: stampBox.left,
+          stampRight: stampBox.right,
+          bubbleLeft: bubbleBox.left,
+          bubbleRight: bubbleBox.right,
+          frameWidth: frame.getBoundingClientRect().width,
+          columnWidth: column.getBoundingClientRect().width,
+          pageOverflow:
+            document.documentElement.scrollWidth > window.innerWidth,
+        };
+      });
+      expect(shape.overflowing).toBe(true);
+      expect(shape.labelHeight).toBeLessThanOrEqual(shape.labelLineHeight + 1);
+      expect(shape.stampLeft).toBeGreaterThanOrEqual(shape.bubbleLeft - 0.5);
+      expect(shape.stampRight).toBeLessThanOrEqual(shape.bubbleRight + 0.5);
+      expect(shape.frameWidth).toBeLessThanOrEqual(
+        shape.columnWidth * 0.86 + 1,
+      );
+      expect(shape.pageOverflow).toBe(false);
+    });
+
+    // With message times hidden, a waiting message still says whom it waits
+    // for, and once the turn takes it nothing is drawn in the corner.
+    test("with times hidden the waiting label shows and no time shows after the turn takes it", async ({
+      page,
+    }) => {
+      const id = await sendWhileRunning(
+        page,
+        `?courier&timestamps=hidden&bot=${encodeURIComponent(SHORT_BOT)}`,
+        "times are hidden",
+      );
+      await queueOnHost(page, id);
+      await expect(stampOf(page, id)).toHaveText(
+        `Sent · waiting for ${SHORT_BOT}`,
+      );
+
+      await dropFromHostQueue(page);
+      await storeOnHost(page, id);
+      await expect(rowOf(page, id)).toHaveCount(1);
+      await expect(page.getByText(/waiting for/u)).toHaveCount(0);
+      await expect(rowOf(page, id).locator("time")).toHaveCount(0);
+      await expect(stampOf(page, id)).toHaveCount(0);
+    });
+
+    // A reader scrolled up in a long chat does not see the row they read move
+    // when the corner changes from the status to the time.
+    test("a reader scrolled up keeps the first visible row where it was when the turn takes the message", async ({
+      page,
+    }) => {
+      const id = await sendWhileRunning(
+        page,
+        `?courier&bot=${encodeURIComponent(SHORT_BOT)}`,
+        "scroll check",
+      );
+      await queueOnHost(page, id);
+      await expect(stampOf(page, id)).toContainText("Sent · waiting for");
+      await page.evaluate(() => {
+        const node = document.querySelector<HTMLElement>(
+          '[data-testid="chat-messages-scroll"]',
+        );
+        if (node !== null) node.scrollTop = Math.max(0, node.scrollTop - 1500);
+      });
+      await nextFrames(page, 10);
+
+      const firstVisible = (): Promise<{ id: string; top: number }> =>
+        page.evaluate(() => {
+          const node = document.querySelector<HTMLElement>(
+            '[data-testid="chat-messages-scroll"]',
+          );
+          if (node === null) throw new Error("no scroller");
+          const base = node.getBoundingClientRect().top;
+          for (const row of node.querySelectorAll<HTMLElement>(
+            "[data-message-id]",
+          )) {
+            const box = row.getBoundingClientRect();
+            if (box.bottom > base + 1) {
+              return { id: row.dataset.messageId ?? "", top: box.top - base };
+            }
+          }
+          throw new Error("no visible row");
+        });
+      const before = await firstVisible();
+      await dropFromHostQueue(page);
+      await storeOnHost(page, id);
+      await expect(stampOf(page, id).locator("time")).toHaveCount(1);
+      await nextFrames(page, 10);
+      const after = await firstVisible();
+      expect(after.id).toBe(before.id);
+      expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
+    });
+
+    // A reader at the end stays at the end, with the bubble fully in view.
+    test("a reader at the end stays at the end, with the bubble in view, when the turn takes the message", async ({
+      page,
+    }) => {
+      const id = await sendWhileRunning(
+        page,
+        `?courier&bot=${encodeURIComponent(SHORT_BOT)}`,
+        "end check",
+      );
+      await queueOnHost(page, id);
+      await expect(stampOf(page, id)).toContainText("Sent · waiting for");
+      await dropFromHostQueue(page);
+      await storeOnHost(page, id);
+      await expect(stampOf(page, id).locator("time")).toHaveCount(1);
+      await nextFrames(page, 10);
+
+      const geometry = await page.evaluate((messageId) => {
+        const node = document.querySelector<HTMLElement>(
+          '[data-testid="chat-messages-scroll"]',
+        );
+        const dock = document.querySelector<HTMLElement>(
+          "[data-chat-lower-surfaces-overlay]",
+        );
+        const row = document.querySelector<HTMLElement>(
+          `[data-message-id="${messageId}"]`,
+        );
+        if (node === null || row === null)
+          throw new Error("no scroller or row");
+        const rowBox = row.getBoundingClientRect();
+        const dockTop = dock?.getBoundingClientRect().top ?? Infinity;
+        return {
+          fromEnd: node.scrollHeight - node.clientHeight - node.scrollTop,
+          rowBottom: rowBox.bottom,
+          visibleBottom: Math.min(node.getBoundingClientRect().bottom, dockTop),
+          rowTop: rowBox.top,
+          scrollerTop: node.getBoundingClientRect().top,
+        };
+      }, id);
+      expect(geometry.fromEnd).toBeLessThanOrEqual(2);
+      expect(geometry.rowBottom).toBeLessThanOrEqual(
+        geometry.visibleBottom + 1,
+      );
+      expect(geometry.rowTop).toBeGreaterThanOrEqual(geometry.scrollerTop - 1);
+    });
   });
-  expect(shape.height).toBeLessThanOrEqual(shape.lineHeight + 1);
-  expect(shape.scrollWidth).toBeGreaterThan(shape.clientWidth);
-  expect(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= window.innerWidth,
-    ),
-  ).toBe(true);
+}
 
-  await deliverOnHost(page, messageId, `Sent · waiting for ${name}`);
-});
+/** The row for a message, by its id. */
+function rowOf(page: Page, messageId: string): Locator {
+  return page.locator(`[data-message-id="${messageId}"]`);
+}
 
-/** The line under a bubble, not the row's hidden announcement of it. */
-function waitingLine(page: Page, text: string | RegExp): Locator {
-  return page.getByTestId("courier-bubble-line").getByText(text);
+/** The corner of the person's bubble: its status, or its time. */
+function stampOf(page: Page, messageId: string): Locator {
+  return rowOf(page, messageId).getByTestId("courier-bubble-stamp");
+}
+
+/** How opaque the bubble's content is drawn: 1 at full strength. */
+function contentOpacity(page: Page, messageId: string): Promise<number> {
+  return rowOf(page, messageId)
+    .locator("[data-courier-stamp-body]")
+    .evaluate((body) => parseFloat(getComputedStyle(body).opacity));
 }
 
 /** Opens a bot's chat mid-turn and sends `text`; returns its message id. */
@@ -164,24 +374,4 @@ async function storeOnHost(page: Page, messageId: string): Promise<void> {
   await page.evaluate((id) => {
     window.__followDriver?.host.accept(id);
   }, messageId);
-}
-
-/**
- * The turn takes the message in the host's order: its queue lets go first and
- * the stored message follows. Between the two the bubble stays one row, still
- * waiting for the bot, and never goes back to "Sending".
- */
-async function deliverOnHost(
-  page: Page,
-  messageId: string,
-  waitingText: string,
-): Promise<void> {
-  await dropFromHostQueue(page);
-  await expect(page.locator(`[data-message-id="${messageId}"]`)).toHaveCount(1);
-  await expect(waitingLine(page, waitingText)).toBeVisible();
-  await expect(page.getByText(/Sending/u)).toHaveCount(0);
-
-  await storeOnHost(page, messageId);
-  await expect(page.locator(`[data-message-id="${messageId}"]`)).toHaveCount(1);
-  await expect(waitingLine(page, /waiting for/u)).toHaveCount(0);
 }
