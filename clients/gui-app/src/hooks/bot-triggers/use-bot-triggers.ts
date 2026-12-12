@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   useQueryClient,
+  type Query,
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -42,7 +43,6 @@ import {
   botConnectorQueryKeys,
   type BotConnectorReadScope,
 } from "@/lib/query-keys";
-import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import {
   advertisementsFromDescriptors,
   applyBindingTouch,
@@ -232,7 +232,6 @@ export function useBotTriggers(input: {
   const saveOwnerRef = useRef({ stamp, client: viewer.client });
   const saveGenerationRef = useRef(0);
   const seenSaveOwnerRef = useRef({ stamp, client: viewer.client });
-  const bindingsEpochKeyRef = useRef<string | null>(null);
   const [saveEpoch, setSaveEpoch] = useState({ stamp, client: viewer.client });
   // A late save from the previous viewer must not mark this one.
   if (saveEpoch.stamp !== stamp || saveEpoch.client !== viewer.client) {
@@ -243,21 +242,10 @@ export function useBotTriggers(input: {
   useLayoutEffect(() => {
     saveOwnerRef.current = { stamp, client: viewer.client };
     const seen = seenSaveOwnerRef.current;
-    const ownerChanged = seen.stamp !== stamp || seen.client !== viewer.client;
-    if (ownerChanged) {
-      seenSaveOwnerRef.current = { stamp, client: viewer.client };
-      savingRef.current = false;
-      saveGenerationRef.current += 1;
-    }
-    const nextKey = bindingsEpochKeyFor(viewer, bot);
-    const previous = bindingsEpochKeyRef.current;
-    if (!ownerChanged && previous === nextKey) return;
-    bindingsEpochKeyRef.current = noteBindingsEpoch({
-      queryClient,
-      previous,
-      next: nextKey,
-      ownerChanged,
-    });
+    if (seen.stamp === stamp && seen.client === viewer.client) return;
+    seenSaveOwnerRef.current = { stamp, client: viewer.client };
+    savingRef.current = false;
+    saveGenerationRef.current += 1;
   });
   const draft = reconcileHeld(held, read, {
     stamp,
@@ -468,9 +456,6 @@ type WriteIO = {
   readonly queryClient: QueryClient;
   readonly setHeld: Dispatch<SetStateAction<Held>>;
   readonly stamp: string;
-  /** The bindings query this write may settle, and the epoch it captured. */
-  readonly bindingsEpochKey: string;
-  readonly bindingsEpoch: number;
 };
 
 /** Edits wait until the client and the signed-in viewer agree. */
@@ -1041,11 +1026,6 @@ function saveGate(input: SaveRun): SaveGate {
   const capturedStamp = input.stamp;
   const capturedClient = input.client;
   const capturedGeneration = input.saveGenerationRef.current;
-  const bindingsEpochKey = bindingsEpochKeyOf(
-    viewer.client,
-    viewer.signIn,
-    input.bot,
-  );
   return {
     kind: "go",
     io: {
@@ -1055,8 +1035,6 @@ function saveGate(input: SaveRun): SaveGate {
       bot: input.bot,
       userId: viewer.userId,
       queryClient: input.queryClient,
-      bindingsEpochKey,
-      bindingsEpoch: bindingsEpochValue(input.queryClient, bindingsEpochKey),
       setHeld: (action) => {
         input.setHeld((current) => {
           // A return to this sign-in is a newer save. This one must not retire it.
@@ -1119,8 +1097,8 @@ async function runSave(input: SaveRun): Promise<BotTriggerSaveResult> {
     return outcome;
   } catch (error) {
     const outcome = stopOf(error);
-    if (outcome !== "unavailable" && mine()) {
-      target.setHeld(markStaleConfirm);
+    if (outcome !== "unavailable") {
+      if (mine()) target.setHeld(markStaleConfirm);
       await refreshBotReads(target);
     }
     if (mine()) input.setSaveFailed(true);
@@ -1294,7 +1272,7 @@ async function sendRemovals(
       continue;
     }
     if (listed !== "present") continue;
-    const seenUpdatedAt = bindingsSeenUpdatedAt(io);
+    const seen = bindingsSnapshot(io);
     await sendBotConnectorCall(
       io.client,
       {
@@ -1303,7 +1281,7 @@ async function sendRemovals(
       },
       io.origin,
     );
-    holdBindings(io, seenUpdatedAt, (list) =>
+    holdBindings(io, seen, (list) =>
       list.filter((row) => row.id !== draft.bindingId),
     );
     io.setHeld(retireTouch(draft.bindingId));
@@ -1317,13 +1295,13 @@ async function sendUpdates(
 ): Promise<DraftWriteResult> {
   for (const binding of updates) {
     if (settledBindingList(io) === null) return "idle";
-    const seenUpdatedAt = bindingsSeenUpdatedAt(io);
+    const seen = bindingsSnapshot(io);
     const answer = await sendBotConnectorCall(
       io.client,
       { op: "bindings.update", binding },
       io.origin,
     );
-    holdBindings(io, seenUpdatedAt, (list) =>
+    holdBindings(io, seen, (list) =>
       list.map((row) => (row.id === answer.binding.id ? answer.binding : row)),
     );
     io.setHeld(retireTouch(binding.id));
@@ -1337,13 +1315,13 @@ async function sendCreates(
 ): Promise<DraftWriteResult> {
   for (const created of creates) {
     if (settledBindingList(io) === null) return "idle";
-    const seenUpdatedAt = bindingsSeenUpdatedAt(io);
+    const seen = bindingsSnapshot(io);
     const answer = await sendBotConnectorCall(
       io.client,
       { op: "bindings.create", binding: created.write },
       io.origin,
     );
-    holdBindings(io, seenUpdatedAt, (list) => withAnswer(list, answer.binding));
+    holdBindings(io, seen, (list) => withAnswer(list, answer.binding));
     io.setHeld(retireNewDraft(io.stamp, created.key, created.draft));
   }
   return "saved";
@@ -1369,95 +1347,46 @@ function listedBinding(
 }
 
 /**
- * One epoch per bindings query. A response settles that query only while the
- * epoch it captured is still current, so a later save's cache survives it.
+ * The bindings query as a write saw it before sending. Its answer settles the
+ * cache only while that exact query still holds that data: any newer read or
+ * write, even within the same millisecond, bumps the count or swaps the data.
  */
-const bindingsEpochs = new WeakMap<QueryClient, Map<string, number>>();
+type BindingsSnapshot = {
+  readonly query: Query | undefined;
+  readonly count: number;
+  readonly data: unknown;
+};
 
-function bindingsEpochMap(queryClient: QueryClient): Map<string, number> {
-  const existing = bindingsEpochs.get(queryClient);
-  if (existing !== undefined) return existing;
-  const created = new Map<string, number>();
-  bindingsEpochs.set(queryClient, created);
-  return created;
+function bindingsSnapshot(io: WriteIO): BindingsSnapshot {
+  const query = io.queryClient.getQueryCache().find({
+    queryKey: botConnectorQueryKeys.bindings(io.scope, io.bot),
+    exact: true,
+  });
+  if (query === undefined) return { query, count: 0, data: undefined };
+  return { query, count: query.state.dataUpdateCount, data: query.state.data };
 }
 
-function bindingsEpochValue(queryClient: QueryClient, key: string): number {
-  return bindingsEpochMap(queryClient).get(key) ?? 0;
-}
-
-function bumpBindingsEpoch(queryClient: QueryClient, key: string): void {
-  const map = bindingsEpochMap(queryClient);
-  map.set(key, (map.get(key) ?? 0) + 1);
-}
-
-function noteBindingsEpoch(input: {
-  readonly queryClient: QueryClient;
-  readonly previous: string | null;
-  readonly next: string | null;
-  readonly ownerChanged: boolean;
-}): string | null {
-  const { queryClient, previous, next, ownerChanged } = input;
-  if (previous !== null && (ownerChanged || previous !== next)) {
-    bumpBindingsEpoch(queryClient, previous);
-  }
-  if (next !== null && next !== previous) {
-    bumpBindingsEpoch(queryClient, next);
-  }
-  return next;
-}
-
-function bindingsEpochKeyOf(
-  client: BotConnectorSettingsClient,
-  signIn: BotConnectorSignIn,
-  bot: ConnectorBotKey,
-): string {
-  return hashAppQueryKey(
-    botConnectorQueryKeys.bindings({ client, signIn }, bot),
+function bindingsUnchangedSince(io: WriteIO, seen: BindingsSnapshot): boolean {
+  if (seen.query === undefined) return false;
+  const now = bindingsSnapshot(io);
+  return (
+    now.query === seen.query &&
+    now.count === seen.count &&
+    now.data === seen.data
   );
-}
-
-function bindingsEpochKeyFor(
-  viewer: BotConnectorViewer,
-  bot: ConnectorBotKey | null,
-): string | null {
-  if (viewer.signIn === null || bot === null || !isBotKey(bot)) return null;
-  return bindingsEpochKeyOf(viewer.client, viewer.signIn, bot);
-}
-
-function bindingsSeenUpdatedAt(io: WriteIO): number {
-  const state = io.queryClient.getQueryState(
-    botConnectorQueryKeys.bindings(io.scope, io.bot),
-  );
-  if (state === undefined) return 0;
-  return state.dataUpdatedAt;
-}
-
-function bindingsWriteCurrent(io: WriteIO, seenUpdatedAt: number): boolean {
-  const epoch = bindingsEpochValue(io.queryClient, io.bindingsEpochKey);
-  if (epoch !== io.bindingsEpoch) return false;
-  const state = io.queryClient.getQueryState(
-    botConnectorQueryKeys.bindings(io.scope, io.bot),
-  );
-  return state !== undefined && state.dataUpdatedAt === seenUpdatedAt;
 }
 
 function holdBindings(
   io: WriteIO,
-  seenUpdatedAt: number,
+  seen: BindingsSnapshot,
   change: (
     list: readonly ConnectorBindingRead[],
   ) => readonly ConnectorBindingRead[],
 ): void {
-  if (!bindingsWriteCurrent(io, seenUpdatedAt)) return;
+  if (!bindingsUnchangedSince(io, seen)) return;
   io.queryClient.setQueryData<readonly ConnectorBindingRead[]>(
     botConnectorQueryKeys.bindings(io.scope, io.bot),
-    (current) => {
-      if (current === undefined || !bindingsWriteCurrent(io, seenUpdatedAt)) {
-        return current;
-      }
-      return change(current);
-    },
+    (current) => (current === undefined ? current : change(current)),
   );
 }
 

@@ -110,6 +110,7 @@ export function BotSettingsDialogMount(props: {
       epicId={props.epicId}
       viewTabId={viewTabId}
       botChatId={target.botChatId}
+      opening={target.opening}
     />
   );
 }
@@ -118,8 +119,9 @@ function BotSettingsDialog(props: {
   readonly epicId: string;
   readonly viewTabId: string;
   readonly botChatId: string;
+  readonly opening: number;
 }): ReactNode {
-  const { viewTabId } = props;
+  const { viewTabId, opening } = props;
   const sessionHostId = useEpicSessionHostId();
   const sheet = useIsMobileViewport();
   const chat = useEpicStore((state) =>
@@ -142,13 +144,15 @@ function BotSettingsDialog(props: {
   // A bot whose record names no owner has no key the server knows it by, so
   // it has no connector settings to draw.
   const bot = connectorBotKeyOf(props.epicId, chat);
-  // Every host read and write here goes to the host that owns the chat.
+  // Every host read and write here goes to the host that owns the chat. Each
+  // opening draws a fresh form, so an earlier opening's Archive confirm, Save
+  // state or Save failure never reaches this one.
   const form = (
     <TabHostContext.Provider value={hostId}>
       {bot === null ? (
-        <BotSettingsForm key={chat.id} {...formProps} />
+        <BotSettingsForm key={opening} {...formProps} />
       ) : (
-        <BotSettingsFormWithConnectors key={chat.id} {...formProps} bot={bot} />
+        <BotSettingsFormWithConnectors key={opening} {...formProps} bot={bot} />
       )}
     </TabHostContext.Provider>
   );

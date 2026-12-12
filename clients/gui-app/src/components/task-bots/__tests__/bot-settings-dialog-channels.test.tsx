@@ -81,6 +81,10 @@ const host = vi.hoisted(() => ({
   appearanceWrites: 0,
   /** Runs as an appearance write is asked for, with the look it names. */
   onAppearanceWrite: (_appearance: ChatAppearance): void => undefined,
+  /** The chats each archive write was asked to archive, in order. */
+  archived: ((): string[] => [])(),
+  /** Holds each archive write's answer until it settles. */
+  archiveGate: ((): Promise<void> | null => null)(),
 }));
 vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
   ...(await importOriginal<
@@ -128,13 +132,25 @@ vi.mock("@/hooks/epic/use-epic-chat-memory-query", async (importOriginal) => ({
   }),
 }));
 // - Host mutations and the rename commit: Save adds none of these writes here,
-//   so they only have to exist.
+//   so they only have to exist. Archive's write records what it archived.
 vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/epic/use-epic-chat-mutations")
   >()),
   useEpicUpdateChatRunSettings: () => ({
     mutateAsync: () => Promise.resolve({ updated: true }),
+  }),
+  useEpicArchiveChats: () => ({
+    mutateAsync: async (input: {
+      readonly chats: ReadonlyArray<{ readonly chatId: string }>;
+    }) => {
+      host.archived.push(...input.chats.map((chat) => chat.chatId));
+      if (host.archiveGate !== null) await host.archiveGate;
+      return input.chats.map(() => ({
+        status: "fulfilled",
+        value: { updated: true },
+      }));
+    },
   }),
 }));
 vi.mock(
@@ -212,6 +228,9 @@ let queryClient: QueryClient;
 /** The appearance the bot's record holds when the dialog opens; null: none saved. */
 let storedAppearance: ChatAppearance | null = null;
 
+/** Whether the task holds a second bot, so this one may be archived. */
+let secondBot = false;
+
 function warmTask(ownerId: string | null): void {
   warmEpic(EPIC_ID, [
     chatProjection(BOT_ID, {
@@ -221,6 +240,16 @@ function warmTask(ownerId: string | null): void {
       chatKind: "bot",
       appearance: storedAppearance ?? undefined,
     }),
+    ...(secondBot
+      ? [
+          chatProjection("bot-dialog-other", {
+            title: "Other Bot",
+            userId: ownerId,
+            hostId: HOST_ID,
+            chatKind: "bot",
+          }),
+        ]
+      : []),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
@@ -315,6 +344,9 @@ afterEach(() => {
   host.appearanceAnswerLost = false;
   host.appearanceGate = null;
   storedAppearance = null;
+  secondBot = false;
+  host.archived = [];
+  host.archiveGate = null;
   host.onAppearanceWrite = () => undefined;
   vi.useRealTimers();
   signOut();
@@ -1533,7 +1565,7 @@ describe("the bot settings dialog's Triggers section", () => {
   });
 
   it("does not close a reopened dialog when an older save answers", async () => {
-    const { server, held } = await saveWithHeldAnswer();
+    const { server, held } = await saveWithHeldAnswer(null);
 
     act(() => {
       closeBotSettings();
@@ -1573,8 +1605,8 @@ describe("the bot settings dialog's Triggers section", () => {
     expect(opsOf(server, "bindings.update")).toHaveLength(1);
   });
 
-  it("does not close a dialog opened again over a pending save", async () => {
-    const { server, held } = await saveWithHeldAnswer();
+  it("gives a dialog opened again over a pending save its own form, which the old save's failure does not reach", async () => {
+    const { server, held } = await saveWithHeldAnswer({ kind: "unavailable" });
     const pressedOn = useBotSettingsDialogStore.getState().target;
 
     act(() => {
@@ -1582,6 +1614,9 @@ describe("the bot settings dialog's Triggers section", () => {
     });
     const opening = useBotSettingsDialogStore.getState().target;
     expect(opening?.opening).not.toBe(pressedOn?.opening);
+    const dialog = screen.getByRole("dialog");
+    const name = within(dialog).getByRole("textbox", { name: "Name" });
+    expect(name).toHaveProperty("disabled", false);
 
     server.state.bindingUpdateGate = null;
     held.resolve();
@@ -1590,13 +1625,63 @@ describe("the bot settings dialog's Triggers section", () => {
     });
 
     expect(useBotSettingsDialogStore.getState().target).toBe(opening);
-    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(screen.queryByText(/^Couldn't save/)).toBeNull();
     expect(opsOf(server, "bindings.update")).toHaveLength(1);
+  });
+
+  it("drops an Archive confirm when the same bot is opened again, so it cannot archive", async () => {
+    secondBot = true;
+    host.methods.add("epic.setChatArchived");
+    const server = createServer({ channels: [DISABLED_SLACK], bindings: [] });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false, false);
+
+    await openArchiveConfirm(user);
+    act(() => {
+      openBotSettings(EPIC_ID, BOT_ID);
+    });
+
+    expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(host.archived).toEqual([]);
+  });
+
+  it("keeps a dialog opened again open when an Archive confirmed on the earlier opening finishes", async () => {
+    secondBot = true;
+    host.methods.add("epic.setChatArchived");
+    const gate = deferred();
+    host.archiveGate = gate.promise;
+    const server = createServer({ channels: [DISABLED_SLACK], bindings: [] });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, false, false);
+
+    await user.click(await openArchiveConfirm(user));
+    await waitFor(() => {
+      expect(host.archived).toEqual([BOT_ID]);
+    });
+    act(() => {
+      openBotSettings(EPIC_ID, BOT_ID);
+    });
+    const opening = useBotSettingsDialogStore.getState().target;
+
+    gate.resolve();
+    await waitFor(() => {
+      expect(queryClient.isMutating()).toBe(0);
+    });
+
+    expect(useBotSettingsDialogStore.getState().target).toBe(opening);
+    expect(screen.getByRole("dialog")).toBeTruthy();
   });
 });
 
-/** Opens the dialog, edits the Linear branch, and presses Save; the server stores it and holds the answer. */
-async function saveWithHeldAnswer(): Promise<{
+/**
+ * Opens the dialog, edits the Linear branch, and presses Save; the server
+ * answers the update with `failure` (null: stores it) and holds that answer.
+ */
+async function saveWithHeldAnswer(
+  failure: Server["state"]["bindingUpdateFailure"],
+): Promise<{
   readonly server: Server;
   readonly held: Deferred;
 }> {
@@ -1605,6 +1690,7 @@ async function saveWithHeldAnswer(): Promise<{
     channels: [DISABLED_SLACK],
     bindings: [LINEAR_ROW],
     descriptors: [LINEAR_DESCRIPTOR],
+    bindingUpdateFailure: failure,
     bindingUpdateGate: held.promise,
   });
   const user = userEvent.setup();
@@ -1623,4 +1709,14 @@ async function saveWithHeldAnswer(): Promise<{
     expect(opsOf(server, "bindings.update")).toHaveLength(1);
   });
   return { server, held };
+}
+
+/** Presses Archive bot; answers the confirm's action button. */
+async function openArchiveConfirm(user: UserEvent): Promise<HTMLElement> {
+  const archiveBot = await screen.findByRole("button", { name: "Archive bot" });
+  await waitFor(() => {
+    expect(archiveBot).toHaveProperty("disabled", false);
+  });
+  await user.click(archiveBot);
+  return screen.findByRole("button", { name: "Archive" });
 }

@@ -8,7 +8,15 @@ import {
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type {
   BotConnectorSettingsFailure,
   BotConnectorSettingsRequest,
@@ -2096,6 +2104,59 @@ describe("Triggers page, save, and conflict races", () => {
     expect(only(server, "bindings.update")[1].binding.triggers).toEqual([
       { kind: "push", parameters: { branch: "fresh" } },
     ]);
+  });
+
+  it("keeps a newer read from the same millisecond when an older post-commit response arrives", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    onTestFinished(() => {
+      clock.mockRestore();
+    });
+    const held = deferred();
+    const refresh = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      writeAnswerHold: held.promise,
+    });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "old" } });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+
+    const newer: ConnectorBindingWrite["triggers"] = [
+      { kind: "push", parameters: { branch: "newer" } },
+    ];
+    server.state.bindings = server.state.bindings.map((row) => ({
+      ...row,
+      triggers: newer,
+    }));
+    await act(() =>
+      queryClient.refetchQueries({
+        queryKey: bindingsKey(server),
+        exact: true,
+      }),
+    );
+    expect(cachedTriggers(queryClient, server)).toEqual(newer);
+
+    const reads = only(server, "bindings.list").length;
+    server.state.listHold = refresh.promise;
+    server.state.writeAnswerHold = null;
+    held.resolve();
+    await waitFor(() => {
+      expect(only(server, "bindings.list").length).toBeGreaterThan(reads);
+    });
+    expect(cachedTriggers(queryClient, server)).toEqual(newer);
+
+    server.state.listHold = null;
+    refresh.resolve();
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+    });
+    expect(cachedTriggers(queryClient, server)).toEqual(newer);
+    expect(only(server, "bindings.update")).toHaveLength(1);
   });
 
   it("keeps Save usable when another Triggers view mounts during a save", async () => {
