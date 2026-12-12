@@ -4006,7 +4006,7 @@ describe("<SideTabStrip />", () => {
       await renderStrip("/elsewhere", LEFT_STRIP);
 
       const toggle = screen.getByRole("button", {
-        name: /^Shared with me\s*, 3 open$/,
+        name: "Shared with me, 3 open",
       });
       expect(toggle.getAttribute("aria-expanded")).toBe("false");
       expect(descriptionOf("button", toggle)).toBe("Needs you");
@@ -4595,7 +4595,7 @@ describe("<SideTabStrip />", () => {
         expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
         expect(
           within(tablist).getByRole("button", {
-            name: /^Personal\s*, 2 open$/,
+            name: "Personal, 2 open",
           }),
         ).toBeTruthy();
         const rows = screen

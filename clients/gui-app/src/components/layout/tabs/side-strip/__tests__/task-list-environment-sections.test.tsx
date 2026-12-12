@@ -320,7 +320,7 @@ function rowsOf(key: string): readonly (readonly [string | null, string])[] {
 
 function toggleOf(heading: string): HTMLElement {
   return screen.getByRole("button", {
-    name: new RegExp(`^${heading}\\s*, \\d+ open$`),
+    name: new RegExp(`^${heading}, \\d+ open$`),
   });
 }
 
@@ -381,7 +381,7 @@ describe("the task list's environment sections", () => {
     expect(sectionKeys()).toEqual(["personal", TEAM.environmentId]);
     const team = sectionOf(TEAM.environmentId);
     expect(
-      within(team).getByRole("button", { name: /^acme\s*, 0 open$/ }),
+      within(team).getByRole("button", { name: "acme, 0 open" }),
     ).toBeTruthy();
     expect(
       within(team).getByRole("button", { name: "New in acme" }),
@@ -396,7 +396,7 @@ describe("the task list's environment sections", () => {
 
     const group = sectionOf(`local:${HOST_A}`);
     expect(
-      within(group).getByRole("button", { name: /^Ada's Mac\s*, 0 open$/ }),
+      within(group).getByRole("button", { name: "Ada's Mac, 0 open" }),
     ).toBeTruthy();
     expect(
       within(group).queryByRole("button", { name: /^New in / }),
@@ -421,7 +421,7 @@ describe("the task list's environment sections", () => {
     const shared = sectionOf("shared");
     expect(
       within(shared).getByRole("button", {
-        name: /^Shared with me\s*, 1 open$/,
+        name: "Shared with me, 1 open",
       }),
     ).toBeTruthy();
     expect(within(shared).queryByRole("button", { name: /^New / })).toBeNull();

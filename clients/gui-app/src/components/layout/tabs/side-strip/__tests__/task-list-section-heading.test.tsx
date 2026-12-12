@@ -153,7 +153,41 @@ describe("TaskListSectionHeading", () => {
     );
 
     expect(screen.getByText("3")).toBeTruthy();
-    expect(screen.getByText(", 3 open")).toBeTruthy();
+    expect(screen.getByText("Personal, 3 open")).toBeTruthy();
+  });
+
+  it("names a computer's group the host cannot answer for as one phrase: its name, its count, then why", () => {
+    const fixture = authority();
+    act(() => {
+      fixture.goCold(HOST_ID);
+    });
+    render(
+      <TaskListSectionHeading
+        heading="My Mac"
+        bucket="local"
+        hostId={HOST_ID}
+        count={2}
+      />,
+    );
+
+    expect(screen.getByText("My Mac, 2 open, Unavailable")).toBeTruthy();
+  });
+
+  it("names a computer's group that answers as its name and count alone", () => {
+    const fixture = authority();
+    act(() => {
+      fixture.connectComputer(HOST_ID);
+    });
+    render(
+      <TaskListSectionHeading
+        heading="My Mac"
+        bucket="local"
+        hostId={HOST_ID}
+        count={2}
+      />,
+    );
+
+    expect(screen.getByText("My Mac, 2 open")).toBeTruthy();
   });
 
   it("says nothing for a group that is no computer's, whatever the leases say", () => {
