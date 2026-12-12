@@ -68,6 +68,8 @@ export type ListedSkill = {
   readonly frozen: boolean;
   readonly reviewer: boolean;
   readonly shared: string | null;
+  /** Set on this environment's copy of a skill Traycer ships; a server that predates built-ins leaves it out. */
+  readonly builtIn?: { readonly name: string; readonly settled: string } | null;
   readonly inUse: {
     readonly version: string;
     readonly name: string;
