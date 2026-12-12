@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   QueryClient,
   QueryClientProvider,
@@ -401,6 +401,26 @@ function observeLandingRoute(router: AnyRouter): {
   return { completed: completed.promise, dispose: () => unsubscribe() };
 }
 
+function observeQueryInactiveAndIdle(
+  queryClient: QueryClient,
+  queryKey: readonly unknown[],
+): { readonly completed: Promise<void>; dispose(): void } {
+  const completed = Promise.withResolvers<void>();
+  let unsubscribe = (): void => {};
+  unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+    const query = event.query;
+    if (
+      JSON.stringify(query.queryKey) === JSON.stringify(queryKey) &&
+      query.getObserversCount() === 0 &&
+      query.state.fetchStatus === "idle"
+    ) {
+      unsubscribe();
+      completed.resolve();
+    }
+  });
+  return { completed: completed.promise, dispose: () => unsubscribe() };
+}
+
 function historyEpicIds(tasks: CloudEpicTasksQueryResult["tasks"]): string[] {
   return tasks
     .map((task) => historyEpicId(task))
@@ -544,6 +564,16 @@ function siblingFreshPageIsRendered(
     history.query.status === "success" &&
     !history.query.isFetching &&
     siblingHistoryShowsEpicOneTitle(history, "Epic One after sibling refetch")
+  );
+}
+
+function historyHasSettledWithoutEpicOne(
+  history: CloudEpicTasksQueryResult,
+): boolean {
+  return (
+    history.query.status === "success" &&
+    !history.query.isFetching &&
+    !history.tasks.some((task) => historyEpicId(task) === "epic-1")
   );
 }
 
@@ -1197,6 +1227,247 @@ describe("EpicAccessCoordinator", () => {
       );
       stopWatchingTabs();
       stopWatchingRouter();
+      __resetCloudEpicTasksClientsForTests();
+    }
+  });
+
+  it("keeps an ambiguous History invalidation after its last observer cancels", async () => {
+    signInTestUser();
+    const handle = registerSession("epic-1");
+    handleHostIds.set(handle, "host-local");
+    handle.store.setState({ durabilityStatus: null });
+    seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
+
+    const historyHostId = "host-history-last-observer-close";
+    const historyHostEntry = {
+      ...mockLocalHostEntry,
+      hostId: historyHostId,
+    };
+    const queryKey = cloudEpicTasksQueryKey(
+      historyHostId,
+      "user-1",
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    const localHistory: LocalHistoryReadResponse = {
+      complete: true,
+      willComplete: true,
+      localHomeRows: [],
+      preservedRows: [],
+      tombstonedEpicIds: [],
+      localRows: "none",
+    };
+    const firstPageResponse = Promise.withResolvers<ListTasksResponse>();
+    const firstPageStarted = Promise.withResolvers<void>();
+    const firstHandlerReturned = Promise.withResolvers<void>();
+    const freshPageResponse = Promise.withResolvers<ListTasksResponse>();
+    const freshPageStarted = Promise.withResolvers<void>();
+    const freshHandlerReturned = Promise.withResolvers<void>();
+    const freshHistoryRendered = Promise.withResolvers<void>();
+    const cachedPage: ListTasksResponse = {
+      tasks: [
+        taskLight("epic-1", "Cached deleted task", "traycer/server"),
+        taskLight("epic-2", "Sibling task", "traycer/server"),
+      ],
+      hasMore: false,
+    };
+    const deletedPage: ListTasksResponse = {
+      tasks: [taskLight("epic-2", "Sibling task", "traycer/server")],
+      hasMore: false,
+    };
+    let listDispatchCount = 0;
+    const messenger = new MockHostMessenger<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      requestId: () => "epic-access-last-observer-cancel-race",
+      handlers: {
+        "epic.listTasks": () => {
+          listDispatchCount += 1;
+          if (listDispatchCount === 1) {
+            firstPageStarted.resolve();
+            return firstPageResponse.promise.then((page) => {
+              firstHandlerReturned.resolve();
+              return page;
+            });
+          }
+          freshPageStarted.resolve();
+          return freshPageResponse.promise.then((page) => {
+            freshHandlerReturned.resolve();
+            return page;
+          });
+        },
+        "epic.localHistory.read": () => localHistory,
+      },
+    });
+    const client = new HostClient<HostRpcRegistry>({
+      registry: hostRpcRegistry,
+      invalidator: { invalidateHostScope: () => {} },
+      findHostById: (requestedHostId) =>
+        findSiblingHistoryHost(
+          requestedHostId,
+          historyHostId,
+          historyHostEntry,
+        ),
+      messenger,
+    });
+    client.setRequestContext(
+      createRequestContextFixture({
+        identity: {
+          userId: "user-1",
+          username: "user-1",
+          providerHandle: null,
+        },
+        origin: "renderer",
+      }),
+    );
+
+    let mountedHistory: CloudEpicTasksQueryResult | undefined;
+    let setHistoryMounted: ((mounted: boolean) => void) | undefined;
+    const firstHistoryRequestFetching = Promise.withResolvers<void>();
+    function MountedHistory(): ReactNode {
+      const history = useCloudEpicTasksQueryForClient(
+        client.createRequester(historyHostEntry),
+        LIST_CLOUD_TASKS_REQUEST,
+        { enabled: true },
+      );
+      mountedHistory = history;
+      useEffect(() => {
+        resolveTestSignalWhen(
+          history.query.isFetching,
+          firstHistoryRequestFetching,
+        );
+        resolveTestSignalWhen(
+          historyHasSettledWithoutEpicOne(history),
+          freshHistoryRendered,
+        );
+      }, [history]);
+      return (
+        <div data-testid="last-observer-history-rows">
+          {historyEpicIds(history.tasks).join(",")}
+        </div>
+      );
+    }
+    function HistoryMountHarness(): ReactNode {
+      const [mounted, setMounted] = useState(true);
+      setHistoryMounted = setMounted;
+      return mounted ? <MountedHistory /> : null;
+    }
+
+    const { queryClient, router } = renderCoordinatorWithContent(
+      "/epics/epic-1/tab-1",
+      <HistoryMountHarness />,
+      (currentQueryClient) =>
+        currentQueryClient.setQueryData(queryKey, cachedPage),
+    );
+    await act(async () => router.load());
+    let initialRefresh: Promise<void> | undefined;
+    let disposeCancellationWatch = (): void => {};
+    let disposeCloseWatch = (): void => {};
+    try {
+      act(() => {
+        const query = requireTestValue(
+          mountedHistory,
+          "Mounted History is missing",
+        ).query;
+        initialRefresh = query.refetch().then(() => undefined);
+      });
+      await Promise.all([
+        firstPageStarted.promise,
+        firstHistoryRequestFetching.promise,
+      ]);
+
+      const closed = observeCoordinatorClose(router);
+      disposeCloseWatch = () => closed.dispose();
+      act(() => {
+        handle.store.setState({
+          epicDeleted: {
+            deletedByDisplayName: "Alice",
+            deletedByTraycerUserId: "user-alice",
+          },
+        });
+      });
+      await closed.completed;
+      closed.dispose();
+      disposeCloseWatch = (): void => {};
+      expect(
+        requireTestValue(
+          queryClient.getQueryState<ListTasksResponse>(queryKey),
+          "History query state is missing",
+        ).isInvalidated,
+      ).toBe(true);
+
+      const pendingQuery = requireTestValue(
+        queryClient.getQueryCache().find({ queryKey, exact: true }),
+        "Mounted History query is missing",
+      );
+      const pendingRead = requireTestValue(
+        pendingQuery.promise,
+        "In-flight History query promise is missing",
+      );
+      const pendingReadSettledAfterInvalidation = pendingRead.then(
+        () => undefined,
+        () => undefined,
+      );
+      const inactiveIdle = observeQueryInactiveAndIdle(queryClient, queryKey);
+      disposeCancellationWatch = () => inactiveIdle.dispose();
+      act(() => {
+        requireTestValue(
+          setHistoryMounted,
+          "History mount control is missing",
+        )(false);
+      });
+      await inactiveIdle.completed;
+      await pendingReadSettledAfterInvalidation;
+      expect(
+        messenger.calls
+          .filter((call) => call.method === "epic.listTasks")
+          .map((call) => call.authority.abortSignal.aborted),
+      ).toEqual([true]);
+      expect(
+        requireTestValue(
+          queryClient.getQueryState<ListTasksResponse>(queryKey),
+          "History query state is missing after cancellation",
+        ).isInvalidated,
+      ).toBe(true);
+
+      act(() => {
+        requireTestValue(
+          setHistoryMounted,
+          "History mount control is missing",
+        )(true);
+      });
+      await freshPageStarted.promise;
+      expect(listDispatchCount).toBe(2);
+      await act(async () => {
+        freshPageResponse.resolve(deletedPage);
+        await freshHandlerReturned.promise;
+      });
+      await freshHistoryRendered.promise;
+      expect(
+        messenger.calls
+          .filter((call) => call.method === "epic.listTasks")
+          .map((call) => call.authority.abortSignal.aborted),
+      ).toEqual([true, false]);
+      expect(screen.getByTestId("last-observer-history-rows").textContent).toBe(
+        "epic-2",
+      );
+      expect(
+        replicaEpicIds(
+          requireTestValue(
+            queryClient.getQueryData<ListTasksResponse>(queryKey),
+            "Refetched History page is missing",
+          ).tasks,
+        ),
+      ).toEqual(["epic-2"]);
+    } finally {
+      firstPageResponse.resolve(cachedPage);
+      freshPageResponse.resolve(deletedPage);
+      await awaitTestPromiseIfPresent(initialRefresh);
+      await firstHandlerReturned.promise;
+      await awaitTestPromiseWhen(
+        listDispatchCount > 1,
+        freshHandlerReturned.promise,
+      );
+      disposeCancellationWatch();
+      disposeCloseWatch();
       __resetCloudEpicTasksClientsForTests();
     }
   });

@@ -621,19 +621,19 @@ function invalidateAmbiguousHistory(
       query.state.fetchStatus === "fetching" ? query.promise : undefined;
     if (pending !== undefined && !pendingHistoryRechecks.has(pending)) {
       pendingHistoryRechecks.add(pending);
-      void pending.then(
-        () => {
-          pendingHistoryRechecks.delete(pending);
-          return queryClient.invalidateQueries(
-            {
-              queryKey: query.queryKey,
-              exact: true,
-            },
-            { cancelRefetch: false },
-          );
-        },
-        () => pendingHistoryRechecks.delete(pending),
-      );
+      const recheck = (): Promise<void> => {
+        const invalidation = queryClient.invalidateQueries(
+          {
+            queryKey: query.queryKey,
+            exact: true,
+            refetchType: "active",
+          },
+          { cancelRefetch: false },
+        );
+        pendingHistoryRechecks.delete(pending);
+        return invalidation;
+      };
+      void pending.then(recheck, recheck);
     }
   }
   void queryClient.invalidateQueries(
