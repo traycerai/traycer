@@ -250,8 +250,13 @@ export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
     .map((item) => JSON.stringify([item.key, item.start, item.size]))
     .join(",");
   const indexOfNodeId = useCallback(
-    (nodeId: string) =>
-      rows.findIndex((row) => row.nodeId === nodeId && !departing.has(row.key)),
+    (nodeId: string, localOnly: boolean) =>
+      rows.findIndex(
+        (row) =>
+          row.nodeId === nodeId &&
+          (!localOnly || row.kind === "local") &&
+          !departing.has(row.key),
+      ),
     [departing, rows],
   );
   const api = useMemo<ChatTreeVirtualApi>(

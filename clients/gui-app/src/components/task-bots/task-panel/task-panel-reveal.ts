@@ -15,7 +15,10 @@ import {
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
+import {
+  requestLocalChatReveal,
+  requestSidebarNodeReveal,
+} from "@/stores/epics/sidebar-node-reveal-store";
 import {
   railPanelForTaskPanelView,
   useTaskPanelStore,
@@ -87,7 +90,14 @@ export function revealChatInTaskPanel(
   }
   const panelId = railPanelForChatList(list);
   if (panelId === "chats") showEveryWorker(tabId);
-  revealOnRail(tabId, panelId, chatId);
+  if (list !== null) {
+    revealOnRail(tabId, panelId, chatId);
+    return;
+  }
+  // Agents also draws another owner's chat with this id, if the cloud lists
+  // one, as a row of its own: the reveal names the task's own row.
+  requestLocalChatReveal(tabId, chatId);
+  useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
 }
 
 /**
