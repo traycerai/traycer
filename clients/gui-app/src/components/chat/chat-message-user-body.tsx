@@ -335,6 +335,8 @@ function ExternalMessageDisplayView(props: {
   readonly external: NonNullable<ChatMessageModel["externalMessage"]>;
 }): ReactNode {
   const { message, external } = props;
+  // A bot's conversation draws the time inside the bubble instead.
+  const courierSkin = useCourierSkin();
   return (
     <div className="flex min-w-0 w-full flex-col gap-1.5">
       <div className="flex min-w-0 items-center gap-1.5 text-ui-sm">
@@ -342,11 +344,13 @@ function ExternalMessageDisplayView(props: {
         <span className="min-w-0 flex-1 truncate font-medium text-foreground">
           {externalSenderName(external.sender)}
         </span>
-        <ChatMessageTimestamp
-          timestamp={userMessageShownSentAt(message)}
-          separated={false}
-          instanceId={message.id}
-        />
+        {courierSkin ? null : (
+          <ChatMessageTimestamp
+            timestamp={userMessageShownSentAt(message)}
+            separated={false}
+            instanceId={message.id}
+          />
+        )}
       </div>
       <UserMessageDisplayView message={message} actions={null} />
     </div>

@@ -3355,6 +3355,35 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       ).toBeTruthy();
     });
 
+    it("is the one time an external message shows in a bot's conversation, while the Detailed view keeps it in the header", () => {
+      const external: ChatMessageModel = {
+        ...plainUserMessage("Message from Slack"),
+        externalMessage: {
+          sender: { displayName: "Ada Lovelace", provider: "slack" },
+          replyable: true,
+          late: true,
+          occurredAt: SENT_AT,
+        },
+      };
+      const { rerender } = render(
+        <Stamped bubbles hidden={false} message={external} />,
+      );
+
+      expect(screen.queryByTestId("chat-message-timestamp")).toBeNull();
+      expect(document.querySelectorAll("time")).toHaveLength(1);
+      expect(
+        within(screen.getByTestId("courier-bubble-stamp")).getByText(
+          courierClockLabel(SENT_AT),
+        ).tagName,
+      ).toBe("TIME");
+
+      rerender(<Stamped bubbles={false} hidden={false} message={external} />);
+      expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+      expect(
+        screen.getByTestId("chat-message-timestamp").getAttribute("datetime"),
+      ).toBe(new Date(SENT_AT).toISOString());
+    });
+
     it("reads Sending… in that same place, with no <time>, until the host accepts it", () => {
       const sending = {
         ...plainUserMessage("Investigate this failure."),
