@@ -253,7 +253,15 @@ for (const { name, shot, use } of VIEWPORTS) {
           }
           throw new Error("no visible row");
         });
+      // Rows scrolled into view are measured over the next frames; the
+      // reading position is taken once the list has stopped moving by itself.
+      await nextFrames(page, 30);
+      await scrollSettled(page);
       const before = await firstVisible();
+      await nextFrames(page, 30);
+      const unchanged = await firstVisible();
+      expect(unchanged.id).toBe(before.id);
+      expect(Math.abs(unchanged.top - before.top)).toBeLessThanOrEqual(1);
       await dropFromHostQueue(page);
       await storeOnHost(page, id);
       await expect(stampOf(page, id).locator("time")).toHaveCount(1);
