@@ -179,6 +179,58 @@ describe("<NotificationRow /> chat mark", () => {
     expect(within(entry).queryByTestId("bot-mascot-bot")).not.toBeNull();
   });
 
+  it("marks a chat notification whose host is the chat record's host", () => {
+    warmEpic(EPIC_ID, CHATS);
+    const entry = renderRow(
+      buildRow({
+        payload: {
+          kind: "chat",
+          epicId: EPIC_ID,
+          chatId: "bot",
+          hostId: "host-a",
+        },
+      }),
+    );
+
+    expect(within(entry).queryByTestId("bot-mascot-bot")).not.toBeNull();
+  });
+
+  it("keeps the plain glyph for a chat notification of another host's chat", () => {
+    warmEpic(EPIC_ID, CHATS);
+    const entry = renderRow(
+      buildRow({
+        payload: {
+          kind: "chat",
+          epicId: EPIC_ID,
+          chatId: "bot",
+          hostId: "host-b",
+        },
+      }),
+    );
+
+    expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
+    expect(within(entry).queryByTestId("notification-mark-badge")).toBeNull();
+  });
+
+  it("does not read the row's origin host as the chat's host", () => {
+    warmEpic(EPIC_ID, CHATS);
+    const entry = renderRow(
+      buildRow({
+        originHostId: "host-b",
+        payload: {
+          kind: "approval",
+          epicId: EPIC_ID,
+          chatId: "bot",
+          approvalId: "approval-1",
+          sessionId: undefined,
+          artifactId: undefined,
+        },
+      }),
+    );
+
+    expect(within(entry).queryByTestId("bot-mascot-bot")).not.toBeNull();
+  });
+
   it("shows the plain glyph when the chat's task is not open", () => {
     const entry = renderRow(buildRow({}));
 
