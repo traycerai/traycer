@@ -92,6 +92,10 @@ import {
   type CourierBubbleMoreEntry,
 } from "@/components/courier/courier-bubble-actions";
 import {
+  useCourierActionSize,
+  useCourierTouchLine,
+} from "@/components/courier/use-courier-touch-line";
+import {
   CourierStampedBubble,
   type CourierBubbleMark,
 } from "@/components/courier/courier-bubble-stamp";
@@ -1086,15 +1090,10 @@ function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
 function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
   const scope = useCourierChatScope();
   const otherPerson = useCourierOtherPerson();
-  const { copied, onCopy } = useUserMessageCopy(
-    props.copyText,
-    props.structuredContent,
-  );
-  // With no text to copy, More would hold nothing: the bubble draws none.
-  const more: ReadonlyArray<CourierBubbleMoreEntry> =
-    props.copyText.trim().length > 0
-      ? [{ kind: "copy-text", copied, onCopy }]
-      : [];
+  const touch = useCourierTouchLine();
+  // Each place draws the line only in its own case, so only that one builds
+  // its actions.
+  const drawsLine = touch === (props.place === "below");
   return (
     <>
       {scope === null || props.place === "edge" ? null : (
@@ -1112,12 +1111,41 @@ function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
           />
         </div>
       )}
-      <CourierBubbleLine
-        place={props.place}
-        align={otherPerson ? "start" : "end"}
-        actions={userMessageCourierLineActions(scope, props, more)}
-      />
+      {drawsLine ? (
+        <CourierUserMessageActionsLine
+          scope={scope}
+          input={props}
+          align={otherPerson ? "start" : "end"}
+        />
+      ) : null}
     </>
+  );
+}
+
+function CourierUserMessageActionsLine(props: {
+  readonly scope: CourierChatScope | null;
+  readonly input: UserMessageCourierInput;
+  /** The side the bubble stands on: the end for the viewer's own. */
+  readonly align: "start" | "end";
+}): ReactNode {
+  const { input } = props;
+  const { copied, onCopy } = useUserMessageCopy(
+    input.copyText,
+    input.structuredContent,
+  );
+  // With no text to copy, More would hold nothing: the bubble draws none.
+  const more: ReadonlyArray<CourierBubbleMoreEntry> =
+    input.copyText.trim().length > 0
+      ? [{ kind: "copy-text", copied, onCopy }]
+      : [];
+  return (
+    <CourierBubbleLine
+      place={input.place}
+      align={props.align}
+      // The person's row ends on its line's room.
+      gapOnly={false}
+      actions={userMessageCourierLineActions(props.scope, input, more)}
+    />
   );
 }
 
@@ -1282,8 +1310,18 @@ function UserMessageTombstonedProfileFooter({
   readonly label: string;
   readonly removed: boolean;
 }): ReactNode {
+  const courierSkin = useCourierSkin();
+  const touch = useCourierTouchLine();
   return (
-    <span className="mt-1 flex items-center gap-1.5 text-ui-xs text-muted-foreground">
+    <span
+      className={cn(
+        "flex items-center gap-1.5 text-ui-xs text-muted-foreground",
+        // Under the actions pill, which hangs 12px below the bubble, it
+        // stands lower by as much as it gives back below, so its row keeps
+        // its height.
+        courierSkin && !touch ? "mt-3 -mb-2" : "mt-1",
+      )}
+    >
       <HarnessIcon harnessId={harnessId} />
       <AccentDot
         profileId={profileId}
@@ -1382,7 +1420,7 @@ function courierEditAction(
 function CourierUserMessageEditButton(props: {
   readonly onEdit: () => void;
 }): ReactNode {
-  const size = useIsMobileViewport() ? "icon" : "icon-xs";
+  const size = useCourierActionSize();
   return (
     <BubbleActionButton label="Edit" size={size} onClick={props.onEdit}>
       <Pencil className="size-3.5" aria-hidden />

@@ -8,6 +8,10 @@ import {
   Reply,
 } from "lucide-react";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
+import {
+  useCourierActionSize,
+  useCourierTouchLine,
+} from "@/components/courier/use-courier-touch-line";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -17,7 +21,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   createBotThread,
   viewersThreadAt,
@@ -61,26 +64,35 @@ const EDGE_PLACEMENTS = {
 const EDGE_PLACEMENT: keyof typeof EDGE_PLACEMENTS = "centred";
 
 /**
+ * A pill whose row ends 8px under its bubble, a list item that paints nothing
+ * outside its own box, rises to hang no lower than that.
+ */
+const EDGE_IN_GAP = "-bottom-2";
+
+/**
  * The line under a bubble: the bubble's actions, shown while the bubble is
  * hovered or holds focus or one of its menus is open, inside the
  * `group/courier-bubble` element that holds them both. The bubble's time is
  * inside the bubble, so the line shows nothing at rest.
  *
- * Off a phone it is a pill on the bubble's bottom edge, by the corner on the
- * bubble's side, drawn at the `edge`: inside the box that holds just the
- * bubble, which places it. It takes no room, so nothing moves when it shows.
- * On a phone it is drawn `below` the bubble and its thread instead, and opens
- * on a tap, in place, growing its row while it is open. A bubble draws both
- * places; each draws only its own.
+ * Driven by a mouse it is a pill on the bubble's bottom edge, by the corner on
+ * the bubble's side, drawn at the `edge`: inside the box that holds just the
+ * bubble, which places it. It takes no room, so nothing moves when it shows,
+ * and it hangs into the gap under the bubble only as far as `gapOnly` (the
+ * bubble's row ends 8px under it) allows. On the touch line
+ * ({@link useCourierTouchLine}) it is drawn `below` the bubble and its thread
+ * instead, and opens on a tap, in place, growing its row while it is open. A
+ * bubble draws both places; each draws only its own.
  */
 export function CourierBubbleLine(props: {
   readonly place: "edge" | "below";
   readonly align: "start" | "end";
+  readonly gapOnly: boolean;
   readonly actions: ReactNode;
 }): ReactNode {
-  const phone = useIsMobileViewport();
+  const touch = useCourierTouchLine();
   if (props.actions === null) return null;
-  if (phone !== (props.place === "below")) return null;
+  if (touch !== (props.place === "below")) return null;
   const end = props.align === "end";
   const actions = (
     <div
@@ -90,26 +102,32 @@ export function CourierBubbleLine(props: {
       {props.actions}
     </div>
   );
+  if (touch) {
+    return (
+      <div
+        data-testid="courier-bubble-line"
+        // On touch its actions get a finger-sized hit area.
+        data-mobile-shell-touch-scope=""
+        className={cn(
+          LINE,
+          end ? "flex-row-reverse self-end" : "self-start",
+          OPEN_ON_TAP,
+        )}
+      >
+        {actions}
+      </div>
+    );
+  }
   return (
     <div
       data-testid="courier-bubble-line"
-      // On touch its actions get a finger-sized hit area.
-      data-mobile-shell-touch-scope=""
       className={cn(
-        phone
-          ? cn(
-              LINE,
-              end ? "flex-row-reverse self-end" : "self-start",
-              OPEN_ON_TAP,
-            )
-          : cn(
-              // Its outline drawn inside, so the pill is as tall as its buttons.
-              "absolute z-10 flex items-center rounded-full bg-background px-0.5 shadow-xs ring-1 ring-input ring-inset",
-              // Clear of the bubble's rounded corner, on its straight edge.
-              end ? "right-5" : "left-5",
-              EDGE_PLACEMENTS[EDGE_PLACEMENT],
-              OPEN_ON_POINT,
-            ),
+        // Its outline drawn inside, so the pill is as tall as its buttons.
+        "absolute z-10 flex items-center rounded-full bg-background px-0.5 shadow-xs ring-1 ring-input ring-inset",
+        // Clear of the bubble's rounded corner, on its straight edge.
+        end ? "right-5" : "left-5",
+        props.gapOnly ? EDGE_IN_GAP : EDGE_PLACEMENTS[EDGE_PLACEMENT],
+        OPEN_ON_POINT,
       )}
     >
       {actions}
@@ -144,7 +162,7 @@ export function CourierBubbleActions(props: {
   readonly more: ReadonlyArray<CourierBubbleMoreEntry>;
 }): ReactNode {
   const { scope, anchor } = props;
-  const size = useIsMobileViewport() ? "icon" : "icon-xs";
+  const size = useCourierActionSize();
   const hasThread = useEpicStore(
     (s) =>
       viewersThreadAt(s.chats.byId, scope.botChatId, anchor.messageId) !== null,
@@ -198,7 +216,7 @@ export function CourierBubbleActions(props: {
 export function CourierBubbleMore(props: {
   readonly entries: ReadonlyArray<CourierBubbleMoreEntry>;
 }): ReactNode {
-  const size = useIsMobileViewport() ? "icon" : "icon-xs";
+  const size = useCourierActionSize();
   if (props.entries.length === 0) return null;
   const alone =
     props.entries.length === 1 ? soleEntryButton(props.entries[0], size) : null;
