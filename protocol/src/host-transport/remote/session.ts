@@ -3259,7 +3259,7 @@ export class RemoteSession<
     return this.connection?.scheduler.queuedBytesForStream(streamId) ?? 0;
   }
 
-  closeStream(streamId: number, reason: string): void {
+  private detachStream(streamId: number): () => number {
     const connection = this.connection;
     this.traffic?.end(streamId, false);
     this.subscriptions.delete(streamId);
@@ -3268,6 +3268,7 @@ export class RemoteSession<
     // A caller close outranks a pending retryable re-open: without this the
     // timer would re-subscribe a stream the consumer has already abandoned.
     this.clearStreamReopen(streamId);
+    this.clearFirstFrameDeadline(streamId);
     this.clearReassemblyWatchdog(streamId);
     this.stallReopenedStreamIds.delete(streamId);
     // Locally-closed is terminal: clear any partial inbound accumulator and
@@ -3279,11 +3280,16 @@ export class RemoteSession<
     }
     connection?.reassembler.forget(streamId);
     this.markStreamTerminal(streamId);
+    // A CLOSE can abort a partial transfer, but must not queue behind it.
+    if (this.phase === "ready")
+      connection?.scheduler.dropStreamOutbound(streamId);
+    return nextSeq;
+  }
+
+  closeStream(streamId: number, reason: string): void {
+    const connection = this.connection;
+    const nextSeq = this.detachStream(streamId);
     if (this.phase === "ready" && connection !== null) {
-      // Drop the stream's queued/mid-transfer outbound first, or per-stream
-      // FIFO would park this CLOSE behind a transfer nobody wants anymore
-      // (the peer's reassembler accepts a CLOSE mid-sequence as an abort).
-      connection.scheduler.dropStreamOutbound(streamId);
       this.enqueueMessageWithSeq(
         connection,
         {
@@ -8427,6 +8433,15 @@ export class RemoteSession<
           ? null
           : this.credentialWriteNow(connection, frame, carried);
       if (write === null) {
+        // A queued rotation can lose its bearer before the seal starts.
+        if (
+          this.dial.kind === "local" &&
+          this.localWriteGuards.get(connection)?.mayContinue() === false &&
+          this.canDrainLocalReplies(connection)
+        ) {
+          this.discardLocalControl(connection, frame);
+          return;
+        }
         this.dropUnwritableCredential(generation);
         return;
       }
@@ -8592,6 +8607,81 @@ export class RemoteSession<
     );
   }
 
+  private discardLocalControl(
+    connection: ActiveConnection,
+    frame: EncodeMuxFrameInput,
+  ): void {
+    // The local scheduler pulls one frame at a time and has no resume ledger.
+    // Reuse an unwritten control seq for the next credit, verdict or ping.
+    this.outboundSeq.set(SESSION_CONTROL_STREAM_ID, frame.seq);
+    if (frame.type === MuxFrameType.HOST_CREDENTIAL_PROVISION)
+      this.localProvisionWrites
+        .get(connection)
+        ?.bySeq.get(frame.seq)
+        ?.done(false);
+  }
+
+  /** Only traffic needed to finish previously admitted work may leave. */
+  private localDrainFrame(
+    connection: ActiveConnection,
+    bytes: Uint8Array,
+  ): Uint8Array | null {
+    const frame = decodeMuxFrame(bytes);
+    if (
+      frame.type === MuxFrameType.CREDIT ||
+      frame.type === MuxFrameType.LOCAL_PING
+    )
+      return bytes;
+    // An unpulled SUBSCRIBE can be cancelled when the owner moves it.
+    if (frame.type === MuxFrameType.CLOSE)
+      return frame.seq === 0 ? null : bytes;
+
+    if (frame.type === MuxFrameType.CLOUD_VERDICT_UPDATE) {
+      // Even a promotion queued before the move must leave this plain local
+      // socket demoted. The advertised verdict is a single uncompressed frame.
+      return encodeMuxFrame({
+        ...frame,
+        binary: encodeMuxMessageBody({ cloudAuthorized: false }, null),
+      });
+    }
+    if (frame.streamId === SESSION_CONTROL_STREAM_ID) {
+      this.discardLocalControl(connection, frame);
+      return null;
+    }
+
+    const { streamId, seq } = frame;
+    const stream = this.subscriptions.get(streamId);
+    if (stream === undefined) {
+      // A concurrent move or close can have queued a CLOSE counting this
+      // unsent frame. The old id must not emit a gap on the draining socket.
+      connection.scheduler.dropStreamOutbound(streamId);
+      return null;
+    }
+    this.outboundSeq.set(streamId, seq);
+    if (frame.type === MuxFrameType.SUBSCRIBE) {
+      // An unstarted subscription has no peer to CLOSE. A partial, chunked
+      // subscribe needs an abort at the first unwritten sequence instead.
+      if (seq === 0) this.detachStream(streamId);
+      else this.closeStream(streamId, "local-carrier-retired");
+      // A status listener runs inside the scheduler write. Its exception
+      // must not look like a physical write failure to the other streams.
+      try {
+        stream.goFatal({
+          code: "CLIENT_CLOSED",
+          reason:
+            "Local carrier retired before the subscription finished sending",
+          incompatibleMethods: null,
+          upgradeGuidance: null,
+        });
+      } catch (error) {
+        console.error("[remote-session] stream close listener threw", error);
+      }
+    } else {
+      connection.scheduler.dropStreamOutbound(streamId);
+    }
+    return null;
+  }
+
   /**
    * Seals and sends `muxFrame`, reporting its bytes once it reaches the
    * socket. `replacesIndex` names the ledger entry the bytes rewrite, recorded
@@ -8653,17 +8743,17 @@ export class RemoteSession<
     }
     if (this.dial.kind === "local") {
       const guards = this.localWriteGuards.get(connection);
-      // Credit and liveness keep a pending response flowing. The old
-      // endpoint never receives a new request or credential.
-      const drainControl =
-        muxFrame[1] === MuxFrameType.CREDIT ||
-        muxFrame[1] === MuxFrameType.LOCAL_PING ||
-        muxFrame[1] === MuxFrameType.CLOSE;
-      if (
-        guards === undefined ||
-        (!guards.mayContinue() &&
-          !(drainControl && this.canDrainLocalReplies(connection))) ||
-        (sealedBearer !== null && !guards.mayWriteCredential(sealedBearer))
+      if (guards === undefined || !guards.mayContinue()) {
+        if (guards === undefined || !this.canDrainLocalReplies(connection)) {
+          this.dropUnwritableCredential(generation);
+          return;
+        }
+        const allowed = this.localDrainFrame(connection, muxFrame);
+        if (allowed === null) return;
+        sealed = allowed;
+      } else if (
+        sealedBearer !== null &&
+        !guards.mayWriteCredential(sealedBearer)
       ) {
         this.dropUnwritableCredential(generation);
         return;
@@ -8712,7 +8802,9 @@ export class RemoteSession<
       this.inboundTransfers.noteSubscribeSent(subscribeStreamId, Date.now());
     }
     // Charged whatever `sendData` answers: the bytes may have left.
-    reportSent(muxFrame.byteLength);
+    reportSent(
+      this.dial.kind === "local" ? sealed.byteLength : muxFrame.byteLength,
+    );
     // The first pull is this grant's send. A gap replay seals the same
     // CREDIT again and must not take the next grant off the queue.
     if (exchange === null && muxFrame[1] === MuxFrameType.CREDIT) {

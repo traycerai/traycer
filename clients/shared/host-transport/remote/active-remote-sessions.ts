@@ -229,8 +229,8 @@ interface CacheEntry {
    * forward itself, since nothing sweeps again after it is released.
    */
   superseded: boolean;
-  /** A held one-shot can finish only across a local generation change.
-   * Admission further requires the same process and a different address. */
+  /** The cache displaced this local entry only for a generation change.
+   * Admission checks that the same host process still owns the socket. */
   localGenerationOnly: boolean;
   keyRetired: boolean;
   /**

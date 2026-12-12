@@ -838,10 +838,15 @@ export class LocalDiscoveryStreamClient<
       return wrapped;
     }
     this.sessions.add(wrapped);
-    this.stopObserving ??= this.subscribeInstanceChange(() =>
-      this.refreshGeneration(),
-    );
     try {
+      if (this.stopObserving === null) {
+        this.stopObserving = this.subscribeInstanceChange(() =>
+          this.refreshGeneration(),
+        );
+        // A retained owner misses PID changes while idle. Reconcile before
+        // discovery or a known legacy verdict can bypass muxClient entirely.
+        this.refreshGeneration();
+      }
       this.route(wrapped, {
         open,
         discover: (observer) =>

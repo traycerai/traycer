@@ -212,12 +212,14 @@ export class LocalStreamAdmission {
           !this.options.mayFinishLocalWork?.()
         )
           return false;
+        // Supersession sticks even if the directory returns to the dialed
+        // URL. The cache checks why this carrier retired and the session
+        // checks the exact subscription sent on this physical connection.
         const endpoint = this.options.endpoint();
         return (
           this.options.currentUserId() === this.options.userId &&
           endpoint?.hostId === this.options.hostId &&
-          endpoint.websocketUrl !== null &&
-          toStreamDialUrl(endpoint.websocketUrl) !== attempt.url
+          endpoint.websocketUrl !== null
         );
       },
       mayWriteCredential: credentialAllowed,
