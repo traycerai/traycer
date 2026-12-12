@@ -1,4 +1,18 @@
 /**
+ * A quote line's mentions read as names.
+ *
+ * Invariant: in `kept` mode no character outside a replaced token is lost or
+ * reordered. A token is replaced only when its whole grammar parses within
+ * its caps, and then reads as its record's title, or as its kind's neutral
+ * word (`@agent`) when no task open here holds the record. A token that fails
+ * its grammar or a cap stays fully literal.
+ *
+ * One pass over the line: each token is read by its kind's grammar, every run
+ * is read once, and what is not a token is copied through, so a line of any
+ * length costs time in proportion to it.
+ */
+
+/**
  * The names a task open in this window gives the things a mention points at,
  * or `null` for one it does not hold: not loaded here, someone else's, or gone.
  */
@@ -24,17 +38,13 @@ export function withoutMarkdownMarks(text: string): string {
  * `text` with each mention written into it as its token (`@chat:<task>/<chat>`),
  * as a message's plain text holds one, read as the name its chip shows instead:
  * `@` and the agent's, task's or artifact's title, a pull request's or issue's
- * repository and number, a branch or a commit. A mention whose name is not
- * known here reads as what it is (`@agent`), never as an id.
+ * repository and number, a branch or a commit.
  *
- * Only a token whose prefix names its kind is read, wherever its `@` stands,
- * except inside a URL, a link's destination or another `@` word (a path, a
- * package, an address), which stay exactly as written. With `marks` dropped,
- * markdown's marks between words go; a path's, a branch's or a URL's own
- * characters never do, and nor does an underscore inside a word.
- *
- * One pass over `text`, each token read by its kind's grammar to a capped
- * length, so a line of any length costs time in proportion to it.
+ * A token is read wherever its `@` stands, except inside a URL, a link's
+ * destination or another `@` word (a path, a package, an address), which stay
+ * exactly as written. With `marks` dropped, markdown's marks between words go;
+ * a path's, a branch's or a URL's own characters never do, and nor does an
+ * underscore inside a word.
  */
 export function mentionNamesInText(
   text: string,
@@ -48,7 +58,8 @@ export function mentionNamesInText(
 
 /**
  * The tasks the mentions in `text` belong to, each once: a scoped token's
- * task, and each id a task token may name.
+ * task, and every id a task token may resolve to, so a line that names a
+ * record follows its rename.
  */
 export function mentionedEpicIds(text: string): ReadonlyArray<string> {
   if (!text.includes("@")) return [];
@@ -57,16 +68,15 @@ export function mentionedEpicIds(text: string): ReadonlyArray<string> {
     free: () => undefined,
     literal: () => undefined,
     token: (token) => {
-      if (token.kind !== "record" || token.idStart === null) return;
-      if (token.scope !== null) {
-        if (token.record.names !== "none") ids.add(token.scope);
+      if (token.kind !== "record" || token.id === null) return;
+      if (token.record.scoped) {
+        if (token.scope !== null && token.record.names !== "none") {
+          ids.add(token.scope);
+        }
         return;
       }
       if (token.record.names !== "task") return;
-      const run = text.slice(token.idStart, token.end);
-      for (const id of idCandidates(run, trailingUnderscores(run))) {
-        ids.add(id);
-      }
+      for (const id of idCandidates(token.id, ANY_CLOSER)) ids.add(id);
     },
   });
   return [...ids];
@@ -103,14 +113,23 @@ const RECORD_KINDS: Readonly<Record<string, RecordKind>> = {
   "file-artifact": ARTIFACT,
 };
 
-/** A token's longest part of each kind; a longer one is read as no id. */
+const OTHER_KINDS: ReadonlySet<string> = new Set([
+  "git",
+  "github-pr",
+  "github-issue",
+]);
+
+/** Each part's longest form; a longer one leaves its token literal. */
 const MAX_KIND_CHARS = 16;
 const MAX_ID_CHARS = 128;
 const MAX_BRANCH_CHARS = 256;
 const MAX_GITHUB_REF_CHARS = 300;
+const MAX_GITHUB_NUMBER_DIGITS = 10;
 const MAX_COMMIT_CHARS = 64;
 const MIN_COMMIT_CHARS = 4;
-const MAX_ID_CANDIDATES = 16;
+const MAX_ID_CANDIDATES = 32;
+/** The most closing mark runs a literal's end is matched against. */
+const MAX_CLOSING_RUNS = 8;
 
 /** A mention token as the scan found it. */
 type Token =
@@ -119,9 +138,14 @@ type Token =
       readonly start: number;
       readonly end: number;
       readonly record: RecordKind;
+      /** Its task, when scoped and written in id characters. */
       readonly scope: string | null;
-      /** Where its id starts; `null` for a token with no readable id. */
-      readonly idStart: number | null;
+      /**
+       * Its id as written, to the end of its run of id characters; `null`
+       * when the token names its record in no id characters, which reads as
+       * the kind's word.
+       */
+      readonly id: string | null;
     }
   | {
       readonly kind: "named";
@@ -227,6 +251,17 @@ const CLOSING_PUNCTUATION: ReadonlySet<string> = new Set([
   "？",
   "，",
   "。",
+  "；",
+  "、",
+]);
+
+/** What separates a word from a mention written right after it. */
+const MENTION_DELIMITERS: ReadonlySet<string> = new Set([
+  ",",
+  ";",
+  "，",
+  "；",
+  "、",
 ]);
 
 /**
@@ -252,7 +287,7 @@ function scanLine(text: string, sink: LineSink): void {
       flushFree(at);
       const token = readToken(text, at);
       if (token === null) {
-        const end = wordEnd(text, at);
+        const end = atWordEnd(text, at);
         sink.literal(at, end);
         at = end;
       } else {
@@ -308,6 +343,49 @@ function wordEnd(text: string, start: number): number {
   return end;
 }
 
+/**
+ * Where an `@` word that is no mention ends: at a space, or before a mention
+ * written right after a delimiter in it (`@src/a.ts,@chat:t/b`). An `@` inside
+ * the word otherwise is the word's own (`@scope/pkg@1.0`).
+ */
+function atWordEnd(text: string, start: number): number {
+  let end = start + 1;
+  while (end < text.length && !isWhitespace(text[end])) {
+    if (startsMentionAfterDelimiter(text, end)) break;
+    end += 1;
+  }
+  return end;
+}
+
+/** Whether a known token's `@` stands at `at`, right after a delimiter. */
+function startsMentionAfterDelimiter(text: string, at: number): boolean {
+  return (
+    text[at] === "@" &&
+    MENTION_DELIMITERS.has(text[at - 1]) &&
+    knownKindAt(text, at + 1)
+  );
+}
+
+/** Whether a known token kind and its `:` start at `start`. */
+function knownKindAt(text: string, start: number): boolean {
+  const end = kindEnd(text, start);
+  if (text[end] !== ":") return false;
+  const kind = text.slice(start, end);
+  return Object.hasOwn(RECORD_KINDS, kind) || OTHER_KINDS.has(kind);
+}
+
+function kindEnd(text: string, start: number): number {
+  let end = start;
+  while (
+    end < text.length &&
+    end - start <= MAX_KIND_CHARS &&
+    ((text[end] >= "a" && text[end] <= "z") || text[end] === "-")
+  ) {
+    end += 1;
+  }
+  return end;
+}
+
 /** Where a URL's scheme before `colon` (`https` in `https://`) starts. */
 function schemeStartBefore(
   text: string,
@@ -324,29 +402,39 @@ function schemeStartBefore(
   return start < colon ? start : null;
 }
 
-/** A link destination `(…)` from its `(`, to its `)` or the first space. */
+/**
+ * A link destination `(…)` from its `(` to the `)` that balances it, past a
+ * backslash-escaped bracket, or to the first space.
+ */
 function linkDestinationEnd(text: string, open: number): number {
+  let depth = 1;
   let end = open + 1;
-  while (end < text.length && text[end] !== ")" && !isWhitespace(text[end])) {
+  while (end < text.length && !isWhitespace(text[end])) {
+    const char = text[end];
+    if (char === "\\") {
+      end += 2;
+      continue;
+    }
+    if (char === "(") depth += 1;
+    if (char === ")") {
+      depth -= 1;
+      if (depth === 0) return end + 1;
+    }
     end += 1;
   }
-  return text[end] === ")" ? end + 1 : end;
+  return Math.min(end, text.length);
 }
 
-/** The mention token whose `@` is at `at`, or `null` for any other `@` word. */
+/**
+ * The mention token whose `@` is at `at`, or `null` for any other `@` word and
+ * for a token that fails its grammar or a cap, which stays literal.
+ */
 function readToken(text: string, at: number): Token | null {
   const kindStart = at + 1;
-  let kindEnd = kindStart;
-  while (
-    kindEnd < text.length &&
-    kindEnd - kindStart <= MAX_KIND_CHARS &&
-    ((text[kindEnd] >= "a" && text[kindEnd] <= "z") || text[kindEnd] === "-")
-  ) {
-    kindEnd += 1;
-  }
-  if (text[kindEnd] !== ":") return null;
-  const kind = text.slice(kindStart, kindEnd);
-  const body = kindEnd + 1;
+  const end = kindEnd(text, kindStart);
+  if (text[end] !== ":") return null;
+  const kind = text.slice(kindStart, end);
+  const body = end + 1;
   if (kind === "git") return readGitToken(text, at, body);
   if (kind === "github-pr" || kind === "github-issue") {
     return readGithubToken(text, at, body);
@@ -367,13 +455,7 @@ function readGitToken(text: string, at: number, body: number): Token | null {
   if (text.startsWith("commit:", body)) {
     const hashStart = body + "commit:".length;
     let hashEnd = hashStart;
-    while (
-      hashEnd < text.length &&
-      hashEnd - hashStart <= MAX_COMMIT_CHARS &&
-      isHex(text[hashEnd])
-    ) {
-      hashEnd += 1;
-    }
+    while (hashEnd < text.length && isHex(text[hashEnd])) hashEnd += 1;
     const hashLength = hashEnd - hashStart;
     if (hashLength < MIN_COMMIT_CHARS || hashLength > MAX_COMMIT_CHARS) {
       return null;
@@ -390,15 +472,15 @@ function readGitToken(text: string, at: number, body: number): Token | null {
   let runEnd = nameStart;
   while (
     runEnd < text.length &&
-    runEnd - nameStart <= MAX_BRANCH_CHARS &&
     !isWhitespace(text[runEnd]) &&
-    !BRANCH_STOPS.has(text[runEnd])
+    !BRANCH_STOPS.has(text[runEnd]) &&
+    !startsMentionAfterDelimiter(text, runEnd)
   ) {
     runEnd += 1;
   }
-  if (runEnd - nameStart > MAX_BRANCH_CHARS) return null;
   const nameEnd = closingTailStart(text, nameStart, runEnd);
-  if (nameEnd === nameStart) return null;
+  const nameLength = nameEnd - nameStart;
+  if (nameLength === 0 || nameLength > MAX_BRANCH_CHARS) return null;
   return { kind: "branch", start: at, end: runEnd, nameStart, nameEnd };
 }
 
@@ -406,7 +488,6 @@ function readGithubToken(text: string, at: number, body: number): Token | null {
   let refEnd = body;
   while (
     refEnd < text.length &&
-    refEnd - body <= MAX_GITHUB_REF_CHARS &&
     (isAsciiLetter(text[refEnd]) ||
       isDigit(text[refEnd]) ||
       "._/-".includes(text[refEnd]))
@@ -417,14 +498,9 @@ function readGithubToken(text: string, at: number, body: number): Token | null {
   if (text[refEnd] !== "#") return null;
   const numberStart = refEnd + 1;
   let numberEnd = numberStart;
-  while (
-    numberEnd < text.length &&
-    numberEnd - numberStart < 10 &&
-    isDigit(text[numberEnd])
-  ) {
-    numberEnd += 1;
-  }
-  if (numberEnd === numberStart) return null;
+  while (numberEnd < text.length && isDigit(text[numberEnd])) numberEnd += 1;
+  const digits = numberEnd - numberStart;
+  if (digits === 0 || digits > MAX_GITHUB_NUMBER_DIGITS) return null;
   const reference = text.slice(body, refEnd);
   const repository = reference.slice(reference.lastIndexOf("/") + 1);
   return {
@@ -436,68 +512,80 @@ function readGithubToken(text: string, at: number, body: number): Token | null {
 }
 
 /**
- * A record token: its task (when scoped) and its id. A token with no readable
- * id, or one past the cap, is still a mention of its kind: it reads as the
- * kind's word, and what it consumed never shows.
+ * A record token: its task (when scoped) and its id. A part written in id
+ * characters is read whole and must keep within the cap once the sentence's
+ * punctuation after it is set aside; a part written in other characters
+ * (`任务`, `你好`) is read to the next space, `@`, `/` or punctuation and
+ * makes the token read as its kind's word. A scoped token with no `/` after
+ * its task reads as its kind's word too.
  */
 function readRecordToken(
   text: string,
   at: number,
   body: number,
   record: RecordKind,
-): RecordToken {
+): RecordToken | null {
   let idStart = body;
   let scope: string | null = null;
+  let readable = true;
   if (record.scoped) {
-    const scopeEnd = idRunEnd(text, body);
-    const scopeLength = scopeEnd - body;
-    if (
-      scopeLength === 0 ||
-      scopeLength > MAX_ID_CHARS ||
-      text[scopeEnd] !== "/"
-    ) {
+    const scopePart = readRecordPart(text, body);
+    if (scopePart === null) return null;
+    if (text[scopePart.end] !== "/") {
       return {
         kind: "record",
         start: at,
-        end: text[scopeEnd] === "/" ? scopeEnd + 1 : scopeEnd,
+        end: scopePart.end,
         record,
         scope: null,
-        idStart: null,
+        id: null,
       };
     }
-    scope = text.slice(body, scopeEnd);
-    idStart = scopeEnd + 1;
+    readable = scopePart.ascii;
+    scope = scopePart.ascii ? text.slice(body, scopePart.end) : null;
+    idStart = scopePart.end + 1;
   }
-  const idEnd = idRunEnd(text, idStart);
-  const idLength = idEnd - idStart;
-  const readable = idLength > 0 && idLength <= MAX_ID_CHARS;
+  const idPart = readRecordPart(text, idStart);
+  if (idPart === null) return null;
+  const idReadable = readable && idPart.ascii && idPart.end > idStart;
   return {
     kind: "record",
     start: at,
-    end: idLength === 0 ? unreadableIdEnd(text, idStart) : idEnd,
+    end: idPart.end,
     record,
-    scope: readable ? scope : null,
-    idStart: readable ? idStart : null,
+    scope: idReadable ? scope : null,
+    id: idReadable ? text.slice(idStart, idPart.end) : null,
   };
 }
 
 /**
- * Where an id in no id characters (`你好`) ends: at a space, an `@` or the
- * sentence's closing punctuation, so none of it shows.
+ * A run of id characters from `start`, read whole, or a run of other
+ * characters; `null` for an id run past the cap once its trailing `.` and
+ * `_` are set aside.
  */
-function unreadableIdEnd(text: string, start: number): number {
+function readRecordPart(
+  text: string,
+  start: number,
+): { readonly end: number; readonly ascii: boolean } | null {
   let end = start;
-  while (end < text.length && !isWhitespace(text[end]) && text[end] !== "@") {
+  if (isIdChar(text[start])) {
+    while (end < text.length && isIdChar(text[end])) end += 1;
+    let core = end;
+    while (core > start && (text[core - 1] === "." || text[core - 1] === "_")) {
+      core -= 1;
+    }
+    return core - start > MAX_ID_CHARS ? null : { end, ascii: true };
+  }
+  while (
+    end < text.length &&
+    !isWhitespace(text[end]) &&
+    text[end] !== "@" &&
+    text[end] !== "/" &&
+    !CLOSING_PUNCTUATION.has(text[end])
+  ) {
     end += 1;
   }
-  return closingTailStart(text, start, end);
-}
-
-/** The end of the run of id characters from `start`, read whole. */
-function idRunEnd(text: string, start: number): number {
-  let end = start;
-  while (end < text.length && isIdChar(text[end])) end += 1;
-  return end;
+  return end - start > MAX_ID_CHARS ? null : { end, ascii: false };
 }
 
 /** The run of `_` that ends `run`, `""` for none. */
@@ -507,23 +595,67 @@ function trailingUnderscores(run: string): string {
   return run.slice(start);
 }
 
+/** Every partial closing run, for a caller that does not know what is open. */
+const ANY_CLOSER = null;
+
 /**
- * The ids a run may name, in order: the run as written; without `closer`, a
- * trailing `_` run that closes emphasis opened before the token; then the run
- * cut before each `.` from its end, since what follows one is the sentence's
- * (`b.`, `b...and`). `_` and `-` are an id's own characters otherwise.
+ * The ids a run may name, in the order they are tried. The run as written
+ * first; then the run cut before each `.` from its end, since what follows
+ * one is the sentence's (`b.`, `b...and`). Before each of these, when the run
+ * ends in a `_` run that closes emphasis opened before the token (`closer`),
+ * the same run without it (`_@chat:t/b_`, `_@chat:t/b_.`). With
+ * `ANY_CLOSER`, every such shortening, so a subscription holds whatever the
+ * writer may pick.
  */
-function idCandidates(run: string, closer: string): ReadonlyArray<string> {
-  const candidates = [run];
-  if (closer.length > 0 && run.length > closer.length && run.endsWith(closer)) {
-    candidates.push(run.slice(0, run.length - closer.length));
-  }
+function idCandidates(
+  run: string,
+  closer: string | null,
+): ReadonlyArray<string> {
+  const candidates: string[] = [];
+  const add = (id: string): void => {
+    if (
+      id.length > 0 &&
+      id.length <= MAX_ID_CHARS &&
+      candidates.length < MAX_ID_CANDIDATES &&
+      !candidates.includes(id)
+    ) {
+      candidates.push(id);
+    }
+  };
+  const addWithCloser = (prefix: string, exactFirst: boolean): void => {
+    const underscores = trailingUnderscores(prefix).length;
+    const shortened: string[] = [];
+    if (closer === null) {
+      // Only shortenings that fit the cap, at most the candidates' number.
+      const fewest = Math.max(1, prefix.length - MAX_ID_CHARS);
+      for (
+        let take = fewest;
+        take <= underscores && shortened.length < MAX_ID_CANDIDATES;
+        take += 1
+      ) {
+        shortened.push(prefix.slice(0, prefix.length - take));
+      }
+    } else if (
+      closer.length > 0 &&
+      underscores >= closer.length &&
+      prefix.length - closer.length <= MAX_ID_CHARS
+    ) {
+      shortened.push(prefix.slice(0, prefix.length - closer.length));
+    }
+    if (exactFirst) add(prefix);
+    for (const id of shortened) add(id);
+    add(prefix);
+  };
+  addWithCloser(run, true);
+  // A cut past the cap names nothing, so only cuts within it are read.
   for (
-    let cut = run.length - 1;
-    cut > 0 && candidates.length < MAX_ID_CANDIDATES;
+    let cut = Math.min(run.length - 1, MAX_ID_CHARS + 1);
+    cut > 0;
     cut -= 1
   ) {
-    if (run[cut] === ".") candidates.push(run.slice(0, cut));
+    if (run[cut] === "." && run[cut - 1] !== ".") {
+      addWithCloser(run.slice(0, cut), false);
+    }
   }
   return candidates;
 }
@@ -598,19 +730,37 @@ class LineWriter implements LineSink {
   readonly literal = (start: number, end: number): void => {
     const { text } = this;
     const tail = closingTailStart(text, start + 1, end);
-    let runStart = tail;
+    const runs: Array<{ readonly start: number; readonly end: number }> = [];
+    let position = tail;
     while (
-      runStart > start + 1 &&
-      isMark(text[runStart - 1]) &&
-      text[runStart - 1] === text[tail - 1]
+      position > start + 1 &&
+      runs.length < MAX_CLOSING_RUNS &&
+      isMark(text[position - 1])
     ) {
-      runStart -= 1;
+      let runStart = position - 1;
+      while (
+        runStart > start + 1 &&
+        text[runStart - 1] === text[position - 1]
+      ) {
+        runStart -= 1;
+      }
+      runs.unshift({ start: runStart, end: position });
+      position = runStart;
     }
-    const run = text.slice(runStart, tail);
-    if (run.length > 0 && this.openers.at(-1) === run) {
-      this.openers.pop();
-      this.parts.push(text.slice(start, runStart));
-      if (!this.drop) this.parts.push(run);
+    // The longest run of closing marks at the end that matches what is open,
+    // innermost first; the runs before it are the word's own.
+    for (let first = 0; first < runs.length; first += 1) {
+      const closing = runs.slice(first);
+      if (closing.length > this.openers.length) continue;
+      const matches = closing.every(
+        (run, index) =>
+          text.slice(run.start, run.end) ===
+          this.openers[this.openers.length - 1 - index],
+      );
+      if (!matches) continue;
+      this.openers.length -= closing.length;
+      this.parts.push(text.slice(start, closing[0].start));
+      if (!this.drop) this.parts.push(text.slice(closing[0].start, tail));
       this.parts.push(text.slice(tail, end));
       return;
     }
@@ -660,27 +810,35 @@ class LineWriter implements LineSink {
   }
 
   private record(token: RecordToken): void {
-    const { record } = token;
-    if (token.idStart === null) {
+    const { record, id } = token;
+    if (id === null) {
       this.parts.push(`@${record.word}`);
       return;
     }
-    const run = this.text.slice(token.idStart, token.end);
-    const closer = this.closer(trailingUnderscores(run));
-    for (const id of idCandidates(run, closer)) {
-      const title = this.title(record, token.scope, id);
+    const idStart = token.end - id.length;
+    for (const candidate of idCandidates(id, this.openUnderscores())) {
+      const title = this.title(record, token.scope, candidate);
       if (title === null) continue;
       this.parts.push(`@${title}`);
-      this.free(token.idStart + id.length, token.end);
+      this.free(idStart + candidate.length, token.end);
       return;
     }
-    let idEnd = token.end;
-    while (idEnd > token.idStart + 1 && this.text[idEnd - 1] === ".") {
-      idEnd -= 1;
+    // No task here holds it: the id is the run to its first `.`, without a
+    // `_` run that closes emphasis; what follows is the sentence's.
+    const dot = id.indexOf(".", 1);
+    let shown = dot === -1 ? id : id.slice(0, dot);
+    const shownCloser = this.closer(trailingUnderscores(shown));
+    if (shownCloser.length > 0 && shown.length > shownCloser.length) {
+      shown = shown.slice(0, shown.length - shownCloser.length);
     }
-    if (closer.length > 0 && idEnd === token.end) idEnd -= closer.length;
     this.parts.push(`@${record.word}`);
-    this.free(idEnd, token.end);
+    this.free(idStart + shown.length, token.end);
+  }
+
+  /** The innermost open emphasis when it is a `_` run, else `""`. */
+  private openUnderscores(): string {
+    const open = this.openers.at(-1);
+    return open?.startsWith("_") === true ? open : "";
   }
 
   /** The part of a trailing `_` run that closes the innermost open emphasis. */
