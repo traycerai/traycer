@@ -36,6 +36,12 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     onChange: () => () => undefined,
   }),
 }));
+// The sidebar panels the views draw have their own suites; the tab row is the
+// claim here.
+vi.mock("@/components/epic-canvas/sidebar/epic-sidebar", () => ({
+  EpicLeftPanelSlots: () => null,
+  EpicLeftPanelLoneSection: () => null,
+}));
 vi.mock(
   "@/components/epic-canvas/panels/epic-connection-pill",
   async (importOriginal) => ({
