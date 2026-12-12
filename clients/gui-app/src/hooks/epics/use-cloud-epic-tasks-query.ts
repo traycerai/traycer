@@ -62,6 +62,7 @@ import {
   releaseLocalFirstRevalidation,
   type LocalFirstRevalidationLease,
 } from "@/lib/cloud-epic-tasks-query/local-first-revalidation-coordinator";
+import { historyReadCrossedDelete } from "@/lib/cloud-epic-tasks-query/history-read-fence";
 import { queryKeys, uiQueryKeys } from "@/lib/query-keys";
 import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { useHistoryReplicaPage } from "@/lib/view-replica/history-replica";
@@ -225,13 +226,13 @@ function localFirstRevalidationQueryOptions(
       variables.request,
       variables.lease.generation,
     ),
-    queryFn: ({ client }) =>
+    queryFn: ({ client, signal }) =>
       fetchCloudEpicTasksFirstPageByHostId(
         variables.scope.hostId,
         variables.scope.userId,
         {
           request: variables.request,
-          abortSignal: undefined,
+          abortSignal: signal,
           localFirstPhase: "revalidate",
           requestContextPolicy: "require-current",
           queryClient: client,
@@ -565,6 +566,15 @@ export function useCloudEpicTasksQueryForClient(
                 return page;
               },
             );
+            if (historyReadCrossedDelete(variables.scope.userId, page)) {
+              void queryClient.invalidateQueries(
+                {
+                  queryKey: variables.queryKey,
+                  exact: true,
+                },
+                { cancelRefetch: false },
+              );
+            }
           },
           () => {
             if (
