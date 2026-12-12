@@ -17,18 +17,15 @@ interface TabSwitcherSheetProps {
   readonly tabId: string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  /**
-   * The slot a pick fills: the tile whose header opened the sheet. `null` from
-   * the app header's trigger, where the shell's one tile takes the pick.
-   */
-  readonly target: MobileTileOpenTarget | null;
+  /** The slot a pick fills: the tile whose header opened the sheet. */
+  readonly target: MobileTileOpenTarget;
 }
 
 /**
  * The mobile tab switcher as a drag-dismissable drawer, the task's list in every form. {@link TileSwitcherList} is its content.
  *
- * Opened from the mobile header's switcher trigger on a phone, and from a
- * tile's own header everywhere wider. Only meaningful on phones - it is
+ * Opened from a tile's own header in the `pane` form; in the `bar` form the
+ * task's drawer is the list instead. Only meaningful on phones - it is
  * mounted from `MobileEpicTileView`, which itself renders only under the
  * `useIsMobileViewport()` canvas branch - and self-gates on
  * `useIsMobileViewport()` as defence.

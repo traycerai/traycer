@@ -143,8 +143,8 @@ export function TileSwitcherList(props: TileSwitcherListProps) {
   // row opens close via their own `onClose`.
   //
   // The tiles this list chooses for: a slot's own sheet or pane watches that
-  // slot, and the phone's sheet (no target) watches both, since an open from
-  // the first tile's body lands beside it.
+  // slot, and a list with no target watches both, since an open from the
+  // first tile's body lands beside it.
   const reading = useMobileTileReading(tabId);
   const target = use(MobileTileOpenTargetContext)?.slot ?? null;
   const primaryTile =
