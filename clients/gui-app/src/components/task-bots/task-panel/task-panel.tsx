@@ -54,7 +54,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { SoundtrackMenuItems } from "@/components/soundtrack/soundtrack-playback-controls";
-import { FactoryMenuItem } from "@/components/task-bots/factory-offer-dialog";
+import {
+  FactoryMenuItem,
+  useFactoryOfferShown,
+} from "@/components/task-bots/factory-offer-dialog";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import type { LeftPanelId } from "@/lib/left-panel-ids";
 import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
@@ -542,6 +545,8 @@ function TaskPanelMoreMenuBody(props: {
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const showView = useTaskPanelStore((state) => state.showView);
   const placement = useColumnOverlayPlacement("top");
+  const viewsOffered = props.moreRegion !== null;
+  const factoryOffered = useFactoryOfferShown();
   const chose = useRef(false);
   const [dialog, setDialog] = useState<TaskPanelDialog | null>(null);
   const alerting =
@@ -603,8 +608,13 @@ function TaskPanelMoreMenuBody(props: {
             onSelect={() => setDialog("write-commands")}
           />
           {snapshotLoaded ? <EpicDurabilityRemediesMenuItem /> : null}
-          <DropdownMenuSeparator />
-          {(props.moreRegion === null ? [] : MORE_VIEW_ORDER).map((view) => {
+          {/* Drawn only where something follows before the Usage group's own
+              separator: the desktop column offers no views, and the factory
+              item shows only for a task that can become one. */}
+          {viewsOffered || factoryOffered || !snapshotLoaded ? (
+            <DropdownMenuSeparator />
+          ) : null}
+          {(viewsOffered ? MORE_VIEW_ORDER : []).map((view) => {
             const { label, icon: Icon } = MORE_VIEWS[view];
             return (
               <DropdownMenuItem
