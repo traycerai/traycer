@@ -143,6 +143,22 @@ function emitLegacyIdentityChallenge(
   session.emit(desktopIdentityChallenge(requestId), null);
 }
 
+function emitHybridIdentityChallenge(
+  session: FakeStreamSession,
+  requestId: string,
+): void {
+  session.negotiatedSchemaVersion = { major: 2, minor: 8 };
+  session.emit(
+    {
+      kind: "desktopIdentityHybridChallenge",
+      hasBinaryPayload: false,
+      requestId,
+      nonce: "bm9uY2U=",
+    },
+    null,
+  );
+}
+
 function deferred<T>() {
   const controls: {
     resolve: (value: T) => void;
@@ -1263,8 +1279,11 @@ describe("the browser.sessions jar plane lives in main", () => {
       },
       null,
     );
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("desktopIdentityHybridAttest")).toHaveLength(
+        1,
+      ),
+    );
 
     expect(hybridSigner).toHaveBeenCalledWith({
       hostId: "host-1",
@@ -3254,6 +3273,141 @@ describe("desktop DevTools port reports", () => {
       "challenge-B",
     );
     expect(newPreparationUnavailable).toBe(0);
+    releaseNew();
+    registry.dispose();
+  });
+
+  it.each(["returns null", "rejects"] as const)(
+    "sends no hybrid attestation and marks held preparations unavailable when the hybrid signer %s",
+    async (failure) => {
+      const harness = createRegistryHarness();
+      let portReads = 0;
+      harness.deps = {
+        ...harness.deps,
+        readDevToolsPort: async () => {
+          portReads += 1;
+          return 9333;
+        },
+      };
+      harness.jar.port.attestHybridDesktopIdentity = () =>
+        failure === "returns null"
+          ? Promise.resolve(null)
+          : Promise.reject(new Error("fixture hybrid signing failure"));
+      const registry = new BrowserSessionsRegistry(harness.deps);
+      const session = await openLiveStream(harness, registry, "window-hybrid");
+      let unavailable = 0;
+      const release = registry.acquirePreparation(
+        "window-hybrid",
+        OPEN_REQUEST,
+        () => {
+          unavailable += 1;
+        },
+      );
+      if (release === null) throw new Error("expected a held preparation");
+
+      emitHybridIdentityChallenge(session, "hybrid-fail");
+      await vi.waitFor(() => expect(unavailable).toBe(1));
+
+      expect(session.framesOfKind("desktopIdentityHybridAttest")).toEqual([]);
+      expect(session.framesOfKind("desktopIdentityAttest")).toEqual([]);
+      expect(session.framesOfKind("desktopDevToolsPort")).toEqual([]);
+      expect(portReads).toBe(0);
+      release();
+      registry.dispose();
+    },
+  );
+
+  it("drops a hybrid attestation that resolves for a replaced connection", async () => {
+    const harness = createRegistryHarness();
+    const pending = deferred<typeof HYBRID_DESKTOP_IDENTITY_FIXTURE | null>();
+    let portReads = 0;
+    harness.deps = {
+      ...harness.deps,
+      readDevToolsPort: async () => {
+        portReads += 1;
+        return 9333;
+      },
+    };
+    harness.jar.port.attestHybridDesktopIdentity = () => pending.promise;
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openLiveStream(
+      harness,
+      registry,
+      "window-hybrid-old",
+    );
+    emitHybridIdentityChallenge(session, "hybrid-A");
+
+    session.emitStatus("reconnecting");
+    session.emitStatus("open");
+    session.emit(snapshotFrame(), null);
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("electronTabLifecycleReady")).toHaveLength(2),
+    );
+
+    pending.resolve(HYBRID_DESKTOP_IDENTITY_FIXTURE);
+    await pending.promise;
+    expect(session.framesOfKind("desktopIdentityHybridAttest")).toEqual([]);
+    expect(session.framesOfKind("desktopDevToolsPort")).toEqual([]);
+    expect(portReads).toBe(0);
+    registry.dispose();
+  });
+
+  it("neither sends nor marks the new connection unavailable when an old hybrid signing rejects", async () => {
+    const harness = createRegistryHarness();
+    const pending = deferred<typeof HYBRID_DESKTOP_IDENTITY_FIXTURE | null>();
+    let calls = 0;
+    harness.jar.port.attestHybridDesktopIdentity = () => {
+      calls += 1;
+      return calls === 1
+        ? pending.promise
+        : Promise.resolve(HYBRID_DESKTOP_IDENTITY_FIXTURE);
+    };
+    const registry = new BrowserSessionsRegistry(harness.deps);
+    const session = await openLiveStream(
+      harness,
+      registry,
+      "window-hybrid-error",
+    );
+    const releaseOld = registry.acquirePreparation(
+      "window-hybrid-error",
+      OPEN_REQUEST,
+      () => undefined,
+    );
+    if (releaseOld === null)
+      throw new Error("expected the first preparation to be held");
+    emitHybridIdentityChallenge(session, "hybrid-A");
+
+    session.emitStatus("reconnecting");
+    session.emitStatus("open");
+    session.emit(snapshotFrame(), null);
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("electronTabLifecycleReady")).toHaveLength(2),
+    );
+    releaseOld();
+    let newUnavailable = 0;
+    const releaseNew = registry.acquirePreparation(
+      "window-hybrid-error",
+      OPEN_REQUEST,
+      () => {
+        newUnavailable += 1;
+      },
+    );
+    if (releaseNew === null)
+      throw new Error("expected the reconnected preparation to be held");
+
+    pending.reject(new Error("fixture hybrid signing failure"));
+    await pending.promise.catch(() => undefined);
+    emitHybridIdentityChallenge(session, "hybrid-B");
+    await vi.waitFor(() =>
+      expect(session.framesOfKind("desktopIdentityHybridAttest")).toHaveLength(
+        1,
+      ),
+    );
+
+    expect(
+      session.framesOfKind("desktopIdentityHybridAttest")[0]?.requestId,
+    ).toBe("hybrid-B");
+    expect(newUnavailable).toBe(0);
     releaseNew();
     registry.dispose();
   });

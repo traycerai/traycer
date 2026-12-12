@@ -2235,7 +2235,14 @@ export const browserSessionsServerFrameV27Schema = lazySchema(() =>
   ]),
 );
 
-/** A hybrid challenge is sent only on a negotiated 2.8 stream. */
+export type BrowserSessionsServerFrameV27 = z.infer<
+  typeof browserSessionsServerFrameV27Schema
+>;
+
+/**
+ * On 2.8 the host sends the hybrid challenge, and the desktop ignores the
+ * classical challenge. The host must reject classical attestations.
+ */
 export const browserSessionsServerFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserSessionsServerFrameV27Schema.options,
@@ -2451,6 +2458,11 @@ export const browserSessionsClientFrameV27Schema = lazySchema(() =>
     ]),
   ]),
 );
+export type BrowserSessionsClientFrameV27 = z.infer<
+  typeof browserSessionsClientFrameV27Schema
+>;
+
+/** The live client line; 2.8 hosts require the hybrid attestation. */
 export const browserSessionsClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserSessionsClientFrameV27Schema.options,
@@ -2563,8 +2575,15 @@ export function projectBrowserSessionInfoToV24(
   };
 }
 
+/** A 2.7 peer cannot receive the 2.8 hybrid challenge. */
+export function projectBrowserSessionsServerFrameToV27(
+  frame: BrowserSessionsServerFrame,
+): BrowserSessionsServerFrameV27 | null {
+  return frame.kind === "desktopIdentityHybridChallenge" ? null : frame;
+}
+
 /**
- * A live server frame as a 2.6 peer may receive it, or `null` for a 2.7 frame
+ * A live server frame as a 2.6 peer may receive it, or `null` for a 2.7+
  * kind. Frames 2.6 already spoke pass through unchanged.
  */
 export function projectBrowserSessionsServerFrameToV26(
@@ -2669,8 +2688,16 @@ export function projectBrowserPrimaryProfileDeltaToV26(
   };
 }
 
+/** A 2.7 peer cannot receive the 2.8 hybrid attestation. */
+export function projectBrowserSessionsClientFrameToV27(
+  frame: BrowserSessionsClientFrame,
+): BrowserSessionsClientFrameV27 | null {
+  return frame.kind === "desktopIdentityHybridAttest" ? null : frame;
+}
+
 /**
- * A live client frame as a 2.6 peer may receive it: removed keys without the
+ * A live client frame as a 2.6 peer may receive it, or null for a 2.8 kind:
+ * removed keys without the
  * 2.7 value digest, which that peer's strict arms reject, a delta without its
  * removal id or removals-only mark, and a forget without its writer.
  * The removal is then unconditional, as every removal was before 2.7, and

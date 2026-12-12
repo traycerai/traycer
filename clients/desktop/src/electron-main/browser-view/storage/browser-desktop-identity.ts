@@ -1,5 +1,6 @@
 import { app, safeStorage } from "electron";
 import {
+  createHash,
   createPrivateKey,
   generateKeyPairSync,
   sign as cryptoSign,
@@ -49,9 +50,6 @@ import { syncDirectory } from "../../app/durable-file-write";
  * the absence of a key, that keeps the host's encrypted slice sealed.
  */
 const DESKTOP_IDENTITY_FILE_NAME = "browser-desktop-identity.json";
-const DESKTOP_HYBRID_IDENTITY_FILE_NAME =
-  "browser-desktop-hybrid-identity.json";
-
 const recordSchema = z.strictObject({
   version: z.literal(1),
   /**
@@ -115,13 +113,24 @@ export type DesktopHybridIdentityAttestation = DesktopIdentityAttestation & {
  */
 let identity: Promise<DesktopIdentityRecord | null> | null = null;
 let hybridIdentity: Promise<HybridIdentityRecord | null> | null = null;
+let hybridDirectorySync: Promise<void> | null = null;
 
 export function browserDesktopIdentityFilePath(): string {
   return join(app.getPath("userData"), DESKTOP_IDENTITY_FILE_NAME);
 }
 
-export function browserDesktopHybridIdentityFilePath(): string {
-  return join(app.getPath("userData"), DESKTOP_HYBRID_IDENTITY_FILE_NAME);
+export function browserDesktopHybridIdentityFilePath(
+  classicalPublicKey: string,
+): string {
+  const fingerprint = createHash("sha256")
+    .update(classicalPublicKey)
+    .digest("hex");
+  // Only the current key's sidecar is read; older identities' sealed sidecars
+  // remain for any process still holding those identities.
+  return join(
+    app.getPath("userData"),
+    `browser-desktop-hybrid-identity-${fingerprint}.json`,
+  );
 }
 
 /** Bound identity reads and refuse nonregular or replaced directory entries. */
@@ -231,19 +240,6 @@ async function publishIdentityIfAbsent(
         (value) => value,
       ).saveStrict(record);
       return;
-    }
-    if (process.platform === "win32") {
-      const before = await lstat(path);
-      const published = await openCheckedIdentityFile(
-        path,
-        before,
-        constants.O_RDWR,
-      );
-      try {
-        await published.sync();
-      } finally {
-        await published.close();
-      }
     }
     await unlink(temporary);
     await syncDirectory(dirname(path));
@@ -404,7 +400,8 @@ async function loadOrMintHybridIdentity(
   classicalPublicKey: string,
 ): Promise<HybridIdentityRecord | null> {
   hybridIdentity ??= (async () => {
-    const file = await readIdentityFile(browserDesktopHybridIdentityFilePath());
+    const path = browserDesktopHybridIdentityFilePath(classicalPublicKey);
+    const file = await readIdentityFile(path);
     if (file.kind === "data")
       return hybridRecordSchema.safeParse(file.value).data ?? null;
     if (file.kind !== "missing") return null;
@@ -429,11 +426,21 @@ async function loadOrMintHybridIdentity(
       wrappedPrivateKey,
       encrypted,
     };
-    await publishIdentityIfAbsent(
-      browserDesktopHybridIdentityFilePath(),
-      record,
-    );
-    return record;
+    try {
+      await publishIdentityIfAbsent(path, record);
+      return record;
+    } catch (error) {
+      if (
+        typeof error !== "object" ||
+        error === null ||
+        !("code" in error) ||
+        error.code !== "EEXIST"
+      )
+        throw error;
+      const published = await readIdentityFile(path);
+      if (published.kind !== "data") return null;
+      return hybridRecordSchema.safeParse(published.value).data ?? null;
+    }
   })().then(
     (record) => {
       if (record === null) hybridIdentity = null;
@@ -470,25 +477,14 @@ export async function attestHybridDesktopIdentity(input: {
     const secretKey = canonicalBase64(secretText, ML_DSA_65_SECRET_KEY_BYTES);
     if (publicKey === null || secretKey === null) return null;
 
-    // A prior rename may have succeeded before a sync failed. Sync again before
-    // answering so a retry cannot publish an identity whose write is uncertain.
-    for (const path of [
-      browserDesktopIdentityFilePath(),
-      browserDesktopHybridIdentityFilePath(),
-    ]) {
-      const before = await lstat(path);
-      const handle = await openCheckedIdentityFile(
-        path,
-        before,
-        process.platform === "win32" ? constants.O_RDWR : constants.O_RDONLY,
-      );
-      try {
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-    }
-    await syncDirectory(app.getPath("userData"));
+    // A published sidecar may be visible before its directory entry is durable.
+    hybridDirectorySync ??= syncDirectory(app.getPath("userData")).catch(
+      (error: unknown) => {
+        hybridDirectorySync = null;
+        throw error;
+      },
+    );
+    await hybridDirectorySync;
 
     const bytes = canonicalHybridDesktopIdentityAttestBytes({
       ...input,
@@ -520,8 +516,10 @@ export async function attestHybridDesktopIdentity(input: {
       mlDsaPublicKey: hybrid.publicKey,
       mlDsaSignature: Buffer.from(pqSignature).toString("base64"),
     };
-  } catch {
-    log.warn("[browser-view] hybrid desktop identity attestation failed");
+  } catch (error) {
+    log.warn("[browser-view] hybrid desktop identity attestation failed", {
+      error: describeLogError(error),
+    });
     return null;
   }
 }
@@ -530,4 +528,5 @@ export async function attestHybridDesktopIdentity(input: {
 export function resetDesktopIdentityForTests(): void {
   identity = null;
   hybridIdentity = null;
+  hybridDirectorySync = null;
 }

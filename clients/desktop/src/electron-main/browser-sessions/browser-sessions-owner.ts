@@ -3404,18 +3404,6 @@ class BrowserSessionsStream {
     });
   }
 
-  /**
-   * One host challenge, signed HERE: the prover and the jar-plane speaker are
-   * now the same process, so the signature never crosses an IPC boundary and
-   * there is no attest channel for a renderer to reach. A `null` answer -
-   * this machine could not mint or open its key at all - is simply not sent:
-   * the host leaves the connection off the jar plane and every other part of
-   * the session keeps working.
-   *
-   * A machine whose keystore does not encrypt DOES attest now, with
-   * `jarEligible: false`, so it can be given native tabs while the host keeps
-   * the encrypted slice to itself.
-   */
   private answerHybridIdentityChallenge(
     requestId: string,
     nonce: string,
@@ -3432,21 +3420,52 @@ class BrowserSessionsStream {
         if (!current()) return;
         if (attestation === null) {
           this.notifyPreparationsUnavailable();
+          log.warn(
+            "[browser-sessions] this machine holds no hybrid browser identity; the host stays sealed",
+            {
+              hostId: this.hostId,
+            },
+          );
           return;
         }
         this.sendClientFrame({
           kind: "desktopIdentityHybridAttest",
           hasBinaryPayload: false,
           requestId,
-          ...attestation,
+          publicKey: attestation.publicKey,
+          keystoreId: attestation.keystoreId,
+          signature: attestation.signature,
+          jarEligible: attestation.jarEligible,
+          mlDsaPublicKey: attestation.mlDsaPublicKey,
+          mlDsaSignature: attestation.mlDsaSignature,
         });
         if (this.openedLocally === true) this.reportDevToolsPort();
       })
-      .catch(() => {
-        if (current()) this.notifyPreparationsUnavailable();
+      .catch((cause: unknown) => {
+        if (!current()) return;
+        this.notifyPreparationsUnavailable();
+        log.warn(
+          "[browser-sessions] the hybrid desktop identity attestation failed",
+          {
+            hostId: this.hostId,
+            error: describeLogError(cause),
+          },
+        );
       });
   }
 
+  /**
+   * One host challenge, signed HERE: the prover and the jar-plane speaker are
+   * now the same process, so the signature never crosses an IPC boundary and
+   * there is no attest channel for a renderer to reach. A `null` answer -
+   * this machine could not mint or open its key at all - is simply not sent:
+   * the host leaves the connection off the jar plane and every other part of
+   * the session keeps working.
+   *
+   * A machine whose keystore does not encrypt DOES attest now, with
+   * `jarEligible: false`, so it can be given native tabs while the host keeps
+   * the encrypted slice to itself.
+   */
   private answerIdentityChallenge(requestId: string, nonce: string): void {
     const generation = this.generation;
     // The challenge belongs to the socket it arrived on. A reconnect while

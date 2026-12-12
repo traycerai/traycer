@@ -3,6 +3,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   symlink,
@@ -28,6 +29,7 @@ import {
 import {
   attestHybridDesktopIdentity,
   attestDesktopIdentity,
+  browserDesktopHybridIdentityFilePath,
   browserDesktopIdentityFilePath,
   resetDesktopIdentityForTests,
 } from "../browser-desktop-identity";
@@ -73,22 +75,39 @@ vi.mock("../../../app/logger", () => ({
   describeLogError: (error: unknown) => String(error),
 }));
 
-/** Injects failures at the exclusive first-publication link boundary. */
+/**
+ * The exclusive first-publication link boundary: injects failures, and can
+ * park every sidecar link until the test releases it, so a test decides which
+ * contender publishes first.
+ */
 const linkGate = {
   path: "",
+  hold: false,
+  parked: [] as Array<{
+    readonly target: string;
+    readonly release: () => void;
+  }>,
   failNext: false,
   errorCode: "EIO",
   attempts: 0,
 };
 
-/** Fails one fsync of the classical identity to cover uncertain prior durability. */
-const classicalSyncGate = { path: "", failNext: false, attempts: 0 };
+/** Ordered observations of the link and of userData directory syncs. */
+const events: string[] = [];
+
+/** Fails one fsync of the userData directory, as an uncertain publication. */
+const directorySyncGate = { failNext: false, attempts: 0 };
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
     link: async (...args: Parameters<typeof actual.link>) => {
       const target = String(args[1]);
+      if (linkGate.hold && !target.endsWith("browser-desktop-identity.json")) {
+        await new Promise<void>((release) => {
+          linkGate.parked.push({ target, release });
+        });
+      }
       if (target === linkGate.path) {
         linkGate.attempts += 1;
         if (linkGate.failNext) {
@@ -100,21 +119,36 @@ vi.mock("node:fs/promises", async (importOriginal) => {
           throw error;
         }
       }
-      return actual.link(...args);
+      try {
+        await actual.link(...args);
+        events.push("link-won");
+      } catch (error) {
+        if (
+          typeof error === "object" &&
+          error !== null &&
+          "code" in error &&
+          error.code === "EEXIST"
+        )
+          events.push("link-eexist");
+        throw error;
+      }
     },
     open: async (...args: Parameters<typeof actual.open>) => {
       const handle = await actual.open(...args);
-      if (String(args[0]) !== classicalSyncGate.path) return handle;
+      if (String(args[0]) !== userData.path) return handle;
       return new Proxy(handle, {
         get(target, property) {
           if (property === "sync") {
             return async () => {
-              classicalSyncGate.attempts += 1;
-              if (classicalSyncGate.failNext) {
-                classicalSyncGate.failNext = false;
-                throw new Error("simulated classical identity sync failure");
+              directorySyncGate.attempts += 1;
+              events.push("dir-sync-start");
+              if (directorySyncGate.failNext) {
+                directorySyncGate.failNext = false;
+                events.push("dir-sync-failed");
+                throw new Error("simulated userData directory sync failure");
               }
-              return target.sync();
+              await target.sync();
+              events.push("dir-sync-end");
             };
           }
           const value = Reflect.get(target, property, target);
@@ -128,11 +162,21 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const HOST_ID = "host-1";
 const NONCE = Buffer.alloc(32, 7).toString("base64");
 
-function hybridIdentityFilePath(): string {
-  return join(
-    dirname(browserDesktopIdentityFilePath()),
-    "browser-desktop-hybrid-identity.json",
-  );
+function hybridIdentityFilePath(classicalPublicKey: string): string {
+  return browserDesktopHybridIdentityFilePath(classicalPublicKey);
+}
+
+/**
+ * Every hybrid sidecar currently in userData, found by listing the directory:
+ * the tests name no sidecar path, only "an identity file that is not the
+ * classical one and not a temporary".
+ */
+async function hybridSidecarFiles(): Promise<string[]> {
+  const classical = browserDesktopIdentityFilePath();
+  return (await readdir(dirname(classical)))
+    .filter((name) => name !== "browser-desktop-identity.json")
+    .filter((name) => name.includes("hybrid") && !name.endsWith(".tmp"))
+    .sort();
 }
 
 function mlDsaBytes(value: string): Uint8Array {
@@ -153,9 +197,11 @@ describe("this installation's browser identity", () => {
     linkGate.failNext = false;
     linkGate.errorCode = "EIO";
     linkGate.attempts = 0;
-    classicalSyncGate.path = "";
-    classicalSyncGate.failNext = false;
-    classicalSyncGate.attempts = 0;
+    linkGate.hold = false;
+    linkGate.parked = [];
+    events.length = 0;
+    directorySyncGate.failNext = false;
+    directorySyncGate.attempts = 0;
     resetDesktopIdentityForTests();
   });
 
@@ -367,13 +413,15 @@ describe("this installation's browser identity", () => {
   it.each(["legacy", "hybrid"] as const)(
     "uses durable fallback publication when exclusive link is unsupported for %s identity creation",
     async (identityKind) => {
+      let hybridPath = "";
       if (identityKind === "hybrid") {
         const classical = await attestDesktopIdentity({
           hostId: HOST_ID,
           nonce: NONCE,
         });
         if (classical === null) throw new Error("expected classical identity");
-        linkGate.path = hybridIdentityFilePath();
+        hybridPath = hybridIdentityFilePath(classical.publicKey);
+        linkGate.path = hybridPath;
       } else {
         linkGate.path = browserDesktopIdentityFilePath();
       }
@@ -394,7 +442,7 @@ describe("this installation's browser identity", () => {
         readFile(
           identityKind === "legacy"
             ? browserDesktopIdentityFilePath()
-            : hybridIdentityFilePath(),
+            : hybridPath,
           "utf8",
         ),
       ).resolves.toBeTruthy();
@@ -465,7 +513,7 @@ describe("this installation's browser identity", () => {
         nonce: NONCE,
       });
       if (classical === null) throw new Error("expected classical identity");
-      const path = hybridIdentityFilePath();
+      const path = hybridIdentityFilePath(classical.publicKey);
       execFileSync("mkfifo", [path]);
 
       expect(
@@ -487,7 +535,7 @@ describe("this installation's browser identity", () => {
       });
       if (first === null) throw new Error("expected a hybrid attestation");
       await chmod(browserDesktopIdentityFilePath(), 0o400);
-      await chmod(hybridIdentityFilePath(), 0o400);
+      await chmod(hybridIdentityFilePath(first.publicKey), 0o400);
       resetDesktopIdentityForTests();
 
       const reread = await attestHybridDesktopIdentity({
@@ -555,7 +603,7 @@ describe("this installation's browser identity", () => {
     ).toBe(true);
 
     const sidecarBeforeRestart = await readFile(
-      hybridIdentityFilePath(),
+      hybridIdentityFilePath(first.publicKey),
       "utf8",
     );
     expect(sidecarBeforeRestart).toContain(first.publicKey);
@@ -592,27 +640,62 @@ describe("this installation's browser identity", () => {
     expect(afterRestart?.mlDsaSignature).not.toBe(first.mlDsaSignature);
   });
 
-  it("retries a failed classical identity sync before producing a hybrid proof", async () => {
-    const classical = await attestDesktopIdentity({
+  it("gives no hybrid proof while the userData directory sync fails, then proves once it succeeds", async () => {
+    const minted = await attestHybridDesktopIdentity({
       hostId: HOST_ID,
       nonce: NONCE,
     });
-    if (classical === null) throw new Error("expected a classical identity");
+    if (minted === null) throw new Error("expected a hybrid attestation");
+    resetDesktopIdentityForTests();
+    directorySyncGate.attempts = 0;
+    directorySyncGate.failNext = true;
 
-    classicalSyncGate.path = browserDesktopIdentityFilePath();
-    classicalSyncGate.failNext = true;
     expect(
-      await attestHybridDesktopIdentity({ hostId: HOST_ID, nonce: NONCE }),
+      await attestHybridDesktopIdentity({
+        hostId: HOST_ID,
+        nonce: Buffer.alloc(32, 8).toString("base64"),
+      }),
     ).toBeNull();
-    expect(classicalSyncGate.attempts).toBe(1);
+    expect(directorySyncGate.attempts).toBe(1);
 
     const retried = await attestHybridDesktopIdentity({
       hostId: HOST_ID,
-      nonce: Buffer.alloc(32, 8).toString("base64"),
+      nonce: Buffer.alloc(32, 9).toString("base64"),
     });
-    expect(retried).not.toBeNull();
-    expect(classicalSyncGate.attempts).toBe(2);
+    expect(retried?.mlDsaPublicKey).toBe(minted.mlDsaPublicKey);
+    expect(directorySyncGate.attempts).toBe(2);
+
+    // A success is remembered: a later proof does not sync the directory again.
+    await attestHybridDesktopIdentity({
+      hostId: HOST_ID,
+      nonce: Buffer.alloc(32, 10).toString("base64"),
+    });
+    expect(directorySyncGate.attempts).toBe(2);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "mints and proves a hybrid identity on top of a read-only classical record",
+    async () => {
+      const classical = await attestDesktopIdentity({
+        hostId: HOST_ID,
+        nonce: NONCE,
+      });
+      if (classical === null) throw new Error("expected a classical identity");
+      await chmod(browserDesktopIdentityFilePath(), 0o400);
+      resetDesktopIdentityForTests();
+
+      const hybrid = await attestHybridDesktopIdentity({
+        hostId: HOST_ID,
+        nonce: Buffer.alloc(32, 8).toString("base64"),
+      });
+
+      expect(hybrid?.publicKey).toBe(classical.publicKey);
+      expect(hybrid?.mlDsaPublicKey).toBeDefined();
+      expect((await lstat(browserDesktopIdentityFilePath())).mode & 0o777).toBe(
+        0o400,
+      );
+    },
+  );
 
   it("fails closed on a corrupt hybrid sidecar instead of replacing an unreadable pin", async () => {
     const first = await attestHybridDesktopIdentity({
@@ -620,7 +703,7 @@ describe("this installation's browser identity", () => {
       nonce: NONCE,
     });
     if (first === null) throw new Error("expected a hybrid attestation");
-    const path = hybridIdentityFilePath();
+    const path = hybridIdentityFilePath(first.publicKey);
     await writeFile(path, "{not-json", "utf8");
     resetDesktopIdentityForTests();
 
@@ -633,36 +716,177 @@ describe("this installation's browser identity", () => {
     expect(await readFile(path, "utf8")).toBe("{not-json");
   });
 
-  it("fails closed when the existing hybrid sidecar is bound to a different classical key", async () => {
+  it("re-mints a classical key lost with its record, and attests with a fresh hybrid identity bound to the new key", async () => {
     const first = await attestHybridDesktopIdentity({
       hostId: HOST_ID,
       nonce: NONCE,
     });
     if (first === null) throw new Error("expected a hybrid attestation");
-
-    const path = hybridIdentityFilePath();
-    const sidecar: unknown = JSON.parse(await readFile(path, "utf8"));
-    if (typeof sidecar !== "object" || sidecar === null) {
-      throw new Error("expected a hybrid identity record");
-    }
-    const differentPublicKey = generateKeyPairSync("ed25519")
-      .publicKey.export({ format: "der", type: "spki" })
-      .toString("base64");
-    const mismatched = {
-      ...(sidecar as Record<string, unknown>),
-      classicalPublicKey: differentPublicKey,
-    };
-    await writeFile(path, JSON.stringify(mismatched), "utf8");
-    const before = await readFile(path, "utf8");
+    const orphanPath = hybridIdentityFilePath(first.publicKey);
+    const orphanContents = await readFile(orphanPath, "utf8");
+    await rm(browserDesktopIdentityFilePath());
     resetDesktopIdentityForTests();
 
-    const refused = await attestHybridDesktopIdentity({
+    const nonce = Buffer.alloc(32, 9).toString("base64");
+    const reminted = await attestHybridDesktopIdentity({
       hostId: HOST_ID,
-      nonce: Buffer.alloc(32, 9).toString("base64"),
-    }).catch(() => null);
+      nonce,
+    });
+    if (reminted === null) throw new Error("expected a hybrid attestation");
 
-    expect(refused).toBeNull();
-    expect(await readFile(path, "utf8")).toBe(before);
+    // A new classical key means a new hybrid key: nothing of the old pair
+    // carries over, and the new pair signs a transcript naming the new keys.
+    expect(reminted.publicKey).not.toBe(first.publicKey);
+    expect(reminted.mlDsaPublicKey).not.toBe(first.mlDsaPublicKey);
+    const transcript = canonicalHybridDesktopIdentityAttestBytes({
+      hostId: HOST_ID,
+      nonce,
+      publicKey: reminted.publicKey,
+      mlDsaPublicKey: reminted.mlDsaPublicKey,
+    });
+    expect(
+      cryptoVerify(
+        null,
+        transcript,
+        createPublicKey({
+          key: Buffer.from(reminted.publicKey, "base64"),
+          format: "der",
+          type: "spki",
+        }),
+        Buffer.from(reminted.signature, "base64"),
+      ),
+    ).toBe(true);
+    expect(
+      verifyMlDsa65(
+        mlDsaBytes(reminted.mlDsaSignature),
+        transcript,
+        mlDsaBytes(reminted.mlDsaPublicKey),
+      ),
+    ).toBe(true);
+
+    // The orphan is neither read as the new key's pin nor deleted, and the
+    // new pair lives in its own file.
+    expect(await readFile(orphanPath, "utf8")).toBe(orphanContents);
+    const newPath = hybridIdentityFilePath(reminted.publicKey);
+    expect(newPath).not.toBe(orphanPath);
+    expect(await readFile(newPath, "utf8")).toContain(reminted.mlDsaPublicKey);
+    expect(await hybridSidecarFiles()).toHaveLength(2);
+
+    // And the new pair is the one that persists across a restart.
+    resetDesktopIdentityForTests();
+    const restarted = await attestHybridDesktopIdentity({
+      hostId: HOST_ID,
+      nonce: Buffer.alloc(32, 3).toString("base64"),
+    });
+    expect(restarted?.publicKey).toBe(reminted.publicKey);
+    expect(restarted?.mlDsaPublicKey).toBe(reminted.mlDsaPublicKey);
+  });
+
+  it("mints ONE hybrid key when two hosts challenge in the same tick", async () => {
+    const [local, relay] = await Promise.all([
+      attestHybridDesktopIdentity({ hostId: HOST_ID, nonce: NONCE }),
+      attestHybridDesktopIdentity({ hostId: "host-2", nonce: NONCE }),
+    ]);
+    if (local === null || relay === null)
+      throw new Error("expected two hybrid attestations");
+    expect(relay.mlDsaPublicKey).toBe(local.mlDsaPublicKey);
+    expect(relay.publicKey).toBe(local.publicKey);
+    expect(await hybridSidecarFiles()).toHaveLength(1);
+  });
+
+  it("makes the contender that loses the exclusive publication load the winner's key, proving only after a directory sync has completed", async () => {
+    const classical = await attestDesktopIdentity({
+      hostId: HOST_ID,
+      nonce: NONCE,
+    });
+    if (classical === null) throw new Error("expected a classical identity");
+    events.length = 0;
+    linkGate.hold = true;
+
+    // Each contender gets its own memo, as two processes have, once the first
+    // is known to have reached exclusive publication.
+    const winnerRun = attestHybridDesktopIdentity({
+      hostId: HOST_ID,
+      nonce: NONCE,
+    });
+    await vi.waitFor(() => expect(linkGate.parked).toHaveLength(1));
+    resetDesktopIdentityForTests();
+    const loserRun = attestHybridDesktopIdentity({
+      hostId: "host-2",
+      nonce: NONCE,
+    });
+    await vi.waitFor(() => expect(linkGate.parked).toHaveLength(2));
+
+    linkGate.parked[0].release();
+    const winner = await winnerRun;
+    linkGate.parked[1].release();
+    const loser = await loserRun;
+    events.push("loser-settled");
+    if (winner === null || loser === null)
+      throw new Error("expected both contenders to attest");
+
+    // The loser lost the link to the winner's file, and a directory sync
+    // that began after that publication had completed before its proof was
+    // returned. This process shares one success memo, so the loser need not
+    // start a second sync; the two-process test covers a loser with its own.
+    const won = events.indexOf("link-won");
+    const lost = events.indexOf("link-eexist");
+    expect(won).toBeGreaterThanOrEqual(0);
+    expect(lost).toBeGreaterThan(won);
+    const synced = events.indexOf("dir-sync-end", won);
+    expect(synced).toBeGreaterThan(won);
+    expect(synced).toBeLessThan(events.indexOf("loser-settled"));
+
+    expect(loser.mlDsaPublicKey).toBe(winner.mlDsaPublicKey);
+    expect(await hybridSidecarFiles()).toHaveLength(1);
+    expect(
+      (await readdir(userData.path)).filter((name) => name.endsWith(".tmp")),
+    ).toEqual([]);
+    for (const [attestation, hostId] of [
+      [winner, HOST_ID],
+      [loser, "host-2"],
+    ] as const) {
+      expect(
+        verifyMlDsa65(
+          mlDsaBytes(attestation.mlDsaSignature),
+          canonicalHybridDesktopIdentityAttestBytes({
+            hostId,
+            nonce: NONCE,
+            publicKey: attestation.publicKey,
+            mlDsaPublicKey: attestation.mlDsaPublicKey,
+          }),
+          mlDsaBytes(attestation.mlDsaPublicKey),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it("mints a hybrid identity with its secret in the clear and jarEligible: false on a machine with no keystore", async () => {
+    keystore.encrypting = false;
+    const attestation = await attestHybridDesktopIdentity({
+      hostId: HOST_ID,
+      nonce: NONCE,
+    });
+    if (attestation === null) throw new Error("expected a hybrid attestation");
+
+    expect(attestation.jarEligible).toBe(false);
+    expect(keystore.encrypt).not.toHaveBeenCalled();
+    const record: unknown = JSON.parse(
+      await readFile(hybridIdentityFilePath(attestation.publicKey), "utf8"),
+    );
+    expect(record).toMatchObject({ encrypted: false });
+    expect(
+      verifyMlDsa65(
+        mlDsaBytes(attestation.mlDsaSignature),
+        canonicalHybridDesktopIdentityAttestBytes({
+          hostId: HOST_ID,
+          nonce: NONCE,
+          publicKey: attestation.publicKey,
+          mlDsaPublicKey: attestation.mlDsaPublicKey,
+        }),
+        mlDsaBytes(attestation.mlDsaPublicKey),
+      ),
+    ).toBe(true);
   });
 
   it("does not publish a hybrid identity when the keystore cannot wrap its ML-DSA secret", async () => {
@@ -681,7 +905,7 @@ describe("this installation's browser identity", () => {
     });
     expect(refused).toBeNull();
     await expect(
-      readFile(hybridIdentityFilePath(), "utf8"),
+      readFile(hybridIdentityFilePath(legacy.publicKey), "utf8"),
     ).rejects.toMatchObject({ code: "ENOENT" });
 
     resetDesktopIdentityForTests();

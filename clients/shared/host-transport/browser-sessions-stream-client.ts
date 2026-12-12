@@ -8,6 +8,7 @@ import {
   projectBrowserSessionsClientFrameToV24,
   projectBrowserSessionsClientFrameToV25,
   projectBrowserSessionsClientFrameToV26,
+  projectBrowserSessionsClientFrameToV27,
   type BrowserForgetRemotePartitionCookies,
   type BrowserRemotePartitionCookiesDelta,
   type BrowserRemotePartitionCookiesSnapshot,
@@ -313,9 +314,7 @@ export class BrowserSessionsStreamClient {
       const wire = this.servesV2Minor(8)
         ? frame
         : this.servesV2Minor(7)
-          ? frame.kind === "desktopIdentityHybridAttest"
-            ? null
-            : frame
+          ? projectBrowserSessionsClientFrameToV27(frame)
           : this.servesV2Minor(6)
             ? projectBrowserSessionsClientFrameToV26(frame)
             : this.servesV2Minor(5)

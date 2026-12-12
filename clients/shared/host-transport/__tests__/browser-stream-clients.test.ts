@@ -63,6 +63,19 @@ const CLOSE_TAB_FRAME: BrowserSessionsClientFrame = {
   tabId: "browser-tab-1",
 };
 
+/** A well-formed hybrid attestation (canonical base64, exact key and signature sizes). */
+const HYBRID_ATTEST_FRAME: BrowserSessionsClientFrame = {
+  kind: "desktopIdentityHybridAttest",
+  hasBinaryPayload: false,
+  requestId: "hybrid-1",
+  publicKey: "cHVibGlj",
+  keystoreId: "keystore-1",
+  signature: "c2ln",
+  jarEligible: true,
+  mlDsaPublicKey: Buffer.alloc(1952).toString("base64"),
+  mlDsaSignature: Buffer.alloc(3309).toString("base64"),
+};
+
 /** A primary-jar delta with one removal from the desktop's first minute. */
 const PRIMARY_DELTA_WITH_A_FIRST_MINUTE_REMOVAL: Extract<
   BrowserSessionsClientFrame,
@@ -1145,6 +1158,73 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
       stream.close();
     },
   );
+
+  it.each([0, 1, 2, 3, 4, 5, 6, 7])(
+    "never writes a hybrid identity attestation to a negotiated v2.%i stream, and still writes other frames",
+    (minor) => {
+      const { factory, sockets } = makeFactory();
+      const client = makeClient(factory);
+      const stream = new BrowserSessionsStreamClient({
+        wsStreamClient: client,
+        scope: { kind: "independent" },
+        callbacks: {
+          onServerFrame: () => undefined,
+          onConnectionStatus: () => undefined,
+        },
+      });
+      completeHandshakeAtBrowserSessionsMinor(sockets[0], minor);
+      const sentBefore = sockets[0].textSent.length;
+
+      stream.sendClientFrame(HYBRID_ATTEST_FRAME);
+      stream.sendClientFrame(CLOSE_TAB_FRAME);
+
+      const sent = sockets[0].textSent.slice(sentBefore).map(parseSent);
+      expect(sent.map((frame) => frame.kind)).toEqual(["closeTab"]);
+      stream.close();
+    },
+  );
+
+  it("writes a hybrid identity attestation to a negotiated v2.8 stream unchanged", () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient(factory);
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: client,
+      scope: { kind: "independent" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeAtBrowserSessionsMinor(sockets[0], 8);
+    const sentBefore = sockets[0].textSent.length;
+
+    stream.sendClientFrame(HYBRID_ATTEST_FRAME);
+
+    expect(sockets[0].textSent.slice(sentBefore).map(parseSent)).toEqual([
+      HYBRID_ATTEST_FRAME,
+    ]);
+    stream.close();
+  });
+
+  it("never writes a hybrid identity attestation to a host serving only @1", () => {
+    const { factory, sockets } = makeFactory();
+    const client = makeClient(factory);
+    const stream = new BrowserSessionsStreamClient({
+      wsStreamClient: client,
+      scope: { kind: "independent" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeWithManifest(sockets[0], V1_ONLY_SERVED);
+    const sentBefore = sockets[0].textSent.length;
+
+    stream.sendClientFrame(HYBRID_ATTEST_FRAME);
+
+    expect(sockets[0].textSent).toHaveLength(sentBefore);
+    stream.close();
+  });
 
   it("withholds legacy identity challenges at v2.8 while preserving them at v2.7", () => {
     for (const [minor, expected] of [
