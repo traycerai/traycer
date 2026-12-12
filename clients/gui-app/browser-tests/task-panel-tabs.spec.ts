@@ -13,7 +13,12 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 declare global {
   interface Window {
-    __taskPanelProbe?: { readonly showView: (view: string) => void };
+    __taskPanelProbe?: {
+      readonly showView: (view: string) => void;
+      readonly closeCount: () => number;
+      readonly reopenDrawer: () => void;
+      readonly openedTiles: () => ReadonlyArray<string>;
+    };
   }
 }
 

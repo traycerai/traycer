@@ -1002,6 +1002,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
       courierMarks: {
         dayBefore: new Map(),
         botBubbleTime: new Map(),
+        personBubbleTime: new Map(),
         runEnd: new Set(),
         cardRunTime: new Map(),
         unreadFrom: null,
@@ -1042,6 +1043,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
       courierMarks: {
         dayBefore: new Map(),
         botBubbleTime: new Map(),
+        personBubbleTime: new Map(),
         runEnd: new Set(),
         cardRunTime: new Map(),
         unreadFrom: null,
@@ -1216,6 +1218,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
         hostId: null,
         botChatId: "bot",
         botName: "Theme",
+        botTitle: "Theme",
         canCreateThread: false,
       },
       onListMetricsChange,

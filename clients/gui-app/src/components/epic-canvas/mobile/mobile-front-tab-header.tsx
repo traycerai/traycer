@@ -78,7 +78,11 @@ export function MobileFrontTabInHeader(props: {
         epicId={epicId}
         tabId={tabId}
         frontInstanceId={tile.instanceId}
-        frontChat={chatId === null ? null : { chatId, hostId: tile.hostId }}
+        frontChat={
+          chatId === null
+            ? null
+            : { chatId, hostId: tile.hostId, instanceId: tile.instanceId }
+        }
       />
     </>
   );

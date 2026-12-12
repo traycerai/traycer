@@ -73,6 +73,7 @@ export function SwitcherAgentsList(props: SwitcherListProps) {
       searchQuery,
       startNewChat,
       newChatUnavailable,
+      addBot: null,
     }),
     [onClose, coarsePointer, searchQuery, startNewChat, newChatUnavailable],
   );

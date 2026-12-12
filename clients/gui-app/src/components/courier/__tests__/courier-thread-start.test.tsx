@@ -75,7 +75,7 @@ function openBotChatSession(input: {
   readonly rowCount: number;
   readonly messages: ReadonlyArray<OpenMessage>;
 }): void {
-  let captured: ChatStreamCallbacks | null = null;
+  const captured: { current: ChatStreamCallbacks | null } = { current: null };
   __getChatSessionRegistryForTests().acquire(
     {
       epicId: EPIC_ID,
@@ -91,7 +91,7 @@ function openBotChatSession(input: {
         chatId,
         userId: null,
         streamClientFactory: (_epicId, _chatId, callbacks) => {
-          captured = callbacks;
+          captured.current = callbacks;
           return {
             sendAction: () => undefined,
             close: () => undefined,
@@ -107,8 +107,8 @@ function openBotChatSession(input: {
         wakeTransport: null,
       }),
   );
-  if (captured === null) throw new Error("chat stream callbacks not wired");
-  const callbacks: ChatStreamCallbacks = captured;
+  const callbacks = captured.current;
+  if (callbacks === null) throw new Error("chat stream callbacks not wired");
   const firstTailOrdinal = input.rowCount - input.messages.length;
   const frame: WindowedSnapshotFrame = {
     kind: "snapshot",
@@ -177,6 +177,18 @@ function openBotChatSession(input: {
 function renderThreadStart(anchor: {
   readonly anchorMessageId: string | null;
 }): void {
+  renderStartOf(anchor, true);
+}
+
+/** The thread's start before it holds a message, over the same task. */
+function renderEmptyThreadStart(): void {
+  renderStartOf({ anchorMessageId: null }, false);
+}
+
+function renderStartOf(
+  anchor: { readonly anchorMessageId: string | null },
+  hasMessages: boolean,
+): void {
   warmEpic(EPIC_ID, [
     chatProjection(BOT_CHAT_ID, {
       title: "Deploy bot",
@@ -205,7 +217,7 @@ function renderThreadStart(anchor: {
         taskId={EPIC_ID}
         chatId={THREAD_ID}
         sessionHostId={HOST_ID}
-        hasMessages
+        hasMessages={hasMessages}
       />
     </EpicSessionContext>,
   );
@@ -267,5 +279,30 @@ describe("how a thread's first row says it started", () => {
     expect(screen.getByText(/Started by/).textContent).toBe(
       `Started by you at ${courierClockLabel(ANCHOR_AT)}`,
     );
+  });
+});
+
+describe("the empty start of a new thread", () => {
+  it("says it is the same bot in a side conversation that starts without the messages of the other threads", () => {
+    renderEmptyThreadStart();
+
+    expect(screen.getByText("New thread with Deploy bot")).not.toBeNull();
+    expect(
+      screen.getByText(
+        "The same bot, in a side conversation. It starts without the messages from your other threads.",
+      ),
+    ).not.toBeNull();
+  });
+
+  it("says nothing of what the bot has learned or remembers", () => {
+    renderEmptyThreadStart();
+
+    expect(document.body.textContent).not.toMatch(/learned|memory|remember/i);
+  });
+
+  it("draws no start-of-thread header, which is for a thread that holds a message", () => {
+    renderEmptyThreadStart();
+
+    expect(screen.queryByText(/Started by/)).toBeNull();
   });
 });

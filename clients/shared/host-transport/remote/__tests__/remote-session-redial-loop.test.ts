@@ -101,23 +101,21 @@ const WORKTREE_GET_BINDING_CONTRACT = defineRpcContract({
 });
 
 function bindingOnlyRegistry(): VersionedRpcRegistry {
-  return defineFloorAwareVersionedRpcRegistry(
-    ["worktree.getBinding"] as const,
-    {
-      "worktree.getBinding": {
-        1: {
-          latestMinor: 0,
-          versions: {
-            0: {
-              contract: WORKTREE_GET_BINDING_CONTRACT,
-              upgradeFromPreviousVersion: null,
-            },
+  return defineFloorAwareVersionedRpcRegistry([] as const, {
+    "worktree.getBinding": {
+      degrade: { kind: "unsupported" },
+      1: {
+        latestMinor: 0,
+        versions: {
+          0: {
+            contract: WORKTREE_GET_BINDING_CONTRACT,
+            upgradeFromPreviousVersion: null,
           },
-          downgradePathsFromLatest: {},
         },
+        downgradePathsFromLatest: {},
       },
     },
-  );
+  });
 }
 
 type Session = RemoteSession<VersionedRpcRegistry, VersionedStreamRpcRegistry>;
@@ -198,7 +196,7 @@ function sessionAnswering(
   dialAt: number[],
   streamRegistry: VersionedStreamRpcRegistry,
 ): Session {
-  relay.floorRpcManifest = { "worktree.getBinding": { major: 1, minor: 0 } };
+  relay.optionalRpcManifest = { "worktree.getBinding": { major: 1, minor: 0 } };
   relay.unaryResult = { binding: null, missingWorktreePaths: [] };
   const lease = new MutableBearerLease("host-only-token", "user-1");
   let nextRequestId = 0;
@@ -233,7 +231,11 @@ function keepReading(session: Session): {
 } {
   let reading = true;
   const loop = (async (): Promise<void> => {
-    while (reading) await readBinding(session, null);
+    while (reading) {
+      await readBinding(session, null);
+      // An immediate refusal must give the test clock a turn to progress.
+      await new Promise<void>((resolve) => realSetImmediate(resolve));
+    }
   })();
   return {
     stop: async () => {
@@ -262,7 +264,10 @@ async function dialTimes(args: {
   );
   let reading = args.reader;
   const loop = (async (): Promise<void> => {
-    while (reading) await readBinding(session, null);
+    while (reading) {
+      await readBinding(session, null);
+      await new Promise<void>((resolve) => realSetImmediate(resolve));
+    }
   })();
   try {
     session.start();

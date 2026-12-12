@@ -189,6 +189,90 @@ test("the Bots and Artifacts stack draws the bot row over the artifact tree", as
   expect(botsBox.y).toBeLessThan(artifactsBox.y);
 });
 
+test("the Bots section has one heading: its count and add button sit on the title's row, over the search field and the first bot", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.getByTestId("epic-rail-bots").click();
+
+  const bots = page.getByTestId("epic-left-panel-section-bots");
+  const title = bots.getByRole("button", { name: /^Bots/ });
+  const add = bots.getByRole("button", { name: "Add a bot" });
+  const search = bots.getByRole("textbox");
+  const firstBot = bots.getByText("Release helper");
+  await expect(add).toHaveCount(1);
+  // The count is the title's neighbour inside the header's title button.
+  await expect(title).toContainText("1");
+
+  const [titleBox, addBox, searchBox, botBox] = await Promise.all([
+    title.boundingBox(),
+    add.boundingBox(),
+    search.boundingBox(),
+    firstBot.boundingBox(),
+  ]);
+  if (
+    titleBox === null ||
+    addBox === null ||
+    searchBox === null ||
+    botBox === null
+  ) {
+    throw new Error("no layout");
+  }
+  const titleMid = titleBox.y + titleBox.height / 2;
+  expect(addBox.y).toBeLessThan(titleMid);
+  expect(addBox.y + addBox.height).toBeGreaterThan(titleMid);
+  expect(searchBox.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
+  expect(botBox.y).toBeGreaterThanOrEqual(searchBox.y + searchBox.height);
+  // Nothing between the search field and the first bot names the list again.
+  await expect(bots.getByText(/^Bots\b/i)).toHaveCount(1);
+
+  await title.focus();
+  await page.keyboard.press("Tab");
+  await expect(add).toBeFocused();
+});
+
+test("the Bots search bar leaves the first bot's top edge, and its focus ring, uncovered", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.getByTestId("epic-rail-bots").click();
+
+  const bots = page.getByTestId("epic-left-panel-section-bots");
+  const bar = bots.getByTestId("task-panel-bots-search-bar");
+  const row = bots.getByTestId("task-panel-bot-row").first();
+  const [barBox, rowBox] = await Promise.all([
+    bar.boundingBox(),
+    row.boundingBox(),
+  ]);
+  if (barBox === null || rowBox === null) throw new Error("no layout");
+  // The keyboard focus ring is 3px, so the bar must end at least that far
+  // above the row.
+  expect(rowBox.y).toBeGreaterThanOrEqual(barBox.y + barBox.height + 3);
+
+  // Reach the row's name by keyboard, so its focus ring is the one showing.
+  await bots.getByRole("textbox").focus();
+  for (let step = 0; step < 6; step += 1) {
+    if (await row.locator(":focus-visible").count()) break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(row.locator(":focus-visible")).toHaveCount(1);
+  // The ring's top band, 1-3px above the row, is not under the search bar.
+  const bandCoveredByBar = await row.evaluate((node) => {
+    const bar = node.ownerDocument.querySelector(
+      '[data-testid="task-panel-bots-search-bar"]',
+    );
+    const box = node.getBoundingClientRect();
+    return [1, 2, 3].some((above) => {
+      const hit = node.ownerDocument.elementFromPoint(
+        box.left + box.width / 2,
+        box.top - above,
+      );
+      return bar !== null && hit !== null && bar.contains(hit);
+    });
+  });
+  expect(bandCoveredByBar).toBe(false);
+});
+
 test("the Threads panel says hover", async ({ page }) => {
   await openColumn(page);
 
@@ -237,6 +321,45 @@ test("Agents: a child agent is a level-2 row under its parent", async ({
   if (parentBox === null || childBox === null) throw new Error("no layout");
   expect(childBox.y).toBeGreaterThan(parentBox.y);
 });
+
+test("the Agents header's menus open to the right of their buttons", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await expect(panel(page)).toHaveAttribute("data-left-panel-id", "chats");
+
+  await expectHeaderMenusBeside(page, ["More agent actions", "Filter agents"]);
+});
+
+test("the Artifacts header's menus open to the right of their buttons", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.getByTestId("epic-rail-bots").click();
+
+  await expectHeaderMenusBeside(page, [
+    "More artifact actions",
+    "Filter artifacts",
+    "Add artifact",
+  ]);
+});
+
+/** Each named header button opens a menu to the right of the button, as in a left column. */
+async function expectHeaderMenusBeside(
+  page: Page,
+  names: ReadonlyArray<string>,
+): Promise<void> {
+  for (const name of names) {
+    const button = page.getByRole("button", { name, exact: true });
+    const trigger = await button.boundingBox();
+    await button.click();
+    const menu = await page.getByRole("menu").boundingBox();
+    if (trigger === null || menu === null) throw new Error(`${name}: no box`);
+    expect(menu.x).toBeGreaterThanOrEqual(trigger.x + trigger.width - 1);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  }
+}
 
 test("a terminal row's actions wait for hover", async ({ page }) => {
   await openColumn(page);

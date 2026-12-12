@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
+import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import { BotMascot } from "./bot-mascot";
@@ -160,6 +161,7 @@ function ChatGreetingIntro(props: {
 }): ReactNode {
   const readingWidth = useReadingWidthStyle();
   const now = useSampledNow();
+  const timesShown = useTimestampsShown();
   return (
     <div
       data-testid="chat-greeting-intro"
@@ -170,7 +172,7 @@ function ChatGreetingIntro(props: {
       style={{ maxWidth: readingWidth.maxWidth }}
     >
       <span className="self-center text-ui-xs text-muted-foreground tabular-nums">
-        {greetedAtLabel(props.at, now)}
+        {greetedAtLabel(props.at, now, timesShown)}
       </span>
       <CourierBotBubble focusable={false}>
         <IntroGreetingText script={props.script} />
@@ -204,18 +206,24 @@ function IntroGreeting(props: {
   readonly script: IntroScript;
 }): ReactNode {
   const now = useSampledNow();
+  const timesShown = useTimestampsShown();
   return (
     <>
       <span className="self-center text-ui-xs text-muted-foreground tabular-nums">
-        {greetedAtLabel(props.at, now)}
+        {greetedAtLabel(props.at, now, timesShown)}
       </span>
       <IntroBubble script={props.script} />
     </>
   );
 }
 
-function greetedAtLabel(at: number, now: number): string {
-  return `${courierDayLabel(at, now)} ${courierClockLabel(at)}`;
+/**
+ * The greeting's day, and its clock unless the Layout setting hides message
+ * times, as the bubbles' times are.
+ */
+function greetedAtLabel(at: number, now: number, timesShown: boolean): string {
+  const day = courierDayLabel(at, now);
+  return timesShown ? `${day} ${courierClockLabel(at)}` : day;
 }
 
 function IntroBubble(props: { readonly script: IntroScript }): ReactNode {

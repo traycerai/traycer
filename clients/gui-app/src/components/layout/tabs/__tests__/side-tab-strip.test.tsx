@@ -110,6 +110,15 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { useTitleBarDragStore } from "@/stores/layout/title-bar-drag-store";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import type { TabRef } from "@/stores/tabs/types";
+import {
+  listTaskLightSchema,
+  type ListTaskLight,
+} from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  TASK_LIST_ENVIRONMENT_ROWS_CLASS,
+  TASK_LIST_FLUSH_ROWS_CLASS,
+} from "@/components/layout/tabs/side-strip/side-strip-tokens";
+import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
@@ -194,6 +203,43 @@ vi.mock(
     return { ...actual, useNotificationIndicators: () => indicatorState.value };
   },
 );
+
+// The cloud listing the task list groups: empty unless a case lists tasks.
+// `setListing` pushes a new one to the mounted list.
+const listing = vi.hoisted(
+  (): {
+    tasks: ListTaskLight[];
+    viewerId: string | null;
+    readonly listeners: Set<() => void>;
+  } => ({ tasks: [], viewerId: null, listeners: new Set() }),
+);
+function setListing(tasks: ListTaskLight[]): void {
+  act(() => {
+    listing.tasks = tasks;
+    listing.listeners.forEach((listener) => {
+      listener();
+    });
+  });
+}
+vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", async (importOriginal) => {
+  const { useSyncExternalStore } = await import("react");
+  const subscribe = (listener: () => void): (() => void) => {
+    listing.listeners.add(listener);
+    return () => {
+      listing.listeners.delete(listener);
+    };
+  };
+  return {
+    ...(await importOriginal<
+      typeof import("@/hooks/epics/use-cloud-epic-tasks-query")
+    >()),
+    useCloudEpicTasksQuery: () => ({
+      tasks: useSyncExternalStore(subscribe, () => listing.tasks),
+      currentUserId: listing.viewerId,
+      hostId: null,
+    }),
+  };
+});
 
 // Motion is off in jsdom (no pane visibility); the easing case turns it on.
 const motion = vi.hoisted((): { enabled: boolean } => ({ enabled: false }));
@@ -857,6 +903,8 @@ describe("<SideTabStrip />", () => {
     registrations.peak.clear();
     waitingState.byEpicId.clear();
     indicatorState.value = { epics: {}, chats: {} };
+    listing.tasks = [];
+    listing.viewerId = null;
     motion.enabled = false;
     setHomeTabEnabled(false);
     resetStores();
@@ -4453,6 +4501,165 @@ describe("<SideTabStrip />", () => {
         expect(precedes(home, newTask)).toBe(true);
         expect(precedes(newTask, tasksLabel)).toBe(true);
         expect(titleRow.contains(newTask)).toBe(false);
+      });
+    });
+
+    describe("the task list's environment headings", () => {
+      const VIEWER = "user-1";
+      const OTHER = "user-2";
+      const EMPTY_COMPUTER_LIST = "empty-computer-list";
+
+      afterEach(() => {
+        useHostLocalTasksStore
+          .getState()
+          .forgetLocalGroupHosts(EMPTY_COMPUTER_LIST);
+      });
+
+      function listedCloudTask(
+        id: string,
+        owner: string,
+        permissionUserId: string | null,
+      ): ListTaskLight {
+        return {
+          epic: {
+            light: {
+              id,
+              title: id,
+              initialUserPrompt: "",
+              ticketCount: 0,
+              specCount: 0,
+              storyCount: 0,
+              reviewCount: 0,
+              status: "draft",
+              createdAt: 0,
+              updatedAt: 0,
+              createdBy: owner,
+              version: "1.0.0",
+            },
+            permission:
+              permissionUserId === null
+                ? null
+                : {
+                    role: "editor",
+                    accessType: "direct",
+                    userId: permissionUserId,
+                    grantedBy: owner,
+                    grantedAt: 0,
+                  },
+            repos: [],
+            workspaces: [],
+            roomInfo: null,
+          },
+          pinned: false,
+          home: "cloud",
+        };
+      }
+
+      /** Alpha in Personal and an empty computer group, with Beta open too. */
+      async function renderPersonalAlpha(): Promise<HTMLElement> {
+        useHostLocalTasksStore
+          .getState()
+          .reportLocalGroupHosts(EMPTY_COMPUTER_LIST, ["host-empty"]);
+        listing.viewerId = VIEWER;
+        listing.tasks = [listedCloudTask("e-alpha", VIEWER, null)];
+        openEpicTabs(["Alpha", "Beta"]);
+        return renderStrip("/elsewhere", LEFT_STRIP);
+      }
+
+      const betaShared = [
+        listedCloudTask("e-alpha", VIEWER, null),
+        listedCloudTask("e-beta", OTHER, OTHER),
+      ];
+
+      it("builds fixtures the protocol accepts", () => {
+        expect(
+          listTaskLightSchema.safeParse(listedCloudTask("e-a", VIEWER, null))
+            .success,
+        ).toBe(true);
+        expect(
+          listTaskLightSchema.safeParse(listedCloudTask("e-b", OTHER, OTHER))
+            .success,
+        ).toBe(true);
+      });
+
+      it("draws rows without an indent while every task is in one group, whatever empty groups the switcher holds", async () => {
+        const strip = await renderPersonalAlpha();
+
+        const tablist = within(strip).getByRole("tablist", {
+          name: "Open tabs",
+        });
+        expect(within(tablist).getAllByRole("tab")).toHaveLength(2);
+        expect(within(tablist).queryByText("Personal")).toBeNull();
+        const rows = screen
+          .getByTestId("tab-epic-e-alpha")
+          .closest("[data-strip-section]");
+        expect(rows?.className).toBe(TASK_LIST_FLUSH_ROWS_CLASS);
+      });
+
+      it("names each group and indents its rows once tasks sit in a second group", async () => {
+        const strip = await renderPersonalAlpha();
+        setListing(betaShared);
+
+        const tablist = within(strip).getByRole("tablist", {
+          name: "Open tabs",
+        });
+        expect(await within(tablist).findByText("Shared with me")).toBeTruthy();
+        expect(within(tablist).getByText("Personal")).toBeTruthy();
+        expect(
+          Array.from(tablist.querySelectorAll("[data-strip-section]")).map(
+            (rows) => rows.className,
+          ),
+        ).toEqual([
+          TASK_LIST_ENVIRONMENT_ROWS_CLASS,
+          TASK_LIST_ENVIRONMENT_ROWS_CLASS,
+        ]);
+      });
+
+      it("keeps a focused row, and its node, as a second group comes and goes", async () => {
+        await renderPersonalAlpha();
+        const alpha = screen.getByTestId("tab-epic-e-alpha");
+        act(() => {
+          alpha.focus();
+        });
+        expect(document.activeElement).toBe(alpha);
+
+        setListing(betaShared);
+        await screen.findByText("Shared with me");
+        expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
+        expect(document.activeElement).toBe(alpha);
+
+        setListing([listedCloudTask("e-alpha", VIEWER, null)]);
+        await waitFor(() => {
+          expect(screen.queryByText("Shared with me")).toBeNull();
+        });
+        expect(screen.getByTestId("tab-epic-e-alpha")).toBe(alpha);
+        expect(document.activeElement).toBe(alpha);
+      });
+
+      it("keeps a rename in progress, its input and its text, as a second group comes and goes", async () => {
+        await renderPersonalAlpha();
+        fireEvent.contextMenu(screen.getByTestId("tab-epic-e-alpha"));
+        fireEvent.click(await screen.findByText("Edit Title"));
+        const input = await screen.findByTestId("tab-title-input-epic-e-alpha");
+        fireEvent.change(input, { target: { value: "Alpha renamed" } });
+        act(() => {
+          input.focus();
+        });
+        expect(document.activeElement).toBe(input);
+
+        setListing(betaShared);
+        await screen.findByText("Shared with me");
+        expect(screen.getByTestId("tab-title-input-epic-e-alpha")).toBe(input);
+        expect(document.activeElement).toBe(input);
+        expect((input as HTMLInputElement).value).toBe("Alpha renamed");
+
+        setListing([listedCloudTask("e-alpha", VIEWER, null)]);
+        await waitFor(() => {
+          expect(screen.queryByText("Shared with me")).toBeNull();
+        });
+        expect(screen.getByTestId("tab-title-input-epic-e-alpha")).toBe(input);
+        expect(document.activeElement).toBe(input);
+        expect((input as HTMLInputElement).value).toBe("Alpha renamed");
       });
     });
 

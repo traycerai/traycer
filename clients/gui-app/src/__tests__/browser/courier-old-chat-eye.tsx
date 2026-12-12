@@ -1,0 +1,591 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { LazyMotion, domAnimation } from "motion/react";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import {
+  guiAgentModelOptionSchema,
+  guiHarnessOptionSchema,
+} from "@traycer/protocol/host/agent/gui/unary-schemas";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { MobileHeaderChatContext } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
+import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+} from "@/components/ui/dropdown-menu";
+import { ChatTile } from "@/components/epic-canvas/renderers/chat-tile";
+import { Toaster } from "@/components/ui/sonner";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  HostRuntimeProvider,
+  hostRpcRegistry,
+  useHostBinding,
+  type HostRpcRegistry,
+  type MessengerFactory,
+} from "@/lib/host";
+import { __setChatStreamClientFactoryForTests } from "@/lib/registries/chat-session-registry";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { hostQueryKeys } from "@/lib/query-keys";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { ThemeProvider } from "@/providers/theme-provider";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
+import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import "@/lib/theme-applier";
+import "@/index.css";
+import { BRANCH_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+
+/**
+ * AN OLD BOT CHAT'S TILE, in real Chrome.
+ *
+ * The real `ChatTile` over the real chat session store and a real task store;
+ * only the stream and the host's RPCs are fakes. The chat is the viewer's own
+ * bot, made long ago, holding a few classic exchanges. `?history=unfolded|
+ * folded|none` is what its host states about its old conversation
+ * (`oldHistory`; none = absent), `unfolded` by default.
+ *
+ * `window.__eyeProbe` is the driver: `hostRecordsSend` is the host after her
+ * first message since the migration (the chat folds and the message and a reply
+ * join the transcript); `chooseView` is a stored view choice on this device.
+ * `browser-tests/courier-old-chat-eye.spec.ts` drives it.
+ */
+
+interface EyeProbe {
+  readonly ready: boolean;
+  readonly hostRecordsSend: (text: string) => void;
+  readonly chooseView: (detailed: boolean) => void;
+}
+
+declare global {
+  interface Window {
+    __eyeProbe?: EyeProbe;
+  }
+}
+
+const EPIC_ID = "epic-old-chat-eye";
+const CHAT_ID = "chat-old-chat-eye";
+const OWNER_ID = "owner-old-chat-eye";
+const HOST_ID = "host-old-chat-eye";
+
+type HistoryParam = "unfolded" | "folded" | "none";
+const HISTORY_PARAM = new URLSearchParams(window.location.search).get(
+  "history",
+);
+const HISTORY: HistoryParam =
+  HISTORY_PARAM === "folded" || HISTORY_PARAM === "none"
+    ? HISTORY_PARAM
+    : "unfolded";
+
+const PARAMS = new URLSearchParams(window.location.search);
+/** `?empty`: the chat's host lists no message yet, as for a new bot. */
+const EMPTY = PARAMS.has("empty");
+/** `?header=bot`: this tile is the one the phone's header is drawn for. */
+const HEADER_CHAT = PARAMS.get("header") === "bot" ? "chat-old-chat-eye" : null;
+/** `?menu`: the task menu's Detailed view row, drawn open beside the tile. */
+const MENU = PARAMS.has("menu");
+const TILE_INSTANCE_ID = "inst-old-chat-eye";
+
+/** When the new message was accepted: after every old exchange. */
+const NEW_AT = Date.UTC(2026, 11, 12, 9, 0);
+const NEW_MESSAGE_ID = "message-new";
+
+function oldHistoryFor(
+  state: HistoryParam,
+): { oldHistory: ChatOldHistory } | Record<string, never> {
+  if (state === "none") return {};
+  if (state === "unfolded") {
+    return { oldHistory: { version: 1, state: "unfolded" } };
+  }
+  return {
+    oldHistory: {
+      version: 1,
+      state: "folded",
+      messageId: NEW_MESSAGE_ID,
+      at: NEW_AT,
+    },
+  };
+}
+
+function userMessage(
+  messageId: string,
+  text: string,
+  timestamp: number,
+): Chat["messages"][number] {
+  return {
+    role: "user",
+    messageId,
+    sender: { type: "user", userId: OWNER_ID },
+    message: {
+      kind: "user",
+      content: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+      browserAnnotations: [],
+    },
+    timestamp,
+    sessionAnchor: null,
+  };
+}
+
+function assistantMessage(
+  messageId: string,
+  text: string,
+  timestamp: number,
+): Chat["messages"][number] {
+  return {
+    role: "assistant",
+    messageId,
+    sender: {
+      type: "agent",
+      harnessId: "claude",
+      agentId: "claude",
+      displayName: "Claude",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    blocks: [
+      {
+        type: "text",
+        blockId: `${messageId}-text`,
+        status: "completed",
+        timestamp,
+        text,
+        providerNotice: null,
+      },
+    ],
+    startedAt: timestamp,
+    timestamp,
+    turnId: `${messageId}-turn`,
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    envCredentialVar: null,
+    imageResolutions: [],
+  };
+}
+
+/** A reply sent to the person: what the bots view draws as a bubble. */
+function bubbleReply(
+  messageId: string,
+  text: string,
+  timestamp: number,
+): Chat["messages"][number] {
+  const base = assistantMessage(messageId, "", timestamp);
+  // Parsed, so the host's tool block is filled in the way the wire fills it.
+  return messageSchema.parse({
+    ...base,
+    blocks: [
+      {
+        type: "tool_call",
+        blockId: `${messageId}-send`,
+        status: "completed",
+        timestamp,
+        toolName: "mcp__traycer_a2a__traycer_send_message",
+        agentMessageSend: {
+          receiverAgentId: COURIER_PERSON_RECIPIENT,
+          message: text,
+          responseId: null,
+          expectReply: false,
+        },
+        agentMessageReceipt: null,
+        error: null,
+      },
+    ],
+  });
+}
+
+const OLD_EXCHANGES: ReadonlyArray<readonly [string, string]> = [
+  [
+    "How do I rename a branch?",
+    "Run `git branch -m old-name new-name`. If it is already pushed, push the new name and delete the old one on the remote.",
+  ],
+  [
+    "And undo my last commit but keep the changes?",
+    "Use `git reset --soft HEAD~1`. The changes stay staged, ready to commit again.",
+  ],
+  [
+    "Thanks. Summarise what we did.",
+    "We renamed a branch and learned how to undo the last commit while keeping its changes.",
+  ],
+];
+
+function oldMessages(): Chat["messages"] {
+  return OLD_EXCHANGES.flatMap(([question, answer], index) => [
+    userMessage(
+      `message-old-user-${String(index)}`,
+      question,
+      100 + index * 10,
+    ),
+    assistantMessage(
+      `message-old-assistant-${String(index)}`,
+      answer,
+      101 + index * 10,
+    ),
+  ]);
+}
+
+function sendRows(text: string): Chat["messages"] {
+  return [
+    userMessage(NEW_MESSAGE_ID, text, NEW_AT),
+    bubbleReply("message-new-reply", `Noted: ${text}`, NEW_AT + 1),
+  ];
+}
+
+let transcript: Chat["messages"] = EMPTY
+  ? []
+  : [
+      ...oldMessages(),
+      ...(HISTORY === "folded" ? sendRows("Now add a tag to it") : []),
+    ];
+
+let liveCallbacks: ChatStreamCallbacks | null = null;
+
+function sendSnapshot(callbacks: ChatStreamCallbacks): void {
+  callbacks.onConnectionStatus("open", null, null, null);
+  callbacks.onSnapshot({
+    kind: "snapshot",
+    hasBinaryPayload: false,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    snapshot: {
+      pendingRequests: [],
+      chat: {
+        id: CHAT_ID,
+        parentId: null,
+        userId: OWNER_ID,
+        hostId: HOST_ID,
+        title: "An old bot",
+        createdAt: 1,
+        updatedAt: 1,
+        isTitleEditedByUser: false,
+        settings: {
+          ultracode: false,
+          harnessId: "claude",
+          model: "claude-sonnet-4-5",
+          permissionMode: "supervised",
+          reasoningEffort: null,
+          serviceTier: null,
+          agentMode: "regular",
+          profileId: null,
+        },
+        activeSessionChain: null,
+        claudePendingWakes: [],
+        messages: transcript,
+        events: [],
+        archivedAt: null,
+        pinnedUserProviderHandle: null,
+        lastDeliveredRolesDigest: null,
+      },
+      access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+      queue: { status: "idle", items: [] },
+      runStatus: "idle",
+      turnInProgress: false,
+      sendWouldQueue: false,
+      activeTurn: null,
+      pendingApprovals: [],
+      pendingInterviews: [],
+      worktreeBinding: {
+        entries: [
+          {
+            workspacePath: "/fixture/project",
+            mode: "local",
+            worktreePath: null,
+            repoIdentifier: null,
+            branch: "main",
+            isPrimary: true,
+            isImported: false,
+            setupState: "not_required",
+            setupTerminalSessionId: null,
+            setupExitCode: null,
+            setupFailedAt: null,
+            createdAt: 1,
+            ownedSubmodules: [],
+          },
+        ],
+      },
+      missingWorktreePaths: [],
+      pendingFileEditApprovals: [],
+      accumulatedFileChanges: [],
+      managedCommands: [],
+      heldUpdates: [],
+      portForwards: [],
+    },
+  });
+}
+
+useAuthStore.setState({
+  status: "signed-in",
+  profile: {
+    userId: OWNER_ID,
+    userName: "Owner",
+    email: "owner@example.com",
+  },
+  contextMetadata: { userId: OWNER_ID, username: "Owner" },
+});
+
+__setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
+  liveCallbacks = callbacks;
+  setTimeout(() => sendSnapshot(callbacks), 0);
+  return {
+    sendAction: () => undefined,
+    sameTurnSteeringProtocolSupported: () => true,
+    queuedWorktreeIntentProtocolSupported: () => true,
+    draftBlobBridgeSupported: () => false,
+    requestTranscriptRange: () => undefined,
+    requestResnapshot: () => undefined,
+    close: () => undefined,
+  };
+});
+
+const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
+  applyUpdate: () => undefined,
+  awareness: () => undefined,
+  applyArtifactRoomUpdate: () => undefined,
+  artifactRoomAwareness: () => undefined,
+  retryMigration: () => undefined,
+  close: () => undefined,
+});
+
+const SESSION = openStoreForTest({
+  epicId: EPIC_ID,
+  userId: OWNER_ID,
+  factories: {
+    streamClientFactory: noopEpicStreamClientFactory,
+    laneSelection: null,
+  },
+  writeCommand: null,
+});
+handleHostIds.set(SESSION, HOST_ID);
+getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
+
+const BOT_KIND = { chatKind: "bot" } as const;
+
+// The chat as the task lists it: the viewer's own bot.
+function listChat(state: HistoryParam, revision: number): void {
+  SESSION.store.getState().applyChatRecords(
+    [
+      {
+        chatId: CHAT_ID,
+        ownerUserId: OWNER_ID,
+        originHostId: HOST_ID,
+        title: "An old bot",
+        isTitleEditedByUser: false,
+        parentChatId: null,
+        createdAt: 1,
+        updatedAt: 1,
+        archived: false,
+        archivedAt: null,
+        runSettingsSummary: null,
+        revision,
+        visibility: "private",
+        origin: "own",
+        docResident: false,
+        head: null,
+        evicted: false,
+        pendingMove: false,
+        ...BOT_KIND,
+        ...oldHistoryFor(state),
+      },
+    ],
+    null,
+  );
+}
+listChat(HISTORY, 1);
+
+recordNegotiatedHostMethods(HOST_ID, BRANCH_COMPUTER_METHODS);
+useDesktopDialogStore.setState({ reportIssueAvailable: true });
+
+const HARNESS = guiHarnessOptionSchema.parse({
+  id: "claude",
+  label: "Claude",
+  available: true,
+  error: null,
+  modes: ["gui"],
+  requiresApiKey: false,
+});
+
+const MODEL = guiAgentModelOptionSchema.parse({
+  harnessId: "claude",
+  slug: "claude-sonnet-4-5",
+  label: "Sonnet",
+  description: null,
+  contextWindow: null,
+  maxOutputTokens: null,
+  defaultReasoningEffort: null,
+  supportedReasoningEfforts: [],
+  defaultServiceTier: null,
+  supportedServiceTiers: [],
+  metadata: {},
+});
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+
+// The mock host never reports ready, so the composer's catalog reads stay
+// disabled; seed the rows they would fetch, for a model to send with.
+queryClient.setQueryData(
+  hostQueryKeys.method(HOST_ID, "agent.gui.listHarnesses", {}),
+  { harnesses: [HARNESS] },
+);
+queryClient.setQueryData(
+  hostQueryKeys.method(HOST_ID, "providers.list", { native: null }),
+  { providers: [], native: null },
+);
+queryClient.setQueryData(
+  hostQueryKeys.method(HOST_ID, "agent.gui.listModels", {
+    harnessId: "claude",
+    workingDirectory: null,
+  }),
+  { harnessId: "claude", models: [MODEL] },
+);
+
+const runnerHost = new MockRunnerHost({
+  signInUrl: "http://127.0.0.1:9/sign-in",
+  authnBaseUrl: "http://127.0.0.1:9",
+  localHost: {
+    hostId: HOST_ID,
+    websocketUrl: "ws://127.0.0.1:9/rpc",
+    version: "0.0.0-fixture",
+    pid: 1,
+    systemHostName: "fixture",
+    displayName: "This computer",
+    availability: "available",
+  },
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: true,
+  traycerCli: undefined,
+});
+let requestCounter = 0;
+const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
+  new MockHostMessenger<HostRpcRegistry>({
+    registry,
+    requestId: () => `chat-old-chat-eye-${String(++requestCounter)}`,
+    handlers: {},
+  });
+
+/** Holds the page back until the host client can send a request. */
+export function RequestContext(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const binding = useHostBinding();
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (ready || binding === null) return;
+    const unsubscribe = binding.hostClient.onChange(() => setReady(true));
+    binding.hostClient.setRequestContext(
+      createRendererContextFixture({ bearerToken: "fixture" }),
+    );
+    return unsubscribe;
+  }, [binding, ready]);
+  return ready ? props.children : null;
+}
+
+const container = document.querySelector("#root");
+if (container === null) throw new Error("probe root missing");
+const rootRoute = createRootRoute({
+  component: () => (
+    <QueryClientProvider client={queryClient}>
+      <RunnerHostProvider runnerHost={runnerHost}>
+        <HostRuntimeProvider
+          registry={hostRpcRegistry}
+          messengerFactory={messengerFactory}
+          invalidator={null}
+          requestId={null}
+          remoteFetcher={() => Promise.resolve({ kind: "hosts", entries: [] })}
+          fallback={<div data-fixture-runtime-fallback />}
+        >
+          <ThemeProvider>
+            <RequestContext>
+              <LazyMotion features={domAnimation}>
+                <TooltipProvider>
+                  <EpicSessionContext value={SESSION}>
+                    <TabHostProvider hostId={HOST_ID}>
+                      <div className="flex h-safe-dvh w-full flex-col bg-canvas text-foreground">
+                        <MobileHeaderChatContext value={HEADER_CHAT}>
+                          <ChatTile
+                            node={{
+                              id: CHAT_ID,
+                              instanceId: TILE_INSTANCE_ID,
+                              type: "chat",
+                              name: "An old bot",
+                              hostId: HOST_ID,
+                            }}
+                            viewTabId="tab-old-chat-eye"
+                            tileId="pane-old-chat-eye"
+                            isActive
+                          />
+                        </MobileHeaderChatContext>
+                        {MENU ? (
+                          <DropdownMenu open>
+                            <DropdownMenuContent>
+                              <DetailedViewMenuItem
+                                chat={{
+                                  chatId: CHAT_ID,
+                                  hostId: HOST_ID,
+                                  instanceId: TILE_INSTANCE_ID,
+                                }}
+                                onSwitched={null}
+                              />
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        ) : null}
+                      </div>
+                      <Toaster />
+                    </TabHostProvider>
+                  </EpicSessionContext>
+                </TooltipProvider>
+              </LazyMotion>
+            </RequestContext>
+          </ThemeProvider>
+        </HostRuntimeProvider>
+      </RunnerHostProvider>
+    </QueryClientProvider>
+  ),
+});
+const indexRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/",
+  component: () => null,
+});
+const router = createRouter({
+  routeTree: rootRoute.addChildren([indexRoute]),
+  history: createMemoryHistory({ initialEntries: ["/"] }),
+});
+createRoot(container).render(<RouterProvider router={router} />);
+
+window.__eyeProbe = {
+  ready: true,
+  hostRecordsSend: (text) => {
+    transcript = [...transcript, ...sendRows(text)];
+    listChat("folded", 2);
+    if (liveCallbacks !== null) sendSnapshot(liveCallbacks);
+  },
+  chooseView: (detailed) => {
+    setCourierDetailedView(CHAT_ID, detailed);
+  },
+};

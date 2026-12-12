@@ -24,6 +24,8 @@ export interface FaultyIndexedDb {
   };
   /** The next `indexedDB.open` ends with its request's error, once. */
   readonly failNextOpen: () => void;
+  /** The next open of `databaseName` ends with its request's error, once. */
+  readonly failNextOpenFor: (databaseName: string) => void;
   /**
    * The browser closes every connection opened so far: starting a transaction
    * on one throws `InvalidStateError`. With `notify`, each connection's
@@ -59,6 +61,7 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
   const connections = new Set<IDBDatabase>();
   const dropped = new WeakSet<IDBDatabase>();
   let openFails = false;
+  const failingOpens = new Set<string>();
   let nextWriteGate: {
     released: boolean;
     parked: boolean;
@@ -151,7 +154,7 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
           version: number | undefined,
         ): IDBOpenDBRequest => {
           const request = target.open(name, version);
-          const refused = openFails;
+          const refused = openFails || failingOpens.delete(name);
           openFails = false;
           if (refused)
             // The real open finishes unseen, and its connection is let go.
@@ -210,6 +213,9 @@ export function installFaultyIndexedDb(store: string): FaultyIndexedDb {
     },
     failNextOpen: () => {
       openFails = true;
+    },
+    failNextOpenFor: (databaseName) => {
+      failingOpens.add(databaseName);
     },
     dropConnections: (notify) => {
       for (const db of connections) {

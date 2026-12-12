@@ -18,6 +18,8 @@ export function SidebarRowMoreMenu(props: {
   readonly nodeId: string;
   readonly label: string;
   readonly className: string;
+  /** `rowControlSize`'s answer for the row. */
+  readonly size: "icon-xs-row" | "icon-xs";
   readonly entries: ReadonlyArray<SidebarRowMenuEntry>;
 }) {
   const {
@@ -36,7 +38,10 @@ export function SidebarRowMoreMenu(props: {
     <Button
       type="button"
       variant="ghost"
-      size="icon-xs"
+      size={props.size}
+      // A row control's own hit area (`icon-xs-row`) is kept from the phone
+      // shell's 44px one, which would reach into the rows above and below.
+      data-own-hit-area={props.size === "icon-xs-row" ? "" : undefined}
       ref={triggerRef}
       {...triggerIdProps}
       aria-label={props.label}
@@ -45,6 +50,8 @@ export function SidebarRowMoreMenu(props: {
       data-state={open ? "open" : "closed"}
       data-slot="dropdown-menu-trigger"
       data-testid={`epic-sidebar-more-${props.nodeId}`}
+      // The row's long press opens this menu on touch (`openRowMenu`).
+      data-row-menu-trigger=""
       className={props.className}
       onPointerDown={onPointerDown}
       onKeyDown={onKeyDown}

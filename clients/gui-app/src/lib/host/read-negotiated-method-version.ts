@@ -38,6 +38,16 @@ export function readNegotiatedMethodVersion(
   return getNegotiatedHostMethodVersion(hostId, method);
 }
 
+/**
+ * `epic.createChat` reads `thread` from 1.6 on. An older host's schema strips
+ * the key and makes a plain top-level chat, so a request carrying a thread is
+ * refused before it is sent to one.
+ */
+export const CREATE_CHAT_THREAD_REQUIREMENT = {
+  method: "epic.createChat",
+  version: { major: 1, minor: 6 },
+} as const;
+
 /** The initial message's capture sidecar is part of epic.createChat@1.5. */
 export const CREATE_CHAT_ANNOTATION_REQUIREMENT = {
   method: "epic.createChat",

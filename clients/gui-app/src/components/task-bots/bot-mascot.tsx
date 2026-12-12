@@ -29,8 +29,9 @@ export function BotMascot(props: {
 }
 
 /**
- * The mascot for a chat tab. A thread draws its bot's mascot, and a row
- * with no saved look draws the one its id determines.
+ * A bot's mascot by its chat id, where a bot is named beside a thread: a
+ * thread's id draws its bot's, and a row with no saved look draws the one its
+ * id determines. Tabs draw their faces through `TaskChatTabIcon`.
  */
 export function TaskChatTabMascot(props: {
   readonly chatId: string;

@@ -77,6 +77,10 @@ import {
   ChatTreeSurfaceContext,
   type ChatTreeSurface,
 } from "@/components/epic-canvas/sidebar/chat-tree-surface";
+import {
+  ArtifactTreeSurfaceContext,
+  type ArtifactTreeSurface,
+} from "@/components/epic-canvas/sidebar/artifact-tree-surface";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
@@ -7427,6 +7431,7 @@ describe("chat tree on a mounting surface", () => {
       searchQuery: null,
       startNewChat: () => undefined,
       newChatUnavailable: false,
+      addBot: null,
       ...overrides,
     };
   }
@@ -7587,14 +7592,333 @@ describe("chat tree on a mounting surface", () => {
     seedChatTree();
     const onSurface = renderOnSurface(mountedSurface({}));
     expect(
-      onSurface.container.querySelector('[class*="before:-inset-2"]'),
+      onSurface.container.querySelector('[class*="before:-left-3"]'),
     ).not.toBeNull();
     onSurface.unmount();
 
     const desktop = renderOnSurface(null);
     expect(
-      desktop.container.querySelector('[class*="before:-inset-2"]'),
+      desktop.container.querySelector('[class*="before:-left-3"]'),
     ).toBeNull();
+  });
+
+  it("makes the header's + the surface's add-bot path, not the New Conversation modal", () => {
+    seedChatTree();
+    useNewConversationModalOpenStore.getState().close();
+    const addBot = vi.fn();
+    const startNewChat = vi.fn();
+    renderOnSurface(mountedSurface({ addBot, startNewChat }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Add a bot" }));
+
+    expect(addBot).toHaveBeenCalledOnce();
+    expect(startNewChat).not.toHaveBeenCalled();
+    expect(useNewConversationModalOpenStore.getState().request).toBeNull();
+  });
+
+  it("draws no header + on a surface with no add-bot path", () => {
+    seedChatTree();
+    renderOnSurface(mountedSurface({ addBot: null }));
+
+    expect(screen.queryByTestId("epic-sidebar-add-chat-root")).toBeNull();
+  });
+
+  it("shows the row's controls with their own row-tall hit area when the surface reveals them, and as desktop's when not", () => {
+    seedChatTree();
+    const revealed = renderOnSurface(mountedSurface({}));
+    const menu = screen.getByTestId("epic-sidebar-more-chat-root");
+    expect(menu.className).toContain("opacity-100");
+    expect(menu.className).toContain("before:inset-x-[calc(");
+    expect(menu.hasAttribute("data-own-hit-area")).toBe(true);
+    revealed.unmount();
+
+    renderOnSurface(mountedSurface({ revealRowControls: false }));
+    const hoverMenu = screen.getByTestId("epic-sidebar-more-chat-root");
+    expect(hoverMenu.className).toContain("opacity-0");
+    expect(hoverMenu.className).not.toContain("before:inset-x-[calc(");
+    expect(hoverMenu.hasAttribute("data-own-hit-area")).toBe(false);
+  });
+
+  it("keeps the row 28px tall on touch too", () => {
+    seedChatTree();
+    renderOnSurface(mountedSurface({}));
+
+    const row = screen.getByTestId("epic-sidebar-item-chat-root");
+    expect(row.className).toContain("min-h-7");
+    expect(row.className).not.toContain("min-h-11");
+  });
+});
+
+describe("tree rows whose drag is off", () => {
+  afterEach(cleanup);
+
+  it("are not announced as disabled: a chat row in selection mode", () => {
+    seedChatTree();
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const row = screen.getByTestId("epic-sidebar-item-chat-root");
+    fireEvent.click(row, { metaKey: true });
+    expect(
+      screen.getByTestId("epic-sidebar-select-chat-root").matches(":checked"),
+    ).toBe(true);
+
+    expect(row.hasAttribute("aria-disabled")).toBe(false);
+  });
+
+  it("are not announced as disabled: an artifact row in selection mode", () => {
+    seedArtifactTree();
+    testState.activePanelId = "artifacts";
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    const row = screen.getByTestId("epic-sidebar-item-spec-root");
+    fireEvent.click(row, { metaKey: true });
+    expect(
+      screen.getByTestId("epic-sidebar-select-spec-root").matches(":checked"),
+    ).toBe(true);
+
+    expect(row.hasAttribute("aria-disabled")).toBe(false);
+  });
+});
+
+/**
+ * The artifact tree on the phone's task drawer, through the real tree and the
+ * real tile-open seam: the harness above is what standing it up costs.
+ */
+describe("artifact tree on a mounting surface", () => {
+  afterEach(cleanup);
+  beforeEach(() => {
+    testState.preparedOpenRefs = [];
+  });
+
+  function mountedArtifactSurface(
+    overrides: Partial<ArtifactTreeSurface>,
+  ): ArtifactTreeSurface {
+    return {
+      onRowActivated: () => undefined,
+      revealRowControls: true,
+      ...overrides,
+    };
+  }
+
+  function renderArtifactsOnSurface(surface: ArtifactTreeSurface | null) {
+    seedArtifactTree();
+    testState.activePanelId = "artifacts";
+    return render(
+      <ArtifactTreeSurfaceContext.Provider value={surface}>
+        <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+      </ArtifactTreeSurfaceContext.Provider>,
+    );
+  }
+
+  it("opens the artifact and then hands the surface its tap", () => {
+    const onRowActivated = vi.fn();
+    renderArtifactsOnSurface(mountedArtifactSurface({ onRowActivated }));
+
+    fireEvent.click(screen.getByTestId("epic-sidebar-item-spec-root"));
+
+    expect(testState.preparedOpenRefs.map((ref) => ref.id)).toEqual([
+      "spec-root",
+    ]);
+    expect(onRowActivated).toHaveBeenCalledOnce();
+  });
+
+  it("hands the surface the tap of the artifact already in front too", () => {
+    testState.activeArtifactId = "spec-root";
+    const onRowActivated = vi.fn();
+    renderArtifactsOnSurface(mountedArtifactSurface({ onRowActivated }));
+
+    fireEvent.click(screen.getByTestId("epic-sidebar-item-spec-root"));
+
+    expect(onRowActivated).toHaveBeenCalledOnce();
+  });
+
+  it("opens an artifact on the desktop column, which mounts no surface", () => {
+    renderArtifactsOnSurface(null);
+
+    fireEvent.click(screen.getByTestId("epic-sidebar-item-spec-root"));
+
+    expect(testState.preparedOpenRefs.map((ref) => ref.id)).toEqual([
+      "spec-root",
+    ]);
+  });
+
+  it("shows the row's controls with their own row-tall hit area when the surface reveals them", () => {
+    renderArtifactsOnSurface(mountedArtifactSurface({}));
+
+    for (const id of [
+      "epic-sidebar-more-spec-root",
+      "epic-sidebar-add-spec-root",
+    ]) {
+      const control = screen.getByTestId(id);
+      expect(control.className).not.toContain("opacity-0");
+      expect(control.className).toContain("before:inset-x-[calc(");
+      expect(control.hasAttribute("data-own-hit-area")).toBe(true);
+    }
+  });
+
+  it("keeps the row 28px tall on touch too", () => {
+    renderArtifactsOnSurface(mountedArtifactSurface({}));
+
+    const row = screen.getByTestId("epic-sidebar-item-spec-root");
+    expect(row.className).toContain("h-7");
+    expect(row.className).not.toContain("h-11");
+  });
+
+  it("keeps the controls hover-revealed and compact when the surface does not reveal them", () => {
+    renderArtifactsOnSurface(
+      mountedArtifactSurface({ revealRowControls: false }),
+    );
+
+    for (const id of [
+      "epic-sidebar-more-spec-root",
+      "epic-sidebar-add-spec-root",
+    ]) {
+      const control = screen.getByTestId(id);
+      expect(control.className).toContain("opacity-0");
+      expect(control.className).not.toContain("before:inset-x-[calc(");
+      expect(control.hasAttribute("data-own-hit-area")).toBe(false);
+    }
+  });
+
+  it("opens a finger's long press as the row's own … menu", async () => {
+    vi.useFakeTimers();
+    renderArtifactsOnSurface(mountedArtifactSurface({}));
+    const expanded = (): string | null =>
+      screen
+        .getByTestId("epic-sidebar-more-spec-root")
+        .getAttribute("aria-expanded");
+    expect(expanded()).toBe("false");
+
+    fireEvent.pointerDown(screen.getByTestId("epic-sidebar-item-spec-root"), {
+      pointerType: "touch",
+      clientX: 60,
+      clientY: 120,
+    });
+    act(() => {
+      vi.advanceTimersByTime(700);
+    });
+    vi.useRealTimers();
+
+    // The trigger is replaced by the real one as the menu mounts.
+    await waitFor(() => {
+      expect(expanded()).toBe("true");
+    });
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
+    // A menu abandoned open under fake timers would corrupt the next test's.
+    await userEvent.setup().keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+  });
+
+  describe("a pen's long press and contextmenu", () => {
+    /** A `contextmenu` the way a browser reports who made it. */
+    function contextMenuBy(target: HTMLElement, pointerType: "pen"): void {
+      const event = new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 50,
+        clientY: 60,
+      });
+      Object.defineProperty(event, "pointerType", { value: pointerType });
+      fireEvent(target, event);
+    }
+
+    /** The x of every `contextmenu` that reached something other than the row. */
+    function forwardedPoints(row: HTMLElement): {
+      stop: () => void;
+      xs: number[];
+    } {
+      const xs: number[] = [];
+      const listener = (event: MouseEvent): void => {
+        if (event.target !== row) xs.push(event.clientX);
+      };
+      document.addEventListener("contextmenu", listener, true);
+      return {
+        xs,
+        stop: () => document.removeEventListener("contextmenu", listener, true),
+      };
+    }
+
+    it("opens a pen's long press as the context menu at the pen, not the …", () => {
+      vi.useFakeTimers();
+      renderArtifactsOnSurface(mountedArtifactSurface({}));
+      const row = screen.getByTestId("epic-sidebar-item-spec-root");
+      const forwarded = forwardedPoints(row);
+      try {
+        fireEvent.pointerDown(row, {
+          pointerType: "pen",
+          clientX: 60,
+          clientY: 120,
+        });
+        act(() => {
+          vi.advanceTimersByTime(700);
+        });
+
+        expect(forwarded.xs).toEqual([60]);
+        expect(
+          screen
+            .getByTestId("epic-sidebar-more-spec-root")
+            .getAttribute("aria-expanded"),
+        ).toBe("false");
+      } finally {
+        forwarded.stop();
+        vi.useRealTimers();
+      }
+    });
+
+    it("opens a pen's contextmenu as the context menu at the pen", () => {
+      renderArtifactsOnSurface(mountedArtifactSurface({}));
+      const row = screen.getByTestId("epic-sidebar-item-spec-root");
+      const forwarded = forwardedPoints(row);
+      try {
+        contextMenuBy(row, "pen");
+
+        expect(forwarded.xs).toEqual([50]);
+        expect(
+          screen
+            .getByTestId("epic-sidebar-more-spec-root")
+            .getAttribute("aria-expanded"),
+        ).toBe("false");
+      } finally {
+        forwarded.stop();
+      }
+    });
+  });
+
+  it("opens a mouse right-click as the context menu at the pointer", () => {
+    renderArtifactsOnSurface(mountedArtifactSurface({}));
+    const rowButton = screen.getByTestId("epic-sidebar-item-spec-root");
+    const forwarded: number[] = [];
+    const onContextMenu = (event: MouseEvent): void => {
+      if (event.target !== rowButton) forwarded.push(event.clientX);
+    };
+    document.addEventListener("contextmenu", onContextMenu, true);
+    try {
+      fireEvent.contextMenu(rowButton, { clientX: 50, clientY: 60 });
+
+      expect(forwarded).toEqual([50]);
+      expect(
+        screen
+          .getByTestId("epic-sidebar-more-spec-root")
+          .getAttribute("aria-expanded"),
+      ).toBe("false");
+    } finally {
+      document.removeEventListener("contextmenu", onContextMenu, true);
+    }
+  });
+
+  it("folds a branch from the finger chevron without opening the row", () => {
+    rowRenderMode.stable = true;
+    STABLE_EXPANSION_ACTIONS.collapse.mockClear();
+    try {
+      renderArtifactsOnSurface(mountedArtifactSurface({}));
+
+      fireEvent.click(screen.getByTestId("tree-finger-chevron"));
+
+      expect(STABLE_EXPANSION_ACTIONS.collapse).toHaveBeenCalledOnce();
+      expect(testState.preparedOpenRefs).toEqual([]);
+    } finally {
+      rowRenderMode.stable = false;
+    }
   });
 });
 

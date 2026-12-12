@@ -36,6 +36,37 @@ export function courierClockLabel(at: number): string {
   return clockFormat.format(at);
 }
 
+let widestClock: string | null = null;
+
+/**
+ * The widest clock label this device writes, at any hour, for room that holds
+ * whichever time a message ends up showing: the day period, the hour's digits
+ * and the separator all vary by locale. Measured once in the app's typeface
+ * where the browser can measure text, else the longest.
+ */
+export function courierWidestClockLabel(): string {
+  if (widestClock !== null) return widestClock;
+  const labels = Array.from({ length: 24 }, (_unused, hour) =>
+    clockFormat.format(new Date(2001, 0, 1, hour, 58)),
+  );
+  const measure = textMeasure();
+  widestClock = labels.reduce((widest, label) =>
+    measure(label) > measure(widest) ? label : widest,
+  );
+  return widestClock;
+}
+
+/** Text width in the app's typeface, or length where nothing can measure it. */
+function textMeasure(): (label: string) => number {
+  const context =
+    typeof OffscreenCanvas === "undefined"
+      ? null
+      : new OffscreenCanvas(1, 1).getContext("2d");
+  if (context === null) return (label) => label.length;
+  context.font = `12px ${getComputedStyle(document.body).fontFamily}`;
+  return (label) => context.measureText(label).width;
+}
+
 /**
  * A day separator: "Today", "Yesterday", the weekday within the last six
  * days, else the date.

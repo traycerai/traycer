@@ -54,10 +54,7 @@ import {
   useCourierThreadMarks,
   type CourierPullRequestCards,
 } from "@/components/courier/courier-thread-context";
-import {
-  courierSegmentKey,
-  type CourierThreadMarks,
-} from "@/components/courier/courier-thread-marks";
+import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   ChatMessage,
@@ -1253,63 +1250,43 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 });
 
 /**
- * What a row of a bot's conversation ends on: a bubble's line showing nothing
- * at rest, which opens over the gap below it; a bubble's time; or anything
- * else. The person's line never shows at rest: a delete waiting for its
- * confirm and an edit in progress belong to the Detailed view and draw nothing
- * here, while a row still being delivered has its footer under the line.
+ * What a row of a bot's conversation ends on: a bubble, whose line shows
+ * nothing at rest and opens over the gap below it, or anything else. A
+ * bubble's time is inside the bubble.
  */
-type CourierRowEnding = "closed-line" | "time" | "other";
+type CourierRowEnding = "closed-line" | "other";
 
 function courierRowEnding(input: {
   readonly message: ChatMessageModel;
   readonly part: TranscriptRowPart | null;
-  readonly marks: CourierThreadMarks;
-  readonly actions: ChatMessageActions | null;
 }): CourierRowEnding {
-  const { message, actions } = input;
-  if (message.role === "user") {
-    const followed = actions?.type === "user" && actions.deliveryPhase !== null;
-    return followed ? "other" : "closed-line";
-  }
+  const { message } = input;
+  if (message.role === "user") return "closed-line";
   if (message.role !== "assistant" || message.runState !== null) {
     return "other";
   }
   const last = assistantTurnPartLastSegment(message.segments, input.part);
-  if (
-    last === undefined ||
-    last.kind !== "text" ||
-    last.browserSession !== undefined
-  ) {
-    return "other";
-  }
-  const time = input.marks.botBubbleTime.get(
-    courierSegmentKey(message.id, last.id),
-  );
-  return time?.shown === true ? "time" : "closed-line";
+  return last?.kind === "text" && last.browserSession === undefined
+    ? "closed-line"
+    : "other";
 }
 
 /**
- * The gap below a row of a bot's conversation: a run's end, or a time shown
- * after a pause, stands apart, and anything else, a split turn's inner
- * boundary included, is the `gap-2` the turn has between items when it is
- * drawn whole. A run never ends mid-turn. Off a phone, a row ending on a
- * closed line keeps the line's height instead, for the line to open in: a
- * list item paints nothing outside its own box. A phone's line opens in
- * place, and its rows stand closer, a time's line already holding a little
- * room under the time.
+ * The gap below a row of a bot's conversation: a run's end stands apart, and
+ * anything else, a split turn's inner boundary included, is the `gap-2` the
+ * turn has between items when it is drawn whole. A run never ends mid-turn.
+ * Off a phone, a row ending on a closed line keeps the line's height instead,
+ * for the line to open in: a list item paints nothing outside its own box. A
+ * phone's line opens in place, and its rows stand closer.
  */
 function courierRowBottomPaddingClassName(
   endsRun: boolean,
   ending: CourierRowEnding,
   phone: boolean,
 ): string {
-  if (phone) {
-    if (ending === "time") return "pb-3";
-    return endsRun ? "pb-3.75" : "pb-2";
-  }
+  if (phone) return endsRun ? "pb-3.75" : "pb-2";
   if (ending === "closed-line") return "pb-6.5";
-  return endsRun || ending === "time" ? "pb-4.5" : "pb-2";
+  return endsRun ? "pb-4.5" : "pb-2";
 }
 
 /**
@@ -1421,7 +1398,7 @@ function CourierTimelineRow({
   const { actions } = share;
   const ending =
     cards.below === null && cardRunTime === null
-      ? courierRowEnding({ message, part, marks, actions })
+      ? courierRowEnding({ message, part })
       : "other";
   return (
     <div

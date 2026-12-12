@@ -26,12 +26,14 @@ interface MobileTaskPanelDrawerProps {
    */
   readonly frontInstanceId: string | null;
   /**
-   * The chat that tile shows, with the host its tile is bound to; `null` for
-   * any other tile and while none is on screen.
+   * The chat that tile shows, with the host its tile is bound to and the
+   * tile's instance, whose session its menu reads; `null` for any other tile
+   * and while none is on screen.
    */
   readonly frontChat: {
     readonly chatId: string;
     readonly hostId: string;
+    readonly instanceId: string;
   } | null;
 }
 

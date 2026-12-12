@@ -88,10 +88,6 @@ class DeniedReadFs implements UndeliveredSendsFs {
   readdir(path: string): readonly string[] {
     return nodeUndeliveredSendsFs.readdir(path);
   }
-
-  link(existing: string, path: string): void {
-    nodeUndeliveredSendsFs.link(existing, path);
-  }
 }
 
 const NO_COPIES: LandingDraftCopies = {

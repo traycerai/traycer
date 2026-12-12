@@ -61,6 +61,7 @@ const SCOPE: CourierChatScope = {
   hostId: HOST,
   botChatId: BOT,
   botName: "Deploy bot",
+  botTitle: "Deploy bot",
   canCreateThread: false,
 };
 
@@ -196,8 +197,6 @@ describe("on a phone", () => {
     renderIn(
       <CourierBubbleLine
         side="person"
-        time={null}
-        actionsShown
         actions={
           <CourierBubbleActions
             scope={SCOPE}

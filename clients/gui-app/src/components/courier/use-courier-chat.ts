@@ -2,16 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
+import { taskChatRole } from "@/components/task-bots/chat-rows";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useMobileHeaderChatId } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 import { hasStatedOrKeptRole } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
-import {
-  censusOf,
-  classifiableChat,
-  settledTaskChatRole,
-  type TaskChatRole,
-} from "@/lib/bots-in-tasks";
 import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
   isTailHydrated,
@@ -20,31 +16,6 @@ import {
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
-
-/**
- * This task chat's role by `settledTaskChatRole`, or `null` when the task
- * holds no such chat.
- */
-function taskChatRoleOf(s: OpenEpicState, chatId: string): TaskChatRole | null {
-  if (!Object.hasOwn(s.chats.byId, chatId)) return null;
-  const chat = s.chats.byId[chatId];
-  const parentId = chat.parentId;
-  // Classification reads the census only for this chat's parent, so a
-  // census of that one id answers as the whole task's would.
-  const census = censusOf({
-    chatIds:
-      parentId !== null && Object.hasOwn(s.chats.byId, parentId)
-        ? [parentId]
-        : [],
-    artifactIds:
-      parentId !== null &&
-      (Object.hasOwn(s.artifacts.byId, parentId) ||
-        Object.hasOwn(s.deletedArtifacts.byId, parentId))
-        ? [parentId]
-        : [],
-  });
-  return settledTaskChatRole(classifiableChat(chat), census);
-}
 
 /**
  * Whether this task's GUI chat is drawn as a conversation: a bot's chat or a
@@ -56,7 +27,7 @@ export function useIsCourierChat(chatId: string): boolean {
   const createdHere = useChatCreatedHere(chatId);
   const laneHostId = useEpicSessionHostId();
   return useMaybeEpicStore((s) => {
-    const role = taskChatRoleOf(s, chatId);
+    const role = taskChatRole(s, chatId);
     if (role !== "bot" && role !== "thread") return false;
     const chat = Object.hasOwn(s.chats.byId, chatId)
       ? s.chats.byId[chatId]
@@ -85,10 +56,7 @@ export function useIsCourierChat(chatId: string): boolean {
  * message box drawn with no task open.
  */
 export function useIsCourierThread(chatId: string): boolean {
-  return useMaybeEpicStore(
-    (s) => taskChatRoleOf(s, chatId) === "thread",
-    false,
-  );
+  return useMaybeEpicStore((s) => taskChatRole(s, chatId) === "thread", false);
 }
 
 /**
@@ -97,7 +65,7 @@ export function useIsCourierThread(chatId: string): boolean {
  */
 export function useCourierNarrowPlaceholder(chatId: string): string | null {
   return useMaybeEpicStore((s) => {
-    const role = taskChatRoleOf(s, chatId);
+    const role = taskChatRole(s, chatId);
     if (role === "thread") return "Reply in this thread…";
     if (role !== "bot") return null;
     const title = s.chats.byId[chatId].title;
@@ -161,6 +129,39 @@ export function useCourierChatSkin(chatId: string): boolean {
 }
 
 /**
+ * Whether this bot's chat offers the switch between its conversation and
+ * Detailed view. An old chat nothing has been sent in since the update does
+ * not while it shows its conversation, which draws the same classic rows as
+ * the Detailed view until the person writes again; one kept in Detailed view
+ * keeps the way back.
+ */
+export function useCourierViewSwitchOffered(chatId: string): boolean {
+  const courierChat = useIsCourierChat(chatId);
+  const detailed = useCourierDetailedView(chatId);
+  const unfolded = useMaybeEpicStore(
+    (s) => oldHistoryOf(s, chatId)?.state === "unfolded",
+    false,
+  );
+  return courierChat && (detailed || !unfolded);
+}
+
+/**
+ * Whether `CourierDetailedViewToggle` is drawn over this chat: where the switch
+ * is offered and the chat holds messages, and always while it is in Detailed
+ * view, which the pill is the way out of. Not in the tile the phone's header
+ * is for, whose panel drawer holds the switch.
+ */
+export function useCourierDetailedViewToggleShown(
+  chatId: string,
+  hasMessages: boolean,
+): boolean {
+  const offered = useCourierViewSwitchOffered(chatId);
+  const detailed = useCourierDetailedView(chatId);
+  const headerSwitches = useMobileHeaderChatId() === chatId;
+  return offered && (hasMessages || detailed) && !headerSwitches;
+}
+
+/**
  * The top inset a chat's pane keeps while `CourierDetailedViewToggle` floats
  * over it, so no message slides under the toggle; empty otherwise.
  */
@@ -168,7 +169,7 @@ export function useCourierDetailedViewToggleInset(
   chatId: string,
   hasMessages: boolean,
 ): string {
-  return useIsCourierChat(chatId) && hasMessages ? "pt-12" : "";
+  return useCourierDetailedViewToggleShown(chatId, hasMessages) ? "pt-12" : "";
 }
 
 /**
@@ -197,7 +198,7 @@ export function useMarkCourierChatSeen(input: {
     ? null
     : newestMessageAt(input.messages);
   const updatedAt = useEpicStore((s) => {
-    const role = taskChatRoleOf(s, chatId);
+    const role = taskChatRole(s, chatId);
     return role === "bot" || role === "thread"
       ? s.chats.byId[chatId].updatedAt
       : null;

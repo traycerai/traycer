@@ -928,7 +928,7 @@ describe("sidebar row first-use overlays", () => {
     expect(screen.getByTestId(`epic-sidebar-item-${ROW_A}`)).toBe(row);
   });
 
-  it("opens the context menu on a never-touched chat row after a 700ms touch long-press", async () => {
+  it("opens the row's own … menu on a never-touched chat row after a 700ms touch long-press", async () => {
     vi.useFakeTimers();
     const row = renderTree();
     expectNoOverlayRoots();
@@ -937,7 +937,15 @@ describe("sidebar row first-use overlays", () => {
       vi.advanceTimersByTime(700);
     });
     vi.useRealTimers();
-    await expectContextMenuVisible(ROW_A, ROW_B);
+    await screen.findByRole("menu");
+    expect(
+      screen
+        .getByTestId(`epic-sidebar-more-${ROW_A}`)
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      screen.queryByTestId(`epic-sidebar-context-rename-${ROW_A}`),
+    ).toBeNull();
     // Close before the test ends: a Radix menu opened under fake timers and
     // then abandoned open at `cleanup()` corrupts Radix's own dismissable-
     // layer stack for whichever LATER test opens the next real menu - that
@@ -945,6 +953,11 @@ describe("sidebar row first-use overlays", () => {
     await userEvent.setup().keyboard("{Escape}");
     await waitFor(() => {
       expect(screen.queryByRole("menu")).toBeNull();
+      expect(
+        screen
+          .getByTestId(`epic-sidebar-more-${ROW_A}`)
+          .getAttribute("aria-expanded"),
+      ).toBe("false");
     });
   });
 

@@ -7,6 +7,7 @@ import {
   PERSONAL_ENVIRONMENT_ID,
   SEND_ID,
   SURFACE,
+  PANE,
   OCCUPIED_NEW_CHAT_CONTENT,
   mocks,
   environmentListAnswer,
@@ -138,8 +139,12 @@ import {
 import type { SandboxPageConfiguration } from "@/lib/sandboxes/sandbox-row-lines";
 
 import { persistKey, STORE_KEYS } from "@/lib/persist";
-import { recordMapStorageKey } from "@/lib/persist/keys";
+import {
+  recordMapStorageKey,
+  recordMapStoragePrefix,
+} from "@/lib/persist/keys";
 import { requestPendingDispatchRetry } from "@/lib/sandboxes/pending-stage-storage";
+import { toast } from "sonner";
 
 import {
   PendingSandboxSendsDriver,
@@ -4511,6 +4516,92 @@ describe("a retry-family button chosen in a window that does not own the send", 
       }
     },
   );
+
+  it("shows refusal and keeps the picked destination when a stage retry cannot be saved", async () => {
+    const toastError = vi.spyOn(toast, "error");
+    onTestFinished(() => toastError.mockRestore());
+    seed({
+      ...SEEDED,
+      send: { request: { kind: "chat", parentId: null, placement: PANE } },
+    });
+    useStagedSandboxStore.getState().report(SURFACE, {
+      failure: { kind: "unverified" },
+    });
+    const retryKeyPrefix = recordMapStoragePrefix(
+      persistKey(STORE_KEYS.stagedSandboxSend),
+    );
+    const originalSetItem = localStorage.setItem.bind(localStorage);
+    const failedWrite = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key.startsWith(retryKeyPrefix))
+          throw new Error("retry ledger unavailable");
+        originalSetItem.call(this, key, value);
+      });
+    onTestFinished(() => failedWrite.mockRestore());
+    const restoreQueued = queueBehindForeignHolder();
+    try {
+      mount();
+      fireEvent.click(await screen.findByTestId("sandbox-refusal-retry"));
+
+      await waitFor(() => {
+        expect(toastError).toHaveBeenCalledWith("Couldn't retry this message.");
+      });
+      expect(readStagedSandbox(SURFACE)?.retryRequest).toBeUndefined();
+      expect(mocks.createSandbox).not.toHaveBeenCalled();
+      expect(mocks.wake).not.toHaveBeenCalled();
+      expect(
+        usePendingSandboxSendStore.getState().sends[SEND_ID],
+      ).toMatchObject({
+        text: "fix the login bug",
+        request: { placement: PANE },
+        settings: PICKED_SETTINGS,
+      });
+    } finally {
+      restoreQueued();
+    }
+  });
+});
+
+it("shows refusal and keeps the picked destination when dispatch Retry cannot be saved", async () => {
+  const toastError = vi.spyOn(toast, "error");
+  onTestFinished(() => toastError.mockRestore());
+  const request = { kind: "chat" as const, parentId: null, placement: PANE };
+  seed({ ...SEEDED, send: { request } });
+  mocks.createChatError = new Error("The reply was lost.");
+  answerHost(SANDBOX_HOST, CODEX_READY);
+  mount();
+
+  await waitForCreateChats(1);
+  await waitFor(() => {
+    expect(
+      screen.getByTestId("pending-sandbox-dispatch").textContent,
+    ).toContain("Couldn't confirm the agent was created.");
+  });
+  const retryKeyPrefix = recordMapStoragePrefix(
+    persistKey(STORE_KEYS.pendingSandboxSend),
+  );
+  const originalSetItem = localStorage.setItem.bind(localStorage);
+  const failedWrite = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (key.startsWith(retryKeyPrefix))
+        throw new Error("retry ledger unavailable");
+      originalSetItem.call(this, key, value);
+    });
+  onTestFinished(() => failedWrite.mockRestore());
+  fireEvent.click(await screen.findByTestId("pending-sandbox-dispatch-retry"));
+
+  await waitFor(() => {
+    expect(toastError).toHaveBeenCalledWith("Couldn't retry this message.");
+  });
+  expect(createChatCalls()).toHaveLength(1);
+  expect(usePendingSandboxSendStore.getState().sends[SEND_ID]).toMatchObject({
+    text: "fix the login bug",
+    request: { placement: PANE },
+    settings: PICKED_SETTINGS,
+    dispatch: { status: "uncertain" },
+  });
 });
 
 describe("an owner that takes up each kind of retry request", () => {

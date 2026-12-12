@@ -62,9 +62,20 @@ import {
   useTaskPanelStore,
 } from "@/stores/task-bots/task-panel-store";
 import { TaskPanel } from "../task-panel";
+import { TaskPanelAgentsTab } from "../task-panel-agents-tab";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  TeammateTaskBotsContext,
+  useTeammateTaskBots,
+} from "../use-teammate-task-bots";
+import { TaskChatIndicatorScope } from "../task-chat-indicator-scope";
+import {
+  TaskPanelCanvasScreenProvider,
+  useOpenTaskBots,
+  useOpenTaskChatRows,
+} from "../use-task-bots";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
-import { revealChatInTaskPanel } from "../task-panel-reveal";
 
 /** Each host's answer to the indicator query, by host id. */
 const answers = vi.hoisted(() => ({
@@ -361,11 +372,34 @@ function guideCount(holder: HTMLElement): number {
   return within(holder).queryAllByTestId("task-panel-agent-guide").length;
 }
 
+/**
+ * The flat Agents tab on its own, with what the panel hands it. The panel's
+ * Agents view now draws the desktop's tree, so the flat tab is no longer
+ * mounted by it.
+ */
+function FlatAgentsTab(): ReactNode {
+  const handle = useOpenEpicHandle();
+  const bots = useOpenTaskBots(EPIC_ID);
+  const teammateBots = useTeammateTaskBots(EPIC_ID);
+  const chats = useOpenTaskChatRows();
+  return (
+    <TaskChatIndicatorScope epicId={EPIC_ID} chats={chats}>
+      <TaskPanelCanvasScreenProvider>
+        <TeammateTaskBotsContext value={teammateBots}>
+          <TaskPanelAgentsTab
+            epicId={EPIC_ID}
+            tabId={tabId}
+            sessionHostId={handle.hostId}
+            bots={bots}
+          />
+        </TeammateTaskBotsContext>
+      </TaskPanelCanvasScreenProvider>
+    </TaskChatIndicatorScope>
+  );
+}
+
 function showAgentsTab(): void {
-  render(<TaskPanel epicId={EPIC_ID} tabId={tabId} />, { wrapper: Providers });
-  act(() => {
-    useTaskPanelStore.getState().showView(tabId, "agents");
-  });
+  render(<FlatAgentsTab />, { wrapper: Providers });
 }
 
 function setResult(result: Partial<ChatMigrationResult>): void {
@@ -449,25 +483,36 @@ describe("the panel's tabs", () => {
     expect(screen.getByTestId("task-panel-tab-agents")).not.toBeNull();
   });
 
-  it("shows the Agents body when its tab is pressed, and the Bots body again when Bots is", () => {
+  it("selects the Agents tab when it is pressed, and the Bots tab again when Bots is", () => {
     warm(twoBotsOneWithAgents());
-    render(<TaskPanel epicId={EPIC_ID} tabId={tabId} />, {
-      wrapper: Providers,
-    });
-    expect(screen.queryByTestId("task-panel-agents")).toBeNull();
+    render(
+      <SnapshotLoadingProvider
+        value={{ snapshotLoaded: true, snapshotFetchError: null }}
+      >
+        <TaskPanel epicId={EPIC_ID} tabId={tabId} />
+      </SnapshotLoadingProvider>,
+      { wrapper: Providers },
+    );
+    expect(
+      screen.getByTestId("task-panel-tab-bots").getAttribute("aria-selected"),
+    ).toBe("true");
 
     fireEvent.mouseDown(screen.getByTestId("task-panel-tab-agents"), {
       button: 0,
     });
 
-    expect(screen.getByTestId("task-panel-agents")).not.toBeNull();
+    expect(
+      screen.getByTestId("task-panel-tab-agents").getAttribute("aria-selected"),
+    ).toBe("true");
     expect(screen.queryAllByTestId("task-panel-bot-row")).toHaveLength(0);
 
     fireEvent.mouseDown(screen.getByTestId("task-panel-tab-bots"), {
       button: 0,
     });
 
-    expect(screen.queryByTestId("task-panel-agents")).toBeNull();
+    expect(
+      screen.getByTestId("task-panel-tab-bots").getAttribute("aria-selected"),
+    ).toBe("true");
     expect(screen.getAllByTestId("task-panel-bot-row").length).toBeGreaterThan(
       0,
     );
@@ -910,44 +955,6 @@ describe("the agents only the cloud lists, and the ones under no listed bot", ()
         (id) => canvas.tilesByInstanceId[id]?.name,
       ),
     ).toEqual(["Title of their-agent"]);
-  });
-});
-
-// TaskPanel is the phone drawer's panel, so the reveal that reaches it is the
-// phone's: it shows the Agents view. The desktop column's routing is pinned in
-// `task-panel-reveal-agent.test.ts`.
-describe("Reveal in sidebar on an agent's tile", () => {
-  beforeEach(() => {
-    viewport.mobile = true;
-  });
-
-  afterEach(() => {
-    viewport.mobile = false;
-  });
-
-  it("shows the Agents tab and has the row of that agent served, which carries its chat id as its node id", () => {
-    warm(twoBotsOneWithAgents());
-    showAgentsTab();
-    act(() => {
-      useTaskPanelStore.getState().showView(tabId, "bots");
-    });
-    expect(screen.queryByTestId("task-panel-agents")).toBeNull();
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (handle === null) throw new Error("not warm");
-
-    act(() => {
-      revealChatInTaskPanel(handle, tabId, "agent-two");
-    });
-
-    expect(screen.getByTestId("task-panel-agents")).not.toBeNull();
-    expect(
-      screen
-        .getByTestId("task-panel-agents")
-        .querySelector('[data-sidebar-node-id="agent-two"]'),
-    ).not.toBeNull();
-    expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId],
-    ).toBeUndefined();
   });
 });
 

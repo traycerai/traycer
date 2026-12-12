@@ -2227,7 +2227,6 @@ function ComputerNewConversationModalBody(
         records: browserAnnotations,
         crops,
       } = prepared;
-      applyAccountWrite(lifetime, () => recordPlacement(activeHostId));
       const content = buildSubmittedChatJSONContent(
         appendImageAttachmentAtoms(liveContent, crops),
         pickerStore.getState().knownSlashCommands,
@@ -2293,6 +2292,7 @@ function ComputerNewConversationModalBody(
           });
           return;
         }
+        applyAccountWrite(lifetime, () => recordPlacement(activeHostId));
         // Remember these settings as the epic's (and global) last-run so the next
         // new-chat carries them forward, mirroring the chat-tile composer's
         // on-send write. Keyed by the host the chat is actually created on

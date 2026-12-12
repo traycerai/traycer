@@ -111,6 +111,8 @@ import {
   nodePadRightClass,
   revealSidebarNode,
   rowAddControlRevealClass,
+  rowControlSize,
+  rowSecondControlClass,
 } from "./epic-sidebar-tree-shared";
 import { TreeGroupGuide } from "./epic-sidebar-tree-guide";
 import {
@@ -119,6 +121,7 @@ import {
   ArtifactUnreadMarker,
   type ArtifactUnreadMarkerVariant,
 } from "./artifact-row-view";
+import { useArtifactTreeSurface } from "./artifact-tree-surface";
 import {
   applyVisibleFilter,
   collectWithAncestors,
@@ -818,6 +821,7 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
   const childIds = useFilteredPanelChildIds(nodeId, treeFilter);
   const { openTile } = useEpicTileNavigation();
   const epicHandle = useOpenEpicHandle();
+  const surface = useArtifactTreeSurface();
 
   const createArtifact = useEpicCreateArtifact();
 
@@ -985,8 +989,20 @@ const ArtifactNode = memo(function ArtifactNode(props: ArtifactNodeProps) {
         },
         "user",
       );
+      // The opening is the tree's; a mounting surface only gets out of the
+      // way, even when the artifact was already in front.
+      surface?.onRowActivated();
     },
-    [activeHostId, isRenaming, nodeId, nodeName, openTile, openableType, tabId],
+    [
+      activeHostId,
+      isRenaming,
+      nodeId,
+      nodeName,
+      openTile,
+      openableType,
+      surface,
+      tabId,
+    ],
   );
 
   const selectArtifactNode = useCallback(
@@ -1601,14 +1617,13 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
     [onToggle],
   );
 
+  const revealed = useArtifactTreeSurface()?.revealRowControls ?? false;
   const rowClassName = artifactRowClassName({
     isDragging,
     padRightClass: nodePadRightClass(
       selectionMode ? false : canEdit,
       selectionMode ? false : showAdd,
-      // The artifact tree has no touch surface of its own; its controls always
-      // wait for hover.
-      false,
+      revealed,
     ),
     selectionMode,
     isActive,
@@ -1634,6 +1649,7 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
           hasChildren={hasChildren}
           expanded={expanded}
           onToggle={selectionChevronToggle}
+          fingerChevron={revealed}
           selection={
             <SidebarRowCheckbox
               inputId={selectionInputId}
@@ -1659,6 +1675,10 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
       ref={dragRef}
       {...attributes}
       {...listeners}
+      // dnd-kit marks a row whose drag is off (always, on touch) as
+      // aria-disabled, which a screen reader reads as the row's own state;
+      // the row still opens.
+      aria-disabled={undefined}
       type="button"
       data-testid={`epic-sidebar-item-${nodeId}`}
       data-sidebar-node-id={nodeId}
@@ -1676,6 +1696,7 @@ function ArtifactRowButton(props: ArtifactRowButtonProps) {
         hasChildren={hasChildren}
         expanded={expanded}
         onToggle={onToggle}
+        fingerChevron={revealed}
         selection={null}
         Icon={Icon}
         artifactIconColorMode={artifactIconColorMode}
@@ -1700,6 +1721,7 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
   const { nodeId, canMutate, addChildIsPending, isDisconnected, onAdd } = props;
   const disabled = !canMutate || addChildIsPending;
   const disabledTooltip = isDisconnected ? "Reconnect to make changes." : null;
+  const revealed = useArtifactTreeSurface()?.revealRowControls ?? false;
   const { ariaDisabled, nativeDisabled } = resolveDisabledPresentation(
     disabled,
     disabledTooltip,
@@ -1731,15 +1753,19 @@ function ArtifactAddChildButton(props: ArtifactAddChildButtonProps) {
       ref={triggerRef}
       type="button"
       variant="ghost"
-      size="icon-xs"
+      size={rowControlSize(revealed)}
+      // Its own hit area, not the phone shell's 44px one, which would reach
+      // into the rows above and below.
+      data-own-hit-area={revealed ? "" : undefined}
       {...dropdownTriggerProps}
       aria-label="Add child artifact"
       aria-disabled={ariaDisabled ? true : undefined}
       data-testid={`epic-sidebar-add-${nodeId}`}
       className={cn(
-        "absolute right-7 top-1/2 -translate-y-1/2",
+        "absolute top-1/2 -translate-y-1/2",
+        rowSecondControlClass(revealed),
         ARIA_DISABLED_TRIGGER_CLASS,
-        rowAddControlRevealClass(addChildIsPending),
+        rowAddControlRevealClass(addChildIsPending, revealed),
       )}
       disabled={nativeDisabled}
     >
@@ -1792,12 +1818,19 @@ function ArtifactMoreMenu(props: {
   readonly entries: ReadonlyArray<SidebarRowMenuEntry>;
 }) {
   const { nodeId, nodeName, entries } = props;
+  const revealed = useArtifactTreeSurface()?.revealRowControls ?? false;
   return (
     <SidebarRowMoreMenu
       nodeId={nodeId}
       label={`Artifact actions for ${nodeName}`}
+      size={rowControlSize(revealed)}
       entries={entries}
-      className="absolute right-1 top-1/2 -translate-y-1/2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100"
+      className={cn(
+        "absolute right-1 top-1/2 -translate-y-1/2 transition-opacity",
+        revealed
+          ? "opacity-100"
+          : "opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100",
+      )}
     />
   );
 }

@@ -2732,9 +2732,12 @@ function PendingDispatchItem(props: {
             size="inline-xs"
             data-testid="pending-sandbox-dispatch-retry"
             onClick={() => {
-              usePendingSandboxSendStore
-                .getState()
-                .requestDispatchRetry(props.id);
+              if (
+                usePendingSandboxSendStore
+                  .getState()
+                  .requestDispatchRetry(props.id) === null
+              )
+                toast.error("Couldn't retry this message.");
             }}
           >
             Retry
@@ -3136,10 +3139,14 @@ function usePendingStagedSendRetry(
           wakeInFlight: stagedRunActive(surfaceKey),
         }),
       );
-      if (plan.effects.includes("request-retry"))
+      if (plan.effects.includes("request-retry")) {
         void useStagedSandboxStore
           .getState()
-          .requestRetry(surfaceKey, send.userId, action);
+          .requestRetry(surfaceKey, send.userId, action)
+          .then((id) => {
+            if (id === null) toast.error("Couldn't retry this message.");
+          });
+      }
       executePendingStageDecision(
         {
           send: sends[send.id],

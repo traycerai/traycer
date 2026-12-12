@@ -1,5 +1,8 @@
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
-import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import {
+  isUnstoredLocalSend,
+  type ChatMessage as ChatMessageModel,
+} from "@/stores/composer/chat-store";
 import {
   addRecordBackedRowIds,
   hydratedRecords,
@@ -611,7 +614,7 @@ function projectedLiveSetupRowIds(
 
 function isActiveOrPendingRow(model: ChatMessageModel): boolean {
   return (
-    model.statusLabel === "Sending" ||
+    isUnstoredLocalSend(model) ||
     model.statusLabel === "Streaming" ||
     (model.role === "assistant" && model.runState !== null)
   );

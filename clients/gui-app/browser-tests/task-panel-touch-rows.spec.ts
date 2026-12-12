@@ -1,15 +1,15 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
+import { hitAreaOf } from "./support/hit-area.ts";
 
 // The task panel's rows on touch. An artifact row's "…" menu and a terminal
 // row's actions are drawn only on hover with a mouse; on touch there is no
-// hover, so they are shown (an unseen "…" over the row's time took the taps
-// meant to open the artifact), the row's time stays clear of the "…", and a
-// terminal row is finger-tall with Rename in its menu. The Artifacts footer
-// and the empty Threads tab say "choose" and "tap" where a finger is, and
-// "click" and "hover" with a mouse. Visibility, sizes and the media query are
-// the claims, so a real browser with touch on (`pointer: coarse`).
+// hover, so they are shown with a hit area wider than their box, and a terminal row is
+// finger-tall with Rename in its menu. The artifact rows are the desktop
+// tree's: their sizes on every tree row are pinned in
+// `task-panel-trees.spec.ts`. Visibility, sizes and the media query are the
+// claims, so a real browser with touch on (`pointer: coarse`).
 
 const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
 const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
@@ -47,6 +47,10 @@ async function openPanelAtDefaultFont(
     () => document.querySelector("[data-testid^='task-panel-tab-']") !== null,
   );
   await nextFrames(page, 4);
+}
+
+function artifactRow(page: Page): Locator {
+  return page.getByTestId("epic-sidebar-item-task-panel-tabs-plan");
 }
 
 function artifactMenu(page: Page): Locator {
@@ -104,7 +108,7 @@ for (const width of [360, 390] as const) {
       deviceScaleFactor: 1,
     });
 
-    test("an artifact row's menu is shown, clear of the row's time", async ({
+    test("an artifact row's menu is shown, with a hit area wider than its drawn box", async ({
       page,
     }) => {
       await openPanel(page, "artifacts", true);
@@ -117,14 +121,9 @@ for (const width of [360, 390] as const) {
       }
 
       expect(await opacityOf(artifactMenu(page))).toBe(1);
-      const row = page.locator(".group\\/artifact-row").first();
-      const menu = await artifactMenu(page).boundingBox();
-      const time = await row
-        .getByText(/\d{1,2}:\d{2}\s?(AM|PM)/u)
-        .first()
-        .boundingBox();
-      if (menu === null || time === null) throw new Error("no boxes");
-      expect(time.x + time.width).toBeLessThanOrEqual(menu.x + 0.5);
+      expect(
+        (await hitAreaOf(artifactMenu(page))).width,
+      ).toBeGreaterThanOrEqual(35.5);
     });
 
     test("a terminal row is 44px tall, its actions are shown and its menu offers Rename", async ({
@@ -176,7 +175,7 @@ test.describe("a 390 window with a mouse", () => {
     page,
   }) => {
     await openPanel(page, "artifacts", true);
-    const row = page.locator(".group\\/artifact-row").first();
+    const row = artifactRow(page);
     await expect(row).toBeVisible();
 
     expect(await opacityOf(artifactMenu(page))).toBe(0);

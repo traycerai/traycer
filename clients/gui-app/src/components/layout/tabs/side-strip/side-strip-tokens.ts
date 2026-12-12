@@ -253,6 +253,11 @@ export const STRIP_AGENT_GROUP_CLASS =
 export const TASK_LIST_ENVIRONMENT_ROWS_CLASS =
   "mb-1 flex flex-col gap-0.5 ms-3.5 border-s border-foreground/15 ps-1.25 dark:border-border/70";
 /**
+ * A group's rows with no heading over them: flush with the list's own rows,
+ * a step apart as the list spaces its children.
+ */
+export const TASK_LIST_FLUSH_ROWS_CLASS = "flex flex-col gap-0.5";
+/**
  * A task row is a container, so the selected row's state words can give way
  * to its title: under 12.5rem, where the title would keep fewer than about 12
  * characters beside the full words, an idle line drops its word and keeps its

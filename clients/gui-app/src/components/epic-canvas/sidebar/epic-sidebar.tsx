@@ -7,7 +7,9 @@ import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import {
+  BotsRailAdd,
   BotsRailBody,
+  BotsRailCount,
   ThreadsRailBody,
 } from "@/components/task-bots/task-panel/task-rail-bodies";
 /**
@@ -91,6 +93,7 @@ import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { EMPTY_CANVAS } from "@/stores/epics/canvas/canvas-state";
 import { LeftPanelSectionHeader } from "@/components/epic-canvas/sidebar/epic-sidebar-header";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
+import { useChatTreeSurface } from "@/components/epic-canvas/sidebar/chat-tree-surface";
 import { EpicSidebarMessageHits } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits";
 import {
   messageHitsTreeState,
@@ -296,7 +299,10 @@ import {
   SimulatorsPanelBody,
 } from "@/components/epic-canvas/sidebar/epic-simulators-panel";
 import { useSimulatorPanelAvailability } from "@/components/epic-canvas/sidebar/use-simulator-panel-availability";
-import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import {
+  useColumnOverlayPlacement,
+  useHeaderMenuPlacement,
+} from "@/components/layout/column-edge-context";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 const CHATS_PANEL_SKELETON = <ChatsPanelSkeleton />;
 const ARTIFACTS_PANEL_SKELETON = <ArtifactsPanelSkeleton />;
@@ -537,6 +543,8 @@ export interface LeftPanelHeaderSlotProps extends LeftPanelSlotProps {
 
 export interface LeftPanelDefinition extends LeftPanelMetadataDefinition {
   readonly Body: ComponentType<LeftPanelSlotProps>;
+  /** How many rows the panel lists, drawn right after the header's title. */
+  readonly Count: ComponentType<LeftPanelSlotProps> | null;
   /** The header's add control, which a heading puts right after its title. */
   readonly Add: ComponentType<LeftPanelHeaderSlotProps> | null;
   /** The header's other controls, at its far end. */
@@ -546,7 +554,7 @@ export interface LeftPanelDefinition extends LeftPanelMetadataDefinition {
 
 type LeftPanelSlots = Pick<
   LeftPanelDefinition,
-  "Body" | "Add" | "Actions" | "Subtitle"
+  "Body" | "Count" | "Add" | "Actions" | "Subtitle"
 >;
 
 interface LeftPanelModeSlots {
@@ -558,6 +566,7 @@ const emptyLoadingSlots = (
   Body: ComponentType<LeftPanelSlotProps>,
 ): LeftPanelSlots => ({
   Body,
+  Count: null,
   Add: null,
   Actions: null,
   Subtitle: null,
@@ -565,22 +574,28 @@ const emptyLoadingSlots = (
 
 /**
  * Bots and Threads draw the task's bots lists, which read what the column
- * computes for them once (`TaskRailBotsContext`). Before the session opens
- * they load like any panel.
+ * computes for them once (`TaskRailBotsContext`). Their header carries the
+ * list's count and add control, so the list draws no heading of its own.
+ * Before the session opens they load like any panel.
  */
 const botsRailSlots = (
-  Body: ComponentType<LeftPanelSlotProps>,
+  slots: Pick<LeftPanelSlots, "Body" | "Count" | "Add">,
 ): LeftPanelModeSlots => ({
-  live: emptyLoadingSlots(Body),
+  live: { ...slots, Actions: null, Subtitle: null },
   loading: emptyLoadingSlots(GenericLoadingPanelBody),
 });
 
 const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
-  bots: botsRailSlots(BotsRailBody),
-  threads: botsRailSlots(ThreadsRailBody),
+  bots: botsRailSlots({
+    Body: BotsRailBody,
+    Count: BotsRailCount,
+    Add: BotsRailAdd,
+  }),
+  threads: botsRailSlots({ Body: ThreadsRailBody, Count: null, Add: null }),
   chats: {
     live: {
       Body: ChatsPanelBody,
+      Count: null,
       Add: null,
       Actions: ChatsPanelActions,
       Subtitle: null,
@@ -590,6 +605,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   terminals: {
     live: {
       Body: TerminalsPanelBody,
+      Count: null,
       Add: TerminalsPanelActions,
       Actions: null,
       Subtitle: null,
@@ -599,6 +615,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   browsers: {
     live: {
       Body: BrowsersPanelBody,
+      Count: null,
       Add: BrowsersPanelAdd,
       Actions: BrowsersPanelActions,
       Subtitle: null,
@@ -608,6 +625,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   simulators: {
     live: {
       Body: SimulatorsPanelBody,
+      Count: null,
       Add: SimulatorsPanelActions,
       Actions: null,
       Subtitle: null,
@@ -617,6 +635,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   artifacts: {
     live: {
       Body: ArtifactsPanelBody,
+      Count: null,
       Add: null,
       Actions: ArtifactsPanelActions,
       Subtitle: null,
@@ -626,6 +645,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   "git-diff": {
     live: {
       Body: GitDiffPanelBody,
+      Count: null,
       Add: null,
       Actions: GitDiffPanelActions,
       Subtitle: null,
@@ -635,6 +655,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   "pull-requests": {
     live: {
       Body: PrPanelBody,
+      Count: null,
       Add: null,
       Actions: null,
       Subtitle: null,
@@ -644,6 +665,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   "file-tree": {
     live: {
       Body: FileTreePanelBody,
+      Count: null,
       Add: null,
       Actions: null,
       Subtitle: null,
@@ -653,6 +675,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   sharing: {
     live: {
       Body: SharingPanelBody,
+      Count: null,
       Add: null,
       Actions: null,
       Subtitle: null,
@@ -662,6 +685,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   comments: {
     live: {
       Body: CommentsPanelBody,
+      Count: null,
       Add: null,
       Actions: CommentsPanelActions,
       Subtitle: CommentsPanelSubtitle,
@@ -897,6 +921,30 @@ export function EpicLeftPanelLoadingHost(props: EpicLeftPanelHostProps) {
     >
       <LeftPanelBody epicId={epicId} tabId={tabId} panels={displayed.panels} />
     </Sidebar>
+  );
+}
+
+/**
+ * One rail panel on its own, its header over its body, exactly as the desktop
+ * column draws a panel the rail does not stack. The phone's task drawer shows
+ * Agents and Artifacts through it, so they read as they do on desktop.
+ */
+export function EpicLeftPanelLoneSection(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly panelId: LeftPanelId;
+}): ReactNode {
+  return (
+    <LeftPanelSection
+      epicId={props.epicId}
+      tabId={props.tabId}
+      panel={getLeftPanelDefinition(
+        EPIC_LEFT_PANEL_DEFINITIONS_BY_ID,
+        props.panelId,
+      )}
+      collapsible={false}
+      collapsed={false}
+    />
   );
 }
 
@@ -2485,10 +2533,11 @@ function ChatsPanelActions(props: LeftPanelHeaderSlotProps) {
   const selection = useSidebarBulkSelection();
   const canArchive = useChatArchiveSupported();
   const collapseAll = useCollapseAllPanelAction(props.tabId, "chats");
+  const surface = useChatTreeSurface();
   if (selection.selectionMode) return <SidebarBulkSelectionActions />;
   return (
     <div className="flex items-center gap-0.5">
-      {props.mode === "search" ? null : (
+      {props.mode === "search" || surface !== null ? null : (
         <TreePanelActions
           epicId={props.epicId}
           tabId={props.tabId}
@@ -2499,6 +2548,9 @@ function ChatsPanelActions(props: LeftPanelHeaderSlotProps) {
           itemTestId={(type) => `epic-sidebar-add-chat-root-${type}`}
           excludeTypes={CHAT_PANEL_EXCLUDED_TYPES}
         />
+      )}
+      {props.mode === "search" || surface?.addBot == null ? null : (
+        <SurfaceAddBotButton addBot={surface.addBot} />
       )}
       <ChatHeaderMoreMenu
         epicId={props.epicId}
@@ -2512,6 +2564,26 @@ function ChatsPanelActions(props: LeftPanelHeaderSlotProps) {
         canArchive={canArchive}
       />
     </div>
+  );
+}
+
+/**
+ * The panel's "+" on a surface that mounts the panel with its header (the
+ * phone's task drawer): the Bots tab's "Add a bot", in place of the New
+ * Conversation dialog the desktop opens.
+ */
+function SurfaceAddBotButton(props: { readonly addBot: () => void }) {
+  return (
+    <Button
+      type="button"
+      variant="muted"
+      size="icon-sm"
+      aria-label="Add a bot"
+      data-testid="epic-sidebar-add-chat-root"
+      onClick={props.addBot}
+    >
+      <Plus className="size-4" />
+    </Button>
   );
 }
 
@@ -2581,7 +2653,7 @@ function ChatHeaderMoreMenu(props: {
   const connectionStatus = useEpicConnectionStatus();
   const menu = useHeaderMenu(props.tabId, "chats");
   const selectionEnabled = selection.canSelect && connectionStatus !== "closed";
-  const placement = useColumnOverlayPlacement("row");
+  const placement = useHeaderMenuPlacement();
 
   return (
     <DropdownMenu open={menu.open} onOpenChange={menu.handleOpenChange}>
@@ -2590,10 +2662,10 @@ function ChatHeaderMoreMenu(props: {
         testId="epic-sidebar-more-chats"
       />
       <DropdownMenuContent
-        side={placement?.side ?? "right"}
-        align={placement?.align ?? "start"}
+        side={placement.side}
+        align={placement.align}
         sideOffset={8}
-        avoidCollisions={false}
+        avoidCollisions={placement.avoidCollisions}
         className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-56"
       >
         {props.searching ? null : (
@@ -2633,7 +2705,7 @@ function ArtifactHeaderMoreMenu(props: {
   const selection = useSidebarBulkSelection();
   const searchAvailable = useArtifactSearchAvailable();
   const menu = useHeaderMenu(props.tabId, "artifacts");
-  const placement = useColumnOverlayPlacement("row");
+  const placement = useHeaderMenuPlacement();
 
   return (
     <DropdownMenu open={menu.open} onOpenChange={menu.handleOpenChange}>
@@ -2642,10 +2714,10 @@ function ArtifactHeaderMoreMenu(props: {
         testId="epic-sidebar-more-artifacts"
       />
       <DropdownMenuContent
-        side={placement?.side ?? "right"}
-        align={placement?.align ?? "start"}
+        side={placement.side}
+        align={placement.align}
         sideOffset={8}
-        avoidCollisions={false}
+        avoidCollisions={placement.avoidCollisions}
         className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-52"
       >
         {/* Hidden when the Epic has NO artifacts or is open read-only - see

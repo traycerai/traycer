@@ -11,6 +11,8 @@ import type {
 } from "@/components/task-bots/task-panel/task-bots-model";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
+import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TaskPanelBotsTab } from "@/components/task-bots/task-panel/task-panel-bots-tab";
 import { TaskPanelThreadsTab } from "@/components/task-bots/task-panel/task-panel-threads-tab";
 import {
@@ -66,7 +68,7 @@ interface BotRowProbe {
   readonly openedChatIds: () => ReadonlyArray<string>;
   /** The bot whose settings dialog is open, or `null`. */
   readonly settingsOpenFor: () => string | null;
-  /** Whether the bot's "Working with N agents" list is marked open. */
+  /** Whether the bot's list of workers, which its workers chip opens, is marked open. */
   readonly agentsOpenFor: (chatId: string) => boolean;
   /** The accessible name of the button each click landed on, oldest first. */
   readonly clickedControls: () => ReadonlyArray<string>;
@@ -325,9 +327,24 @@ SESSION.store.setState({
 });
 useDesktopDialogStore.setState({ reportIssueAvailable: true });
 
+/**
+ * `?settings-dialog` also mounts the bot settings dialog the gear opens, on a
+ * host that supports the writes it makes.
+ */
+const WITH_SETTINGS_DIALOG = new URLSearchParams(window.location.search).has(
+  "settings-dialog",
+);
+
 /** The bot's fresh-thread plus shows from `epic.createChat` 1.6 on. */
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
+  ...(WITH_SETTINGS_DIALOG
+    ? {
+        "epic.setChatAppearance": { major: 1, minor: 0 },
+        "epic.updateChatRunSettings": { major: 1, minor: 0 },
+        "epic.renameChat": { major: 1, minor: 1 },
+      }
+    : {}),
 });
 useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
 const seededCanvas = useEpicCanvasStore.getState();
@@ -426,6 +443,11 @@ export function BotRowFixture(): ReactNode {
               </div>
             </div>
           </TaskPanelDrawerContext>
+          {WITH_SETTINGS_DIALOG ? (
+            <EpicViewTabContext value={VIEW_TAB_ID}>
+              <BotSettingsDialogMount epicId={EPIC_ID} />
+            </EpicViewTabContext>
+          ) : null}
           {BOTS.map((bot) => (
             <AgentsOpenMirror key={bot.chat.id} chatId={bot.chat.id} />
           ))}

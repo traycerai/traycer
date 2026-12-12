@@ -328,6 +328,7 @@ function samplePanelDefinition(panelId: LeftPanelId): LeftPanelDefinition {
   return {
     ...getLeftPanelDefinition(panelId),
     Body: SAMPLE_PANEL_BODIES[panelId],
+    Count: null,
     Add: null,
     Actions: null,
     Subtitle: null,
@@ -441,6 +442,7 @@ function SampleArtifactsBody(): ReactNode {
               hasChildren={false}
               expanded={false}
               onToggle={sampleNoop}
+              fingerChevron={false}
               selection={null}
               Icon={EPIC_NODE_ICONS.spec}
               artifactIconColorMode={artifactIconColorMode}

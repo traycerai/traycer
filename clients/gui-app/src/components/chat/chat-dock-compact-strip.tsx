@@ -153,7 +153,21 @@ function ChipGlyph(props: {
   readonly glyph: ChatDockCompactChipGlyph;
   readonly working: boolean;
 }) {
-  const Icon = GLYPH_ICONS[props.glyph];
+  return (
+    <ChatDockChipIcon icon={GLYPH_ICONS[props.glyph]} working={props.working} />
+  );
+}
+
+/**
+ * A chip's icon, lit and shimmering while what it counts is in flight: the
+ * treatment {@link ChipGlyph} gives a section's glyph, for a chip in the row
+ * that is not a dock section (the bots view's workers chip).
+ */
+export function ChatDockChipIcon(props: {
+  readonly icon: LucideIcon;
+  readonly working: boolean;
+}) {
+  const Icon = props.icon;
   if (!props.working) {
     return <Icon className="size-3.5 shrink-0" aria-hidden />;
   }

@@ -9,6 +9,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
+import { StaticEpicNodeIcon } from "@/components/epic-canvas/epic-node-tab-icon";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import type { QuoteChatTarget } from "./quote-chat-targets";
 
 interface ChatTargetMenuProps {
@@ -130,6 +132,15 @@ function ChatTargetItem(props: {
       disabled={props.target.isOnOtherHost}
       onSelect={() => props.onSelect(props.target.chatId)}
     >
+      <TaskChatMark
+        chat={{
+          chatId: props.target.chatId,
+          ownerUserId: null,
+          hostId: null,
+        }}
+        className="size-4"
+        fallback={<StaticEpicNodeIcon type="chat" className="size-4" />}
+      />
       <span className="min-w-0 flex-1 truncate">{props.target.title}</span>
       {meta === null ? null : (
         <span className="shrink-0 text-ui-xs text-muted-foreground">

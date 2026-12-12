@@ -1,4 +1,3 @@
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   useTaskThreadFilter,
   type TaskPanelView,
@@ -10,21 +9,11 @@ export function useTaskPanelFooterText(
   view: TaskPanelView,
 ): string | null {
   const threadFilter = useTaskThreadFilter(tabId);
-  // The phone shows one tile, so nothing opens beside the chat there.
-  const oneTile = useIsMobileViewport();
-  return footerText(view, threadFilter === "mine", oneTile);
+  return footerText(view, threadFilter === "mine");
 }
 
-function footerText(
-  view: TaskPanelView,
-  myThreads: boolean,
-  oneTile: boolean,
-): string | null {
+function footerText(view: TaskPanelView, myThreads: boolean): string | null {
   switch (view) {
-    case "artifacts":
-      return oneTile
-        ? "What the bots made in this task. Choose one to open it."
-        : "What the bots made in this task. Click one to open it beside the chat.";
     case "threads":
       return myThreads
         ? "Threads you follow."
@@ -33,6 +22,7 @@ function footerText(
       return "Terminals, browsers and simulators in this task.";
     case "bots":
     case "agents":
+    case "artifacts":
     case "changes":
     case "files":
     case "comments":

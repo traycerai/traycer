@@ -3,9 +3,10 @@
  * Detailed view eye.
  *
  * THE PROOF: a live chat renders in the stable host's own React root, outside
- * the phone tile that decides whether the header carries the chat's Detailed
- * view switch, so `MobileHeaderChatContext` reaches it only through the
- * environment the tile's slot publishes and the bridge restores. The real
+ * the phone tile that names the chat the header is for, whose Detailed view
+ * switch the task's panel drawer holds, so `MobileHeaderChatContext` reaches
+ * it only through the environment the tile's slot publishes and the bridge
+ * restores. The real
  * slot publishes into the real registry and the real bridge restores from it,
  * in a second root as the host mounts it; `renderTile` is the real
  * `CourierDetailedViewToggle` for a chat. Without the publish or the restore

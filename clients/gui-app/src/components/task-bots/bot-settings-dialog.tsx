@@ -186,9 +186,10 @@ function BotSettingsForm(props: {
 }): ReactNode {
   const { epicId, viewTabId, chat, hostId } = props;
   const appearance = chat.appearance ?? null;
+  const ownsChat = chat.ownedByViewer;
   const canEditTask = isEditableRole(useEpicPermissionRole());
   // The owner-only writes also need an editor role on the task.
-  const canWriteOwn = chat.ownedByViewer && canEditTask;
+  const canWriteOwn = ownsChat && canEditTask;
   const appearanceSupported = useHostSupportsMethod(
     hostId,
     "epic.setChatAppearance",

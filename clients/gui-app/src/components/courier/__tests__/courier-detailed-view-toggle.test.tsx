@@ -1,4 +1,5 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CourierDetailedViewToggle } from "@/components/courier/courier-detailed-view-toggle";
 import {
@@ -59,8 +60,22 @@ afterEach(() => {
 
 /** The toggle for `BOT`, in a tile whose header is for `headerChat`. */
 function mountToggle(headerChat: string | null): void {
+  mountToggleFor(headerChat, undefined, true);
+}
+
+/** The toggle for `BOT` whose host states `oldHistory` for it. */
+function mountToggleFor(
+  headerChat: string | null,
+  oldHistory: ChatOldHistory | undefined,
+  hasMessages: boolean,
+): void {
   const chats = [BOT, OTHER_BOT].map((id) =>
-    chatProjection(id, { hostId: HOST, chatKind: "bot", createdAt: 1 }),
+    chatProjection(id, {
+      hostId: HOST,
+      chatKind: "bot",
+      createdAt: 1,
+      oldHistory: id === BOT ? oldHistory : undefined,
+    }),
   );
   warmEpic(EPIC_ID, chats);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -69,7 +84,7 @@ function mountToggle(headerChat: string | null): void {
   render(
     <EpicSessionContext value={handle}>
       <MobileHeaderChatContext value={headerChat}>
-        <CourierDetailedViewToggle chatId={BOT} hasMessages />
+        <CourierDetailedViewToggle chatId={BOT} hasMessages={hasMessages} />
       </MobileHeaderChatContext>
     </EpicSessionContext>,
   );
@@ -128,5 +143,52 @@ describe("the Detailed view eye", () => {
     expect(toggle()?.className).toContain("top-3");
     expect(toggle()?.className).toContain("right-4");
     expect(toggle()?.getAttribute("aria-label")).toBe("Leave detailed view");
+  });
+
+  describe("on an old chat", () => {
+    const UNFOLDED: ChatOldHistory = { version: 1, state: "unfolded" };
+    const FOLDED: ChatOldHistory = {
+      version: 1,
+      state: "folded",
+      messageId: "message-1",
+      at: 1,
+    };
+
+    it("is not drawn while nothing has been sent since the update", () => {
+      setCourierDetailedView(BOT, false);
+
+      mountToggleFor(null, UNFOLDED, true);
+
+      expect(toggle()).toBeNull();
+    });
+
+    it("is drawn as the pill when the chat is kept in Detailed view, and gone once the person leaves it", () => {
+      setCourierDetailedView(BOT, true);
+      mountToggleFor(null, UNFOLDED, true);
+      expect(toggle()?.getAttribute("aria-label")).toBe("Leave detailed view");
+
+      fireEvent.click(screen.getByTestId("courier-detailed-view-toggle"));
+
+      expect(toggle()).toBeNull();
+    });
+
+    it("is drawn once her first message has folded the old conversation", () => {
+      setCourierDetailedView(BOT, false);
+
+      mountToggleFor(null, FOLDED, true);
+
+      expect(toggle()?.getAttribute("aria-label")).toBe("Detailed view");
+    });
+  });
+
+  it("is drawn as the pill in Detailed view before the chat holds a message, and not as the eye", () => {
+    setCourierDetailedView(BOT, true);
+    mountToggleFor(null, undefined, false);
+    expect(toggle()?.getAttribute("aria-label")).toBe("Leave detailed view");
+    cleanup();
+
+    setCourierDetailedView(BOT, false);
+    mountToggleFor(null, undefined, false);
+    expect(toggle()).toBeNull();
   });
 });
