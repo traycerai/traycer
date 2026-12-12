@@ -282,7 +282,7 @@ export function createWaitingSendHarness(): WaitingSendHarness {
       });
     },
     send: (text) => {
-      let result: SentMessage | null = null;
+      const sent: { result: SentMessage | null } = { result: null };
       act(() => {
         const action = handle.store.getState().sendMessage({
           content: plainContent(text),
@@ -293,14 +293,14 @@ export function createWaitingSendHarness(): WaitingSendHarness {
           restore: { content: plainContent(text), browserAnnotations: [] },
         });
         if (action !== null) {
-          result = {
+          sent.result = {
             messageId: action.messageId,
             clientActionId: action.clientActionId,
           };
         }
       });
-      if (result === null) throw new Error("the send was refused");
-      const done: SentMessage = result;
+      const done = sent.result;
+      if (done === null) throw new Error("the send was refused");
       texts.set(done.messageId, text);
       return done;
     },
