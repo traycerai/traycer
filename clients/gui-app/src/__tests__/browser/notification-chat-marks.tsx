@@ -132,35 +132,11 @@ if (OPEN) {
   });
 }
 
-function entry(input: {
-  readonly id: string;
-  readonly epicId: string;
-  readonly chatId: string;
-  readonly severity: HostNotificationEntry["severity"];
-  readonly readAt: number | null;
-  readonly kind: HostNotificationEntry["kind"];
-  readonly payload: HostNotificationEntry["payload"];
-  readonly outcome: HostNotificationEntry["outcome"];
-  readonly updatedAt: number;
-}): HostNotificationEntry {
-  return {
-    id: input.id,
-    updatedAt: input.updatedAt,
-    readAt: input.readAt,
-    kind: input.kind,
-    sourceRef: input.id,
-    severity: input.severity,
-    outcome: input.outcome,
-    resolvedAt: null,
-    epicId: input.epicId,
-    chatId: input.chatId,
-    payload: input.payload,
-  };
-}
-
 const ENTRIES: ReadonlyArray<HostNotificationEntry> = [
-  entry({
+  {
     id: "n-bot",
+    sourceRef: "n-bot",
+    resolvedAt: null,
     epicId: EPIC_ID,
     chatId: "bot",
     severity: "needs_action",
@@ -176,9 +152,11 @@ const ENTRIES: ReadonlyArray<HostNotificationEntry> = [
       taskTitle: "Checkout task",
       approvalId: "n-bot",
     },
-  }),
-  entry({
+  },
+  {
     id: "n-worker",
+    sourceRef: "n-worker",
+    resolvedAt: null,
     epicId: EPIC_ID,
     chatId: "worker",
     severity: "failure",
@@ -195,9 +173,11 @@ const ENTRIES: ReadonlyArray<HostNotificationEntry> = [
       outcome: "errored",
       code: "RATE_LIMIT",
     },
-  }),
-  entry({
+  },
+  {
     id: "n-thread",
+    sourceRef: "n-thread",
+    resolvedAt: null,
     epicId: EPIC_ID,
     chatId: "thread",
     severity: "done",
@@ -213,9 +193,11 @@ const ENTRIES: ReadonlyArray<HostNotificationEntry> = [
       taskTitle: "Checkout task",
       outcome: "completed",
     },
-  }),
-  entry({
+  },
+  {
     id: "n-unknown",
+    sourceRef: "n-unknown",
+    resolvedAt: null,
     epicId: CLOSED_EPIC_ID,
     chatId: "ghost",
     severity: "done",
@@ -231,7 +213,7 @@ const ENTRIES: ReadonlyArray<HostNotificationEntry> = [
       taskTitle: "Another task",
       outcome: "completed",
     },
-  }),
+  },
 ];
 
 useHostNotificationsStore.getState().applySnapshot({
@@ -256,9 +238,9 @@ const BOT_ROW: MergedNotificationRow = {
     kind: "approval",
     epicId: EPIC_ID,
     chatId: "bot",
-    chatTitle: "Builder",
-    taskTitle: "Checkout task",
     approvalId: "n-bot",
+    sessionId: undefined,
+    artifactId: undefined,
   },
   secrets: null,
   hostKind: "approval.requested",

@@ -54,6 +54,12 @@ const target: NotificationDisplayTarget = {
   notifies: () => true,
 };
 
+const relayTarget = {
+  playChime: target.playChime,
+  onToastClick: target.onToastClick,
+  notifies: target.notifies,
+};
+
 function forwarded(chatId: string): NotificationForegroundDisplay {
   return {
     title: "Relayed bot",
@@ -168,7 +174,7 @@ describe("toast chat mark", () => {
     it("shows an open bot's mascot as the toast's icon", async () => {
       openTask();
       act(() => {
-        displayForwardedForegroundNotification(forwarded("bot"), target);
+        displayForwardedForegroundNotification(forwarded("bot"), relayTarget);
       });
 
       const icon = await toastIcon("Relayed bot");
@@ -179,7 +185,7 @@ describe("toast chat mark", () => {
 
     it("has no icon when the chat's task is not open", async () => {
       act(() => {
-        displayForwardedForegroundNotification(forwarded("bot"), target);
+        displayForwardedForegroundNotification(forwarded("bot"), relayTarget);
       });
 
       expect(await toastIcon("Relayed bot")).toBeNull();

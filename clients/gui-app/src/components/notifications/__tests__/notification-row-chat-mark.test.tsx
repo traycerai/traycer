@@ -120,7 +120,7 @@ describe("<NotificationRow /> chat mark", () => {
   it("keeps a failure row's destructive colour on the badge", () => {
     warmEpic(EPIC_ID, CHATS);
     const entry = renderRow(
-      buildRow({ hostKind: "agent.stalled", severity: "error" }),
+      buildRow({ hostKind: "agent.stalled", severity: "failure" }),
     );
 
     const badge = within(entry).getByTestId("notification-mark-badge");
@@ -170,6 +170,8 @@ describe("<NotificationRow /> chat mark", () => {
           epicId: EPIC_ID,
           chatId: "bot",
           approvalId: "approval-1",
+          sessionId: undefined,
+          artifactId: undefined,
         },
       }),
     );
@@ -200,7 +202,14 @@ describe("<NotificationRow /> chat mark", () => {
   it("leaves a terminal row and a task row unmarked in an open task", () => {
     warmEpic(EPIC_ID, CHATS);
     for (const payload of [
-      { kind: "terminal", epicId: EPIC_ID, terminalId: "terminal-1" },
+      {
+        kind: "terminal",
+        epicId: EPIC_ID,
+        terminalId: "terminal-1",
+        tabId: "tab-1",
+        paneId: "pane-1",
+        tileInstanceId: "tile-1",
+      },
       { kind: "epic", epicId: EPIC_ID },
     ] as const) {
       const entry = renderRow(buildRow({ payload }));
