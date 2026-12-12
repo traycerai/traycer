@@ -3557,6 +3557,27 @@ export class OpenEpicSessionRegistry {
     return this.collectUnsyncedRows(true, true);
   }
 
+  /**
+   * A partial acknowledgement reduces this count even when the Quit rows
+   * stay identical. An unplaced claim on any task still needs local work,
+   * so the host-only timeout must stay off until all claims are placed.
+   */
+  countHostBoundCuts(): number {
+    const journal = this.heldBodyJournal;
+    if (!journal) return 0;
+    for (const state of this.heldBodyRestores.values())
+      if (state.pending.size > 0) return 0;
+    let count = 0;
+    for (const rooms of this.bodyProgress.values()) {
+      for (const room of rooms.values()) {
+        if (room.carrySources.size || room.refusedInstall) continue;
+        for (const cut of room.driver.cuts())
+          if (journal.isStored(cut)) count++;
+      }
+    }
+    return count;
+  }
+
   /** Wait for the device copies being read before reviewing Quit. */
   async waitForHeldBodyReads(): Promise<void> {
     for (;;) {

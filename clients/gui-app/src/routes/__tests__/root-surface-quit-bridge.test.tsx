@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
 import { RootSurface } from "@/routes/root-route-components";
+import { releaseUnsyncedExitFence } from "@/lib/windows/unsynced-exit-fence";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -128,6 +129,7 @@ describe("the quit bridge in the standalone shell", () => {
   });
 
   afterEach(() => {
+    for (const id of ["fence-1", "fence-2"]) releaseUnsyncedExitFence(id);
     cleanup();
     __getOpenEpicRegistryForTests().disposeAll();
     Reflect.deleteProperty(window, "runnerHost");

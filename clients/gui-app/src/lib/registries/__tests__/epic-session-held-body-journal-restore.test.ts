@@ -151,6 +151,58 @@ describe("words kept on the device and restored where they were typed", () => {
     expect(second.rig.snapshot().pool).toEqual(together);
   }, 20_000);
 
+  it("keeps a host-bound write waiting when another task has an unplaced claim after its read", async () => {
+    const previous = await startWorld({
+      name: nextName(),
+      userId: FIRST_ACCOUNT,
+    });
+    await typeAndNeverConfirm(previous);
+    endProcess();
+
+    const active = await startWorld({
+      name: nextName(),
+      userId: FIRST_ACCOUNT,
+    });
+    await typeAndNeverConfirm(active);
+    const registry = active.registry.__getOpenEpicRegistryForTests();
+    await waitFor(() => expect(registry.countHostBoundCuts()).toBe(1));
+
+    // Open the other task in this window. Composition holds the install after
+    // the journal has given the registry the previous session's words.
+    const { openStoreForTest } =
+      await import("@/stores/epics/open-epic/test-support/open-store-for-test");
+    const waitForBodyInput = vi.fn(() => () => undefined);
+    registry.acquireMounted(previous.epicId, (epicId) => ({
+      ...openStoreForTest({
+        epicId,
+        userId: FIRST_ACCOUNT,
+        factories: {
+          laneSelection: null,
+          streamClientFactory: () => ({
+            applyUpdate: () => undefined,
+            awareness: () => undefined,
+            applyArtifactRoomUpdate: () => undefined,
+            artifactRoomAwareness: () => undefined,
+            retryMigration: () => undefined,
+            close: () => undefined,
+          }),
+        },
+        writeCommand: null,
+      }),
+      waitForBodyInput,
+    }));
+    await registry.waitForHeldBodyReads();
+    expect(waitForBodyInput).toHaveBeenCalledOnce();
+    expect(registry.getUnsyncedExitSnapshot()).toEqual([]);
+    expect(
+      registry
+        .getUnsyncedQuitSnapshot()
+        .map((row) => row.epicId)
+        .sort(),
+    ).toEqual([active.epicId, previous.epicId].sort());
+    expect(registry.countHostBoundCuts()).toBe(0);
+  }, 20_000);
+
   it("a readable seed whose first placement misses the deadline stays editable and restores on reopen", async () => {
     const name = nextName();
     const first = await startWorld({ name, userId: FIRST_ACCOUNT });
@@ -198,6 +250,13 @@ describe("words kept on the device and restored where they were typed", () => {
       held.fire(RESTORE_HOLD_MS);
       const second = await opening;
       await waitFor(() => expect(second.rig.snapshot().shown).toEqual(line()));
+
+      // The words await a place in the editor and have sent nothing: a Quit
+      // still holds them, and there is no write for it to wait out.
+      const registry = second.registry.__getOpenEpicRegistryForTests();
+      expect(registry.getUnsyncedExitSnapshot()).toEqual([]);
+      expect(registry.getUnsyncedQuitSnapshot()).not.toEqual([]);
+      expect(registry.countHostBoundCuts()).toBe(0);
 
       await second.rig.type(second.edits.append(0, MORE));
       expect(second.rig.snapshot().shown).toEqual(line(MORE));

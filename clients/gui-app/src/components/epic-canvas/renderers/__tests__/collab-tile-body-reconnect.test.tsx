@@ -3116,6 +3116,48 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
         }
       });
 
+      it("counts the remaining cut after a partial acknowledgement leaves the Quit row unchanged", async () => {
+        const m = await mountMovable(plainSeed());
+        vi.stubGlobal("indexedDB", new IDBFactory());
+        vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+        m.holdTask.mockRestore();
+        const finishes = [deferred<unknown>(), deferred<unknown>()];
+        imageOperations.commit
+          .mockReturnValueOnce(finishes[0].promise)
+          .mockReturnValueOnce(finishes[1].promise);
+        const registry = getOpenEpicRegistry();
+        try {
+          // Two cuts of one task, both stored on this device.
+          m.pasteImage();
+          await waitFor(() =>
+            expect(imageOperations.commit).toHaveBeenCalledTimes(1),
+          );
+          act(() => finishes[0].resolve({ committed: true }));
+          await waitFor(() => expect(m.rig.outboundWrites).toHaveLength(1));
+          m.pasteImage();
+          await waitFor(() =>
+            expect(imageOperations.commit).toHaveBeenCalledTimes(2),
+          );
+          act(() => finishes[1].resolve({ committed: true }));
+          await waitFor(() => expect(registry.countHostBoundCuts()).toBe(2));
+          await waitFor(() =>
+            expect(registry.getUnsyncedExitSnapshot()).toEqual([]),
+          );
+
+          const before = registry.getUnsyncedQuitSnapshot();
+          expect(before).toMatchObject([{ epicId: EPIC_ID, queueSize: 0 }]);
+          await m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
+          await waitFor(() => expect(registry.countHostBoundCuts()).toBe(1));
+          expect(registry.getUnsyncedQuitSnapshot()).toEqual(before);
+          expect(registry.getUnsyncedExitSnapshot()).toEqual([]);
+          expect(await journalKeys()).toHaveLength(1);
+        } finally {
+          m.view.unmount();
+          await deleteDatabaseWhenClosed(HELD_BODY_JOURNAL_DB_NAME);
+          vi.unstubAllGlobals();
+        }
+      });
+
       it("lists an outstanding image Finish for update Restart, then installs after it settles", async () => {
         const m = await mountMovable(plainSeed());
         vi.stubGlobal("indexedDB", new IDBFactory());
