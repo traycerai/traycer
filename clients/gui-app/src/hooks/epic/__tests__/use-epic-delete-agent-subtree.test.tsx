@@ -292,8 +292,10 @@ describe("useEpicDeleteAgentSubtree", () => {
     });
 
     expect(deleted).toBe(false);
-    expect(result.current.mutation.error?.message).toBe(
-      "Deleted 1 of 3 agents; stopped at “chat-child”: “chat-child” has a chat under it that isn't being deleted.",
+    await waitFor(() =>
+      expect(result.current.mutation.error?.message).toBe(
+        "Deleted 1 of 3 agents; stopped at “chat-child”: “chat-child” has a chat under it that isn't being deleted.",
+      ),
     );
     expect(deletionRuntime.calls.map(({ id }) => id)).toEqual([
       "chat-grandchild",
