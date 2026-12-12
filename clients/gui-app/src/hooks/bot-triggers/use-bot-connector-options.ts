@@ -5,10 +5,12 @@ import type {
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
+import { liveSignIn } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   BotConnectorSettingsError,
   retryBotConnectorRead,
   sendBotConnectorCall,
+  sendBotConnectorRead,
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
@@ -66,24 +68,19 @@ function scopeOptionsQuery(input: {
   readonly enabled: boolean;
 }) {
   const { viewer, bot, provider, installKey, scopeKind, enabled } = input;
-  const { client, userId } = viewer;
   return queryOptions<ConnectorBindingOptionsResponse>({
-    queryKey: botConnectorQueryKeys.options(client, userId, bot, {
+    queryKey: botConnectorQueryKeys.options(viewer, bot, {
       provider,
       installKey,
       scopeKind,
     }),
-    meta: signInReadMeta(userId, null),
+    meta: signInReadMeta(viewer.userId, null),
     queryFn: async () =>
       (
-        await sendBotConnectorCall(
-          client,
-          {
-            op: "options.list",
-            query: { ...bot, provider, installKey, scopeKind },
-          },
-          null,
-        )
+        await sendBotConnectorRead(viewer, {
+          op: "options.list",
+          query: { ...bot, provider, installKey, scopeKind },
+        })
       ).page,
     enabled:
       enabled &&
@@ -103,10 +100,12 @@ function scopeStatus(input: {
   readonly pending: boolean;
   readonly kind: string | null;
   readonly hasPage: boolean;
+  readonly laterClosed: boolean;
 }): BotTriggerScopeOptions["status"] {
   if (!input.enabled || !input.ready) return "closed";
   if (input.pending) return "loading";
-  if (input.kind === "not_connected") return "not_connected";
+  if (input.kind === "not_connected" || input.laterClosed)
+    return "not_connected";
   if (!input.hasPage) return "unavailable";
   return "ready";
 }
@@ -138,7 +137,6 @@ export function useBotTriggerScopeOptions(input: {
   readonly enabled: boolean;
 }): BotTriggerScopeOptions {
   const viewer = useBotConnectorViewer();
-  const viewerRef = useRef(viewer);
   const query = useQuery(
     scopeOptionsQuery({
       viewer,
@@ -151,6 +149,7 @@ export function useBotTriggerScopeOptions(input: {
   );
   const requestKey = [
     viewer.userId ?? "",
+    viewer.signIn === null ? "" : String(viewer.signIn.session),
     input.bot.taskId,
     input.bot.botOwnerKey,
     input.bot.botChatId,
@@ -165,46 +164,53 @@ export function useBotTriggerScopeOptions(input: {
     nextCursor: null,
   });
   const [loadingMore, setLoadingMore] = useState(false);
+  const [laterClosed, setLaterClosed] = useState(false);
+  const [closedStamp, setClosedStamp] = useState(stamp);
   const requestKeyRef = useRef(requestKey);
   // A ref write during render trips react-hooks/refs. The layout effect
-  // publishes both before paint, so a click and an in-flight page see this commit.
+  // publishes the key before paint, so a late page can see this commit.
   useLayoutEffect(() => {
-    viewerRef.current = viewer;
     requestKeyRef.current = requestKey;
   });
   if (extra.stamp !== stamp) {
     setExtra({ stamp, options: [], nextCursor: null });
     if (loadingMore) setLoadingMore(false);
   }
+  if (closedStamp !== stamp) {
+    setClosedStamp(stamp);
+    if (laterClosed) setLaterClosed(false);
+  }
+  const pageClosed = laterClosed && closedStamp === stamp;
   const page = query.status === "success" ? query.data : null;
   const extraCurrent =
     extra.stamp === stamp ? extra : { stamp, options: [], nextCursor: null };
   const nextCursor = cursorOf(page, extraCurrent);
-  const kind = query.isError ? failureKind(query.error) : null;
+  const kind = failureKind(query.error);
   const status = scopeStatus({
     enabled: input.enabled,
     ready: viewer.ready,
     pending: query.isPending,
     kind,
     hasPage: page !== null,
+    laterClosed: pageClosed,
   });
   const loadMore = async (): Promise<void> => {
     const cursor = nextCursor;
-    const current = viewerRef.current;
+    const origin = liveSignIn(viewer.client, viewer.signIn);
     if (
       status !== "ready" ||
       cursor === null ||
-      !current.ready ||
+      origin === null ||
       loadingMore
     ) {
       return;
     }
-    const capturedKey = requestKeyRef.current;
+    const capturedKey = requestKey;
     const capturedStamp = stamp;
     setLoadingMore(true);
     try {
       const answer = await sendBotConnectorCall(
-        current.client,
+        viewer.client,
         {
           op: "options.list",
           query: {
@@ -215,9 +221,10 @@ export function useBotTriggerScopeOptions(input: {
             cursor,
           },
         },
-        null,
+        origin,
       );
       if (requestKeyRef.current !== capturedKey) return;
+      if (liveSignIn(viewer.client, viewer.signIn) === null) return;
       setExtra((currentExtra) => {
         if (currentExtra.stamp !== capturedStamp) return currentExtra;
         return {
@@ -226,8 +233,16 @@ export function useBotTriggerScopeOptions(input: {
           nextCursor: answer.page.nextCursor,
         };
       });
-    } catch {
-      // A late or refused page is dropped. The first page stays as it was.
+    } catch (error) {
+      // A late page is dropped. A not_connected page closes the provider.
+      if (requestKeyRef.current !== capturedKey) return;
+      if (liveSignIn(viewer.client, viewer.signIn) === null) return;
+      if (
+        error instanceof BotConnectorSettingsError &&
+        error.failure.kind === "not_connected"
+      ) {
+        setLaterClosed(true);
+      }
     } finally {
       setLoadingMore(false);
     }

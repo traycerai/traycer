@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
@@ -56,7 +56,17 @@ export function BotTriggerService(props: {
     scopeKind,
     enabled: ready && newDraft !== null && scopeKind.length > 0,
   });
-  const inactive = !service.connected;
+  const optionsClosed = scope.status === "not_connected";
+  const setProviderClosed = controller.setProviderClosed;
+  useLayoutEffect(() => {
+    if (service.installKey === null) return;
+    const key = serviceDraftKey(service.provider, service.installKey);
+    setProviderClosed(key, optionsClosed);
+    return () => {
+      setProviderClosed(key, false);
+    };
+  }, [setProviderClosed, optionsClosed, service.installKey, service.provider]);
+  const inactive = !service.connected || optionsClosed || !controller.canEdit;
   const showConnectors =
     linksToConnectors(service.provider) &&
     (!service.connected || scope.status === "not_connected");
@@ -109,7 +119,7 @@ export function BotTriggerService(props: {
           draftKey={draftKey}
           descriptor={service.descriptor}
           scope={scope}
-          disabled={controller.saving}
+          disabled={controller.saving || !controller.canEdit}
           listKey={props.listKey}
           controller={controller}
         />

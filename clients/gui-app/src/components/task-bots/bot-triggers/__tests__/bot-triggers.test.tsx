@@ -29,7 +29,7 @@ import {
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import type { BotTriggerServiceAdvertisement } from "@/hooks/bot-triggers/bot-trigger-model";
 import { useBotTriggers } from "@/hooks/bot-triggers/use-bot-triggers";
-import { botConnectorQueryKeys } from "@/lib/query-keys";
+import { botConnectorQueryKeys, isBotConnectorRead } from "@/lib/query-keys";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -97,6 +97,12 @@ const SENTRY: BotTriggerServiceAdvertisement = {
   connected: true,
   descriptor: PUSH_DESCRIPTOR,
 };
+const JIRA: BotTriggerServiceAdvertisement = {
+  provider: "jira",
+  installKey: "J1",
+  connected: true,
+  descriptor: PUSH_DESCRIPTOR,
+};
 
 function stored(input: {
   readonly id: string;
@@ -144,6 +150,13 @@ const MULTI = stored({
     { kind: "future_kind", parameters: { depth: 3 } },
   ],
 });
+const JIRA_ROW = stored({
+  id: "j1",
+  provider: "jira",
+  installKey: "J1",
+  scopeKey: "repo:9",
+  triggers: [{ kind: "push", parameters: { branch: "main" } }],
+});
 const SLACK_ROW = stored({
   id: "s1",
   provider: "slack",
@@ -156,6 +169,12 @@ interface ServerState {
   bindings: ConnectorBindingRead[];
   options: Array<{ key: string; label: string }>;
   optionsFailure: BotConnectorSettingsFailure | null;
+  /** Providers whose options.list answers not_connected on every page. */
+  optionsClosed: readonly string[];
+  /** First-page nextCursor. Null means the list is complete. */
+  optionsCursor: string | null;
+  /** Providers whose options.list answers not_connected once a cursor is sent. */
+  closedOnCursor: readonly string[];
   bindingsFailure: BotConnectorSettingsFailure | null;
   writeFailure: BotConnectorSettingsFailure | null;
   listHold: Promise<void> | null;
@@ -184,6 +203,7 @@ class FakeClient implements BotConnectorSettingsClient {
     request: BotConnectorSettingsRequest,
   ) => Promise<BotConnectorSettingsResult>;
   readonly #credential = 0;
+  readonly #listeners = new Set<() => void>();
 
   constructor(
     respond: (
@@ -191,6 +211,18 @@ class FakeClient implements BotConnectorSettingsClient {
     ) => Promise<BotConnectorSettingsResult>,
   ) {
     this.#respond = respond;
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  /** Tells the section the client's sign-in may have moved. */
+  notify(): void {
+    for (const listener of [...this.#listeners]) listener();
   }
 
   signIn(): BotConnectorSignIn | null {
@@ -206,9 +238,9 @@ class FakeClient implements BotConnectorSettingsClient {
 
   send(
     request: BotConnectorSettingsRequest,
-    origin: BotConnectorSignIn | null,
+    origin: BotConnectorSignIn,
   ): Promise<BotConnectorSettingsResult> {
-    if (origin !== null && !sameSignIn(this.signIn(), origin)) {
+    if (!sameSignIn(this.signIn(), origin)) {
       return Promise.resolve({ kind: "unauthorized" });
     }
     return this.#respond(request);
@@ -229,6 +261,9 @@ function createServer(init: Partial<ServerState>): Server {
       { key: "repo:2", label: "Repo Two" },
     ],
     optionsFailure: null,
+    optionsClosed: [],
+    optionsCursor: null,
+    closedOnCursor: [],
     bindingsFailure: null,
     writeFailure: null,
     listHold: null,
@@ -247,16 +282,27 @@ function createServer(init: Partial<ServerState>): Server {
             answer: { op: "bindings.list", bindings: [...state.bindings] },
           }
         );
-      case "options.list":
-        return (
-          state.optionsFailure ?? {
-            kind: "ok",
-            answer: {
-              op: "options.list",
-              page: { options: state.options, nextCursor: null },
+      case "options.list": {
+        if (state.optionsFailure !== null) return state.optionsFailure;
+        const provider = request.query.provider;
+        if (state.optionsClosed.includes(provider)) {
+          return { kind: "not_connected" };
+        }
+        const cursor = request.query.cursor;
+        if (cursor !== undefined && state.closedOnCursor.includes(provider)) {
+          return { kind: "not_connected" };
+        }
+        return {
+          kind: "ok",
+          answer: {
+            op: "options.list",
+            page: {
+              options: state.options,
+              nextCursor: cursor === undefined ? state.optionsCursor : null,
             },
-          }
-        );
+          },
+        };
+      }
       case "bindings.create":
         if (state.writeFailure !== null) return state.writeFailure;
         state.bindings = [...state.bindings, request.binding];
@@ -298,6 +344,31 @@ function createServer(init: Partial<ServerState>): Server {
   return { state, requests, client };
 }
 
+function readScope(client: FakeClient) {
+  const signIn = client.signIn();
+  if (signIn === null) throw new Error("expected a sign-in");
+  return { client, signIn };
+}
+
+function bindingsKey(server: Server) {
+  return botConnectorQueryKeys.bindings(readScope(server.client), BOT);
+}
+
+function saveGateText(): string {
+  return screen.getByTestId("triggers-save-blocked").textContent;
+}
+
+async function invalidateOptions(
+  queryClient: QueryClient,
+  server: Server,
+): Promise<void> {
+  await queryClient.invalidateQueries({
+    predicate: (query) =>
+      isBotConnectorRead(query.queryKey, readScope(server.client), BOT) &&
+      query.queryKey[1] === "options",
+  });
+}
+
 function only<Op extends BotConnectorSettingsRequest["op"]>(
   server: Server,
   op: Op,
@@ -334,6 +405,7 @@ interface MountOptions {
   readonly environmentKind: "personal" | "team" | null;
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly onConnectors: () => void;
+  readonly canEdit?: boolean;
 }
 
 const BASE: MountOptions = {
@@ -351,14 +423,20 @@ function Harness(props: MountOptions) {
     services: props.services,
     now,
     newId,
+    canEdit: props.canEdit ?? true,
   });
   return (
-    <BotTriggersSection
-      controller={controller}
-      bot={props.bot}
-      showSave
-      onConnectors={props.onConnectors}
-    />
+    <>
+      <span data-testid="triggers-save-blocked">
+        {controller.saveBlocked ? "blocked" : "open"}
+      </span>
+      <BotTriggersSection
+        controller={controller}
+        bot={props.bot}
+        showSave
+        onConnectors={props.onConnectors}
+      />
+    </>
   );
 }
 
@@ -469,6 +547,12 @@ function isChecked(element: HTMLElement): boolean {
   return element.getAttribute("aria-checked") === "true";
 }
 
+function branchValue(testId: string): string {
+  const element = screen.getByTestId(testId);
+  if (!(element instanceof HTMLInputElement)) throw new Error(testId);
+  return element.value;
+}
+
 function controlDisabled(element: HTMLElement): boolean {
   if (
     element instanceof HTMLButtonElement ||
@@ -560,11 +644,10 @@ describe("Triggers reads", () => {
 
     await scopeLoaded();
 
-    expect(
-      queryClient.getQueryData(
-        botConnectorQueryKeys.bindings(server.client, "user-1", BOT),
-      ),
-    ).toStrictEqual([MULTI, SLACK_ROW]);
+    expect(queryClient.getQueryData(bindingsKey(server))).toStrictEqual([
+      MULTI,
+      SLACK_ROW,
+    ]);
     expect(screen.queryByText("channel:C1")).toBeNull();
     expect(screen.queryByText("Slack")).toBeNull();
     expect(screen.getAllByRole("checkbox", { name: "Push" })).toHaveLength(2);
@@ -733,7 +816,7 @@ describe("Triggers reconnect", () => {
     server.state.bindings = [];
     await act(async () => {
       await queryClient.invalidateQueries({
-        queryKey: botConnectorQueryKeys.bindings(server.client, "user-1", BOT),
+        queryKey: bindingsKey(server),
       });
     });
 
@@ -752,8 +835,7 @@ describe("Triggers reconnect", () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
     const { queryClient, rerender } = renderTriggers(server, BASE);
     const channelsKey = botConnectorQueryKeys.channels(
-      server.client,
-      "user-1",
+      readScope(server.client),
       BOT,
     );
     queryClient.setQueryData(channelsKey, []);
@@ -845,8 +927,7 @@ describe("Triggers reconnect", () => {
     const server = createServer({ bindings: [MAIN_ONLY] });
     const { queryClient, rerender } = renderTriggers(server, BASE);
     const channelsKey = botConnectorQueryKeys.channels(
-      server.client,
-      "user-1",
+      readScope(server.client),
       BOT,
     );
     queryClient.setQueryData(channelsKey, []);
@@ -1018,10 +1099,7 @@ describe("Triggers remove", () => {
       expect(only(server, "bindings.remove")).toHaveLength(1);
     });
 
-    queryClient.setQueryData(
-      botConnectorQueryKeys.bindings(server.client, "user-1", BOT),
-      [MAIN_ONLY],
-    );
+    queryClient.setQueryData(bindingsKey(server), [MAIN_ONLY]);
     server.state.removeHold = null;
     release();
 
@@ -1194,7 +1272,7 @@ describe("Triggers reads that fail", () => {
     server.state.bindingsFailure = { kind: "unavailable" };
     await act(async () => {
       await queryClient.invalidateQueries({
-        queryKey: botConnectorQueryKeys.bindings(server.client, "user-1", BOT),
+        queryKey: bindingsKey(server),
       });
     });
 
@@ -1227,7 +1305,7 @@ describe("Triggers reads that fail", () => {
     server.state.listHold = gate.promise;
     act(() => {
       void queryClient.resetQueries({
-        queryKey: botConnectorQueryKeys.bindings(server.client, "user-1", BOT),
+        queryKey: bindingsKey(server),
       });
     });
 
@@ -1238,6 +1316,311 @@ describe("Triggers reads that fail", () => {
       expect(branchInput().value).toBe("release");
       expect(saveButton().disabled).toBe(false);
     });
+  });
+});
+
+describe("Triggers held across sign-in, disconnect, and undo", () => {
+  it("drops an edit when the sign-in changes and does not send it", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    mount(server, BASE);
+    await screen.findByTestId("bot-trigger-kind-b1-push");
+    fireEvent.change(branchInput(), { target: { value: "topic" } });
+    expect(saveButton().disabled).toBe(false);
+
+    signIn("user-2");
+    act(() => {
+      server.client.notify();
+    });
+
+    await waitFor(() => {
+      expect(branchInput().value).toBe("main");
+    });
+    expect(saveButton().disabled).toBe(true);
+    expect(saveGateText()).toBe("open");
+    expect(only(server, "bindings.update")).toHaveLength(0);
+  });
+
+  it("keeps a chosen scope blocking save until the bindings read settles", async () => {
+    let release = (): void => undefined;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const server = createServer({});
+    const { queryClient, rerender } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    openCombobox("Scope");
+    chooseOption("Repo One");
+    expect(saveButton().disabled).toBe(false);
+    expect(saveGateText()).toBe("open");
+
+    server.state.listHold = hold;
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    await waitFor(() => {
+      expect(saveGateText()).toBe("blocked");
+    });
+    expect(
+      screen.getByRole("combobox", { name: "Scope" }).textContent,
+    ).toContain("Repo One");
+
+    release();
+    server.state.listHold = null;
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    expect(
+      screen.getByRole("combobox", { name: "Scope" }).textContent,
+    ).toContain("Repo One");
+
+    server.state.bindingsFailure = { kind: "unavailable" };
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    expect(await screen.findByText("Couldn't load Triggers.")).toBeTruthy();
+    expect(saveGateText()).toBe("blocked");
+
+    server.state.bindingsFailure = null;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("combobox", { name: "Scope" }).textContent,
+      ).toContain("Repo One");
+    });
+
+    let resume = (): void => undefined;
+    const paused = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    server.state.listHold = paused;
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    await waitFor(() => {
+      expect(saveGateText()).toBe("blocked");
+    });
+    rerender({ ...BASE, services: [WEBHOOK] });
+    await waitFor(() => {
+      expect(screen.getByText("Webhook")).toBeTruthy();
+    });
+    expect(saveGateText()).toBe("blocked");
+    rerender(BASE);
+    resume();
+    server.state.listHold = null;
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    expect(
+      screen.getByRole("combobox", { name: "Scope" }).textContent,
+    ).toContain("Repo One");
+  });
+
+  it("clears a held new draft once a settled read no longer shows its card", async () => {
+    const server = createServer({});
+    const { rerender } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    openCombobox("Scope");
+    chooseOption("Repo One");
+    expect(saveButton().disabled).toBe(false);
+
+    rerender({ ...BASE, services: [WEBHOOK] });
+
+    await screen.findByText("Webhook");
+    await waitFor(() => {
+      expect(saveGateText()).toBe("open");
+    });
+
+    rerender(BASE);
+    await scopeLoaded();
+    expect(saveButton().disabled).toBe(true);
+    expect(
+      screen.getByRole("combobox", { name: "Scope" }).textContent,
+    ).not.toContain("Repo One");
+  });
+
+  it("disables a retained row when options say not connected and still saves the other provider", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY, JIRA_ROW] });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, {
+      ...BASE,
+      services: [LINEAR, JIRA],
+    });
+    const linearBranch = await screen.findByTestId(
+      "bot-trigger-param-b1-push-branch",
+    );
+    const jiraBranch = await screen.findByTestId(
+      "bot-trigger-param-j1-push-branch",
+    );
+    fireEvent.change(linearBranch, { target: { value: "topic" } });
+    server.state.optionsClosed = ["linear"];
+    await act(async () => {
+      await invalidateOptions(queryClient, server);
+    });
+
+    await waitFor(() => {
+      expect(
+        controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+      ).toBe(true);
+    });
+    expect(branchValue("bot-trigger-param-b1-push-branch")).toBe("topic");
+    expect(controlDisabled(screen.getByTestId("bot-trigger-remove-b1"))).toBe(
+      true,
+    );
+    expect(screen.getByTestId("bot-trigger-connectors-linear")).toBeTruthy();
+    expect(
+      controlDisabled(screen.getByTestId("bot-trigger-kind-j1-push")),
+    ).toBe(false);
+    fireEvent.change(jiraBranch, { target: { value: "hotfix" } });
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+    expect(single(only(server, "bindings.update")).binding).toMatchObject({
+      id: "j1",
+      installKey: "J1",
+      triggers: [{ kind: "push", parameters: { branch: "hotfix" } }],
+    });
+    expect(branchValue("bot-trigger-param-b1-push-branch")).toBe("topic");
+
+    server.state.optionsClosed = [];
+    await act(async () => {
+      await invalidateOptions(queryClient, server);
+    });
+    await waitFor(() => {
+      expect(
+        controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+      ).toBe(false);
+    });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(2);
+    });
+    expect(only(server, "bindings.update")[1].binding).toMatchObject({
+      id: "b1",
+      installKey: "L1",
+      triggers: [{ kind: "push", parameters: { branch: "topic" } }],
+    });
+    expect(only(server, "bindings.create")).toHaveLength(0);
+    expect(only(server, "bindings.remove")).toHaveLength(0);
+  });
+
+  it("closes the provider when a later options page says not connected", async () => {
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      optionsCursor: "next",
+      closedOnCursor: ["linear"],
+    });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, BASE);
+    await screen.findByTestId("bot-trigger-more-linear");
+    fireEvent.change(branchInput(), { target: { value: "topic" } });
+    await user.click(screen.getByTestId("bot-trigger-more-linear"));
+
+    await waitFor(() => {
+      expect(
+        controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+      ).toBe(true);
+    });
+    expect(branchInput().disabled).toBe(true);
+    expect(branchInput().value).toBe("topic");
+    expect(controlDisabled(screen.getByTestId("bot-trigger-remove-b1"))).toBe(
+      true,
+    );
+    expect(screen.getByTestId("bot-trigger-connectors-linear")).toBeTruthy();
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "bindings.update")).toHaveLength(0);
+    expect(only(server, "options.list").at(-1)?.query.cursor).toBe("next");
+
+    server.state.closedOnCursor = [];
+    await act(async () => {
+      await invalidateOptions(queryClient, server);
+    });
+    await waitFor(() => {
+      expect(
+        controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+      ).toBe(false);
+    });
+    expect(branchInput().value).toBe("topic");
+    expect(saveButton().disabled).toBe(false);
+  });
+
+  it("does not replay a parameter edit that was put back onto a newer row", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const { queryClient } = renderTriggers(server, BASE);
+    await screen.findByTestId("bot-trigger-kind-b1-push");
+    fireEvent.change(branchInput(), { target: { value: "topic" } });
+    fireEvent.change(branchInput(), { target: { value: "main" } });
+    expect(branchInput().value).toBe("main");
+    expect(saveButton().disabled).toBe(true);
+
+    server.state.bindings = [
+      {
+        ...MAIN_ONLY,
+        updatedAt: LATER,
+        triggers: [{ kind: "push", parameters: { branch: "dev" } }],
+      },
+    ];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+
+    await waitFor(() => {
+      expect(branchInput().value).toBe("dev");
+    });
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "bindings.update")).toHaveLength(0);
+  });
+
+  it("does not replay a toggle that was put back onto a newer row", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, BASE);
+    const checkbox = await screen.findByTestId("bot-trigger-kind-b1-push");
+    await user.click(checkbox);
+    await user.click(checkbox);
+    expect(isChecked(screen.getByTestId("bot-trigger-kind-b1-push"))).toBe(
+      true,
+    );
+    expect(saveButton().disabled).toBe(true);
+
+    server.state.bindings = [
+      {
+        ...MAIN_ONLY,
+        updatedAt: LATER,
+        triggers: [{ kind: "push", parameters: { branch: "dev" } }],
+      },
+    ];
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+
+    await waitFor(() => {
+      expect(branchInput().value).toBe("dev");
+    });
+    expect(isChecked(screen.getByTestId("bot-trigger-kind-b1-push"))).toBe(
+      true,
+    );
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "bindings.update")).toHaveLength(0);
+  });
+
+  it("leaves triggers inactive when the dialog cannot edit", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    mount(server, { ...BASE, canEdit: false });
+
+    expect(
+      controlDisabled(await screen.findByTestId("bot-trigger-kind-b1-push")),
+    ).toBe(true);
+    expect(branchInput().disabled).toBe(true);
+    expect(controlDisabled(screen.getByTestId("bot-trigger-remove-b1"))).toBe(
+      true,
+    );
+    expect(saveButton().disabled).toBe(true);
+    expect(saveGateText()).toBe("open");
+    expect(only(server, "bindings.update")).toHaveLength(0);
   });
 });
 

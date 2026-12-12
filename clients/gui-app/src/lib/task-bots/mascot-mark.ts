@@ -1033,6 +1033,18 @@ export function rolledChatAppearance(
   return { ...rolled, color: next.hex };
 }
 
+/**
+ * The mascot at rest as its grid of CSS colours, row by row; null is an empty
+ * cell. What an image of the mascot is drawn from outside the page.
+ */
+export function mascotFills(
+  look: MascotLook,
+): ReadonlyArray<ReadonlyArray<string | null>> {
+  return mascotCells(look, MASCOT_AT_REST).map((row) =>
+    row.map((tone) => (tone === null ? null : fillOf(tone, look))),
+  );
+}
+
 /** The avatar sizes a mascot is drawn at, in CSS pixels. */
 export type MascotMarkSize = 16 | 24 | 32 | 40 | 64;
 

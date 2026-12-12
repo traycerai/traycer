@@ -1,14 +1,22 @@
+import { useCallback, useSyncExternalStore } from "react";
+import type { QueryClient, QueryFilters } from "@tanstack/react-query";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
   BotConnectorSettingsAnswer,
   BotConnectorSettingsFailure,
   BotConnectorSettingsRequest,
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import {
+  liveSignIn,
   useBotConnectorSettingsClient,
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  isBotConnectorRead,
+  type BotConnectorReadScope,
+} from "@/lib/query-keys";
 
 /** A call to a bot's connector settings that did not answer `ok`. */
 export class BotConnectorSettingsError extends Error {
@@ -36,6 +44,7 @@ export function retryBotConnectorRead(
 /** Answers every call as signed out; what a read holds while no client exists. */
 const SIGNED_OUT_CLIENT: BotConnectorSettingsClient = {
   signIn: () => null,
+  subscribe: () => () => undefined,
   send: () => Promise.resolve({ kind: "unauthorized" }),
 };
 
@@ -43,9 +52,13 @@ const SIGNED_OUT_CLIENT: BotConnectorSettingsClient = {
 export interface BotConnectorViewer {
   readonly client: BotConnectorSettingsClient;
   readonly userId: string | null;
-  /** The client's sign-in as of this render; null while signed out. */
+  /**
+   * The client's sign-in as of this render, while it is `userId`'s; null
+   * while signed out or while the client and the signed-in viewer disagree
+   * (one has moved to another account before the other).
+   */
   readonly signIn: BotConnectorSignIn | null;
-  /** Whether a read may be sent now. */
+  /** Whether a read may be sent, or an edit made, now. */
   readonly ready: boolean;
 }
 
@@ -54,12 +67,28 @@ export function useBotConnectorViewer(): BotConnectorViewer {
   const signedIn = useAuthStore((state) => state.status === "signed-in");
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const live = client ?? SIGNED_OUT_CLIENT;
+  // Draws again on every move of the client's own sign-in, including a
+  // sign-out and sign-in the store's values do not show.
+  useSyncExternalStore(
+    useCallback((listener: () => void) => live.subscribe(listener), [live]),
+    () => signInMark(live.signIn()),
+  );
+  const signIn = live.signIn();
+  const agreed =
+    signedIn && signIn !== null && signIn.identity === userId ? signIn : null;
   return {
     client: live,
     userId,
-    signIn: live.signIn(),
-    ready: client !== null && signedIn && userId !== null,
+    signIn: agreed,
+    ready: client !== null && agreed !== null,
   };
+}
+
+/** A sign-in as a value React can compare between draws. */
+function signInMark(signIn: BotConnectorSignIn | null): string | null {
+  return signIn === null
+    ? null
+    : JSON.stringify([signIn.identity, signIn.session, signIn.credential]);
 }
 
 /** The `ok` answer of a call, narrowed to the op it was for. */
@@ -69,16 +98,16 @@ type AnswerFor<Request extends BotConnectorSettingsRequest> = Extract<
 >;
 
 /**
- * Sends one call and answers its `ok` body; any other answer throws a
- * {@link BotConnectorSettingsError}. A write names the sign-in it was made
- * under (`origin`) and is not sent under any other; a read names none.
+ * Sends one call under the sign-in it was started for (`origin`), which it is
+ * never sent outside, and answers its `ok` body; any other answer throws a
+ * {@link BotConnectorSettingsError}.
  */
 export async function sendBotConnectorCall<
   Request extends BotConnectorSettingsRequest,
 >(
   client: BotConnectorSettingsClient,
   request: Request,
-  origin: BotConnectorSignIn | null,
+  origin: BotConnectorSignIn,
 ): Promise<AnswerFor<Request>> {
   const result = await client.send(request, origin);
   if (result.kind !== "ok") throw new BotConnectorSettingsError(result);
@@ -94,4 +123,45 @@ function isAnswerFor<Request extends BotConnectorSettingsRequest>(
   request: Request,
 ): answer is AnswerFor<Request> {
   return answer.op === request.op;
+}
+
+/**
+ * A read for `viewer`, sent only under the session its key names; one asked
+ * after the sign-in moved is refused unsent.
+ */
+export function sendBotConnectorRead<
+  Request extends BotConnectorSettingsRequest,
+>(viewer: BotConnectorViewer, request: Request): Promise<AnswerFor<Request>> {
+  const origin = liveSignIn(viewer.client, viewer.signIn);
+  if (origin === null) {
+    return Promise.reject(
+      new BotConnectorSettingsError({ kind: "unauthorized" }),
+    );
+  }
+  return sendBotConnectorCall(viewer.client, request, origin);
+}
+
+/** Every one of `bot`'s reads under `scope`, whatever it lists. */
+export function botConnectorReadsOf(
+  scope: BotConnectorReadScope,
+  bot: ConnectorBotKey,
+): QueryFilters {
+  return {
+    predicate: (query) => isBotConnectorRead(query.queryKey, scope, bot),
+  };
+}
+
+/**
+ * Asks the reads `filters` names again, once something may have moved them,
+ * and settles when they have answered. A read in flight is dropped first: a
+ * first read, with nothing shown yet, would otherwise be joined rather than
+ * asked again, and its answer predates the move. An answer a write put into
+ * a read before this is replaced by the server's.
+ */
+export async function refreshBotConnectorReads(
+  queryClient: QueryClient,
+  filters: QueryFilters,
+): Promise<void> {
+  await queryClient.cancelQueries(filters);
+  await queryClient.invalidateQueries(filters);
 }

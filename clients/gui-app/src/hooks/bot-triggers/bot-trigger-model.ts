@@ -301,19 +301,6 @@ export type BindingTouch =
       >;
     };
 
-export function emptyFieldTouch(): Extract<
-  BindingTouch,
-  { readonly removed: false }
-> {
-  return {
-    removed: false,
-    scopeKey: null,
-    kindsOff: [],
-    kindsOn: [],
-    parameters: {},
-  };
-}
-
 export function touchAt(
   touches: Readonly<Record<string, BindingTouch>>,
   bindingId: string,
@@ -339,26 +326,162 @@ export function applyBindingTouch(
 }
 
 /**
- * Fold a new edit of the shown row into the touches already held. Keys the
- * person did not change stay as they were, so a later read can replace them.
+ * The touches that still differ from the stored row. An edit put back to
+ * that baseline leaves no touch, so a later reread cannot replay it over a
+ * concurrent change.
  */
 export function retouch(
-  shown: ExistingBindingDraft,
+  baseline: ExistingBindingDraft,
   next: ExistingBindingDraft,
-  previous: BindingTouch | null,
-): BindingTouch {
+): BindingTouch | null {
   if (next.removed) return { removed: true };
-  const fields =
-    previous === null || previous.removed ? emptyFieldTouch() : previous;
-  const kinds = mergeKinds(shown.triggers, next.triggers, fields);
+  if (
+    baseline.scopeKey === next.scopeKey &&
+    sameTriggers(baseline.triggers, next.triggers)
+  ) {
+    return null;
+  }
+  const baseKinds = kindsOf(baseline.triggers);
+  const nextKinds = kindsOf(next.triggers);
+  const kindsOff: string[] = [];
+  const kindsOn: string[] = [];
+  const parameters: Record<
+    string,
+    Readonly<Record<string, ParameterTouch>>
+  > = {};
+  for (const kind of baseKinds) {
+    if (!nextKinds.has(kind)) kindsOff.push(kind);
+  }
+  for (const kind of nextKinds) {
+    const touched = parameterTouches(
+      baselineParameters(baseline.triggers, kind, baseKinds),
+      firstTrigger(next.triggers, kind).parameters,
+    );
+    if (!baseKinds.has(kind)) kindsOn.push(kind);
+    if (Object.keys(touched).length > 0) parameters[kind] = touched;
+  }
+  if (
+    kindsOff.length === 0 &&
+    kindsOn.length === 0 &&
+    Object.keys(parameters).length === 0 &&
+    next.scopeKey === baseline.scopeKey
+  ) {
+    return null;
+  }
   return {
     removed: false,
-    scopeKey:
-      next.scopeKey === shown.scopeKey ? fields.scopeKey : next.scopeKey,
-    kindsOff: kinds.kindsOff,
-    kindsOn: kinds.kindsOn,
-    parameters: kinds.parameters,
+    scopeKey: next.scopeKey === baseline.scopeKey ? null : next.scopeKey,
+    kindsOff,
+    kindsOn,
+    parameters,
   };
+}
+
+/**
+ * The checkbox turns a kind back on by appending an empty instance, because
+ * the shown row no longer has it. That is the stored kind again, not a
+ * parameter clear. Put the stored instances back so the touch can collapse.
+ */
+export function touchFromEdit(
+  baseline: ExistingBindingDraft,
+  shown: ExistingBindingDraft,
+  next: ExistingBindingDraft,
+): BindingTouch | null {
+  return retouch(baseline, undoRetoggledKinds(baseline, shown, next));
+}
+
+function undoRetoggledKinds(
+  baseline: ExistingBindingDraft,
+  shown: ExistingBindingDraft,
+  next: ExistingBindingDraft,
+): ExistingBindingDraft {
+  if (next.removed || shown.removed) return next;
+  const turnedBack = kindsTurnedBack(
+    baseline.triggers,
+    shown.triggers,
+    next.triggers,
+  );
+  if (turnedBack.size === 0) return next;
+  return {
+    ...next,
+    triggers: mergeTurnedBackKinds(
+      baseline.triggers,
+      next.triggers,
+      turnedBack,
+    ),
+  };
+}
+
+function kindsTurnedBack(
+  baseline: readonly TriggerDraft[],
+  shown: readonly TriggerDraft[],
+  next: readonly TriggerDraft[],
+): ReadonlySet<string> {
+  const shownKinds = kindsOf(shown);
+  const baseKinds = kindsOf(baseline);
+  const turned = new Set<string>();
+  for (const trigger of next) {
+    if (shownKinds.has(trigger.kind) || !baseKinds.has(trigger.kind)) continue;
+    turned.add(trigger.kind);
+  }
+  return turned;
+}
+
+function mergeTurnedBackKinds(
+  baseline: readonly TriggerDraft[],
+  next: readonly TriggerDraft[],
+  turnedBack: ReadonlySet<string>,
+): readonly TriggerDraft[] {
+  const pending = pendingByKind(next, turnedBack);
+  const merged: TriggerDraft[] = [];
+  for (const trigger of baseline) {
+    if (turnedBack.has(trigger.kind)) {
+      merged.push(copyTrigger(trigger));
+      continue;
+    }
+    const kept = takePending(pending, trigger.kind);
+    if (kept !== null) merged.push(kept);
+  }
+  for (const trigger of leftoverPending(pending)) merged.push(trigger);
+  return merged;
+}
+
+function pendingByKind(
+  triggers: readonly TriggerDraft[],
+  turnedBack: ReadonlySet<string>,
+): Map<string, TriggerDraft[]> {
+  const pending = new Map<string, TriggerDraft[]>();
+  for (const trigger of triggers) {
+    if (turnedBack.has(trigger.kind)) continue;
+    const list = pending.get(trigger.kind);
+    if (list === undefined) {
+      pending.set(trigger.kind, [trigger]);
+    } else {
+      list.push(trigger);
+    }
+  }
+  return pending;
+}
+
+function takePending(
+  pending: Map<string, TriggerDraft[]>,
+  kind: string,
+): TriggerDraft | null {
+  const list = pending.get(kind);
+  if (list === undefined || list.length === 0) return null;
+  const item = list.shift();
+  if (item === undefined) return null;
+  return item;
+}
+
+function leftoverPending(
+  pending: Map<string, TriggerDraft[]>,
+): readonly TriggerDraft[] {
+  const leftover: TriggerDraft[] = [];
+  for (const list of pending.values()) {
+    for (const trigger of list) leftover.push(trigger);
+  }
+  return leftover;
 }
 
 function applyFieldTouch(
@@ -380,73 +503,23 @@ function applyFieldTouch(
   return result;
 }
 
-function mergeKinds(
-  shown: readonly TriggerDraft[],
-  next: readonly TriggerDraft[],
-  fields: Extract<BindingTouch, { readonly removed: false }>,
-): {
-  readonly kindsOff: readonly string[];
-  readonly kindsOn: readonly string[];
-  readonly parameters: Extract<
-    BindingTouch,
-    { readonly removed: false }
-  >["parameters"];
-} {
-  const shownKinds = kindsOf(shown);
-  const nextKinds = kindsOf(next);
-  let kindsOff = fields.kindsOff;
-  let kindsOn = fields.kindsOn;
-  let parameters = fields.parameters;
-  for (const kind of shownKinds) {
-    if (nextKinds.has(kind)) continue;
-    kindsOff = withKind(kindsOff, kind);
-    kindsOn = withoutKind(kindsOn, kind);
-    parameters = omitKind(parameters, kind);
-  }
-  for (const kind of nextKinds) {
-    if (shownKinds.has(kind)) {
-      parameters = {
-        ...parameters,
-        [kind]: mergeParameters(
-          firstTrigger(shown, kind).parameters,
-          firstTrigger(next, kind).parameters,
-          kindTouches(parameters, kind),
-        ),
-      };
-      continue;
-    }
-    kindsOn = withKind(kindsOn, kind);
-    kindsOff = withoutKind(kindsOff, kind);
-    parameters = {
-      ...parameters,
-      [kind]: mergeParameters({}, firstTrigger(next, kind).parameters, {}),
-    };
-  }
-  return { kindsOff, kindsOn, parameters };
-}
-
-function mergeParameters(
-  shown: TriggerDraft["parameters"],
+function parameterTouches(
+  baseline: TriggerDraft["parameters"],
   next: TriggerDraft["parameters"],
-  previous: Readonly<Record<string, ParameterTouch>>,
 ): Readonly<Record<string, ParameterTouch>> {
-  const merged: Record<string, ParameterTouch> = { ...previous };
-  const keys = new Set([
-    ...Object.keys(shown),
-    ...Object.keys(next),
-    ...Object.keys(previous),
-  ]);
+  const touched: Record<string, ParameterTouch> = {};
+  const keys = new Set([...Object.keys(baseline), ...Object.keys(next)]);
   for (const key of keys) {
-    const shownValue = readParameter(shown, key);
+    const baselineValue = readParameter(baseline, key);
     const nextValue = readParameter(next, key);
-    if (sameParameter(shownValue, nextValue)) continue;
+    if (sameParameter(baselineValue, nextValue)) continue;
     if (nextValue === undefined) {
-      merged[key] = { op: "clear" };
+      touched[key] = { op: "clear" };
     } else {
-      merged[key] = { op: "set", value: copyParameter(nextValue) };
+      touched[key] = { op: "set", value: copyParameter(nextValue) };
     }
   }
-  return merged;
+  return touched;
 }
 
 function patchKind(
@@ -481,20 +554,6 @@ function kindTouches(
   return parameters[kind];
 }
 
-function omitKind(
-  parameters: Readonly<
-    Record<string, Readonly<Record<string, ParameterTouch>>>
-  >,
-  kind: string,
-): Readonly<Record<string, Readonly<Record<string, ParameterTouch>>>> {
-  if (!Object.hasOwn(parameters, kind)) return parameters;
-  const next: Record<string, Readonly<Record<string, ParameterTouch>>> = {
-    ...parameters,
-  };
-  delete next[kind];
-  return next;
-}
-
 function kindsOf(triggers: readonly TriggerDraft[]): ReadonlySet<string> {
   return new Set(triggers.map((trigger) => trigger.kind));
 }
@@ -509,15 +568,13 @@ function firstTrigger(
   return { kind, parameters: {} };
 }
 
-function withKind(kinds: readonly string[], kind: string): readonly string[] {
-  return kinds.includes(kind) ? kinds : [...kinds, kind];
-}
-
-function withoutKind(
-  kinds: readonly string[],
+function baselineParameters(
+  triggers: readonly TriggerDraft[],
   kind: string,
-): readonly string[] {
-  return kinds.filter((item) => item !== kind);
+  baseKinds: ReadonlySet<string>,
+): TriggerDraft["parameters"] {
+  if (!baseKinds.has(kind)) return {};
+  return firstTrigger(triggers, kind).parameters;
 }
 
 function copyTrigger(trigger: TriggerDraft): TriggerDraft {

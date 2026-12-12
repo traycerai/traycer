@@ -80,10 +80,19 @@ export const SLACK_CHANNEL_REFUSALS = [
 export const slackChannelRefusalSchema = z.enum(SLACK_CHANNEL_REFUSALS);
 export type SlackChannelRefusal = z.infer<typeof slackChannelRefusalSchema>;
 
-/** The provider's own bound on a handle a person can mention. */
+/**
+ * A handle the server accepts for a bot; Slack may still refuse one. The
+ * `traycer-retired-` prefix names handles the server has retired.
+ */
 export const slackHandleSchema = z
   .string()
-  .regex(/^[^\s<>&@|]{1,256}$/u, "not a Slack handle");
+  .min(1)
+  .max(80)
+  .regex(/^[a-z0-9][a-z0-9._-]*$/, "not a Slack handle")
+  .refine(
+    (handle) => !handle.startsWith("traycer-retired-"),
+    "a retired handle",
+  );
 
 /** Slack is offered here, but the bot's environment has no live install. */
 const slackNotConnectedChannelSchema = z.strictObject({

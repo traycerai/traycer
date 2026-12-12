@@ -27,6 +27,7 @@ export {
   mobileWindowIdKey,
   readingPositionKeyPrefix,
   openEpicKey,
+  botAvatarPendingKey,
   persistKey,
   scopeBucket,
   scopedPersistKey,

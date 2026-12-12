@@ -9,7 +9,7 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   retryBotConnectorRead,
-  sendBotConnectorCall,
+  sendBotConnectorRead,
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
@@ -28,12 +28,11 @@ function botBindingsQueryOptions(
   bot: ConnectorBotKey,
   enabled: boolean,
 ) {
-  const { client, userId } = viewer;
   return queryOptions<ReadonlyArray<ConnectorBindingRead>>({
-    queryKey: botConnectorQueryKeys.bindings(client, userId, bot),
-    meta: signInReadMeta(userId, null),
+    queryKey: botConnectorQueryKeys.bindings(viewer, bot),
+    meta: signInReadMeta(viewer.userId, null),
     queryFn: async () =>
-      (await sendBotConnectorCall(client, { op: "bindings.list", bot }, null))
+      (await sendBotConnectorRead(viewer, { op: "bindings.list", bot }))
         .bindings,
     enabled: enabled && viewer.ready,
     retry: retryBotConnectorRead,
