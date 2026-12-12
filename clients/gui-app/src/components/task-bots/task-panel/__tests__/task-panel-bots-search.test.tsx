@@ -767,6 +767,24 @@ describe("TaskPanelBotsTab task search", () => {
     ).toBeTruthy();
   });
 
+  it("leads an agent result with the worker glyph and a thread result with the thread glyph", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.type(searchInput(), "e");
+    const results = within(
+      await screen.findByRole("region", { name: "Results" }),
+    );
+    const agent = results.getByRole("button", {
+      name: /^Agent of Needle helper:\s*Omega runner$/,
+    });
+    expect(agent.querySelector(".lucide-bot-message-square")).not.toBeNull();
+    const thread = results.getByRole("button", {
+      name: /^Thread of Needle helper:\s*Zeta review$/,
+    });
+    expect(thread.querySelector(".lucide-messages-square")).not.toBeNull();
+    expect(thread.querySelector(".lucide-bot-message-square")).toBeNull();
+  });
+
   it("clears the query on a sidebar reveal request so the bot's row is back", async () => {
     const user = userEvent.setup();
     renderPanel();
