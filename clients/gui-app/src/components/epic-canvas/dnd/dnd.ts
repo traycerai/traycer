@@ -102,6 +102,11 @@ export interface EpicCanvasSidebarNodeDragData {
   readonly viewTabId: string;
   readonly hostId: string;
   readonly nodeId: string;
+  /**
+   * The row can only be mentioned: its move cannot be sent to the chat's
+   * owner (offline, or too old), so its only drop is a message box.
+   */
+  readonly mentionOnly: boolean;
 }
 
 export interface EpicCanvasTerminalTileDragData {
@@ -664,6 +669,7 @@ function readSidebarNodeSource(
     ...scope,
     hostId: value.hostId,
     nodeId: value.nodeId,
+    mentionOnly: value.mentionOnly === true,
   };
 }
 

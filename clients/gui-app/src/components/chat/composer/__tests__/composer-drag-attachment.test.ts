@@ -68,6 +68,7 @@ describe("mentionAttachmentFromDragSource", () => {
       ...SCOPE,
       hostId: TARGET_HOST_ID,
       nodeId: "spec-1",
+      mentionOnly: false,
     };
 
     expect(
@@ -99,6 +100,7 @@ describe("mentionAttachmentFromDragSource", () => {
       ...SCOPE,
       hostId: TARGET_HOST_ID,
       nodeId: "canvas-1",
+      mentionOnly: false,
     };
 
     epicTreeRecordMock.mockReturnValue({
@@ -148,6 +150,7 @@ describe("mentionAttachmentFromDragSource", () => {
       ...SCOPE,
       hostId: TARGET_HOST_ID,
       nodeId: "missing",
+      mentionOnly: false,
     };
 
     expect(mentionAttachmentFromDragSource(source, TARGET_HOST_ID)).toBeNull();

@@ -3012,6 +3012,9 @@ function ChatRowButton(props: ChatRowButtonProps) {
     artifactType,
     offlineLock !== null,
   );
+  // A row whose move cannot be sent is still dragged onto a message box to
+  // mention it; it is only never moved.
+  const reparentBlocked = useSidebarReparentBlocked(nodeId, sessionHostId);
   const dragData = useMemo<EpicCanvasSidebarNodeDragData | null>(
     () =>
       sourceHostId === null
@@ -3022,11 +3025,11 @@ function ChatRowButton(props: ChatRowButtonProps) {
             viewTabId,
             hostId: sourceHostId,
             nodeId,
+            mentionOnly: reparentBlocked,
           },
-    [epicId, nodeId, sourceHostId, viewTabId],
+    [epicId, nodeId, reparentBlocked, sourceHostId, viewTabId],
   );
   const dragDisabled = useDragSourceDisabled();
-  const reparentBlocked = useSidebarReparentBlocked(nodeId, sessionHostId);
   const {
     attributes,
     listeners,
@@ -3034,8 +3037,7 @@ function ChatRowButton(props: ChatRowButtonProps) {
     isDragging,
   } = useDraggable({
     id: getPaneScopedDndId(viewTabId, getSidebarNodeDragId(nodeId)),
-    disabled:
-      dragDisabled || reparentBlocked || selectionMode || dragData === null,
+    disabled: dragDisabled || selectionMode || dragData === null,
     data: dragData ?? undefined,
   });
   const selectionChevronToggle = useCallback(
