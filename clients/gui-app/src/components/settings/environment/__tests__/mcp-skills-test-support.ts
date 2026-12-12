@@ -80,7 +80,7 @@ export function providerState(
               authTypes: ["none"],
               authActions: [],
               actionScopes: {
-                list: mcpListScopes,
+                list: [...mcpListScopes],
                 add: ["global"],
                 update: ["global"],
                 remove: ["global"],
