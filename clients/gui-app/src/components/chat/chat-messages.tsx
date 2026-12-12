@@ -455,16 +455,13 @@ function useBotTailStart(
     [transcript, populated],
   );
   const start = gap?.toOrdinal === rowCount ? gap.fromOrdinal : rowCount;
-  // Ordinals are stable within one index. A replacement or a shorter
-  // transcript must establish its own boundary.
-  const boundary = useStableValue(
-    { epoch: transcript?.epoch, start },
-    (held, next) =>
-      held.epoch === next.epoch &&
-      held.start >= next.start &&
-      held.start <= rowCount,
-  );
-  return boundary.start;
+  // The list belongs to the mounted chat. A replacement index can keep
+  // the previous rows on screen while loading a new tail, even across
+  // epochs. Reserve their space up to the length of the new transcript.
+  const [held, setHeld] = useState(start);
+  const boundary = Math.min(rowCount, Math.max(start, held));
+  if (held !== boundary) setHeld(boundary);
+  return boundary;
 }
 
 /**
@@ -513,7 +510,9 @@ function courierRowView({
     const keys = [entry.rowId];
     return (
       savedChatTabAnchorRowKey(saved, keys) === entry.rowId ||
-      savedAnchorTurnWasSplit(saved, keys)
+      savedAnchorTurnWasSplit(saved, keys) ||
+      saved.readerAnchorFallbacks?.some(({ key }) => key === entry.rowId) ===
+        true
     );
   };
   return {

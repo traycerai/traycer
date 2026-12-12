@@ -26,6 +26,7 @@ import {
   rowOf,
   scene,
   sceneIdentity,
+  sendTool,
   settle,
   userRow,
 } from "./chat-messages-old-history-helpers";
@@ -252,58 +253,68 @@ function completeIndex(
   };
 }
 
-it("restores a bot reader inside a delayed assistant reply after a replacement index", async () => {
-  const reply = bubbleRow(31, "A long reply to the person", CUT_AT + 31, false);
-  const rows = [...ROWS, reply];
-  const index = completeIndex(rows);
-  setLegendListMessageRowHeightOverrides(new Map([[reply.id, 1_600]]));
-  saveChatTabState({
-    identity: sceneIdentity(null),
-    mode: "free-scrolling",
-    anchorMessageId: reply.id,
-    anchorIndex: ROWS.length,
-    offset: -240,
-  });
-  const reopened = mount({
-    ...scene(null, ROWS),
-    transcriptWindow: windowOf({
-      ...index,
-      spans: [
-        span(
-          0,
-          ROWS.map((row) => row.id),
-        ),
-      ],
-    }),
-  });
-  await settle();
-  expect(screen.getByTestId("mock-message-message-30")).not.toBeNull();
-  expect(screen.queryByTestId(`mock-message-${reply.id}`)).toBeNull();
-  expect(pendingHydrationRestore(sceneIdentity(null))?.anchorMessageId).toBe(
-    reply.id,
-  );
+it.each(["primary", "fallback"])(
+  "restores a bot reader inside a delayed %s reply after a replacement index",
+  async (anchor) => {
+    const reply = bubbleRow(
+      31,
+      "A long reply to the person",
+      CUT_AT + 31,
+      false,
+    );
+    const rows = [...ROWS, reply];
+    const index = completeIndex(rows);
+    setLegendListMessageRowHeightOverrides(new Map([[reply.id, 1_600]]));
+    saveChatTabState({
+      identity: sceneIdentity(null),
+      mode: "free-scrolling",
+      anchorMessageId: anchor === "primary" ? reply.id : "removed-message",
+      anchorIndex: ROWS.length,
+      offset: anchor === "primary" ? -240 : -12,
+      readerAnchorFallbacks:
+        anchor === "primary" ? [] : [{ key: reply.id, offset: -240 }],
+    });
+    const reopened = mount({
+      ...scene(null, ROWS),
+      transcriptWindow: windowOf({
+        ...index,
+        spans: [
+          span(
+            0,
+            ROWS.map((row) => row.id),
+          ),
+        ],
+      }),
+    });
+    await settle();
+    expect(screen.getByTestId("mock-message-message-30")).not.toBeNull();
+    expect(screen.queryByTestId(`mock-message-${reply.id}`)).toBeNull();
+    expect(pendingHydrationRestore(sceneIdentity(null))?.anchorMessageId).toBe(
+      reply.id,
+    );
 
-  reopened.update({
-    messages: rows,
-    transcriptWindow: windowOf({
-      ...index,
-      spans: [
-        span(
-          0,
-          rows.map((row) => row.id),
-        ),
-      ],
-    }),
-  });
-  await letTheRestoreRun();
-  expect(screen.getByTestId(`mock-message-${reply.id}`)).not.toBeNull();
-  const row = rowOf(reply.id);
-  if (row === null) throw new Error("the restored reply is not mounted");
-  const top =
-    row.getBoundingClientRect().top - scroller().getBoundingClientRect().top;
-  expect(Math.abs(top + 240)).toBeLessThanOrEqual(2);
-  expect(scroller().dataset.scrollMode).toBe("free-scrolling");
-});
+    reopened.update({
+      messages: rows,
+      transcriptWindow: windowOf({
+        ...index,
+        spans: [
+          span(
+            0,
+            rows.map((row) => row.id),
+          ),
+        ],
+      }),
+    });
+    await letTheRestoreRun();
+    expect(screen.getByTestId(`mock-message-${reply.id}`)).not.toBeNull();
+    const row = rowOf(reply.id);
+    if (row === null) throw new Error("the restored reply is not mounted");
+    const top =
+      row.getBoundingClientRect().top - scroller().getBoundingClientRect().top;
+    expect(Math.abs(top + 240)).toBeLessThanOrEqual(2);
+    expect(scroller().dataset.scrollMode).toBe("free-scrolling");
+  },
+);
 
 function coldReplyScene() {
   const ordinal = 28;
@@ -404,82 +415,142 @@ it("restores a hidden bot reader on a cold reply when the eager gap grows over i
   expect(scroller().dataset.scrollMode).toBe("free-scrolling");
 });
 
-it("keeps a visible bot reader on the reply above a cold eager gap", async () => {
-  const { ordinal, reply, rows, withoutReply, index, before, after } =
-    coldReplyScene();
-  const readingId = "message-27";
-  setLegendListMessageRowHeightOverrides(new Map([[readingId, 1_200]]));
-  const view = mount({
-    ...scene(null, withoutReply),
-    transcriptWindow: windowOf({ ...index, spans: [before, after] }),
-  });
-  await letTheRestoreRun();
-  view.update({
-    scrollRequest: {
-      kind: "message",
-      messageId: readingId,
-      blockId: null,
-      requestId: 72,
-    },
-  });
-  await letTheRestoreRun();
-  view.update({ scrollRequest: null });
-  const readingTop = (): number => {
-    const row = rowOf(readingId);
-    if (row === null) throw new Error("the reading reply is not mounted");
-    return (
-      row.getBoundingClientRect().top - scroller().getBoundingClientRect().top
-    );
-  };
-  const expectReadingPlace = (): void => {
-    expect(Math.abs(readingTop() + 550)).toBeLessThanOrEqual(2);
-    expect(scroller().dataset.scrollMode).toBe("free-scrolling");
-  };
-  const expectLoadingRow = (): void => {
-    expect(
-      screen.getByTestId("chat-transcript-placeholder-row").dataset.ordinal,
-    ).toBe(String(ordinal));
-  };
-
-  await act(async () => {
-    const node = scroller();
-    const deltaY = readingTop() + 550;
-    fireEvent.wheel(node, { deltaY });
-    node.scrollTop += deltaY;
-    fireEvent.scroll(node);
-    await advanceLegendListTime(100);
-  });
-  await settle();
-  expectReadingPlace();
-  expectLoadingRow();
-
-  view.update({
-    transcriptWindow: windowOf({
-      ...index,
-      spans: [before],
-      staleSpans: [after],
-    }),
-  });
-  await settle();
-  expectLoadingRow();
-  expectReadingPlace();
-
-  view.update({
-    messages: rows,
-    transcriptWindow: windowOf({
-      ...index,
-      spans: [
-        span(
-          0,
-          rows.map((row) => row.id),
-        ),
+it.each(["refresh", "direct rebase with a tool tail"])(
+  "keeps a visible bot reader above a cold reply during a %s",
+  async (transition) => {
+    const rebase = transition !== "refresh";
+    const { ordinal, reply, rows, withoutReply, index, before, after } =
+      coldReplyScene();
+    const readingId = "message-27";
+    const tool: ChatMessage = {
+      ...bubbleRow(31, "", CUT_AT + 31, false),
+      segments: [
+        {
+          ...sendTool("large-tool", ""),
+          toolName: "Bash",
+          agentMessageSend: null,
+        },
       ],
-    }),
-  });
-  await letTheRestoreRun();
-  expect(screen.getByTestId(`mock-message-${reply.id}`)).not.toBeNull();
-  expectReadingPlace();
-});
+    };
+    const deliveredRows = rebase ? [...rows, tool] : rows;
+    setLegendListMessageRowHeightOverrides(new Map([[readingId, 1_200]]));
+    const view = mount({
+      ...scene(null, withoutReply),
+      transcriptWindow: windowOf({ ...index, spans: [before, after] }),
+    });
+    await letTheRestoreRun();
+
+    const node = scroller();
+    const readingTop = (): number => {
+      const row = rowOf(readingId);
+      if (row === null) throw new Error("the reading reply is not mounted");
+      return row.getBoundingClientRect().top - node.getBoundingClientRect().top;
+    };
+    view.update({
+      scrollRequest: {
+        kind: "message",
+        messageId: readingId,
+        blockId: null,
+        requestId: 73,
+      },
+    });
+    await letTheRestoreRun();
+    view.update({ scrollRequest: null });
+    // In jsdom the scroller normally has a fixed 36,000px content height.
+    // Clamp to the live list plus its two 40px spacers, as a browser would.
+    const content = rowOf(readingId)?.closest<HTMLElement>(
+      '[style*="absolute"]',
+    )?.parentElement;
+    if (!content) throw new Error("no list content geometry");
+    let position = node.scrollTop;
+    Object.defineProperties(node, {
+      scrollHeight: {
+        configurable: true,
+        get: () => Number.parseFloat(content.style.height) + 80,
+      },
+      scrollTop: {
+        configurable: true,
+        get: () => {
+          position = Math.max(
+            0,
+            Math.min(position, node.scrollHeight - node.clientHeight),
+          );
+          return position;
+        },
+        set: (value: number) => {
+          position = value;
+        },
+      },
+    });
+    await act(async () => {
+      node.scrollTop = node.scrollHeight - node.clientHeight;
+      fireEvent.scroll(node);
+      await advanceLegendListTime(100);
+    });
+    await act(async () => {
+      fireEvent.wheel(node, { deltaY: -60 });
+      node.scrollTop -= 60;
+      fireEvent.scroll(node);
+      await advanceLegendListTime(100);
+    });
+    await settle();
+    const offset = readingTop();
+    expect(offset).toBeLessThan(0);
+    expect(offset).toBeGreaterThan(-1_200);
+    expect(node.dataset.scrollMode).toBe("free-scrolling");
+    expect(node.scrollHeight - node.clientHeight - node.scrollTop).toBe(60);
+    const placeholder = screen.getByTestId("chat-transcript-placeholder-row");
+    expect(placeholder.dataset.ordinal).toBe(String(ordinal));
+    expect(placeholder.getBoundingClientRect().height).toBeGreaterThan(60);
+
+    view.update({
+      transcriptWindow: rebase
+        ? {
+            ...windowOf({
+              rowCount: deliveredRows.length,
+              skeleton: [],
+              skeletonComplete: false,
+              invalidated: false,
+              spans: [],
+              staleSpans: [before, after],
+              carriedSkeleton: index.skeleton,
+            }),
+            epoch: 2,
+          }
+        : windowOf({ ...index, spans: [before], staleSpans: [after] }),
+    });
+    await settle();
+    expect(Math.abs(readingTop() - offset)).toBeLessThanOrEqual(2);
+    expect(node.dataset.scrollMode).toBe("free-scrolling");
+    expect(
+      screen
+        .queryAllByTestId("chat-transcript-placeholder-row")
+        .map((row) => row.dataset.ordinal),
+    ).toEqual([String(ordinal)]);
+
+    view.update({
+      messages: deliveredRows,
+      transcriptWindow: {
+        ...windowOf({
+          ...completeIndex(deliveredRows),
+          spans: [
+            span(
+              0,
+              deliveredRows.map((row) => row.id),
+            ),
+          ],
+        }),
+        epoch: rebase ? 2 : 1,
+      },
+    });
+    await letTheRestoreRun();
+    expect(screen.getByTestId(`mock-message-${reply.id}`)).not.toBeNull();
+    if (rebase)
+      expect(screen.queryByTestId(`mock-message-${tool.id}`)).toBeNull();
+    expect(Math.abs(readingTop() - offset)).toBeLessThanOrEqual(2);
+    expect(node.dataset.scrollMode).toBe("free-scrolling");
+  },
+);
 
 describe("the first render of a chat whose saved place is in the closed fold", () => {
   it("does not park at the tail and starts from the fold, on a windowed transcript", () => {

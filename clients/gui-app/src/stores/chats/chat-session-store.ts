@@ -6465,11 +6465,16 @@ export function createChatSessionStoreWithNotificationDependencies(
      * Holds no staleness state of its own: that lives on the recovery
      * ledger's range entries, keyed by the id this names.
      */
-    let inFlightHydrationRequest: {
+    interface HydrationRequest {
       readonly requestId: string;
       readonly epoch: number;
       readonly range: OrdinalRange;
-    } | null = null;
+      readonly deadline: number;
+    }
+    let inFlightHydrationRequest: HydrationRequest | null = null;
+    // A required row can temporarily take over the wait for the final row.
+    // Keep that request's original deadline, without a second timer.
+    let pendingTail: HydrationRequest | null = null;
 
     /**
      * How many writes to the streaming turn this client has seen, from any
@@ -6986,12 +6991,59 @@ export function createChatSessionStoreWithNotificationDependencies(
       return { fromOrdinal: target, toOrdinal: target + 1 };
     };
 
+    const resetHydration = (): void => {
+      clearInFlightHydration();
+      pendingTail = null;
+      servedPrefix = null;
+      hydrationRequestMarks.clear();
+    };
+
+    const awaitHydration = (request: HydrationRequest): void => {
+      clearInFlightHydration();
+      inFlightHydrationRequest = request;
+      hydrationRequestTimer = window.setTimeout(
+        () => {
+          if (disposed || inFlightHydrationRequest !== request) return;
+          hydrationRequestTimer = null;
+          inFlightHydrationRequest = null;
+          if (pendingTail === request) pendingTail = null;
+          // Release the wait, but a late answer can still seat via the ledger.
+          requestPlannedHydration();
+        },
+        Math.max(0, request.deadline - performance.now()),
+      );
+    };
+
+    const keepHydrationWait = (range: OrdinalRange, epoch: number): boolean => {
+      const matches = (request: HydrationRequest): boolean =>
+        request.epoch === epoch &&
+        request.range.fromOrdinal === range.fromOrdinal &&
+        request.range.toOrdinal === range.toOrdinal;
+      if (
+        inFlightHydrationRequest !== null &&
+        matches(inFlightHydrationRequest)
+      )
+        return true;
+      const tail = pendingTail;
+      if (
+        tail === null ||
+        !matches(tail) ||
+        tail.deadline <= performance.now() ||
+        recovery.rangeAnswerIsStale({
+          requestId: tail.requestId,
+          fromOrdinal: range.fromOrdinal,
+          servedCount: 1,
+        })
+      )
+        return false;
+      awaitHydration(tail);
+      return true;
+    };
+
     const requestPlannedHydration = (): void => {
       const client = streamClient;
       if (client === null) return;
       const state = get();
-      // NOT named `window`: the timeout below is armed off the global one, and
-      // a local of that name would shadow it.
       const transcriptWindow = state.transcriptWindow;
       if (transcriptWindow.invalidated) {
         // A void index cannot be repaired by a range: every ordinal it would
@@ -7001,26 +7053,18 @@ export function createChatSessionStoreWithNotificationDependencies(
       }
       const next = nextHydrationRange(state);
       if (next === null) return;
-      const inFlight = inFlightHydrationRequest;
-      if (
-        inFlight !== null &&
-        inFlight.epoch === transcriptWindow.epoch &&
-        inFlight.range.fromOrdinal === next.fromOrdinal &&
-        inFlight.range.toOrdinal === next.toOrdinal
-      ) {
-        return;
-      }
+      if (keepHydrationWait(next, transcriptWindow.epoch)) return;
       const requestId = uuidv4();
-      // Clears the previous request's timeout as well as its slot: replanning
-      // over an outstanding request abandons it, and its deadline with it. Its
-      // ledger entry deliberately stays - a differently-planned request does
-      // not make the earlier answer wrong, only unawaited.
-      clearInFlightHydration();
-      inFlightHydrationRequest = {
+      const request = {
         requestId,
         epoch: transcriptWindow.epoch,
         range: next,
+        deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
       };
+      if (next.fromOrdinal === transcriptWindow.rowCount - 1) {
+        pendingTail = request;
+      }
+      awaitHydration(request);
       const { capEvicted } = recovery.openRange({
         requestId,
         epoch: transcriptWindow.epoch,
@@ -7056,19 +7100,6 @@ export function createChatSessionStoreWithNotificationDependencies(
           };
         }
       }
-      hydrationRequestTimer = window.setTimeout(() => {
-        hydrationRequestTimer = null;
-        // Only the request this timeout was armed for. Anything else already
-        // replaced the slot - and took the deadline with it.
-        if (disposed || inFlightHydrationRequest?.requestId !== requestId) {
-          return;
-        }
-        // Releases the dedup slot so the plan can be re-asked. `requestId`
-        // keeps its ledger entry: this is a request that has waited too long,
-        // not one whose answer has been ruled out.
-        inFlightHydrationRequest = null;
-        requestPlannedHydration();
-      }, HYDRATION_REQUEST_TIMEOUT_MS);
       client.requestTranscriptRange({
         requestId,
         epoch: transcriptWindow.epoch,
@@ -8061,14 +8092,13 @@ export function createChatSessionStoreWithNotificationDependencies(
       // (`extra` below), and fall back to the legacy shape the discriminator
       // now reports.
       windowedLine = false;
-      clearInFlightHydration();
+      resetHydration();
       clearStreamCompletionWatchdog();
       // Not merely unawaited: this line no longer HAS ordinals, so an answer
       // still in the air describes a coordinate space nothing here can read.
       // The whole ledger drops with the window - ranges, recovery entries
       // and summary trust alike.
       recovery.dropAll();
-      hydrationRequestMarks.clear();
       // The window itself is going: whatever body was seated in it is not
       // there to repair any more.
       forgetCatchUpBudget();
@@ -9688,15 +9718,12 @@ export function createChatSessionStoreWithNotificationDependencies(
             rebased ||
             window.invalidated)
         ) {
-          clearInFlightHydration();
+          resetHydration();
           recovery.authorityBoundary({
             epoch: window.epoch,
             announcesRebuild: frame.snapshot.indexRevision === null,
           });
-          // The marks go with the entries they date: the boundary subsumes
-          // every open range, so no answer will retire them individually.
-          hydrationRequestMarks.clear();
-          // And so does the obligation they carried, budget included. An
+          // The boundary subsumes the repair obligation, budget included. An
           // authoritative snapshot re-seats the turn's body from the host,
           // which IS the repair the catch-up was asking for - carrying the
           // obligation across would retire the row the boundary just made
@@ -9963,6 +9990,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         // This request is answered: it can neither be superseded nor seat
         // anything again, whichever way the staleness check just went.
         recovery.closeRange(frame.range.requestId);
+        if (pendingTail?.requestId === frame.range.requestId)
+          pendingTail = null;
         // Clear the slot ONLY for the request this response actually answers.
         //
         // Clearing it unconditionally forgets a replacement that is still on
@@ -14160,9 +14189,8 @@ export function createChatSessionStoreWithNotificationDependencies(
         unsubscribeLiveCompletionAcknowledgements();
         lease.unregister();
         clearBufferedDeltas();
-        clearInFlightHydration();
+        resetHydration();
         recovery.dropAll();
-        hydrationRequestMarks.clear();
         forgetCatchUpBudget();
         clearResnapshotRequestTimer();
         clearUnconfirmedSendTimers();
