@@ -32,9 +32,6 @@ import { containsImageAtoms } from "@/lib/composer/image-atoms";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 
 import {
-  appendMentionToDraftContent,
-  composerMentionWantsFocus,
-  draftEndSelection,
   subscribeComposerMentions,
   takeComposerMention,
 } from "@/lib/composer/composer-mention-request";
@@ -189,7 +186,6 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     editorRef,
     editorReadyTick: args.editorReadyTick,
     takesMention: args.takesMention === true,
-    applyPendingDraft,
   });
 
   useEffect(() => {
@@ -290,66 +286,34 @@ function shouldSyncDraft(
 /**
  * Takes a chip another chat left for this chat's message box
  * (`composer-mention-request.ts`) while this box shows and can be written in
- * (`takesMention`): adds it at the end of the draft, keeping what is there,
- * with the caret after it, and focuses the box unless the person is typing
- * in another field. A box that cannot be written in never takes it.
+ * (`takesMention`) and its editor is ready: adds it at the end of the draft
+ * as the person's own edit, keeping what is there, with the caret after it,
+ * and focuses the box unless the person is typing in another field. A box
+ * that cannot be written in never takes it; one whose editor is not ready
+ * yet takes it once it is.
  */
 function useTakeComposerMention(args: {
   readonly address: ChatDraftAddress;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly editorReadyTick: number;
   readonly takesMention: boolean;
-  readonly applyPendingDraft: () => void;
 }): void {
-  const {
-    address,
-    editorRef,
-    editorReadyTick,
-    takesMention,
-    applyPendingDraft,
-  } = args;
+  const { address, editorRef, editorReadyTick, takesMention } = args;
   useEffect(() => {
     if (!takesMention) return;
     const take = (): void => {
       const editor = editorRef.current;
       if (editor === null || !editor.isReady()) return;
       const mention = takeComposerMention(address);
-      if (mention === null) {
-        // An editor of this box built again just after it took its chip
-        // (its tab settling as the one before it goes) takes the focus back,
-        // while nothing else holds it.
-        if (
-          composerMentionWantsFocus(address) &&
-          !editor.hasFocus() &&
-          focusHeldByNothing()
-        ) {
-          editor.focusAtEnd("reveal-caret");
-        }
-        return;
-      }
-      const next = appendMentionToDraftContent(
-        readComposerDraftSnapshot(address).content,
-        mention,
-      );
-      if (next !== null) {
-        useComposerDraftStore
-          .getState()
-          .replaceDraft(address, next, draftEndSelection(next));
-        applyPendingDraft();
-      }
+      if (mention === null) return;
+      editor.insertMentionAttachment(mention, "end");
       if (editor.hasFocus() || !typingElsewhere()) {
         editor.focusAtEnd("reveal-caret");
       }
     };
     take();
     return subscribeComposerMentions(address, take);
-  }, [address, applyPendingDraft, editorReadyTick, editorRef, takesMention]);
-}
-
-/** Whether no element holds the focus: what the person last focused has gone. */
-function focusHeldByNothing(): boolean {
-  const active = document.activeElement;
-  return active === null || active === document.body;
+  }, [address, editorReadyTick, editorRef, takesMention]);
 }
 
 /** Whether the person's caret is in a field other than a message box's own. */

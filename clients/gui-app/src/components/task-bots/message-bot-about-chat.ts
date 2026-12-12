@@ -1,24 +1,17 @@
-import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
-  chatMentionEntry,
   owningBotId,
+  taskChatMentionEntry,
 } from "@/components/chat/composer/picker/task-bot-mention-entries";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import {
   taskChatRowOf,
   type TaskChatRow,
 } from "@/components/task-bots/task-panel/task-bots-model";
-import {
-  botsForPane,
-  censusOf,
-  classifiableChat,
-  taskArtifactIds,
-} from "@/lib/bots-in-tasks";
-import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { botsForPane, classifiableChat } from "@/lib/bots-in-tasks";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { mentionAttachmentFromSuggestion } from "@/lib/composer/mentions/attachments";
 import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-mention-helpers";
-import { mentionAttrsFromAttachment } from "@/lib/composer/tiptap-json-content";
-import { displayTitle } from "@/lib/display-title";
+import type { MentionAttachment } from "@/lib/composer/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
 type TaskChatsState = Pick<
@@ -36,24 +29,20 @@ export interface MessageBotTargets {
 
 /**
  * The bots a person can mention `chatId` to: the task's live bots, in the
- * order they were added, that `writable` admits. The main one is the bot
+ * order they were added, that `usable` admits. The main one is the bot
  * `chatId` belongs to (for an agent under a thread, that thread's bot); when
- * that bot is archived or cannot be written to, the first other bot is.
- * `null` when there is no bot to write to.
+ * that bot is archived or not usable, the first usable one is. `null` when
+ * there is none.
  */
 export function messageBotTargets(
   state: TaskChatsState,
   chatId: string,
-  writable: (bot: TaskChatRow) => boolean,
+  usable: (bot: TaskChatRow) => boolean,
 ): MessageBotTargets | null {
-  const census = censusOf({
-    chatIds: state.chats.allIds,
-    artifactIds: taskArtifactIds(state),
-  });
   const bots = taskBotRows(state).filter(
-    (bot) => bot.id !== chatId && !bot.pendingMove && writable(bot),
+    (bot) => bot.id !== chatId && !bot.pendingMove && usable(bot),
   );
-  const ownBotId = owningBotId(state.chats.byId, chatId, census);
+  const ownBotId = owningBotId(state.chats.byId, chatId, taskChatCensus(state));
   const primary = bots.find((bot) => bot.id === ownBotId) ?? bots.at(0);
   if (primary === undefined) return null;
   return {
@@ -63,17 +52,13 @@ export function messageBotTargets(
 }
 
 /** The task's live bots, as rows, in the order they were added. */
-export function taskBotRows(state: TaskChatsState): ReadonlyArray<TaskChatRow> {
-  const census = censusOf({
-    chatIds: state.chats.allIds,
-    artifactIds: taskArtifactIds(state),
-  });
+function taskBotRows(state: TaskChatsState): ReadonlyArray<TaskChatRow> {
   return botsForPane(
     state.chats.allIds.flatMap((id) => {
       const chat = chatRow(state.chats.byId, id);
       return chat === null ? [] : [classifiableChat(chat)];
     }),
-    census,
+    taskChatCensus(state),
   ).flatMap((bot) => {
     const chat = chatRow(state.chats.byId, bot.id);
     return chat === null ? [] : [taskChatRowOf(chat)];
@@ -81,29 +66,20 @@ export function taskBotRows(state: TaskChatsState): ReadonlyArray<TaskChatRow> {
 }
 
 /**
- * The @-mention chip of the task's chat `chatId`, as the @-menu's Agents
- * category inserts it; `null` for a chat the task does not hold.
+ * The @-mention chip of the task's chat `chatId`, as the @-menu inserts it
+ * (`taskChatMentionEntry`); `null` for a chat the task does not hold.
  */
-export function taskChatMentionNode(
+export function taskChatMention(
   state: TaskChatsState & Pick<OpenEpicState, "epic">,
   epicId: string,
   chatId: string,
-): JsonContent | null {
-  const chat = chatRow(state.chats.byId, chatId);
-  if (chat === null) return null;
-  const census = censusOf({
-    chatIds: state.chats.allIds,
-    artifactIds: taskArtifactIds(state),
+): MentionAttachment | null {
+  const entry = taskChatMentionEntry({
+    state,
+    epicId,
+    epicTitle: taskMentionTitleFromRawTitle(state.epic.title),
+    chatId,
+    currentChatId: null,
   });
-  const epicTitle = taskMentionTitleFromRawTitle(state.epic.title);
-  const mention = mentionAttachmentFromSuggestion(
-    chatMentionEntry(chat, {
-      epicId,
-      epicTitle,
-      label: displayTitle(chat.title, chatTitleKind(chat, census)),
-      description: epicTitle,
-    }),
-  );
-  if (mention === null) return null;
-  return { type: "mention", attrs: mentionAttrsFromAttachment(mention) };
+  return entry === null ? null : mentionAttachmentFromSuggestion(entry);
 }

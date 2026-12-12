@@ -4,6 +4,7 @@ import {
 } from "@/lib/composer/composer-authored-edit";
 import { mergeAttributes, type Editor } from "@tiptap/core";
 import Mention from "@tiptap/extension-mention";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { PluginKey } from "@tiptap/pm/state";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 
@@ -206,4 +207,64 @@ export function insertMentionAttachmentCommand(
 ): boolean {
   const { from, to } = editor.state.selection;
   return commitMentionInsertion(editor, { from, to }, mention);
+}
+
+/**
+ * `mention` at the end of the document as the person's own edit, with a space
+ * after it and the caret there: in the last paragraph, a space apart from a
+ * word that ends it, or in a new paragraph after a quote or a code block.
+ * `false`, changing nothing, when the document already ends with the same
+ * chat's chip.
+ */
+export function appendMentionAttachmentCommand(
+  editor: Editor,
+  mention: MentionAttachment,
+): boolean {
+  const attrs = mentionAttrsFromAttachment(mention);
+  const { doc } = editor.state;
+  const last = doc.lastChild;
+  const chip = [
+    { type: "mention", attrs },
+    { type: "text", text: " " },
+  ];
+  if (last === null || last.type.name !== "paragraph") {
+    return authorComposerCommand(editor, () =>
+      editor
+        .chain()
+        .insertContentAt(doc.content.size, { type: "paragraph", content: chip })
+        .run(),
+    );
+  }
+  if (endsWithChatMention(last, attrs)) return false;
+  const lastInline = last.lastChild;
+  const gap =
+    lastInline === null ||
+    lastInline.type.name === "hardBreak" ||
+    (lastInline.isText && /\s$/.test(lastInline.text ?? ""))
+      ? []
+      : [{ type: "text", text: " " }];
+  return authorComposerCommand(editor, () =>
+    editor
+      .chain()
+      .insertContentAt(doc.content.size - 1, [...gap, ...chip])
+      .run(),
+  );
+}
+
+/** Whether `paragraph` ends, past blank text, with a chip of the chat `attrs` names. */
+function endsWithChatMention(
+  paragraph: ProseMirrorNode,
+  attrs: Record<string, unknown>,
+): boolean {
+  for (let index = paragraph.childCount - 1; index >= 0; index -= 1) {
+    const child = paragraph.child(index);
+    if (child.isText && (child.text ?? "").trim().length === 0) continue;
+    return (
+      child.type.name === "mention" &&
+      child.attrs.contextType === attrs.contextType &&
+      child.attrs.epicId === attrs.epicId &&
+      child.attrs.chatId === attrs.chatId
+    );
+  }
+  return false;
 }
