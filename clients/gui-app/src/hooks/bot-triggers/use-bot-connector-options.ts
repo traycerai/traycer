@@ -1,6 +1,13 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import type {
+  ConnectorBindingOptionsQuery,
   ConnectorBindingOptionsResponse,
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
@@ -8,6 +15,7 @@ import type { ConnectorProviderId } from "@traycer/protocol/environment/connecto
 import {
   liveSignIn,
   type BotConnectorSettingsClient,
+  type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   BotConnectorSettingsError,
@@ -173,6 +181,55 @@ function appendPage(
   };
 }
 
+/**
+ * Asks for the page after `cursor` and lands it only while this load is still
+ * the current one: the same generation, client, request and first page. A
+ * load that is no longer current leaves the spinner, pages and closed state to
+ * the load that replaced it. Kept outside the hook so its try/finally does
+ * not stop the React Compiler compiling the hook.
+ */
+async function loadLaterPage(input: {
+  readonly viewer: BotConnectorViewer;
+  readonly origin: BotConnectorSignIn;
+  readonly cursor: string;
+  readonly request: Omit<ConnectorBindingOptionsQuery, "cursor">;
+  readonly watch: PageWatch;
+  readonly generationRef: { current: number };
+  readonly watchRef: { readonly current: PageWatch };
+  readonly setExtra: Dispatch<SetStateAction<ExtraOptionPages>>;
+  readonly setLoadingMore: (loading: boolean) => void;
+  readonly setLaterClosed: (closed: boolean) => void;
+}): Promise<void> {
+  const { viewer, generationRef, watchRef, watch: captured } = input;
+  const generation = generationRef.current + 1;
+  generationRef.current = generation;
+  const current = (): boolean =>
+    pageIsCurrent(generationRef, watchRef, generation, captured);
+  input.setLoadingMore(true);
+  try {
+    const answer = await sendBotConnectorCall(
+      viewer.client,
+      {
+        op: "options.list",
+        query: { ...input.request, cursor: input.cursor },
+      },
+      input.origin,
+    );
+    // A stale page, a replaced client, or a refreshed first page is dropped.
+    if (!current()) return;
+    if (liveSignIn(viewer.client, viewer.signIn) === null) return;
+    input.setExtra((currentExtra) =>
+      appendPage(currentExtra, captured.stamp, answer.page),
+    );
+  } catch (error) {
+    if (!current()) return;
+    if (liveSignIn(viewer.client, viewer.signIn) === null) return;
+    if (isNotConnected(error)) input.setLaterClosed(true);
+  } finally {
+    if (current()) input.setLoadingMore(false);
+  }
+}
+
 /** First page is the shared query. Later pages stay local and drop when the key changes. */
 export function useBotTriggerScopeOptions(input: {
   readonly bot: ConnectorBotKey;
@@ -277,54 +334,23 @@ export function useBotTriggerScopeOptions(input: {
     ) {
       return;
     }
-    const generation = pageGenerationRef.current + 1;
-    pageGenerationRef.current = generation;
-    const captured: PageWatch = {
-      client: viewer.client,
-      requestKey,
-      stamp,
-    };
-    setLoadingMore(true);
-    try {
-      const answer = await sendBotConnectorCall(
-        viewer.client,
-        {
-          op: "options.list",
-          query: {
-            ...input.bot,
-            provider: input.provider,
-            installKey: input.installKey,
-            scopeKind: input.scopeKind,
-            cursor,
-          },
-        },
-        origin,
-      );
-      // A stale page, a replaced client, or a refreshed first page is dropped.
-      if (
-        !pageIsCurrent(pageGenerationRef, pageWatchRef, generation, captured)
-      ) {
-        return;
-      }
-      if (liveSignIn(viewer.client, viewer.signIn) === null) return;
-      setExtra((currentExtra) =>
-        appendPage(currentExtra, captured.stamp, answer.page),
-      );
-    } catch (error) {
-      if (
-        !pageIsCurrent(pageGenerationRef, pageWatchRef, generation, captured)
-      ) {
-        return;
-      }
-      if (liveSignIn(viewer.client, viewer.signIn) === null) return;
-      if (isNotConnected(error)) setLaterClosed(true);
-    } finally {
-      if (
-        pageIsCurrent(pageGenerationRef, pageWatchRef, generation, captured)
-      ) {
-        setLoadingMore(false);
-      }
-    }
+    await loadLaterPage({
+      viewer,
+      origin,
+      cursor,
+      request: {
+        ...input.bot,
+        provider: input.provider,
+        installKey: input.installKey,
+        scopeKind: input.scopeKind,
+      },
+      watch: { client: viewer.client, requestKey, stamp },
+      generationRef: pageGenerationRef,
+      watchRef: pageWatchRef,
+      setExtra,
+      setLoadingMore,
+      setLaterClosed,
+    });
   };
   return {
     status,
