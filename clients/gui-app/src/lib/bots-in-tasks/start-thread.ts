@@ -433,13 +433,14 @@ export function isFreshBot(chatId: string): boolean {
  * its bots pane for the task to be opened again.
  *
  * Not a hook, as {@link createBotThread}. Does nothing when the task has no
- * live session.
+ * live session. Returns whether it focused such an open bot; `false` when it
+ * sent a create, whose bot opens only once the host makes it, or did nothing.
  */
-export function createTaskBot(taskId: string): void {
+export function createTaskBot(taskId: string): boolean {
   const handle = getOpenEpicRegistry().peek(taskId);
-  if (handle === null) return;
+  if (handle === null) return false;
   const key = creationKey(taskId, null, null);
-  if (creating.has(key)) return;
+  if (creating.has(key)) return false;
   const reused = reuseNewChat({
     taskId,
     key,
@@ -451,7 +452,7 @@ export function createTaskBot(taskId: string): void {
       createTaskBot(taskId);
     },
   });
-  if (reused) return;
+  if (reused) return true;
   const hostId = handle.hostId;
   const chatId = uuidv4();
   // Recorded before the create leaves, so the bot is known as this device's
@@ -493,6 +494,7 @@ export function createTaskBot(taskId: string): void {
       );
     },
   });
+  return false;
 }
 
 /**

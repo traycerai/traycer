@@ -159,10 +159,13 @@ function TaskBotsList(props: {
             <PanelIconButton
               label="Add a bot"
               onClick={() => {
-                addBot(epicId);
-                // On a phone the bot shows under the drawer, an unused one
-                // already in front included, so the drawer goes either way.
-                if (closeDrawer !== null) closeDrawer();
+                const focusedOpenBot = addBot(epicId);
+                // On a phone an open bot that is focused may already be the
+                // tile in front, which would not move the drawer, so the
+                // drawer goes. A new bot's tile closes it once the host makes
+                // it; a create that fails leaves the drawer open over its
+                // error.
+                if (focusedOpenBot && closeDrawer !== null) closeDrawer();
               }}
             >
               <Plus />
