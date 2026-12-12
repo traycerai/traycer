@@ -1,3 +1,7 @@
+// First: the preference storage module is half of an import cycle with the
+// migrations that read it, and loading it first is what lets the Vite dev
+// server evaluate them in order.
+import "@/lib/persist/preference-storage";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -37,11 +41,16 @@ import { setMobileApp } from "@/lib/mobile-app";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import { tabItemId, type StripItem } from "@/stores/tabs/layout";
+import { tabItemId, tabRefKey, type StripItem } from "@/stores/tabs/layout";
+import type { TabCustomizations } from "@/stores/tabs/tab-groups";
 import { useTabsStore } from "@/stores/tabs/store";
 import type { TabRef } from "@/stores/tabs/types";
 import { FixtureOrganizationContext } from "./organization-fixture-context";
-import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
+import {
+  FIXTURE_ORGANIZATION_OWNER_ID,
+  organizationCustomization,
+  organizationGroup,
+} from "./organization-seed";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -58,7 +67,8 @@ import "@/index.css";
  * through the real settings store and theme applier.
  *
  * `?hosts=N` (1 to 6, default 6) lists fewer hosts; `?tasks=N` (default 14)
- * opens fewer tasks. `?app=1` is the installed mobile app: `isMobileApp()` is
+ * opens fewer tasks. `?group=1` puts three tasks in the "Work" group
+ * (`fixture-group`). `?app=1` is the installed mobile app: `isMobileApp()` is
  * true and the drawer is the app's own `MobileNavDrawerSurface`, whose panel is
  * `mobile-nav-drawer`, not the Sheet.
  */
@@ -82,6 +92,10 @@ function countParam(name: string, fallback: number, max: number): number {
 
 const HOST_COUNT = countParam("hosts", 6, 6);
 const TASK_COUNT = countParam("tasks", 14, 14);
+const GROUPED = params.get("group") === "1";
+const GROUP_ID = "fixture-group";
+/** The tasks `?group=1` puts in the group. */
+const GROUPED_TASKS = [2, 3, 4];
 
 const LOCAL_HOST: LocalHostSnapshot = {
   hostId: "fixture-host-workstation",
@@ -225,10 +239,14 @@ const TASK_TITLES: readonly string[] = [
 /** The task whose last turn failed and is unread, which draws the Failed chip. */
 const FAILED_EPIC_ID = "fixture-drawer-5";
 
+function taskId(index: number): string {
+  return `fixture-drawer-${String(index)}`;
+}
+
 function seedTasks(): void {
   const refs: TabRef[] = TASK_TITLES.slice(0, TASK_COUNT).map(
     (name, index) => {
-      const id = `fixture-drawer-${String(index)}`;
+      const id = taskId(index);
       useEpicCanvasStore.getState().seedEpic(id, { tabId: id, name }, []);
       return { kind: "epic", id };
     },
@@ -238,15 +256,32 @@ function seedTasks(): void {
     id: tabItemId(ref),
     ref,
   }));
-  const first = refs[0];
+  const customizations: TabCustomizations = {};
+  if (GROUPED) {
+    for (const index of GROUPED_TASKS) {
+      customizations[tabRefKey({ kind: "epic", id: taskId(index) })] = organizationCustomization({
+        color: null,
+        icon: null,
+        groupId: GROUP_ID,
+      });
+    }
+  }
   useTabsStore.setState({
     version: 2,
     items,
-    activeItemId: first === undefined ? null : tabItemId(first),
+    activeItemId: tabItemId({ kind: "epic", id: taskId(0) }),
     stripOrder: refs,
     systemTabs: { history: null, settings: null },
-    groups: {},
-    customizations: {},
+    groups: GROUPED
+      ? {
+          [GROUP_ID]: organizationGroup({
+            name: "Work",
+            color: "#8ab4f8",
+            collapsed: false,
+          }),
+        }
+      : {},
+    customizations,
   });
   if (TASK_COUNT > 5) {
     const notifications = useAppLocalNotificationsStore.getState();
