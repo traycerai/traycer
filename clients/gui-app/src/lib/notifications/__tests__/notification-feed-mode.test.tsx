@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { renderHook } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { ParamsOf } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -9,8 +9,11 @@ import type { StreamParamsProvider } from "@traycer-clients/shared/host-transpor
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { useNotificationFeedModeFor } from "@/lib/notifications/notification-feed-mode";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 
 const HOST_ID = "host-1";
+const computer = { hostId: HOST_ID, cloudOnly: false };
 
 const cloudFeedSupport = vi.hoisted<{ value: StreamMethodSupport | null }>(
   () => ({ value: null }),
@@ -164,6 +167,8 @@ describe("useNotificationFeedMode", () => {
   afterEach(() => {
     useAuthStore.setState({ subscriptionStatus: null });
     cloudFeedSupport.value = null;
+    useHostNotificationsStore.setState({ refusedFeedClientId: null });
+    useCloudNotificationsStore.setState({ refusedFeedClientId: null });
     readsByMethod.clear();
     feedVersions.cloud = { major: 1, minor: 2 };
     feedVersions.local = { major: 1, minor: 2 };
@@ -178,15 +183,15 @@ describe("useNotificationFeedMode", () => {
     cloudFeedSupport.value = "supported";
 
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
+      renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,
     ).toBe("cloud");
   });
 
-  it("keeps methodless and pending capability local and upgrades only after confirmed support", () => {
+  it("keeps methodless capability local, leaves an unanswered one undecided, and upgrades only after confirmed support", () => {
     cloudFeedSupport.value = null;
     const hook = renderHook(() =>
-      useNotificationFeedModeFor(null, null, HOST_ID, null),
+      useNotificationFeedModeFor(null, null, computer, null),
     );
 
     expect(hook.result.current).toBe("local");
@@ -217,7 +222,7 @@ describe("useNotificationFeedMode", () => {
     feedVersions.cloud = { major: 1, minor: 0 };
     feedVersions.local = { major: 1, minor: 2 };
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
+      renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,
     ).toBe("local");
 
@@ -225,7 +230,7 @@ describe("useNotificationFeedMode", () => {
     feedVersions.cloud = { major: 1, minor: 2 };
     feedVersions.local = { major: 1, minor: 1 };
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
+      renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,
     ).toBe("local");
 
@@ -233,7 +238,7 @@ describe("useNotificationFeedMode", () => {
     feedVersions.cloud = { major: 1, minor: 2 };
     feedVersions.local = { major: 1, minor: 2 };
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
+      renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,
     ).toBe("cloud");
   });
@@ -258,13 +263,13 @@ describe("useNotificationFeedMode", () => {
 
     feedVersions.cloud = { major: 1, minor: 1 };
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
+      renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,
     ).toBe("local");
 
     feedVersions.cloud = { major: 1, minor: 2 };
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
+      renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,
     ).toBe("cloud");
   });
@@ -292,13 +297,13 @@ describe("useNotificationFeedMode", () => {
 
     unaryVersions.indicatorState = { major: 1, minor: 0 };
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
+      renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,
     ).toBe("local");
 
     unaryVersions.indicatorState = { major: 1, minor: 1 };
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
+      renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,
     ).toBe("cloud");
   });
@@ -318,14 +323,14 @@ describe("useNotificationFeedMode", () => {
     // `host.notifications.list` one minor short of the partition selector.
     unaryVersions.list = { major: 2, minor: 1 };
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
+      renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,
     ).toBe("local");
 
     // ...and on the wrong major line entirely, which is not a scale.
     unaryVersions.list = { major: 1, minor: 9 };
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
+      renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,
     ).toBe("local");
 
@@ -333,7 +338,7 @@ describe("useNotificationFeedMode", () => {
     unaryVersions.list = { major: 2, minor: 2 };
     unaryVersions.markAllRead = { major: 1, minor: 0 };
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
+      renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,
     ).toBe("local");
 
@@ -345,7 +350,7 @@ describe("useNotificationFeedMode", () => {
     unaryVersions.markAllRead = { major: 1, minor: 1 };
     unaryVersions.clearAll = { major: 1, minor: 0 };
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
+      renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,
     ).toBe("local");
     unaryVersions.clearAll = { major: 1, minor: 1 };
@@ -353,7 +358,7 @@ describe("useNotificationFeedMode", () => {
     // Both unary floors met, with the stream minors already there → mixed.
     unaryVersions.markAllRead = { major: 1, minor: 1 };
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
+      renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,
     ).toBe("cloud");
   });
@@ -367,14 +372,14 @@ describe("useNotificationFeedMode", () => {
     // unary ack.
     unaryVersions.list = null;
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
+      renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,
     ).toBe("local");
 
     // `false` is a completed handshake that did not advertise the method.
     unaryVersions.list = false;
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
+      renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,
     ).toBe("local");
 
@@ -383,8 +388,14 @@ describe("useNotificationFeedMode", () => {
     // withheld rather than assumed.
     unaryVersions.list = { major: 2, minor: 2 };
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, null, null))
-        .result.current,
+      renderHook(() =>
+        useNotificationFeedModeFor(
+          null,
+          null,
+          { hostId: null, cloudOnly: false },
+          null,
+        ),
+      ).result.current,
     ).toBe("local");
   });
   it("reads the cloud projection from the cloud feed client and the local projection from the serving client", () => {
@@ -394,7 +405,7 @@ describe("useNotificationFeedMode", () => {
 
     expect(
       renderHook(() =>
-        useNotificationFeedModeFor(serving, cloudFeed, HOST_ID, null),
+        useNotificationFeedModeFor(serving, cloudFeed, computer, null),
       ).result.current,
     ).toBe("cloud");
 
@@ -413,11 +424,14 @@ describe("useNotificationFeedMode", () => {
 
     expect(
       renderHook(() =>
-        useNotificationFeedModeFor(null, null, HOST_ID, { major: 1, minor: 2 }),
+        useNotificationFeedModeFor(null, null, computer, {
+          major: 1,
+          minor: 2,
+        }),
       ).result.current,
     ).toBe("cloud");
     expect(
-      renderHook(() => useNotificationFeedModeFor(null, null, HOST_ID, null))
+      renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,
     ).toBe("undecided");
   });
@@ -428,7 +442,10 @@ describe("useNotificationFeedMode", () => {
 
     expect(
       renderHook(() =>
-        useNotificationFeedModeFor(null, null, HOST_ID, { major: 1, minor: 2 }),
+        useNotificationFeedModeFor(null, null, computer, {
+          major: 1,
+          minor: 2,
+        }),
       ).result.current,
     ).toBe("local");
   });
@@ -438,7 +455,10 @@ describe("useNotificationFeedMode", () => {
 
     expect(
       renderHook(() =>
-        useNotificationFeedModeFor(null, null, HOST_ID, { major: 1, minor: 2 }),
+        useNotificationFeedModeFor(null, null, computer, {
+          major: 1,
+          minor: 2,
+        }),
       ).result.current,
     ).toBe("local");
   });
@@ -449,7 +469,10 @@ describe("useNotificationFeedMode", () => {
 
     expect(
       renderHook(() =>
-        useNotificationFeedModeFor(null, null, HOST_ID, { major: 1, minor: 0 }),
+        useNotificationFeedModeFor(null, null, computer, {
+          major: 1,
+          minor: 0,
+        }),
       ).result.current,
     ).toBe("local");
   });
@@ -458,7 +481,7 @@ describe("useNotificationFeedMode", () => {
     cloudFeedSupport.value = "supported";
     feedVersions.local = null;
     const hook = renderHook(() =>
-      useNotificationFeedModeFor(null, null, HOST_ID, null),
+      useNotificationFeedModeFor(null, null, computer, null),
     );
     expect(hook.result.current).toBe("undecided");
 
@@ -469,6 +492,45 @@ describe("useNotificationFeedMode", () => {
     feedVersions.cloud = { major: 1, minor: 2 };
     unaryVersions.list = null;
     hook.rerender();
+    expect(hook.result.current).toBe("local");
+  });
+
+  it("lets a replacement client under the same host id decide for itself after the primary's terminal refusal", () => {
+    cloudFeedSupport.value = "supported";
+    feedVersions.local = null;
+    useHostNotificationsStore.setState({ refusedFeedClientId: "primary" });
+    const replacement = new IdentifiedStreamClient("replacement");
+    const cloudFeed = new IdentifiedStreamClient("pool");
+    const hook = renderHook(() =>
+      useNotificationFeedModeFor(replacement, cloudFeed, computer, null),
+    );
+    expect(hook.result.current).toBe("undecided");
+
+    act(() => {
+      useHostNotificationsStore.setState({
+        refusedFeedClientId: "replacement",
+      });
+    });
+    expect(hook.result.current).toBe("local");
+  });
+
+  it("settles a cloud-only mode with no cached version to local once the active cloud feed is refused", () => {
+    cloudFeedSupport.value = "unknown";
+    feedVersions.cloud = null;
+    const cloudFeed = new IdentifiedStreamClient("pool");
+    const hook = renderHook(() =>
+      useNotificationFeedModeFor(
+        null,
+        cloudFeed,
+        { hostId: null, cloudOnly: true },
+        null,
+      ),
+    );
+    expect(hook.result.current).toBe("undecided");
+
+    act(() => {
+      useCloudNotificationsStore.setState({ refusedFeedClientId: "pool" });
+    });
     expect(hook.result.current).toBe("local");
   });
 });

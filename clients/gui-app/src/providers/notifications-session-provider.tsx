@@ -48,7 +48,6 @@ import {
   servesCloudNotificationPartition,
   useHeldNotificationFeedMode,
   useNotificationFeedModeFor,
-  type NegotiatedNotificationFeedMode,
   type NotificationFeedMode,
 } from "@/lib/notifications/notification-feed-mode";
 import {
@@ -125,7 +124,6 @@ import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { HostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
-import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import {
   useRoutedStreamClient,
   type RoutedStreamClient,
@@ -155,21 +153,6 @@ function cloudLaneFromPeer(
   return cloudFeedPeerHostId === null || cloudFeedPeerHostId === streamHostId
     ? HOST_OBSERVED_CLOUD_LANE
     : POOL_CLOUD_LANE;
-}
-
-/**
- * The cloud-only composition has no host projection to negotiate: its mode is
- * the cloud feed's once that feed is served, and `local` (nothing opens)
- * before. Every other composition keeps the negotiated mode.
- */
-function composeNotificationFeedMode(
-  cloudOnly: boolean,
-  cloudFeedSupport: StreamMethodSupport | null,
-  negotiated: NegotiatedNotificationFeedMode,
-): NegotiatedNotificationFeedMode {
-  if (!cloudOnly) return negotiated;
-  if (cloudFeedSupport === "unknown") return "undecided";
-  return cloudFeedSupport === "supported" ? "cloud" : "local";
 }
 
 /** The host whose sign-in a cloud feed's auth error recovers. */
@@ -337,37 +320,11 @@ function useNotificationsFeedComposition(requestContextUserId: string | null) {
   const negotiatedFeedMode = useNotificationFeedModeFor(
     servingStreamClient,
     cloudFeedStreamClient,
-    bellHostId,
+    { hostId: bellHostId, cloudOnly },
     cachedCloudFeedVersion,
   );
-  // The cloud-only composition reads support directly: `unknown` marks a
-  // client whose handshake has not landed. The published mode holds the
-  // previously decided one through that beat (see
-  // `useHeldNotificationFeedMode`), so the session body's stream transition and
-  // every context consumer decide on the same value.
-  const cloudFeedSupport = useStreamMethodSupportFor(
-    cloudFeedStreamClient,
-    "host.notifications.cloudFeed.subscribe",
-  );
-  // A negotiation the replica answered is a decision, not a beat to hold
-  // the previous one across.
-  const heldCloudFeedSupport =
-    cloudFeedSupport === "unknown" && cachedCloudFeedVersion !== null
-      ? "supported"
-      : cloudFeedSupport;
-  const composedFeedMode = composeNotificationFeedMode(
-    cloudOnly,
-    heldCloudFeedSupport,
-    negotiatedFeedMode,
-  );
   const { mode: notificationFeedMode, settling: notificationFeedModeSettling } =
-    useHeldNotificationFeedMode(
-      composedFeedMode,
-      // The hold is per serving host: a switch to another host settles to
-      // that host's own negotiation instead of carrying the previous host's
-      // mode.
-      bellHostId,
-    );
+    useHeldNotificationFeedMode(negotiatedFeedMode, bellHostId);
   return {
     servingHostEntry,
     servingStreamClient,
@@ -1816,20 +1773,16 @@ function NotificationsSessionBody(
       return;
     }
     reconcileServingHostMove(priorStreamClient);
-    // The mode this pass DECIDES on: the shell's published mode, which holds
-    // the previously decided one while the negotiation is undecided
-    // (`useHeldNotificationFeedMode`). Deciding on an undecided beat would tear
-    // the mixed projection down, discarding the retained local-partition rows
-    // the disconnect path preserves, and reset again when negotiation lands.
-    const settledFeedMode = notificationFeedMode;
-    if (previousFeedModeRef.current !== settledFeedMode) {
+    // The shell holds the published mode during a reconnect. Only a change
+    // to that mode invalidates the rows and cursors for this projection.
+    if (previousFeedModeRef.current !== notificationFeedMode) {
       // A CHANGE of projection, not the first read of one. The ref starts
       // `null` so the initial pass always lands here, but there is no prior
       // question for those rows to have been answered under - and a replica
       // retained across a remount (an offline client whose capability is still
       // pending) is exactly what must survive.
       const projectionChanged = previousFeedModeRef.current !== null;
-      previousFeedModeRef.current = settledFeedMode;
+      previousFeedModeRef.current = notificationFeedMode;
       tearDown();
       // The cloud relay is session-owned and must restart across a capability
       // change. The local feed is re-subscribed in both modes, so the STREAM
@@ -1854,7 +1807,7 @@ function NotificationsSessionBody(
       // own baseline snapshot, and global rows are part of the merged feed's
       // local lane now - retained pre-transition rows would render as current
       // until that baseline arrived.
-      if (settledFeedMode !== "local") {
+      if (notificationFeedMode !== "local") {
         useNotificationsStore.getState().reset();
       }
     }
@@ -1883,7 +1836,7 @@ function NotificationsSessionBody(
       retainCloudRelayRows();
     }
     if (!anyStreamOpen(openStreams)) {
-      openForCurrentUser(settledFeedMode, isSignedIn);
+      openForCurrentUser(notificationFeedMode, isSignedIn);
       return;
     }
     // The activity-plane admission settles on the stream client's FIRST
@@ -1897,7 +1850,7 @@ function NotificationsSessionBody(
     // no-op on every pass but the one where the admission arrives, and on a
     // verdict holder (whose lane is already open) it does nothing at all.
     openActivityLane(isSignedIn);
-    openLegacyNotificationsRoom(settledFeedMode, isSignedIn);
+    openLegacyNotificationsRoom(notificationFeedMode, isSignedIn);
   }, [
     servingHostId,
     status,
