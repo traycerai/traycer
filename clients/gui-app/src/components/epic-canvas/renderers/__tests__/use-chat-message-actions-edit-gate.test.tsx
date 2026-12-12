@@ -352,9 +352,11 @@ describe("a reply the message box holds when an edit is sent", () => {
       result.current.revertOnEdit.onDontRevert();
     });
     expect(editUserMessage).toHaveBeenCalledTimes(1);
-    const clientActionId =
-      editUserMessage.mock.results[0]?.value?.clientActionId;
-    if (clientActionId === undefined) throw new Error("the edit was not sent");
+    const editResult = editUserMessage.mock.results.at(0);
+    if (editResult?.type !== "return" || editResult.value === null) {
+      throw new Error("the edit was not sent");
+    }
+    const { clientActionId } = editResult.value;
     rerender({
       input: inputFor({
         pendingActions: { [clientActionId]: pendingEdit(clientActionId) },

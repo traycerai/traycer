@@ -14052,7 +14052,7 @@ describe("ChatMessages scroll policy", () => {
           heightCap: 4000,
         });
         const scroller = legendListRefHolder.current?.getScrollableNode();
-        if (scroller === null || scroller === undefined) {
+        if (scroller === undefined) {
           throw new Error("Expected the mounted list's scroller");
         }
         await settleLegendList();

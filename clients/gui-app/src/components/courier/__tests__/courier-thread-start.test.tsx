@@ -75,7 +75,7 @@ function openBotChatSession(input: {
   readonly rowCount: number;
   readonly messages: ReadonlyArray<OpenMessage>;
 }): void {
-  let captured: ChatStreamCallbacks | null = null;
+  const stream: { callbacks: ChatStreamCallbacks | null } = { callbacks: null };
   __getChatSessionRegistryForTests().acquire(
     {
       epicId: EPIC_ID,
@@ -91,7 +91,7 @@ function openBotChatSession(input: {
         chatId,
         userId: null,
         streamClientFactory: (_epicId, _chatId, callbacks) => {
-          captured = callbacks;
+          stream.callbacks = callbacks;
           return {
             sendAction: () => undefined,
             close: () => undefined,
@@ -107,8 +107,8 @@ function openBotChatSession(input: {
         wakeTransport: null,
       }),
   );
-  if (captured === null) throw new Error("chat stream callbacks not wired");
-  const callbacks: ChatStreamCallbacks = captured;
+  const callbacks = stream.callbacks;
+  if (callbacks === null) throw new Error("chat stream callbacks not wired");
   const firstTailOrdinal = input.rowCount - input.messages.length;
   const frame: WindowedSnapshotFrame = {
     kind: "snapshot",
