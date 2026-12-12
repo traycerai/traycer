@@ -3198,8 +3198,10 @@ function isCurrentHostNotificationPageMutation(
 }
 
 /**
- * Second-stage semantic parse, once per row: the known payload schemas are
- * the ONLY contract. A payload this build understands, under its matching row
+ * Second-stage semantic parse, shared by a row's navigation, request kind,
+ * surface, sender and filed chat name (the presentation and the secrets
+ * detail read the payload on their own): the known payload schemas are the
+ * ONLY contract. A payload this build understands, under its matching row
  * kind, maps to a typed navigation target compile-linked to the producer
  * schemas; anything else (a payload from a newer host, a malformed row, or a
  * cross-kind contradiction) renders generically with no deep link, no request

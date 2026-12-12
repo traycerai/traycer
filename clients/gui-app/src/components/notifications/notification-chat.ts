@@ -82,6 +82,10 @@ export function notificationChatOf(
   sender: HostNotificationChatSender | null,
 ): NotificationChat | null {
   if (payload === null) return null;
+  // A browser request names its chat only through its sender, which says
+  // which host that chat is on: without one (an older host) the chat id alone
+  // could match another host's chat, so the request is about no chat here.
+  if (payload.kind === "browserSession" && sender === null) return null;
   const target = notificationChatTargetOf(payload);
   if (target === null) return null;
   const senderHostId = sender?.hostId ?? null;
