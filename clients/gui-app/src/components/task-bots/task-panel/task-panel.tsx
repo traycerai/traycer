@@ -549,13 +549,13 @@ function TaskPanelMoreMenuBody(props: {
             onSelect={() => setDialog("write-commands")}
           />
           {snapshotLoaded ? <EpicDurabilityRemediesMenuItem /> : null}
-          {/* Drawn only where something follows before the Usage group's own
-              separator: the chat in front and the factory item show only
-              where they apply. */}
-          {frontItems !== null || factoryOffered || !snapshotLoaded ? (
-            <DropdownMenuSeparator />
-          ) : null}
+          {/* The chat in front's item heads its own group, and draws its
+              separator only when it shows. */}
           {frontItems}
+          {/* Drawn only where something follows before the Usage group's own
+              separator: the factory item shows only for a task that can
+              become one. */}
+          {factoryOffered || !snapshotLoaded ? <DropdownMenuSeparator /> : null}
           <FactoryMenuItem />
           {snapshotLoaded ? (
             <>

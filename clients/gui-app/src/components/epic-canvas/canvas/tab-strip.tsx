@@ -49,6 +49,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -687,7 +688,11 @@ function TaskPaneMoreMenu(props: {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         {props.activeChat === null ? null : (
-          <DetailedViewMenuItem chat={props.activeChat} onSwitched={null} />
+          <DetailedViewMenuItem
+            chat={props.activeChat}
+            onSwitched={null}
+            separatorBefore={false}
+          />
         )}
         <DropdownMenuItem
           onSelect={() => {
@@ -724,11 +729,13 @@ function TaskPaneMoreMenu(props: {
  * where the eye is not offered (`useCourierViewSwitchOffered`), nor for a new
  * bot or a new thread nothing has been written in yet. `onSwitched` runs
  * after the switch, for a menu drawn over the chat that should get out of
- * its way.
+ * its way. `separatorBefore` heads it with a separator, drawn only with the
+ * item, for a menu where it opens a group.
  */
 export function DetailedViewMenuItem(props: {
   readonly chat: ActiveChatTile;
   readonly onSwitched: (() => void) | null;
+  readonly separatorBefore: boolean;
 }): ReactNode {
   const { chatId } = props.chat;
   const offered = useCourierViewSwitchOffered(chatId);
@@ -738,15 +745,18 @@ export function DetailedViewMenuItem(props: {
   // Nothing to show yet is a reason not to go in, never one to stay.
   if (!offered || ((blankThread || emptyBot) && !detailed)) return null;
   return (
-    <DropdownMenuItem
-      onSelect={() => {
-        setCourierDetailedView(chatId, !detailed);
-        props.onSwitched?.();
-      }}
-    >
-      <Eye aria-hidden />
-      {detailed ? "Leave detailed view" : "Detailed view"}
-    </DropdownMenuItem>
+    <>
+      {props.separatorBefore ? <DropdownMenuSeparator /> : null}
+      <DropdownMenuItem
+        onSelect={() => {
+          setCourierDetailedView(chatId, !detailed);
+          props.onSwitched?.();
+        }}
+      >
+        <Eye aria-hidden />
+        {detailed ? "Leave detailed view" : "Detailed view"}
+      </DropdownMenuItem>
+    </>
   );
 }
 

@@ -115,7 +115,11 @@ function PresentedTaskPanelDrawer(
           <TaskPanelDrawerFrontItemsContext
             value={
               frontChat === null ? null : (
-                <DetailedViewMenuItem chat={frontChat} onSwitched={close} />
+                <DetailedViewMenuItem
+                  chat={frontChat}
+                  onSwitched={close}
+                  separatorBefore
+                />
               )
             }
           >
