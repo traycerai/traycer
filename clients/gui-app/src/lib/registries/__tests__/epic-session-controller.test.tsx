@@ -1824,6 +1824,49 @@ interface CleanMountedComputerBodyRig extends DirtyComputerBodyRig {
   readonly sourceFragment: Y.XmlFragment;
 }
 
+function waitForRegistryState(
+  registry: OpenEpicSessionRegistry,
+  predicate: () => boolean,
+): Promise<void> {
+  if (predicate()) return Promise.resolve();
+  return new Promise((resolve) => {
+    let unsubscribe = (): void => undefined;
+    unsubscribe = registry.subscribe(() => {
+      if (!predicate()) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+function waitForStoreState(
+  handle: OpenEpicStoreHandle,
+  predicate: () => boolean,
+): Promise<void> {
+  if (predicate()) return Promise.resolve();
+  return new Promise((resolve) => {
+    let unsubscribe = (): void => undefined;
+    unsubscribe = handle.store.subscribe(() => {
+      if (!predicate()) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+async function waitForWorkerOutcome<T>(
+  outcome: Promise<T>,
+  worker: InProcessEpicRuntimeWorker,
+): Promise<T> {
+  const workerCompletion = worker.flush();
+  if (vi.isFakeTimers())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  await Promise.all([outcome, workerCompletion]);
+  return outcome;
+}
+
 async function openCleanMountedComputerBodyRig(
   options: DirtyComputerBodyRigOptions & { readonly threadId: string },
 ): Promise<CleanMountedComputerBodyRig> {
@@ -1931,6 +1974,222 @@ async function openCleanMountedComputerBodyRig(
 async function openDirtyComputerBodyRig(
   options: DirtyComputerBodyRigOptions,
 ): Promise<DirtyComputerBodyRig> {
+  return openDirtyComputerBodyRigWithMode(options, false);
+}
+
+async function openDirtyComputerBodyRigSignalDriven(
+  options: DirtyComputerBodyRigOptions,
+): Promise<DirtyComputerBodyRig> {
+  return openDirtyComputerBodyRigWithMode(options, true);
+}
+
+function dirtyComputerSourceSeed(
+  options: DirtyComputerBodyRigOptions,
+  artifactId: string,
+  sourceClientId: number,
+): Y.Doc {
+  if (options.sourceSeed !== undefined)
+    return options.sourceSeed(artifactId, sourceClientId);
+  if (options.sourceTextRuns !== undefined)
+    return paragraphBodyDocWithTextRuns(
+      artifactId,
+      options.sourceTextRuns,
+      sourceClientId,
+    );
+  return publishedBodyDoc(
+    artifactId,
+    sourceClientId,
+    options.sourceBody ?? "plain",
+  );
+}
+
+function configureDirtyComputerSourceWorker(
+  options: DirtyComputerBodyRigOptions,
+  spy: PoolTaskTransportSpy,
+): void {
+  if (options.wrapSourceWorker === undefined) return;
+  const constructWorker = getEpicRuntimeWorkerFactoryOverride();
+  assertTestFixture(
+    constructWorker,
+    "expected the source runtime worker factory",
+  );
+  __setEpicRuntimeWorkerFactoryForTests(() => {
+    const worker = constructWorker();
+    return spy.workers.length === 1
+      ? (options.wrapSourceWorker?.(worker) ?? worker)
+      : worker;
+  });
+}
+
+function observeDirtyComputerSourceBody(
+  options: DirtyComputerBodyRigOptions,
+  sourceHandle: OpenEpicStoreHandle,
+  artifactId: string,
+): (() => void) | undefined {
+  const unmountBody =
+    options.mountedSourceHold === false
+      ? undefined
+      : sourceHandle.observeMountedBody?.(artifactId);
+  if (
+    options.mountedSourceHold !== false &&
+    options.recordMountedSourceEditor !== false
+  )
+    assertTestFixture(unmountBody, "expected the outgoing mounted body");
+  return unmountBody;
+}
+
+function registerDirtyComputerSourceHandoff(
+  options: DirtyComputerBodyRigOptions,
+  sourceHandle: OpenEpicStoreHandle,
+  artifactId: string,
+): void {
+  if (
+    options.mountedSourceHold === false ||
+    options.recordMountedSourceEditor === false
+  )
+    return;
+  const sourceHandoff = registerRecordingBodyEditorHandoff(
+    sourceHandle,
+    artifactId,
+    () => true,
+  );
+  onTestFinished(() => sourceHandoff.unregister());
+}
+
+function releaseDirtyComputerSourceBody(releaseBody: () => void): () => void {
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    releaseBody();
+  };
+}
+
+async function waitForDirtyComputerSourceLane(options: {
+  readonly signalDriven: boolean;
+  readonly spy: PoolTaskTransportSpy;
+  readonly sourceSession: CapturedPoolTaskSession;
+  readonly sourceWorker: InProcessEpicRuntimeWorker;
+  readonly artifactId: string;
+  readonly sourceEpoch: string;
+}): Promise<CapturedPoolBodyLane> {
+  const {
+    signalDriven,
+    spy,
+    sourceSession,
+    sourceWorker,
+    artifactId,
+    sourceEpoch,
+  } = options;
+  if (signalDriven)
+    return waitForWorkerOutcome(
+      spy.waitForBodyLane(
+        0,
+        artifactId,
+        (lane) => lane.authorityEpoch === sourceEpoch && !lane.closed,
+      ),
+      sourceWorker,
+    );
+  await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(1));
+  const lane = sourceSession.bodyLanes.at(0);
+  assertTestFixture(lane, "expected the outgoing computer body lane");
+  return lane;
+}
+
+async function deliverDirtyComputerSourceSeed(options: {
+  readonly signalDriven: boolean;
+  readonly sourceHandle: OpenEpicStoreHandle;
+  readonly sourceWorker: InProcessEpicRuntimeWorker;
+  readonly sourceLane: CapturedPoolBodyLane;
+  readonly sourceEpoch: string;
+  readonly sourceGuid: string;
+  readonly sourceSeed: Y.Doc;
+  readonly artifactId: string;
+}): Promise<void> {
+  const {
+    signalDriven,
+    sourceHandle,
+    sourceWorker,
+    sourceLane,
+    sourceEpoch,
+    sourceGuid,
+    sourceSeed,
+    artifactId,
+  } = options;
+  const sourceBodyReady = signalDriven
+    ? waitForStoreState(
+        sourceHandle,
+        () =>
+          sourceHandle.store
+            .getState()
+            .getArtifactBodyAvailability(artifactId) === "ready",
+      )
+    : undefined;
+  deliverArtifactDoc(sourceLane, sourceEpoch, sourceGuid, sourceSeed);
+  if (sourceBodyReady === undefined) {
+    await act(async () => {
+      await sourceWorker.flush();
+    });
+    await waitFor(() =>
+      expect(
+        sourceHandle.store.getState().getArtifactBodyAvailability(artifactId),
+      ).toBe("ready"),
+    );
+  } else await waitForWorkerOutcome(sourceBodyReady, sourceWorker);
+}
+
+async function recordDirtyComputerSourceEdit(options: {
+  readonly sourceEdit: string | null;
+  readonly signalDriven: boolean;
+  readonly sourceFragment: Y.XmlFragment;
+  readonly sourceWorker: InProcessEpicRuntimeWorker;
+  readonly sourceLane: CapturedPoolBodyLane;
+  readonly spy: PoolTaskTransportSpy;
+  readonly registry: OpenEpicSessionRegistry;
+  readonly epicId: string;
+  readonly artifactId: string;
+}): Promise<void> {
+  const {
+    sourceEdit,
+    signalDriven,
+    sourceFragment,
+    sourceWorker,
+    sourceLane,
+    spy,
+    registry,
+    epicId,
+    artifactId,
+  } = options;
+  if (sourceEdit !== null) {
+    appendArtifactParagraph(sourceFragment, sourceEdit);
+    if (signalDriven)
+      await waitForWorkerOutcome(
+        spy.waitForBodyUpdates(0, artifactId, 1),
+        sourceWorker,
+      );
+    else {
+      await act(async () => {
+        await sourceWorker.flush();
+      });
+      await waitFor(() => expect(sourceLane.updates).toHaveLength(1));
+    }
+    expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
+    expect(
+      registry.getUnsyncedEdits().filter((row) => row.epicId === epicId),
+    ).toHaveLength(1);
+    return;
+  }
+  expect(sourceLane.updates).toHaveLength(0);
+  expect(registry.hasUnsyncedEdits(epicId)).toBe(false);
+  expect(
+    registry.getUnsyncedEdits().filter((row) => row.epicId === epicId),
+  ).toHaveLength(0);
+}
+
+async function openDirtyComputerBodyRigWithMode(
+  options: DirtyComputerBodyRigOptions,
+  signalDriven: boolean,
+): Promise<DirtyComputerBodyRig> {
   const { epicId, tabId, artifactId, sourceEpoch, sourceGuid, sourceClientId } =
     options;
   const sourceEdit =
@@ -1939,25 +2198,22 @@ async function openDirtyComputerBodyRig(
   const controller = getEpicSessionController();
   const registry = __getOpenEpicRegistryForTests();
   const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
-  if (options.wrapSourceWorker !== undefined) {
-    const constructWorker = getEpicRuntimeWorkerFactoryOverride();
-    assertTestFixture(
-      constructWorker,
-      "expected the source runtime worker factory",
-    );
-    __setEpicRuntimeWorkerFactoryForTests(() => {
-      const worker = constructWorker();
-      return spy.workers.length === 1
-        ? (options.wrapSourceWorker?.(worker) ?? worker)
-        : worker;
-    });
-  }
+  configureDirtyComputerSourceWorker(options, spy);
   setTestEffectiveHost("host-a", true);
+  const sourceSessionReady = signalDriven ? spy.waitForSession(0) : undefined;
   openTestEpicTab(tabId, epicId, "Body carry race task");
   controller.attachSurface(epicId, tabId);
-  await waitFor(() => expect(spy.sessions).toHaveLength(1));
-  const sourceSession = spy.sessions.at(0);
+  if (!signalDriven) await waitFor(() => expect(spy.sessions).toHaveLength(1));
+  const sourceSession =
+    sourceSessionReady === undefined
+      ? spy.sessions.at(0)
+      : await sourceSessionReady;
+  const sourceWorker = spy.workers.at(0);
+  assertTestFixture(sourceWorker, "expected the outgoing computer worker");
   assertPoolTaskLanes(sourceSession, "expected outgoing task lanes");
+  const sourceInstalled = signalDriven
+    ? waitForRegistryState(registry, () => registry.peek(epicId) !== null)
+    : undefined;
   act(() => {
     sourceSession.status.onConnectionStatus("open", null, null, null);
     sourceSession.state.onConnectionStatus("open", null, null, null);
@@ -1973,96 +2229,65 @@ async function openDirtyComputerBodyRig(
       }),
     );
   });
-  await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
+  if (sourceInstalled === undefined)
+    await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
+  else await waitForWorkerOutcome(sourceInstalled, sourceWorker);
   const sourceHandle = registry.peek(epicId);
   assertTestFixture(sourceHandle, "expected the outgoing computer handle");
   expect(sourceHandle.hostId).toBe("host-a");
   const releaseBody = sourceHandle.store
     .getState()
     .acquireArtifactBodyLease(artifactId);
-  let sourceBodyReleased = false;
-  const releaseSourceBody = (): void => {
-    if (sourceBodyReleased) return;
-    sourceBodyReleased = true;
-    releaseBody();
-  };
-  const unmountBody =
-    options.mountedSourceHold === false
-      ? undefined
-      : sourceHandle.observeMountedBody?.(artifactId);
-  if (
-    options.mountedSourceHold !== false &&
-    options.recordMountedSourceEditor !== false
-  ) {
-    assertTestFixture(unmountBody, "expected the outgoing mounted body");
-  }
+  const releaseSourceBody = releaseDirtyComputerSourceBody(releaseBody);
+  const unmountBody = observeDirtyComputerSourceBody(
+    options,
+    sourceHandle,
+    artifactId,
+  );
   onTestFinished(() => {
     unmountBody?.();
     releaseSourceBody();
   });
-  await waitFor(() => expect(sourceSession.bodyLanes).toHaveLength(1));
-  const sourceLane = sourceSession.bodyLanes.at(0);
-  assertTestFixture(sourceLane, "expected the outgoing computer body lane");
-  let sourceSeed: Y.Doc;
-  if (options.sourceSeed !== undefined) {
-    sourceSeed = options.sourceSeed(artifactId, sourceClientId);
-  } else if (options.sourceTextRuns === undefined) {
-    sourceSeed = publishedBodyDoc(
-      artifactId,
-      sourceClientId,
-      options.sourceBody ?? "plain",
-    );
-  } else {
-    sourceSeed = paragraphBodyDocWithTextRuns(
-      artifactId,
-      options.sourceTextRuns,
-      sourceClientId,
-    );
-  }
-  onTestFinished(() => sourceSeed.destroy());
-  deliverArtifactDoc(sourceLane, sourceEpoch, sourceGuid, sourceSeed);
-  const sourceWorker = spy.workers.at(0);
-  assertTestFixture(sourceWorker, "expected the outgoing computer worker");
-  await act(async () => {
-    await sourceWorker.flush();
+  const sourceLane = await waitForDirtyComputerSourceLane({
+    signalDriven,
+    spy,
+    sourceSession,
+    sourceWorker,
+    artifactId,
+    sourceEpoch,
   });
-  await waitFor(() =>
-    expect(
-      sourceHandle.store.getState().getArtifactBodyAvailability(artifactId),
-    ).toBe("ready"),
+  const sourceSeed = dirtyComputerSourceSeed(
+    options,
+    artifactId,
+    sourceClientId,
   );
+  onTestFinished(() => sourceSeed.destroy());
+  await deliverDirtyComputerSourceSeed({
+    signalDriven,
+    sourceHandle,
+    sourceWorker,
+    sourceLane,
+    sourceEpoch,
+    sourceGuid,
+    sourceSeed,
+    artifactId,
+  });
   const sourceFragment = sourceHandle.store
     .getState()
     .getArtifactFragment(artifactId);
   assertTestFixture(sourceFragment, "expected the outgoing computer body");
-  if (
-    options.mountedSourceHold !== false &&
-    options.recordMountedSourceEditor !== false
-  ) {
-    const sourceHandoff = registerRecordingBodyEditorHandoff(
-      sourceHandle,
-      artifactId,
-      () => true,
-    );
-    onTestFinished(() => sourceHandoff.unregister());
-  }
-  if (sourceEdit !== null) {
-    appendArtifactParagraph(sourceFragment, sourceEdit);
-    await act(async () => {
-      await sourceWorker.flush();
-    });
-    await waitFor(() => expect(sourceLane.updates).toHaveLength(1));
-    expect(registry.hasUnsyncedEdits(epicId)).toBe(true);
-    expect(
-      registry.getUnsyncedEdits().filter((row) => row.epicId === epicId),
-    ).toHaveLength(1);
-  } else {
-    expect(sourceLane.updates).toHaveLength(0);
-    expect(registry.hasUnsyncedEdits(epicId)).toBe(false);
-    expect(
-      registry.getUnsyncedEdits().filter((row) => row.epicId === epicId),
-    ).toHaveLength(0);
-  }
+  registerDirtyComputerSourceHandoff(options, sourceHandle, artifactId);
+  await recordDirtyComputerSourceEdit({
+    sourceEdit,
+    signalDriven,
+    sourceFragment,
+    sourceWorker,
+    sourceLane,
+    spy,
+    registry,
+    epicId,
+    artifactId,
+  });
   return {
     epicId,
     artifactId,
@@ -2478,11 +2703,28 @@ interface PoolCarrySuccessorTaskRig {
 async function openPoolCarrySuccessorTask(
   rig: DirtyComputerBodyRig,
   authorityEpoch: string,
+  signalDriven: boolean,
 ): Promise<PoolCarrySuccessorTaskRig> {
+  const sessionReady = signalDriven ? rig.spy.waitForSession(1) : undefined;
   setTestEffectiveHost(POOL_HOST_ID, true);
-  await waitFor(() => expect(rig.spy.sessions).toHaveLength(2));
-  const session = rig.spy.sessions.at(1);
+  if (!signalDriven)
+    await waitFor(() => expect(rig.spy.sessions).toHaveLength(2));
+  let session: CapturedPoolTaskSession | undefined;
+  if (sessionReady === undefined) session = rig.spy.sessions.at(1);
+  else {
+    const outgoingWorker = rig.spy.workers.at(0);
+    assertTestFixture(outgoingWorker, "expected the outgoing runtime worker");
+    session = await waitForWorkerOutcome(sessionReady, outgoingWorker);
+  }
   assertPoolTaskLanes(session, "expected the pool successor task lanes");
+  const installed = signalDriven
+    ? waitForRegistryState(
+        rig.registry,
+        () =>
+          rig.registry.peek(rig.epicId) !== null &&
+          rig.registry.peek(rig.epicId) !== rig.sourceHandle,
+      )
+    : undefined;
   act(() => {
     session.status.onConnectionStatus("open", null, null, null);
     session.state.onConnectionStatus("open", null, null, null);
@@ -2498,16 +2740,18 @@ async function openPoolCarrySuccessorTask(
       }),
     );
   });
-  await waitFor(() => {
-    const current = rig.registry.peek(rig.epicId);
-    expect(current).not.toBeNull();
-    expect(current).not.toBe(rig.sourceHandle);
-  });
+  const worker = rig.spy.workers.at(1);
+  assertTestFixture(worker, "expected the successor runtime worker");
+  if (installed === undefined)
+    await waitFor(() => {
+      const current = rig.registry.peek(rig.epicId);
+      expect(current).not.toBeNull();
+      expect(current).not.toBe(rig.sourceHandle);
+    });
+  else await waitForWorkerOutcome(installed, worker);
   const handle = rig.registry.peek(rig.epicId);
   assertTestFixture(handle, "expected the pool successor handle");
   expect(handle.hostId).toBe(POOL_HOST_ID);
-  const worker = rig.spy.workers.at(1);
-  assertTestFixture(worker, "expected the successor runtime worker");
   return { session, handle, worker };
 }
 
@@ -2557,8 +2801,22 @@ async function openFreshCarrySuccessorTask(
   onTestFinished(
     handle.store.getState().acquireArtifactBodyLease(rig.artifactId),
   );
-  await waitFor(() => expect(session.bodyLanes).toHaveLength(1));
-  const firstLane = session.bodyLanes.at(0);
+  await waitFor(() => {
+    const lane = session.bodyLanes.find(
+      (candidate) =>
+        candidate.artifactId === rig.artifactId &&
+        candidate.authorityEpoch === authorityEpoch &&
+        !candidate.closed,
+    );
+    if (lane === undefined)
+      throw new Error("expected the first successor body lane");
+  });
+  const firstLane = session.bodyLanes.find(
+    (candidate) =>
+      candidate.artifactId === rig.artifactId &&
+      candidate.authorityEpoch === authorityEpoch &&
+      !candidate.closed,
+  );
   assertTestFixture(firstLane, "expected the fresh body lane");
   return { session, handle, worker, firstLane };
 }
@@ -2571,7 +2829,26 @@ async function openPoolCarrySuccessor(
   // takes its body lease again on the new handle (`useEpicArtifactBodyLease`
   // is keyed on the handle). The held body demands it too, so the lane opens
   // either way.
-  return openPoolCarrySuccessorWithDemand(rig, authorityEpoch, true, undefined);
+  return openPoolCarrySuccessorWithDemandMode({
+    rig,
+    authorityEpoch,
+    ensureBodyDemand: true,
+    diagnosticEvent: undefined,
+    signalDriven: false,
+  });
+}
+
+async function openPoolCarrySuccessorSignalDriven(
+  rig: DirtyComputerBodyRig,
+  authorityEpoch: string,
+): Promise<PoolCarrySuccessorRig> {
+  return openPoolCarrySuccessorWithDemandMode({
+    rig,
+    authorityEpoch,
+    ensureBodyDemand: true,
+    diagnosticEvent: undefined,
+    signalDriven: true,
+  });
 }
 
 /**
@@ -2604,9 +2881,37 @@ async function openPoolCarrySuccessorWithDemand(
   ensureBodyDemand: boolean,
   diagnosticEvent: string | undefined,
 ): Promise<PoolCarrySuccessorRig> {
+  return openPoolCarrySuccessorWithDemandMode({
+    rig,
+    authorityEpoch,
+    ensureBodyDemand,
+    diagnosticEvent,
+    signalDriven: false,
+  });
+}
+
+interface PoolCarrySuccessorModeOptions {
+  readonly rig: DirtyComputerBodyRig;
+  readonly authorityEpoch: string;
+  readonly ensureBodyDemand: boolean;
+  readonly diagnosticEvent: string | undefined;
+  readonly signalDriven: boolean;
+}
+
+async function openPoolCarrySuccessorWithDemandMode(
+  options: PoolCarrySuccessorModeOptions,
+): Promise<PoolCarrySuccessorRig> {
+  const {
+    rig,
+    authorityEpoch,
+    ensureBodyDemand,
+    diagnosticEvent,
+    signalDriven,
+  } = options;
   const { session, handle, worker } = await openPoolCarrySuccessorTask(
     rig,
     authorityEpoch,
+    signalDriven,
   );
   if (ensureBodyDemand) {
     const releaseBody = handle.store
@@ -2614,27 +2919,38 @@ async function openPoolCarrySuccessorWithDemand(
       .acquireArtifactBodyLease(rig.artifactId);
     onTestFinished(releaseBody);
   }
-  await waitFor(() => {
-    const lane = session.bodyLanes.find(
+  let firstLane: CapturedPoolBodyLane | undefined;
+  if (signalDriven)
+    firstLane = await waitForWorkerOutcome(
+      rig.spy.waitForBodyLane(
+        1,
+        rig.artifactId,
+        (lane) => lane.authorityEpoch === authorityEpoch && !lane.closed,
+      ),
+      worker,
+    );
+  else {
+    await waitFor(() => {
+      const lane = session.bodyLanes.find(
+        (candidate) =>
+          candidate.artifactId === rig.artifactId &&
+          candidate.authorityEpoch === authorityEpoch &&
+          !candidate.closed,
+      );
+      if (lane === undefined)
+        throw new Error(
+          diagnosticEvent === undefined
+            ? "expected the first successor body lane"
+            : `[progress witness] ${diagnosticEvent} invariant=current eligible successor has no exact live body lane`,
+        );
+    });
+    firstLane = session.bodyLanes.find(
       (candidate) =>
         candidate.artifactId === rig.artifactId &&
         candidate.authorityEpoch === authorityEpoch &&
         !candidate.closed,
     );
-    if (lane === undefined) {
-      throw new Error(
-        diagnosticEvent === undefined
-          ? "expected the first successor body lane"
-          : `[progress witness] ${diagnosticEvent} invariant=current eligible successor has no exact live body lane`,
-      );
-    }
-  });
-  const firstLane = session.bodyLanes.find(
-    (candidate) =>
-      candidate.artifactId === rig.artifactId &&
-      candidate.authorityEpoch === authorityEpoch &&
-      !candidate.closed,
-  );
+  }
   assertTestFixture(
     firstLane,
     diagnosticEvent === undefined
@@ -17125,7 +17441,11 @@ describe("EpicSessionController: session lifecycle with no surface mounted", () 
       };
       await refuseSourceUpdateAfterProofWithdrawal(heldUpdate);
 
-      const successorTask = await openPoolCarrySuccessorTask(rig, poolEpoch);
+      const successorTask = await openPoolCarrySuccessorTask(
+        rig,
+        poolEpoch,
+        false,
+      );
       const successorWorker = rig.spy.workers.at(1);
       assertTestFixture(successorWorker, "expected the real successor worker");
       assertOwedOwner(
@@ -20459,6 +20779,21 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     });
   }
 
+  function waitForRegistryState(
+    registry: OpenEpicSessionRegistry,
+    predicate: () => boolean,
+  ): Promise<void> {
+    if (predicate()) return Promise.resolve();
+    return new Promise((resolve) => {
+      let unsubscribe = (): void => undefined;
+      unsubscribe = registry.subscribe(() => {
+        if (!predicate()) return;
+        unsubscribe();
+        resolve();
+      });
+    });
+  }
+
   async function prepareRestartWithHeldChatRead(
     epicId: string,
     elapsedBeforeCandidateReady: number,
@@ -20578,31 +20913,33 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     const spy = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
     setTestEffectiveHost("host-a", true);
     openTestEpicTab(tabId, epicId, "Return task");
+    const computerSessionReady = spy.waitForSession(0);
     controller.attachSurface(epicId, tabId);
-    await waitFor(() => expect(spy.sessions).toHaveLength(1));
-    const computerSession = spy.sessions.at(0);
-    assertTestFixture(computerSession, "expected the computer session");
+    const computerSession = await computerSessionReady;
+    const computerInstalled = waitForRegistryState(
+      registry,
+      () => registry.peek(epicId) !== null,
+    );
     openLanes(computerSession, "return-computer-epoch");
     deliverTaskSnapshot(
       computerSession,
       "return-computer-epoch",
       "Return task",
     );
-    await waitFor(() => expect(registry.peek(epicId)).not.toBeNull());
+    await computerInstalled;
     const computerHandle = registry.peek(epicId);
     assertTestFixture(computerHandle, "expected the computer handle");
 
+    const poolSessionReady = spy.waitForSession(1);
     setTestEffectiveHost(POOL_HOST_ID, true);
-    await waitFor(() => expect(spy.sessions).toHaveLength(2));
-    const poolSession = spy.sessions.at(1);
-    assertTestFixture(poolSession, "expected the pool session");
+    const poolSession = await poolSessionReady;
+    const poolInstalled = waitForRegistryState(registry, () => {
+      const current = registry.peek(epicId);
+      return current !== null && current !== computerHandle;
+    });
     openLanes(poolSession, "return-pool-epoch");
     deliverTaskSnapshot(poolSession, "return-pool-epoch", "Pool task");
-    await waitFor(() => {
-      const current = registry.peek(epicId);
-      expect(current).not.toBeNull();
-      expect(current).not.toBe(computerHandle);
-    });
+    await poolInstalled;
     const poolHandle = registry.peek(epicId);
     assertTestFixture(poolHandle, "expected the pool handle");
     expect(controller.readTabSnapshot(epicId, tabId).sessionHostId).toBe(
@@ -20611,47 +20948,19 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     return { controller, registry, spy, poolHandle, poolSession };
   }
 
-  it("ends on the computer with no Retry press when its snapshot comes 20 s after the return starts", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const EPIC_ID = "epic-return-late-snapshot";
-    const TAB_ID = "tab-return-late-snapshot";
-    const { controller, registry, spy, poolHandle } = await openPoolServedTask(
-      EPIC_ID,
-      TAB_ID,
-    );
-    const read = () => controller.readTabSnapshot(EPIC_ID, TAB_ID);
-
-    setTestEffectiveHost("host-a", true);
-    await waitFor(() => expect(spy.sessions).toHaveLength(3));
-    const candidate = spy.sessions.at(2);
-    assertTestFixture(candidate, "expected the returning computer candidate");
-    openLanes(candidate, "return-late-epoch");
-    expect(read().presentation).toMatchObject({
-      kind: "ready",
-      targetHostId: POOL_HOST_ID,
+  function installLocalAutomaticReturnTarget(hostId: string): void {
+    const client = createTestHostClient({
+      hostId,
+      taskCalls: [],
+      writeCalls: [],
+      writeHandlers: successfulPoolWriteHandlers,
     });
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
+    installTestEpicSessionEnvironment({
+      ...defaultTestEpicSessionEnvironment(),
+      resolveHostClient: (candidateHostId) =>
+        candidateHostId === hostId ? client : null,
     });
-    expect(read().presentation).toMatchObject({
-      kind: "ready",
-      targetHostId: POOL_HOST_ID,
-    });
-    expect(registry.peek(EPIC_ID)).toBe(poolHandle);
-    expect(spy.sessions).toHaveLength(3);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_000);
-    });
-    expect(read().presentation.kind).not.toBe("failed");
-    expect(read().presentation.kind).toBe("ready");
-
-    deliverTaskSnapshot(candidate, "return-late-epoch", "Return task");
-    await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBe(poolHandle));
-    expect(read().sessionHostId).toBe("host-a");
-    expect(read().presentation.kind).toBe("ready");
-  });
+  }
 
   it("does not strand a same-computer restart when its ready candidate reconnects during the pending-chat read", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -20927,8 +21236,8 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     expect(spy.sessions).toHaveLength(2);
   });
 
-  it("moves to the computer the moment its relay session becomes ready after being down for the whole deadline", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+  it("keeps the remote candidate while its relay is down, then retries when the relay recovers", async () => {
+    vi.useFakeTimers();
     const EPIC_ID = "epic-return-relay-down";
     const TAB_ID = "tab-return-relay-down";
     const { controller, registry, spy, poolHandle } = await openPoolServedTask(
@@ -20939,11 +21248,12 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     const readiness = { ready: false, listeners: new Set<() => void>() };
     remoteReadiness.override = readiness;
 
+    const stalledReady = spy.waitForSession(2);
     setTestEffectiveHost("host-a", true);
-    await waitFor(() => expect(spy.sessions).toHaveLength(3));
-    const stalled = spy.sessions.at(2);
+    const stalled = await stalledReady;
     assertPoolTaskLanes(stalled, "expected the stalled candidate lanes");
-    // The relay session is down: the candidate's lanes never open.
+    // The remote relay stays down: the candidate's lanes never open and the
+    // ordinary deadline does not replace it while it remains unavailable.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
     });
@@ -20954,18 +21264,16 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     expect(registry.peek(EPIC_ID)).toBe(poolHandle);
     expect(readiness.listeners.size).toBeGreaterThan(0);
     expect(spy.sessions).toHaveLength(3);
+    expect(stalled.statusClosed).toBe(false);
 
-    // The relay session comes back: the push, not a ladder step, restarts it.
-    readiness.ready = true;
-    act(() => {
+    const freshReady = spy.waitForSession(3);
+    await act(async () => {
+      readiness.ready = true;
       for (const listener of [...readiness.listeners]) listener();
+      await vi.advanceTimersByTimeAsync(0);
     });
-    await waitFor(() => expect(spy.sessions).toHaveLength(4), {
-      timeout: 500,
-    });
-    const fresh = spy.sessions.at(3);
-    assertTestFixture(fresh, "expected the restarted candidate");
-    expect(fresh).not.toBe(stalled);
+    const fresh = await freshReady;
+    expect(spy.sessions).toHaveLength(4);
     expect(read().presentation).toMatchObject({
       kind: "ready",
       targetHostId: POOL_HOST_ID,
@@ -20975,8 +21283,12 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       kind: "ready",
       targetHostId: POOL_HOST_ID,
     });
+    const returned = waitForRegistryState(
+      registry,
+      () => registry.peek(EPIC_ID) !== poolHandle,
+    );
     deliverTaskSnapshot(fresh, "return-relay-epoch", "Return task");
-    await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBe(poolHandle));
+    await returned;
     expect(read().sessionHostId).toBe("host-a");
   });
 
@@ -21257,13 +21569,11 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     act(() => {
       for (const listener of [...readiness.listeners]) listener();
     });
-    // Before the deadline the recovery is only remembered.
     expect(spy.sessions).toHaveLength(3);
     expect(read().presentation).toMatchObject({
       kind: "ready",
       targetHostId: POOL_HOST_ID,
     });
-
     await act(async () => {
       await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS - 10_000);
     });
@@ -21286,10 +21596,11 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     expect(read().sessionHostId).toBe("host-a");
   });
 
-  it("never presents establishing or failed from the start of an automatic return until the computer installs", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+  it("never presents establishing or failed while a no-snapshot candidate is retried", async () => {
+    vi.useFakeTimers();
     const EPIC_ID = "epic-return-never-inert";
     const TAB_ID = "tab-return-never-inert";
+    installLocalAutomaticReturnTarget("host-a");
     const { controller, registry, spy, poolHandle } = await openPoolServedTask(
       EPIC_ID,
       TAB_ID,
@@ -21305,21 +21616,33 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     const unsubscribe = controller.subscribe(record);
     onTestFinished(unsubscribe);
 
+    const candidateReady = spy.waitForSession(2);
     setTestEffectiveHost("host-a", true);
     record();
-    await waitFor(() => expect(spy.sessions).toHaveLength(3));
-    const candidate = spy.sessions.at(2);
-    assertTestFixture(candidate, "expected the returning candidate");
+    const candidate = await candidateReady;
     record();
     openLanes(candidate, "return-never-inert-epoch");
     record();
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS + 5_000);
+      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
     });
     record();
-    deliverTaskSnapshot(candidate, "return-never-inert-epoch", "Return task");
-    await waitFor(() => expect(registry.peek(EPIC_ID)).not.toBe(poolHandle));
+    expect(candidate.statusClosed).toBe(true);
+    expect(spy.sessions).toHaveLength(4);
+    const retry = spy.sessions.at(3);
+    assertTestFixture(retry, "expected the replacement candidate");
+    const returned = waitForRegistryState(
+      registry,
+      () => registry.peek(EPIC_ID) !== poolHandle,
+    );
+    openLanes(retry, "return-never-inert-retry-epoch");
+    deliverTaskSnapshot(retry, "return-never-inert-retry-epoch", "Return task");
+    await returned;
+    const returnedHandle = registry.peek(EPIC_ID);
+    assertTestFixture(returnedHandle, "expected the returned computer handle");
     record();
+    deliverTaskSnapshot(candidate, "return-never-inert-epoch", "Late task");
+    expect(registry.peek(EPIC_ID)).toBe(returnedHandle);
     expect(controller.readTabSnapshot(EPIC_ID, TAB_ID).sessionHostId).toBe(
       "host-a",
     );
@@ -21610,8 +21933,9 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       await openPoolServedTask(EPIC_ID, TAB_ID);
     const read = () => controller.readTabSnapshot(EPIC_ID, TAB_ID);
 
+    const stalledReady = spy.waitForSession(2);
     setTestEffectiveHost("host-a", true);
-    await waitFor(() => expect(spy.sessions).toHaveLength(3));
+    await stalledReady;
     expect(read().presentation).toMatchObject({
       kind: "ready",
       targetHostId: POOL_HOST_ID,
@@ -21695,8 +22019,8 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     }
   });
 
-  it("does not restart a held return when the relay flapped back down before the deadline", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+  it("keeps a pre-deadline remote relay edge through a flap and retries on a later ready edge", async () => {
+    vi.useFakeTimers();
     const EPIC_ID = "epic-return-relay-flap";
     const TAB_ID = "tab-return-relay-flap";
     const { controller, registry, spy, poolHandle } = await openPoolServedTask(
@@ -21708,25 +22032,44 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     remoteReadiness.override = readiness;
     const fire = (ready: boolean): void => {
       readiness.ready = ready;
-      act(() => {
-        for (const listener of [...readiness.listeners]) listener();
-      });
+      for (const listener of [...readiness.listeners]) listener();
     };
 
+    const stalledReady = spy.waitForSession(2);
     setTestEffectiveHost("host-a", true);
-    await waitFor(() => expect(spy.sessions).toHaveLength(3));
+    await stalledReady;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
-    fire(true);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_000);
-    });
-    fire(false);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS - 10_000);
+      fire(true);
+      await vi.advanceTimersByTimeAsync(0);
     });
     expect(spy.sessions).toHaveLength(3);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    await act(async () => {
+      fire(false);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(spy.sessions).toHaveLength(3);
+    expect(read().presentation).toMatchObject({
+      kind: "ready",
+      targetHostId: POOL_HOST_ID,
+    });
+    expect(registry.peek(EPIC_ID)).toBe(poolHandle);
+
+    const nextReady = spy.waitForSession(3);
+    await act(async () => {
+      fire(true);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await nextReady;
+    expect(spy.sessions).toHaveLength(4);
     expect(read().presentation).toMatchObject({
       kind: "ready",
       targetHostId: POOL_HOST_ID,
@@ -21735,8 +22078,9 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
   });
 
   it("carries a word typed in the pool-served window after the deadline into the computer body exactly once", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const rig = await openDirtyComputerBodyRig({
+    vi.useFakeTimers();
+    installLocalAutomaticReturnTarget("host-b");
+    const rig = await openDirtyComputerBodyRigSignalDriven({
       epicId: "epic-return-typed-word",
       tabId: "tab-return-typed-word",
       artifactId: "spec-return-typed-word",
@@ -21746,7 +22090,10 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       sourceEdit: null,
     });
     const controller = getEpicSessionController();
-    const pool = await openPoolCarrySuccessor(rig, "typed-pool-epoch");
+    const pool = await openPoolCarrySuccessorSignalDriven(
+      rig,
+      "typed-pool-epoch",
+    );
     const releasePoolBody = pool.handle.store
       .getState()
       .acquireArtifactBodyLease(rig.artifactId);
@@ -21759,24 +22106,31 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       "typed-pool-guid",
       poolSeed,
     );
-    await pool.worker.flush();
-    await waitFor(() =>
-      expect(
-        pool.handle.store
-          .getState()
-          .getArtifactBodyAvailability(rig.artifactId),
-      ).toBe("ready"),
+    await waitForWorkerOutcome(
+      waitForStoreState(
+        pool.handle,
+        () =>
+          pool.handle.store
+            .getState()
+            .getArtifactBodyAvailability(rig.artifactId) === "ready",
+      ),
+      pool.worker,
     );
 
+    const candidateReady = rig.spy.waitForSession(2);
     setTestEffectiveHost("host-b", true);
-    await waitFor(() => expect(rig.spy.sessions).toHaveLength(3));
-    const candidate = rig.spy.sessions.at(2);
+    const candidate = await waitForWorkerOutcome(candidateReady, pool.worker);
     assertTestFixture(candidate, "expected the returning candidate");
     openLanes(candidate, "typed-computer-epoch");
     assertPoolTaskLanes(candidate, "expected the candidate task lanes");
+    const replacementReady = rig.spy.waitForSession(3);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
     });
+    expect(candidate.statusClosed).toBe(true);
+    const replacement = await replacementReady;
+    assertPoolTaskLanes(replacement, "expected replacement task lanes");
+    openLanes(replacement, "typed-computer-retry-epoch");
     expect(
       controller.readTabSnapshot(rig.epicId, "tab-return-typed-word")
         .presentation,
@@ -21788,8 +22142,10 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       .getArtifactFragment(rig.artifactId);
     assertTestFixture(poolFragment, "expected the pool body");
     appendArtifactParagraph(poolFragment, "typed after deadline");
-    await pool.worker.flush();
-    await waitFor(() => expect(pool.firstLane.updates).toHaveLength(1));
+    await waitForWorkerOutcome(
+      rig.spy.waitForBodyUpdates(1, rig.artifactId, 1),
+      pool.worker,
+    );
     expect(rig.registry.hasUnsyncedEdits(rig.epicId)).toBe(true);
     expect(
       artifactParagraphTexts(poolFragment).filter(
@@ -21797,10 +22153,14 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       ),
     ).toHaveLength(1);
 
+    const moved = waitForRegistryState(
+      rig.registry,
+      () => rig.registry.peek(rig.epicId) !== pool.handle,
+    );
     act(() => {
-      candidate.state.onSnapshot(
+      replacement.state.onSnapshot(
         poolStateSnapshotWithArtifact({
-          authorityEpoch: "typed-computer-epoch",
+          authorityEpoch: "typed-computer-retry-epoch",
           title: "Body carry race successor",
           artifactId: rig.artifactId,
           artifactKind: undefined,
@@ -21809,11 +22169,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
         }),
       );
     });
-    await waitFor(() => {
-      const current = rig.registry.peek(rig.epicId);
-      expect(current).not.toBeNull();
-      expect(current).not.toBe(pool.handle);
-    });
+    await moved;
     const computerHandle = rig.registry.peek(rig.epicId);
     assertTestFixture(computerHandle, "expected the computer handle");
     expect(computerHandle.hostId).toBe("host-b");
@@ -21821,23 +22177,22 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       .getState()
       .acquireArtifactBodyLease(rig.artifactId);
     onTestFinished(releaseComputerBody);
-    await waitFor(() =>
-      expect(
-        candidate.bodyLanes.some(
-          (lane) =>
-            lane.artifactId === rig.artifactId &&
-            lane.authorityEpoch === "typed-computer-epoch" &&
-            !lane.closed,
-        ),
-      ).toBe(true),
-    );
-    const computerLane = candidate.bodyLanes.find(
+    const computerLane = await rig.spy.waitForBodyLane(
+      3,
+      rig.artifactId,
       (lane) =>
-        lane.artifactId === rig.artifactId &&
-        lane.authorityEpoch === "typed-computer-epoch" &&
-        !lane.closed,
+        lane.authorityEpoch === "typed-computer-retry-epoch" && !lane.closed,
     );
-    assertTestFixture(computerLane, "expected the computer body lane");
+    const computerBodyReady = waitForStoreState(computerHandle, () => {
+      const fragment = computerHandle.store
+        .getState()
+        .getArtifactFragment(rig.artifactId);
+      return (
+        fragment !== null &&
+        artifactParagraphTexts(fragment).join("\u0000") ===
+          "published words\u0000typed after deadline"
+      );
+    });
     const computerSeed = paragraphBodyDoc(
       rig.artifactId,
       "published words",
@@ -21846,25 +22201,13 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     onTestFinished(() => computerSeed.destroy());
     deliverArtifactDoc(
       computerLane,
-      "typed-computer-epoch",
+      "typed-computer-retry-epoch",
       "typed-computer-guid",
       computerSeed,
     );
-    const computerWorker = rig.spy.workers.at(2);
+    const computerWorker = rig.spy.workers.at(3);
     assertTestFixture(computerWorker, "expected the computer worker");
-    await act(async () => {
-      await computerWorker.flush();
-    });
-    await waitFor(() => {
-      const fragment = computerHandle.store
-        .getState()
-        .getArtifactFragment(rig.artifactId);
-      assertTestFixture(fragment, "expected the computer body");
-      expect(artifactParagraphTexts(fragment)).toEqual([
-        "published words",
-        "typed after deadline",
-      ]);
-    });
+    await waitForWorkerOutcome(computerBodyReady, computerWorker);
     const placed = new Y.Doc();
     onTestFinished(() => placed.destroy());
     Y.applyUpdate(placed, Y.encodeStateAsUpdate(computerSeed));
