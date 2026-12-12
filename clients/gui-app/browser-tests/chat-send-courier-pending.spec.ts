@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture } from "./support/fixtures.ts";
 
@@ -54,7 +54,7 @@ test("a message sent while a turn runs reads sent and waiting for the bot once t
   await queueOnHost(page, messageId);
 
   await expect(page.getByText("while it works")).toHaveCount(1);
-  await expect(page.getByText("Sent · waiting for the bot")).toBeVisible();
+  await expect(waitingLine(page, "Sent · waiting for the bot")).toBeVisible();
   await expect(page.getByText("Sending…")).toHaveCount(0);
   await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
 });
@@ -70,13 +70,13 @@ test("a waiting message names its bot, and loses the line when the turn takes it
     "take this next",
   );
   await queueOnHost(page, messageId);
-  const line = page.getByText("Sent · waiting for Deploy bot");
+  const line = waitingLine(page, "Sent · waiting for Deploy bot");
   await expect(line).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("waiting-desktop.png") });
 
   await deliverOnHost(page, messageId);
   await expect(page.getByText("take this next")).toHaveCount(1);
-  await expect(page.getByText(/waiting for/u)).toHaveCount(0);
+  await expect(waitingLine(page, /waiting for/u)).toHaveCount(0);
   await expect(page.getByText(/Sending/u)).toHaveCount(0);
 });
 
@@ -93,7 +93,7 @@ test("at 390 px a long bot name keeps the waiting line to one line", async ({
     "a phone message",
   );
   await queueOnHost(page, messageId);
-  const line = page.getByText(`Sent · waiting for ${name}`);
+  const line = waitingLine(page, `Sent · waiting for ${name}`);
   await expect(line).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("waiting-390.png") });
 
@@ -115,8 +115,13 @@ test("at 390 px a long bot name keeps the waiting line to one line", async ({
   ).toBe(true);
 
   await deliverOnHost(page, messageId);
-  await expect(page.getByText(/waiting for/u)).toHaveCount(0);
+  await expect(waitingLine(page, /waiting for/u)).toHaveCount(0);
 });
+
+/** The line under a bubble, not the row's hidden announcement of it. */
+function waitingLine(page: Page, text: string | RegExp): Locator {
+  return page.getByTestId("courier-bubble-line").getByText(text);
+}
 
 /** Opens a bot's chat mid-turn and sends `text`; returns its message id. */
 async function sendWhileRunning(

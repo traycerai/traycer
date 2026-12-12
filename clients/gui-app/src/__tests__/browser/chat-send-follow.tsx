@@ -56,6 +56,7 @@ import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
 import { ChatDiffTargetContext } from "@/components/chat/chat-diff-target";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { ChatLowerDock } from "@/components/chat/chat-lower-dock";
 import {
   queuedPromptMessageIds,
@@ -90,10 +91,6 @@ import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import { queueWithDrainingPrompts } from "@/stores/chats/chat-send-state";
 import { useRenderedMessages } from "@/stores/chats/rendered-messages";
-import {
-  CourierChatScopeContext,
-  type CourierChatScope,
-} from "@/components/courier/courier-chat-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -916,22 +913,11 @@ useSettingsStore.setState({ uiFontSize: 16 });
 const COURIER = new URLSearchParams(window.location.search).has("courier");
 
 /**
- * `?bot=<name>`: the bot this chat belongs to, as the tile names it for the
- * person's waiting messages ("Sent · waiting for <name>"). Without it the
- * chat has no scope, as before.
+ * `?bot=<name>`: the task holds this chat as a bot with that name, so the
+ * conversation's scope names it for the person's waiting messages ("Sent ·
+ * waiting for <name>"). Without it the task holds no such chat, as before.
  */
 const BOT_NAME = new URLSearchParams(window.location.search).get("bot");
-const COURIER_SCOPE: CourierChatScope | null =
-  BOT_NAME === null
-    ? null
-    : {
-        taskId: EPIC_ID,
-        chatId: CHAT_ID,
-        hostId: HOST_ID,
-        botChatId: CHAT_ID,
-        botName: BOT_NAME,
-        canCreateThread: false,
-      };
 
 /**
  * `?keyboard=<px>`: the installed iOS app's keyboard over a window that keeps
@@ -1030,6 +1016,21 @@ const EPIC_SESSION = openStoreForTest({
   writeCommand: null,
 });
 getOpenEpicRegistry().acquire(EPIC_ID, () => EPIC_SESSION);
+if (BOT_NAME !== null) {
+  EPIC_SESSION.store.setState({
+    chats: {
+      allIds: [CHAT_ID],
+      byId: {
+        [CHAT_ID]: chatProjection(CHAT_ID, {
+          title: BOT_NAME,
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+          chatKind: "bot",
+        }),
+      },
+    },
+  });
+}
 
 const NO_BACKGROUND_STOPS = SAMPLE_NO_PENDING_STOPS;
 const RESTORE: ChatRestoreContextValue = {
@@ -1136,154 +1137,152 @@ export function Fixture(): ReactElement {
   });
   return (
     <CourierSkinContext value={COURIER}>
-      <CourierChatScopeContext value={COURIER_SCOPE}>
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground">
-          <div data-testid="probe-run-state" className="sr-only">
-            {composerStatus ?? "none"}
-          </div>
-          <div className="flex min-h-0 flex-1 flex-col">
-            <ChatSessionMessagesSurface
-              oldHistory={null}
-              snapshotLoaded={state.snapshotLoaded}
-              layoutHandleRef={null}
-              messageInput
-              thinkingTokensSource={handle.store}
-              connectionStatus="open"
-              fatalClose={null}
-              preSnapshotRetries={null}
-              preSnapshotReloadStartedAt={null}
-              onRetry={sampleNoop}
-              preContent={null}
-              restoreContext={RESTORE}
-              node={{ id: CHAT_ID, instanceId: "probe-instance", name: "Chat" }}
-              taskTitle="Chat"
-              epicId={EPIC_ID}
-              viewTabId="view-tab"
-              tabHostId={HOST_ID}
-              workspaceRoots={[]}
-              messages={rendered}
-              activeTurnId={state.activeTurn?.turnId ?? null}
-              transcriptWindow={null}
-              onVisibleOrdinalRangeChange={sampleNoop}
-              onFindReadOrdinalChange={sampleNoop}
-              baselineEpoch={state.transcriptBaselineEpoch}
-              hydrationSequence={state.transcriptHydrationSequence}
-              coldRewrittenMessageIds={EMPTY_SET}
-              backgroundItems={state.backgroundItems}
-              scrollRequest={scroll}
-              onScrollRequestSettled={sampleNoop}
-              surfaceVisible
-              systemOverlayActive={false}
-              getMessageActions={() => null}
-              nextStepActions={{ canSend: false, onSend: () => false }}
-              planActions={{
-                epicId: EPIC_ID,
-                chatId: CHAT_ID,
-                canSend: false,
-                pending: false,
-                onImplement: () => false,
-              }}
-              composerOverlayHeight={dockElement === null ? 0 : dockHeight}
-              subagentDrillIn={drillIn}
-            />
-          </div>
-          <div
-            ref={setDockElement}
-            className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
-            data-chat-lower-surfaces-overlay=""
-          >
-            <TabHostContext.Provider value={HOST_ID}>
-              <ChatDiffTargetContext.Provider value={null}>
-                <ChatDockCompactStripProvider value={chrome.strip}>
-                  <ChatLowerDock
-                    snapshotLoaded={state.snapshotLoaded}
-                    epicId={EPIC_ID}
-                    chatId={CHAT_ID}
-                    viewTabId="view-tab"
-                    selfAgent={null}
-                    activeAgents={[]}
-                    todo={null}
-                    restore={RESTORE}
-                    queue={queue}
-                    folded={chrome.folded}
-                    dockOrder={chrome.dockOrder}
-                    hotspots={chrome.hotspots}
-                    backgroundItems={[]}
-                    runningManagedCommandCount={0}
-                    heldManagedCommandCount={0}
-                    portForwardCount={0}
-                    sandboxes={[]}
-                    sandboxRow={() => null}
-                    backgroundStopPendingTaskIds={NO_BACKGROUND_STOPS}
-                    backgroundStopAllPending={false}
-                    backgroundSessionStopPending={false}
-                    activeTurnStatus={composerStatus}
-                    canAct
-                    queueResumeRequested={false}
-                    queueKeepPausedRequested={false}
-                    readOnly={false}
-                    editingQueueItemId={null}
-                    topSpacing="normal"
-                    scrollRegionMaxHeightClass="max-h-[min(24dvh,12rem)]"
-                    onQueuePause={() => null}
-                    onQueueResume={() => null}
-                    onQueueEdit={sampleNoop}
-                    onQueueCancel={sampleNoop}
-                    onQueueAbortSteer={sampleNoop}
-                    onQueueReorder={sampleNoop}
-                    onQueueSteerNow={sampleNoop}
-                    onBackgroundItemClick={sampleNoop}
-                    onBackgroundItemStop={sampleNoopAction}
-                    onBackgroundItemsStopAll={sampleNoopAction}
-                    onBackgroundSessionStop={sampleNoopAction}
-                  />
-                  <ComposerFocusLayoutContext value={FOCUS_ROW}>
-                    <ChatComposer
-                      taskId={CHAT_ID}
-                      isActive
-                      sendDisabled={false}
-                      sendDisabledHint={null}
-                      mentionRoots={[]}
-                      runWorkingDirectory={null}
-                      fallbackToGlobalMentionRoots={false}
-                      currentEpicId={EPIC_ID}
-                      viewTabId="view-tab"
-                      settingsSeed={SETTINGS}
-                      fallbackSettingsSeed={SETTINGS}
-                      providerFallback={NO_PROVIDER_FALLBACK}
-                      onSubmitMessage={submitFromComposer}
-                      onSideChat={null}
-                      onSettingsChange={null}
-                      activeTurnStatus={composerStatus}
-                      steerCapable={false}
-                      steerProtocolSupported={false}
-                      autoPermissionModeProtocolSupported={null}
-                      ultracodeProtocolSupported={false}
-                      getDraftBlobBridgeSupported={() => false}
-                      getActiveTurnForSteer={() => null}
-                      editingQueueItemId={null}
-                      onCancelQueueEdit={null}
-                      hasPendingApprovals={false}
-                      stopDisabled={false}
-                      onStopTurn={() => {
-                        handle.store.getState().stopTurn();
-                      }}
-                      workspaceControls={null}
-                      workspaceAvailability={{
-                        status: "ready",
-                        disabledHint: null,
-                      }}
-                      topSpacing="normal"
-                      topSlot={null}
-                      restingSandbox={null}
-                    />
-                  </ComposerFocusLayoutContext>
-                </ChatDockCompactStripProvider>
-              </ChatDiffTargetContext.Provider>
-            </TabHostContext.Provider>
-          </div>
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground">
+        <div data-testid="probe-run-state" className="sr-only">
+          {composerStatus ?? "none"}
         </div>
-      </CourierChatScopeContext>
+        <div className="flex min-h-0 flex-1 flex-col">
+          <ChatSessionMessagesSurface
+            oldHistory={null}
+            snapshotLoaded={state.snapshotLoaded}
+            layoutHandleRef={null}
+            messageInput
+            thinkingTokensSource={handle.store}
+            connectionStatus="open"
+            fatalClose={null}
+            preSnapshotRetries={null}
+            preSnapshotReloadStartedAt={null}
+            onRetry={sampleNoop}
+            preContent={null}
+            restoreContext={RESTORE}
+            node={{ id: CHAT_ID, instanceId: "probe-instance", name: "Chat" }}
+            taskTitle="Chat"
+            epicId={EPIC_ID}
+            viewTabId="view-tab"
+            tabHostId={HOST_ID}
+            workspaceRoots={[]}
+            messages={rendered}
+            activeTurnId={state.activeTurn?.turnId ?? null}
+            transcriptWindow={null}
+            onVisibleOrdinalRangeChange={sampleNoop}
+            onFindReadOrdinalChange={sampleNoop}
+            baselineEpoch={state.transcriptBaselineEpoch}
+            hydrationSequence={state.transcriptHydrationSequence}
+            coldRewrittenMessageIds={EMPTY_SET}
+            backgroundItems={state.backgroundItems}
+            scrollRequest={scroll}
+            onScrollRequestSettled={sampleNoop}
+            surfaceVisible
+            systemOverlayActive={false}
+            getMessageActions={() => null}
+            nextStepActions={{ canSend: false, onSend: () => false }}
+            planActions={{
+              epicId: EPIC_ID,
+              chatId: CHAT_ID,
+              canSend: false,
+              pending: false,
+              onImplement: () => false,
+            }}
+            composerOverlayHeight={dockElement === null ? 0 : dockHeight}
+            subagentDrillIn={drillIn}
+          />
+        </div>
+        <div
+          ref={setDockElement}
+          className="pointer-events-none absolute inset-x-0 bottom-0 z-10"
+          data-chat-lower-surfaces-overlay=""
+        >
+          <TabHostContext.Provider value={HOST_ID}>
+            <ChatDiffTargetContext.Provider value={null}>
+              <ChatDockCompactStripProvider value={chrome.strip}>
+                <ChatLowerDock
+                  snapshotLoaded={state.snapshotLoaded}
+                  epicId={EPIC_ID}
+                  chatId={CHAT_ID}
+                  viewTabId="view-tab"
+                  selfAgent={null}
+                  activeAgents={[]}
+                  todo={null}
+                  restore={RESTORE}
+                  queue={queue}
+                  folded={chrome.folded}
+                  dockOrder={chrome.dockOrder}
+                  hotspots={chrome.hotspots}
+                  backgroundItems={[]}
+                  runningManagedCommandCount={0}
+                  heldManagedCommandCount={0}
+                  portForwardCount={0}
+                  sandboxes={[]}
+                  sandboxRow={() => null}
+                  backgroundStopPendingTaskIds={NO_BACKGROUND_STOPS}
+                  backgroundStopAllPending={false}
+                  backgroundSessionStopPending={false}
+                  activeTurnStatus={composerStatus}
+                  canAct
+                  queueResumeRequested={false}
+                  queueKeepPausedRequested={false}
+                  readOnly={false}
+                  editingQueueItemId={null}
+                  topSpacing="normal"
+                  scrollRegionMaxHeightClass="max-h-[min(24dvh,12rem)]"
+                  onQueuePause={() => null}
+                  onQueueResume={() => null}
+                  onQueueEdit={sampleNoop}
+                  onQueueCancel={sampleNoop}
+                  onQueueAbortSteer={sampleNoop}
+                  onQueueReorder={sampleNoop}
+                  onQueueSteerNow={sampleNoop}
+                  onBackgroundItemClick={sampleNoop}
+                  onBackgroundItemStop={sampleNoopAction}
+                  onBackgroundItemsStopAll={sampleNoopAction}
+                  onBackgroundSessionStop={sampleNoopAction}
+                />
+                <ComposerFocusLayoutContext value={FOCUS_ROW}>
+                  <ChatComposer
+                    taskId={CHAT_ID}
+                    isActive
+                    sendDisabled={false}
+                    sendDisabledHint={null}
+                    mentionRoots={[]}
+                    runWorkingDirectory={null}
+                    fallbackToGlobalMentionRoots={false}
+                    currentEpicId={EPIC_ID}
+                    viewTabId="view-tab"
+                    settingsSeed={SETTINGS}
+                    fallbackSettingsSeed={SETTINGS}
+                    providerFallback={NO_PROVIDER_FALLBACK}
+                    onSubmitMessage={submitFromComposer}
+                    onSideChat={null}
+                    onSettingsChange={null}
+                    activeTurnStatus={composerStatus}
+                    steerCapable={false}
+                    steerProtocolSupported={false}
+                    autoPermissionModeProtocolSupported={null}
+                    ultracodeProtocolSupported={false}
+                    getDraftBlobBridgeSupported={() => false}
+                    getActiveTurnForSteer={() => null}
+                    editingQueueItemId={null}
+                    onCancelQueueEdit={null}
+                    hasPendingApprovals={false}
+                    stopDisabled={false}
+                    onStopTurn={() => {
+                      handle.store.getState().stopTurn();
+                    }}
+                    workspaceControls={null}
+                    workspaceAvailability={{
+                      status: "ready",
+                      disabledHint: null,
+                    }}
+                    topSpacing="normal"
+                    topSlot={null}
+                    restingSandbox={null}
+                  />
+                </ComposerFocusLayoutContext>
+              </ChatDockCompactStripProvider>
+            </ChatDiffTargetContext.Provider>
+          </TabHostContext.Provider>
+        </div>
+      </div>
     </CourierSkinContext>
   );
 }
