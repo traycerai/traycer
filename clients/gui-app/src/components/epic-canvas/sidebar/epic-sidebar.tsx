@@ -7,8 +7,12 @@ import { pruneRecoveryTiles } from "@/lib/tab-recovery/history";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import {
+  BotsRailAdd,
   BotsRailBody,
+  BotsRailCount,
+  SkillsRailAdd,
   SkillsRailBody,
+  SkillsRailCount,
   ThreadsRailBody,
 } from "@/components/task-bots/task-panel/task-rail-bodies";
 /**
@@ -538,6 +542,8 @@ export interface LeftPanelHeaderSlotProps extends LeftPanelSlotProps {
 
 export interface LeftPanelDefinition extends LeftPanelMetadataDefinition {
   readonly Body: ComponentType<LeftPanelSlotProps>;
+  /** How many rows the panel lists, drawn right after the header's title. */
+  readonly Count: ComponentType<LeftPanelSlotProps> | null;
   /** The header's add control, which a heading puts right after its title. */
   readonly Add: ComponentType<LeftPanelHeaderSlotProps> | null;
   /** The header's other controls, at its far end. */
@@ -547,7 +553,7 @@ export interface LeftPanelDefinition extends LeftPanelMetadataDefinition {
 
 type LeftPanelSlots = Pick<
   LeftPanelDefinition,
-  "Body" | "Add" | "Actions" | "Subtitle"
+  "Body" | "Count" | "Add" | "Actions" | "Subtitle"
 >;
 
 interface LeftPanelModeSlots {
@@ -559,6 +565,7 @@ const emptyLoadingSlots = (
   Body: ComponentType<LeftPanelSlotProps>,
 ): LeftPanelSlots => ({
   Body,
+  Count: null,
   Add: null,
   Actions: null,
   Subtitle: null,
@@ -566,23 +573,33 @@ const emptyLoadingSlots = (
 
 /**
  * Bots, Threads and Skills draw the task's bots lists, which read what the
- * column computes for them once (`TaskRailBotsContext`). Before the session
- * opens they load like any panel.
+ * column computes for them once (`TaskRailBotsContext`). Their header carries
+ * the list's count and add control, so the list draws no heading of its own.
+ * Before the session opens they load like any panel.
  */
 const botsRailSlots = (
-  Body: ComponentType<LeftPanelSlotProps>,
+  slots: Pick<LeftPanelSlots, "Body" | "Count" | "Add">,
 ): LeftPanelModeSlots => ({
-  live: emptyLoadingSlots(Body),
+  live: { ...slots, Actions: null, Subtitle: null },
   loading: emptyLoadingSlots(GenericLoadingPanelBody),
 });
 
 const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
-  bots: botsRailSlots(BotsRailBody),
-  threads: botsRailSlots(ThreadsRailBody),
-  skills: botsRailSlots(SkillsRailBody),
+  bots: botsRailSlots({
+    Body: BotsRailBody,
+    Count: BotsRailCount,
+    Add: BotsRailAdd,
+  }),
+  threads: botsRailSlots({ Body: ThreadsRailBody, Count: null, Add: null }),
+  skills: botsRailSlots({
+    Body: SkillsRailBody,
+    Count: SkillsRailCount,
+    Add: SkillsRailAdd,
+  }),
   chats: {
     live: {
       Body: ChatsPanelBody,
+      Count: null,
       Add: null,
       Actions: ChatsPanelActions,
       Subtitle: null,
@@ -592,6 +609,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   terminals: {
     live: {
       Body: TerminalsPanelBody,
+      Count: null,
       Add: TerminalsPanelActions,
       Actions: null,
       Subtitle: null,
@@ -601,6 +619,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   browsers: {
     live: {
       Body: BrowsersPanelBody,
+      Count: null,
       Add: BrowsersPanelAdd,
       Actions: BrowsersPanelActions,
       Subtitle: null,
@@ -610,6 +629,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   simulators: {
     live: {
       Body: SimulatorsPanelBody,
+      Count: null,
       Add: SimulatorsPanelActions,
       Actions: null,
       Subtitle: null,
@@ -619,6 +639,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   artifacts: {
     live: {
       Body: ArtifactsPanelBody,
+      Count: null,
       Add: null,
       Actions: ArtifactsPanelActions,
       Subtitle: null,
@@ -628,6 +649,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   "git-diff": {
     live: {
       Body: GitDiffPanelBody,
+      Count: null,
       Add: null,
       Actions: GitDiffPanelActions,
       Subtitle: null,
@@ -637,6 +659,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   "pull-requests": {
     live: {
       Body: PrPanelBody,
+      Count: null,
       Add: null,
       Actions: null,
       Subtitle: null,
@@ -646,6 +669,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   "file-tree": {
     live: {
       Body: FileTreePanelBody,
+      Count: null,
       Add: null,
       Actions: null,
       Subtitle: null,
@@ -655,6 +679,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   sharing: {
     live: {
       Body: SharingPanelBody,
+      Count: null,
       Add: null,
       Actions: null,
       Subtitle: null,
@@ -664,6 +689,7 @@ const PANEL_SLOTS_BY_ID: Readonly<Record<LeftPanelId, LeftPanelModeSlots>> = {
   comments: {
     live: {
       Body: CommentsPanelBody,
+      Count: null,
       Add: null,
       Actions: CommentsPanelActions,
       Subtitle: CommentsPanelSubtitle,

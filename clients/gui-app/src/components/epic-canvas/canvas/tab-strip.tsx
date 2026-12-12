@@ -17,6 +17,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
@@ -29,7 +30,6 @@ import {
   GitPullRequest,
   Lock,
   Maximize2,
-  MessagesSquare,
   MoreHorizontal,
   Plus,
   Smartphone,
@@ -51,19 +51,22 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import {
-  isTaskBotOrThread,
-  useOwningBotChatId,
-} from "@/components/task-bots/chat-rows";
-import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
+  TaskChatMark,
+  TaskChatTabIcon,
+} from "@/components/task-bots/task-chat-mark-icon";
+import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import {
   showTaskPanel,
   useTaskPanelViewReachable,
 } from "@/components/task-bots/task-panel/task-panel-open";
-import { useIsCourierChat } from "@/components/courier/use-courier-chat";
+import { useCourierViewSwitchOffered } from "@/components/courier/use-courier-chat";
 import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
+import {
+  useExistingChatSessionHandle,
+  useTileSessionAddress,
+} from "@/lib/registries/chat-session-registry";
 import {
   setCourierDetailedView,
   useCourierDetailedView,
@@ -71,7 +74,6 @@ import {
 import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useThreadTabTitle } from "./use-thread-tab-title";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -138,7 +140,10 @@ import {
   TabStripContextMenu,
   type TabStripContextMenuProps,
 } from "@/components/epic-canvas/canvas/tab-strip-context-menu";
-import { EpicNodeTabIcon } from "@/components/epic-canvas/epic-node-tab-icon";
+import {
+  EpicNodeTabIcon,
+  StaticEpicNodeIcon,
+} from "@/components/epic-canvas/epic-node-tab-icon";
 import { useHorizontalWheelScroll } from "@/hooks/use-horizontal-wheel-scroll";
 import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
 import { chatIndicatorHostScopes } from "@/lib/notifications/chat-indicator-scopes";
@@ -460,10 +465,14 @@ export function TabStrip(props: TabStripProps) {
   );
 }
 
-/** A chat in front of a strip: its id and the host its tab is bound to. */
+/**
+ * A chat in front of a strip: its id, the host its tab is bound to, and the
+ * tile instance that shows it.
+ */
 interface ActiveChatTile {
   readonly chatId: string;
   readonly hostId: string;
+  readonly instanceId: string;
 }
 
 function activeChatTile(
@@ -472,7 +481,11 @@ function activeChatTile(
 ): ActiveChatTile | null {
   const active = tabs.find((tab) => tab.instanceId === activeTabId);
   if (active === undefined || active.type !== "chat") return null;
-  return { chatId: active.id, hostId: active.hostId };
+  return {
+    chatId: active.id,
+    hostId: active.hostId,
+    instanceId: active.instanceId,
+  };
 }
 
 function TabStripTools(props: {
@@ -610,64 +623,40 @@ function shortenedTitleClass(
 }
 
 /**
- * A tab's icon in the canvas strip: a chat tab's record-stated mark, else what
- * the strip drew before (`LineageChatTabIcon` in a task pane or for a bot's
- * or thread's tile, the tab kind's icon otherwise).
+ * A tab's icon in the canvas strip and wherever a tile is listed by its tab's
+ * icon. A chat tab wears what {@link TaskChatTabIcon} decides: a bot its
+ * mascot, a thread the thread mark, an agent the worker mark over its status;
+ * anything else the tab kind's icon.
  */
 export function TabItemIcon(props: {
-  readonly taskPane: boolean;
   readonly epicId: string;
   readonly tab: EpicCanvasTileRef;
   readonly titleGenerationPending: boolean;
   readonly browserPresentation: BrowserTabPresentation | null;
 }): ReactNode {
-  // A bot's or thread's published copy is still that chat: it carries its
-  // read-only mark in the body, not in place of the bot's face.
   const chat = tileChatIdentity(props.tab);
-  const chatId = chat === null ? null : chat.chatId;
-  // A bot or thread moved into a tile of its own keeps its face there; any
-  // other chat in such a tile, a bot's agent, keeps its status.
-  const botOrThread = useMaybeEpicStore(
-    (state: OpenEpicState) =>
-      !props.taskPane && chatId !== null && isTaskBotOrThread(state, chatId),
-    false,
+  const icon = (
+    <TabIcon
+      epicId={props.epicId}
+      tab={props.tab}
+      titleGenerationPending={props.titleGenerationPending}
+      browserPresentation={props.browserPresentation}
+    />
   );
-  const existing =
-    chatId !== null && (props.taskPane || botOrThread) ? (
-      <LineageChatTabIcon chatId={chatId} />
-    ) : (
-      <TabIcon
-        epicId={props.epicId}
-        tab={props.tab}
-        titleGenerationPending={props.titleGenerationPending}
-        browserPresentation={props.browserPresentation}
-      />
-    );
-  // Any chat tab whose record says thread or bot wears that, wherever the
-  // tab sits and whatever list its chat is in; the rest keep `existing`.
-  return chat === null ? (
-    existing
-  ) : (
-    <TaskChatTabIcon tab={chat} fallback={existing} />
+  if (chat === null) return icon;
+  return (
+    <TaskChatTabIcon
+      tab={chat}
+      worker={
+        <WorkerTabIcon
+          epicId={props.epicId}
+          tab={props.tab}
+          titleGenerationPending={props.titleGenerationPending}
+        />
+      }
+      fallback={icon}
+    />
   );
-}
-
-/**
- * The icon a bot's or thread's chat tab drew before its record could state a
- * kind, for the tabs the stated kind does not decide: the thread mark for a
- * loaded row that names a bot it is a thread of, else its bot's mascot.
- */
-function LineageChatTabIcon(props: { readonly chatId: string }): ReactNode {
-  const owningBotChatId = useOwningBotChatId(props.chatId);
-  if (owningBotChatId !== null && owningBotChatId !== props.chatId) {
-    return (
-      <MessagesSquare
-        className="size-3.5 shrink-0 text-muted-foreground"
-        aria-hidden
-      />
-    );
-  }
-  return <TaskChatTabMascot chatId={props.chatId} />;
 }
 
 function splitActionLabel(splitsDown: boolean, tiles: boolean): string {
@@ -731,19 +720,23 @@ function TaskPaneMoreMenu(props: {
 
 /**
  * Switches the bot's chat or the thread in front between its conversation and
- * Detailed view, as the eye in the chat does; none for any other chat, nor for
- * a new thread nothing has been written in yet. `onSwitched` runs after the
- * switch, for a menu drawn over the chat that should get out of its way.
+ * Detailed view, as the eye in the chat does; none for any other chat, nor
+ * where the eye is not offered (`useCourierViewSwitchOffered`), nor for a new
+ * bot or a new thread nothing has been written in yet. `onSwitched` runs
+ * after the switch, for a menu drawn over the chat that should get out of
+ * its way.
  */
 export function DetailedViewMenuItem(props: {
   readonly chat: ActiveChatTile;
   readonly onSwitched: (() => void) | null;
 }): ReactNode {
   const { chatId } = props.chat;
-  const courierChat = useIsCourierChat(chatId);
+  const offered = useCourierViewSwitchOffered(chatId);
   const detailed = useCourierDetailedView(chatId);
-  const blank = useIsBlankNewThread(props.chat);
-  if (!courierChat || blank) return null;
+  const blankThread = useIsBlankNewThread(props.chat);
+  const emptyBot = useIsEmptyBotChat(props.chat);
+  // Nothing to show yet is a reason not to go in, never one to stay.
+  if (!offered || ((blankThread || emptyBot) && !detailed)) return null;
   return (
     <DropdownMenuItem
       onSelect={() => {
@@ -776,6 +769,42 @@ function useIsBlankNewThread(chat: ActiveChatTile): boolean {
     chatId: chat.chatId,
   });
   return threadHostId !== null && summary !== null && !summary.hasHistory;
+}
+
+const NO_SESSION_SUBSCRIBE = (): (() => void) => () => {};
+
+/**
+ * Whether the chat is a bot's, not a thread, and the session its tile
+ * instance selected has loaded a transcript with no row in it: the rule the
+ * eye draws by. `false` while nothing is loaded, and before the tile has
+ * selected a session: what is not known here is not empty.
+ */
+function useIsEmptyBotChat(chat: ActiveChatTile): boolean {
+  const epicId = useMaybeEpicStore((s) => s.epicId, null);
+  const botChat = useMaybeEpicStore(
+    (s) =>
+      Object.hasOwn(s.chats.byId, chat.chatId) &&
+      s.chats.byId[chat.chatId].threadOf === undefined,
+    false,
+  );
+  const address = useTileSessionAddress(chat.instanceId);
+  const handle = useExistingChatSessionHandle(
+    epicId ?? "",
+    address ?? chat.chatId,
+    botChat && epicId !== null && address !== null ? chat.hostId : null,
+  );
+  return useSyncExternalStore(
+    handle === null ? NO_SESSION_SUBSCRIBE : handle.store.subscribe,
+    () => {
+      if (handle === null) return false;
+      const session = handle.store.getState();
+      return (
+        session.snapshotLoaded &&
+        session.messages.length === 0 &&
+        session.transcriptWindow.rowCount === 0
+      );
+    },
+  );
 }
 
 interface TabItemProps {
@@ -1299,7 +1328,6 @@ function TabItemBody(
               />
             ) : null}
             <TabItemIcon
-              taskPane={taskPane}
               epicId={epicId}
               tab={tab}
               titleGenerationPending={titleGenerationPending}
@@ -1741,6 +1769,68 @@ export function TabIcon(props: {
   readonly titleGenerationPending: boolean;
   readonly browserPresentation: BrowserTabPresentation | null;
 }): ReactNode {
+  return <TabIconBody {...props} chatRestingIcon={undefined} />;
+}
+
+/**
+ * An agent's chat tab icon: the chat's live status as {@link TabIcon} draws
+ * it, with the worker mark in place of the chat glyph while it is at rest.
+ */
+export function WorkerTabIcon(props: {
+  readonly epicId: string;
+  readonly tab: EpicCanvasTileRef;
+  readonly titleGenerationPending: boolean;
+}): ReactNode {
+  return (
+    <TabIconBody
+      epicId={props.epicId}
+      tab={props.tab}
+      titleGenerationPending={props.titleGenerationPending}
+      browserPresentation={null}
+      chatRestingIcon={<WorkerMark className="size-3.5" />}
+    />
+  );
+}
+
+/**
+ * A tile's icon where every chat kind shows its live status (the phone's last
+ * open tile): a working, needs-you or read-only chat shows that, and at rest a
+ * chat wears its mark, a bot its mascot and a thread or an agent its mark;
+ * any other tile its tab's icon.
+ */
+export function TileStatusIcon(props: {
+  readonly epicId: string;
+  readonly tab: EpicCanvasTileRef;
+  readonly titleGenerationPending: boolean;
+}): ReactNode {
+  const chat = tileChatIdentity(props.tab);
+  return (
+    <TabIconBody
+      epicId={props.epicId}
+      tab={props.tab}
+      titleGenerationPending={props.titleGenerationPending}
+      browserPresentation={null}
+      chatRestingIcon={
+        chat === null ? undefined : (
+          <TaskChatMark
+            chat={chat}
+            className="size-3.5"
+            fallback={<StaticEpicNodeIcon type="chat" className="size-3.5" />}
+          />
+        )
+      }
+    />
+  );
+}
+
+function TabIconBody(props: {
+  readonly epicId: string;
+  readonly tab: EpicCanvasTileRef;
+  readonly titleGenerationPending: boolean;
+  readonly browserPresentation: BrowserTabPresentation | null;
+  /** A chat tab's icon at rest; `undefined` is the chat glyph. */
+  readonly chatRestingIcon: ReactNode | undefined;
+}): ReactNode {
   // Unconditional so hook order holds across tab kinds; the placeholder
   // answers "reachable", which keeps every non-chat tab on its normal glyph.
   const boundHostReachability = useHostReachability(
@@ -1798,7 +1888,9 @@ export function TabIcon(props: {
         variant="dots2"
         tone="muted"
       />
-    ) : undefined;
+    ) : (
+      props.chatRestingIcon
+    );
   return (
     <EpicNodeTabIcon
       node={props.tab}

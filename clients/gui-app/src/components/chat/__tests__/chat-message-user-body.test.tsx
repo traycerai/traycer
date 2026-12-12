@@ -30,7 +30,19 @@ import {
   type CourierChatScope,
 } from "@/components/courier/courier-chat-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { CourierThreadContext } from "@/components/courier/courier-thread-context";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
+import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
+import { LayoutOverrideContext } from "@/lib/layout-overrides";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   buildComposerClipboardHtml,
@@ -133,6 +145,8 @@ const openEpicHandleMocks = vi.hoisted(() => {
   return {
     hasAttachmentBytes,
     readAttachmentBytes,
+    /** A real open task's session, which wins over `handle` while set. */
+    warm: null as OpenEpicStoreHandle | null,
     handle: null as {
       store: {
         getState: () => {
@@ -167,12 +181,14 @@ vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => openEpicHandleMocks.handle,
+  useMaybeOpenEpicHandle: () =>
+    openEpicHandleMocks.warm ?? openEpicHandleMocks.handle,
   useOpenEpicHandle: () => {
-    if (openEpicHandleMocks.handle === null) {
+    const handle = openEpicHandleMocks.warm ?? openEpicHandleMocks.handle;
+    if (handle === null) {
       throw new Error("useOpenEpicHandle requires a handle in this test");
     }
-    return openEpicHandleMocks.handle;
+    return handle;
   },
 }));
 
@@ -1572,17 +1588,37 @@ describe("<UserMessageBody /> agent messages", () => {
     });
 
     describe("the sender's picture in the card's header", () => {
+      const WARM_EPIC_ID = "epic-warm-marks";
+      /** The host the resolved sender lives on; a row the task holds for it is on this host too. */
+      const PEER_HOST_ID = "host-2";
+
+      afterEach(() => {
+        openEpicHandleMocks.warm = null;
+        coolAllEpics();
+      });
+
       function senderHeader(): HTMLElement {
         const header = screen.getByText("Received message").parentElement;
         if (header === null) throw new Error("the card has no header");
         return header;
       }
 
-      function resolveSender() {
+      function pictureOf(): HTMLElement {
+        return within(senderHeader()).getByTestId("a2a-peer-picture");
+      }
+
+      /** The sender resolves to a chat of `epicId`; the open task holds `chats`. */
+      function resolveSender(
+        epicId: string,
+        chats: ReadonlyArray<ChatProjection>,
+      ) {
+        warmEpic(WARM_EPIC_ID, chats);
+        openEpicHandleMocks.warm =
+          __getOpenEpicRegistryForTests().peek(WARM_EPIC_ID);
         peerMocks.byId[CROSS_ID] = {
-          epicId: "epic-2",
+          epicId,
           agentId: CROSS_ID,
-          hostId: "host-2",
+          hostId: PEER_HOST_ID,
           title: "Cross Task Sender",
           surface: "gui",
           bot: null,
@@ -1590,15 +1626,63 @@ describe("<UserMessageBody /> agent messages", () => {
         render(<UserMessageBody actions={null} message={crossMessage(null)} />);
       }
 
-      it("is the robot glyph for an agent sender", () => {
-        resolveSender();
+      it("is the robot glyph for a sender the open task does not hold", () => {
+        resolveSender("epic-2", [
+          chatProjection("another-chat", { chatKind: "bot" }),
+        ]);
 
-        const picture = within(senderHeader()).getByTestId("a2a-peer-picture");
-        expect(picture.querySelector("svg.lucide-bot")).not.toBeNull();
+        expect(pictureOf().querySelector("svg.lucide-bot")).not.toBeNull();
+        expect(within(pictureOf()).queryByTestId("worker-mark")).toBeNull();
+      });
+
+      it("is the sender bot's own mascot, not the robot glyph", () => {
+        resolveSender(WARM_EPIC_ID, [
+          chatProjection(CROSS_ID, { chatKind: "bot", hostId: PEER_HOST_ID }),
+        ]);
+
+        expect(
+          within(pictureOf()).getByTestId(`bot-mascot-${CROSS_ID}`),
+        ).toBeTruthy();
+        expect(pictureOf().querySelector("svg.lucide-bot")).toBeNull();
+        expect(
+          screen.getByRole("button", { name: "Cross Task Sender" }),
+        ).toBeTruthy();
+      });
+
+      it("is the robot glyph for a sender whose chat id is held on another host", () => {
+        resolveSender(WARM_EPIC_ID, [
+          chatProjection(CROSS_ID, { chatKind: "bot", hostId: "host-other" }),
+        ]);
+
+        expect(pictureOf().querySelector("svg.lucide-bot")).not.toBeNull();
+        expect(
+          within(pictureOf()).queryByTestId(`bot-mascot-${CROSS_ID}`),
+        ).toBeNull();
+      });
+
+      it("is the worker mark for a worker sender", () => {
+        resolveSender(WARM_EPIC_ID, [
+          chatProjection(CROSS_ID, { chatKind: "agent", hostId: PEER_HOST_ID }),
+        ]);
+
+        expect(within(pictureOf()).getByTestId("worker-mark")).toBeTruthy();
+        expect(pictureOf().querySelector("svg.lucide-bot")).toBeNull();
+      });
+
+      it("is the thread mark for a thread sender", () => {
+        resolveSender(WARM_EPIC_ID, [
+          chatProjection(CROSS_ID, {
+            chatKind: "thread",
+            hostId: PEER_HOST_ID,
+          }),
+        ]);
+
+        expect(within(pictureOf()).getByTestId("thread-mark")).toBeTruthy();
+        expect(pictureOf().querySelector("svg.lucide-bot")).toBeNull();
       });
 
       it("replaces the inbox icon the header carried", () => {
-        resolveSender();
+        resolveSender("epic-2", []);
 
         expect(senderHeader().querySelector("svg.lucide-inbox")).toBeNull();
       });
@@ -3217,6 +3301,191 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     expect(screen.queryByRole("button", { name: "Delete message" })).toBeNull();
   });
 
+  describe("its time in the bubble", () => {
+    const SENT_AT = new Date(2026, 5, 10, 10, 30).getTime();
+    const MARKS: CourierThreadMarks = {
+      dayBefore: new Map(),
+      botBubbleTime: new Map(),
+      personBubbleTime: new Map([
+        ["message-1", { at: SENT_AT, label: courierClockLabel(SENT_AT) }],
+      ]),
+      runEnd: new Set(),
+      cardRunTime: new Map(),
+      unreadFrom: null,
+    };
+
+    function Stamped(props: {
+      readonly bubbles: boolean;
+      readonly hidden: boolean;
+      readonly message: ChatMessageModel;
+    }): ReactNode {
+      return (
+        <LayoutOverrideContext
+          value={
+            props.hidden ? { values: { timestamps: { shown: "hidden" } } } : {}
+          }
+        >
+          <CourierThreadContext value={MARKS}>
+            <Conversation bubbles={props.bubbles}>
+              <UserMessageBody actions={null} message={props.message} />
+            </Conversation>
+          </CourierThreadContext>
+        </LayoutOverrideContext>
+      );
+    }
+
+    it("is a <time> naming the instant, read after the message text", () => {
+      render(
+        <Stamped
+          bubbles
+          hidden={false}
+          message={plainUserMessage("Investigate this failure.")}
+        />,
+      );
+
+      const stamp = screen.getByTestId("courier-bubble-stamp");
+      const time = within(stamp).getByText(courierClockLabel(SENT_AT));
+      expect(time.tagName).toBe("TIME");
+      expect(time.getAttribute("datetime")).toBe(
+        new Date(SENT_AT).toISOString(),
+      );
+      const text = screen.getByText("Investigate this failure.");
+      expect(
+        text.compareDocumentPosition(stamp) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it("is the one time an external message shows in a bot's conversation, while the Detailed view keeps it in the header", () => {
+      const external: ChatMessageModel = {
+        ...plainUserMessage("Message from Slack"),
+        externalMessage: {
+          sender: { displayName: "Ada Lovelace", provider: "slack" },
+          replyable: true,
+          late: true,
+          occurredAt: SENT_AT,
+        },
+      };
+      const { rerender } = render(
+        <Stamped bubbles hidden={false} message={external} />,
+      );
+
+      expect(screen.queryByTestId("chat-message-timestamp")).toBeNull();
+      expect(document.querySelectorAll("time")).toHaveLength(1);
+      expect(
+        within(screen.getByTestId("courier-bubble-stamp")).getByText(
+          courierClockLabel(SENT_AT),
+        ).tagName,
+      ).toBe("TIME");
+
+      rerender(<Stamped bubbles={false} hidden={false} message={external} />);
+      expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+      expect(
+        screen.getByTestId("chat-message-timestamp").getAttribute("datetime"),
+      ).toBe(new Date(SENT_AT).toISOString());
+    });
+
+    it("reads Sending… in that same place, with no <time>, until the host accepts it", () => {
+      const sending = {
+        ...plainUserMessage("Investigate this failure."),
+        statusLabel: "Sending",
+      };
+      const { rerender } = render(
+        <Stamped bubbles hidden={false} message={sending} />,
+      );
+      const stamp = screen.getByTestId("courier-bubble-stamp");
+      expect(stamp.textContent).toBe("Sending…");
+      expect(stamp.querySelector("time")).toBeNull();
+
+      rerender(
+        <Stamped
+          bubbles
+          hidden={false}
+          message={plainUserMessage("Investigate this failure.")}
+        />,
+      );
+      expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
+      expect(stamp.querySelector("time")?.textContent).toBe(
+        courierClockLabel(SENT_AT),
+      );
+    });
+
+    it("keeps the room for its corner the same for a status and for any clock", () => {
+      const roomOf = (message: ChatMessageModel, marks: CourierThreadMarks) => {
+        const { container } = render(
+          <CourierThreadContext value={marks}>
+            <Conversation bubbles>
+              <UserMessageBody actions={null} message={message} />
+            </Conversation>
+          </CourierThreadContext>,
+        );
+        const frame = container.querySelector<HTMLElement>(
+          "[data-courier-stamp-frame]",
+        );
+        cleanup();
+        return frame?.style.getPropertyValue("--courier-stamp");
+      };
+      const marksAt = (at: number): CourierThreadMarks => ({
+        ...MARKS,
+        personBubbleTime: new Map([
+          ["message-1", { at, label: courierClockLabel(at) }],
+        ]),
+      });
+      const text = plainUserMessage("Investigate this failure.");
+
+      const status = roomOf({ ...text, statusLabel: "Sending" }, MARKS);
+      const beforeNoon = roomOf(
+        text,
+        marksAt(new Date(2026, 5, 10, 11, 59).getTime()),
+      );
+      const atNoon = roomOf(
+        text,
+        marksAt(new Date(2026, 5, 10, 12, 0).getTime()),
+      );
+
+      expect(status).toBeTruthy();
+      expect(beforeNoon).toBe(status);
+      expect(atNoon).toBe(status);
+    });
+
+    it("is hidden by the Layout timestamps setting, which keeps Sending…", () => {
+      const { rerender } = render(
+        <Stamped
+          bubbles
+          hidden
+          message={plainUserMessage("Investigate this failure.")}
+        />,
+      );
+      expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+      expect(document.querySelector("time")).toBeNull();
+
+      rerender(
+        <Stamped
+          bubbles
+          hidden
+          message={{
+            ...plainUserMessage("Investigate this failure."),
+            statusLabel: "Sending",
+          }}
+        />,
+      );
+      expect(screen.getByTestId("courier-bubble-stamp").textContent).toBe(
+        "Sending…",
+      );
+    });
+
+    it("is drawn in no stamp in the Detailed view", () => {
+      render(
+        <Stamped
+          bubbles={false}
+          hidden={false}
+          message={plainUserMessage("Investigate this failure.")}
+        />,
+      );
+
+      expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+    });
+  });
+
   it("copies the person's text from the Copy text button, and the status reads Copied once the write lands", async () => {
     const clipboard = installRichClipboardMock();
     try {
@@ -3303,7 +3572,14 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     );
 
     screen.getByText("Sending…");
-    expect(document.querySelector(".opacity-55")).not.toBeNull();
+    // The message is drawn fainter, the status beside it is not.
+    const faded = document.querySelector(".opacity-55");
+    expect(faded?.contains(screen.getByText("Investigate this failure."))).toBe(
+      true,
+    );
+    expect(faded?.contains(screen.getByTestId("courier-bubble-stamp"))).toBe(
+      false,
+    );
     expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
     expectCopyTextButtonOnly();
   });

@@ -284,10 +284,6 @@ export class SwitchableFs implements UndeliveredSendsFs {
   readdir(path: string): readonly string[] {
     return nodeUndeliveredSendsFs.readdir(path);
   }
-
-  link(existing: string, path: string): void {
-    nodeUndeliveredSendsFs.link(existing, path);
-  }
 }
 
 const mains: UndeliveredSendsTestMain[] = [];

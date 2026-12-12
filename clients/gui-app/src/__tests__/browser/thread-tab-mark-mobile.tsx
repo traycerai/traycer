@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -15,14 +15,26 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { useHostBinding } from "@/lib/host";
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { useCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import { createChatSessionStore } from "@/stores/chats/chat-session-store";
+import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import {
+  readChatGreeting,
+  recordChatGreeting,
+} from "@/stores/task-bots/chat-greeting-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
-  createFixtureRunnerHost,
   mountFixturePage,
-  openFixtureSession,
+  openFixtureSessionAtHost,
 } from "./chat-tree-fixture-session";
 import "@/lib/theme-applier";
 import "@/index.css";
@@ -43,13 +55,28 @@ import "@/index.css";
  *
  * and the bot itself (`bot`), which keeps its mascot. The task's session holds
  * the same chats. `window.__threadMarkProbe.showFront(id)` puts a tile in
- * front. `?form=row` names the front tile in the tile bar's own row
+ * front; `?front=<tile id>` starts with that tile in front instead.
+ * `?create=ok` answers the host's `epic.createChat`, `?create=refuse` fails it
+ * with an error and `?create=refuse-typed` answers with a refusal, for "Add a
+ * bot" when no unused bot is open. `?newbot=1` adds one more bot, `new-bot`,
+ * that is unused: the viewer's own bot this device added, its session loaded
+ * with nothing in it, so "Add a bot" reuses its tab rather than opening
+ * another. `?form=row` names the front tile in the tile bar's own row
  * (`MobileCurrentTileBar`, as a narrow window with a menu bar and the second of
  * two panes draw it) instead of in the header.
  */
 
 interface ThreadMarkProbe {
   readonly ready: true;
+  /** The instance ids of the tiles open in the task's canvas, in order. */
+  readonly openTileIds: () => ReadonlyArray<string>;
+  /** How many `epic.createChat` requests the host was sent. */
+  readonly createChatCount: () => number;
+  /**
+   * Whether the last create was sent and its requested greeting is cleared,
+   * as a failed create leaves it.
+   */
+  readonly createFailureHandled: () => boolean;
   readonly showFront: (tileId: string) => void;
 }
 
@@ -89,6 +116,11 @@ function chat(
   };
 }
 
+const CREATE = new URLSearchParams(window.location.search).get("create");
+const FRONT = new URLSearchParams(window.location.search).get("front");
+const NEW_BOT = new URLSearchParams(window.location.search).has("newbot");
+const NEW_BOT_ID = "new-bot";
+
 const CHATS: ReadonlyArray<ChatProjection> = [
   chat("bot", "Builder", { chatKind: "bot" }),
   chat("thread-live", "Live thread", { chatKind: "thread", threadOf: "bot" }),
@@ -114,6 +146,7 @@ const CHATS: ReadonlyArray<ChatProjection> = [
     userId: "env_team",
     hostId: "host-team",
   }),
+  ...(NEW_BOT ? [chat(NEW_BOT_ID, "New bot", { chatKind: "bot" })] : []),
 ];
 
 function chatTile(id: string, name: string): EpicCanvasTileRef {
@@ -146,15 +179,60 @@ const TILES: ReadonlyArray<EpicCanvasTileRef> = [
   chatTile("thread-legacy", "Legacy thread"),
   chatTile("bot-legacy", "Legacy bot"),
   PUBLISHED,
+  ...(NEW_BOT ? [chatTile(NEW_BOT_ID, "New bot")] : []),
 ];
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
-const runnerHost = createFixtureRunnerHost();
+// The task's computer is a known host, so a request aimed at it reaches the
+// messenger's handlers below.
+const runnerHost = new MockRunnerHost({
+  signInUrl: "http://127.0.0.1:9/sign-in",
+  authnBaseUrl: "http://127.0.0.1:9",
+  localHost: {
+    hostId: HOST_ID,
+    websocketUrl: "ws://127.0.0.1:9/rpc",
+    version: "0.0.0-fixture",
+    pid: 1,
+    systemHostName: "fixture",
+    displayName: "This computer",
+    availability: "available",
+  },
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: true,
+  traycerCli: undefined,
+});
+const createChatRequests: string[] = [];
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "thread-tab-mark-mobile",
-  extra: {},
+  extra: {
+    "worktree.listBindingsForEpic": () => ({ rows: [], folderlessCwd: null }),
+    "epic.createChat": (request) => {
+      createChatRequests.push(request.chatId);
+      if (CREATE === "refuse") {
+        throw new HostRpcError({
+          code: "CHAT_STORE_FEATURE_UNAVAILABLE",
+          message: "The host refused this create. Nothing was changed.",
+          requestId: "thread-tab-mark-refuse",
+          method: "epic.createChat",
+          fatalDetails: null,
+        });
+      }
+      if (CREATE === "refuse-typed") {
+        return {
+          chatId: request.chatId,
+          refusal: {
+            kind: "local-store-unavailable",
+            message: "Store unavailable",
+            remedy: "Repair",
+          },
+        };
+      }
+      return { chatId: request.chatId };
+    },
+  },
 });
 
 function encodeBase64(bytes: Uint8Array): string {
@@ -188,12 +266,15 @@ function makeMeta(): SnapshotMetaEpic {
   };
 }
 
-const SESSION = openFixtureSession({
-  epicId: EPIC_ID,
-  userId: OWNER_ID,
-  meta: makeMeta(),
-  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
-});
+const SESSION = openFixtureSessionAtHost(
+  {
+    epicId: EPIC_ID,
+    userId: OWNER_ID,
+    meta: makeMeta(),
+    seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+  },
+  HOST_ID,
+);
 handleHostIds.set(SESSION, HOST_ID);
 SESSION.store.setState({
   chats: {
@@ -232,10 +313,62 @@ function seedCanvas(frontInstanceId: string): void {
     },
   });
 }
-seedCanvas("thread-live");
+seedCanvas(FRONT ?? (NEW_BOT ? NEW_BOT_ID : "thread-live"));
+
+if (NEW_BOT) {
+  recordChatGreeting({
+    chatId: NEW_BOT_ID,
+    taskId: EPIC_ID,
+    script: "bot",
+    at: Date.now(),
+    opensInTabId: TAB_ID,
+  });
+  // The session the bot's open tab would hold, loaded and empty.
+  getChatSessionRegistry()
+    .acquire(
+      {
+        epicId: EPIC_ID,
+        chatId: NEW_BOT_ID,
+        hostId: HOST_ID,
+        scopeKey: "thread-mark-new-bot",
+      },
+      (epicId, chatId) =>
+        createChatSessionStore({
+          environment: CHAT_STORE_TEST_ENVIRONMENT,
+          hostId: HOST_ID,
+          epicId,
+          chatId,
+          userId: OWNER_ID,
+          onAuthError: null,
+          onProviderAuthError: null,
+          wakeTransport: null,
+          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+          streamClientFactory: () => ({
+            sendAction: () => undefined,
+            sameTurnSteeringProtocolSupported: () => true,
+            draftBlobBridgeSupported: () => true,
+            requestTranscriptRange: () => undefined,
+            requestResnapshot: () => undefined,
+            close: () => undefined,
+          }),
+        }),
+    )
+    .store.setState({ snapshotLoaded: true });
+}
 
 window.__threadMarkProbe = {
   ready: true,
+  createChatCount: () => createChatRequests.length,
+  createFailureHandled: () => {
+    const last = createChatRequests.at(-1);
+    return last !== undefined && readChatGreeting(last) === null;
+  },
+  openTileIds: () => {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    if (canvas === undefined)
+      throw new Error("the task's canvas is not seeded");
+    return Object.keys(canvas.tilesByInstanceId);
+  },
   showFront: (tileId) => {
     const tile = TILES.find(
       (candidate) => candidate.id === tileId || candidate.instanceId === tileId,
@@ -305,6 +438,31 @@ function FrontTab(): ReactNode {
   );
 }
 
+/** The Detailed view state of the thread and of its bot, as the app reads it. */
+function DetailedViewReadout(): ReactNode {
+  const thread = useCourierDetailedView("thread-live");
+  const bot = useCourierDetailedView("bot");
+  return (
+    <div
+      hidden
+      data-testid="detailed-view-readout"
+      data-thread={String(thread)}
+      data-bot={String(bot)}
+    />
+  );
+}
+
+/** Gives the host client the signed-in request context its requests need. */
+function RequestContext(props: { readonly children: ReactNode }): ReactNode {
+  const binding = useHostBinding();
+  useEffect(() => {
+    binding?.hostClient.setRequestContext(
+      createRendererContextFixture({ bearerToken: "fixture" }),
+    );
+  }, [binding]);
+  return props.children;
+}
+
 export function ThreadMarkFixture(): ReactNode {
   return (
     <FixtureProviders
@@ -312,16 +470,19 @@ export function ThreadMarkFixture(): ReactNode {
       runnerHost={runnerHost}
       messengerFactory={messengerFactory}
     >
-      <EpicSessionContext value={SESSION}>
-        <SnapshotLoadingProvider
-          value={{ snapshotLoaded: true, snapshotFetchError: null }}
-        >
-          <div className="flex h-dvh flex-col bg-canvas text-canvas-foreground">
-            <PhoneHeader />
-            <FrontTab />
-          </div>
-        </SnapshotLoadingProvider>
-      </EpicSessionContext>
+      <RequestContext>
+        <EpicSessionContext value={SESSION}>
+          <SnapshotLoadingProvider
+            value={{ snapshotLoaded: true, snapshotFetchError: null }}
+          >
+            <div className="flex h-dvh flex-col bg-canvas text-canvas-foreground">
+              <PhoneHeader />
+              <FrontTab />
+              <DetailedViewReadout />
+            </div>
+          </SnapshotLoadingProvider>
+        </EpicSessionContext>
+      </RequestContext>
     </FixtureProviders>
   );
 }

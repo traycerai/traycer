@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
+import type { CourierBotDoing } from "@/components/courier/courier-bot-doing";
 
 /**
  * Whether the components below draw a bot's chat as a conversation: bubbles,
@@ -30,10 +31,6 @@ export function useCourierJudgingApprovals(): ReadonlySet<string> {
 }
 
 /**
- * Whether the bot of the conversation below is working: a turn running, or a
- * message queued to start one.
- */
-/**
  * The old conversation the chat's list draws, as the chat's host recorded it,
  * or `null`: a chat with none, one its host says never folds, and every chat
  * not drawn as a conversation (the Detailed view included).
@@ -46,8 +43,19 @@ export function useCourierOldHistory(): ChatOldHistory | null {
   return useContext(CourierOldHistoryContext);
 }
 
+/**
+ * Whether the bot of the conversation below is working: a turn running, or a
+ * message queued to start one.
+ */
 export const CourierWorkingContext = createContext(false);
 
 export function useCourierWorking(): boolean {
   return useContext(CourierWorkingContext);
+}
+
+/** The step the bot of the conversation below is in, while it works. */
+export const CourierBotDoingContext = createContext<CourierBotDoing>("working");
+
+export function useCourierBotDoing(): CourierBotDoing {
+  return useContext(CourierBotDoingContext);
 }

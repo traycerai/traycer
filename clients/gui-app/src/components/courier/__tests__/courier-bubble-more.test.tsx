@@ -196,8 +196,6 @@ describe("on a phone", () => {
     renderIn(
       <CourierBubbleLine
         side="person"
-        time={null}
-        actionsShown
         actions={
           <CourierBubbleActions
             scope={SCOPE}
