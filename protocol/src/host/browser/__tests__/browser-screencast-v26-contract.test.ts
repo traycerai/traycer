@@ -149,5 +149,42 @@ describe("browser.screencast@2.6 native input contract", () => {
     expect(browserScreencastV26.clientFrameSchema.parse(selection)).toEqual(
       selection,
     );
+
+    const read = {
+      kind: "textRead",
+      hasBinaryPayload: false,
+      armEpoch: 1,
+      seq: 5,
+      editSeq: 3,
+      documentToken: "doc-1",
+      targetToken: "field-1",
+    } as const;
+    expect(browserScreencastV25.clientFrameSchema.safeParse(read).success).toBe(
+      false,
+    );
+    expect(browserScreencastV26.clientFrameSchema.parse(read)).toEqual(read);
+    for (const invalid of [
+      { ...read, kind: undefined },
+      { ...read, hasBinaryPayload: undefined },
+      { ...read, hasBinaryPayload: true },
+      { ...read, armEpoch: undefined },
+      { ...read, armEpoch: -1 },
+      { ...read, seq: undefined },
+      { ...read, seq: 1.5 },
+      { ...read, editSeq: undefined },
+      { ...read, editSeq: 0 },
+      { ...read, editSeq: -1 },
+      { ...read, documentToken: undefined },
+      { ...read, documentToken: 1 },
+      { ...read, targetToken: undefined },
+      { ...read, targetToken: null },
+      { ...read, selectionStart: 0 },
+      { ...read, selectionEnd: 0 },
+      { ...read, text: "mutation" },
+    ]) {
+      expect(
+        browserScreencastV26.clientFrameSchema.safeParse(invalid).success,
+      ).toBe(false);
+    }
   });
 });

@@ -339,4 +339,58 @@ describe("browser.sessions@2.9 native browser contract", () => {
       }
     }
   });
+
+  it("accepts only the strict read operation and withholds it from 2.8", () => {
+    const commandFrame = {
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId: "cdp-read-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      target: { kind: "root" },
+      command: {
+        kind: "cdpApplyTextEdit",
+        operation: {
+          kind: "read",
+          documentToken: "doc-1",
+          targetToken: "field-1",
+        },
+      },
+    } as const;
+
+    const parsed = browserSessionsServerFrameSchema.parse(commandFrame);
+    expect(parsed).toEqual(commandFrame);
+    expect(
+      browserSessionsV28.serverFrameSchema.safeParse(commandFrame).success,
+    ).toBe(false);
+    expect(projectBrowserSessionsServerFrameToV28(parsed)).toBeNull();
+
+    for (const operation of [
+      {
+        kind: "read",
+        documentToken: "doc-1",
+        targetToken: "field-1",
+        selectionStart: 1,
+      },
+      {
+        kind: "read",
+        documentToken: "doc-1",
+        targetToken: "field-1",
+        text: "mutation",
+      },
+      {
+        kind: "read",
+        documentToken: "doc-1",
+        targetToken: "field-1",
+        deleteBefore: 1,
+      },
+    ]) {
+      expect(
+        browserSessionsServerFrameSchema.safeParse({
+          ...commandFrame,
+          command: { kind: "cdpApplyTextEdit", operation },
+        }).success,
+      ).toBe(false);
+    }
+  });
 });

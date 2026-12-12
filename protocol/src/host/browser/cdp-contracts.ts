@@ -242,6 +242,13 @@ export const browserCdpTextEditOperationSchema = lazySchema(() =>
         selectionEnd: z.number().int().nonnegative(),
       })
       .strict(),
+    z
+      .object({
+        kind: z.literal("read"),
+        documentToken: z.string(),
+        targetToken: z.string(),
+      })
+      .strict(),
   ]),
 );
 export type BrowserCdpTextEditOperation = z.infer<

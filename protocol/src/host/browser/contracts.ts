@@ -4352,6 +4352,16 @@ export const browserScreencastClientFrameSchema = lazySchema(() =>
         selectionEnd: z.number().int().nonnegative(),
       })
       .strict(),
+    z
+      .object({
+        kind: z.literal("textRead"),
+        ...textFrameFields,
+        ...browserScreencastControlIdentitySchema,
+        editSeq: z.number().int().positive(),
+        documentToken: z.string(),
+        targetToken: z.string(),
+      })
+      .strict(),
   ]),
 );
 export type BrowserScreencastClientFrame = z.infer<

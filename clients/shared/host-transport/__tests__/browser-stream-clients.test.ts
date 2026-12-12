@@ -472,6 +472,58 @@ describe("BrowserScreencastStreamClient", () => {
     },
   );
 
+  it.each([5, 6])("gates textRead on screencast 2.%s", (minor) => {
+    const { factory, sockets } = makeFactory();
+    const stream = new BrowserScreencastStreamClient({
+      wsStreamClient: makeClient(factory),
+      scope: { kind: "independent" },
+      viewerId: "viewer-1",
+      sessionId: "browser-session-1",
+      tabId: "browser-tab-1",
+      maxWidth: 1280,
+      maxHeight: 720,
+      quality: 80,
+      format: "jpeg",
+      role: "tile",
+      handoffToken: null,
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    const socket = sockets[0];
+    completeHandshakeAtBrowserScreencastMinor(socket, minor);
+    const beforeRead = socket.textSent.length;
+
+    stream.sendClientFrame({
+      kind: "textRead",
+      hasBinaryPayload: false,
+      armEpoch: 1,
+      seq: 4,
+      editSeq: 2,
+      documentToken: "doc-1",
+      targetToken: "field-1",
+    });
+
+    const sent = socket.textSent.slice(beforeRead).map(parseSent);
+    expect(sent).toEqual(
+      minor === 6
+        ? [
+            {
+              kind: "textRead",
+              hasBinaryPayload: false,
+              armEpoch: 1,
+              seq: 4,
+              editSeq: 2,
+              documentToken: "doc-1",
+              targetToken: "field-1",
+            },
+          ]
+        : [],
+    );
+    stream.close();
+  });
+
   it("pairs a frame envelope with its binary payload and leaves acking to the consumer", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);
