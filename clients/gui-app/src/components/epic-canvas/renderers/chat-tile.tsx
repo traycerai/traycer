@@ -243,6 +243,12 @@ import {
   sideChatPlacementForTile,
   startSideChat,
 } from "@/lib/commands/actions/start-side-chat";
+import {
+  openAskedThread,
+  sideConversationOf,
+  startFreshThread,
+} from "@/lib/bots-in-tasks/start-thread";
+import { contentIsSubmittable } from "@/lib/composer/composer-content";
 import type { CancelFn } from "@/lib/commands/actions/new-chat";
 import { visibleWorktreeIntent } from "@/lib/worktree/fork-workspace-seed";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -5374,11 +5380,13 @@ function useChatTileSessionViewModel(
     state.access?.role,
   ]);
   useEvictedSendAckRefusals(handle, evictedSend?.refuse ?? null);
-  // `/btw` / `/side`: fork this chat and ask there. The tile contributes what
-  // only it knows about its own chat - owner, title, lineage, workspace, pane -
-  // and `startSideChat` owns the create, its recovery, and the open. Deliberately
-  // not gated on `canAct`: a viewer of someone else's chat can still fork it
-  // (the fork dialog allows exactly that), and the side chat is the viewer's own.
+  // `/btw` / `/side`: fork this chat and ask there, or, in a bot's or a
+  // thread's chat, ask in a new thread of the bot (`sideConversationOf`). The
+  // tile contributes what only it knows about its own chat - owner, title,
+  // lineage, workspace, pane - and `startSideChat` owns the create, its
+  // recovery, and the open. Deliberately not gated on `canAct`: a viewer of
+  // someone else's chat can still fork it (the fork dialog allows exactly
+  // that), and the side chat is the viewer's own.
   const sideChatCancelsRef = useRef(new Set<CancelFn>());
   useEffect(() => {
     const cancels = sideChatCancelsRef.current;
@@ -5390,6 +5398,20 @@ function useChatTileSessionViewModel(
   const startSideChatFromComposer = useCallback(
     (input: ChatComposerSideChatInput): boolean => {
       if (profile === null) return false;
+      const side = sideConversationOf(currentEpicId, node.id, activeHostId);
+      if (side.kind === "refused") {
+        toast.error(side.message);
+        return false;
+      }
+      // A bare `/btw` asks nothing: it opens a fresh thread as the bot's "+"
+      // does, and a queued message being edited stays queued.
+      if (side.kind === "thread" && !contentIsSubmittable(input.content)) {
+        startFreshThread(currentEpicId, side.botChatId);
+        if (activeEditingQueueItemId !== null) {
+          dispatchUi({ type: "endQueueEdit" });
+        }
+        return true;
+      }
       const stagedKey: WorktreeStagingKey = {
         surface: "owner",
         hostId: activeHostId,
@@ -5436,6 +5458,20 @@ function useChatTileSessionViewModel(
             callbacks.onSuccess(result);
           }, callbacks.onError);
         },
+        thread:
+          side.kind === "thread"
+            ? {
+                botChatId: side.botChatId,
+                open: (chatId) => {
+                  openAskedThread({
+                    taskId: currentEpicId,
+                    chatId,
+                    hostId: activeHostId,
+                    ownerUserId: profile.userId,
+                  });
+                },
+              }
+            : null,
         onHistoryUnavailable: (reason) => {
           toast(
             reason === "no-checkpoint"

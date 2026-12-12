@@ -6,7 +6,7 @@ import {
   type UseMutationResult,
 } from "@tanstack/react-query";
 import type {
-  CreateChatRequestV15,
+  CreateChatRequestV16,
   CreateChatResponse,
   CreateChatResponseV12,
   DeleteChatRequest,
@@ -42,6 +42,7 @@ import {
 } from "@/lib/epics/record-write-outcome-toast";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { refuseChatOnOlderComputer } from "@/lib/bots-in-tasks/older-computer";
+import { reportThreadCreateRefusal } from "@/lib/bots-in-tasks/start-thread";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { epicMutationKeys } from "@/lib/query-keys";
@@ -105,7 +106,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
  * is rejected through the mutation error channel instead of creating the chat
  * on the wrong machine.
  */
-export type CreateChatMutationInput = CreateChatRequestV15;
+export type CreateChatMutationInput = CreateChatRequestV16;
 interface CreateChatMutationContext {
   readonly hostId: string | null;
   /**
@@ -461,6 +462,11 @@ function useCreateChatForClient(
         )
           return;
         if (isInlineForkRefusal(error)) return;
+        if (
+          variables.thread != null &&
+          reportThreadCreateRefusal(variables.epicId, variables.hostId, error)
+        )
+          return;
         // A step inside an operation that recovers from it, not the end of
         // one: the clone-on-host-switch flow narrates the history downgrade
         // itself and retries without `forkSource`, so a toast here describes
@@ -537,6 +543,7 @@ function retainCreatedChatUntilProjected(
     parentChatId: request.parentId,
     title: request.title,
     ownerUserId,
+    thread: request.thread ?? undefined,
   });
 }
 

@@ -7,7 +7,10 @@ import type {
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { WorktreeBindingWorkspaceMode } from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { toHostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  toHostRpcError,
+  type HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { displayTitle } from "@/lib/display-title";
 import {
@@ -59,6 +62,7 @@ import {
 import { readChatUse, whenChatUseKnown } from "./unused-chat";
 import {
   OlderComputerError,
+  olderComputerCreateRefusal,
   refuseChatOnOlderComputer,
 } from "./older-computer";
 import { chatPowersNotice } from "./chat-powers";
@@ -261,6 +265,120 @@ export function createBotThread(
       });
     },
   });
+}
+
+/**
+ * Where a `/btw` asked in `chatId` goes: a new thread of its bot, a refusal
+ * the person reads, or a forked copy as for any other chat.
+ */
+export type SideConversation =
+  | { readonly kind: "thread"; readonly botChatId: string }
+  | { readonly kind: "refused"; readonly message: string }
+  | { readonly kind: "fork" };
+
+const FORK: SideConversation = { kind: "fork" };
+
+/**
+ * Where a `/btw` asked in the chat `chatId` of `taskId`, shown on `hostId`,
+ * goes. A bot of the viewer's starts a new thread of its own, and a thread a
+ * sibling one, since a thread holds no threads. Everything else is forked as
+ * before: an agent, a chat whose kind is not settled, a teammate's bot (the
+ * host makes threads only on the person's own bots), a chat on a host that
+ * cannot make threads, and any chat of a task with no live session. A bot the
+ * person may not write to right now is refused with the bot's own notice.
+ */
+export function sideConversationOf(
+  taskId: string,
+  chatId: string,
+  hostId: string,
+): SideConversation {
+  const handle = getOpenEpicRegistry().peek(taskId);
+  if (handle === null) return FORK;
+  const state = handle.store.getState();
+  const chats = state.chats.byId;
+  if (!Object.hasOwn(chats, chatId)) return FORK;
+  const kind = chatTitleKindIn(state, chatId);
+  const botChatId =
+    kind === "bot"
+      ? chatId
+      : kind === "thread"
+        ? (chats[chatId].threadOf ?? null)
+        : null;
+  if (botChatId === null || !Object.hasOwn(chats, botChatId)) return FORK;
+  const bot = chats[botChatId];
+  if (!bot.ownedByViewer || bot.archivedAt !== null) return FORK;
+  const census = censusOf({
+    chatIds: state.chats.allIds,
+    artifactIds: taskArtifactIds(state),
+  });
+  if (!isSettledBot(classifiableChat(bot), census)) return FORK;
+  // A thread lives on its bot's host, the host this chat's tab is bound to.
+  if ((bot.hostId ?? handle.hostId) !== hostId) return FORK;
+  if (!createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat")))
+    return FORK;
+  const powers = readChatPowers(handle, botChatId, hostId);
+  const onOlderTaskComputer =
+    powers === "older" && hostId === getEpicSessionHandleHostId(handle);
+  if (powers !== "full" && !onOlderTaskComputer) {
+    return {
+      kind: "refused",
+      message: chatPowersNotice(powers, chatTitleKindIn(state, botChatId)),
+    };
+  }
+  const older = olderComputerCreateRefusal(taskId, hostId);
+  if (older !== null) return { kind: "refused", message: older };
+  return { kind: "thread", botChatId };
+}
+
+/**
+ * Open the thread `chatId` this client is creating for `/btw` in the task's
+ * side pane, as soon as it is asked. It is marked as being created, so the
+ * tab stays open until the thread is among the task's rows; the question's
+ * handoff then owns that mark.
+ */
+export function openAskedThread(input: {
+  readonly taskId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly ownerUserId: string;
+}): void {
+  const handle = getOpenEpicRegistry().peek(input.taskId);
+  if (handle === null) return;
+  useEpicCanvasStore.getState().markArtifactPendingCreate(input.chatId);
+  openInSidePane(
+    input.taskId,
+    taskChatTileRef({
+      taskId: input.taskId,
+      chatId: input.chatId,
+      name: NEW_THREAD_TITLE,
+      ownerHostId: input.hostId,
+      ownerUserId: input.ownerUserId,
+      sessionHostId: handle.hostId,
+    }),
+  );
+}
+
+/**
+ * Say why the host refused to make a thread, for the two refusals only a
+ * thread meets. Returns whether it was one of them; any other error is the
+ * caller's to report.
+ */
+export function reportThreadCreateRefusal(
+  taskId: string,
+  hostId: string,
+  error: HostRpcError,
+): boolean {
+  if (error.code === "CHAT_STORE_FEATURE_UNAVAILABLE") {
+    toast.error(THREADS_NOT_YET_HELD_MESSAGE);
+    return true;
+  }
+  if (error.code === "TASK_UPDATING") {
+    const handle = getOpenEpicRegistry().peek(taskId);
+    if (handle === null) toast.error(TASK_UPDATING_MESSAGE);
+    else showTaskUpdatingToast(handle, hostId);
+    return true;
+  }
+  return false;
 }
 
 /**

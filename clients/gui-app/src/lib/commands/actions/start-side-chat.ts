@@ -68,7 +68,15 @@ import {
  * `epic.createChat@1.1` - are the clone flow's two recoverable arms
  * (`classifyRecoverableForkFailure`), and get its recovery: retry EXACTLY once
  * without `forkSource`, so the question is still asked, just without history.
- * The shared create toast stays silent on those two by the same classifier.
+ * The shared create toast stays silent on those two by the same classifier. *
+ * ## In a bot's chat, a thread
+ *
+ * Asked in a bot's or a thread's chat (`thread` set), the side conversation
+ * is a new thread of that bot instead of a fork: the same create and handoff,
+ * with `thread` in place of `forkSource`. A thread starts with none of the
+ * bot's conversation, takes the bot's folders (so no workspace is sent), is
+ * named by its host from the question, and opens in the task's side pane
+ * like any other thread.
  */
 export interface StartSideChatArgs {
   readonly epicId: string;
@@ -97,6 +105,15 @@ export interface StartSideChatArgs {
   readonly createChat: CreateChatCommand;
   /** Fired right before the settings-only retry - the side chat still opens. */
   readonly onHistoryUnavailable: (reason: RecoverableForkFailure) => void;
+  /** The bot to start a thread of instead of forking, or `null` to fork. */
+  readonly thread: SideChatThread | null;
+}
+
+/** The thread a side conversation asked in a bot's or a thread's chat becomes. */
+export interface SideChatThread {
+  readonly botChatId: string;
+  /** Opens the thread `chatId`'s tab, marked as being created. */
+  readonly open: (chatId: string) => void;
 }
 
 /**
@@ -109,11 +126,16 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
   const clientActionId = uuidv4();
   const now = Date.now();
   const hasMessage = contentIsSubmittable(args.content);
-  const title = sideChatTitle(
-    args.command,
-    extractPlainTextFromComposerJSONContent(args.content),
-    args.sourceChatTitle,
-  );
+  const thread = args.thread;
+  const title =
+    thread === null
+      ? sideChatTitle(
+          args.command,
+          extractPlainTextFromComposerJSONContent(args.content),
+          args.sourceChatTitle,
+        )
+      : "";
+  const worktreeIntent = thread === null ? args.worktreeIntent : null;
   const scope = {
     hostId: args.hostId,
     userId: args.userId,
@@ -132,8 +154,8 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
       content: args.content,
       accountContext: args.accountContext,
       settings: args.settings,
-      worktreeIntent: args.worktreeIntent,
-      placement: args.placement,
+      worktreeIntent,
+      placement: thread === null ? args.placement : null,
       opensNewTask: false,
       messageId,
       clientActionId,
@@ -149,12 +171,15 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
         content: args.content,
         accountContext: args.accountContext,
         settings: args.settings,
-        worktreeIntent: args.worktreeIntent,
+        worktreeIntent,
       })
     ) {
       useInitialChatHandoffStore.getState().consume(scope);
       return null;
     }
+    // Opened now, as the handoff would open a fork's tab, but where threads
+    // open; the handoff finds it open and leaves it there.
+    if (thread !== null) thread.open(chatId);
   }
   const initialMessage: CreateChatInitialMessageV14 | null = hasMessage
     ? {
@@ -175,21 +200,36 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
     forkSource: CreateChatMutationInput["forkSource"] | null,
   ): void => {
     args.createChat(
-      {
-        epicId: args.epicId,
-        hostId: args.hostId,
-        parentId: args.sourceChatId,
-        title,
-        chatId,
-        settings: args.settings,
-        workspaceMode: deriveWorkspaceMode(
-          args.worktreeIntent?.entries.length ?? 0,
-          args.worktreeIntent,
-        ),
-        worktreeIntent: args.worktreeIntent,
-        initialMessage,
-        forkSource,
-      },
+      thread === null
+        ? {
+            epicId: args.epicId,
+            hostId: args.hostId,
+            parentId: args.sourceChatId,
+            title,
+            chatId,
+            settings: args.settings,
+            workspaceMode: deriveWorkspaceMode(
+              worktreeIntent?.entries.length ?? 0,
+              worktreeIntent,
+            ),
+            worktreeIntent,
+            initialMessage,
+            forkSource,
+          }
+        : {
+            epicId: args.epicId,
+            hostId: args.hostId,
+            parentId: thread.botChatId,
+            title,
+            chatId,
+            settings: args.settings,
+            initialMessage,
+            thread: {
+              botChatId: thread.botChatId,
+              anchorMessageId: null,
+              anchorAt: null,
+            },
+          },
       {
         onSuccess: (result) => {
           if ("refusal" in result && result.refusal !== undefined) {
@@ -207,10 +247,12 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
             }
             return;
           }
-          Analytics.getInstance().track(AnalyticsEvent.ChatForked, {
-            source: "direct_ui",
-            include_history: forkSource !== null,
-          });
+          if (thread === null) {
+            Analytics.getInstance().track(AnalyticsEvent.ChatForked, {
+              source: "direct_ui",
+              include_history: forkSource !== null,
+            });
+          }
           if (hasMessage) {
             // The handoff owns the open and the send from here. Turn-overlap:
             // the host already started the turn from `initialMessage`, so the
@@ -226,6 +268,10 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
           }
           recordDesktopDraftDeliveries(args.draftDeliveries);
           if (cancelled) return;
+          if (thread !== null) {
+            thread.open(result.chatId);
+            return;
+          }
           projectionCancel = openCreatedChatWhenProjected(
             openIntentForPlacement(args, result.chatId),
           );
@@ -260,11 +306,15 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
     );
   };
 
-  attempt({
-    boundary: "latest",
-    sourceChatId: args.sourceChatId,
-    sourceOwnerUserId: args.sourceOwnerUserId,
-  });
+  attempt(
+    thread === null
+      ? {
+          boundary: "latest",
+          sourceChatId: args.sourceChatId,
+          sourceOwnerUserId: args.sourceOwnerUserId,
+        }
+      : null,
+  );
 
   return () => {
     if (cancelled) return;
