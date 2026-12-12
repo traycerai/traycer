@@ -61,6 +61,7 @@ import {
   useTabHostId,
 } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useOpenA2AMessagePeer } from "@/hooks/agent/use-open-a2a-message-peer";
 import {
   composerClipboardPlainText,
@@ -78,12 +79,14 @@ import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import {
+  BubbleActionButton,
   CourierBubbleActions,
   CourierBubbleLine,
   CourierBubbleMore,
   type CourierBubbleMoreEntry,
 } from "@/components/courier/courier-bubble-actions";
 import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
+import { CourierMessageDetailsButton } from "@/components/courier/courier-message-details";
 import {
   useCourierChatScope,
   type CourierChatScope,
@@ -226,10 +229,7 @@ export function UserMessageBody({
   message,
 }: UserBodyProps): ReactNode {
   const courierSkin = useCourierSkin();
-  // Editing a message is the Detailed view's. An edit started there stays in
-  // the tile while the bubble view is on, with no editor here to show it or
-  // send it, and is there again when the person goes back.
-  const editing = courierSkin ? null : (actions?.editing ?? null);
+  const editing = actions?.editing ?? null;
 
   if (message.role !== "user") {
     return (
@@ -250,7 +250,11 @@ export function UserMessageBody({
   }
 
   if (editing !== null) {
-    return <InlineUserMessageEditor editing={editing} />;
+    return courierSkin ? (
+      <CourierUserMessageEditor editing={editing} />
+    ) : (
+      <InlineUserMessageEditor editing={editing} />
+    );
   }
 
   if (message.slackMessage !== undefined) {
@@ -756,11 +760,6 @@ function UserMessageDisplayView({
     />
   );
 
-  const profileProvenance = useTombstonedProfileLabel(message.sessionAnchor);
-  // Present whenever `profileProvenance` is (the resolver only returns a
-  // verdict for an anchor with a non-null `profileId`) - re-derived separately
-  // since the hook's return doesn't narrow `sessionAnchor` for TypeScript.
-  const tombstoneIdentity = tombstoneFooterIdentity(message.sessionAnchor);
   const confirmingDelete = actions?.confirmingDelete ?? false;
   const visibleSteerBadge = visibleUserSteerBadge(message);
   // Only clamp while collapsed; expanding drops both the height cap and the
@@ -792,11 +791,7 @@ function UserMessageDisplayView({
       )}
       data-user-message-display=""
     >
-      {visibleSteerBadge !== null ? (
-        <div className="mb-1.5">
-          <UserMessageSteerBadge badge={visibleSteerBadge} />
-        </div>
-      ) : null}
+      <UserMessageSteerBadgeRow badge={visibleSteerBadge} />
       <div
         // In a bot's conversation a click or tap focuses the bubble, which is
         // what shows its actions in the line under it where there is no hover.
@@ -857,19 +852,46 @@ function UserMessageDisplayView({
         at={message.sentAt ?? message.createdAt}
         status={userRowStatusLabel(message, actions)}
         sending={sending}
+        steered={message.steerBadge?.status === "steered"}
         copyText={copyText}
         structuredContent={message.structuredContent}
+        onEdit={courierEditAction(actions)}
       />
-      {profileProvenance !== null && tombstoneIdentity !== null ? (
-        <UserMessageTombstonedProfileFooter
-          profileId={tombstoneIdentity.profileId}
-          harnessId={tombstoneIdentity.harnessId}
-          accentColor={tombstoneIdentity.accentColor}
-          label={profileProvenance.label}
-          removed={profileProvenance.removedOnThisHost}
-        />
-      ) : null}
+      <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
     </div>
+  );
+}
+
+/** The message's steer badge over its bubble, until it has been steered. */
+function UserMessageSteerBadgeRow(props: {
+  readonly badge: ChatMessageSteerBadge | null;
+}): ReactNode {
+  if (props.badge === null) return null;
+  return (
+    <div className="mb-1.5">
+      <UserMessageSteerBadge badge={props.badge} />
+    </div>
+  );
+}
+
+/** The footer naming a removed profile the message was sent under, if any. */
+function UserMessageTombstonedProfileSlot(props: {
+  readonly sessionAnchor: ChatMessageModel["sessionAnchor"];
+}): ReactNode {
+  const profileProvenance = useTombstonedProfileLabel(props.sessionAnchor);
+  // Present whenever `profileProvenance` is (the resolver only returns a
+  // verdict for an anchor with a non-null `profileId`) - re-derived separately
+  // since the hook's return doesn't narrow `sessionAnchor` for TypeScript.
+  const tombstoneIdentity = tombstoneFooterIdentity(props.sessionAnchor);
+  if (profileProvenance === null || tombstoneIdentity === null) return null;
+  return (
+    <UserMessageTombstonedProfileFooter
+      profileId={tombstoneIdentity.profileId}
+      harnessId={tombstoneIdentity.harnessId}
+      accentColor={tombstoneIdentity.accentColor}
+      label={profileProvenance.label}
+      removed={profileProvenance.removedOnThisHost}
+    />
   );
 }
 
@@ -922,18 +944,23 @@ interface UserMessageCourierInput {
   /** Its one status until the model has it, or `null` once it is a message. */
   readonly status: string | null;
   readonly sending: boolean;
+  /** Whether it was steered into the bot's running turn. */
+  readonly steered: boolean;
   readonly copyText: string;
   readonly structuredContent: JsonContent | null;
+  /** Opens the editor in place of the bubble, or `null` for no Edit. */
+  readonly onEdit: (() => void) | null;
 }
 
 /**
  * In a bot's conversation, what follows the person's bubble: the thread opened
  * from it, then the line with the same actions a bot's bubble has, the last of
- * which copies the message's text. Editing and deleting a message stay in the
- * Detailed view, so a delete waiting there for its confirm shows nothing
- * here. The person's own messages show no time; one the model does not have
- * yet shows its status there instead, as the transcript's sender line does,
- * and one the host has not accepted yet offers only to copy its text.
+ * which copies the message's text, and Edit where the message offers it.
+ * Deleting a message stays in the Detailed view, so a delete waiting there for
+ * its confirm shows no Edit here. The person's own messages show no time; one
+ * the model does not have yet shows its status there instead, as the
+ * transcript's sender line does, and one the host has not accepted yet offers
+ * only to copy its text.
  */
 function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
   const courierSkin = useCourierSkin();
@@ -988,7 +1015,7 @@ function userMessageCourierLineActions(
   if (props.sending) {
     return more.length > 0 ? <CourierBubbleMore entries={more} /> : null;
   }
-  return (
+  const actions = (
     <CourierBubbleActions
       scope={scope}
       author={COURIER_PERSON_REPLY_AUTHOR}
@@ -998,8 +1025,26 @@ function userMessageCourierLineActions(
         text: props.copyText,
       }}
       quoted={{ kind: "message", messageId: props.messageId }}
+      details={
+        <CourierMessageDetailsButton
+          details={{
+            sentAt: props.at,
+            steered: props.steered,
+            sentByStartedAgent: false,
+            turn: null,
+            openInDetailedView: null,
+          }}
+        />
+      }
       more={more}
     />
+  );
+  if (props.onEdit === null) return actions;
+  return (
+    <>
+      {actions}
+      <CourierUserMessageEditButton onEdit={props.onEdit} />
+    </>
   );
 }
 
@@ -1202,6 +1247,63 @@ function userMessageSteerBadgeLabel(badge: ChatMessageSteerBadge): string {
   if (badge.status === "requested") return "Steer requested";
   if (badge.status === "steering") return "Steering";
   return "Steered";
+}
+
+/**
+ * Edit on the person's bubble in a bot's conversation: while the message may
+ * be changed now, and not while a delete waits for its confirm.
+ */
+function courierEditAction(
+  actions: ChatMessageUserActions | null,
+): (() => void) | null {
+  if (actions === null || !actions.enabled || actions.confirmingDelete) {
+    return null;
+  }
+  return actions.onEdit;
+}
+
+function CourierUserMessageEditButton(props: {
+  readonly onEdit: () => void;
+}): ReactNode {
+  const size = useIsMobileViewport() ? "icon" : "icon-xs";
+  return (
+    <BubbleActionButton label="Edit" size={size} onClick={props.onEdit}>
+      <Pencil className="size-3.5" aria-hidden />
+    </BubbleActionButton>
+  );
+}
+
+/**
+ * In a bot's conversation, the editor stands where the person's bubble was:
+ * as wide as a bubble may be, the whole column on a phone, over a line saying
+ * that sending clears what follows, when anything does.
+ */
+function CourierUserMessageEditor({
+  editing,
+}: {
+  readonly editing: ChatMessageEditing;
+}): ReactNode {
+  const phone = useIsMobileViewport();
+  return (
+    <div
+      className="flex w-full min-w-0 flex-col items-end gap-1.5"
+      data-courier-user-message-editor=""
+    >
+      <div className={cn("w-full min-w-0", !phone && "max-w-[86%]")}>
+        <InlineUserMessageEditor editing={editing} />
+      </div>
+      {editing.clearsLaterMessages ? (
+        <p
+          className={cn(
+            "m-0 px-1 text-right text-ui-xs text-muted-foreground",
+            !phone && "max-w-[86%]",
+          )}
+        >
+          Sending replaces this and clears the messages after it.
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 function InlineUserMessageEditor({
@@ -1590,17 +1692,19 @@ function MessageActionBar({
 
   return (
     <>
-      <MessageActionButton
-        label="Edit message"
-        variant="ghost"
-        size={size}
-        tooltip={false}
-        disabled={!actions.enabled}
-        className={undefined}
-        onClick={actions.onEdit}
-      >
-        <Pencil className="size-3.5" aria-hidden />
-      </MessageActionButton>
+      {actions.onEdit === null ? null : (
+        <MessageActionButton
+          label="Edit message"
+          variant="ghost"
+          size={size}
+          tooltip={false}
+          disabled={!actions.enabled}
+          className={undefined}
+          onClick={actions.onEdit}
+        >
+          <Pencil className="size-3.5" aria-hidden />
+        </MessageActionButton>
+      )}
       <MessageActionButton
         label="Delete message"
         variant="destructive-ghost"
@@ -1828,8 +1932,9 @@ function MessageCopyButton({
  * occupies the same corner, and no second confirm surface is introduced.
  *
  * Mirrors the chip's gating: Edit/Delete only while `actions` is present and
- * enabled (`canModifyMessages`, not pending); Copy whenever there is text,
- * including mid-stream when `actions` is null.
+ * enabled (`canModifyMessages`, not pending), Edit only on a message that
+ * offers it (`onEdit`); Copy whenever there is text, including mid-stream when
+ * `actions` is null.
  */
 function UserMessageTouchMenu({
   confirmingDelete,
@@ -1874,7 +1979,7 @@ function UserMessageTouchMenu({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {canModify ? (
+          {canModify && actions.onEdit !== null ? (
             <DropdownMenuItem onSelect={actions.onEdit}>
               <Pencil className="size-3.5" />
               Edit

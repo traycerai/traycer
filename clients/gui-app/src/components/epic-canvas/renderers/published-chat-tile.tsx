@@ -81,6 +81,8 @@ import { cloudChatBelongsToViewer } from "@/lib/chats/cloud-chat-view-ownership"
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { useHostReportsCurrentTraycer } from "@/lib/bots-in-tasks/older-computer-version";
+import { useUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 
 /**
  * A chat whose owning host is out of reach, rendered through the ORDINARY chat
@@ -243,6 +245,8 @@ interface PublishedCopyOwnerFacts {
   readonly environmentOwned: boolean;
   readonly ownerName: string | null;
   readonly ownerLabel: string;
+  readonly unlabelled: boolean;
+  readonly ownerReportsCurrent: boolean;
 }
 
 interface PublishedChatOwner {
@@ -296,6 +300,14 @@ function usePublishedChatOwner(
     node.ownerHostId.length > 0 ? node.ownerHostId : null,
     node.taskId,
   );
+  const unlabelled = useUnlabelledCloudChat({
+    epicId,
+    ownerUserId: node.ownerUserId,
+    chatId: node.chatId,
+  });
+  const ownerReportsCurrent = useHostReportsCurrentTraycer(
+    node.ownerHostId.length > 0 ? node.ownerHostId : null,
+  );
   return {
     reachability,
     hostName,
@@ -308,6 +320,8 @@ function usePublishedChatOwner(
       ownerRefusesStore,
       ownerIsThisHost: ownerHostIsServingHost(node.ownerHostId, node.hostId),
       ownerLabel: copyOwnerLabel(sandboxState, node.ownerHostId, hostName),
+      unlabelled,
+      ownerReportsCurrent,
     },
   };
 }

@@ -79,7 +79,10 @@ import {
   unwrapStoreKey,
   wrapStoreKey,
 } from "../browser-view/storage/browser-saved-logins";
-import { attestDesktopIdentity } from "../browser-view/storage/browser-desktop-identity";
+import {
+  attestDesktopIdentity,
+  attestHybridDesktopIdentity,
+} from "../browser-view/storage/browser-desktop-identity";
 import {
   BrowserPrimaryProfileSnapshotCoordinator,
   captureBrowserOriginLocalStorage,
@@ -1261,6 +1264,7 @@ export function registerBrowserViewIpc(
       wrapStoreKey,
       unwrapStoreKey,
       attestDesktopIdentity,
+      attestHybridDesktopIdentity,
       readForgetLedger: (userId, hostId) =>
         primaryJarServes(userId)
           ? browserForgetLedgerDigestForHost(hostId)

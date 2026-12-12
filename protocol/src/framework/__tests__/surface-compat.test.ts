@@ -34,6 +34,7 @@ import {
   matchMethodGlob,
   matchPathGlob,
   parseCompatExceptionsFile,
+  exceptionMatchesFinding,
   validateCompatExceptions,
   manifestFromSurface,
   protocolSurfaceSchema,
@@ -583,6 +584,65 @@ describe("optional unary channel and degrade-story policy", () => {
     expect(result.findings[0]).toMatchObject({
       method: "host.optional",
       severity: "advisory",
+    });
+  });
+
+  describe("an optional unary method the baseline advertised and this tree removed", () => {
+    const baselineWithOptional = surfaceOfUnaryWithFloor(
+      defineFloorAwareVersionedRpcRegistry(["host.echo"], {
+        "host.echo": unaryV10(baseRequest, baseResponse),
+        "host.optional": {
+          degrade: { kind: "unsupported" },
+          ...optionalEntry,
+        },
+      }),
+      ["host.echo"],
+    );
+    const mineWithoutOptional = surfaceOfUnaryWithFloor(
+      defineVersionedRpcRegistry({
+        "host.echo": unaryV10(baseRequest, baseResponse),
+      }),
+      ["host.echo"],
+    );
+
+    it("is breaking and blocks", () => {
+      const result = checkSurfaceCompatibility({
+        mine: mineWithoutOptional,
+        theirs: baselineWithOptional,
+        theirsLabel: "released",
+        exceptions: [],
+      });
+
+      expect(result.blocking).toHaveLength(1);
+      expect(result.blocking[0]).toMatchObject({
+        family: "unary",
+        method: "host.optional",
+        severity: "breaking",
+        excepted: false,
+      });
+    });
+
+    it("is excepted, not blocking, with a method-level exception", () => {
+      const result = checkSurfaceCompatibility({
+        mine: mineWithoutOptional,
+        theirs: baselineWithOptional,
+        theirsLabel: "released",
+        exceptions: [
+          {
+            family: "unary",
+            method: "host.optional",
+            version: "*",
+            payload: null,
+            path: null,
+            reason: "intentional removal",
+          },
+        ],
+      });
+
+      expect(result.blocking).toEqual([]);
+      expect(result.findings).toMatchObject([
+        { method: "host.optional", severity: "breaking", excepted: true },
+      ]);
     });
   });
 });
@@ -1532,4 +1592,102 @@ describe("catalog methods at the oracle boundary", () => {
     expect(catalogFindings[0].excepted).toBe(false);
     expect(catalogFindings[0].severity).toBe("breaking");
   });
+});
+
+describe("a catalog method excepted at method level", () => {
+  const providersListV10 = defineRpcContract({
+    method: "providers.list",
+    schemaVersion: { major: 1, minor: 0 } as const,
+    requestSchema: z.object({}),
+    responseSchema: z.object({ ok: z.boolean() }),
+  });
+  const baselineWithProvidersList = surfaceOfUnaryWithFloor(
+    defineFloorAwareVersionedRpcRegistry(["host.echo"], {
+      "host.echo": unaryV10(baseRequest, baseResponse),
+      "providers.list": {
+        degrade: { kind: "unsupported" },
+        1: {
+          latestMinor: 0,
+          versions: {
+            0: { contract: providersListV10, upgradeFromPreviousVersion: null },
+          },
+          downgradePathsFromLatest: {},
+        },
+      },
+    }),
+    ["host.echo"],
+  );
+  const mineWithoutProvidersList = surfaceOfUnaryWithFloor(
+    defineVersionedRpcRegistry({
+      "host.echo": unaryV10(baseRequest, baseResponse),
+    }),
+    ["host.echo"],
+  );
+  const methodLevel: CompatException = {
+    family: "unary",
+    method: "providers.list",
+    version: "*",
+    payload: null,
+    path: null,
+    reason: "intentional removal",
+  };
+  const removalFinding = {
+    family: "unary",
+    method: "providers.list",
+    severity: "breaking",
+    version: null,
+    payload: null,
+    path: null,
+  } as const;
+
+  it("can except removing the optional method, and the entry validates", () => {
+    expect(validateCompatExceptions([methodLevel])).toEqual([]);
+    const result = checkSurfaceCompatibility({
+      mine: mineWithoutProvidersList,
+      theirs: baselineWithProvidersList,
+      theirsLabel: "released",
+      exceptions: [methodLevel],
+    });
+
+    expect(result.blocking).toEqual([]);
+    expect(result.findings).toMatchObject([
+      { method: "providers.list", severity: "breaking", excepted: true },
+    ]);
+    expect(exceptionMatchesFinding(methodLevel, removalFinding)).toBe(true);
+  });
+
+  it("blocks the same removal without the exception", () => {
+    const result = checkSurfaceCompatibility({
+      mine: mineWithoutProvidersList,
+      theirs: baselineWithProvidersList,
+      theirsLabel: "released",
+      exceptions: [],
+    });
+
+    expect(result.blocking).toMatchObject([
+      { method: "providers.list", severity: "breaking", excepted: false },
+    ]);
+  });
+
+  it.each(["response", "bogus"])(
+    "still rejects a payload-slot exception naming payload %j and never matches with it",
+    (payload) => {
+      const slotEntry: CompatException = {
+        ...methodLevel,
+        payload,
+        path: "**.enum",
+      };
+
+      expect(validateCompatExceptions([slotEntry])).not.toEqual([]);
+      expect(
+        exceptionMatchesFinding(slotEntry, {
+          ...removalFinding,
+          version: "1.0",
+          payload,
+          path: "properties.ok.enum",
+        }),
+      ).toBe(false);
+      expect(exceptionMatchesFinding(slotEntry, removalFinding)).toBe(false);
+    },
+  );
 });

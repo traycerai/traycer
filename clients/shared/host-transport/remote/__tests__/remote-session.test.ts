@@ -770,10 +770,17 @@ function applySilenceFloor(
   methods: ReadonlyArray<"host.status" | "worktree.getBinding">,
 ): void {
   const floor: Record<string, { major: number; minor: number }> = {};
+  const optional: Record<string, { major: number; minor: number }> = {};
   for (const method of methods) {
-    floor[method] = { major: 1, minor: 0 };
+    // The session derives its floor from the released floor, which is
+    // `host.status` alone; every other method rides the optional channel.
+    (method === "host.status" ? floor : optional)[method] = {
+      major: 1,
+      minor: 0,
+    };
   }
   relay.floorRpcManifest = floor;
+  relay.optionalRpcManifest = optional;
 }
 
 function hostStatusRequests(relay: FakeRelayHost): typeof relay.unaryRequests {
@@ -840,7 +847,9 @@ describe("the methods a computer's session records from its handshake", () => {
 
   it("are every method the ack lists, the ones the pool never serves included", async () => {
     const relay = new FakeRelayHost();
-    relay.floorRpcManifest = currentHostRpcManifests().floor;
+    const manifests = currentHostRpcManifests();
+    relay.floorRpcManifest = manifests.floor;
+    relay.optionalRpcManifest = manifests.optional;
     const session = new RemoteSession({
       ...buildSessionOptions(
         relay,

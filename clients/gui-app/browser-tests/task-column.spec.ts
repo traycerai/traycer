@@ -1,0 +1,266 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+// A task's desktop side column, the real `EpicSidebarColumn`: the rail's row of
+// icons over a header row and the open panel, and, collapsed, the same icons
+// as a vertical strip at the pane's edge. Which icon shows and where it sits
+// are the claims, so a real browser; the column's DOM order per side and its
+// header's wiring are pinned in `epic-sidebar-column.test.tsx`.
+
+declare global {
+  interface Window {
+    __taskColumnProbe?: {
+      readonly setCollapsed: (collapsed: boolean) => void;
+      readonly showSimulators: () => void;
+    };
+  }
+}
+
+const SHOTS_DIR = process.env.SHOTS_DIR;
+const EMPTY_THREADS =
+  "No threads yet. Start one with + Thread on a bot, or hover a message and choose Create thread.";
+const SKILLS_FOOTER =
+  "What every bot in this task knows how to do. Click one to read or change it.";
+
+test.use({ viewport: { width: 1280, height: 800 } });
+
+async function openColumn(page: Page): Promise<void> {
+  await page.goto(fixture("task-column"));
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
+  await expect(page.getByTestId("epic-sidebar-rail")).toBeVisible();
+  await nextFrames(page, 4);
+}
+
+async function setCollapsed(page: Page, collapsed: boolean): Promise<void> {
+  await page.evaluate((value) => {
+    window.__taskColumnProbe?.setCollapsed(value);
+  }, collapsed);
+  await nextFrames(page, 2);
+}
+
+async function shot(page: Page, name: string): Promise<void> {
+  if (SHOTS_DIR === undefined) return;
+  await page.screenshot({ path: `${SHOTS_DIR}/task-column-${name}.png` });
+}
+
+function panel(page: Page) {
+  return page.getByTestId("epic-sidebar");
+}
+
+test("expanded: the rail row, the task's header, and a Close that collapses", async ({
+  page,
+}) => {
+  await openColumn(page);
+
+  const rail = page.getByTestId("epic-sidebar-rail");
+  await expect(rail).toHaveAttribute("data-orientation", "horizontal");
+  // A stack shows as its top member's icon, named for all its members.
+  for (const name of [
+    /^Bots/,
+    /^Agents$/,
+    /^Threads$/,
+    /^Skills$/,
+    /^Terminals/,
+    /^Git Diff/,
+  ]) {
+    await expect(rail.getByRole("button", { name })).toBeVisible();
+  }
+  await expect(page.getByTestId("epic-sidebar-task-header")).toContainText(
+    "Task",
+  );
+
+  await page.getByTestId("task-panel-more").click();
+  await expect(page.getByRole("menuitem").first()).toBeVisible();
+  for (const name of ["Files", "Comments", "Sharing"]) {
+    await expect(page.getByRole("menuitem", { name })).toHaveCount(0);
+  }
+  await page.keyboard.press("Escape");
+  await shot(page, "expanded");
+
+  await page.getByTestId("epic-sidebar-close").click();
+
+  await expect(page.getByTestId("epic-sidebar-column")).toBeHidden();
+  await expect(page.getByTestId("epic-sidebar-task-header")).toHaveCount(0);
+});
+
+test.describe("collapsed", () => {
+  test.beforeEach(async ({ page }) => {
+    await openColumn(page);
+    await setCollapsed(page, true);
+  });
+
+  test("draws a vertical strip of the rail's icons at the pane's edge, left of the main area", async ({
+    page,
+  }) => {
+    const strip = page.getByTestId("epic-sidebar-rail");
+    await expect(strip).toHaveAttribute("data-orientation", "vertical");
+    await expect(strip).toBeVisible();
+    await expect(page.getByTestId("epic-sidebar-column")).toBeHidden();
+    const stripBox = await strip.boundingBox();
+    const mainBox = await page.getByTestId("task-column-main").boundingBox();
+    if (stripBox === null || mainBox === null) throw new Error("no layout");
+    expect(stripBox.x).toBe(0);
+    expect(stripBox.width).toBeLessThan(80);
+    expect(stripBox.x + stripBox.width).toBeLessThanOrEqual(mainBox.x);
+    await shot(page, "collapsed-strip");
+  });
+
+  for (const [testId, panelId] of [
+    ["epic-rail-bots", "bots"],
+    ["epic-rail-chats", "chats"],
+    ["epic-rail-terminals", "terminals"],
+    ["epic-rail-git-diff", "git-diff"],
+  ] as const) {
+    test(`the ${panelId} icon expands the column to that panel`, async ({
+      page,
+    }) => {
+      await page.getByTestId(testId).click();
+
+      await expect(page.getByTestId("epic-sidebar-column")).toBeVisible();
+      await expect(panel(page)).toHaveAttribute("data-left-panel-id", panelId);
+      await expect(page.getByTestId("epic-sidebar-rail")).toHaveAttribute(
+        "data-orientation",
+        "horizontal",
+      );
+    });
+  }
+
+  test("shows the Terminals, Browsers and Simulators stack as one icon named for Terminals", async ({
+    page,
+  }) => {
+    await page.evaluate(() => {
+      window.__taskColumnProbe?.showSimulators();
+    });
+    await nextFrames(page, 2);
+
+    const strip = page.getByTestId("epic-sidebar-rail");
+    await expect(strip.getByRole("button", { name: /^Terminals/ })).toHaveCount(
+      1,
+    );
+    await expect(strip.getByRole("button", { name: /^Browsers/ })).toHaveCount(
+      0,
+    );
+    await expect(
+      strip.getByRole("button", { name: /^Mobile simulators/ }),
+    ).toHaveCount(0);
+  });
+});
+
+test("a three-member stack draws three sections with a resize handle between each", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.evaluate(() => {
+    window.__taskColumnProbe?.showSimulators();
+  });
+  await page.getByTestId("epic-rail-terminals").click();
+
+  for (const id of ["terminals", "browsers", "simulators"]) {
+    await expect(
+      page.getByTestId(`epic-left-panel-section-${id}`),
+    ).toBeVisible();
+  }
+  await expect(page.getByTestId("split-resize-handle")).toHaveCount(2);
+  await shot(page, "three-member-stack");
+});
+
+test("Browsers' Search browsers button opens the header search field", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.getByTestId("epic-rail-terminals").click();
+
+  await page.getByRole("button", { name: "Search browsers" }).click();
+
+  await expect(page.getByPlaceholder("Search browsers…")).toBeVisible();
+});
+
+test("the Bots and Artifacts stack draws the bot row over the artifact tree", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.getByTestId("epic-rail-bots").click();
+
+  const bots = page.getByTestId("epic-left-panel-section-bots");
+  const artifacts = page.getByTestId("epic-left-panel-section-artifacts");
+  await expect(bots.getByText("Release helper")).toBeVisible();
+  await expect(artifacts.getByText("Release plan")).toBeVisible();
+  const botsBox = await bots.boundingBox();
+  const artifactsBox = await artifacts.boundingBox();
+  if (botsBox === null || artifactsBox === null) throw new Error("no layout");
+  expect(botsBox.y).toBeLessThan(artifactsBox.y);
+});
+
+test("the Threads panel says hover, and the Skills panel's footer says click", async ({
+  page,
+}) => {
+  await openColumn(page);
+
+  await page.getByTestId("epic-rail-threads").click();
+  await expect(page.getByText(EMPTY_THREADS)).toBeVisible();
+
+  await page.getByTestId("epic-rail-skills").click();
+  await expect(page.getByText(SKILLS_FOOTER)).toBeVisible();
+});
+
+test("Artifacts: a nested artifact sits inside its parent's group, one level down", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.getByTestId("epic-rail-bots").click();
+
+  const tree = page.getByRole("tree", { name: "Task artifacts tree" });
+  const plan = tree.getByRole("treeitem").filter({ hasText: "Release plan" });
+  const child = plan
+    .first()
+    .getByRole("group")
+    .getByRole("treeitem")
+    .filter({ hasText: "Rollback appendix" });
+  await expect(child).toBeVisible();
+  const planBox = await plan.first().getByText("Release plan").boundingBox();
+  const childBox = await child.getByText("Rollback appendix").boundingBox();
+  if (planBox === null || childBox === null) throw new Error("no layout");
+  expect(childBox.x).toBeGreaterThan(planBox.x);
+});
+
+test("Agents: a child agent is a level-2 row under its parent", async ({
+  page,
+}) => {
+  await openColumn(page);
+  // Agents is the panel a task opens on, and its icon is the one that is lit:
+  // pressing a lit icon would collapse the column.
+  await expect(panel(page)).toHaveAttribute("data-left-panel-id", "chats");
+
+  const parent = page.getByRole("treeitem", { level: 1 }).filter({
+    hasText: "Release helper",
+  });
+  const child = page.getByRole("treeitem", { level: 2 }).filter({
+    hasText: "Release reviewer",
+  });
+  await expect(parent).toBeVisible();
+  await expect(child).toBeVisible();
+  const parentBox = await parent.boundingBox();
+  const childBox = await child.boundingBox();
+  if (parentBox === null || childBox === null) throw new Error("no layout");
+  expect(childBox.y).toBeGreaterThan(parentBox.y);
+});
+
+test("a terminal row's actions wait for hover", async ({ page }) => {
+  await openColumn(page);
+  await page.getByTestId("epic-rail-terminals").click();
+
+  const row = page.locator("[data-terminal-status='running']").first();
+  await expect(row).toBeVisible();
+  const actions = page
+    .locator('[data-testid^="epic-terminal-sidebar-more-"]')
+    .first()
+    // The wrapper around the button is what fades in.
+    .locator("xpath=..");
+  const opacityOf = (): Promise<number> =>
+    actions.evaluate((node) => Number(getComputedStyle(node).opacity));
+
+  expect(await opacityOf()).toBe(0);
+  await row.hover();
+  await expect.poll(opacityOf).toBe(1);
+});

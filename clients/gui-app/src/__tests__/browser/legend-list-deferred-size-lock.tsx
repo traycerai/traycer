@@ -101,8 +101,21 @@ declare global {
     __contentCommit?: () => void;
     /** The element held at the view edge, for observing hydration. */
     __edgeNode?: () => Element | null;
-    __armLockedWiden?: () => void;
+    __abandonedWidthWasUnlocked?: boolean;
+    __releaseLockedWiden?: () => void;
+    __armLockedWiden?: (layoutFirst: boolean, discardLock: boolean) => void;
     __lockedWidenObserved?: { id: string; live: boolean };
+    /** Records every size report the list takes for a row from now on,
+     *  equal sizes included, at the point it stores the size. */
+    __watchRowReports?: (key: string) => void;
+    /** Each report `__watchRowReports` saw: the size the list stored, with
+     *  the row's container width and the scroller width at that moment. */
+    __rowReports?: RowReport[];
+    /** Sets one row container's width to `width` px, or back to its own
+     *  width when null, so its observer reports an unchanged height. */
+    __setContainerWidth?: (index: number, width: number | null) => void;
+    /** The reading row's stored extent/width pair, or null without one. */
+    __edgePair?: () => EdgePair | null;
     __lastListLabel?: () => string | null;
     /** Sets one row's height on its element, with no React commit. */
     __resizeRow?: (index: number, height: number) => void;
@@ -150,6 +163,19 @@ declare global {
     /** True once the armed sequence has run its release. */
     __released?: boolean;
   }
+}
+
+interface RowReport {
+  readonly size: number;
+  readonly containerWidth: number;
+  readonly listWidth: number;
+}
+
+interface EdgePair {
+  readonly key: string;
+  readonly extent: number | null;
+  readonly cross: number | null;
+  readonly unverified: boolean;
 }
 
 interface LateResize {
@@ -239,6 +265,63 @@ function scrollerNode(): HTMLElement | null {
 
 // The list keeps its internal state in a ref one of the scroll node's
 // ancestors holds.
+function observeUnlockedWidth(
+  armed: boolean,
+  measurement: { itemKey: string; previous: number | undefined; size: number },
+): void {
+  if (
+    !armed ||
+    measurement.itemKey !== "row-30" ||
+    measurement.previous !== 240 ||
+    measurement.size !== 380
+  )
+    return;
+  const node = scrollerNode();
+  const state = node === null ? null : listState(node);
+  window.__abandonedWidthWasUnlocked =
+    state !== null && state.mvcpAnchorLock === undefined;
+}
+
+function calculateWithoutAnchorCompensation(
+  state: Record<string, unknown>,
+  layoutFirst: boolean,
+  discardLock: boolean,
+): void {
+  if (!layoutFirst) return;
+  const calculate = state.triggerCalculateItemsInView;
+  if (typeof calculate !== "function")
+    throw new Error("missing layout recalculation");
+  const run = calculate as (params: {
+    doMVCP: boolean;
+    forceFullItemPositions: boolean;
+  }) => void;
+  run({ doMVCP: false, forceFullItemPositions: true });
+  if (!discardLock) return;
+  const lock = state.mvcpAnchorLock;
+  const retained = isRecord(lock) ? lock.retainedReflows : undefined;
+  const hasTransition =
+    Array.isArray(retained) &&
+    retained.some(
+      (batch: unknown) =>
+        isRecord(batch) &&
+        typeof batch.oldExtent === "number" &&
+        Number.isFinite(batch.oldExtent) &&
+        typeof batch.oldPosition === "number" &&
+        Number.isFinite(batch.oldPosition) &&
+        Array.isArray(batch.candidates) &&
+        batch.candidates.some(
+          (candidate: unknown) =>
+            isRecord(candidate) &&
+            typeof candidate.basisCross === "number" &&
+            typeof candidate.targetCross === "number",
+        ),
+    );
+  if (!hasTransition) {
+    throw new Error("missing unconsumed width transition before dropping lock");
+  }
+  state.mvcpAnchorLock = undefined;
+}
+
 function listState(node: HTMLElement): Record<string, unknown> | null {
   const fiberKey = Object.keys(node).find((key) =>
     key.startsWith("__reactFiber$"),
@@ -368,6 +451,8 @@ export function Harness() {
     structural: false,
   });
   const armLockedWiden = useRef(false);
+  const layoutBeforeLockedWiden = useRef(false);
+  const discardWidthLock = useRef(false);
   const listRef = useRef<LegendListRef>(null);
   const nextId = useRef(INITIAL_ROWS.length);
   const plan = useRef<ArmPlan | null>(null);
@@ -539,9 +624,67 @@ export function Harness() {
         ? last.label
         : null;
     };
-    window.__armLockedWiden = () => {
+    window.__armLockedWiden = (layoutFirst, discardLock) => {
+      discardWidthLock.current = discardLock;
+      layoutBeforeLockedWiden.current = layoutFirst;
       armLockedWiden.current = true;
       delete window.__lockedWidenObserved;
+    };
+    window.__watchRowReports = (key) => {
+      const node = scrollerNode();
+      const state = node === null ? null : listState(node);
+      const sizes = state?.sizesKnown;
+      if (node === null || !(sizes instanceof Map))
+        throw new Error("missing list sizes while watching reports");
+      window.__rowReports = [];
+      const store = sizes.set.bind(sizes);
+      // The list stores every measurement it takes here, before comparing it
+      // with the size it knew, so an unchanged height still leaves a record.
+      sizes.set = (itemKey: unknown, size: unknown) => {
+        if (itemKey === key && typeof size === "number") {
+          const row = document.querySelector<HTMLElement>(
+            `[data-row="${key}"]`,
+          );
+          window.__rowReports?.push({
+            size,
+            containerWidth: row?.parentElement?.offsetWidth ?? 0,
+            listWidth: node.offsetWidth,
+          });
+        }
+        return store(itemKey, size);
+      };
+    };
+    window.__setContainerWidth = (index, width) => {
+      const container = document.querySelector<HTMLElement>(
+        `[data-row="row-${String(index)}"]`,
+      )?.parentElement;
+      if (container === null || container === undefined)
+        throw new Error(`row ${String(index)} has no container`);
+      container.style.width = width === null ? "" : `${String(width)}px`;
+    };
+    window.__edgePair = () => {
+      const node = scrollerNode();
+      const anchor = node === null ? undefined : listState(node)?.edgeAnchor;
+      if (!isRecord(anchor) || typeof anchor.key !== "string") return null;
+      return {
+        key: anchor.key,
+        extent:
+          typeof anchor.measuredExtent === "number"
+            ? anchor.measuredExtent
+            : null,
+        cross:
+          typeof anchor.measuredCross === "number"
+            ? anchor.measuredCross
+            : null,
+        unverified: anchor.measuredCrossUnverified === true,
+      };
+    };
+    window.__releaseLockedWiden = () => {
+      const node = scrollerNode();
+      const state = node === null ? null : listState(node);
+      if (state === null)
+        throw new Error("missing list while releasing width lock");
+      state.mvcpAnchorLock = undefined;
     };
     window.__edgeNode = () => {
       const node = scrollerNode();
@@ -673,6 +816,7 @@ export function Harness() {
       }
       onItemSizeChanged={(info) => {
         window.__sizeLog?.push({ key: info.itemKey, size: info.size });
+        observeUnlockedWidth(discardWidthLock.current, info);
         if (
           armLockedWiden.current &&
           info.itemKey === "row-30" &&
@@ -715,6 +859,11 @@ export function Harness() {
           // measured row itself still spans the viewport edge.
           state.edgeAnchor = { ...anchor, node: anchor.node.cloneNode(true) };
           armLockedWiden.current = false;
+          calculateWithoutAnchorCompensation(
+            state,
+            layoutBeforeLockedWiden.current,
+            discardWidthLock.current,
+          );
         }
         const armed = plan.current;
         if (

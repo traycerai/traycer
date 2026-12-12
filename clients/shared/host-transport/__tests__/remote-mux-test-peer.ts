@@ -39,7 +39,10 @@ import {
   hostRpcRegistry,
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
-import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
+import type {
+  ConnectionManifest,
+  FatalErrorDetails,
+} from "@traycer/protocol/framework/ws-protocol";
 import type {
   IStreamWebSocketFactory,
   StreamWebSocketLike,
@@ -125,6 +128,7 @@ export class RemoteMuxTestPeer {
     readonly code: number;
     readonly reason: string;
   }> = [];
+  optionalRpcManifest: ConnectionManifest = {};
   openAckCapabilities: readonly string[] = [];
   refuseSpentGrants = false;
   private readonly spentGrants = new Set<string>();
@@ -304,7 +308,7 @@ export class RemoteMuxTestPeer {
       json: {
         manifest: {
           rpc: FLOOR_RPC_MANIFEST,
-          optionalRpc: {},
+          optionalRpc: { ...this.optionalRpcManifest },
           stream: buildStreamManifest(
             hostStreamRpcRegistry,
             SERVES_EVERY_INSTALLED_MAJOR,

@@ -25,7 +25,6 @@ const onDontRevert = vi.fn();
 function renderDialog(open: boolean) {
   return (
     <RevertOnEditDialog
-      shown
       open={open}
       onOpenChange={onOpenChange}
       revertArtifacts
@@ -43,9 +42,9 @@ let dispatchToTile: (action: ChatTileUiAction) => void = () => undefined;
 
 /**
  * The question as the chat tile holds it: its open state and its choice in
- * the tile's own UI state, shown only while `shown` (the Detailed view).
+ * the tile's own UI state.
  */
-function TileQuestion(props: { readonly shown: boolean }): ReactNode {
+function TileQuestion(): ReactNode {
   const [state, dispatch] = useReducer(
     chatTileUiReducer,
     undefined,
@@ -56,7 +55,6 @@ function TileQuestion(props: { readonly shown: boolean }): ReactNode {
   }, []);
   return (
     <RevertOnEditDialog
-      shown={props.shown}
       open={state.revertOnEditOpen}
       onOpenChange={(open) => {
         dispatch({ type: "setRevertOnEditOpen", open });
@@ -90,7 +88,7 @@ describe("<RevertOnEditDialog /> as the chat tile holds it", () => {
   });
 
   it("checks 'Also revert artifacts' again each time the question opens", () => {
-    render(<TileQuestion shown />);
+    render(<TileQuestion />);
     openQuestion();
     expect(checkbox().getAttribute("aria-checked")).toBe("true");
 
@@ -103,34 +101,6 @@ describe("<RevertOnEditDialog /> as the chat tile holds it", () => {
     // The next edit's question starts checked.
     openQuestion();
     expect(checkbox().getAttribute("aria-checked")).toBe("true");
-  });
-
-  it("is not in the document while not shown, so no key confirms or dismisses it, and comes back with the person's choice", () => {
-    const { rerender } = render(<TileQuestion shown />);
-    openQuestion();
-    fireEvent.click(checkbox());
-
-    rerender(<TileQuestion shown={false} />);
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(document.querySelector('[data-slot="dialog-overlay"]')).toBeNull();
-    expect(
-      document.querySelector('[data-testid="revert-on-edit-dialog"]'),
-    ).toBeNull();
-    fireEvent.keyDown(document.activeElement ?? document.body, {
-      key: "Enter",
-    });
-    fireEvent.keyDown(document.activeElement ?? document.body, {
-      key: "Escape",
-    });
-    expect(onRevert).not.toHaveBeenCalled();
-
-    rerender(<TileQuestion shown />);
-    expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(checkbox().getAttribute("aria-checked")).toBe("false");
-    fireEvent.keyDown(screen.getByTestId("revert-on-edit-dialog"), {
-      key: "Enter",
-    });
-    expect(onRevert).toHaveBeenCalledWith(false);
   });
 });
 
@@ -186,7 +156,7 @@ describe("<RevertOnEditDialog /> while its exit plays out", () => {
   ] as const)(
     "does nothing on Enter, Shift+Enter or a press of its buttons once closed with %s",
     (_how, how) => {
-      render(<TileQuestion shown />);
+      render(<TileQuestion />);
       openQuestion();
       animation = "exit";
       if (how === "cancel") {
@@ -212,7 +182,7 @@ describe("<RevertOnEditDialog /> while its exit plays out", () => {
   );
 
   it("still confirms with Enter while it is open", () => {
-    render(<TileQuestion shown />);
+    render(<TileQuestion />);
     openQuestion();
     fireEvent.keyDown(screen.getByTestId("revert-on-edit-dialog"), {
       key: "Enter",
@@ -229,7 +199,6 @@ describe("<RevertOnEditDialog /> queued-messages note", () => {
   it("names parked queue items so the edit doesn't silently carry them", () => {
     render(
       <RevertOnEditDialog
-        shown
         revertArtifacts
         onRevertArtifactsChange={() => undefined}
         open
@@ -248,7 +217,6 @@ describe("<RevertOnEditDialog /> queued-messages note", () => {
   it("uses singular wording for a single parked item", () => {
     render(
       <RevertOnEditDialog
-        shown
         revertArtifacts
         onRevertArtifactsChange={() => undefined}
         open
@@ -291,7 +259,6 @@ describe("<RevertOnEditDialog /> uncountable artifact scope", () => {
   it("still offers the opt-out when the count is unknown", () => {
     render(
       <RevertOnEditDialog
-        shown
         revertArtifacts
         onRevertArtifactsChange={() => undefined}
         open
@@ -309,7 +276,6 @@ describe("<RevertOnEditDialog /> uncountable artifact scope", () => {
   it("states no number rather than an under-count", () => {
     render(
       <RevertOnEditDialog
-        shown
         revertArtifacts
         onRevertArtifactsChange={() => undefined}
         open
