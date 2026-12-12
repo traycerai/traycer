@@ -1,18 +1,4 @@
-import type { Query, QueryClient } from "@tanstack/react-query";
-import type { ConnectorServiceActionSnapshot } from "@traycer/protocol/environment/connector-installs";
 import { useSyncExternalStore } from "react";
-import type {
-  ConnectorServicesAnswerScope,
-  ConnectorServicesAuth,
-} from "@/hooks/environment/use-connector-services";
-
-/** The rendered services row. Connect retires this query and does not look one up. */
-export interface UnifiedConnectorConnectCapture {
-  readonly client: QueryClient;
-  readonly auth: ConnectorServicesAuth;
-  readonly answer: ConnectorServicesAnswerScope;
-  readonly query: Query;
-}
 
 /** What Connect receives. A vendor URL or a credential is never part of it. */
 export interface UnifiedConnectorConnectInput {
@@ -20,9 +6,6 @@ export interface UnifiedConnectorConnectInput {
   readonly catalogueId: string;
   /** False once the rendered answer, its sign-in, or the transcript computer moved. */
   readonly current: () => boolean;
-  readonly captured: UnifiedConnectorConnectCapture;
-  /** The combined-list row on screen. Create is fenced to this snapshot. */
-  readonly actionSnapshot: ConnectorServiceActionSnapshot;
 }
 
 export type UnifiedConnectorConnect = (

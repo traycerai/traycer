@@ -1639,7 +1639,7 @@ describe("AuthService", () => {
       const sent = installEnvironmentFetch(() => Promise.resolve());
 
       await expect(
-        putConfigurationMcpServer(service.environmentCloud(), SAVE, 3),
+        putConfigurationMcpServer(service.environmentCloud(), SAVE, 3, null),
       ).resolves.toEqual({
         outcome: "refused",
         reason: "item_refused",
@@ -1670,9 +1670,9 @@ describe("AuthService", () => {
         return Promise.resolve();
       });
 
-      await expect(putConfigurationMcpServer(cloud, SAVE, 3)).rejects.toThrow(
-        "Connect to manage settings.",
-      );
+      await expect(
+        putConfigurationMcpServer(cloud, SAVE, 3, null),
+      ).rejects.toThrow("Connect to manage settings.");
 
       expect(service.getCurrentSessionSnapshot().token).toBe("account-b-token");
       expect(sent.map((request) => request.url)).toEqual([ITEMS_URL]);
@@ -1685,9 +1685,9 @@ describe("AuthService", () => {
         deviceSignIn(service, host, "account-a-token-2"),
       );
 
-      await expect(putConfigurationMcpServer(cloud, SAVE, 3)).rejects.toThrow(
-        "Connect to manage settings.",
-      );
+      await expect(
+        putConfigurationMcpServer(cloud, SAVE, 3, null),
+      ).rejects.toThrow("Connect to manage settings.");
 
       expect(sent.map((request) => request.url)).toEqual([ITEMS_URL]);
     });

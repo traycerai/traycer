@@ -54,6 +54,7 @@ import { EpicTabExistenceReconciler } from "@/providers/epic-tab-existence-recon
 import { PoolSessionMount } from "@/providers/pool-session-mount";
 import { ChatServingWitnessProvider } from "@/providers/chat-serving-witness-provider";
 import { EnvironmentArmScopeMount } from "@/providers/environment-arm-scope-mount";
+import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import { EpicSessionControllerBridge } from "@/providers/epic-session-controller-bridge";
 import { HarnessCatalogPrefetcher } from "@/providers/harness-catalog-prefetcher";
 import { HistoryPruneProvider } from "@/providers/history-prune-provider";
@@ -387,6 +388,7 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                               shells share that still has the host stream. */}
                     <SessionImportRunController />
                     <EnvironmentArmScopeMount />
+                    <UnifiedConnectorConnectMount />
                     <AppLocalNotificationsPersistLifecycleBridge>
                       <ReadingPositionPersistLifecycleBridge>
                         <AccountPreferencesGate>

@@ -6,8 +6,10 @@ import {
   listConfigurationMcpServers,
   connectConfigurationMcpServer,
   disconnectConfigurationMcpServer,
+  deleteConfigurationMcpServer,
   setConfigurationMcpServerEnabled,
   type ConfigurationConnectorServer,
+  type RenderedMcpServerFence,
 } from "@traycer-clients/shared/environment/configuration-settings";
 import type { ConnectorCatalogueEntry } from "@traycer/protocol/environment/connector-catalogue";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
@@ -18,10 +20,12 @@ import type {
 import type {
   EnvironmentConfigurationMcpServerPutRequestV11,
   EnvironmentConfigurationMcpServerPutResponseV11,
+  EnvironmentConfigurationWriteResponse,
   EnvironmentMcpServerCredentialV11,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
+import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
 import { useAddressedEnvironment } from "@/hooks/environment/use-addressed-environment";
 import {
   onPressedSignIn,
@@ -80,8 +84,15 @@ type ConnectorAction =
       environmentId: string;
       entry: ConnectorCatalogueEntry;
       name: string;
+      fence: RenderedMcpServerFence | null;
     }
-  | { kind: "connect" | "disconnect"; environmentId: string; serverId: string };
+  | {
+      kind: "connect";
+      environmentId: string;
+      serverId: string;
+      fence: RenderedMcpServerFence | null;
+    }
+  | { kind: "disconnect"; environmentId: string; serverId: string };
 
 interface ConnectorActionResult {
   authorizationUrl: string | null;
@@ -105,6 +116,7 @@ async function performConnectorAction(
             action.name,
             action.entry.url,
             action.entry.id,
+            action.fence,
           )
         : await putConfigurationMcpServer(
             cloud,
@@ -122,6 +134,7 @@ async function performConnectorAction(
               credential: { kind: "none" },
             },
             null,
+            action.fence,
           );
     if (saved.outcome !== "saved")
       return {
@@ -150,6 +163,7 @@ async function performConnectorAction(
     cloud,
     action.environmentId,
     serverId,
+    action.fence,
   );
   if (connected.reason === null && connected.authorizationUrl === null)
     await handOver(action.environmentId);
@@ -183,14 +197,30 @@ export function useConnectorAction() {
           }
         }),
       ),
+    onSuccess: async (result, action) => {
+      if (
+        result.reason !== null ||
+        result.authorizationUrl !== null ||
+        action.kind === "disconnect" ||
+        action.fence === null
+      ) {
+        return;
+      }
+      await invalidateBotConnectorSettings(queries);
+    },
     onSettled: (_result, _error, action) =>
       invalidateConfigurationReads(
         queries,
         action.environmentId,
         MCP_SERVER_READS,
       ),
-    onError: (error) =>
-      toastFromHostError(error, "Couldn't update this connector."),
+    onError: (error, action) =>
+      toastFromHostError(
+        error,
+        action.kind === "disconnect"
+          ? "Couldn't disconnect. Try again."
+          : "Couldn't connect. Try again.",
+      ),
   });
 }
 
@@ -239,6 +269,7 @@ export interface McpServerSave {
     "credential"
   >;
   readonly seenItemRevision: number | null;
+  readonly fence: RenderedMcpServerFence | null;
 }
 
 const SAVE_METHOD = "environment.configuration.mcpServers.put";
@@ -274,7 +305,7 @@ export function useConfigurationMcpServerSave(
     PressedCloudSave
   >(() => press(null), {
     mutationKey: environmentMutationKeys.configurationMcpServersPut(),
-    mutationFn: ({ request, seenItemRevision }, pressed) =>
+    mutationFn: ({ request, seenItemRevision, fence }, pressed) =>
       onPressedSignIn(pressed, SAVE_METHOD, SAVE_FAILED, (cloud) =>
         withHostQueryErrorBoundary(SAVE_METHOD, async () => {
           cloudVerdictPreflight(SAVE_METHOD)();
@@ -286,6 +317,7 @@ export function useConfigurationMcpServerSave(
               cloud,
               { ...request, credential },
               seenItemRevision,
+              fence,
             );
             if (
               !enableAfterSave ||
@@ -361,4 +393,60 @@ export function useConfigurationMcpServerMutations() {
     onSuccess: (_result, request) => reread(request.environmentId),
   });
   return { remove, putItem, setEnabled };
+}
+
+/** One DELETE of the selected tools row. Items stay until that request's fence passes. */
+export function useFencedMcpServerRemove() {
+  const queries = useQueryClient();
+  const press = useCloudSavePress();
+  return usePressCapturedMutation<
+    EnvironmentConfigurationWriteResponse,
+    HostRpcError,
+    {
+      readonly environmentId: string;
+      readonly serverId: string;
+      readonly fence: RenderedMcpServerFence;
+    },
+    PressedCloudSave
+  >(() => press(null), {
+    mutationKey: environmentMutationKeys.configurationMcpServersDelete(),
+    mutationFn: ({ environmentId, serverId, fence }, pressed) =>
+      onPressedSignIn(
+        pressed,
+        "environment.configuration.mcpServers.delete",
+        "Couldn't remove this server.",
+        (cloud) =>
+          withHostQueryErrorBoundary(
+            "environment.configuration.mcpServers.delete",
+            async () => {
+              cloudVerdictPreflight(
+                "environment.configuration.mcpServers.delete",
+              )();
+              if (cloud === null) {
+                throw hostClientUnavailableError(
+                  "environment.configuration.mcpServers.delete",
+                );
+              }
+              try {
+                return await deleteConfigurationMcpServer(
+                  cloud,
+                  { environmentId, serverId },
+                  fence,
+                );
+              } catch (error) {
+                throw environmentCloudHostError(
+                  "environment.configuration.mcpServers.delete",
+                  error,
+                );
+              }
+            },
+          ),
+      ),
+    onSettled: (_result, _error, request) =>
+      invalidateConfigurationReads(
+        queries,
+        request.environmentId,
+        MCP_SERVER_READS,
+      ),
+  });
 }

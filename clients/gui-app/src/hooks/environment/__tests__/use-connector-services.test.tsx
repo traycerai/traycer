@@ -6,7 +6,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { EnvironmentConnectorsResponse } from "@traycer/protocol/environment/connector-installs";
 import {
+  bindUnifiedConnectorConnectRuntime,
+  connectUnifiedConnectorService,
+} from "@/components/settings/environment/unified-connector-connect";
+import {
   captureConnectorServicesContinuation,
+  captureRenderedConnectorServices,
   useConnectorServices,
 } from "../use-connector-services";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -647,5 +652,328 @@ describe("useConnectorServices", () => {
     await waitFor(() => expect(result.current.accessRefused).toBe(true));
     expect(result.current.isViewAllowed()).toBe(false);
     expect(captureSignedIn()).toBeNull();
+  });
+
+  it("publishes the action refusal and keeps it when a held read finishes", async () => {
+    const held = deferred<Response>();
+    let phase: "list" | "held" = "list";
+    route = () =>
+      phase === "held"
+        ? held.promise
+        : jsonResponse(200, connectorResponse("slack"));
+    const { result } = renderHook(() => useConnectorServices(ENVIRONMENT_ID), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.answer).not.toBeNull());
+    phase = "held";
+    void result.current.refetch();
+    await waitFor(() => expect(connectorRequests()).toHaveLength(2));
+    const cloud: EnvironmentCloud = {
+      authnBaseUrl: "https://authn.example.test",
+      bearer: { kind: "cloud", getBearerToken: () => "steady" },
+      onOriginSignIn: () => true,
+      transport: (request) => {
+        const path = new URL(request.url).pathname;
+        if (path === CONNECTOR_PATH && request.method === "GET") {
+          return Promise.resolve({
+            status: 404,
+            text: JSON.stringify({ code: "environment_not_found" }),
+          });
+        }
+        return Promise.resolve({ status: 500, text: "{}" });
+      },
+    };
+    const unbind = bindUnifiedConnectorConnectRuntime(() => ({
+      cloud: () => cloud,
+      openLink: () => Promise.resolve(),
+      signInUrl: "https://authn.example.test",
+      teamHandle: () => null,
+      stillCurrent: () => false,
+      invalidate: () => undefined,
+      invalidateBotConnectorSettings: () => undefined,
+    }));
+    const rendered = result.current.answer;
+    const heldCapture =
+      rendered === null
+        ? null
+        : captureRenderedConnectorServices({
+            answer: rendered,
+            auth: runtime.auth,
+            cloud: originCloud(),
+            authorized: true,
+            client: queryClient,
+          });
+    if (heldCapture === null)
+      throw new Error("the rendered connector read was missing");
+    try {
+      await expect(
+        connectUnifiedConnectorService({
+          environmentId: ENVIRONMENT_ID,
+          catalogueId: "slack",
+          current: () => true,
+          captured: {
+            client: queryClient,
+            auth: runtime.auth,
+            answer: heldCapture.answer,
+            query: heldCapture.query,
+          },
+        }),
+      ).rejects.toMatchObject({
+        kind: "not_readable",
+        message: "Could not read connectors.",
+      });
+      await waitFor(() => expect(result.current.accessRefused).toBe(true));
+      expect(result.current.data).toBeUndefined();
+      await act(async () => {
+        held.resolve(jsonResponse(200, connectorResponse("github")));
+        await held.promise;
+      });
+      expect(result.current.accessRefused).toBe(true);
+      expect(result.current.data).toBeUndefined();
+    } finally {
+      unbind();
+    }
+  });
+
+  it("does not publish a refusal after the rendered sequence moves", async () => {
+    route = () => jsonResponse(200, connectorResponse("slack"));
+    const { result } = renderHook(() => useConnectorServices(ENVIRONMENT_ID), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.answer).not.toBeNull());
+    const answer = result.current.answer;
+    if (answer === null)
+      throw new Error("the rendered connector answer was missing");
+    const captured = captureRenderedConnectorServices({
+      answer,
+      auth: runtime.auth,
+      cloud: originCloud(),
+      authorized: true,
+      client: queryClient,
+    });
+    if (captured === null)
+      throw new Error("the rendered connector read was missing");
+    const issuedKey = captured.query.queryKey;
+    const newer = {
+      sequence: captured.answer.sequence + 1,
+      value: connectorResponse("github"),
+    };
+    const cloud: EnvironmentCloud = {
+      authnBaseUrl: "https://authn.example.test",
+      bearer: { kind: "cloud", getBearerToken: () => "steady" },
+      onOriginSignIn: () => true,
+      transport: () => {
+        queryClient.setQueryData(issuedKey, newer);
+        return Promise.resolve({
+          status: 404,
+          text: JSON.stringify({ code: "environment_not_found" }),
+        });
+      },
+    };
+    const unbind = bindUnifiedConnectorConnectRuntime(() => ({
+      cloud: () => cloud,
+      openLink: () => Promise.resolve(),
+      signInUrl: null,
+      teamHandle: () => null,
+      stillCurrent: () => true,
+      invalidate: () => undefined,
+      invalidateBotConnectorSettings: () => undefined,
+    }));
+    try {
+      await expect(
+        connectUnifiedConnectorService({
+          environmentId: ENVIRONMENT_ID,
+          catalogueId: "slack",
+          current: () => true,
+          captured: {
+            client: queryClient,
+            auth: runtime.auth,
+            answer: captured.answer,
+            query: captured.query,
+          },
+        }),
+      ).rejects.toMatchObject({ kind: "not_readable" });
+      expect(queryClient.getQueryData(issuedKey)).toEqual(newer);
+      expect(result.current.accessRefused).toBe(false);
+      expect(result.current.isViewAllowed()).toBe(true);
+    } finally {
+      unbind();
+    }
+  });
+
+  it.each([
+    [401, "unauthorized"],
+    [403, "forbidden"],
+  ] as const)(
+    "retires the supplied answer when the combined read is %s",
+    async (status, kind) => {
+      route = () => jsonResponse(200, connectorResponse("slack"));
+      const { result } = renderHook(
+        () => useConnectorServices(ENVIRONMENT_ID),
+        { wrapper },
+      );
+      await waitFor(() => expect(result.current.answer).not.toBeNull());
+      const answer = result.current.answer;
+      if (answer === null)
+        throw new Error("the rendered connector answer was missing");
+      const captured = captureRenderedConnectorServices({
+        answer,
+        auth: runtime.auth,
+        cloud: originCloud(),
+        authorized: true,
+        client: queryClient,
+      });
+      if (captured === null)
+        throw new Error("the rendered connector read was missing");
+      const other = createQueryClient();
+      const otherKey = ["bot-connector-settings", "other"] as const;
+      const otherRow = { connected: true };
+      other.setQueryData(otherKey, otherRow);
+      const unbind = bindUnifiedConnectorConnectRuntime(() => ({
+        cloud: () => ({
+          authnBaseUrl: "https://authn.example.test",
+          bearer: { kind: "cloud", getBearerToken: () => "steady" },
+          onOriginSignIn: () => true,
+          transport: () =>
+            Promise.resolve({ status, text: JSON.stringify({}) }),
+        }),
+        openLink: () => Promise.resolve(),
+        signInUrl: null,
+        teamHandle: () => null,
+        stillCurrent: () => true,
+        invalidate: () => undefined,
+        invalidateBotConnectorSettings: () => undefined,
+      }));
+      try {
+        await expect(
+          connectUnifiedConnectorService({
+            environmentId: ENVIRONMENT_ID,
+            catalogueId: "slack",
+            current: () => true,
+            captured: {
+              client: queryClient,
+              auth: runtime.auth,
+              answer: captured.answer,
+              query: captured.query,
+            },
+          }),
+        ).rejects.toMatchObject({ kind });
+        await waitFor(() => expect(result.current.accessRefused).toBe(true));
+        expect(result.current.error).toMatchObject({
+          kind: "not_readable",
+          message: "Could not read connectors.",
+        });
+        expect(other.getQueryData(otherKey)).toEqual(otherRow);
+      } finally {
+        unbind();
+      }
+    },
+  );
+
+  it("does not retire either client when the press supplies no capture", async () => {
+    route = () => jsonResponse(200, connectorResponse("slack"));
+    const { result } = renderHook(() => useConnectorServices(ENVIRONMENT_ID), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.data).toBeDefined());
+    const other = createQueryClient();
+    const otherKey = ["environment", "connector-services", "other"] as const;
+    const otherRow = connectorResponse("github");
+    other.setQueryData(otherKey, otherRow);
+    const unbind = bindUnifiedConnectorConnectRuntime(() => ({
+      cloud: () => ({
+        authnBaseUrl: "https://authn.example.test",
+        bearer: { kind: "cloud", getBearerToken: () => "steady" },
+        onOriginSignIn: () => true,
+        transport: () =>
+          Promise.resolve({
+            status: 404,
+            text: JSON.stringify({ code: "environment_not_found" }),
+          }),
+      }),
+      openLink: () => Promise.resolve(),
+      signInUrl: null,
+      teamHandle: () => null,
+      stillCurrent: () => true,
+      invalidate: () => undefined,
+      invalidateBotConnectorSettings: () => undefined,
+    }));
+    try {
+      await expect(
+        connectUnifiedConnectorService({
+          environmentId: ENVIRONMENT_ID,
+          catalogueId: "slack",
+          current: () => true,
+        }),
+      ).rejects.toMatchObject({ kind: "not_readable" });
+      expect(result.current.accessRefused).toBe(false);
+      expect(result.current.data).toBeDefined();
+      expect(other.getQueryData(otherKey)).toEqual(otherRow);
+    } finally {
+      unbind();
+    }
+  });
+
+  it("does not publish a refusal after the sign-in era moves", async () => {
+    route = (url, method) =>
+      url.pathname === CONNECTOR_PATH && method === "GET"
+        ? jsonResponse(200, connectorResponse("slack"))
+        : undefined;
+    const { result } = renderHook(() => useConnectorServices(ENVIRONMENT_ID), {
+      wrapper,
+    });
+    await waitFor(() => expect(result.current.answer).not.toBeNull());
+    const answer = result.current.answer;
+    if (answer === null)
+      throw new Error("the rendered connector answer was missing");
+    const captured = captureRenderedConnectorServices({
+      answer,
+      auth: runtime.auth,
+      cloud: originCloud(),
+      authorized: true,
+      client: queryClient,
+    });
+    if (captured === null)
+      throw new Error("the rendered connector read was missing");
+    const unbind = bindUnifiedConnectorConnectRuntime(() => ({
+      cloud: () => ({
+        authnBaseUrl: "https://authn.example.test",
+        bearer: { kind: "cloud", getBearerToken: () => "steady" },
+        onOriginSignIn: () => true,
+        transport: async () => {
+          await signInOwnEnvironmentAs(runtime, "user-1", "user-1-next-token");
+          return {
+            status: 404,
+            text: JSON.stringify({ code: "environment_not_found" }),
+          };
+        },
+      }),
+      openLink: () => Promise.resolve(),
+      signInUrl: null,
+      teamHandle: () => null,
+      stillCurrent: () => true,
+      invalidate: () => undefined,
+      invalidateBotConnectorSettings: () => undefined,
+    }));
+    try {
+      await expect(
+        connectUnifiedConnectorService({
+          environmentId: ENVIRONMENT_ID,
+          catalogueId: "slack",
+          current: () => true,
+          captured: {
+            client: queryClient,
+            auth: runtime.auth,
+            answer: captured.answer,
+            query: captured.query,
+          },
+        }),
+      ).rejects.toMatchObject({ kind: "not_readable" });
+      expect(result.current.accessRefused).toBe(false);
+      expect(captured.query.state.status).toBe("success");
+      expect(captured.query.state.data).toBeDefined();
+    } finally {
+      unbind();
+    }
   });
 });
