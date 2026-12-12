@@ -7,6 +7,7 @@ import {
   chatSubscribeV154,
   chatSubscribeV155,
   chatSubscribeWindowedServerFrameSchema,
+  openChatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   CHAT_SUBSCRIBE_PERSON_WRITE_MINOR,
@@ -66,6 +67,33 @@ describe("the retirement hold on 1.55", () => {
       expect(asRecord(changed).retirementHold).toEqual(retirementHold);
     },
   );
+
+  it("keeps account wait on the wire and strips it from normalized turn states", () => {
+    const accountWait = {
+      reason: "needs-sign-in",
+      source: { providerId: "claude-code", profileId: "profile-1" },
+    };
+    const wire = chatSubscribeV155.serverFrameSchema.parse({
+      kind: "turnStateChanged",
+      hasBinaryPayload: false,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      runStatus: "running",
+      activeTurn: null,
+      accountWait,
+      retirementHold: { kind: "previous_run" },
+    });
+    expect(asRecord(wire).accountWait).toEqual(accountWait);
+    for (const schema of [
+      openChatSubscribeWindowedServerFrameSchema,
+      chatSubscribeWindowedServerFrameSchema,
+      chatSubscribeServerFrameSchema,
+    ]) {
+      const normalized = asRecord(schema.parse(wire));
+      expect(normalized).not.toHaveProperty("accountWait");
+      expect(normalized.retirementHold).toEqual({ kind: "previous_run" });
+    }
+  });
 
   it("leaves old hosts absent and rejects other kinds", () => {
     expect(

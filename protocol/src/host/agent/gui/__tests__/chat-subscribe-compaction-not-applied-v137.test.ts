@@ -332,9 +332,9 @@ describe("chat.subscribe@1.37 registration", () => {
     );
   });
 
-  it("registers every minor from 1.0 through 1.54", () => {
+  it("registers every minor from 1.0 through 1.55", () => {
     expect([...MINORS].sort((a, b) => a - b)).toEqual(
-      Array.from({ length: 55 }, (_, minor) => minor),
+      Array.from({ length: 56 }, (_, minor) => minor),
     );
   });
 });

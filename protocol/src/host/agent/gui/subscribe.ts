@@ -9322,6 +9322,11 @@ const chatSubscribeTurnStateChangedServerFrameSchemaV155 = lazySchema(() =>
     retirementHoldFieldsV155,
   ),
 );
+const chatSubscribeTurnStateChangedServerFrameSchemaLive = lazySchema(() =>
+  chatSubscribeTurnStateChangedServerFrameSchemaV144.extend(
+    retirementHoldFieldsV155,
+  ),
+);
 const openChatSubscribeWindowedServerFrameSchemaV141 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139.extend({
@@ -9802,7 +9807,7 @@ export const openChatSubscribeWindowedServerFrameSchema = lazySchema(() =>
         tail: openChatTranscriptWindowSchema,
         ...pendingRequestsFields,
       }),
-      turnState: chatSubscribeTurnStateChangedServerFrameSchemaV155,
+      turnState: chatSubscribeTurnStateChangedServerFrameSchemaLive,
       range: openChatRangeResponseSchema,
       runtimeEvent: openRuntimeEventSchema,
       managedCommandsChanged:
@@ -9819,7 +9824,7 @@ export const chatSubscribeServerFrameSchema = lazySchema(() =>
     chatSubscribeSnapshotServerFrameSchema.extend({
       snapshot: chatSnapshotSchema,
     }),
-    chatSubscribeTurnStateChangedServerFrameSchemaV155,
+    chatSubscribeTurnStateChangedServerFrameSchemaLive,
     chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
     chatSubscribePortForwardsChangedServerFrameSchema,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
@@ -10335,7 +10340,7 @@ export const chatSubscribeWindowedServerFrameSchema = lazySchema(() =>
     chatSubscribeRangeServerFrameSchema.extend({
       range: chatRangeResponseSchema,
     }),
-    chatSubscribeTurnStateChangedServerFrameSchemaV155,
+    chatSubscribeTurnStateChangedServerFrameSchemaLive,
     chatSubscribeManagedCommandsChangedServerFrameSchemaV151,
     chatSubscribePortForwardsChangedServerFrameSchema,
     chatSubscribeHeldUpdatesChangedServerFrameSchema,
