@@ -33,8 +33,6 @@ import {
   noteAnsweredLoss,
   copyAnsweredLoss,
   patchPinReading,
-  committedPinForRefresh,
-  protectPinForRefresh,
   unansweredLoss,
 } from "@/lib/epics/open-task-pin-reading";
 import {
@@ -808,7 +806,6 @@ function patchContextFields(
     // cancellation snapshot. Keep the failure or invalidation, and if a
     // refresh is running restart it with the patch in its revert state.
     const restart = state.fetchStatus !== "idle";
-    const committed = committedPinForRefresh(key);
     notifyManager.batch(() => {
       if (restart) void query.cancel({ revert: true });
       query.setState({
@@ -820,7 +817,6 @@ function patchContextFields(
           type: "active",
           predicate: (entry) => entry === query,
         });
-        protectPinForRefresh(query, committed);
       }
     });
   }

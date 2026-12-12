@@ -4,6 +4,7 @@ import {
 } from "@/lib/epics/open-task-pin-reading";
 import {
   OPEN_TASK_READ_TAG,
+  openTaskContextReadKey,
   taskContextsKeyAsksFor,
 } from "@/lib/query-keys/host-query-keys";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
@@ -12,6 +13,7 @@ import { accountWideAnswerer } from "@traycer-clients/shared/host-client/host-rp
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useMemo } from "react";
 import {
+  hashKey,
   useQueryClient,
   type Query,
   type QueryClient,
@@ -282,7 +284,15 @@ export function useEpicSetPinned() {
               )
             : null;
         if (windowContexts !== null) {
-          await queryClient.invalidateQueries(windowContexts.filters);
+          const refresh = queryClient.invalidateQueries(windowContexts.filters);
+          const key = openTaskContextReadKey(
+            windowContexts.scope.hostId,
+            ctx.userId,
+            variables.epicId,
+          );
+          const read = queryClient.getQueryCache().get(hashKey(key));
+          if (read !== undefined) protectPinForRefresh(read, variables.pinned);
+          await refresh;
           for (const query of ctx.interrupted.keys()) {
             if (windowContexts.filters.predicate(query))
               ctx.interrupted.delete(query);

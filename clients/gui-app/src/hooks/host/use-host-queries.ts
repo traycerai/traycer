@@ -58,7 +58,7 @@ export interface HostRequestSpec<
    */
   readonly batch?: {
     readonly hostId: string | null;
-    readonly tag: string;
+    readonly tag: string | null;
     readonly dispatch: (
       client: HostRequester<Registry>,
       context: QueryFunctionContext,
@@ -336,7 +336,9 @@ export function hostQueryOptions<
       request.params,
     ),
     ...(args.cacheKeyIdentity === undefined ? [] : [args.cacheKeyIdentity]),
-    ...(request.batch === undefined ? [] : [request.batch.tag]),
+    ...(request.batch === undefined || request.batch.tag === null
+      ? []
+      : [request.batch.tag]),
   ];
   // Boundary-wrapped like `useHostQueryWithResponseMap`'s request:
   // non-control-flow throws from caller-supplied `mapResponse` are

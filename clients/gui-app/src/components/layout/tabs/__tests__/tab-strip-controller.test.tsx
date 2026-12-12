@@ -52,6 +52,12 @@ import {
 } from "@/stores/layout/layout-store";
 import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  OrganizationContext,
+  type OrganizationContextValue,
+} from "@/hooks/organization/organization-context";
+import { organizationViewSource } from "@/__tests__/organization-view-source";
+import type { OrganizationView } from "@traycer/protocol/host/organization/contracts";
 import * as sessions from "@/lib/registries/epic-session-registry";
 import * as routing from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
@@ -482,6 +488,7 @@ interface TaskMenuFixtureOptions {
   readonly existingComputerReading?: TaskPinnedState | null;
   readonly useRealStripMenu?: boolean;
   readonly poolConfigured?: boolean;
+  readonly organizationMenu?: boolean;
   readonly bindingHostId?: string;
   readonly taskContextResponseBuilder?: (
     taskIds: readonly string[],
@@ -510,7 +517,54 @@ function renderTaskMenu(
       />
     );
   }
-  render(<RouterProvider router={buildRouter("/elsewhere", presentation)} />);
+  const router = (
+    <RouterProvider router={buildRouter("/elsewhere", presentation)} />
+  );
+  if (options.organizationMenu === true) {
+    const binding = runtimeBinding.current;
+    if (binding === null)
+      throw new Error("The organization menu needs a host runtime binding");
+    render(
+      <OrganizationContext.Provider
+        value={taskMenuOrganizationContext(
+          binding.hostClient,
+          "synthetic-tab-viewer",
+        )}
+      >
+        {router}
+      </OrganizationContext.Provider>,
+    );
+    return;
+  }
+  render(router);
+}
+
+function taskMenuOrganizationContext(
+  client: HostClient<HostRpcRegistry>,
+  userId: string,
+): OrganizationContextValue {
+  const view: OrganizationView = {
+    catalog: [],
+    groups: { version: "0", groups: [], memberships: [] },
+    appearances: [],
+    taskLabels: {},
+    ready: true,
+    authenticationRequired: false,
+    pending: [],
+    failures: [],
+  };
+  return {
+    client,
+    supported: true,
+    hostSupport: true,
+    userId,
+    ...organizationViewSource(view),
+    register: () => () => undefined,
+    command: () => Promise.resolve(),
+    editAppearance: () => Promise.resolve(),
+    refresh: () => Promise.resolve(),
+    openDialog: () => undefined,
+  };
 }
 
 async function mountPoolOnlyTaskMenu(options: TaskMenuFixtureOptions): Promise<{
@@ -1070,6 +1124,132 @@ describe("useTabStripController", () => {
           call.authority.endpoint.hostId === personalRemoteEntry.hostId,
       ),
     ).toEqual([]);
+    expect(
+      messenger.calls.filter((call) => call.method === "epic.listTasks"),
+    ).toEqual([]);
+  });
+
+  it("shares the computer pin retry with the cold Labels lookup after a transport-unknown strip read", async () => {
+    pinStateHook.useRealHook = true;
+    const epicId = "personal-computer-shared-pin-label-context-read";
+    let contextAnswerNumber = 0;
+    const { messenger } = await mountPoolOnlyTaskMenu({
+      epicId,
+      listed: false,
+      livePoolSession: false,
+      windowPeer: "personal",
+      taskPeer: null,
+      poolConfigured: false,
+      bindingHostId: personalRemoteEntry.hostId,
+      useRealStripMenu: true,
+      organizationMenu: true,
+      taskContextResponseBuilder: (taskIds) => {
+        contextAnswerNumber += 1;
+        if (contextAnswerNumber === 1) {
+          return taskContextsAt14(
+            taskIds,
+            taskIds.map((taskId): TaskContextScenarioAt14 => ({
+              kind: "unknown",
+              taskId,
+              reason: "transport",
+            })),
+          );
+        }
+        return taskContextsAt14(
+          taskIds,
+          taskIds.map((taskId): TaskContextScenarioAt14 => ({
+            kind: "cloud-found",
+            taskId,
+            title: "Cloud-owned task for the serving computer",
+            grant: directHistoryGrant("owner", "synthetic-tab-viewer"),
+            recentAt: 10,
+            pinned: true,
+          })),
+        );
+      },
+    });
+    const pinKey = openTaskContextReadKey(
+      personalRemoteEntry.hostId,
+      "synthetic-tab-viewer",
+      epicId,
+    );
+    const labelsKey = hostQueryKeys.epicTaskContexts(
+      personalRemoteEntry.hostId,
+      "synthetic-tab-viewer",
+      [epicId],
+    );
+    expect(labelsKey).not.toEqual(pinKey);
+
+    const trigger = await screen.findByTestId(`tab-epic-${epicId}`);
+    const initialState = queryClient.getQueryState(pinKey);
+    expect(
+      initialState?.fetchStatus === "fetching" ||
+        initialState?.status === "success",
+    ).toBe(true);
+    const initialAnswer = await waitForQuerySuccess<GetTaskContextsResponse>(
+      pinKey,
+      false,
+    );
+    expect(initialAnswer.tasks[epicId]).toMatchObject({
+      status: "unknown",
+      reason: "transport",
+    });
+    const callsAfterInitialAnswer = messenger.calls.filter(
+      (call) => call.method === "epic.getTaskContexts",
+    );
+    expect(callsAfterInitialAnswer).toHaveLength(1);
+    expect(callsAfterInitialAnswer[0]).toMatchObject({
+      authority: { endpoint: { hostId: personalRemoteEntry.hostId } },
+      params: { taskIds: [epicId] },
+    });
+
+    const pinRetry = waitForQuerySuccess<GetTaskContextsResponse>(pinKey, true);
+    const labelsLookup = waitForQuerySuccess<GetTaskContextsResponse>(
+      labelsKey,
+      true,
+    );
+    fireEvent.contextMenu(trigger);
+    expect(queryClient.getQueryState(pinKey)?.fetchStatus).toBe("fetching");
+    expect(queryClient.getQueryState(labelsKey)?.fetchStatus).toBe("fetching");
+
+    const [pinAnswer, labelsAnswer] = await Promise.all([
+      pinRetry,
+      labelsLookup,
+    ]);
+    expect(pinAnswer.tasks[epicId]).toMatchObject({
+      status: "found",
+      task: { epic: { light: { id: epicId } }, pinned: true },
+    });
+    expect(labelsAnswer.tasks[epicId]).toMatchObject({
+      status: "found",
+      task: { epic: { light: { id: epicId } }, pinned: true },
+    });
+    expect(queryClient.getQueryData(labelsKey)).toEqual(pinAnswer);
+    await screen.findByRole("menuitem", { name: "Labels" });
+    await screen.findByTestId(`tab-pin-history-${epicId}`);
+    expect(screen.getByTestId(`tab-pin-history-${epicId}`).textContent).toBe(
+      "Unpin Task in History",
+    );
+
+    const contextCalls = messenger.calls.filter(
+      (call) => call.method === "epic.getTaskContexts",
+    );
+    expect(contextCalls).toHaveLength(2);
+    expect(
+      contextCalls.map((call) => ({
+        hostId: call.authority.endpoint.hostId,
+        params: call.params,
+      })),
+    ).toEqual([
+      {
+        hostId: personalRemoteEntry.hostId,
+        params: { taskIds: [epicId] },
+      },
+      {
+        hostId: personalRemoteEntry.hostId,
+        params: { taskIds: [epicId] },
+      },
+    ]);
     expect(
       messenger.calls.filter((call) => call.method === "epic.listTasks"),
     ).toEqual([]);

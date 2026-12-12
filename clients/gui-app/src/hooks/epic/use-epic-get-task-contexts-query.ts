@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { labelsLookup } from "@/hooks/epic/use-open-task-context-reads";
 import { singleTaskReadLoss } from "@/lib/cloud-epic-tasks-query/cache";
 import { unansweredLoss } from "@/lib/epics/open-task-pin-reading";
 import type { UseQueryResult } from "@tanstack/react-query";
@@ -150,8 +151,14 @@ export function useEpicGetTaskContextsForClient(
       chunkTaskIds(taskIds, GET_TASK_CONTEXTS_MAX_IDS).map((chunk) => ({
         method: "epic.getTaskContexts" as const,
         params: { taskIds: [...chunk] },
+        ...(options.menu === "labels" &&
+        taskIds.length === 1 &&
+        hostId !== null &&
+        userId !== null
+          ? { batch: labelsLookup(hostId, userId, taskIds[0]) }
+          : {}),
       })),
-    [taskIds],
+    [taskIds, options.menu, hostId, userId],
   );
   const combined = useHostQueries<
     HostRpcRegistry,

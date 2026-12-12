@@ -23,6 +23,7 @@ import {
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
 import {
   CancelledError,
+  hashKey,
   replaceEqualDeep,
   useQueryClient,
   type UseQueryResult,
@@ -47,7 +48,10 @@ import {
   useHostQueries,
   type HostRequestSpec,
 } from "@/hooks/host/use-host-queries";
-import { OPEN_TASK_READ_TAG } from "@/lib/query-keys/host-query-keys";
+import {
+  OPEN_TASK_READ_TAG,
+  openTaskContextReadKey,
+} from "@/lib/query-keys/host-query-keys";
 import { copyTaskContextSource } from "@traycer-clients/shared/host-transport/task-context-source";
 import {
   authorizesCloudCapability,
@@ -223,6 +227,7 @@ interface Scope {
 }
 
 type Read = {
+  readonly lossSequence: number;
   readonly client: Requester;
   readonly taskId: string;
   readonly context: QueryFunctionContext;
@@ -236,13 +241,72 @@ type Read = {
 // views of one client. Only views sharing its authority can share the RPC.
 const pending = new WeakMap<object, Map<string, Read[]>>();
 
+// Opening a menu can start a Pin retry just before Labels mounts. The
+// Labels query can join that live fetch without adopting the strip's cache
+// lifetime or its retained pin. No entry survives the request.
+const activeReads = new WeakMap<readonly unknown[], Read>();
+
+function authorityOf(client: Requester) {
+  return client.getAuthorityRegistry?.() ?? client;
+}
+
+export function labelsLookup(
+  hostId: string,
+  userId: string,
+  taskId: string,
+): NonNullable<HostRequestSpec<HostRpcRegistry, typeof method>["batch"]> {
+  return {
+    hostId,
+    tag: null,
+    dispatch: async (client, context) => {
+      const stillAddressed = () =>
+        client.getActiveHostId() === hostId &&
+        client.getRequestContextUserId() === userId;
+      if (!stillAddressed()) throw new CancelledError({ revert: true });
+      const key = openTaskContextReadKey(hostId, userId, taskId);
+      const query = context.client.getQueryCache().get(hashKey(key));
+      const read = query && activeReads.get(query.queryKey);
+      const live = query?.promise;
+      const loss = taskLossFor(
+        useTaskLossRegister.getState(),
+        userId,
+        hostId,
+        taskId,
+      );
+      if (
+        read !== undefined &&
+        live !== undefined &&
+        !read.context.signal.aborted &&
+        (loss === null || loss.sequence <= read.lossSequence) &&
+        authorityOf(read.client) === authorityOf(client)
+      ) {
+        try {
+          const result = await live;
+          if (isTaskContextsResponse(result)) return result;
+        } catch (error) {
+          // An independent Labels observer may outlive the strip read.
+          if (!(error instanceof CancelledError)) throw error;
+        }
+        context.signal.throwIfAborted();
+        preflight();
+        if (!stillAddressed()) throw new CancelledError({ revert: true });
+      }
+      return client.requestWithSignal(
+        method,
+        { taskIds: [taskId] },
+        context.signal,
+      );
+    },
+  };
+}
+
 function requestOpenTaskContext(
   client: Requester,
   scope: Scope,
   taskId: string,
   context: QueryFunctionContext,
 ): Promise<GetTaskContextsResponse> {
-  const authority = client.getAuthorityRegistry?.() ?? client;
+  const authority = authorityOf(client);
   let byScope = pending.get(authority);
   if (byScope === undefined) {
     byScope = new Map();
@@ -251,13 +315,15 @@ function requestOpenTaskContext(
   const key = JSON.stringify([scope.hostId, scope.userId]);
   const { promise, resolve, reject } =
     Promise.withResolvers<GetTaskContextsResponse>();
-  const read = {
+  const read: Read = {
+    lossSequence: currentTaskLossSequence(),
     client,
     taskId,
     context,
     resolve,
     reject,
   };
+  activeReads.set(context.queryKey, read);
   const sameScope = byScope.get(key);
   if (sameScope !== undefined) {
     sameScope.push(read);
@@ -269,6 +335,8 @@ function requestOpenTaskContext(
     byScope.delete(key);
     const live = queued.filter((read) => {
       if (!read.context.signal.aborted) return true;
+      if (activeReads.get(read.context.queryKey) === read)
+        activeReads.delete(read.context.queryKey);
       read.reject(read.context.signal.reason);
       return false;
     });
@@ -360,8 +428,11 @@ async function dispatch(scope: Scope, reads: readonly Read[]): Promise<void> {
       error instanceof HostRpcError ? new TaskContextBatchError(error) : error;
     for (const read of reads) read.reject(failure);
   } finally {
-    for (const read of reads)
+    for (const read of reads) {
+      if (activeReads.get(read.context.queryKey) === read)
+        activeReads.delete(read.context.queryKey);
       read.context.signal.removeEventListener("abort", abortIfUnused);
+    }
   }
 }
 

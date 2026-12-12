@@ -56,11 +56,14 @@ const transport = vi.hoisted(() => {
     useRequesterProxies: boolean;
     /** The named computer that actually handled each pin write. */
     writeTargets: string[];
+    /** Methods sent through the mock host's real requester boundary. */
+    requestMethods: string[];
   } = {
     dispatched: [],
     contextUserId: "user-1",
     useRequesterProxies: false,
     writeTargets: [],
+    requestMethods: [],
   };
   return state;
 });
@@ -149,13 +152,23 @@ const pinWrite: {
   } | null;
 } = { hold: false, settle: null };
 
+function resolveMockHostById(hostId: string) {
+  if (hostId === HOST_ID || hostId === WRITE_HOST_ID)
+    return { ...mockLocalHostEntry, hostId };
+  if (hostId === POOL_HOST_ID)
+    return { ...mockLocalHostEntry, hostId, kind: "pool" as const };
+  return null;
+}
+
 const mockClient = {
   getActiveHostId: () => HOST_ID,
   getRequestContextUserId: (): string | null => transport.contextUserId,
+  resolveHostById: resolveMockHostById,
   request: (
-    _method: string,
+    method: string,
     params: unknown,
   ): Promise<{ readonly pinned: boolean }> => {
+    transport.requestMethods.push(method);
     const { pinned } = params as SetPinnedWire;
     if (!pinWrite.hold) return Promise.resolve({ pinned });
     return new Promise((resolve, reject) => {
@@ -200,14 +213,19 @@ const writeComputerRequester = {
     return mockClient.request(method, params);
   },
 };
+const poolWriterRequester = {
+  ...mockClient,
+  getActiveHostId: () => POOL_HOST_ID,
+  request: (method: string, params: unknown) => {
+    transport.writeTargets.push(POOL_HOST_ID);
+    return mockClient.request(method, params);
+  },
+};
 const stableHostClient = {
   ...mockClient,
   getAuthorityRegistry: () => sharedAuthorityRegistry,
-  resolveHostById: (hostId: string) =>
-    hostId === HOST_ID || hostId === WRITE_HOST_ID
-      ? { ...mockLocalHostEntry, hostId }
-      : null,
   createRequesterForHostId: (hostId: string | null) => {
+    if (hostId === POOL_HOST_ID) return poolWriterRequester;
     if (hostId === WRITE_HOST_ID) return writeComputerRequester;
     if (hostId !== HOST_ID) return null;
     if (transport.useRequesterProxies) return listRequester;
@@ -241,6 +259,8 @@ import {
   useRetryUnansweredTaskPinReading,
 } from "@/hooks/epic/use-epic-task-pinned-states-query";
 import { useEpicSetPinned } from "@/hooks/epic/use-epic-set-pinned-mutation";
+import { useEpicSetTaskKind } from "@/hooks/epic/use-epic-set-task-kind-mutation";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { TASK_CONTEXT_TITLE_STALE_TIME_MS } from "@/hooks/epic/use-epic-get-task-contexts-query";
 import { useHostTaskListRead } from "@/hooks/epic/use-host-task-list-read";
 import { hostTaskReadsOf } from "@/lib/epics/host-task-reads";
@@ -346,6 +366,7 @@ beforeEach(() => {
   transport.contextUserId = USER_ID;
   transport.useRequesterProxies = false;
   transport.writeTargets.length = 0;
+  transport.requestMethods.length = 0;
   pinWrite.hold = false;
   pinWrite.settle = null;
   useTaskLossRegister.setState({ byUserId: {} });
@@ -1041,6 +1062,7 @@ function renderComputerPinReaders(queryClient: QueryClient) {
       pins: useEpicTaskPinnedStates(["epic-b"]),
       list: useHostTaskListRead(HOST_ID, ["epic-b"], USER_ID),
       setPinned: useEpicSetPinned(),
+      setTaskKind: useEpicSetTaskKind(),
     }),
     { wrapper: makeWrapper(queryClient) },
   );
@@ -1072,7 +1094,9 @@ async function readyComputerPinCase(
   const queryClient = newQueryClient();
   const key = openTaskContextReadKey(HOST_ID, USER_ID, "epic-b");
   const publications = recordPublications(queryClient);
-  const firstStatus = initial === "unknown" ? "unknown" : "found";
+  let firstStatus: GetTaskContextsResponse["tasks"][string]["status"];
+  if (initial === "unknown") firstStatus = "unknown";
+  else firstStatus = "found";
   const firstAnswer = observeTaskAnswer(queryClient, "epic-b", firstStatus);
   const view = renderComputerPinReaders(queryClient);
   await act(async () => {
@@ -1184,24 +1208,136 @@ describe("a computer B pin while computer A serves the window", () => {
     },
   );
 
-  it("restarts A's held replacement after the generated-title cache patch", async () => {
+  it.each([
+    ["without a kind change", false],
+    ["after a factory kind change", true],
+  ] as const)(
+    "restarts A's held replacement after the generated-title cache patch %s",
+    async (_label, changeKind) => {
+      const { queryClient, key, publications, view, held } =
+        await readyComputerPinCase({ pinned: true });
+      try {
+        askAgain(queryClient, "epic-b");
+        await elapse(0);
+        expect(held.answers).toHaveLength(1);
+
+        await act(async () => {
+          await view.result.current.setPinned.mutateAsync({
+            epicId: "epic-b",
+            pinned: false,
+            isLocalHome: false,
+            hostId: WRITE_HOST_ID,
+          });
+        });
+        await elapse(0);
+        expect(held.answers).toHaveLength(2);
+        const acknowledgedAt =
+          publications.dataFor<GetTaskContextsResponse>(key).length;
+        const heldBeforeTitle = changeKind ? 3 : 2;
+        if (changeKind) {
+          await act(async () => {
+            await view.result.current.setTaskKind.mutateAsync({
+              hostId: WRITE_HOST_ID,
+              epicId: "epic-b",
+              kind: "factory",
+              appearance: null,
+            });
+          });
+          await elapse(0);
+          expect(transport.writeTargets).toEqual([
+            WRITE_HOST_ID,
+            WRITE_HOST_ID,
+          ]);
+          expect(transport.requestMethods).toEqual([
+            "epic.setPinned",
+            "epic.setTaskKind",
+          ]);
+          expect(held.answers).toHaveLength(heldBeforeTitle);
+        }
+
+        act(() => {
+          updateEpicTitleInCloudTaskCaches(
+            queryClient,
+            { hostId: HOST_ID, userId: USER_ID },
+            "epic-b",
+            "generated-title",
+          );
+        });
+        await elapse(0);
+        expect(held.answers).toHaveLength(heldBeforeTitle + 1);
+
+        const refreshedAnswer = held.answers.at(heldBeforeTitle);
+        const interruptedRefreshes = held.answers.slice(0, heldBeforeTitle);
+        if (refreshedAnswer === undefined)
+          throw new Error("The title patch did not restart A's held refresh.");
+
+        const refreshed = observeTaskAnswer(queryClient, "epic-b", "found");
+        act(() => {
+          for (const interruptedRefresh of interruptedRefreshes)
+            interruptedRefresh(
+              titledResponse("epic-b", "late-interrupted", true),
+            );
+          refreshedAnswer(titledResponse("epic-b", "generated-title", true));
+        });
+        await act(async () => {
+          await refreshed;
+        });
+        await elapse(0);
+
+        expect(view.result.current.list?.tasks["epic-b"]).toMatchObject({
+          status: "found",
+          task: {
+            pinned: false,
+            epic: { light: { title: "generated-title" } },
+          },
+        });
+        expect(view.result.current.pins.get("epic-b")).toMatchObject({
+          pinned: false,
+          pinnedKnown: true,
+        });
+        expect(
+          publications
+            .dataFor<GetTaskContextsResponse>(key)
+            .slice(acknowledgedAt)
+            .map(pinSnapshot)
+            .every((publication) => publication?.pinned === false),
+        ).toBe(true);
+        expect(
+          publications
+            .dataFor<GetTaskContextsResponse>(key)
+            .slice(acknowledgedAt)
+            .map(pinSnapshot)
+            .some((publication) => publication?.title === "generated-title"),
+        ).toBe(true);
+      } finally {
+        for (const answer of held.answers)
+          answer(titledResponse("epic-b", "cleanup", true));
+        await elapse(0);
+        held.restore();
+        publications.unsubscribe();
+      }
+    },
+  );
+
+  it("keeps the pool writer's acknowledged pin and generated title across A reconciliation", async () => {
     const { queryClient, key, publications, view, held } =
       await readyComputerPinCase({ pinned: true });
     try {
-      askAgain(queryClient, "epic-b");
-      await elapse(0);
-      expect(held.answers).toHaveLength(1);
-
-      await act(async () => {
-        await view.result.current.setPinned.mutateAsync({
+      const poolWrite = view.result.current.setPinned
+        .mutateAsync({
           epicId: "epic-b",
           pinned: false,
           isLocalHome: false,
-          hostId: WRITE_HOST_ID,
-        });
-      });
+          hostId: POOL_HOST_ID,
+        })
+        .then(
+          () => "settled" as const,
+          () => "refused" as const,
+        );
       await elapse(0);
-      expect(held.answers).toHaveLength(2);
+      expect(transport.writeTargets).toEqual([POOL_HOST_ID]);
+      expect(held.answers).toHaveLength(1);
+      expect(view.result.current.setPinned.isPending).toBe(true);
       const acknowledgedAt =
         publications.dataFor<GetTaskContextsResponse>(key).length;
 
@@ -1210,29 +1346,24 @@ describe("a computer B pin while computer A serves the window", () => {
           queryClient,
           { hostId: HOST_ID, userId: USER_ID },
           "epic-b",
-          "generated-title",
+          "pool-generated-title",
         );
       });
       await elapse(0);
-      expect(held.answers).toHaveLength(3);
+      expect(held.answers).toHaveLength(2);
+      await expect(poolWrite).resolves.toBe("settled");
 
-      const interruptedRefresh = held.answers.at(0);
-      const patchInterruptedRefresh = held.answers.at(1);
-      const generatedTitleRefresh = held.answers.at(2);
-      if (
-        interruptedRefresh === undefined ||
-        patchInterruptedRefresh === undefined ||
-        generatedTitleRefresh === undefined
-      )
-        throw new Error("The title patch did not restart A's held refresh.");
+      const poolReconciliation = held.answers.at(0);
+      const titleRestart = held.answers.at(1);
+      if (poolReconciliation === undefined || titleRestart === undefined)
+        throw new Error(
+          "The pool write and title patch did not hold A's reads.",
+        );
 
       const refreshed = observeTaskAnswer(queryClient, "epic-b", "found");
       act(() => {
-        interruptedRefresh(titledResponse("epic-b", "late-old", true));
-        patchInterruptedRefresh(titledResponse("epic-b", "late-patched", true));
-        generatedTitleRefresh(
-          titledResponse("epic-b", "generated-title", true),
-        );
+        poolReconciliation(titledResponse("epic-b", "late-pool", true));
+        titleRestart(titledResponse("epic-b", "pool-generated-title", true));
       });
       await act(async () => {
         await refreshed;
@@ -1243,7 +1374,7 @@ describe("a computer B pin while computer A serves the window", () => {
         status: "found",
         task: {
           pinned: false,
-          epic: { light: { title: "generated-title" } },
+          epic: { light: { title: "pool-generated-title" } },
         },
       });
       expect(view.result.current.pins.get("epic-b")).toMatchObject({
@@ -1262,7 +1393,7 @@ describe("a computer B pin while computer A serves the window", () => {
           .dataFor<GetTaskContextsResponse>(key)
           .slice(acknowledgedAt)
           .map(pinSnapshot)
-          .some((publication) => publication?.title === "generated-title"),
+          .some((publication) => publication?.title === "pool-generated-title"),
       ).toBe(true);
     } finally {
       for (const answer of held.answers)

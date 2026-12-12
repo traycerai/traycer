@@ -1,4 +1,4 @@
-import type { Query } from "@tanstack/react-query";
+import { CancelledError, type Query } from "@tanstack/react-query";
 import type { TaskLossEntry } from "@/stores/epics/task-loss-register-store";
 import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 
@@ -76,8 +76,8 @@ export function copyAnsweredLoss(from: unknown, to: unknown): void {
 }
 
 // The other computer can answer a replacement read with a stale bit.
-// Keep the writer's acknowledgment for that fetch only. A title update or
-// another pin can cancel and replace it before the answer arrives.
+// A patch to another field can cancel and synchronously replace that
+// request. Follow those restarts, but stop when the refresh settles.
 const refreshingPins = new WeakMap<
   readonly unknown[],
   { readonly pinned: boolean }
@@ -101,7 +101,12 @@ export function protectPinForRefresh(
     if (refreshingPins.get(query.queryKey) === pin)
       refreshingPins.delete(query.queryKey);
   };
-  void request.then(release, release);
+  void request.then(release, (error: unknown) => {
+    if (refreshingPins.get(query.queryKey) !== pin) return;
+    release();
+    if (error instanceof CancelledError && query.promise !== request)
+      protectPinForRefresh(query, pinned);
+  });
 }
 
 export function committedPinForRefresh(
