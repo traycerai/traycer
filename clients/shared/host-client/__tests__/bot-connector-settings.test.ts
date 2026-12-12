@@ -603,11 +603,13 @@ describe("botConnectorSettingsViaHttp picture routes", () => {
     pictureId: "picture-1",
     pictureUrl: "https://pictures.example.test/picture-1",
     updatedAt: STAMP,
+    source: "look-1",
   };
   const UPLOAD = {
     ...BOT,
     pngBase64: "iVBORw0KGgo=",
     expectedUpdatedAt: STAMP,
+    source: "look-1",
   };
   const WRITE = { ...BOT, pictureId: "picture-1", expectedUpdatedAt: STAMP };
   const stageRequest: BotConnectorSettingsRequest = {

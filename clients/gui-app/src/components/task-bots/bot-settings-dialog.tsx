@@ -78,7 +78,6 @@ import {
   chatMascotColor,
   drawsSameMascot,
   savedChatAppearance,
-  type MascotLook,
 } from "@/lib/task-bots/mascot-mark";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -265,7 +264,10 @@ function BotSettingsFormWithConnectors(
   const channels = useBotChannelsForm({
     bot,
     botName: props.chat.title,
-    look: chatMascot(props.chat.id, props.chat.appearance ?? null),
+    saved: {
+      appearance: props.chat.appearance ?? null,
+      look: chatMascot(props.chat.id, props.chat.appearance ?? null),
+    },
     canEdit: useCanWriteOwn(props.chat),
   });
   return <BotSettingsForm {...formProps} connectors={{ channels }} />;
@@ -299,14 +301,10 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     enabled: ownsChat && memorySupported,
   });
   const memory = useMemoryDraft(memoryQuery.data?.memory);
-  // A look the host saved whose picture did not reach the chat platform:
-  // the next Save sends the look again (the same look changes nothing on the
-  // host) and then the picture, though the saved appearance now draws it.
-  const [pictureOwed, setPictureOwed] = useState<ChatAppearance | null>(null);
-  const mascotUnsaved =
-    appearance === null ||
-    !drawsSameMascot(chat.id, appearance, mascot) ||
-    (pictureOwed !== null && drawsSameMascot(chat.id, pictureOwed, mascot));
+  const writesLook =
+    canWriteOwn &&
+    appearanceSupported &&
+    (appearance === null || !drawsSameMascot(chat.id, appearance, mascot));
   const [runSettings, setRunSettings] = useState<ChatRunSettings | null>(null);
   const [runsOnPickPending, setRunsOnPickPending] = useState(false);
 
@@ -353,12 +351,12 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           ),
       });
     }
-    if (canWriteOwn && appearanceSupported && mascotUnsaved) {
-      writes.push(
-        mascotFieldOf({
-          connectors,
-          look: chatMascot(chat.id, mascot),
-          writeLook: async () =>
+    const mascotField = mascotFieldOf({
+      connectors: canWriteOwn ? connectors : null,
+      saved: writesLook ? mascot : appearance,
+      chatId: chat.id,
+      writeLook: writesLook
+        ? async () =>
             (
               await setAppearance.mutateAsync({
                 epicId,
@@ -366,13 +364,10 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
                 hostId,
                 appearance: mascot,
               })
-            ).updated,
-          owePicture: (owed) => {
-            setPictureOwed(owed ? mascot : null);
-          },
-        }),
-      );
-    }
+            ).updated
+        : null,
+    });
+    if (mascotField !== null) writes.push(mascotField);
     const trimmedMemory = memory.text.trim();
     if (
       canWriteOwn &&
@@ -725,31 +720,34 @@ interface FieldWrite {
 }
 
 /**
- * The Mascot field of a Save. The look saved on the host is what the bot is:
- * it is written first, and only once the host applied it is the picture of
- * that look sent to the chat platform, against the bot's settings as this
- * Save read them. A picture that does not land fails the field and stays
- * owed, so Save again sends it; nothing is undone or sent on its own.
+ * The Mascot field of a Save: the look, when it changed, and the bot's
+ * picture. The look saved on the host is what the bot is, so it is written
+ * first; only once the host applied it does the picture step run for the
+ * look the host now holds (`saved`), sending its picture when the stored one
+ * does not show it. Every Save runs that step while the bot is live on a
+ * chat platform, so a picture that did not land is sent by the next Save,
+ * with nothing undone or sent on its own. Null when the Save has neither.
  */
 function mascotFieldOf(args: {
   readonly connectors: BotConnectorForms | null;
-  readonly look: MascotLook;
-  readonly writeLook: () => Promise<boolean>;
-  readonly owePicture: (owed: boolean) => void;
-}): FieldWrite {
+  readonly saved: ChatAppearance | null;
+  readonly chatId: string;
+  readonly writeLook: (() => Promise<boolean>) | null;
+}): FieldWrite | null {
   const picture =
     args.connectors === null
       ? null
-      : args.connectors.channels.pictureUpload(args.look);
+      : args.connectors.channels.pictureStep({
+          appearance: args.saved,
+          look: chatMascot(args.chatId, args.saved),
+        });
+  const { writeLook } = args;
+  if (writeLook === null && picture === null) return null;
   return {
     field: MASCOT_FIELD,
     write: async () => {
-      if (!(await args.writeLook())) return false;
-      const sent =
-        picture === null ||
-        ((await picture.stage()) && (await picture.commit()));
-      args.owePicture(!sent);
-      return sent;
+      if (writeLook !== null && !(await writeLook())) return false;
+      return picture === null || picture();
     },
   };
 }

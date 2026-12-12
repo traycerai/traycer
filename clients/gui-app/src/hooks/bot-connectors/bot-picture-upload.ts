@@ -5,7 +5,9 @@ import type {
   ConnectorBotPictureResponse,
 } from "@traycer/protocol/environment/connector-bot-picture";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
+import { botPictureSourceOf } from "@traycer-clients/shared/host-client/bot-picture-source";
 import {
   BotConnectorSettingsError,
   botConnectorReadsOf,
@@ -40,7 +42,7 @@ export const BotPictureRoutesContext = createContext(PICTURE_ROUTES_SERVED);
  * Nothing is sent again on its own: a write that lost to newer settings drops
  * the upload and reads them again, and the person acts again.
  */
-export interface BotPictureUpload {
+interface BotPictureUpload {
   readonly stage: () => Promise<boolean>;
   readonly commit: () => Promise<boolean>;
 }
@@ -60,16 +62,18 @@ function mayHaveLanded(error: unknown): boolean {
 }
 
 /**
- * The picture of `look`, for an action that read the bot's settings as
- * `read`: it is uploaded against that read's version, which the server binds
- * to it, and named under the same version, so a picture another writer named
- * since is never replaced by this one.
+ * The picture of `look`, drawn from the saved look `source` names, for an
+ * action that read the bot's settings as `read`: it is uploaded against that
+ * read's version, which the server binds to it, and named under the same
+ * version, so a picture another writer named since is never replaced by this
+ * one.
  */
-export function botPictureUpload(args: {
+function botPictureUpload(args: {
   readonly queryClient: QueryClient;
   readonly viewer: BotConnectorViewer;
   readonly bot: ConnectorBotKey;
   readonly look: MascotLook;
+  readonly source: string;
   readonly read: ConnectorBotPictureResponse;
 }): BotPictureUpload {
   const { queryClient, viewer, bot } = args;
@@ -92,6 +96,7 @@ export function botPictureUpload(args: {
               ...bot,
               pngBase64: encodeBase64(mascotPng(args.look)),
               expectedUpdatedAt: args.read.updatedAt,
+              source: args.source,
             },
           },
           origin,
@@ -157,18 +162,51 @@ async function settingsName(
   }
 }
 
+/** A look as the host saved it, and as it is drawn. */
+export interface SavedBotLook {
+  readonly appearance: ChatAppearance | null;
+  readonly look: MascotLook;
+}
+
+/**
+ * Sends the picture of the saved look when the bot's stored picture, as
+ * `read`, does not show it: there is none, or it was drawn from another
+ * saved look (or from one it does not name). Answers whether the stored
+ * picture shows the saved look now.
+ */
+export async function publishSavedLook(args: {
+  readonly queryClient: QueryClient;
+  readonly viewer: BotConnectorViewer;
+  readonly bot: ConnectorBotKey;
+  readonly saved: SavedBotLook;
+  readonly read: ConnectorBotPictureResponse;
+}): Promise<boolean> {
+  const source = await botPictureSourceOf(args.saved.appearance);
+  if (args.read.pictureId !== null && args.read.source === source) return true;
+  const upload = botPictureUpload({
+    queryClient: args.queryClient,
+    viewer: args.viewer,
+    bot: args.bot,
+    look: args.saved.look,
+    source,
+    read: args.read,
+  });
+  return (await upload.stage()) && upload.commit();
+}
+
 /**
  * A Connect's picture, run by the press before Slack is turned on: the bot's
- * settings are read afresh under the press's sign-in, and with no picture
- * stored, `look` is uploaded and named against that read. Answers false,
- * for a Connect that enables nothing, when the read or the picture does not
- * land; nothing is read or sent again until the person presses again.
+ * settings are read afresh under the press's sign-in, and when the stored
+ * picture does not show the saved look, its picture is sent against that
+ * read. Answers false, for a Connect that enables nothing, when the read or
+ * the picture does not land; nothing is read or sent again until the person
+ * presses again.
  */
 export async function connectPicture(args: {
   readonly queryClient: QueryClient;
   readonly viewer: BotConnectorViewer;
   readonly bot: ConnectorBotKey;
-  readonly look: MascotLook;
+  readonly saved: SavedBotLook;
 }): Promise<boolean> {
   const { queryClient, viewer, bot } = args;
   const origin = liveSignIn(viewer.client, viewer.signIn);
@@ -192,7 +230,5 @@ export async function connectPicture(args: {
     ),
     read,
   );
-  if (read.pictureId !== null) return true;
-  const upload = botPictureUpload({ ...args, read });
-  return (await upload.stage()) && upload.commit();
+  return publishSavedLook({ ...args, read });
 }
