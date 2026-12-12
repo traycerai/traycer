@@ -193,9 +193,7 @@ describe("the task menu's Detailed view for an old bot chat", () => {
       <EpicSessionContext.Provider value={handle}>
         <DropdownMenu open>
           <DropdownMenuContent>
-            <DetailedViewMenuItem
-              chat={{ chatId: OLD_BOT, hostId: HOST_ID }}
-            />
+            <DetailedViewMenuItem chat={{ chatId: OLD_BOT, hostId: HOST_ID }} />
           </DropdownMenuContent>
         </DropdownMenu>
       </EpicSessionContext.Provider>,
@@ -225,7 +223,12 @@ describe("the task menu's Detailed view for an old bot chat", () => {
   it("is offered once her first message has folded the old conversation", () => {
     setCourierDetailedView(OLD_BOT, false);
 
-    renderOldBot({ version: 1, state: "folded", messageId: "message-1", at: 1 });
+    renderOldBot({
+      version: 1,
+      state: "folded",
+      messageId: "message-1",
+      at: 1,
+    });
 
     expect(
       screen.queryByRole("menuitem", { name: "Detailed view" }),

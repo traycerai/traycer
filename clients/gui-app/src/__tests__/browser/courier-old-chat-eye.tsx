@@ -41,6 +41,7 @@ import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
@@ -178,8 +179,8 @@ function bubbleReply(
   timestamp: number,
 ): Chat["messages"][number] {
   const base = assistantMessage(messageId, "", timestamp);
-  if (base.role !== "assistant") throw new Error("not an assistant message");
-  return {
+  // Parsed, so the host's tool block is filled in the way the wire fills it.
+  return messageSchema.parse({
     ...base,
     blocks: [
       {
@@ -198,7 +199,7 @@ function bubbleReply(
         error: null,
       },
     ],
-  };
+  });
 }
 
 const OLD_EXCHANGES: ReadonlyArray<readonly [string, string]> = [
@@ -218,7 +219,11 @@ const OLD_EXCHANGES: ReadonlyArray<readonly [string, string]> = [
 
 function oldMessages(): Chat["messages"] {
   return OLD_EXCHANGES.flatMap(([question, answer], index) => [
-    userMessage(`message-old-user-${String(index)}`, question, 100 + index * 10),
+    userMessage(
+      `message-old-user-${String(index)}`,
+      question,
+      100 + index * 10,
+    ),
     assistantMessage(
       `message-old-assistant-${String(index)}`,
       answer,
@@ -359,6 +364,8 @@ const SESSION = openStoreForTest({
 handleHostIds.set(SESSION, HOST_ID);
 getOpenEpicRegistry().acquire(EPIC_ID, () => SESSION);
 
+const BOT_KIND = { chatKind: "bot" } as const;
+
 // The chat as the task lists it: the viewer's own bot.
 function listChat(state: HistoryParam, revision: number): void {
   SESSION.store.getState().applyChatRecords(
@@ -382,7 +389,7 @@ function listChat(state: HistoryParam, revision: number): void {
         head: null,
         evicted: false,
         pendingMove: false,
-        chatKind: "bot",
+        ...BOT_KIND,
         ...oldHistoryFor(state),
       },
     ],
