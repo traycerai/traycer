@@ -1,0 +1,188 @@
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import type { NotificationForegroundDisplay } from "@traycer-clients/shared/platform/runner-host";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { Toaster } from "@/components/ui/sonner";
+import { buildNotificationActivationEnvelope } from "@/lib/notifications/notification-activation-envelope";
+import {
+  displayForwardedForegroundNotification,
+  displayNotificationRows,
+  resetNotificationFeedDisplayReceiptsForTests,
+  type NotificationDisplayTarget,
+} from "@/lib/notifications/notification-display";
+import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
+import type { NotificationShowOutcome } from "@traycer-clients/shared/platform/runner-host";
+
+const EPIC_ID = "epic-toast-marks";
+
+function buildRow(
+  feedId: string,
+  chatId: string,
+  title: string,
+): MergedNotificationRow {
+  return {
+    feedId: `host:${feedId}`,
+    source: "host",
+    sourceId: feedId,
+    originHostId: null,
+    createdAt: 10,
+    readAt: null,
+    title,
+    body: "Agent • Done",
+    payload: { kind: "chat", epicId: EPIC_ID, chatId },
+    secrets: null,
+    hostKind: "agent.stopped",
+    appLocalKind: null,
+    globalEntry: null,
+    severity: "done",
+    outcome: "completed",
+    resolvedAt: null,
+    sourceRef: null,
+    category: "task",
+  };
+}
+
+const target: NotificationDisplayTarget = {
+  showNotification: () => Promise.resolve<NotificationShowOutcome>("presented"),
+  playChime: vi.fn(),
+  onToastClick: vi.fn(),
+  notifies: () => true,
+};
+
+function forwarded(chatId: string): NotificationForegroundDisplay {
+  return {
+    title: "Relayed bot",
+    body: "Agent • Done",
+    payload: buildNotificationActivationEnvelope({
+      route: { kind: "chat", epicId: EPIC_ID, chatId },
+      feed: { source: "cloud", id: "entry-1" },
+      chimeEventType: "done",
+      originHostId: "origin-host-1",
+    }),
+    replaceKey: `relay:${chatId}`,
+    deliveryKey: null,
+    feedSource: "cloud",
+    foregroundAppLocal: null,
+  };
+}
+
+function openTask(): void {
+  warmEpic(EPIC_ID, [
+    chatProjection("bot", { chatKind: "bot" }),
+    chatProjection("worker", { chatKind: "agent" }),
+  ]);
+}
+
+async function toastIcon(title: string): Promise<Element | null> {
+  const surface = (await screen.findByText(title)).closest(
+    "[data-sonner-toast]",
+  );
+  return surface?.querySelector("[data-icon]") ?? null;
+}
+
+describe("toast chat mark", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    resetNotificationFeedDisplayReceiptsForTests();
+    render(<Toaster />);
+  });
+
+  afterEach(() => {
+    toast.dismiss();
+    cleanup();
+    coolAllEpics();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  describe("a feed emission", () => {
+    it("shows an open bot's mascot as the toast's icon", async () => {
+      openTask();
+      act(() => {
+        displayNotificationRows(
+          [buildRow("n-1", "bot", "Bot done")],
+          target,
+          null,
+        );
+      });
+
+      const icon = await toastIcon("Bot done");
+      expect(
+        icon?.querySelector('[data-testid="bot-mascot-bot"]'),
+      ).not.toBeNull();
+      expect(
+        icon?.querySelector('[data-testid="notification-mark-badge"]'),
+      ).toBeNull();
+    });
+
+    it("shows an open agent's worker mark", async () => {
+      openTask();
+      act(() => {
+        displayNotificationRows(
+          [buildRow("n-2", "worker", "Worker done")],
+          target,
+          null,
+        );
+      });
+
+      const icon = await toastIcon("Worker done");
+      expect(icon?.querySelector('[data-testid="worker-mark"]')).not.toBeNull();
+    });
+
+    it("has no icon when the chat's task is not open", async () => {
+      act(() => {
+        displayNotificationRows(
+          [buildRow("n-3", "bot", "Closed task")],
+          target,
+          null,
+        );
+      });
+
+      expect(await toastIcon("Closed task")).toBeNull();
+    });
+
+    it("has no icon for a batch of two", async () => {
+      openTask();
+      act(() => {
+        displayNotificationRows(
+          [
+            buildRow("n-4", "bot", "First"),
+            buildRow("n-5", "worker", "Second"),
+          ],
+          target,
+          null,
+        );
+      });
+
+      expect(await toastIcon("2 new notifications")).toBeNull();
+    });
+  });
+
+  describe("a relayed display", () => {
+    it("shows an open bot's mascot as the toast's icon", async () => {
+      openTask();
+      act(() => {
+        displayForwardedForegroundNotification(forwarded("bot"), target);
+      });
+
+      const icon = await toastIcon("Relayed bot");
+      expect(
+        icon?.querySelector('[data-testid="bot-mascot-bot"]'),
+      ).not.toBeNull();
+    });
+
+    it("has no icon when the chat's task is not open", async () => {
+      act(() => {
+        displayForwardedForegroundNotification(forwarded("bot"), target);
+      });
+
+      expect(await toastIcon("Relayed bot")).toBeNull();
+    });
+  });
+});
