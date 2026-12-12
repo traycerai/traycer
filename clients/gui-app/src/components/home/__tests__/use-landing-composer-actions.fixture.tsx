@@ -118,6 +118,13 @@ vi.mock("@/lib/host", async (importOriginal) => ({
       };
       return {
         request: requestFromClient,
+        // Deadline lookup calls this. The signal is not applied here: a test
+        // can still answer a create the deadline has already cancelled.
+        requestWithSignal: (
+          method: string,
+          payload: unknown,
+          _signal: AbortSignal | undefined,
+        ): Promise<unknown> => requestFromClient(method, payload),
         requestWithSignalRequiringHostMethodVersion: (
           method: string,
           payload: unknown,

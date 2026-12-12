@@ -469,7 +469,7 @@ interface MountedRecoveryOwner {
   readonly clearLocal: () => Promise<void>;
   readonly flushBeforeMove: () => Promise<void>;
   readonly flushBeforeSend: () => Promise<void>;
-  readonly beginLandingSend: typeof import("@/lib/epics/held-landing-sends").beginLandingSend;
+  readonly retireRecoveredDraft: (draftId: string) => void;
 }
 
 async function mountRecoveryOwner({
@@ -493,7 +493,6 @@ async function mountRecoveryOwner({
     flushActiveDesktopPerWindowProjection,
   } = await import("@/lib/windows/per-window-projection-debounce");
   const { clearAllPersistedStores } = await import("@/lib/persist/wipe");
-  const { beginLandingSend } = await import("@/lib/epics/held-landing-sends");
   const { draftRuntimeRegistry } =
     await import("@/stores/home/draft-runtime-registry");
   const window = reopened.openWindow(windowId);
@@ -607,7 +606,18 @@ async function mountRecoveryOwner({
     clearLocal: () => clearAllPersistedStores({ hostClear: null }),
     flushBeforeMove: flushActiveDesktopPerWindowProjection,
     flushBeforeSend: landing.flushLandingDraftProjection,
-    beginLandingSend,
+    retireRecoveredDraft: (draftId) => {
+      const answer = renderer.landingSends.call({
+        kind: "retire-draft",
+        draftId,
+        clearRevision: 0,
+        deleteTarget: null,
+        hostDeleted: false,
+        hostDelivered: true,
+      });
+      if (answer.kind !== "draft-retired")
+        throw new Error("expected the recovered draft to be retired");
+    },
   };
 }
 
@@ -920,16 +930,7 @@ async function checkLostRecoveryTransition({
     await transfer.accepted;
   } else {
     await owner.flushBeforeSend();
-    const sending = owner.beginLandingSend({
-      draftId: recovered.id,
-      epicId: "delivered-recovery",
-      accountId: "account-a",
-      hostId: "host-a",
-      sentAt: Date.now(),
-    });
-    if (sending.kind !== "send")
-      throw new Error("expected the recovered draft to send");
-    await sending.send.land(() => {});
+    owner.retireRecoveredDraft(recovered.id);
   }
   await ledger.disk.flush();
   expect(owner.window.firstSnapshot().landingDrafts).toEqual([]);

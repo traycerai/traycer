@@ -94,9 +94,7 @@ class DeniedReadFs implements UndeliveredSendsFs {
   }
 }
 
-const NO_COPIES: LandingDraftCopies = {
-  fingerprint: () => null,
-};
+const NO_COPIES: LandingDraftCopies = {};
 
 let directory: string;
 let service: DesktopStateService | null = null;
@@ -110,6 +108,34 @@ afterEach(async () => {
   service = null;
   await rm(directory, { recursive: true, force: true });
 });
+
+/** Load a saved ledger through the store. The service is flushed by afterEach. */
+async function loadSavedLandingSends(envelope: {
+  readonly formatVersion: 1 | 2;
+  readonly body: unknown;
+}): Promise<LandingSendStore> {
+  const clock = new FakeClock(10_000);
+  const options = {
+    directory,
+    routes: DESKTOP_STATE_ROUTES,
+    fs: nodeDesktopStateFs,
+    clock,
+    logger: new LinesLogger(),
+  };
+  service = new DesktopStateService(options);
+  await service.load();
+  await writeFile(
+    join(directory, LANDING_SENDS_FILE_NAME),
+    JSON.stringify(envelope),
+  );
+  const store = new LandingSendStore({
+    ...options,
+    fs: nodeUndeliveredSendsFs,
+    ledger: service,
+  });
+  store.load();
+  return store;
+}
 
 it("logs a hold once as it starts and once as it ends, however many calls read the file meanwhile, and names no path", async () => {
   const clock = new FakeClock(1_000);
@@ -206,7 +232,7 @@ it("says a hold goes on once in every so many retries, not on every one", async 
   expect(JSON.stringify(logger.lines)).not.toContain(directory);
 });
 
-it("logs a refused settlement once, on its tenth and twentieth retries, and on recovery", async () => {
+it("logs a refused retirement once, on its tenth and twentieth retries, and on recovery", async () => {
   const clock = new FakeClock(1_000);
   service = new DesktopStateService({
     directory,
@@ -226,35 +252,22 @@ it("logs a refused settlement once, on its tenth and twentieth retries, and on r
     ledger: service,
   });
   store.load();
-  const stamp = {
-    epicId: "epic-a",
-    hostId: "host-a",
-    accountId: "account-a",
-    sentAt: 1_000,
-    fingerprint: "sent",
-  };
-  const copies: LandingDraftCopies = {
-    fingerprint: () => "sent",
-  };
-  expect(
-    store.call({ kind: "stamp", draftId: "draft-1", stamp }, "w1", copies)
-      .response.kind,
-  ).toBe("stamped");
-  const settle: LandingSendsRequest = {
-    kind: "settle",
+  const copies: LandingDraftCopies = {};
+  const retire: LandingSendsRequest = {
+    kind: "retire-draft",
     draftId: "draft-1",
-    epicId: stamp.epicId,
-    sentAt: stamp.sentAt,
-    outcome: "landed",
+    clearRevision: 0,
+    deleteTarget: { hostId: "host-a", accountId: "account-a" },
+    hostDeleted: false,
   };
   fs.deniedWrites = true;
-  expect(store.call(settle, "w1", copies).response.kind).toBe("unavailable");
+  expect(store.call(retire, "w1", copies).response.kind).toBe("unavailable");
   for (let retry = 1; retry <= 21; retry += 1) {
-    expect(store.call(settle, "w1", copies).response.kind).toBe("unavailable");
+    expect(store.call(retire, "w1", copies).response.kind).toBe("unavailable");
     expect(logger.lines).toHaveLength(1 + Math.floor(retry / 10));
   }
   fs.deniedWrites = false;
-  expect(store.call(settle, "w1", copies).response.kind).toBe("settled");
+  expect(store.call(retire, "w1", copies).response.kind).toBe("draft-retired");
   store.dispose();
 
   const error = { code: "EACCES", name: "Error" };
@@ -262,17 +275,17 @@ it("logs a refused settlement once, on its tenth and twentieth retries, and on r
     {
       level: "warn",
       message: "[landing-sends] could not save",
-      meta: { what: "settle", error },
+      meta: { what: "retire-draft", error },
     },
     ...[10, 20].map((retries) => ({
       level: "warn",
       message: "[landing-sends] still could not save",
-      meta: { what: "settle", retries, error },
+      meta: { what: "retire-draft", retries, error },
     })),
     {
       level: "info",
       message: "[landing-sends] saved again",
-      meta: { what: "settle" },
+      meta: { what: "retire-draft" },
     },
   ]);
   expect(JSON.stringify(logger.lines)).not.toContain(directory);
@@ -298,52 +311,36 @@ it("retires with the delivery commit and keeps the ID after host confirmation, p
   expect(store.retirementReady()).toBe(true);
   expect(store.retiredState("sent")).toBe("live");
   store.attachWindows(() => ["w1"]);
-  const stamp = {
-    epicId: "epic-a",
-    hostId: "host-a",
-    accountId: "account-a",
-    sentAt: 1_000,
-    fingerprint: "sent",
-  };
-  expect(
-    store.call({ kind: "stamp", draftId: "sent", stamp }, "w1", {
-      fingerprint: () => stamp.fingerprint,
-    }).response.kind,
-  ).toBe("stamped");
-  const settlement = {
-    kind: "settle" as const,
+  const retire = {
+    kind: "retire-draft" as const,
     draftId: "sent",
-    epicId: stamp.epicId,
-    sentAt: stamp.sentAt,
-    outcome: "landed" as const,
+    clearRevision: 0,
+    deleteTarget: { hostId: "host-a", accountId: "account-a" },
+    hostDeleted: false,
   };
   fs.deniedWrites = true;
-  expect(store.call(settlement, "w1", NO_COPIES).response.kind).toBe(
-    "unavailable",
-  );
+  expect(store.call(retire, "w1", NO_COPIES).response.kind).toBe("unavailable");
   expect(store.retiredState("sent")).toBe("unknown");
   expect(store.retiredState("unrelated")).toBe("live");
-  const inMemory = store
-    .view()
-    ?.deliveries.find(({ draftId }) => draftId === "sent");
-  if (inMemory === undefined) throw new Error("expected the pending delete");
+  expect(store.view()?.deliveries ?? []).toEqual([]);
   fs.deniedWrites = false;
   clock.advance(1_000);
   expect(changes).toEqual(["live", "unknown", "retired"]);
-  expect(store.call(settlement, "w1", NO_COPIES).response.kind).toBe("settled");
+  expect(store.call(retire, "w1", NO_COPIES).response.kind).toBe(
+    "draft-retired",
+  );
 
   const saved = store
     .view()
     ?.deliveries.find(({ draftId }) => draftId === "sent");
   if (saved === undefined) throw new Error("expected the durable delivery");
-  expect(saved.revision).toBeGreaterThan(inMemory.revision);
   store.call({ kind: "ack", revision: saved.revision }, "w1", NO_COPIES);
   const confirmation = {
     kind: "confirm-delete" as const,
     draftId: "sent",
-    revision: inMemory.revision,
-    hostId: stamp.hostId,
-    accountId: stamp.accountId,
+    revision: saved.revision,
+    hostId: "host-a",
+    accountId: "account-a",
   };
   expect(store.call(confirmation, "w1", NO_COPIES).response.kind).toBe(
     "delete-confirmed",
@@ -365,7 +362,7 @@ it("retires with the delivery commit and keeps the ID after host confirmation, p
         {
           draftId: "sent",
           revision: saved.revision,
-          fingerprint: "sent",
+          fingerprint: null,
           deleteTarget: null,
         },
       ],
@@ -415,27 +412,16 @@ it("holds known retirements until account evidence is readable", async () => {
   let accountReady = true;
   store.setAccountRetirementEvidence(() => accountReady);
   store.load();
-  const stamp = {
-    epicId: "created",
-    hostId: "owner",
-    accountId: "account",
-    sentAt: 1_000,
-    fingerprint: "sent",
-  };
-  expect(
-    store.call({ kind: "stamp", draftId: "sent", stamp }, "w1", {
-      fingerprint: () => stamp.fingerprint,
-    }).response.kind,
-  ).toBe("stamped");
   accountReady = false;
   expect(
     store.call(
       {
-        kind: "settle",
+        kind: "retire-draft",
         draftId: "sent",
-        epicId: stamp.epicId,
-        sentAt: stamp.sentAt,
-        outcome: "landed",
+        clearRevision: 0,
+        deleteTarget: { hostId: "owner", accountId: "account" },
+        hostDeleted: false,
+        hostDelivered: true,
       },
       "w1",
       NO_COPIES,
@@ -507,6 +493,294 @@ it("preserves confirmed retirement fields when rewriting an older envelope", asy
     body: { retirements: { sequence: 25, hardCapActive: true, entries } },
   });
   store.dispose();
+});
+
+it("drops a v1 landing delivery that has no retired id and leaves that draft live", async () => {
+  const store = await loadSavedLandingSends({
+    formatVersion: 1,
+    body: {
+      stamps: {},
+      deliveries: [
+        {
+          draftId: "old-landing",
+          epicId: "epic-old",
+          revision: 1,
+          sendSequence: 1,
+          fingerprint: "saved-fingerprint",
+          deleteTarget: { hostId: "host-old", accountId: "account-old" },
+          cleared: true,
+        },
+      ],
+    },
+  });
+  try {
+    expect(store.retirementReady()).toBe(true);
+    expect(store.retiredState("old-landing")).toBe("live");
+    const view = store.view();
+    expect(view?.retiredDraftIds).toEqual([]);
+    expect(view?.deliveries).toEqual([]);
+  } finally {
+    store.dispose();
+  }
+});
+
+it("serves a v1 receipt and does not retire the landing delivery beside it", async () => {
+  const receiptTarget = {
+    hostId: "host-receipt",
+    accountId: "account-receipt",
+  };
+  const envelope = {
+    formatVersion: 1 as const,
+    body: {
+      stamps: {},
+      deliveries: [
+        {
+          draftId: "kept-receipt",
+          epicId: null,
+          revision: 3,
+          fingerprint: null,
+          cleared: false,
+          deleteTarget: receiptTarget,
+        },
+        {
+          draftId: "old-landing",
+          epicId: "epic-old",
+          revision: 1,
+          sendSequence: 1,
+          fingerprint: "saved-fingerprint",
+          cleared: true,
+          deleteTarget: { hostId: "host-old", accountId: "account-old" },
+        },
+      ],
+    },
+  };
+  const store = await loadSavedLandingSends(envelope);
+  try {
+    expect(store.retirementReady()).toBe(true);
+    expect(store.retiredState("kept-receipt")).toBe("retired");
+    expect(store.retiredState("old-landing")).toBe("live");
+    const view = store.view();
+    expect(view?.retiredDraftIds).toEqual(["kept-receipt"]);
+    expect(view?.deliveries).toEqual([
+      {
+        draftId: "kept-receipt",
+        revision: 3,
+        deleteTarget: receiptTarget,
+        final: false,
+      },
+    ]);
+    expect(
+      JSON.parse(
+        await readFile(join(directory, LANDING_SENDS_FILE_NAME), "utf8"),
+      ),
+    ).toEqual(envelope);
+  } finally {
+    store.dispose();
+  }
+});
+
+it("keeps existing v2 retirements while a non-landing receipt and a chat take stay served", async () => {
+  const receiptTarget = {
+    hostId: "host-receipt",
+    accountId: "account-receipt",
+  };
+  const chatScope = {
+    hostId: "host-chat",
+    accountId: "account-chat",
+    epicId: "epic-chat",
+    chatId: "chat-1",
+  };
+  const store = await loadSavedLandingSends({
+    formatVersion: 2,
+    body: {
+      chatSends: [
+        {
+          ...chatScope,
+          messageId: "message-chat",
+          clientActionId: "action-chat",
+          drafts: [
+            {
+              draftId: "chat-draft",
+              target: {
+                hostId: chatScope.hostId,
+                accountId: chatScope.accountId,
+              },
+              take: {
+                address: { kind: "new-chat", key: chatScope.epicId },
+                draftId: "chat-draft",
+                freshId: "chat-draft-fresh",
+                clearRevision: 0,
+                clearGeneration: 0,
+                submitted: "kept prompt",
+                kept: null,
+              },
+            },
+          ],
+        },
+        {
+          ...chatScope,
+          messageId: "message-retired",
+          clientActionId: "action-retired",
+          drafts: [
+            {
+              draftId: "already-retired",
+              target: {
+                hostId: chatScope.hostId,
+                accountId: chatScope.accountId,
+              },
+              take: {
+                address: { kind: "new-chat", key: chatScope.epicId },
+                draftId: "already-retired",
+                freshId: "already-retired-fresh",
+                clearRevision: 0,
+                clearGeneration: 0,
+                submitted: "retired prompt",
+                kept: null,
+              },
+            },
+          ],
+        },
+      ],
+      deliveries: [
+        {
+          draftId: "receipt-draft",
+          epicId: null,
+          revision: 4,
+          fingerprint: null,
+          cleared: false,
+          deleteTarget: receiptTarget,
+        },
+        {
+          draftId: "still-live",
+          epicId: "epic-old",
+          revision: 1,
+          sendSequence: 2,
+          fingerprint: "saved-fingerprint",
+          cleared: true,
+          deleteTarget: { hostId: "host-old", accountId: "account-old" },
+        },
+      ],
+      deliveryRevision: 4,
+      retirements: {
+        sequence: 2,
+        hardCapActive: true,
+        entries: {
+          "already-retired": { sequence: 1, hostDeleteConfirmedAt: 4_000 },
+          "receipt-draft": { sequence: 2, hostDeleteConfirmedAt: null },
+        },
+      },
+    },
+  });
+  try {
+    expect(store.retirementReady()).toBe(true);
+    expect(store.retiredState("already-retired")).toBe("retired");
+    expect(store.retiredState("receipt-draft")).toBe("retired");
+    expect(store.retiredState("still-live")).toBe("live");
+    const view = store.view();
+    expect(view?.retiredDraftIds).toEqual(["already-retired", "receipt-draft"]);
+    expect(view?.deliveries).toEqual([
+      {
+        draftId: "receipt-draft",
+        revision: 4,
+        deleteTarget: receiptTarget,
+        final: false,
+      },
+    ]);
+    const takes = store.call(
+      { kind: "read-chat-draft-takes", accountId: chatScope.accountId },
+      "w1",
+      NO_COPIES,
+    ).response;
+    expect(takes.kind).toBe("chat-draft-takes");
+    if (takes.kind !== "chat-draft-takes") throw new Error("chat take unread");
+    expect(takes.takes).toEqual([
+      expect.objectContaining({
+        scope: chatScope,
+        actionId: "action-chat",
+        messageId: "message-chat",
+        submitted: "kept prompt",
+      }),
+    ]);
+    expect(
+      await readFile(join(directory, LANDING_SENDS_FILE_NAME), "utf8"),
+    ).toContain("retired prompt");
+  } finally {
+    store.dispose();
+  }
+});
+
+it("holds a valid ledger that omits a kept receipt and mints no retirement", async () => {
+  const envelope = {
+    formatVersion: 2 as const,
+    body: {
+      chatSends: [
+        {
+          hostId: "host-chat",
+          accountId: "account-chat",
+          epicId: "epic-chat",
+          chatId: "chat-1",
+          messageId: "message-chat",
+          clientActionId: "action-chat",
+          drafts: [
+            {
+              draftId: "chat-draft",
+              target: { hostId: "host-chat", accountId: "account-chat" },
+              take: {
+                address: { kind: "new-chat" as const, key: "epic-chat" },
+                draftId: "chat-draft",
+                freshId: "chat-draft-fresh",
+                clearRevision: 0,
+                clearGeneration: 0,
+                submitted: "held prompt",
+                kept: null,
+              },
+            },
+          ],
+        },
+      ],
+      deliveries: [
+        {
+          draftId: "kept-receipt",
+          epicId: null,
+          revision: 4,
+          fingerprint: null,
+          cleared: false,
+          deleteTarget: {
+            hostId: "host-receipt",
+            accountId: "account-receipt",
+          },
+        },
+      ],
+      deliveryRevision: 4,
+      retirements: {
+        sequence: 1,
+        hardCapActive: false,
+        entries: {
+          "other-retired": { sequence: 1, hostDeleteConfirmedAt: 4_000 },
+        },
+      },
+    },
+  };
+  const store = await loadSavedLandingSends(envelope);
+  try {
+    expect(store.retirementReady()).toBe(false);
+    expect(store.retiredState("kept-receipt")).toBe("unknown");
+    expect(store.view()).toBeNull();
+    expect(
+      store.call(
+        { kind: "read-chat-draft-takes", accountId: "account-chat" },
+        "w1",
+        NO_COPIES,
+      ).response,
+    ).toEqual({ kind: "unavailable", reason: "draft takes are not ready" });
+    expect(
+      JSON.parse(
+        await readFile(join(directory, LANDING_SENDS_FILE_NAME), "utf8"),
+      ),
+    ).toEqual(envelope);
+  } finally {
+    store.dispose();
+  }
 });
 
 it("keeps IDs unknown until a damaged retirement ledger is readable again", async () => {
@@ -713,31 +987,19 @@ it("keeps the fence for 30 days after a host confirms a 35-day-old delivery", as
   });
   store.load();
   store.attachWindows(() => ["w1"]);
-  const stamp = {
-    epicId: "epic-a",
-    hostId: "host-a",
-    accountId: "a",
-    sentAt: 1_000,
-    fingerprint: "sent",
-  };
-  expect(
-    store.call({ kind: "stamp", draftId: "late-confirmed", stamp }, "w1", {
-      fingerprint: () => stamp.fingerprint,
-    }).response.kind,
-  ).toBe("stamped");
   expect(
     store.call(
       {
-        kind: "settle",
+        kind: "retire-draft",
         draftId: "late-confirmed",
-        epicId: stamp.epicId,
-        sentAt: stamp.sentAt,
-        outcome: "landed",
+        clearRevision: 0,
+        deleteTarget: { hostId: "host-a", accountId: "a" },
+        hostDeleted: false,
       },
       "w1",
       NO_COPIES,
     ).response.kind,
-  ).toBe("settled");
+  ).toBe("draft-retired");
   store.removalsWritten(1);
   store.call({ kind: "ack", revision: 1 }, "w1", NO_COPIES);
   clock.advance(35 * 24 * 60 * 60 * 1_000);
@@ -748,8 +1010,8 @@ it("keeps the fence for 30 days after a host confirms a 35-day-old delivery", as
         kind: "confirm-delete",
         draftId: "late-confirmed",
         revision: 1,
-        hostId: stamp.hostId,
-        accountId: stamp.accountId,
+        hostId: "host-a",
+        accountId: "a",
       },
       "w1",
       NO_COPIES,
@@ -861,7 +1123,7 @@ it("bounds pending retirement evidence at 20,000 and logs the first hard-cap evi
   reloaded.dispose();
 });
 
-it("can stamp and settle after a Clear recovers the startup index", async () => {
+it("allocates during an unreadable index and retires only at the recovered clear revision", async () => {
   const clock = new FakeClock(1_000);
   let unread = true;
   service = new DesktopStateService({
@@ -891,59 +1153,37 @@ it("can stamp and settle after a Clear recovers the startup index", async () => 
   });
   try {
     store.load();
-    const copies = { fingerprint: () => "current-message" };
+    const copies: LandingDraftCopies = {};
     const call = (request: LandingSendsRequest) =>
       store.call(request, "window", copies).response;
     const first = call({ kind: "allocate-draft" });
     if (first.kind !== "draft-allocated")
       throw new Error("draft not allocated");
-    expect(
-      call({
-        kind: "stamp",
-        draftId: first.draftId,
-        stamp: {
-          epicId: "first",
-          accountId: "account",
-          hostId: "host",
-          fingerprint: "current-message",
-          sentAt: 1,
-        },
-      }).kind,
-    ).toBe("stamped");
+    expect(first.heldRevision).not.toBeNull();
+    const retire = {
+      kind: "retire-draft" as const,
+      draftId: first.draftId,
+      clearRevision: 0,
+      deleteTarget: null,
+      hostDeleted: false,
+    };
+    expect(call(retire).kind).toBe("unavailable");
+    expect(store.retiredState(first.draftId)).toBe("live");
 
     unread = false;
     await service.clear({ requestId: "clear-recovers-index" });
     expect(store.retirementSnapshot().retiredIds).toEqual([]);
+    expect(call(retire).kind).toBe("stale");
+    expect(store.retiredState(first.draftId)).toBe("live");
     expect(
-      call({
-        kind: "settle",
-        draftId: first.draftId,
-        epicId: "first",
-        sentAt: 1,
-        outcome: "landed",
-      }).kind,
-    ).toBe("stale"); // Clear ended the window's original send lifetime.
+      call({ ...retire, clearRevision: service.publishedClearRevision() }).kind,
+    ).toBe("draft-retired");
     expect(store.retiredState(first.draftId)).toBe("retired");
     const second = call({ kind: "allocate-draft" });
     expect(second).toMatchObject({
       kind: "draft-allocated",
       heldRevision: null,
     });
-    if (second.kind !== "draft-allocated")
-      throw new Error("draft not allocated");
-    expect(
-      call({
-        kind: "stamp",
-        draftId: second.draftId,
-        stamp: {
-          epicId: "second",
-          accountId: "account",
-          hostId: "host",
-          fingerprint: "current-message",
-          sentAt: 2,
-        },
-      }).kind,
-    ).toBe("stamped");
   } finally {
     store.dispose();
   }

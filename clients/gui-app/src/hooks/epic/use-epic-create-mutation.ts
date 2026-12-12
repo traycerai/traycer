@@ -58,7 +58,6 @@ import {
   createLeftNoAnswer,
   createOutcomeIsDecidable,
 } from "@/lib/epics/epic-existence-poll";
-import { landingSendDeadlineSignal } from "@/lib/epics/held-landing-sends";
 import { reportEpicCreateRefusal } from "@/lib/epics/report-epic-create-refusal";
 import { hashOnlyImageHashes } from "@/lib/composer/image-atoms";
 import {
@@ -88,6 +87,10 @@ interface CreateEpicMutationContext {
   readonly teamSlug: string | null;
 }
 
+type CreateEpicVariables = RequestOfMethod<HostRpcRegistry, "epic.create"> & {
+  readonly signal?: AbortSignal;
+};
+
 /**
  * `epic.create` on an explicit client.
  *
@@ -108,7 +111,7 @@ export function useEpicCreateForClient(
 ): UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "epic.create">,
   HostRpcError,
-  RequestOfMethod<HostRpcRegistry, "epic.create">,
+  CreateEpicVariables,
   CreateEpicMutationContext
 > {
   const queryClient = useQueryClient();
@@ -118,7 +121,8 @@ export function useEpicCreateForClient(
   return useHostMutation<
     HostRpcRegistry,
     "epic.create",
-    CreateEpicMutationContext
+    CreateEpicMutationContext,
+    CreateEpicVariables
   >({
     client,
     method: "epic.create",
@@ -137,7 +141,8 @@ export function useEpicCreateForClient(
           fatalDetails: null,
         });
       }
-      return variables;
+      const { signal: _signal, ...request } = variables;
+      return request;
     },
     requiredHostMethodVersion: (variables) =>
       createFloorFor(variables.owner ?? null),
@@ -220,7 +225,7 @@ export function useEpicCreateForClient(
     mapDispatchError: asCreateWithoutCloudVerdictError,
     // A landing Send's create is cancelled at its deadline, so a host that
     // comes back later never receives it from this window.
-    signalFor: (variables) => landingSendDeadlineSignal(variables.epic.id),
+    signalFor: (variables) => variables.signal,
     options: {
       onMutate: (variables) => {
         Analytics.getInstance().track(AnalyticsEvent.TaskCreationStarted, {
@@ -317,13 +322,8 @@ export function useEpicCreateForClient(
           );
           return;
         }
-        // A stamped landing Send with no answer is not failed here: its
-        // draft shows as sending until its deadline, when one look at the
-        // host settles it and says so (`held-landing-sends.ts`).
-        if (
-          landingSendDeadlineSignal(variables.epic.id) !== undefined &&
-          createLeftNoAnswer(error)
-        ) {
+        // The sending window decides an unanswered create at its deadline.
+        if (variables.signal !== undefined && createLeftNoAnswer(error)) {
           return;
         }
         // The landing Send owns the one attempt-scoped poll for a chat create.

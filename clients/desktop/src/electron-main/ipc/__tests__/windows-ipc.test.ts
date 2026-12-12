@@ -1,9 +1,6 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import {
-  landingDraftContentFingerprint,
-  type LandingSendsRequest,
-} from "@traycer-clients/shared/landing-send-operations";
+import { type LandingSendsRequest } from "@traycer-clients/shared/landing-send-operations";
 import { LandingSendStore } from "../../desktop-state/landing-send-store";
 import {
   nodeUndeliveredSendsFs,
@@ -1038,18 +1035,21 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
       const directory = await mkdtemp(
         join(tmpdir(), "traycer-draft-move-index-"),
       );
-      const indexPath = join(directory, "preferences", "import.json");
-      const fixture = await registerDurableDraftWindows(directory);
-      const windowPath = join(directory, "desktop-windows.json");
-      let preClearWindows: string | null = null;
-      try {
-        await fixture.preferences.load();
-        await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
-          landingDrafts: [buildDraft("old-draft")],
-          activeLandingDraftId: "old-draft",
-          activeRoute: "/draft/old-draft",
-        });
-        if (index === "unreadable") {
+      // Only the unreadable case needs a prior Clear and a restored window
+      // file. That prelude loads a real-clock ledger the readable assertions
+      // never read, and that load is the wait that blew the 5s cap.
+      if (index === "unreadable") {
+        const indexPath = join(directory, "preferences", "import.json");
+        const fixture = await registerDurableDraftWindows(directory);
+        const windowPath = join(directory, "desktop-windows.json");
+        let preClearWindows: string | null = null;
+        try {
+          await fixture.preferences.load();
+          await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
+            landingDrafts: [buildDraft("old-draft")],
+            activeLandingDraftId: "old-draft",
+            activeRoute: "/draft/old-draft",
+          });
           preClearWindows = await readFile(windowPath, "utf8");
           const landing = installLandingStore(directory, fixture);
           try {
@@ -1067,14 +1067,14 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           } finally {
             landing.dispose();
           }
+        } finally {
+          await closeDraftWindows(fixture);
         }
-      } finally {
-        await closeDraftWindows(fixture);
-      }
-      if (preClearWindows !== null) {
-        // The earlier Clear reached disk before its window cleanup did.
-        await writeFile(windowPath, preClearWindows);
-        windowRenameFault.unreadablePath = indexPath;
+        if (preClearWindows !== null) {
+          // The earlier Clear reached disk before its window cleanup did.
+          await writeFile(windowPath, preClearWindows);
+          windowRenameFault.unreadablePath = indexPath;
+        }
       }
       const windows = await registerDraftWindows(directory, true);
       const store = installLandingStore(directory, windows);
@@ -1178,49 +1178,41 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             ),
           ]).toEqual([...bytes]);
         }
+        let keptOnSourceId: string | undefined;
         if (index === "unreadable") {
           const originalDraft = {
             ...buildDraft(allocateDraftId(101)),
             content: draft.content,
           };
+          keptOnSourceId = originalDraft.id;
           await draftWindowInvoke(RunnerHostInvoke.perWindowStateUpdate, 101, {
             landingDraftEdits: [
               { kind: "create", draft: originalDraft, clearRevision: 0 },
             ],
           });
-          const stamp = {
-            epicId: "epic-original",
-            hostId: "host-a",
-            accountId: ACCOUNT,
-            sentAt: 1,
-            fingerprint: landingDraftContentFingerprint(originalDraft.content),
-          };
+          // Account evidence is unread with the index, so this discard is
+          // not queued and the draft stays on the source.
           expect(
             landingSync(101, {
-              kind: "stamp",
+              kind: "retire-draft",
               draftId: originalDraft.id,
-              stamp,
+              clearRevision: 0,
+              deleteTarget: { hostId: "host-a", accountId: ACCOUNT },
+              hostDeleted: false,
             }),
-          ).toMatchObject({ kind: "stamped" });
-          saveInitialChatOverIpc(101, stamp.epicId);
-          expect(
-            landingSync(101, {
-              kind: "settle",
-              draftId: originalDraft.id,
-              epicId: stamp.epicId,
-              sentAt: stamp.sentAt,
-              outcome: "landed",
-            }),
-          ).toMatchObject({ kind: "settled" });
+          ).toEqual({
+            kind: "unavailable",
+            reason: "account retirements are unread",
+          });
           expect(
             landingSync(101, {
               kind: "check-draft",
               draftId: originalDraft.id,
             }),
-          ).toMatchObject({ kind: "draft-checked", delivered: true });
+          ).toMatchObject({ kind: "draft-checked", delivered: false });
           expect(
             await readFile(join(directory, "landing-sends.json"), "utf8"),
-          ).toContain("epic-original");
+          ).not.toContain(originalDraft.id);
         }
         let sourceRelinquishedAtLoad = false;
         let destinationOwnedAtLoad = false;
@@ -1268,19 +1260,12 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             },
           });
         }
-        const stamp = {
-          epicId: "epic-target",
-          hostId: "host-a",
-          accountId: ACCOUNT,
-          sentAt: 1,
-          fingerprint: landingDraftContentFingerprint(draft.content),
-        };
-        // A target has the same send admission as its origin, including while
+        // A target has the same admission as its origin, including while
         // the preferences index cannot tell us about an earlier Clear.
         expect(
-          landingSync(1001, { kind: "stamp", draftId: draft.id, stamp }),
-        ).toMatchObject({ kind: "stamped" });
-        const targetHandoff = saveInitialChatOverIpc(1001, stamp.epicId);
+          landingSync(1001, { kind: "check-draft", draftId: draft.id }),
+        ).toEqual(landingSync(101, { kind: "check-draft", draftId: draft.id }));
+        const targetHandoff = saveInitialChatOverIpc(1001, "epic-target");
 
         if (index === "unreadable") {
           await releaseImportIndex(windows);
@@ -1292,7 +1277,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
             }),
           ).toMatchObject({
             kind: "value",
-            value: expect.stringContaining(stamp.epicId),
+            value: expect.stringContaining("epic-target"),
           });
           expect(
             await draftWindowInvoke(RunnerHostInvoke.draftImagesList, 1001),
@@ -1305,19 +1290,22 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
           ).toMatchObject({
             landingDrafts: [{ id: draft.id, content: draft.content }],
           });
-          expect(windows.perWindowState.get("window-a").landingDrafts).toEqual(
-            [],
-          );
+          expect(
+            windows.perWindowState
+              .get("window-a")
+              .landingDrafts.map(({ id }) => id),
+          ).toEqual([keptOnSourceId]);
+          expect(store.retiredState(draft.id)).toBe("live");
         }
         expect(
           landingSync(1001, {
-            kind: "settle",
+            kind: "retire-draft",
             draftId: draft.id,
-            epicId: stamp.epicId,
-            sentAt: stamp.sentAt,
-            outcome: "landed",
+            clearRevision: windows.preferences.publishedClearRevision(),
+            deleteTarget: { hostId: "host-a", accountId: ACCOUNT },
+            hostDeleted: false,
           }),
-        ).toMatchObject({ kind: "settled" });
+        ).toMatchObject({ kind: "draft-retired" });
         expect(store.retiredState(draft.id)).toBe("retired");
       } finally {
         await releaseImportIndex(windows);
