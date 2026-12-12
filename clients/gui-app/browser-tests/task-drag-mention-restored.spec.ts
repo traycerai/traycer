@@ -206,15 +206,6 @@ test("Build runner's tab onto the visible box lands in Release helper's editor o
     },
   });
   await nextFrames(page, 4);
-  console.log(
-    "AFTER-DROP",
-    JSON.stringify({
-      releaseDraft: await draftOf(page, BOT_ID),
-      runnerDraft: await draftOf(page, OTHER_BOT_ID),
-      releaseText: await editorText(page, RELEASE_TILE_ID),
-      runnerText: await editorText(page, RUNNER_TILE_ID),
-    }),
-  );
   await expect
     .poll(() => editorText(page, RELEASE_TILE_ID))
     .toBe(OTHER_BOT_NAME);

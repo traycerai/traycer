@@ -542,7 +542,7 @@ function editorText(tileInstanceId: string): string {
     `[data-testid="stable-tile-surface-record-${tileInstanceId}"]`,
   );
   if (record === null) return "";
-  return Array.from(record.querySelectorAll(".ProseMirror"))
+  return Array.from(record.querySelectorAll('[role="textbox"]'))
     .map((editor) => editor.textContent ?? "")
     .join("")
     .trim();
