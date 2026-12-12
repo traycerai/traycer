@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from "react";
 import { ChatIndicatorHostScopes } from "@/components/notifications/chat-indicator-host-scopes";
+import type { ChatIndicatorHostScopesProps } from "@/components/notifications/use-chat-indicator-host-scopes";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import {
   chatIndicatorHostScopes,
@@ -18,7 +19,26 @@ export function TaskChatIndicatorScope(props: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   readonly children: ReactNode;
 }): ReactNode {
-  const { epicId, chats } = props;
+  const scope = useTaskChatIndicatorHostScopes(props.epicId, props.chats);
+  return (
+    <ChatIndicatorHostScopes
+      freshnessMode={scope.freshnessMode}
+      scopes={scope.scopes}
+      chatEpicIds={scope.chatEpicIds}
+    >
+      {props.children}
+    </ChatIndicatorHostScopes>
+  );
+}
+
+/**
+ * What {@link TaskChatIndicatorScope} asks each host about `chats`, for a
+ * surface that folds the answers itself.
+ */
+export function useTaskChatIndicatorHostScopes(
+  epicId: string,
+  chats: ReadonlyArray<TaskChatRow>,
+): ChatIndicatorHostScopesProps {
   const scopes = useStableValue(
     useMemo(
       () =>
@@ -47,14 +67,9 @@ export function TaskChatIndicatorScope(props: {
       ),
     [scopes, epicId],
   );
-  return (
-    <ChatIndicatorHostScopes
-      freshnessMode="base"
-      scopes={scopes}
-      chatEpicIds={chatEpicIds}
-    >
-      {props.children}
-    </ChatIndicatorHostScopes>
+  return useMemo(
+    () => ({ freshnessMode: "base", scopes, chatEpicIds }),
+    [scopes, chatEpicIds],
   );
 }
 

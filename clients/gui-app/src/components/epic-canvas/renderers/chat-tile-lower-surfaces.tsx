@@ -29,8 +29,6 @@ import {
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
-import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   OlderComputerCloneAction,
   type NoticeChat,
@@ -112,6 +110,11 @@ import {
 } from "@/components/courier/courier-skin-context";
 import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
+import {
+  CourierWorkersProvider,
+  useCourierWorkerLists,
+  type CourierWorkerLists,
+} from "@/components/courier/courier-workers";
 import {
   CourierWorkingAnnouncer,
   type CourierWorkPhase,
@@ -497,6 +500,21 @@ export const ChatLowerInteractionSurfaces = memo(
   function ChatLowerInteractionSurfaces(
     props: ChatLowerInteractionSurfacesProps,
   ) {
+    // The provider re-renders on its own reads (the workers' failures, each
+    // under its host); the body below is memoized on these same props, so
+    // only a change in the lists it provides reaches it.
+    return (
+      <CourierWorkersProvider epicId={props.epicId} chatId={props.chatId}>
+        <ChatLowerInteractionSurfacesBody {...props} />
+      </CourierWorkersProvider>
+    );
+  },
+);
+
+const ChatLowerInteractionSurfacesBody = memo(
+  function ChatLowerInteractionSurfacesBody(
+    props: ChatLowerInteractionSurfacesProps,
+  ) {
     const stopControls = useAgentStopControls({
       epicId: props.epicId,
       rootAgentId: props.chatId,
@@ -695,19 +713,19 @@ export const ChatLowerInteractionSurfaces = memo(
     const keyboardFocusLayout = useKeyboardFocusLayoutWithin(lowerSurfaces);
     const focusLayout = useComposerRestsOnOneRow(keyboardFocusLayout);
     const dockShown = dockDrawn(props.subagentView, keyboardFocusLayout);
-    const courierWorkers = useCourierWorkers(activeAgents);
+    const courierWorkers = useCourierWorkerLists();
     const courierWorkingLine = useCourierWorkingLine({
       epicId: props.epicId,
       snapshotLoaded: props.runtime.snapshotLoaded,
       selfAgent: stopControls.self,
-      agents: courierWorkers,
+      workers: courierWorkers,
       approvals: props.approvals,
       interview: props.interview,
     });
     const courierWorkingAnnouncer = useCourierWorkingAnnouncer({
       snapshotLoaded: props.runtime.snapshotLoaded,
       selfAgent: stopControls.self,
-      workers: courierWorkers.length,
+      workers: courierWorkers.working.length,
     });
     const chrome = useChatDockChrome({
       snapshotLoaded: props.runtime.snapshotLoaded,
@@ -1129,38 +1147,16 @@ function dockListsActiveAgents(
 }
 
 /**
- * The bot's workers among the chats working below it, for its working line and
- * what a screen reader is told: a thread of the bot is not one, but a worker
- * that thread started is. The Active agents panel and Stop all keep every chat
- * below.
- */
-function useCourierWorkers(
-  agents: ReadonlyArray<AgentRow>,
-): ReadonlyArray<AgentRow> {
-  const workerIds = useMaybeEpicStore(
-    (state) =>
-      agents
-        .filter((agent) => chatTitleKindIn(state, agent.id) === "agent")
-        .map((agent) => agent.id)
-        .join("\n"),
-    "",
-  );
-  return useMemo(() => {
-    const ids = new Set(workerIds.split("\n"));
-    return agents.filter((agent) => ids.has(agent.id));
-  }, [agents, workerIds]);
-}
-
-/**
- * A bot chat's working line, while its turn runs or workers it started work,
- * and it is not waiting on the person: then the card they answer is what
- * stands above the message box. `null` when there is none.
+ * A bot's or thread's working line and its workers' chips, while its turn
+ * runs, a worker of it works or waits, or one has failed, and it is not
+ * waiting on the person: then the card they answer is what stands above the
+ * message box. `null` when there is none.
  */
 function useCourierWorkingLine(props: {
   readonly epicId: string;
   readonly snapshotLoaded: boolean;
   readonly selfAgent: AgentRow | null;
-  readonly agents: ReadonlyArray<AgentRow>;
+  readonly workers: CourierWorkerLists;
   readonly approvals: ChatLowerApprovalsState;
   readonly interview: ChatLowerInterviewState;
 }): ReactNode {
@@ -1174,7 +1170,9 @@ function useCourierWorkingLine(props: {
     !courierSkin ||
     !props.snapshotLoaded ||
     props.selfAgent === null ||
-    (props.agents.length === 0 && !working) ||
+    (props.workers.working.length === 0 &&
+      props.workers.failed.length === 0 &&
+      !working) ||
     waitingOnPerson
   ) {
     return null;
@@ -1183,7 +1181,7 @@ function useCourierWorkingLine(props: {
     <CourierWorkingLine
       epicId={props.epicId}
       chatId={props.selfAgent.id}
-      agents={props.agents}
+      workers={props.workers}
       working={working}
     />
   );
