@@ -124,7 +124,6 @@ import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { HostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
-import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import {
   useRoutedStreamClient,
   type RoutedStreamClient,
@@ -154,20 +153,6 @@ function cloudLaneFromPeer(
   return cloudFeedPeerHostId === null || cloudFeedPeerHostId === streamHostId
     ? HOST_OBSERVED_CLOUD_LANE
     : POOL_CLOUD_LANE;
-}
-
-/**
- * The cloud-only composition has no host projection to negotiate: its mode is
- * the cloud feed's once that feed is served, and `local` (nothing opens)
- * before. Every other composition keeps the negotiated mode.
- */
-function composeNotificationFeedMode(
-  cloudOnly: boolean,
-  cloudFeedSupport: StreamMethodSupport | null,
-  negotiated: NotificationFeedMode,
-): NotificationFeedMode {
-  if (!cloudOnly) return negotiated;
-  return cloudFeedSupport === "supported" ? "cloud" : "local";
 }
 
 /** The host whose sign-in a cloud feed's auth error recovers. */
@@ -335,40 +320,11 @@ function useNotificationsFeedComposition(requestContextUserId: string | null) {
   const negotiatedFeedMode = useNotificationFeedModeFor(
     servingStreamClient,
     cloudFeedStreamClient,
-    bellHostId,
+    { hostId: bellHostId, cloudOnly },
     cachedCloudFeedVersion,
   );
-  // Raw negotiation state, read beside the mode: `unknown` marks a client
-  // whose handshake has not landed. The published mode HOLDS the previously
-  // decided one through that beat (see `useHeldNotificationFeedMode`), so the
-  // session body's stream transition and every context consumer - the
-  // `home: "local"` partition selector on unary calls above all - decide on
-  // the same value rather than the body holding privately while the context
-  // reports a raw `local`.
-  const cloudFeedSupport = useStreamMethodSupportFor(
-    cloudFeedStreamClient,
-    "host.notifications.cloudFeed.subscribe",
-  );
-  // A negotiation the replica answered is a decision, not a beat to hold
-  // the previous one across.
-  const heldCloudFeedSupport =
-    cloudFeedSupport === "unknown" && cachedCloudFeedVersion !== null
-      ? "supported"
-      : cloudFeedSupport;
-  const composedFeedMode = composeNotificationFeedMode(
-    cloudOnly,
-    heldCloudFeedSupport,
-    negotiatedFeedMode,
-  );
   const { mode: notificationFeedMode, settling: notificationFeedModeSettling } =
-    useHeldNotificationFeedMode(
-      composedFeedMode,
-      heldCloudFeedSupport,
-      // The hold is per serving host: a switch to another host settles to
-      // that host's own negotiation instead of carrying the previous host's
-      // mode.
-      bellHostId,
-    );
+    useHeldNotificationFeedMode(negotiatedFeedMode, bellHostId);
   return {
     servingHostEntry,
     servingStreamClient,
@@ -1817,25 +1773,16 @@ function NotificationsSessionBody(
       return;
     }
     reconcileServingHostMove(priorStreamClient);
-    // The mode this pass DECIDES on. A rebuilt stream client reports every
-    // method's support as `unknown` until its handshake lands, so the raw
-    // negotiation reads `local` for a beat even when the same cloud-capable
-    // host is coming right back. That beat is "not yet re-decided", not a
-    // capability downgrade: deciding on it would tear the mixed projection
-    // down (discarding the retained local-partition rows the disconnect path
-    // deliberately preserves), open the whole-origin feed, then reset again
-    // when negotiation lands. The shell already holds the previously decided
-    // mode through that beat (`useHeldNotificationFeedMode`) - and publishes
-    // the same held value to the context - so the prop IS the settled mode.
-    const settledFeedMode = notificationFeedMode;
-    if (previousFeedModeRef.current !== settledFeedMode) {
+    // The shell holds the published mode during a reconnect. Only a change
+    // to that mode invalidates the rows and cursors for this projection.
+    if (previousFeedModeRef.current !== notificationFeedMode) {
       // A CHANGE of projection, not the first read of one. The ref starts
       // `null` so the initial pass always lands here, but there is no prior
       // question for those rows to have been answered under - and a replica
       // retained across a remount (an offline client whose capability is still
       // pending) is exactly what must survive.
       const projectionChanged = previousFeedModeRef.current !== null;
-      previousFeedModeRef.current = settledFeedMode;
+      previousFeedModeRef.current = notificationFeedMode;
       tearDown();
       // The cloud relay is session-owned and must restart across a capability
       // change. The local feed is re-subscribed in both modes, so the STREAM
@@ -1860,7 +1807,7 @@ function NotificationsSessionBody(
       // own baseline snapshot, and global rows are part of the merged feed's
       // local lane now - retained pre-transition rows would render as current
       // until that baseline arrived.
-      if (settledFeedMode !== "local") {
+      if (notificationFeedMode !== "local") {
         useNotificationsStore.getState().reset();
       }
     }
@@ -1889,7 +1836,7 @@ function NotificationsSessionBody(
       retainCloudRelayRows();
     }
     if (!anyStreamOpen(openStreams)) {
-      openForCurrentUser(settledFeedMode, isSignedIn);
+      openForCurrentUser(notificationFeedMode, isSignedIn);
       return;
     }
     // The activity-plane admission settles on the stream client's FIRST
@@ -1903,7 +1850,7 @@ function NotificationsSessionBody(
     // no-op on every pass but the one where the admission arrives, and on a
     // verdict holder (whose lane is already open) it does nothing at all.
     openActivityLane(isSignedIn);
-    openLegacyNotificationsRoom(settledFeedMode, isSignedIn);
+    openLegacyNotificationsRoom(notificationFeedMode, isSignedIn);
   }, [
     servingHostId,
     status,
