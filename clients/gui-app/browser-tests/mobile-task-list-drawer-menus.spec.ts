@@ -6,6 +6,7 @@ import {
   PHONES,
   expectOnScreen,
   openDrawer,
+  readNarrowMenus,
   rowOf,
   tabsState,
   type Mode,
@@ -173,6 +174,45 @@ function defineMenuTests(mode: Mode, phone: Phone): void {
   });
 }
 
+function defineTouchMenuRowTests(mode: Mode, phone: Phone): void {
+  test.describe("on touch", () => {
+    test.use({ hasTouch: true, isMobile: true });
+
+    test("every row of Add to group's submenu is at least a finger tall, and a row of one line is as tall as the menu's own rows", async ({
+      page,
+    }) => {
+      await openDrawer(page, mode, "group=1");
+      const menus = await readNarrowMenus(page, edgePressX(phone));
+      const labels = menus.parent[0];
+      expect(labels.height).toBeGreaterThanOrEqual(44);
+      expect(menus.submenu.length).toBeGreaterThanOrEqual(2);
+      for (const row of menus.submenu) {
+        expect(row.height).toBeGreaterThanOrEqual(44);
+        // A row that wraps takes its extra lines; one that does not is the menu's row.
+        if (row.lines === 1) {
+          expect(row.height, `${row.name} is as tall as Labels`).toBeCloseTo(
+            labels.height,
+            0,
+          );
+        }
+      }
+    });
+
+    test("no word runs out of a row of Add to group's submenu, where it is narrowest", async ({
+      page,
+    }) => {
+      await openDrawer(page, mode, "group=1");
+      const menus = await readNarrowMenus(page, edgePressX(phone));
+      expect(menus.submenu.length).toBeGreaterThanOrEqual(2);
+      for (const row of menus.submenu) {
+        expect(row.overflow, `${row.name} runs out of its row`).toBeLessThanOrEqual(
+          0.5,
+        );
+      }
+    });
+  });
+}
+
 /**
  * A browser's keyboard, as the page sees it: a visual viewport 310px shorter
  * than the window. The page's `visualViewport` is replaced before it loads by
@@ -285,6 +325,7 @@ for (const mode of MODES) {
         defineCardTests(mode, phone);
       });
       defineMenuTests(mode, phone);
+      defineTouchMenuRowTests(mode, phone);
       defineKeyboardTest(mode, phone);
       if (!mode.app) defineBrowserKeyboardTest(mode, phone);
     });

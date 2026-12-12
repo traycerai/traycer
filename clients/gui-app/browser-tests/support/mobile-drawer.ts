@@ -83,3 +83,91 @@ export async function tabsState(
     throw new Error("the tabs store answered an unexpected shape");
   return { count: state.count, active: state.active };
 }
+
+/** One row of a menu: how tall it is, and how far anything in it runs past its right edge. */
+export interface MenuRowReading {
+  readonly name: string;
+  readonly height: number;
+  readonly overflow: number;
+  /** The most lines any of its text takes: a row that wraps is taller than the others. */
+  readonly lines: number;
+}
+
+export interface NarrowMenusReading {
+  readonly parent: readonly MenuRowReading[];
+  readonly submenu: readonly MenuRowReading[];
+}
+
+/** The ordinary rows of a task row's menu that are read for comparison. */
+const PARENT_ROWS = [
+  { role: "menuitem", name: "Labels" },
+  { role: "menuitem", name: "Task appearance" },
+  { role: "menuitem", name: "Add to group" },
+  { role: "menuitem", name: "Duplicate Tab" },
+  { role: "menuitemradio", name: "Top" },
+  { role: "menuitem", name: "Close Tab" },
+] as const;
+
+/** Resolves once a menu has finished opening: its rows are scaled while it does. */
+function menuSettled(menu: Locator): Promise<unknown> {
+  return menu.evaluate((element) =>
+    Promise.all(element.getAnimations({ subtree: true }).map((a) => a.finished)),
+  );
+}
+
+/** A row's height, and the farthest any of its content or its scroll width runs past its right edge. */
+function readRow(row: Locator, name: string): Promise<MenuRowReading> {
+  return row.evaluate((element, label) => {
+    const box = element.getBoundingClientRect();
+    let overflow = element.scrollWidth - element.clientWidth;
+    for (const child of element.querySelectorAll("*")) {
+      overflow = Math.max(overflow, child.getBoundingClientRect().right - box.right);
+    }
+    let lines = 1;
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      overflow = Math.max(overflow, range.getBoundingClientRect().right - box.right);
+      lines = Math.max(
+        lines,
+        new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size,
+      );
+    }
+    return { name: label, height: box.height, overflow: Math.max(0, overflow), lines };
+  }, name);
+}
+
+/**
+ * The menu of the "Onboarding copy" row opened by a right-click at `x`, and
+ * its Add to group submenu: the height of the ordinary rows and of every
+ * submenu row, and each one's horizontal overflow.
+ */
+export async function readNarrowMenus(
+  page: Page,
+  x: number,
+): Promise<NarrowMenusReading> {
+  const box = await rowOf(page, "Onboarding copy").boundingBox();
+  expect(box).not.toBeNull();
+  if (box === null) throw new Error("no row");
+  await page.mouse.click(x, box.y + box.height / 2, { button: "right" });
+  const menu = page.getByRole("menu").first();
+  await expect(menu).toBeVisible();
+  await menuSettled(menu);
+  const parent: MenuRowReading[] = [];
+  for (const { role, name } of PARENT_ROWS) {
+    const row = menu.getByRole(role, { name, exact: true });
+    // The browser's menu has no Duplicate Tab or Top: the desktop's does.
+    if ((await row.count()) > 0) parent.push(await readRow(row, name));
+  }
+  await menu.getByRole("menuitem", { name: "Add to group", exact: true }).hover();
+  await expect(page.getByRole("menu")).toHaveCount(2);
+  await menuSettled(page.getByRole("menu").last());
+  const rows = page.getByRole("menu").last().getByRole("menuitem");
+  const submenu: MenuRowReading[] = [];
+  for (let index = 0; index < (await rows.count()); index += 1) {
+    const row = rows.nth(index);
+    submenu.push(await readRow(row, (await row.innerText()).trim()));
+  }
+  return { parent, submenu };
+}
