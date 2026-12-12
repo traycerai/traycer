@@ -39,7 +39,7 @@ const LONG_PRESS_MS = 700;
  * right-click, the menu key, Shift+F10) to the proxy, and times a touch or pen
  * long-press itself, the way Radix's trigger does, since iOS fires no
  * `contextmenu` for one. A finger's long press opens the row's "…" menu
- * instead, where the row draws one (`openRowMenu`).
+ * instead, where the row draws one (`openRowMenu`); a pen's stays at the pen.
  */
 export function SidebarReparentRowDropWrapper(props: {
   readonly epicId: string;
@@ -134,12 +134,7 @@ export function SidebarReparentRowDropWrapper(props: {
     // Android's own long-press arrives here as a touch `contextmenu`.
     const pointerType =
       "pointerType" in event.nativeEvent ? event.nativeEvent.pointerType : null;
-    if (
-      (pointerType === "touch" || pointerType === "pen") &&
-      openRowMenu(event.currentTarget)
-    ) {
-      return;
-    }
+    if (pointerType === "touch" && openRowMenu(event.currentTarget)) return;
     openAt(event.clientX, event.clientY);
   };
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>): void => {
@@ -152,10 +147,11 @@ export function SidebarReparentRowDropWrapper(props: {
     }
     clearLongPress();
     const row = event.currentTarget;
-    const { clientX, clientY } = event;
+    const { clientX, clientY, pointerType } = event;
     longPressRef.current = window.setTimeout(() => {
       longPressRef.current = null;
-      if (!openRowMenu(row)) openAt(clientX, clientY);
+      if (pointerType === "touch" && openRowMenu(row)) return;
+      openAt(clientX, clientY);
     }, LONG_PRESS_MS);
   };
   const handlePointerEnd = (event: PointerEvent<HTMLDivElement>): void => {
@@ -199,12 +195,16 @@ export function SidebarReparentRowDropWrapper(props: {
  * the same entries, under the "…", moved sideways to stay on screen. The menu
  * at the finger opens beside its point, and on a phone's row the widest one
  * fits on neither side of it. False where the row draws no "…".
+ *
+ * Opening is idempotent: Android's own `contextmenu` can arrive after the
+ * long-press timer opened the menu, and the trigger's pointerdown toggles.
  */
 function openRowMenu(row: HTMLElement): boolean {
   const trigger = row.querySelector<HTMLButtonElement>(
     "[data-row-menu-trigger]",
   );
   if (trigger === null) return false;
+  if (trigger.getAttribute("aria-expanded") === "true") return true;
   // Radix opens a dropdown on a primary pointerdown on its trigger.
   trigger.dispatchEvent(
     new window.MouseEvent("pointerdown", {
