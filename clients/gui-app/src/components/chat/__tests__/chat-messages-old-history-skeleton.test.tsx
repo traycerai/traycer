@@ -154,7 +154,8 @@ it("keeps an unknown old row in the fold without showing an unknown appended tai
   view.update({
     transcriptWindow: windowOf({
       rowCount: 5,
-      spans: held,
+      spans: [],
+      staleSpans: held,
       skeleton,
       skeletonComplete: false,
       invalidated: false,

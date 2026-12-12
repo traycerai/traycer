@@ -553,6 +553,20 @@ test("a reader returning to a hidden bot chat stays on the same text after rows 
     { atMs: 200, op: "bot-send", text: "Reply while hidden" },
   ]);
   await page.evaluate(() => window.__chatScrollProbe.show());
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const probe = window.__chatScrollProbe;
+        const ordinal = probe.ordinalOf("assistant:turn-burst-2");
+        return (
+          ordinal !== null &&
+          (probe.hydratedRange()?.spans ?? []).some(
+            (span) => ordinal >= span.fromOrdinal && ordinal < span.toOrdinal,
+          )
+        );
+      }),
+    )
+    .toBe(true);
   await expect(row).toBeVisible();
   await restHydrated(page);
   expect(await row.textContent()).toBe(text);

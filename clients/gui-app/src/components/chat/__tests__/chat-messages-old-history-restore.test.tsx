@@ -8,6 +8,7 @@ import {
   windowOf,
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
+import { pendingHydrationRestore } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import {
@@ -19,12 +20,16 @@ import {
   installOldHistoryEnvironment,
   mount,
   proseRow,
+  rowOf,
   scene,
   sceneIdentity,
   settle,
   userRow,
 } from "./chat-messages-old-history-helpers";
-import { advanceLegendListTime } from "./legend-list-test-environment";
+import {
+  advanceLegendListTime,
+  setLegendListMessageRowHeightOverrides,
+} from "./legend-list-test-environment";
 
 vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
   useOwnerPrItems: () => [],
@@ -223,6 +228,69 @@ describe("reopening an old chat whose saved place is in the closed fold", () => 
     expect(scroller().dataset.scrollMode).toBe("free-scrolling");
     expect(scroller().scrollTop).toBeGreaterThan(400);
   });
+});
+
+it("restores a bot reader inside a delayed assistant reply after a replacement index", async () => {
+  const reply = bubbleRow(31, "A long reply to the person", CUT_AT + 31, false);
+  const rows = [...ROWS, reply];
+  const skeleton = rows.map((row) => ({
+    ...skeletonEntry(row.id),
+    role: row.role,
+    createdAt: row.createdAt,
+  }));
+  const index = {
+    rowCount: rows.length,
+    skeleton,
+    skeletonComplete: true,
+    invalidated: false,
+  };
+  setLegendListMessageRowHeightOverrides(new Map([[reply.id, 1_600]]));
+  saveChatTabState({
+    identity: sceneIdentity(null),
+    mode: "free-scrolling",
+    anchorMessageId: reply.id,
+    anchorIndex: ROWS.length,
+    offset: -240,
+  });
+  const reopened = mount({
+    ...scene(null, ROWS),
+    transcriptWindow: windowOf({
+      ...index,
+      spans: [
+        span(
+          0,
+          ROWS.map((row) => row.id),
+        ),
+      ],
+    }),
+  });
+  await settle();
+  expect(screen.getByTestId("mock-message-message-30")).not.toBeNull();
+  expect(screen.queryByTestId(`mock-message-${reply.id}`)).toBeNull();
+  expect(pendingHydrationRestore(sceneIdentity(null))?.anchorMessageId).toBe(
+    reply.id,
+  );
+
+  reopened.update({
+    messages: rows,
+    transcriptWindow: windowOf({
+      ...index,
+      spans: [
+        span(
+          0,
+          rows.map((row) => row.id),
+        ),
+      ],
+    }),
+  });
+  await letTheRestoreRun();
+  expect(screen.getByTestId(`mock-message-${reply.id}`)).not.toBeNull();
+  const row = rowOf(reply.id);
+  if (row === null) throw new Error("the restored reply is not mounted");
+  const top =
+    row.getBoundingClientRect().top - scroller().getBoundingClientRect().top;
+  expect(Math.abs(top + 240)).toBeLessThanOrEqual(2);
+  expect(scroller().dataset.scrollMode).toBe("free-scrolling");
 });
 
 describe("the first render of a chat whose saved place is in the closed fold", () => {

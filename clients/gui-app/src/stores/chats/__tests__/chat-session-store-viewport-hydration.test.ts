@@ -626,6 +626,126 @@ describe("chat session viewport hydration", () => {
 });
 
 describe("chat session viewport hydration: review fixes", () => {
+  it("advances past an evicted oversized eager response to the next turn", () => {
+    const harness = createViewportHarness();
+    try {
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: 1 });
+      harness
+        .callbacks()
+        .onWindowedSnapshot(
+          snapshot({ rowCount: 3, tailFromOrdinal: 3, tailMessages: [] }),
+        );
+      const chunk = skeletonChunk(0, 3, true);
+      const rowIds = ["row-0", "assistant:turn-1", "assistant:turn-2"];
+      harness.callbacks().onSkeletonChunk({
+        ...chunk,
+        chunk: {
+          ...chunk.chunk,
+          entries: chunk.chunk.entries.map((entry, index) => ({
+            ...entry,
+            rowId: rowIds[index],
+            role: index === 0 ? "user" : "assistant",
+          })),
+        },
+      });
+
+      expect(harness.rangeRequests[0]).toMatchObject({
+        fromOrdinal: 0,
+        toOrdinal: 2,
+      });
+      const first = rangeWithMessages(
+        harness,
+        0,
+        [rowIds[0]],
+        [userMessage("row-0", 0)],
+      );
+      harness.callbacks().onRange({
+        ...first,
+        range: { ...first.range, truncatedAtOrdinal: 1 },
+      });
+      expect(harness.rangeRequests).toHaveLength(2);
+      expect(harness.rangeRequests[1]).toMatchObject({
+        fromOrdinal: 1,
+        toOrdinal: 2,
+      });
+
+      const assistant = (turnId: string, text: string): Message => ({
+        role: "assistant",
+        messageId: turnId,
+        sender: {
+          type: "agent",
+          harnessId: "claude",
+          agentId: "claude-sonnet-4",
+          displayName: "Claude Sonnet 4",
+          reply: { expectsReply: false },
+          inReplyTo: null,
+        },
+        blocks: [
+          {
+            type: "text",
+            blockId: turnId,
+            status: "completed",
+            timestamp: 1,
+            text,
+            providerNotice: null,
+          },
+        ],
+        startedAt: 1,
+        timestamp: 1,
+        turnId,
+        usage: null,
+        reasoningEffort: null,
+        serviceTier: null,
+        envCredentialVar: null,
+        imageResolutions: [],
+      });
+      const oversized = rangeWithMessages(
+        harness,
+        1,
+        [rowIds[1]],
+        [assistant("turn-1", "x".repeat(TRANSCRIPT_WINDOW_MAX_BYTES + 1024))],
+      );
+      harness.callbacks().onRange({
+        ...oversized,
+        range: { ...oversized.range, truncatedAtOrdinal: 2 },
+      });
+
+      expect(
+        harness.handle.store
+          .getState()
+          .transcriptWindow.spans.some((span) =>
+            span.rowIds.includes(rowIds[1]),
+          ),
+      ).toBe(false);
+      expect(harness.rangeRequests).toHaveLength(3);
+      expect(harness.rangeRequests[2]).toMatchObject({
+        fromOrdinal: 2,
+        toOrdinal: 2,
+      });
+
+      const final = rangeWithMessages(
+        harness,
+        2,
+        [rowIds[2]],
+        [assistant("turn-2", "Final reply")],
+      );
+      harness.callbacks().onRange({
+        ...final,
+        range: { ...final.range, reachedEnd: true },
+      });
+      expect(
+        harness.handle.store
+          .getState()
+          .messages.some((message) => message.messageId === "turn-2"),
+      ).toBe(true);
+      expect(harness.rangeRequests).toHaveLength(3);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
   it("an oversized visible range response is not evict-looped", () => {
     const harness = createViewportHarness();
     try {

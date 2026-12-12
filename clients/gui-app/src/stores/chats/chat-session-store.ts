@@ -6945,6 +6945,41 @@ export function createChatSessionStoreWithNotificationDependencies(
       hydrationRequestTimer = null;
     };
 
+    // A truncated prefix can cost more than the entire window. If eviction
+    // undoes progress, ask for the protected last row alone until it lands.
+    // Keep that choice across viewport reports and retries for this tail.
+    let evictedPrefix: {
+      readonly epoch: number;
+      readonly rowCount: number;
+      readonly toOrdinal: number;
+    } | null = null;
+
+    const nextHydrationRange = (
+      state: ChatSessionState,
+    ): OrdinalRange | null => {
+      const transcript = state.transcriptWindow;
+      const planned = planTranscriptHydration(
+        transcript,
+        visibleTranscriptRange,
+        requiredHydrationOrdinalsOf(state),
+      );
+      // An unrelated eviction leaves the gap past the served prefix.
+      if (
+        evictedPrefix !== null &&
+        evictedPrefix.epoch === transcript.epoch &&
+        evictedPrefix.rowCount === transcript.rowCount &&
+        planned?.toOrdinal === transcript.rowCount &&
+        planned.fromOrdinal < evictedPrefix.toOrdinal
+      ) {
+        return {
+          fromOrdinal: planned.toOrdinal - 1,
+          toOrdinal: planned.toOrdinal,
+        };
+      }
+      evictedPrefix = null;
+      return planned;
+    };
+
     const requestPlannedHydration = (): void => {
       const client = streamClient;
       if (client === null) return;
@@ -6958,11 +6993,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         requestResnapshotOnceForEpoch(transcriptWindow.epoch);
         return;
       }
-      const next = planTranscriptHydration(
-        transcriptWindow,
-        visibleTranscriptRange,
-        requiredHydrationOrdinalsOf(state),
-      );
+      const next = nextHydrationRange(state);
       if (next === null) return;
       const inFlight = inFlightHydrationRequest;
       if (
@@ -9956,8 +9987,9 @@ export function createChatSessionStoreWithNotificationDependencies(
           requestPlannedHydration();
           return;
         }
+        const seated = seatRangeAnswer(frame.range, sentUnderMark);
         const window = evictTranscriptWindowToBudget(
-          seatRangeAnswer(frame.range, sentUnderMark),
+          seated,
           TRANSCRIPT_WINDOW_MAX_BYTES,
           // What the reader is looking at is never evicted - see the
           // function's own doc for the oversized-row re-fetch loop this
@@ -9967,6 +9999,16 @@ export function createChatSessionStoreWithNotificationDependencies(
           // no viewport to scroll away from and would loop hardest of all.
           requiredHydrationOrdinalsOf(get()),
         );
+        if (
+          frame.range.truncatedAtOrdinal !== undefined &&
+          window.spans.length < seated.spans.length
+        ) {
+          evictedPrefix = {
+            epoch: window.epoch,
+            rowCount: window.rowCount,
+            toOrdinal: frame.range.truncatedAtOrdinal,
+          };
+        }
         // Rides the same `set` as the rows it describes, so no consumer can
         // observe the rows without the fact that a range delivered them.
         const hydrated = {

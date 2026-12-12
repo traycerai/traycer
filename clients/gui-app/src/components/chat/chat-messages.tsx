@@ -442,12 +442,19 @@ function courierRenderedMessages(input: {
  * and the index's word on a row not loaded yet. An old chat's old part is
  * drawn classic, so every row of it is drawn.
  */
-function courierRowView(
-  messages: readonly ChatMessageModel[],
-  drawn: readonly ChatMessageModel[],
-  cut: OldHistoryCut | null,
-  transcript: TranscriptWindow | null,
-): TranscriptRowView {
+function courierRowView({
+  messages,
+  drawn,
+  cut,
+  transcript,
+  saved,
+}: {
+  readonly messages: readonly ChatMessageModel[];
+  readonly drawn: readonly ChatMessageModel[];
+  readonly cut: OldHistoryCut | null;
+  readonly transcript: TranscriptWindow | null;
+  readonly saved: SavedChatTabScrollState | null;
+}): TranscriptRowView {
   const drawnIds = new Set(drawn.map((message) => message.id));
   const withheldRowIds = new Set<string>();
   for (const message of messages) {
@@ -474,6 +481,16 @@ function courierRowView(
     transcript !== null && drawn.length > 0
       ? planTranscriptHydration(transcript, null, [])
       : null;
+  // A complete index can otherwise make restore declare a saved row gone
+  // before its body arrives. A saved part needs its owner too.
+  const holdsSavedPlace = (entry: RowSkeletonEntry | null): boolean => {
+    if (entry === null || saved?.mode !== "free-scrolling") return false;
+    const keys = [entry.rowId];
+    return (
+      savedChatTabAnchorRowKey(saved, keys) === entry.rowId ||
+      savedAnchorTurnWasSplit(saved, keys)
+    );
+  };
   return {
     withheldRowIds,
     hidesUnloadedRow: (entry, ordinal) => {
@@ -492,7 +509,7 @@ function courierRowView(
         ordinal < pendingTail.toOrdinal &&
         (entry === null || entry.role === "assistant")
       ) {
-        return true;
+        return !holdsSavedPlace(entry);
       }
       return courierHidesUnloadedRow(entry);
     },
@@ -2728,21 +2745,26 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     () => withoutHiddenRequestAnswers(viewMessages, requestAnswers),
     [viewMessages, requestAnswers],
   );
+  const [savedAtMount] = useState(
+    () => pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity),
+  );
   const rowView = useMemo(
     () =>
       courierSkin && oldHistoryCutNow?.kind !== "whole"
-        ? courierRowView(
+        ? courierRowView({
             messages,
-            renderedMessages,
-            oldHistoryCutNow,
-            transcriptWindow,
-          )
+            drawn: renderedMessages,
+            cut: oldHistoryCutNow,
+            transcript: transcriptWindow,
+            saved: savedAtMount,
+          })
         : null,
     [
       courierSkin,
       messages,
       oldHistoryCutNow,
       renderedMessages,
+      savedAtMount,
       transcriptWindow,
     ],
   );
@@ -2821,8 +2843,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readonly savedMode: SavedChatTabScrollState["mode"] | null;
   }>(() => {
     const rowKeys = chatRows.map((row) => row.key);
-    const raw =
-      pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity);
+    const raw = savedAtMount;
     const restored = restoreChatTabStateForMount(identity, rowKeys);
     const neighbor = selectCompletedWindowRestoreNeighbor(
       raw,
