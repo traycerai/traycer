@@ -33,6 +33,27 @@ const session = {
   ],
 };
 
+const fieldSample = {
+  documentToken: "doc-1",
+  sampleSeq: 3,
+  targetToken: "field-1",
+  mode: "mirrored",
+  inputType: "text",
+  inputMode: null,
+  enterKeyHint: null,
+  autocapitalize: null,
+  autocorrect: null,
+  spellcheck: null,
+  multiline: false,
+  text: "x",
+  windowStart: 0,
+  selectionStart: 1,
+  selectionEnd: 1,
+  composingStart: null,
+  composingEnd: null,
+  rect: null,
+} as const;
+
 describe("browser.sessions@2.9 native browser contract", () => {
   it("registers 2.9 and freezes the released 2.8 wire line", () => {
     const line = hostStreamRpcRegistry["browser.sessions"][2];
@@ -253,7 +274,8 @@ describe("browser.sessions@2.9 native browser contract", () => {
         result: {
           kind: "cdpApplyTextEdit",
           ok: true,
-          outcome: "target-changed",
+          outcome: operation.kind === "edit" ? "applied" : "target-changed",
+          sample: operation.kind === "edit" ? fieldSample : null,
         },
       } as const;
       expect(
@@ -267,6 +289,21 @@ describe("browser.sessions@2.9 native browser contract", () => {
           browserSessionsClientFrameSchema.parse(resultFrame),
         ),
       ).toBeNull();
+
+      if (operation.kind === "edit") {
+        expect(
+          browserSessionsClientFrameSchema.safeParse({
+            kind: "cdpResult",
+            hasBinaryPayload: false,
+            requestId: "cdp-1",
+            result: {
+              kind: "cdpApplyTextEdit",
+              ok: true,
+              outcome: "applied",
+            },
+          }).success,
+        ).toBe(false);
+      }
     }
   });
 });

@@ -14,6 +14,7 @@ export const browserFieldReaderSampleSchema = lazySchema(() =>
   z
     .object({
       documentToken: z.string().min(1).max(256),
+      sampleSeq: z.number().int().nonnegative(),
       targetToken: z.string().min(1).max(256).nullable(),
       mode: z.enum(["mirrored", "keys"]),
       inputType: z.string(),
@@ -50,8 +51,9 @@ export type BrowserFieldReaderSample = z.infer<
 export const BROWSER_FIELD_READER_SOURCE = `(() => {
   if (globalThis.traycerFieldReader) return;
   const token = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
+  const splitsPair = (text, index) => index > 0 && index < text.length && text.charCodeAt(index - 1) >= 0xd800 && text.charCodeAt(index - 1) <= 0xdbff && text.charCodeAt(index) >= 0xdc00 && text.charCodeAt(index) <= 0xdfff;
   const documentToken = token();
-  let target = null, targetToken = null, mode = "keys", previous = "", running = false, animation = 0;
+  let target = null, targetToken = null, mode = "keys", previous = "", running = false, animation = 0, sampleSeq = 0;
   let composingStart = null, composingEnd = null;
   const attribute = (element, name) => element.getAttribute(name);
   const booleanAttribute = (element, name) => {
@@ -95,17 +97,17 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     return { element, x, y, scaleX, scaleY };
   };
   const editable = (element) => element && !element.disabled && !element.readOnly && (element.localName === "input" || element.localName === "textarea" || element.isContentEditable);
-  const opaque = (element) => element && (element.localName === "iframe" || element.localName === "frame" || element.localName === "canvas" || element.localName.includes("-"));
+  const opaque = (element) => element && (element.localName === "iframe" || element.localName === "frame" || element.localName === "canvas" || element.localName.includes("-") || (element.localName === "div" && element.tabIndex >= 0));
   const watched = new WeakSet();
   const watch = (doc) => {
     if (watched.has(doc)) return;
     watched.add(doc);
     doc.addEventListener("focusout", (event) => { if (!running && event.composedPath()[0] === target) { target = null; targetToken = null; composingStart = composingEnd = null; } }, true);
-    doc.addEventListener("compositionstart", () => { if (!running) { composingStart = composingEnd = null; return; } const sample = read(); composingStart = sample.selectionStart; composingEnd = sample.selectionEnd; }, true);
-    doc.addEventListener("compositionupdate", (event) => { if (!running) { composingStart = composingEnd = null; return; } if (composingStart !== null) composingEnd = composingStart + event.data.length; }, true);
+    doc.addEventListener("compositionstart", () => { if (!running) { composingStart = composingEnd = null; return; } const sample = read(false); composingStart = sample.selectionStart; composingEnd = sample.selectionEnd; }, true);
+    doc.addEventListener("compositionupdate", (event) => { if (composingStart !== null) composingEnd = composingStart + event.data.length; }, true);
     doc.addEventListener("compositionend", () => { composingStart = composingEnd = null; }, true);
   };
-  const read = () => {
+  const read = (emitted = true) => {
     const focus = active();
     const element = editable(focus.element) || opaque(focus.element) ? focus.element : null;
     if (element) watch(element.ownerDocument);
@@ -130,12 +132,17 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
         text = element.value;
         start = element.selectionStart ?? 0; end = element.selectionEnd ?? start;
       }
+      if (splitsPair(text, start)) start -= 1;
+      if (splitsPair(text, end)) end -= 1;
       windowStart = Math.max(0, Math.min(start - 1000, text.length - 2000));
-      text = text.slice(windowStart, windowStart + 2000);
+      let windowEnd = Math.min(text.length, windowStart + 2000);
+      if (splitsPair(text, windowStart)) windowStart += 1;
+      if (splitsPair(text, windowEnd)) windowEnd -= 1;
+      text = text.slice(windowStart, windowEnd);
     }
     const bounds = element?.getBoundingClientRect();
     return {
-      documentToken, targetToken, mode,
+      documentToken, sampleSeq: emitted ? sampleSeq++ : sampleSeq, targetToken, mode,
       inputType: element ? (element.isContentEditable ? "contenteditable" : element.localName === "input" ? element.type : element.localName) : "",
       inputMode: element ? attribute(element, "inputmode") : null,
       enterKeyHint: element ? attribute(element, "enterkeyhint") : null,
@@ -151,14 +158,19 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
   };
   const tick = () => {
     if (!running) return;
-    const sample = JSON.stringify(read());
-    if (sample !== previous) { previous = sample; globalThis.${BROWSER_FIELD_READER_BINDING}(sample); }
+    const sample = read(false);
+    const { sampleSeq: ignored, ...state } = sample;
+    const comparison = JSON.stringify(state);
+    if (comparison !== previous) { previous = comparison; sample.sampleSeq = sampleSeq++; globalThis.${BROWSER_FIELD_READER_BINDING}(JSON.stringify(sample)); }
     animation = requestAnimationFrame(tick);
   };
   const select = (element, from, to) => {
-    const length = element.isContentEditable ? (element.textContent || "").length : element.value.length;
+    const value = element.isContentEditable ? (element.textContent || "") : element.value;
+    const length = value.length;
     from = Math.max(0, Math.min(length, from));
     to = Math.max(from, Math.min(length, to));
+    if (splitsPair(value, from)) from -= 1;
+    if (splitsPair(value, to)) to -= 1;
     if (element.isContentEditable) {
       const doc = element.ownerDocument;
       const locate = (offset) => {
@@ -182,19 +194,22 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     return true;
   };
   const setSelection = (input) => {
-    const sample = read();
+    const sample = read(false);
     if (sample.documentToken !== input.documentToken || sample.targetToken !== input.targetToken || sample.mode !== "mirrored" || !target) return false;
     return select(target, input.selectionStart, input.selectionEnd);
   };
   const matches = (identity) => documentToken === identity.documentToken && targetToken === identity.targetToken && target !== null && active().element === target && mode === "mirrored";
   const prepareEdit = (edit) => {
-    const sample = read();
+    const sample = read(false);
     if (sample.documentToken !== edit.documentToken || sample.targetToken !== edit.targetToken || sample.mode !== "mirrored" || !target) return null;
     if (edit.replaceComposing && composingStart !== null) return { deleteSelection: false };
-    const length = target.isContentEditable ? (target.textContent || "").length : target.value.length;
+    const value = target.isContentEditable ? (target.textContent || "") : target.value;
+    const length = value.length;
     const end = Math.min(length, sample.selectionEnd);
-    const from = Math.max(0, end - edit.deleteBefore);
-    const to = Math.min(length, end + edit.deleteAfter);
+    let from = Math.max(0, end - edit.deleteBefore);
+    let to = Math.min(length, end + edit.deleteAfter);
+    if (from === to && splitsPair(value, from)) { from -= 1; to = from; }
+    else { if (splitsPair(value, from)) from -= 1; if (splitsPair(value, to)) to += 1; }
     if (!select(target, from, to)) return null;
     return { deleteSelection: from !== to };
   };

@@ -174,24 +174,109 @@ describe("injected browser field reader", () => {
       autocorrect: false,
       spellcheck: true,
       multiline: false,
-      selectionStart: 2100,
-      selectionEnd: 2102,
+      selectionStart: 2099,
+      selectionEnd: 2101,
     });
-    expect(initial.text).toHaveLength(2000);
-    expect(initial.windowStart).toBe(402);
-    expect(initial.text).toBe(field.value.slice(402, 2402));
+    expect(initial.text).toHaveLength(1999);
+    expect(initial.windowStart).toBe(403);
+    expect(initial.text).toBe(field.value.slice(403, 2402));
 
-    fieldReader(window).start();
+    const reader = fieldReader(window);
+    reader.start();
+    expect(reports.map((sample) => sample.sampleSeq)).toEqual([1]);
+    frame();
+    expect(reports.map((sample) => sample.sampleSeq)).toEqual([1]);
+    const firstExplicitSample = reader.read();
+    const secondExplicitSample = reader.read();
+    expect(secondExplicitSample.sampleSeq).toBeGreaterThan(
+      firstExplicitSample.sampleSeq,
+    );
+
     field.value = "updated by page script";
     field.setSelectionRange(7, 7);
     frame();
+    expect(reports.map((sample) => sample.sampleSeq)).toEqual([1, 4]);
     expect(reports.at(-1)).toMatchObject({
       targetToken: initial.targetToken,
+      sampleSeq: 4,
       text: "updated by page script",
       selectionStart: 7,
       selectionEnd: 7,
     });
-    fieldReader(window).stop();
+    reader.stop();
+    window.close();
+  });
+
+  it("shrinks a mirrored window rather than splitting a surrogate pair at its end", () => {
+    const window = page('<input id="entry">');
+    installReader(window);
+    const field = window.document.querySelector<HTMLInputElement>("#entry");
+    if (field === null) throw new Error("missing field");
+    field.value = `${"x".repeat(1999)}😀zz`;
+    field.setSelectionRange(1000, 1000);
+    field.focus();
+
+    const result = read(window);
+    expect(result.windowStart).toBe(0);
+    expect(result.text).toBe(field.value.slice(0, 1999));
+    window.close();
+  });
+
+  it("clamps mirrored snapshots and explicit selections to the prior UTF-16 boundary", () => {
+    const window = page('<input id="entry">');
+    installReader(window);
+    const field = window.document.querySelector<HTMLInputElement>("#entry");
+    if (field === null) throw new Error("missing field");
+    field.value = "a😀b";
+    field.setSelectionRange(2, 2);
+    field.focus();
+
+    const snapshot = read(window);
+    expect(snapshot).toMatchObject({ selectionStart: 1, selectionEnd: 1 });
+    if (snapshot.targetToken === null)
+      throw new Error("reader did not identify the focused field");
+    expect(
+      fieldReader(window).setSelection({
+        documentToken: snapshot.documentToken,
+        targetToken: snapshot.targetToken,
+        selectionStart: 2,
+        selectionEnd: 2,
+      }),
+    ).toBe(true);
+    expect(field.selectionStart).toBe(1);
+    expect(field.selectionEnd).toBe(1);
+    window.close();
+  });
+
+  it("widens deletion around a UTF-16 surrogate pair", () => {
+    const window = page('<input id="entry">');
+    installReader(window);
+    const field = window.document.querySelector<HTMLInputElement>("#entry");
+    if (field === null) throw new Error("missing field");
+    field.value = "a😀b";
+    field.setSelectionRange(2, 2);
+    field.focus();
+    const snapshot = read(window);
+    if (snapshot.targetToken === null)
+      throw new Error("reader did not identify the focused field");
+
+    expect(
+      fieldReader(window).prepareEdit({
+        documentToken: snapshot.documentToken,
+        targetToken: snapshot.targetToken,
+        deleteBefore: 0,
+        deleteAfter: 1,
+        replaceComposing: false,
+      }),
+    ).toEqual({ deleteSelection: true });
+    const selectionStart = field.selectionStart;
+    const selectionEnd = field.selectionEnd;
+    if (selectionStart === null || selectionEnd === null) {
+      throw new Error("input selection was unavailable");
+    }
+    expect([selectionStart, selectionEnd]).toEqual([1, 3]);
+    field.setRangeText("", selectionStart, selectionEnd, "start");
+    expect(field.value).toBe("ab");
     window.close();
   });
 
@@ -268,6 +353,21 @@ describe("injected browser field reader", () => {
     framedField.blur();
     window.document.body.focus();
     expect(read(window).targetToken).toBeNull();
+    window.close();
+  });
+
+  it("reports a focused closed-shadow div in keys mode without exposing its text", () => {
+    const window = page('<div id="host" tabindex="0">private host text</div>');
+    installReader(window);
+    const host = window.document.querySelector<HTMLElement>("#host");
+    if (host === null) throw new Error("missing shadow host");
+    const shadow = host.attachShadow({ mode: "closed" });
+    const field = shadow.appendChild(window.document.createElement("input"));
+    field.value = "closed shadow secret";
+    field.focus();
+
+    expect(window.document.activeElement).toBe(host);
+    expect(read(window)).toMatchObject({ mode: "keys", text: "" });
     window.close();
   });
 
@@ -530,12 +630,45 @@ describe("injected browser field reader", () => {
     );
     expect(reader.read()).toMatchObject({ composingStart: 2, composingEnd: 4 });
 
+    const valueDescriptor = Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(field),
+      "value",
+    );
+    if (
+      valueDescriptor?.get === undefined ||
+      valueDescriptor.set === undefined
+    ) {
+      throw new Error("input value accessors were unavailable");
+    }
+    const nativeValueGetter = valueDescriptor.get;
+    const nativeValueSetter = valueDescriptor.set;
+    let valueReads = 0;
+    Object.defineProperty(field, "value", {
+      configurable: true,
+      get: () => {
+        valueReads += 1;
+        const value: unknown = nativeValueGetter.call(field);
+        if (typeof value !== "string")
+          throw new Error("input value was not text");
+        return value;
+      },
+      set: (value: string) => nativeValueSetter.call(field, value),
+    });
+
     reader.stop();
+    valueReads = 0;
+    field.dispatchEvent(
+      new window.CompositionEvent("compositionupdate", {
+        bubbles: true,
+        data: "😀xy",
+      }),
+    );
+    expect(valueReads).toBe(0);
     reader.start();
-    expect(reader.read()).toMatchObject({ composingStart: 2, composingEnd: 4 });
+    expect(reader.read()).toMatchObject({ composingStart: 2, composingEnd: 6 });
     expect(reports.at(-1)).toMatchObject({
       composingStart: 2,
-      composingEnd: 4,
+      composingEnd: 6,
     });
     reader.stop();
     window.close();

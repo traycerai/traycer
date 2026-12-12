@@ -176,9 +176,15 @@ const SUCCESS_RESULTS: readonly BrowserCdpResult[] = [
   { kind: "cdpDispatchKeyEvent", ok: true },
   { kind: "cdpSetDeviceMetricsOverride", ok: true },
   { kind: "cdpDescribeNode", ok: true, frameId: "child-frame-1" },
+  {
+    kind: "cdpApplyTextEdit",
+    ok: true,
+    outcome: "applied",
+    sample: null,
+  },
 ];
 
-describe("browser.sessions@2.0 CDP bridge", () => {
+describe("browser.sessions CDP bridge", () => {
   it("carries the canonical command union in one request frame", () => {
     for (const command of COMMANDS) {
       const parsed = browserSessionsServerFrameSchema.safeParse({

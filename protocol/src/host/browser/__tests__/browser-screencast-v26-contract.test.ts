@@ -42,6 +42,7 @@ const textField = {
   kind: "textField",
   hasBinaryPayload: false,
   documentToken: "doc-1",
+  sampleSeq: 0,
   targetToken: "field-1",
   mode: "mirrored",
   inputType: "text",

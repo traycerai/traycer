@@ -8,6 +8,7 @@ import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 
 const fieldSample = {
   documentToken: "document-1",
+  sampleSeq: 0,
   targetToken: "field-1",
   mode: "mirrored",
   inputType: "text",

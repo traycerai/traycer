@@ -9,6 +9,7 @@
  */
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+import { browserFieldReaderSampleSchema } from "./field-reader";
 
 const browserCdpErrorSchema = lazySchema(() =>
   z
@@ -669,6 +670,7 @@ export const browserCdpResultSchema = lazySchema(() =>
           kind: z.literal("cdpApplyTextEdit"),
           ok: z.literal(true),
           outcome: z.enum(["applied", "target-changed"]),
+          sample: browserFieldReaderSampleSchema.nullable(),
         })
         .strict(),
       z
