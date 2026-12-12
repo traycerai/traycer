@@ -37,10 +37,8 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import {
-  BotAvatarPublisherContext,
-  type BotAvatarPublisher,
-} from "@/hooks/bot-connectors/bot-avatar-sync";
+import type { BotAvatarPublisher } from "@/hooks/bot-connectors/bot-avatar-sync";
+import { BotAvatarPublisherProvider } from "@/hooks/bot-connectors/bot-avatar-publisher-provider";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import {
@@ -214,13 +212,13 @@ function Providers(props: {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <BotConnectorSettingsClientContext value={props.server.client}>
-          <BotAvatarPublisherContext value={props.publisher}>
+          <BotAvatarPublisherProvider publisher={props.publisher}>
             <EpicSessionContext.Provider value={handle}>
               <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
                 {props.children}
               </EpicViewTabContext.Provider>
             </EpicSessionContext.Provider>
-          </BotAvatarPublisherContext>
+          </BotAvatarPublisherProvider>
         </BotConnectorSettingsClientContext>
       </TooltipProvider>
     </QueryClientProvider>

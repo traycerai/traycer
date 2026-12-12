@@ -10,7 +10,7 @@ import {
   type BotSettingsFieldWrite,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
-import { BotAvatarPublisherContext } from "@/hooks/bot-connectors/bot-avatar-sync";
+import { BotAvatarPublisherProvider } from "@/hooks/bot-connectors/bot-avatar-publisher-provider";
 import {
   AMBER_LOOK,
   BLUE_LOOK,
@@ -91,9 +91,9 @@ export function HarnessTree(props: {
   return (
     <QueryClientProvider client={props.queryClient}>
       <BotConnectorSettingsClientContext value={props.server.client}>
-        <BotAvatarPublisherContext value={props.options.publisher}>
+        <BotAvatarPublisherProvider publisher={props.options.publisher}>
           <Harness {...props.options} />
-        </BotAvatarPublisherContext>
+        </BotAvatarPublisherProvider>
       </BotConnectorSettingsClientContext>
     </QueryClientProvider>
   );
