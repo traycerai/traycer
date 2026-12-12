@@ -698,7 +698,7 @@ function TaskPaneMoreMenu(props: {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         {props.activeChat === null ? null : (
-          <DetailedViewMenuItem chat={props.activeChat} />
+          <DetailedViewMenuItem chat={props.activeChat} onSwitched={null} />
         )}
         <DropdownMenuItem
           onSelect={() => {
@@ -732,10 +732,12 @@ function TaskPaneMoreMenu(props: {
 /**
  * Switches the bot's chat or the thread in front between its conversation and
  * Detailed view, as the eye in the chat does; none for any other chat, nor for
- * a new thread nothing has been written in yet.
+ * a new thread nothing has been written in yet. `onSwitched` runs after the
+ * switch, for a menu drawn over the chat that should get out of its way.
  */
 export function DetailedViewMenuItem(props: {
   readonly chat: ActiveChatTile;
+  readonly onSwitched: (() => void) | null;
 }): ReactNode {
   const { chatId } = props.chat;
   const courierChat = useIsCourierChat(chatId);
@@ -746,6 +748,7 @@ export function DetailedViewMenuItem(props: {
     <DropdownMenuItem
       onSelect={() => {
         setCourierDetailedView(chatId, !detailed);
+        props.onSwitched?.();
       }}
     >
       <Eye aria-hidden />

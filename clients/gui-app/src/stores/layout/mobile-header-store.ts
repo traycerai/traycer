@@ -40,7 +40,7 @@ interface MobileHeaderState {
   readonly registerFrontTab: (tabId: string) => void;
   readonly unregisterFrontTab: (tabId: string) => void;
   /**
-   * Where the presented view draws its front tab and the task's menu. The view
+   * Where the presented view draws its front tab and its panel button. The view
    * renders them from inside its own task, so they read that task's state; the
    * header only places them.
    */

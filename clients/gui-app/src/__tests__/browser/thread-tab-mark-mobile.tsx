@@ -259,7 +259,11 @@ function PhoneHeader(): ReactNode {
       className="flex h-12 shrink-0 items-center gap-1 border-b border-border bg-shell-ground px-2"
     >
       <div ref={setFrontTabSlot} className="flex min-w-0 flex-1" />
-      <div ref={setTaskActionsSlot} className="flex shrink-0 items-center" />
+      <div
+        ref={setTaskActionsSlot}
+        data-testid="phone-header-actions"
+        className="flex shrink-0 items-center"
+      />
     </header>
   );
 }
