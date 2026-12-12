@@ -123,6 +123,8 @@ interface WidthMeasurement {
   readonly transitioning: boolean;
 }
 
+type ViewportShape = BrowserViewportGeometry & { readonly touch: boolean };
+
 function sameWidthMeasurement(
   left: WidthMeasurement | null,
   right: WidthMeasurement,
@@ -195,11 +197,10 @@ export function useBrowserViewport(input: {
   >(null);
   const heldWidthRef = useRef(false);
   const pendingClaimRef = useRef<"claim" | "takeover" | null>(null);
-  const coarseHeightsRef = useRef(new Map<number, number>());
   const lastShapeReportRef = useRef<{
     readonly generation: number | undefined;
     readonly viewerId: string;
-    readonly geometry: BrowserViewportGeometry;
+    readonly geometry: ViewportShape;
   } | null>(null);
   const actionRevision = useRef(0);
   const activationPending = useRef(false);
@@ -227,7 +228,6 @@ export function useBrowserViewport(input: {
   useEffect(() => {
     geometryRef.current = null;
     heldWidthRef.current = false;
-    coarseHeightsRef.current.clear();
     lastShapeReportRef.current = null;
   }, [viewerId, input.hostId, input.sessionId, input.tabId]);
 
@@ -324,28 +324,22 @@ export function useBrowserViewport(input: {
     const element = areaRef.current;
     if (element === null) return;
     const previousReport = lastShapeReportRef.current;
-    let lastGeometry: BrowserViewportGeometry | null =
+    let lastGeometry =
       previousReport !== null &&
       previousReport.generation === connectionGeneration &&
       previousReport.viewerId === viewerId
         ? previousReport.geometry
         : null;
-    let lastWidth: number | null = lastGeometry?.width ?? null;
     let timer: number | null = null;
     let pendingMeasurement: WidthMeasurement | null = null;
-    const emit = (
-      geometry: BrowserViewportGeometry & { readonly touch: boolean },
-    ): void => {
+    const emit = (geometry: ViewportShape): void => {
       if (!supported || !canChange) return;
-      lastWidth = geometry.width;
       lastGeometry = geometry;
       lastShapeReportRef.current = {
         generation: connectionGeneration,
         viewerId,
         geometry,
       };
-      if (geometry.touch)
-        coarseHeightsRef.current.set(geometry.width, geometry.height);
       report?.({
         sessionId: input.sessionId,
         tabId: input.tabId,
@@ -354,22 +348,22 @@ export function useBrowserViewport(input: {
         claim: false,
       });
     };
-    const flushPendingClaim = (
-      geometry: BrowserViewportGeometry & { readonly touch: boolean },
-    ): void => {
+    const flushPendingClaim = (geometry: ViewportShape): void => {
       const pending = pendingClaimRef.current;
       if (pending === null || !supported || !canChange) return;
       pendingClaimRef.current = null;
-      if (pending === "takeover" && takeoverRequired)
-        takeOverTab?.(input.sessionId, input.tabId, viewerId);
-      if (!ownedHere)
-        report?.({
-          sessionId: input.sessionId,
-          tabId: input.tabId,
-          viewerId,
-          geometry,
-          claim: true,
-        });
+      if (ownedHere) return;
+      if (takeoverRequired) {
+        if (pending !== "takeover" || takeOverTab === undefined) return;
+        takeOverTab(input.sessionId, input.tabId, viewerId);
+      }
+      report?.({
+        sessionId: input.sessionId,
+        tabId: input.tabId,
+        viewerId,
+        geometry,
+        claim: true,
+      });
     };
     const applyMeasurement = (): void => {
       const width = element.clientWidth - (expanded ? 48 : 0);
@@ -386,7 +380,8 @@ export function useBrowserViewport(input: {
       }
       heldWidthRef.current = false;
       const fullHeight = measuredViewportHeight({
-        knownHeight: coarseHeightsRef.current.get(measuredWidth),
+        previous: lastShapeReportRef.current?.geometry,
+        measuredWidth,
         height,
         pageZoom: input.pageZoom,
         coarsePointer,
@@ -404,7 +399,10 @@ export function useBrowserViewport(input: {
       };
       geometryRef.current = geometry;
       if (coarsePointer) {
-        if (lastWidth !== geometry.width) emit(geometry);
+        // At a stable phone width only a pointer-mode change needs a report.
+        // A new DPR can ride the next width, subscription or deliberate claim.
+        if (!lastGeometry?.touch || lastGeometry.width !== geometry.width)
+          emit(geometry);
         flushPendingClaim(geometry);
         return;
       }
@@ -418,7 +416,8 @@ export function useBrowserViewport(input: {
       timer = window.setTimeout(() => {
         timer = null;
         if (
-          lastGeometry?.width !== geometry.width ||
+          lastGeometry?.touch !== geometry.touch ||
+          lastGeometry.width !== geometry.width ||
           lastGeometry.height !== geometry.height ||
           lastGeometry.dpr !== geometry.dpr
         )
@@ -431,13 +430,13 @@ export function useBrowserViewport(input: {
       const measuredWidth = Math.max(1, Math.round(width / input.pageZoom));
       const keyboard = getNativeKeyboardState();
       const native = isMobileApp();
-      const previousWidth = lastWidth ?? geometryRef.current?.width ?? null;
+      const previous = lastGeometry ?? geometryRef.current;
       if (
         needsSettledWidth({
           coarsePointer,
           native,
           transitioning: keyboard.transitioning,
-          previousWidth,
+          previousWidth: previous?.touch ? previous.width : null,
           measuredWidth,
         })
       ) {
@@ -651,12 +650,12 @@ export function useBrowserViewport(input: {
   };
   const takeOver = (): void => {
     if (takeoverRequired) {
-      if (!input.visible || !canChange) return;
+      if (!input.visible || !canChange || takeOverTab === undefined) return;
       if (geometryRef.current === null || heldWidthRef.current) {
         pendingClaimRef.current = "takeover";
         return;
       }
-      takeOverTab?.(input.sessionId, input.tabId, viewerId);
+      takeOverTab(input.sessionId, input.tabId, viewerId);
     }
     claim();
   };
@@ -753,14 +752,17 @@ export function useBrowserViewport(input: {
 }
 
 function measuredViewportHeight(input: {
-  readonly knownHeight: number | undefined;
+  readonly previous: ViewportShape | undefined;
+  readonly measuredWidth: number;
   readonly height: number;
   readonly pageZoom: number;
   readonly coarsePointer: boolean;
 }): number {
   if (!input.coarsePointer) return input.height;
-  if (input.knownHeight !== undefined)
-    return input.knownHeight * input.pageZoom;
+  // Only the current layout's keyboard-free height survives. Returning to a
+  // previous width after rotation can leave a different amount of space.
+  if (input.previous?.touch && input.previous.width === input.measuredWidth)
+    return input.previous.height * input.pageZoom;
   if (isMobileApp())
     return (
       input.height +

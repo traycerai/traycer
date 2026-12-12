@@ -196,6 +196,7 @@ interface BrowserTabTileSurfaceProps extends BrowserTabTileProps {
    * reconnecting" on a client that has no native tabs to reconnect.
    */
   readonly canMaterializeElectron: boolean;
+  readonly supportsNativeBrowserShape: boolean;
   /**
    * THIS renderer's desktop window id, or `null` off Electron - the string the
    * host echoes as `BrowserTabInfo.boundWindowId` for the route holding a
@@ -410,11 +411,13 @@ function streamsTab(
   tab: BrowserSessionInfo["tabs"][number],
 ): boolean {
   if (props.recoveryActive) return true;
+  // A crashed guest can leave its binding registered. Keep the native
+  // controls on peers that cannot recover a bound tab through sessions.
   if (
     tab.status === "crashed" &&
     session.runtime.kind === "electron" &&
     props.canMaterializeElectron &&
-    props.binding === null
+    (props.binding === null || props.supportsNativeBrowserShape)
   )
     return true;
   if (props.remoteWakeStatus === "placed") return false;
@@ -1323,9 +1326,26 @@ function useRemoteDormantSessionWake(args: {
   };
 }
 
+function isReadyNativeTab(
+  sessions: BrowserSessionsState,
+  session: BrowserSessionInfo | undefined,
+  tab: BrowserSessionInfo["tabs"][number] | undefined,
+  binding: ElectronTabBinding | null,
+): boolean {
+  return (
+    sessions.inventoryReady &&
+    sessions.lifecycle === "live" &&
+    sessions.canMaterializeElectron &&
+    session?.runtime.kind === "electron" &&
+    tab?.status === "ready" &&
+    binding !== null
+  );
+}
+
 function useCrashRecovery(
   node: BrowserTileNode,
   frameGeneration: number,
+  readyNativeTab: boolean,
 ): {
   readonly active: boolean;
   readonly onChange: (change: BrowserCrashRecoveryChange) => void;
@@ -1334,22 +1354,33 @@ function useCrashRecovery(
     browserPeekFrameKey(node),
     frameGeneration,
   ]);
-  const [recoveringIdentity, setRecoveringIdentity] = useState<string | null>(
-    null,
-  );
-  if (recoveringIdentity !== null && recoveringIdentity !== recoveryIdentity)
-    setRecoveringIdentity(null);
+  const [recovery, setRecovery] = useState<{
+    readonly identity: string;
+    readonly phase: "pending" | "failed";
+  } | null>(null);
+  // Inventory can precede the acknowledgement. After a refusal, a live
+  // local binding may arrive later, but its absence must never cause attach.
+  const active =
+    recovery?.identity === recoveryIdentity &&
+    (recovery.phase === "pending" || !readyNativeTab);
+  if (recovery !== null && !active) setRecovery(null);
   return {
-    active: recoveringIdentity === recoveryIdentity,
-    onChange: (change) =>
-      setRecoveringIdentity(change === "succeeded" ? null : recoveryIdentity),
+    active,
+    onChange: (change) => {
+      if (change === "pending") {
+        setRecovery({ identity: recoveryIdentity, phase: change });
+        return;
+      }
+      setRecovery((current) => {
+        if (current?.identity !== recoveryIdentity) return current;
+        return change === "failed" ? { ...current, phase: change } : null;
+      });
+    },
   };
 }
 
 export function BrowserTabTile(props: BrowserTabTileProps) {
   const frameGeneration = useBrowserPeekFrameGeneration();
-  const { active: recoveryActive, onChange: onCrashRecoveryChange } =
-    useCrashRecovery(props.node, frameGeneration);
   useBrowserPeekFrameOwner(browserPeekFrameKey(props.node), frameGeneration);
   const sessions = useBrowserSessionsContext();
   const attachTab = sessions.attachTab;
@@ -1365,6 +1396,12 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
     props.node.tabId,
     props.node.hostId,
   );
+  const { active: recoveryActive, onChange: onCrashRecoveryChange } =
+    useCrashRecovery(
+      props.node,
+      frameGeneration,
+      isReadyNativeTab(sessions, session, tab, binding),
+    );
   const demotionNote = useRuntimeDemotionNote(
     session?.runtime.kind ?? null,
     session?.runtime.revision ?? null,
@@ -1641,6 +1678,9 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
           recoveryActive={recoveryActive}
           onCrashRecoveryChange={onCrashRecoveryChange}
           canMaterializeElectron={sessions.canMaterializeElectron}
+          supportsNativeBrowserShape={
+            sessions.supportsNativeBrowserShape === true
+          }
           desktopWindowId={desktopWindowId}
           remoteDesktopAcceptance={sessions.remoteDesktopAcceptance}
           reopenTabHere={sessions.reopenTabHere}

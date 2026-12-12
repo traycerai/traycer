@@ -324,6 +324,10 @@ interface PendingBegin {
 interface TabFocus {
   /** Agent inputs between `begin` and `end` on this tab. */
   inFlight: number;
+  /** Field edits whose native calls have not settled. */
+  fieldsInFlight: number;
+  /** An overlapping field left focus to be handed back by the last one. */
+  fieldHandBackDue: boolean;
   /** Agent presses on this tab until CDP answers them. */
   pressesInFlight: number;
   /**
@@ -544,6 +548,17 @@ export class BrowserViewAgentFocus {
     // Resolved once the input has moved focus wherever it will, and moved it back.
     const moved = Promise.withResolvers<void>();
     let closed = Promise.resolve();
+    let fieldInFlight = false;
+    let fieldHandBackScheduled = false;
+    const markFieldHandBack = (): void => {
+      fieldHandBackScheduled = true;
+    };
+    const releaseField = (): boolean => {
+      if (!fieldInFlight) return false;
+      fieldInFlight = false;
+      tab.fieldsInFlight -= 1;
+      return true;
+    };
     if (kind === "press") tab.pressesInFlight += 1;
     try {
       return await session.dispatchAround(
@@ -556,7 +571,13 @@ export class BrowserViewAgentFocus {
           const bracketId = randomUUID();
           const opened =
             (await this.begin(window, entry, bracketId)) !== "abandoned";
-          if (opened) tab.inFlight += 1;
+          if (opened) {
+            tab.inFlight += 1;
+            if (kind === "field") {
+              tab.fieldsInFlight += 1;
+              fieldInFlight = true;
+            }
+          }
           // Closed once the move is handed back, not when the agent's page
           // answers, which a slow or hung page may not do for long. One not
           // opened is closed too, for a page that opens it late: a stalled one,
@@ -568,11 +589,27 @@ export class BrowserViewAgentFocus {
               this.signal(window, { kind: "end", bracketId });
             });
           if (!opened) throw new Error(NOT_SENT_MESSAGE);
-          return this.inject(window, entry, kind, moved.resolve, send);
+          return this.inject(
+            window,
+            entry,
+            kind,
+            moved.resolve,
+            send,
+            releaseField,
+            markFieldHandBack,
+          );
         },
         refusal,
       );
     } finally {
+      const releasedField = releaseField();
+      if (releasedField && tab.fieldsInFlight === 0 && tab.fieldHandBackDue) {
+        tab.fieldHandBackDue = false;
+        if (window.owner !== entry) {
+          markFieldHandBack();
+          this.handBackOrPark(window, entry, null, moved.resolve);
+        }
+      }
       if (kind === "press") {
         tab.pressesInFlight -= 1;
         // Answered after its hand-back is delivered; one lost with its page
@@ -590,7 +627,7 @@ export class BrowserViewAgentFocus {
       }
       if (this.isStolen(window, entry)) window.parkedIn = entry;
       else if (window.parkedIn === entry) window.parkedIn = null;
-      moved.resolve();
+      if (!fieldHandBackScheduled) moved.resolve();
       await closed;
     }
   }
@@ -669,7 +706,8 @@ export class BrowserViewAgentFocus {
     const entry = this.windowEntry(window, registrationId);
     if (entry === undefined) return;
     const tab = this.tabs.get(entry);
-    if (tab === undefined || tab.inFlight === 0) return;
+    if (tab === undefined || tab.inFlight === 0 || tab.fieldsInFlight > 0)
+      return;
     if (window.handBacksQueued > 0 || !this.mayHoldStray(window, entry)) return;
     this.handBackOrPark(window, entry, null, noop);
   }
@@ -1089,6 +1127,8 @@ export class BrowserViewAgentFocus {
     kind: InputKind,
     moved: () => void,
     send: () => Promise<unknown>,
+    releaseField: () => void,
+    markFieldHandBack: () => void,
   ): Promise<unknown> {
     // The tab may have closed while its bracket opened.
     if (!this.isLive(window, entry)) throw new Error(NOT_SENT_MESSAGE);
@@ -1108,7 +1148,8 @@ export class BrowserViewAgentFocus {
           this.focusedTile(window) === entry))
     ) {
       const done = send();
-      moved();
+      if (kind === "field") this.tabFor(entry).fieldHandBackDue = false;
+      else moved();
       return done;
     }
     const active = this.isActive(window);
@@ -1121,10 +1162,28 @@ export class BrowserViewAgentFocus {
       this.focusedTile(window) !== entry
     ) {
       return this.whileMovedIn(window, entry, () =>
-        this.sendAndHandBack(window, entry, kind, true, moved, send),
+        this.sendAndHandBack(
+          window,
+          entry,
+          kind,
+          true,
+          moved,
+          send,
+          releaseField,
+          markFieldHandBack,
+        ),
       );
     }
-    return this.sendAndHandBack(window, entry, kind, false, moved, send);
+    return this.sendAndHandBack(
+      window,
+      entry,
+      kind,
+      false,
+      moved,
+      send,
+      releaseField,
+      markFieldHandBack,
+    );
   }
 
   /**
@@ -1140,12 +1199,35 @@ export class BrowserViewAgentFocus {
     movedIn: boolean,
     moved: () => void,
     send: () => Promise<unknown>,
+    releaseField: () => void,
+    markFieldHandBack: () => void,
   ): Promise<unknown> {
     if (kind === "field") {
       // A field edit makes several ordered CDP calls. Keep focus in the guest
       // until the last one is sent, then hand it back even on failure.
-      return send().finally(() => {
-        if (movedIn || this.mayHold(window, entry)) {
+      const tab = this.tabFor(entry);
+      let sent: Promise<unknown>;
+      try {
+        sent = send();
+      } catch (error) {
+        sent = Promise.reject(error);
+      }
+      return sent.finally(() => {
+        releaseField();
+        if (window.owner === entry) {
+          tab.fieldHandBackDue = false;
+          moved();
+          return;
+        }
+        if (tab.fieldsInFlight > 0) {
+          tab.fieldHandBackDue ||= movedIn || this.mayHold(window, entry);
+          moved();
+          return;
+        }
+        const due = tab.fieldHandBackDue;
+        tab.fieldHandBackDue = false;
+        if (due || movedIn || this.mayHold(window, entry)) {
+          markFieldHandBack();
           this.handBackOrPark(window, entry, null, moved);
         } else {
           moved();
@@ -2566,6 +2648,8 @@ export class BrowserViewAgentFocus {
     if (known !== undefined) return known;
     const tab: TabFocus = {
       inFlight: 0,
+      fieldsInFlight: 0,
+      fieldHandBackDue: false,
       pressesInFlight: 0,
       emulation: null,
       focusWorld: null,

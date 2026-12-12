@@ -428,10 +428,6 @@ describe("browser.sessions@2.9 native browser contract", () => {
         outcome: "applied",
       },
       {
-        ...resultFrame.result,
-        kind: "cdpDispatchTouchEvent",
-      },
-      {
         kind: "cdpApplyTextEdit",
         ok: false,
         error: { kind: "cdp_error", message: "refused", code: null },
@@ -445,5 +441,21 @@ describe("browser.sessions@2.9 native browser contract", () => {
         }).success,
       ).toBe(false);
     }
+
+    const validTouchResult = {
+      kind: "cdpResult",
+      hasBinaryPayload: false,
+      requestId: "cdp-touch-1",
+      result: { kind: "cdpDispatchTouchEvent", ok: true },
+    } as const;
+    expect(
+      browserSessionsV29.clientFrameSchema.parse(validTouchResult),
+    ).toEqual(validTouchResult);
+    expect(
+      browserSessionsV29.clientFrameSchema.safeParse({
+        ...validTouchResult,
+        result: { ...validTouchResult.result, compositionNotSent: true },
+      }).success,
+    ).toBe(false);
   });
 });

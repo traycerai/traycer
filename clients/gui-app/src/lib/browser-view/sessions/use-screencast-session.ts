@@ -172,12 +172,14 @@ export interface ScreencastSession {
   readonly armedEpoch: number | null;
   readonly dialog: ScreencastDialog | null;
   readonly composing: boolean;
+  readonly fieldEditConflict: boolean;
   readonly canPasteToField: boolean;
   readonly preparePaste: ScreencastController["preparePaste"];
   readonly disarm: () => void;
   readonly requestNav: ScreencastController["requestNav"];
   /** See {@link ScreencastController.afterPressReachesHost}. */
   readonly afterPressReachesHost: ScreencastController["afterPressReachesHost"];
+  readonly cancelTouchForPinch: ScreencastController["cancelTouchForPinch"];
   readonly hasTextFocusSupport: ScreencastController["hasTextFocusSupport"];
   readonly releaseForwardedPageKeys: () => void;
   readonly respondToDialog: ScreencastController["respondToDialog"];
@@ -414,6 +416,7 @@ export function useScreencastSession(
   const [hasPainted, setHasPainted] = useState(
     options.hasRetainedPicture ?? false,
   );
+  const [fieldEditConflict, setFieldEditConflict] = useState(false);
   const [textField, setTextField] = useState<Pick<
     Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
     "rect" | "mode"
@@ -602,7 +605,8 @@ export function useScreencastSession(
       readRequestNewTab: () => requestNewTabRef.current,
       readRequestCloseTab: () => requestCloseTabRef.current,
       listeners: {
-        onTextFieldChange: (next) => {
+        onTextFieldChange: (next, conflict) => {
+          setFieldEditConflict(conflict);
           setTextField((current) =>
             sameTextFieldRect(current, next) ? current : next,
           );
@@ -614,7 +618,11 @@ export function useScreencastSession(
           if (engagedClient === null) return;
           setArmedState({ client: engagedClient, value: epoch });
         },
-        onLocalArmCleared: resetLocalArmState,
+        onLocalArmCleared: () => {
+          // A retired epoch can no longer earn an acknowledgement.
+          inputAckWatchRef.current?.reset();
+          resetLocalArmState();
+        },
         onComposingChange: setComposing,
         onDialogSettled: () => {
           setDialogState(null);
@@ -1583,11 +1591,13 @@ export function useScreencastSession(
     armedEpoch,
     dialog,
     composing,
+    fieldEditConflict,
     ...textFieldPresentation(textField),
     preparePaste: controller.preparePaste,
     disarm: controller.disarm,
     requestNav: controller.requestNav,
     afterPressReachesHost: controller.afterPressReachesHost,
+    cancelTouchForPinch: controller.cancelTouchForPinch,
     hasTextFocusSupport: controller.hasTextFocusSupport,
     releaseForwardedPageKeys: controller.releaseForwardedPageKeys,
     respondToDialog: controller.respondToDialog,
@@ -2187,6 +2197,23 @@ function useScreencastViewportBridge(
   }, [profile, ref, sendViewport, visible]);
 }
 
+function applyArmRevocation(
+  controller: ScreencastController,
+  frame: Extract<BrowserScreencastServerFrame, { kind: "revoked" }>,
+): void {
+  if (
+    controller.activeArmEpoch() !== frame.armEpoch &&
+    controller.desiredArmEpoch() !== frame.armEpoch
+  ) {
+    return;
+  }
+  // A refused pre-arm is the one teardown that says nothing about this
+  // tile's own state - only that someone else is driving.
+  if (frame.cause === "denied") controller.notePreArmDenied();
+  if (frame.cause === "disarmed") controller.clearLocalArm(false);
+  else controller.noteArmDisplaced();
+}
+
 /**
  * The arm half of a server frame: what it does to the local arm, and - since
  * a dialog only exists inside one - to the dialog the arm carries. Pulled out
@@ -2214,16 +2241,7 @@ function applyScreencastArmFrame(input: {
     return;
   }
   if (frame.kind === "revoked") {
-    if (
-      controller.activeArmEpoch() !== frame.armEpoch &&
-      controller.desiredArmEpoch() !== frame.armEpoch
-    ) {
-      return;
-    }
-    // A refused pre-arm is the one teardown that says nothing about this
-    // tile's own state - only that someone else is driving.
-    if (frame.cause === "denied") controller.notePreArmDenied();
-    controller.clearLocalArm(false);
+    applyArmRevocation(controller, frame);
     return;
   }
   if (frame.kind === "dialogOpened") {

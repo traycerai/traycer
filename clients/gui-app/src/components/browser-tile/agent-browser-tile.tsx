@@ -785,6 +785,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
           scope={browserTileScope(placement)}
           hostId={hostId}
           onNavigate={(url) => {
+            if (viewport.watchOnly) return;
             void navigateToUrl(url);
           }}
         />

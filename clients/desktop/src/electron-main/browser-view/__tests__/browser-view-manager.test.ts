@@ -2021,16 +2021,16 @@ describe("BrowserViewManager native tab lifecycle", () => {
       rect: null,
     };
     const sendCommand = view.debugger.sendCommand.bind(view.debugger);
-    vi.spyOn(view.debugger, "sendCommand").mockImplementation(
-      (method, commandParams, sessionId) => {
+    const sendCommandSpy = vi
+      .spyOn(view.debugger, "sendCommand")
+      .mockImplementation((method, commandParams, sessionId) => {
         if (
           method === "Runtime.evaluate" &&
           commandParams.expression === BROWSER_FIELD_READER_READ
         )
           return Promise.resolve({ result: { value: fieldSample } });
         return sendCommand(method, commandParams, sessionId);
-      },
-    );
+      });
     const source = harness.manager.createNativeCaptureSource(capability);
     if (source === null) throw new Error("expected native capture source");
     if (
@@ -2090,9 +2090,9 @@ describe("BrowserViewManager native tab lifecycle", () => {
       });
       expect(focusDispatch).not.toHaveBeenCalled();
 
-      const evaluationsBeforeRefusal = view.debugger.commands.filter(
-        (command) => command.method === "Runtime.evaluate",
-      ).length;
+      const evaluationsBeforeRefusal = sendCommandSpy.mock.calls.filter(
+        ([method]) => method === "Runtime.evaluate",
+      );
       await expect(
         harness.manager.dispatchElectronTabCdp({
           ...capability,
@@ -2116,10 +2116,10 @@ describe("BrowserViewManager native tab lifecycle", () => {
         },
       });
       expect(
-        view.debugger.commands.filter(
-          (command) => command.method === "Runtime.evaluate",
+        sendCommandSpy.mock.calls.filter(
+          ([method]) => method === "Runtime.evaluate",
         ),
-      ).toHaveLength(evaluationsBeforeRefusal);
+      ).toEqual(evaluationsBeforeRefusal);
 
       view.emit(
         "did-start-navigation",
@@ -2135,6 +2135,10 @@ describe("BrowserViewManager native tab lifecycle", () => {
         url: "https://example.com/next",
         userActivated: true,
       });
+
+      source.stop();
+      await view.debugger.until(() => !view.debugger.attached);
+      expect(view.debugger.attached).toBe(false);
     } finally {
       source.stop();
     }

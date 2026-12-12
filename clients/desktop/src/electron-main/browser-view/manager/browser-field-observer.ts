@@ -16,6 +16,8 @@ import type {
 import type { BrowserCdpTextEditOperation } from "@traycer/protocol/host/browser/cdp-contracts";
 import { isRecord } from "../guards";
 
+const FINAL_READER_STOP_TIMEOUT_MS = 1_000;
+
 interface FieldSubscriber {
   enabled: boolean;
   readonly sample: (
@@ -24,7 +26,7 @@ interface FieldSubscriber {
   ) => void;
   readonly ready: (supported: boolean) => void;
   readonly failed: () => void;
-  readySent: boolean;
+  readiness: "pending" | "supported" | "unsupported";
   lastDocumentToken: string | null;
   lastSampleSeq: number;
   activation: number;
@@ -77,7 +79,7 @@ export class BrowserFieldObserver {
       sample,
       ready,
       failed,
-      readySent: false,
+      readiness: "pending",
       lastDocumentToken: null,
       lastSampleSeq: -1,
       activation: 0,
@@ -99,9 +101,15 @@ export class BrowserFieldObserver {
       this.unlistenRenewed = this.session.onRenewed(() => this.reset());
       this.reset();
     } else if (this.installed) {
-      subscriber.readySent = true;
       queueMicrotask(() => {
-        if (this.subscribers.has(subscriber)) subscriber.ready(true);
+        if (
+          this.subscribers.has(subscriber) &&
+          this.installed &&
+          subscriber.readiness === "pending"
+        ) {
+          subscriber.readiness = "supported";
+          subscriber.ready(true);
+        }
       });
     } else {
       this.schedule();
@@ -193,12 +201,15 @@ export class BrowserFieldObserver {
       .catch(() => {
         if (generation !== this.generation) return;
         for (const subscriber of this.subscribers) {
-          if (subscriber.readySent) {
+          if (subscriber.readiness === "supported") {
+            subscriber.readiness = "unsupported";
             subscriber.failed();
             continue;
           }
-          subscriber.readySent = true;
-          subscriber.ready(false);
+          if (subscriber.readiness === "pending") {
+            subscriber.readiness = "unsupported";
+            subscriber.ready(false);
+          }
         }
       });
   }
@@ -208,7 +219,28 @@ export class BrowserFieldObserver {
     if (lease === null || generation !== this.generation) return;
     if (this.subscribers.size === 0) {
       this.stopCurrentReader();
-      while (this.stops.size > 0) await Promise.all(this.stops.values());
+      if (this.stops.size > 0) {
+        const timeout = Promise.withResolvers<void>();
+        const timer = setTimeout(
+          () => timeout.resolve(),
+          FINAL_READER_STOP_TIMEOUT_MS,
+        );
+        try {
+          while (this.stops.size > 0) {
+            const stopped = await Promise.race([
+              Promise.all(this.stops.values()).then(() => true),
+              timeout.promise.then(() => false),
+            ]);
+            if (!stopped) {
+              if (generation === this.generation && this.subscribers.size === 0)
+                this.session.renewIfSoleLease();
+              break;
+            }
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      }
       if (this.subscribers.size !== 0 || generation !== this.generation) return;
       this.running = false;
       this.unlistenBinding?.();
@@ -273,8 +305,8 @@ export class BrowserFieldObserver {
       this.contextAttachment = this.session.attachment();
       this.installed = true;
       for (const subscriber of this.subscribers) {
-        if (subscriber.readySent) continue;
-        subscriber.readySent = true;
+        if (subscriber.readiness !== "pending") continue;
+        subscriber.readiness = "supported";
         subscriber.ready(true);
       }
     }
@@ -290,7 +322,7 @@ export class BrowserFieldObserver {
     const attachment = this.contextAttachment;
     if (attachment === null) return;
     if (!enabled && !this.running) {
-      const pending = this.stops.get(this.readerKey(context, attachment));
+      const pending = this.stops.get(this.readerKey(context));
       if (pending !== undefined) await pending;
       return;
     }
@@ -300,7 +332,7 @@ export class BrowserFieldObserver {
         this.running = false;
       return;
     }
-    const priorStop = this.stops.get(this.readerKey(context, attachment));
+    const priorStop = this.stops.get(this.readerKey(context));
     if (priorStop !== undefined) await priorStop;
     if (
       generation !== this.generation ||
@@ -335,8 +367,10 @@ export class BrowserFieldObserver {
       await this.publishCurrent(context, generation);
   }
 
-  private readerKey(context: number, attachment: number): string {
-    return `${attachment}:${context}`;
+  private readerKey(context: number): string {
+    // An externally owned debugger can survive our lease release, which
+    // changes the session generation without retiring its isolated world.
+    return `${context}`;
   }
 
   private stopCurrentReader(): void {
@@ -356,20 +390,14 @@ export class BrowserFieldObserver {
       if (start.context === context && start.attachment === attachment)
         start.stopRequested = true;
     }
-    const key = this.readerKey(context, attachment);
+    const key = this.readerKey(context);
     const existing = this.stops.get(key);
     if (existing !== undefined) return existing;
     if (this.session.attachment() !== attachment) return Promise.resolve();
-    const stopped = this.session
-      .sendCommand(
-        "Runtime.evaluate",
-        { contextId: context, expression: BROWSER_FIELD_READER_STOP },
-        undefined,
-      )
-      .then(
-        () => undefined,
-        () => undefined,
-      );
+    const stopped = this.session.stopFieldReader(
+      context,
+      BROWSER_FIELD_READER_STOP,
+    );
     this.stops.set(key, stopped);
     void stopped.then(() => {
       if (this.stops.get(key) === stopped) this.stops.delete(key);

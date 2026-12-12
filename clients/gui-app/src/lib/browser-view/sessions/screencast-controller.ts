@@ -55,6 +55,7 @@ import { toast } from "sonner";
 import {
   applyTextFieldEdit,
   TextFieldMirror,
+  type FieldReconciliation,
   type TextFieldOperation,
   type TextFieldValue,
 } from "@/lib/browser-view/sessions/text-field-mirror";
@@ -199,6 +200,7 @@ export interface ScreencastImeHandlers {
 export interface ScreencastControllerListeners {
   readonly onTextFieldChange: (
     field: Pick<TextField, "rect" | "mode"> | null,
+    editConflict: boolean,
   ) => void;
   /**
    * The viewer took CONTROL of this tab - a press, a nav, focus in the IME -
@@ -312,6 +314,7 @@ export interface ScreencastController {
   readonly noteLocalFocusChange: () => void;
   readonly noteCompositionEnded: (frame: CompositionEnded) => void;
   readonly noteArmed: (armEpoch: number) => void;
+  readonly noteArmDisplaced: () => void;
   /**
    * The host refused a pre-arm (another viewer is driving). Latches hover
    * pre-arm off for the rest of this transport's life so a pointer crossing a
@@ -334,6 +337,10 @@ export interface ScreencastController {
    * lost arm or press releases the wait.
    */
   readonly afterPressReachesHost: (run: () => void) => void;
+  readonly cancelTouchForPinch: (
+    pointerId: number,
+    clientTimeMs: number,
+  ) => void;
   readonly disarm: () => void;
   readonly clearLocalArm: (notifyHost: boolean) => void;
   /**
@@ -454,6 +461,7 @@ type PointerPress = Omit<PointerClickCount, "count">;
 
 type TextFocus = Extract<BrowserScreencastServerFrame, { kind: "textFocus" }>;
 type TextField = Extract<BrowserScreencastServerFrame, { kind: "textField" }>;
+type ArmReset = "disarm" | "displaced" | "reconnect";
 type HeldFieldAction =
   | { readonly kind: "edit"; readonly seq: number }
   | { readonly kind: "wait"; readonly seq: number }
@@ -501,6 +509,7 @@ type PendingTextFocusTap = {
 /** The one finger a touch gesture is being translated from. */
 interface ActiveTouch {
   readonly pointerId: number;
+  readonly contact: symbol;
   readonly startX: number;
   readonly startY: number;
   /**
@@ -599,6 +608,7 @@ function localCompositionValue({ input, heldBefore }: LocalComposition): {
 type PendingInput =
   | {
       readonly kind: "wheel";
+      readonly contact: symbol | null;
       readonly travel: WheelTravel;
       /**
        * Where its last step was aimed, on the frame painted then; `null` with
@@ -620,7 +630,11 @@ type PendingInput =
       readonly gesture: HeldPointer;
       readonly frame: ScreencastPointerInput;
     }
-  | { readonly kind: "touch"; readonly frame: ScreencastPointerInput }
+  | {
+      readonly kind: "touch";
+      readonly contact: symbol;
+      readonly frame: ScreencastPointerInput;
+    }
   | { readonly kind: "lostPress" }
   | { readonly kind: "claim" }
   | { readonly kind: "text"; readonly text: string; readonly stamp: TypedStamp }
@@ -793,6 +807,7 @@ export function createScreencastController(options: {
   let composing = false;
   const fieldMirror = new TextFieldMirror();
   let textField: TextField | null = null;
+  let fieldEditConflict = false;
   let textFieldSupported = false;
   let mirrorValue: TextFieldValue | null = null;
   let mirrorWindowStart = 0;
@@ -803,6 +818,7 @@ export function createScreencastController(options: {
   } | null = null;
   let selectionFrame: number | null = null;
   let mirrorComposing = false;
+  let rejectedMark: "oversize" | "displaced" | null = null;
   let discardCompositionEnd = false;
   let mirrorReadyToSend = false;
   let lastSentEditSeq = 0;
@@ -854,6 +870,8 @@ export function createScreencastController(options: {
   let activeTouch: ActiveTouch | null = null;
   let nativeTouch: {
     readonly id: number;
+    readonly contact: symbol;
+    readonly downSurface: PressSurface;
     readonly startX: number;
     readonly startY: number;
     readonly localFocus: LocalTouchFocus;
@@ -1189,12 +1207,11 @@ export function createScreencastController(options: {
   const fieldIsFocused = (): boolean =>
     isCoarsePointer() && isKeyInput(document.activeElement);
 
+  const transportHeld = (): boolean =>
+    !streamOpen || inputHeld || options.readInputHeld?.() === true;
+
   const fieldTransportBlocked = (): boolean =>
-    !streamOpen ||
-    inputHeld ||
-    options.readInputHeld?.() === true ||
-    activeArmEpoch === null ||
-    !mirrorReadyToSend;
+    transportHeld() || activeArmEpoch === null || !mirrorReadyToSend;
 
   const fieldReadPending = (): boolean =>
     fieldMirror
@@ -1206,6 +1223,12 @@ export function createScreencastController(options: {
 
   const fieldOutputBlocked = (): boolean =>
     fieldTransportBlocked() || fieldReadPending();
+
+  // Before a normal grant, legacy typing belongs in pendingInput beside the
+  // press that chose its target. A lost press must also discard its text.
+  const shouldHoldFieldInput = (): boolean =>
+    fieldIsFocused() &&
+    (isMirroring() ? fieldOutputBlocked() : transportHeld());
 
   const isReadRelease = (frame: ScreencastInputFrame): boolean =>
     frame.kind === "keyboard" &&
@@ -1391,10 +1414,31 @@ export function createScreencastController(options: {
       selectionFrame = requestAnimationFrame(flushFieldSelection);
   };
 
+  const publishField = (conflict: boolean): void => {
+    fieldEditConflict = conflict;
+    listeners.onTextFieldChange(
+      textField === null || textField.targetToken === null
+        ? null
+        : { rect: textField.rect, mode: textField.mode },
+      conflict,
+    );
+  };
+
+  const acceptFieldEdit = (seq: number): void => {
+    if (fieldEditConflict) publishField(false);
+    if (shouldBufferFieldAction()) heldFieldActions.push({ kind: "edit", seq });
+  };
+
   const recordMirrorInput = (input: ScreencastTextControl): void => {
-    if (!inputEnabled) return;
-    const before = beforeMirrorInput ?? mirrorValue;
+    if (!inputEnabled || rejectedMark === "displaced") return;
+    // The IME can still be displaying an update that exceeded the wire limit.
+    // Diff its next attempt against the last accepted mark.
+    const before =
+      rejectedMark === "oversize"
+        ? mirrorValue
+        : (beforeMirrorInput ?? mirrorValue);
     beforeMirrorInput = null;
+    rejectedMark = null;
     if (before === null) return;
     const after = readMirrorControl(input);
     if (before.text !== after.text) pasteEditRevision += 1;
@@ -1405,8 +1449,7 @@ export function createScreencastController(options: {
       mirrorWindowStart,
     );
     if (edit !== null) {
-      if (shouldBufferFieldAction())
-        heldFieldActions.push({ kind: "edit", seq: edit.editSeq });
+      acceptFieldEdit(edit.editSeq);
       const applied = applyTextFieldEdit(before, edit);
       mirrorValue = {
         ...after,
@@ -1415,7 +1458,10 @@ export function createScreencastController(options: {
       };
       flushFieldEdits();
     } else if (before.text !== after.text) {
-      if (!mirrorComposing) {
+      if (mirrorComposing) {
+        mirrorValue = before;
+        rejectedMark = "oversize";
+      } else {
         input.value = before.text;
         input.setSelectionRange(before.selectionStart, before.selectionEnd);
       }
@@ -1475,7 +1521,13 @@ export function createScreencastController(options: {
     value: TextFieldValue,
     changed: boolean,
   ): void => {
-    if ((mirrorComposing || composing) && !changed) return;
+    if ((mirrorComposing || composing) && !changed) {
+      if (rejectedMark === "displaced") {
+        mirrorValue = value;
+        mirrorWindowStart = frame.windowStart;
+      }
+      return;
+    }
     if (frame.mode === "mirrored" && frame.targetToken !== null) {
       if (input.value !== value.text) input.value = value.text;
       mirrorValue = value;
@@ -1509,16 +1561,38 @@ export function createScreencastController(options: {
       pasteEditRevision += 1;
   };
 
-  const prepareResumedKeys = (
+  const resumeFieldActions = (
     resumingField: boolean,
-    changed: boolean,
-    matchedTail: boolean,
-    renumbered: ReadonlyMap<number, number> | null,
+    reconciliation: FieldReconciliation,
   ): void => {
+    const { renumbered, matchedTail, displacedMark, value } = reconciliation;
+    if (renumbered === null) return;
+    lastSentEditSeq = 0;
+    if (!matchedTail) {
+      dropHeldFieldActions();
+      return;
+    }
     // Queued keys named the retired presentation. Only a confirmed resume of
     // the same field may name a fresh frame when those unsent keys go out.
-    if (resumingField && !changed && matchedTail && renumbered !== null)
-      restampResumedKeys = true;
+    if (resumingField) restampResumedKeys = true;
+    // A local composition can end just after the reconnect sample. If the
+    // page has already finished the word, its old mark can no longer be
+    // committed. Leave the native editor alone until compositionend.
+    if (mirrorComposing && mirrorValue !== null) {
+      if (displacedMark) rejectedMark = "displaced";
+      else if (value.composingStart === null)
+        mirrorValue = {
+          ...mirrorValue,
+          composingStart: null,
+          composingEnd: null,
+        };
+      beforeMirrorInput = null;
+    }
+    heldFieldActions = heldFieldActions.flatMap<HeldFieldAction>((action) => {
+      if (action.kind === "input") return [action];
+      const seq = renumbered.get(action.seq);
+      return seq === undefined ? [] : [{ ...action, seq }];
+    });
   };
 
   const noteTextField = (frame: TextField): void => {
@@ -1542,34 +1616,19 @@ export function createScreencastController(options: {
         endNativeComposition();
       }
       mirrorComposing = false;
+      rejectedMark = null;
       beforeMirrorInput = null;
     }
     textField = frame;
-    listeners.onTextFieldChange(
-      frame.targetToken === null
-        ? null
-        : { rect: frame.rect, mode: frame.mode },
-    );
     const reconciliation = fieldMirror.reconcile(frame, lastSentEditSeq);
-    const { value, renumbered, matchedTail } = reconciliation;
-    prepareResumedKeys(resumingField, changed, matchedTail, renumbered);
-    if (renumbered !== null) {
-      if (!matchedTail) dropHeldFieldActions();
-      else {
-        heldFieldActions = heldFieldActions.flatMap<HeldFieldAction>(
-          (action) => {
-            if (action.kind === "input") return [action];
-            const seq = renumbered.get(action.seq);
-            return seq === undefined ? [] : [{ ...action, seq }];
-          },
-        );
-      }
-      lastSentEditSeq = 0;
-    }
+    publishField(
+      reconciliation.editConflict || (!changed && fieldEditConflict),
+    );
+    resumeFieldActions(resumingField && !changed, reconciliation);
     mirrorReadyToSend = true;
     const input = refs.imeInputRef.current;
     if (input !== null && isCoarsePointer())
-      applyFieldSnapshot(input, frame, value, changed);
+      applyFieldSnapshot(input, frame, reconciliation.value, changed);
     flushFieldEdits();
     if (activeArmEpoch !== null) flushPendingInput();
   };
@@ -1587,6 +1646,7 @@ export function createScreencastController(options: {
     textField = null;
     fieldMirror.reset(lastSentEditSeq);
     if (hadFieldMirror) dropHeldFieldActions();
+    rejectedMark = null;
     mirrorValue = null;
     mirrorReadyToSend = true;
     cancelFieldSelection();
@@ -1600,7 +1660,7 @@ export function createScreencastController(options: {
         input.setSelectionRange(1, 1);
       }
     }
-    listeners.onTextFieldChange(null);
+    publishField(false);
     if (hadComposition) endNativeComposition();
     flushFieldEdits();
   };
@@ -1755,8 +1815,11 @@ export function createScreencastController(options: {
   // never acked, and never reaches the page either.
   const pressOutstanding = (): boolean =>
     activeTouch !== null ||
+    nativeTouch !== null ||
     pointerDowns.size > 0 ||
     (activeArmEpoch === null && desiredArmEpoch !== null) ||
+    (activeArmEpoch !== null &&
+      pendingInput.some((entry) => entry.kind === "touch")) ||
     (unackedPress !== null && unackedPress.armEpoch === activeArmEpoch);
 
   const settlePressWaiters = (): void => {
@@ -1766,11 +1829,15 @@ export function createScreencastController(options: {
     for (const run of waiting) run();
   };
 
-  const resetFieldAfterArmLoss = (preserveKeyboard: boolean): void => {
+  const resetFieldAfterArmLoss = (reason: ArmReset): void => {
     if (preserveFieldOnLoss) return;
     resumeField = null;
     cancelFieldSelection();
-    if (!preserveKeyboard && isCoarsePointer()) closeTextKeyboard(null);
+    // A legacy keyboard can request a new arm with the next keystroke.
+    // resetTextFocus already closes keyboards following page focus.
+    const keepLegacyFocus = reason === "displaced" && !textFieldSupported;
+    if (reason !== "reconnect" && !keepLegacyFocus && isCoarsePointer())
+      closeTextKeyboard(null);
     const legacyReady = !textFieldSupported || textField?.mode === "keys";
     textField = null;
     fieldMirror.reset(lastSentEditSeq);
@@ -1778,11 +1845,13 @@ export function createScreencastController(options: {
     restampResumedKeys = false;
     mirrorValue = null;
     mirrorComposing = false;
+    rejectedMark = null;
     mirrorReadyToSend = legacyReady;
-    listeners.onTextFieldChange(null);
+    publishField(false);
   };
 
-  const resetLocalArmRefs = (preserveKeyboard: boolean): number | null => {
+  const resetLocalArmRefs = (reason: ArmReset): number | null => {
+    const preserveKeyboard = reason === "reconnect";
     cancelNativeTouch(performance.now());
     const armEpoch = activeArmEpoch ?? desiredArmEpoch;
     const composition = openComposition;
@@ -1824,7 +1893,7 @@ export function createScreencastController(options: {
     } else {
       resetTextFocus();
     }
-    resetFieldAfterArmLoss(preserveKeyboard);
+    resetFieldAfterArmLoss(reason);
     settlePressWaiters();
     return armEpoch;
   };
@@ -1938,14 +2007,14 @@ export function createScreencastController(options: {
   };
 
   const clearLocalArm = (notifyHost: boolean): void => {
-    const armEpoch = resetLocalArmRefs(false);
+    const armEpoch = resetLocalArmRefs("disarm");
     listeners.onLocalArmCleared();
     if (!notifyHost || armEpoch === null) return;
     sendFrame({ kind: "disarm", hasBinaryPayload: false, armEpoch });
   };
 
   const detachLocalArm = (): void => {
-    const armEpoch = resetLocalArmRefs(false);
+    const armEpoch = resetLocalArmRefs("disarm");
     if (armEpoch === null) return;
     sendFrame({ kind: "disarm", hasBinaryPayload: false, armEpoch });
   };
@@ -2156,17 +2225,17 @@ export function createScreencastController(options: {
 
   const retireHeldNativeTouch = (held: readonly PendingInput[]): void => {
     if (nativeTouch === null) return;
-    const touchId = nativeTouch.id;
+    const { id, contact } = nativeTouch;
     if (
       !held.some(
         (entry) =>
           entry.kind === "touch" &&
           entry.frame.type === "touchStart" &&
-          entry.frame.touchId === touchId,
+          entry.contact === contact,
       )
     )
       return;
-    retiredTouches.add(touchId);
+    retiredTouches.add(id);
     nativeTouch = null;
     releaseCapturedPointer();
   };
@@ -2220,6 +2289,7 @@ export function createScreencastController(options: {
     pendingInput = [];
     retireHeldNativeTouch(held);
     for (const entry of held) retainInputAcrossNavigation(entry, judged);
+    settlePressWaiters();
   };
 
   /**
@@ -2231,7 +2301,7 @@ export function createScreencastController(options: {
    * the transient input.
    */
   const commitText = (text: string, stamp: TypedStamp): void => {
-    if (fieldIsFocused() && fieldOutputBlocked()) {
+    if (shouldHoldFieldInput()) {
       sendInput({ kind: "insertText", text, ...stamp });
       return;
     }
@@ -2751,18 +2821,19 @@ export function createScreencastController(options: {
   /**
    * A scroll made before the grant - a mouse wheel, or a finger translated
    * into one. Scrolling the tab is reaching for it, as a press is, so it asks
-   * for control and is held for `noteArmed` to replay; consecutive wheels
-   * at the same point on the same frame and with the same modifiers fold.
+   * for control and is held for `noteArmed` to replay. A pinch can cancel
+   * one contact, so its segments must stay separate from other scrolls.
    * A wheel made during a load keeps its original aim just as a wheel
    * crossed by a navigation does.
    */
-  const holdWheel = (travel: WheelTravel): void => {
+  const holdWheel = (travel: WheelTravel, contact: symbol | null): void => {
     armForGesture();
     if (navLoading && !readHostJudgesStalePress()) return;
     const aimed = buildWheelFrame(travel, true);
     const last = pendingInput.at(-1);
     if (
       last?.kind === "wheel" &&
+      last.contact === contact &&
       last.navigated === navLoading &&
       sameAim(last.aimed, aimed) &&
       inputModifiers(last.travel.pointer) === inputModifiers(travel.pointer)
@@ -2776,6 +2847,7 @@ export function createScreencastController(options: {
     }
     pendingInput.push({
       kind: "wheel",
+      contact,
       travel,
       aimed,
       navigated: navLoading,
@@ -2944,10 +3016,10 @@ export function createScreencastController(options: {
       }
       endLostPresses(() => true, 0);
       releaseCapturedPointer();
+      settlePressWaiters();
       return;
     }
     endPresses(null, 0);
-    // A finger dropped here sends the host nothing to ack.
     settlePressWaiters();
   };
 
@@ -3356,6 +3428,7 @@ export function createScreencastController(options: {
     const downFrame = pressFrame(touchPointerLike(event, 1), "down", true);
     activeTouch = {
       pointerId: event.pointerId,
+      contact: Symbol(),
       startX: event.clientX,
       startY: event.clientY,
       downSurface:
@@ -3401,7 +3474,7 @@ export function createScreencastController(options: {
       deltaY: 0 - deltaY,
     };
     if (activeArmEpoch === null) {
-      holdWheel(travel);
+      holdWheel(travel, touch.contact);
       return;
     }
     const frame = liveWheelFrame(travel, true);
@@ -3479,15 +3552,25 @@ export function createScreencastController(options: {
   };
 
   const sendNativeTouch = (frame: ScreencastPointerInput): void => {
-    if (activeArmEpoch === null) {
+    if (nativeTouch === null) return;
+    const { contact } = nativeTouch;
+    // A grant can precede the fresh field snapshot that drains pendingInput.
+    // Keep the entire contact behind its start until that start has gone out.
+    if (
+      activeArmEpoch === null ||
+      pendingInput.some(
+        (entry) => entry.kind === "touch" && entry.contact === contact,
+      )
+    ) {
       const last = pendingInput.at(-1);
       if (
         frame.type === "touchMove" &&
         last?.kind === "touch" &&
+        last.contact === contact &&
         last.frame.type === "touchMove"
       ) {
-        pendingInput[pendingInput.length - 1] = { kind: "touch", frame };
-      } else pendingInput.push({ kind: "touch", frame });
+        pendingInput[pendingInput.length - 1] = { ...last, frame };
+      } else pendingInput.push({ kind: "touch", contact, frame });
     } else if (frame.type === "touchMove") touchMoveInput.schedule(frame);
     else sendInput(frame);
   };
@@ -3501,6 +3584,35 @@ export function createScreencastController(options: {
       clientTimeMs: at,
     });
     nativeTouch = null;
+  };
+
+  const cancelTouchForPinch = (
+    pointerId: number,
+    clientTimeMs: number,
+  ): void => {
+    // Pointer ids can be reused before a grant. Keep completed gestures and
+    // independent mouse wheels, even when they share this contact's origin.
+    if (nativeTouch?.id === pointerId) {
+      const { contact } = nativeTouch;
+      const queued = pendingInput.length;
+      pendingInput = pendingInput.filter(
+        (entry) => entry.kind !== "touch" || entry.contact !== contact,
+      );
+      if (pendingInput.length < queued) nativeTouch = null;
+      else {
+        touchMoveInput.cancel();
+        cancelNativeTouch(clientTimeMs);
+      }
+    } else if (activeTouch?.pointerId === pointerId) {
+      const { contact } = activeTouch;
+      pendingInput = pendingInput.filter(
+        (entry) => entry.kind !== "wheel" || entry.contact !== contact,
+      );
+      activeTouch = null;
+    } else return;
+    if (capturedPointer?.pointerId === pointerId) releaseCapturedPointer();
+    enforceTextFocus();
+    settlePressWaiters();
   };
 
   const nativeTouchFrame = (
@@ -3524,7 +3636,7 @@ export function createScreencastController(options: {
   ): void => {
     event.preventDefault();
     if (nativeTouch !== null) {
-      cancelNativeTouch(event.timeStamp);
+      cancelTouchForPinch(nativeTouch.id, event.timeStamp);
       return;
     }
     if (!event.isPrimary) return;
@@ -3533,6 +3645,8 @@ export function createScreencastController(options: {
     capturePointer(event);
     nativeTouch = {
       id: event.pointerId,
+      contact: Symbol(),
+      downSurface: currentSurface(),
       startX: event.clientX,
       startY: event.clientY,
       localFocus: {
@@ -3599,7 +3713,7 @@ export function createScreencastController(options: {
         ? {}
         : focusTapFor(
             touch.imeFocus ?? commitCompositionForPress(),
-            true,
+            pressStillAimed(touch.downSurface),
             touch.localFocus,
           );
     sendNativeTouch({ ...frame, ...focus });
@@ -3762,6 +3876,8 @@ export function createScreencastController(options: {
       beforeMirrorInput = null;
       const read = fieldMirror.read(before, after, mirrorWindowStart);
       if (read !== null) {
+        if (fieldEditConflict && before.text !== after.text)
+          publishField(false);
         if (shouldBufferFieldAction())
           heldFieldActions.push({ kind: "edit", seq: read.editSeq });
         mirrorValue = after;
@@ -3817,8 +3933,7 @@ export function createScreencastController(options: {
     event: ReactKeyboardEvent<ScreencastTextControl>,
   ): boolean => {
     if (
-      !fieldIsFocused() ||
-      !fieldOutputBlocked() ||
+      !shouldHoldFieldInput() ||
       MODIFIER_KEYS.has(event.key) ||
       (!isMirroring() && event.key.length === 1)
     )
@@ -3986,8 +4101,8 @@ export function createScreencastController(options: {
   const onImeKeyUp = (
     event: ReactKeyboardEvent<ScreencastTextControl>,
   ): void => {
-    if (fieldIsFocused() && fieldOutputBlocked()) {
-      const identity = keyReleaseIdentity(screencastKeyCode(event), event.key);
+    if (shouldHoldFieldInput()) {
+      const identity = heldKeyIdentity(screencastKeyCode(event), event, true);
       if (pendingKey?.identity === identity) flushPendingKey();
       const down = forwardedKeyDowns.get(identity);
       if (down !== undefined) {
@@ -4027,7 +4142,7 @@ export function createScreencastController(options: {
       shiftKey: false,
       repeat: false,
     };
-    if (fieldIsFocused() && fieldOutputBlocked()) {
+    if (shouldHoldFieldInput()) {
       const { down } = prepareKeyDown(key, typedStamp());
       sendInput(down.frame);
       sendInput(releaseOf(down.frame));
@@ -4075,11 +4190,31 @@ export function createScreencastController(options: {
       event.inputType === "deleteContentBackward" &&
       !composing
     ) {
-      event.preventDefault();
-      sendSyntheticKey("Backspace");
+      // A non-cancelable deletion is handled by its input event instead.
+      if (event.cancelable) {
+        event.preventDefault();
+        sendLegacyBackspace();
+      }
       return true;
     }
     return false;
+  };
+
+  const resetLegacyInput = (input: ScreencastTextControl): void => {
+    const sentinel = isCoarsePointer();
+    input.value = sentinel ? KEY_INPUT_SENTINEL : "";
+    if (sentinel) input.setSelectionRange(1, 1);
+  };
+
+  const sendLegacyBackspace = (): void => {
+    const identity = keyReleaseIdentity("Backspace", "Backspace");
+    if (
+      activeDialog !== null ||
+      forwardedKeyDowns.has(identity) ||
+      keysHeldForGrant().has(identity)
+    )
+      return;
+    sendSyntheticKey("Backspace");
   };
 
   const endFieldComposition = (input: ScreencastTextControl): boolean => {
@@ -4094,12 +4229,20 @@ export function createScreencastController(options: {
     mirrorComposing = false;
     composing = false;
     if (mirrorValue !== null) {
-      const edit = fieldMirror.commitComposition(
-        mirrorValue,
-        mirrorWindowStart,
-      );
-      if (edit !== null && shouldBufferFieldAction())
-        heldFieldActions.push({ kind: "edit", seq: edit.editSeq });
+      const displaced = rejectedMark === "displaced";
+      if (rejectedMark !== null) {
+        rejectedMark = null;
+        beforeMirrorInput = null;
+        if (input.value !== mirrorValue.text) input.value = mirrorValue.text;
+        input.setSelectionRange(
+          mirrorValue.selectionStart,
+          mirrorValue.selectionEnd,
+        );
+      }
+      const edit = displaced
+        ? null
+        : fieldMirror.commitComposition(mirrorValue, mirrorWindowStart);
+      if (edit !== null) acceptFieldEdit(edit.editSeq);
       mirrorValue = {
         ...mirrorValue,
         composingStart: null,
@@ -4212,7 +4355,7 @@ export function createScreencastController(options: {
       if (streamOpen) {
         preserveFieldOnLoss = fieldIsFocused();
         rememberResumeField(true, true);
-        resetLocalArmRefs(preserveFieldOnLoss);
+        resetLocalArmRefs(preserveFieldOnLoss ? "reconnect" : "disarm");
         listeners.onLocalArmCleared();
         preserveFieldOnLoss = false;
         fieldMirror.expectNewSubscription(lastSentEditSeq);
@@ -4308,7 +4451,7 @@ export function createScreencastController(options: {
       lastSentEditSeq = 0;
       if (wasStreamOpen || !redials) {
         if (redials) {
-          resetLocalArmRefs(true);
+          resetLocalArmRefs("reconnect");
           listeners.onLocalArmCleared();
         } else {
           clearLocalArm(false);
@@ -4327,6 +4470,11 @@ export function createScreencastController(options: {
       resumeField = null;
     },
     noteArmed,
+    noteArmDisplaced: () => {
+      resetLocalArmRefs("displaced");
+      listeners.onLocalArmCleared();
+    },
+    cancelTouchForPinch,
     afterPressReachesHost: (run) => {
       pressWaiters.push(run);
       settlePressWaiters();
@@ -4512,7 +4660,7 @@ export function createScreencastController(options: {
         ),
       };
       if (activeArmEpoch === null) {
-        holdWheel(travel);
+        holdWheel(travel, null);
         return;
       }
       // Scrolling the tab takes control of it, as a press does.
@@ -4627,7 +4775,9 @@ export function createScreencastController(options: {
         settlePressWaiters();
       },
       onLostPointerCapture: (event) => {
-        if (nativeTouch?.id === event.pointerId) onNativeTouchEnd(event, true);
+        if (nativeTouch?.id !== event.pointerId) return;
+        onNativeTouchEnd(event, true);
+        settlePressWaiters();
       },
       onContextMenu: (event) => {
         if (
@@ -4714,6 +4864,7 @@ export function createScreencastController(options: {
           setPendingKey(null);
           pasteEditRevision += 1;
           discardCompositionEnd = false;
+          rejectedMark = null;
           queueFieldSelection(event.currentTarget);
           flushFieldSelection();
           mirrorComposing = true;
@@ -4767,8 +4918,7 @@ export function createScreencastController(options: {
         // has ended so later key-mode input starts from the sentinel.
         if (openComposition !== null) openComposition.input.value = "";
         openComposition = null;
-        event.currentTarget.value = isCoarsePointer() ? KEY_INPUT_SENTINEL : "";
-        if (isCoarsePointer()) event.currentTarget.setSelectionRange(1, 1);
+        resetLegacyInput(event.currentTarget);
         if (!ownComposition) return;
         if (open?.mirror) {
           finishMirroredComposition(open.mirror, event.data);
@@ -4789,13 +4939,16 @@ export function createScreencastController(options: {
           onImeComposingInput(event);
           return;
         }
-        event.currentTarget.value = isCoarsePointer() ? KEY_INPUT_SENTINEL : "";
-        if (isCoarsePointer()) event.currentTarget.setSelectionRange(1, 1);
+        resetLegacyInput(event.currentTarget);
         // Its keys go nowhere while a page dialog is open, so neither does
         // what they type.
         if (activeDialog !== null) return;
         const native = event.nativeEvent;
         if (!(native instanceof InputEvent)) return;
+        if (isCoarsePointer() && native.inputType === "deleteContentBackward") {
+          sendLegacyBackspace();
+          return;
+        }
         if (native.inputType === "insertCompositionText") {
           setPendingKey(null);
           return;
@@ -4927,20 +5080,15 @@ function rafCoalescer(
   };
 }
 
-/**
- * Which channel a frame belongs on, or `null` for the mux. Moves and wheels
- * are droppable, so they take the unordered lossy channel; everything a page
- * would mis-handle out of order or missing takes the reliable one. Nav frames
- * ride `sendInput` too and are control - they stay on the mux.
- */
-/** A pointer's press or release, which the host aims at the layout it saw. */
+/** Fit waits for the host to consume each press and its terminal frame. */
 function isPressFrame(frame: ScreencastInputFrame): boolean {
   return (
     frame.kind === "pointer" &&
     (frame.type === "down" ||
       frame.type === "up" ||
       frame.type === "touchStart" ||
-      frame.type === "touchEnd")
+      frame.type === "touchEnd" ||
+      frame.type === "touchCancel")
   );
 }
 
@@ -4951,6 +5099,12 @@ function isPointerPressStart(frame: ScreencastInputFrame): boolean {
   );
 }
 
+/**
+ * Which channel a frame belongs on, or `null` for the mux. Moves and wheels
+ * are droppable, so they take the unordered lossy channel; everything a page
+ * would mis-handle out of order or missing takes the reliable one. Nav frames
+ * ride `sendInput` too and are control - they stay on the mux.
+ */
 function inputTransportLabel(
   frame: ScreencastInputFrame,
 ): BrowserInputChannelLabel | null {

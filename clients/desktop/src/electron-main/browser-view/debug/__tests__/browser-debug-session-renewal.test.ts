@@ -86,6 +86,82 @@ describe("BrowserDebugSession attachment renewal", () => {
     lease.release();
   });
 
+  it("makes a concurrent bare ready wait for an in-flight touch replay", async () => {
+    const { session, webContents } = createHarness();
+    const lease = session.acquireBare();
+    await lease.ready();
+    await session.setTouchEmulation(true);
+
+    const commandsBeforeRenewal = webContents.debugger.commands.length;
+    webContents.debugger.deferResponse(
+      "Emulation.setTouchEmulationEnabled",
+      undefined,
+    );
+    session.renewAttachment();
+    await webContents.debugger.until(() =>
+      webContents.debugger.commands
+        .slice(commandsBeforeRenewal)
+        .some(
+          (command) =>
+            command.method === "Emulation.setTouchEmulationEnabled" &&
+            command.params.enabled === true,
+        ),
+    );
+
+    const concurrentLease = session.acquireBare();
+    let replayResolved = false;
+    let readyResolvedBeforeReplay = false;
+    const concurrentReady = concurrentLease.ready().then(() => {
+      if (!replayResolved) readyResolvedBeforeReplay = true;
+    });
+    await webContents.debugger.sendCommand("Page.getFrameTree", {}, undefined);
+    expect(readyResolvedBeforeReplay).toBe(false);
+
+    replayResolved = true;
+    webContents.debugger.resolveResponse(
+      "Emulation.setTouchEmulationEnabled",
+      undefined,
+      {},
+    );
+    await concurrentReady;
+    concurrentLease.release();
+    lease.release();
+  });
+
+  it("retries a failed touch replay on a later bare ready on the same attachment", async () => {
+    const { session, webContents } = createHarness();
+    const lease = session.acquireBare();
+    await lease.ready();
+    await session.setTouchEmulation(true);
+    webContents.debugger.detach();
+    webContents.debugger.failures.set(
+      "Emulation.setTouchEmulationEnabled",
+      new Error("touch replay failed"),
+    );
+
+    await expect(lease.ready()).rejects.toThrow("touch replay failed");
+    expect(webContents.debugger.isAttached()).toBe(true);
+    const attachmentGeneration = webContents.debugger.attachmentGeneration;
+    const commandsBeforeRetry = webContents.debugger.commands.length;
+    webContents.debugger.failures.delete("Emulation.setTouchEmulationEnabled");
+
+    await lease.ready();
+
+    expect(webContents.debugger.attachmentGeneration).toBe(
+      attachmentGeneration,
+    );
+    expect(
+      webContents.debugger.commands
+        .slice(commandsBeforeRetry)
+        .filter(
+          (command) =>
+            command.method === "Emulation.setTouchEmulationEnabled" &&
+            command.params.enabled === true,
+        ),
+    ).toHaveLength(1);
+    lease.release();
+  });
+
   it("sends an abandoned input before the renewal detaches and reattaches, and delivers nothing for its late answer", async () => {
     const { session, webContents } = createHarness();
     const lease = session.acquire();

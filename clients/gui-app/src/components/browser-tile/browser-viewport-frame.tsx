@@ -1,11 +1,11 @@
 import {
+  useCallback,
   useLayoutEffect,
   useRef,
   useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
   type RefObject,
-  type WheelEvent,
 } from "react";
 import { cn } from "@/lib/utils";
 import { wheelDeltaToPixels } from "@/lib/wheel-delta-to-pixels";
@@ -28,11 +28,13 @@ export function BrowserViewportFrame({
   surfaceRef,
   children,
   focusRect,
+  onPinchStart,
   registrationId,
 }: {
   readonly viewport: BrowserViewportPresentation;
   readonly surfaceRef: RefObject<HTMLDivElement | null> | null;
   readonly children: ReactNode;
+  readonly onPinchStart?: (pointerId: number, clientTimeMs: number) => void;
   readonly focusRect?: {
     readonly x: number;
     readonly y: number;
@@ -87,14 +89,22 @@ export function BrowserViewportFrame({
   return (
     <div
       ref={areaRef}
-      onWheelCapture={(event) =>
-        panWatcherWheel(event, scrollRef, viewport.watchOnly)
-      }
       onPointerDownCapture={(event) => {
         if (!viewport.nativeShape || event.pointerType !== "touch") return;
+        // A new primary can arrive after capture was lost outside this frame.
+        if (event.isPrimary) {
+          fingers.current.clear();
+          pinch.current = null;
+          pinchedRef.current = false;
+        }
         const frame = frameRef.current;
         const applied = controller?.state.applied;
-        if (frame !== null && applied !== null && applied !== undefined) {
+        if (
+          fingers.current.size === 0 &&
+          frame !== null &&
+          applied !== null &&
+          applied !== undefined
+        ) {
           const box = frame.getBoundingClientRect();
           if (box.width > 0 && box.height > 0)
             lastTap.current = {
@@ -106,9 +116,20 @@ export function BrowserViewportFrame({
           x: event.clientX,
           y: event.clientY,
         });
-        const points = [...fingers.current.values()];
-        if (points.length !== 2 || controller === null) return;
-        const [first, second] = points;
+        if (fingers.current.size < 2 || controller === null) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (fingers.current.size !== 2) return;
+        const [[firstId, first], [, second]] = fingers.current;
+        onPinchStart?.(firstId, event.timeStamp);
+        // The page releases the first contact on cancellation. Keep the pinch
+        // local even if either finger now drifts outside the painted picture.
+        try {
+          event.currentTarget.setPointerCapture(firstId);
+          event.currentTarget.setPointerCapture(event.pointerId);
+        } catch {
+          // A contact may already have ended outside the tile.
+        }
         pinchedRef.current = true;
         takingPressRef.current = null;
         pinch.current = {
@@ -213,28 +234,6 @@ interface TakingPress {
   moved: boolean;
 }
 
-function panWatcherWheel(
-  event: WheelEvent<HTMLDivElement>,
-  scrollRef: RefObject<HTMLDivElement | null>,
-  watchOnly: boolean,
-): void {
-  const scroll = scrollRef.current;
-  if (!watchOnly || scroll === null) return;
-  event.preventDefault();
-  scroll.scrollLeft += wheelDeltaToPixels(
-    event.deltaX,
-    event.deltaMode,
-    scroll.clientWidth,
-    16,
-  );
-  scroll.scrollTop += wheelDeltaToPixels(
-    event.deltaY,
-    event.deltaMode,
-    scroll.clientHeight,
-    16,
-  );
-}
-
 function ViewportGate({
   viewport,
   registrationId,
@@ -248,10 +247,45 @@ function ViewportGate({
   readonly takingPressRef: RefObject<TakingPress | null>;
   readonly pinchedRef: RefObject<boolean>;
 }): ReactNode {
+  // Inline gates scroll natively. Only the desktop guest portal sits outside
+  // the scroller and needs to redirect wheel input to the preview.
+  const bindGuestWheel = useCallback(
+    (gate: HTMLDivElement | null) => {
+      if (gate === null || registrationId === null) return;
+      const pan = (event: WheelEvent): void => {
+        const scroll = scrollRef.current;
+        if (scroll === null || scroll.contains(gate)) return;
+        event.preventDefault();
+        scroll.scrollLeft += wheelDeltaToPixels(
+          event.deltaX,
+          event.deltaMode,
+          scroll.clientWidth,
+          16,
+        );
+        scroll.scrollTop += wheelDeltaToPixels(
+          event.deltaY,
+          event.deltaMode,
+          scroll.clientHeight,
+          16,
+        );
+      };
+      gate.addEventListener("wheel", pan, { passive: false });
+      return () => gate.removeEventListener("wheel", pan);
+    },
+    [registrationId, scrollRef],
+  );
   return (
     <ViewportGateLayer registrationId={registrationId}>
-      {viewport.takeoverRequired ? (
-        <div className="pointer-events-auto absolute inset-0 z-30 flex items-center justify-center">
+      {viewport.takeoverRequired || viewport.claimRequired ? (
+        <div
+          ref={viewport.takeoverRequired ? bindGuestWheel : undefined}
+          className={cn(
+            "absolute inset-0 z-30 flex items-center justify-center",
+            viewport.claimRequired
+              ? "pointer-events-none opacity-0 focus-within:opacity-100"
+              : "pointer-events-auto",
+          )}
+        >
           <Button type="button" onClick={viewport.takeOver}>
             Take over
           </Button>
@@ -259,11 +293,12 @@ function ViewportGate({
       ) : null}
       {viewport.claimRequired ? (
         <div
+          ref={bindGuestWheel}
           aria-hidden="true"
           className="pointer-events-auto absolute inset-0 z-30 touch-none"
           onPointerDown={(event) => {
+            if (event.button !== 0 || pinchedRef.current) return;
             event.preventDefault();
-            if (pinchedRef.current) return;
             event.currentTarget.setPointerCapture(event.pointerId);
             takingPressRef.current = {
               id: event.pointerId,
@@ -299,6 +334,7 @@ function ViewportGate({
             takingPressRef.current = null;
             if (
               press?.id === event.pointerId &&
+              event.button === 0 &&
               !press.moved &&
               Math.abs(event.clientX - press.x) <= 4 &&
               Math.abs(event.clientY - press.y) <= 4
@@ -371,21 +407,15 @@ function useKeyboardPan({
     )
       return;
     if (nativeKeyboardHeight === 0 && browserKeyboardInset === 0) return;
-    const point =
-      focusRect === null || focusRect === undefined
-        ? lastTap.current
-        : { x: focusRect.x, y: focusRect.y + focusRect.height };
+    const point = focusRect ?? lastTap.current;
     if (point === null) return;
     const frameBox = frame.getBoundingClientRect();
-    const scrollBox = scroll.getBoundingClientRect();
-    const visualViewport = window.visualViewport ?? null;
-    const visualBottom =
-      visualViewport === null
-        ? scrollBox.bottom
-        : visualViewport.offsetTop + visualViewport.height;
-    const bottom = Math.min(scrollBox.bottom, visualBottom);
-    const target = frameBox.top + (point.y / applied.height) * frameBox.height;
-    scroll.scrollTop += Math.max(0, target - bottom + 16);
+    const scale = frameBox.height / applied.height;
+    panFieldIntoView(
+      scroll,
+      frameBox.top + point.y * scale,
+      (focusRect?.height ?? 0) * scale,
+    );
   }, [
     browserKeyboardInset,
     viewport.controller?.state.applied,
@@ -399,6 +429,28 @@ function useKeyboardPan({
     width,
   ]);
   return viewport.nativeShape ? browserKeyboardInset : 0;
+}
+
+function panFieldIntoView(
+  scroll: HTMLDivElement,
+  fieldTop: number,
+  fieldHeight: number,
+): void {
+  const box = scroll.getBoundingClientRect();
+  const visual = window.visualViewport ?? null;
+  const top = Math.max(box.top, visual?.offsetTop ?? 0);
+  const bottom =
+    visual === null
+      ? box.bottom
+      : Math.min(box.bottom, visual.offsetTop + visual.height);
+  if (bottom <= top) return;
+  const fieldBottom = fieldTop + fieldHeight;
+  const margin = Math.min(16, Math.max(0, bottom - top - fieldHeight));
+  // A field spanning both edges cannot fit. Leave it where the reader put it.
+  if (fieldTop < top && fieldBottom < bottom)
+    scroll.scrollTop += fieldTop - top - margin;
+  else if (fieldBottom > bottom && fieldTop > top)
+    scroll.scrollTop += fieldBottom - bottom + margin;
 }
 
 function ViewportGateLayer(props: {

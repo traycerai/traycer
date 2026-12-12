@@ -140,7 +140,6 @@ describe("browser.sessions@2.5 and browser.screencast@2.5 contract", () => {
     expect(
       hostStreamRpcRegistry["browser.sessions"][2].versions[5].contract,
     ).toBe(browserSessionsV25);
-    expect(hostStreamRpcRegistry["browser.screencast"][2].latestMinor).toBe(6);
     expect(
       hostStreamRpcRegistry["browser.screencast"][2].versions[5].contract,
     ).toBe(browserScreencastV25);

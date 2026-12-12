@@ -16,6 +16,7 @@ import {
   ScreencastLineStreamClient,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
+import { BROWSER_SCREENCAST_NATIVE_INPUT_MINOR } from "@traycer/protocol/host/browser/contracts";
 import {
   BrowserSessionsContext,
   type BrowserSessionsState,
@@ -163,10 +164,30 @@ function renderTile(): FakeStreamSession {
   );
   const stream = liveStream();
   presentLiveFrame(stream);
+  const negotiatedLine = stream.negotiatedSchemaVersion;
+  if (
+    negotiatedLine?.major === 2 &&
+    negotiatedLine.minor >= BROWSER_SCREENCAST_NATIVE_INPUT_MINOR
+  ) {
+    act(() => {
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: false },
+        null,
+      );
+    });
+  }
   return stream;
 }
 
-function appliedTouchSessions(): BrowserSessionsState {
+interface NativeTouchTileOptions {
+  readonly owned?: boolean;
+  readonly reportViewport?: BrowserSessionsState["reportViewport"];
+  readonly setViewport?: BrowserSessionsState["setViewport"];
+}
+
+function appliedTouchSessions(
+  options: NativeTouchTileOptions | undefined,
+): BrowserSessionsState {
   const viewerId = JSON.stringify([browserTabId(), PEEK_NODE.instanceId]);
   const viewport: BrowserViewportState = {
     sessionId: PEEK_NODE.sessionId,
@@ -175,7 +196,7 @@ function appliedTouchSessions(): BrowserSessionsState {
     applied: { width: 800, height: 600, dpr: 1 },
     revision: 1,
     source: "user",
-    fitOwnerId: viewerId,
+    fitOwnerId: options?.owned === false ? null : viewerId,
     touch: true,
   };
   return {
@@ -183,8 +204,8 @@ function appliedTouchSessions(): BrowserSessionsState {
     viewports: { [PEEK_NODE.tabId]: viewport },
     takeOverTab: () => undefined,
     releaseTab: () => undefined,
-    setViewport: () => Promise.resolve(),
-    reportViewport: () => undefined,
+    setViewport: options?.setViewport ?? (() => Promise.resolve()),
+    reportViewport: options?.reportViewport ?? (() => undefined),
     hostId: PEEK_NODE.hostId,
     lifecycle: "live",
     inventoryReady: true,
@@ -216,13 +237,13 @@ function appliedTouchSessions(): BrowserSessionsState {
   };
 }
 
-function renderNativeTouchTile(line: {
-  readonly major: number;
-  readonly minor: number;
-}): FakeStreamSession {
+function renderNativeTouchTile(
+  line: { readonly major: number; readonly minor: number },
+  options: NativeTouchTileOptions,
+): FakeStreamSession {
   hookState.streamClient = new ScreencastLineStreamClient(true, line);
   renderPeekTile(
-    <BrowserSessionsContext.Provider value={appliedTouchSessions()}>
+    <BrowserSessionsContext.Provider value={appliedTouchSessions(options)}>
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
         visible={hookState.visible}
@@ -366,7 +387,9 @@ function leaveImeFocusedAfterSteal(stream: FakeStreamSession): {
 } {
   const button = overlayButton();
   const ime = imeInput();
-  fireEvent.focus(button);
+  act(() => button.focus());
+  expect(document.activeElement).toBe(ime);
+  expect(armEpochs(stream)).toEqual([1]);
   emitArmedAt(stream, 1);
   emitRevoked(stream, 1, "stolen");
   expect(document.activeElement).toBe(ime);
@@ -425,6 +448,7 @@ describe("BrowserPeekTile touch translation", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it("turns a finger drag into wheel frames instead of a mouse drag", () => {
@@ -487,7 +511,7 @@ describe("BrowserPeekTile touch translation", () => {
   });
 
   it("sends native touch frames only for applied touch on a negotiated minor", () => {
-    const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE);
+    const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {});
     const overlay = overlayButton();
     fireEvent.pointerDown(overlay, {
       ...touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
@@ -511,7 +535,7 @@ describe("BrowserPeekTile touch translation", () => {
   });
 
   it("does not start native touch for a non-primary contact without an active primary", () => {
-    const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE);
+    const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {});
     emitArmed(stream);
     fireEvent.pointerDown(overlayButton(), {
       ...touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
@@ -522,11 +546,229 @@ describe("BrowserPeekTile touch translation", () => {
     expect(pointerFrames(stream, "touchStart")).toHaveLength(0);
   });
 
-  it("keeps the wheel fallback when native touch was not negotiated", () => {
-    const stream = renderNativeTouchTile({
-      major: CURRENT_SCREENCAST_LINE.major,
-      minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
+  it("keeps a live watch-only preview pinch local to its painted frame", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
+    const reportViewport = vi.fn<BrowserSessionsState["reportViewport"]>();
+    const setViewport = vi.fn<BrowserSessionsState["setViewport"]>(() =>
+      Promise.resolve(),
+    );
+    const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE, {
+      owned: false,
+      reportViewport,
+      setViewport,
     });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    reportViewport.mockClear();
+    const gate = document.querySelector('div[aria-hidden="true"].touch-none');
+    if (!(gate instanceof HTMLDivElement))
+      throw new Error("expected the watch-only viewport gate");
+    const frame = gate.parentElement;
+    if (!(frame instanceof HTMLDivElement))
+      throw new Error("expected the painted native preview frame");
+    const before = { width: frame.style.width, height: frame.style.height };
+
+    fireEvent.pointerDown(gate, {
+      ...touchInit({ clientX: 100, clientY: 100, buttons: 1 }),
+      pointerId: 10,
+      isPrimary: true,
+    });
+    fireEvent.pointerDown(gate, {
+      ...touchInit({ clientX: 200, clientY: 100, buttons: 1 }),
+      pointerId: 11,
+      isPrimary: false,
+    });
+    fireEvent.pointerMove(gate, {
+      ...touchInit({ clientX: 300, clientY: 100, buttons: 1 }),
+      pointerId: 11,
+      isPrimary: false,
+    });
+    fireEvent.pointerUp(gate, {
+      ...touchInit({ clientX: 100, clientY: 100, buttons: 0 }),
+      pointerId: 10,
+      isPrimary: true,
+    });
+    fireEvent.pointerUp(gate, {
+      ...touchInit({ clientX: 300, clientY: 100, buttons: 0 }),
+      pointerId: 11,
+      isPrimary: false,
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+
+    expect({
+      width: frame.style.width,
+      height: frame.style.height,
+    }).not.toEqual(before);
+    expect(setViewport).not.toHaveBeenCalled();
+    expect(reportViewport.mock.calls.filter(([input]) => input.claim)).toEqual(
+      [],
+    );
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "pointer"),
+    ).toEqual([]);
+    expect(keyboardFrames(stream)).toEqual([]);
+  });
+
+  it.each([
+    {
+      mode: "native touch",
+      release: "stationary",
+      line: CURRENT_SCREENCAST_LINE,
+      releaseX: 400,
+      releaseY: 300,
+      expectedTypes: ["touchStart", "touchCancel"],
+    },
+    {
+      mode: "native touch",
+      release: "displaced",
+      line: CURRENT_SCREENCAST_LINE,
+      releaseX: 450,
+      releaseY: 325,
+      expectedTypes: ["touchStart", "touchCancel"],
+    },
+    {
+      mode: "older fallback",
+      release: "stationary",
+      line: {
+        major: CURRENT_SCREENCAST_LINE.major,
+        minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
+      },
+      releaseX: 400,
+      releaseY: 300,
+      expectedTypes: [],
+    },
+    {
+      mode: "older fallback",
+      release: "displaced",
+      line: {
+        major: CURRENT_SCREENCAST_LINE.major,
+        minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
+      },
+      releaseX: 450,
+      releaseY: 325,
+      expectedTypes: [],
+    },
+  ])(
+    "sends the full pinch lifecycle for $mode with a $release primary release",
+    ({ line, releaseX, releaseY, expectedTypes }) => {
+      const stream = renderNativeTouchTile(line, {});
+      const overlay = overlayButton();
+      fireEvent.pointerDown(overlay, {
+        ...touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
+        pointerId: 10,
+        isPrimary: true,
+      });
+      emitArmed(stream);
+      fireEvent.pointerDown(overlay, {
+        ...touchInit({ clientX: 500, clientY: 300, buttons: 1 }),
+        pointerId: 11,
+        isPrimary: false,
+      });
+      fireEvent.pointerMove(overlay, {
+        ...touchInit({ clientX: 600, clientY: 300, buttons: 1 }),
+        pointerId: 11,
+        isPrimary: false,
+      });
+      fireEvent.pointerUp(overlay, {
+        ...touchInit({ clientX: releaseX, clientY: releaseY, buttons: 0 }),
+        pointerId: 10,
+        isPrimary: true,
+      });
+      fireEvent.pointerUp(overlay, {
+        ...touchInit({ clientX: 600, clientY: 300, buttons: 0 }),
+        pointerId: 11,
+        isPrimary: false,
+      });
+
+      expect(
+        stream.sentFrames
+          .filter((frame) => frame.kind === "pointer")
+          .map((frame) => frame.type),
+      ).toEqual(expectedTypes);
+    },
+  );
+
+  it.each([
+    ["negotiated native touch", CURRENT_SCREENCAST_LINE],
+    [
+      "older screencast fallback",
+      {
+        major: CURRENT_SCREENCAST_LINE.major,
+        minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
+      },
+    ],
+  ] as const)(
+    "retires the pre-arm pinch without replaying its input under %s",
+    (_label, line) => {
+      const stream = renderNativeTouchTile(line, {});
+      const overlay = overlayButton();
+      fireEvent.pointerDown(overlay, {
+        ...touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
+        pointerId: 10,
+        isPrimary: true,
+      });
+      fireEvent.pointerMove(overlay, {
+        ...touchInit({ clientX: 400, clientY: 260, buttons: 1 }),
+        pointerId: 10,
+        isPrimary: true,
+      });
+      fireEvent.wheel(overlay, {
+        deltaX: 0,
+        deltaY: 77,
+        deltaMode: 0,
+        clientX: 400,
+        clientY: 300,
+        ctrlKey: false,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+      });
+      fireEvent.pointerDown(overlay, {
+        ...touchInit({ clientX: 500, clientY: 300, buttons: 1 }),
+        pointerId: 11,
+        isPrimary: false,
+      });
+      fireEvent.pointerMove(overlay, {
+        ...touchInit({ clientX: 600, clientY: 300, buttons: 1 }),
+        pointerId: 11,
+        isPrimary: false,
+      });
+      fireEvent.pointerUp(overlay, {
+        ...touchInit({ clientX: 400, clientY: 260, buttons: 0 }),
+        pointerId: 10,
+        isPrimary: true,
+      });
+      fireEvent.pointerUp(overlay, {
+        ...touchInit({ clientX: 600, clientY: 300, buttons: 0 }),
+        pointerId: 11,
+        isPrimary: false,
+      });
+
+      emitArmed(stream);
+
+      const orderedPointerFrames = stream.sentFrames.filter(
+        (frame) => frame.kind === "pointer",
+      );
+      expect(orderedPointerFrames.map((frame) => frame.type)).toEqual([
+        "wheel",
+      ]);
+      expect(orderedPointerFrames[0]).toMatchObject({ deltaX: 0, deltaY: 77 });
+    },
+  );
+
+  it("keeps the wheel fallback when native touch was not negotiated", () => {
+    const stream = renderNativeTouchTile(
+      {
+        major: CURRENT_SCREENCAST_LINE.major,
+        minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
+      },
+      {},
+    );
     const overlay = overlayButton();
     fireEvent.pointerDown(overlay, {
       ...touchInit({ clientX: 400, clientY: 400, buttons: 1 }),
@@ -958,7 +1200,7 @@ describe("BrowserPeekTile touch translation", () => {
   it("still sends a mouse drag as pointer moves", () => {
     const stream = renderTile();
     // The desktop arm path, untouched: focus asks for control.
-    fireEvent.focus(overlayButton());
+    act(() => overlayButton().focus());
     emitArmed(stream);
     const button = overlayButton();
 
@@ -1016,7 +1258,7 @@ describe("BrowserPeekTile touch translation", () => {
     cleanup();
     const second = renderTile();
     const ime = imeInput();
-    fireEvent.focus(ime);
+    act(() => ime.focus());
     fireEvent(ime, insertTextEvent("x"));
     mouseClickAt(overlayButton(), 400, 150);
     emitArmed(second);
@@ -1050,14 +1292,7 @@ describe("BrowserPeekTile touch translation", () => {
 
   it("drops text after a tap refused at release, then a later tap types again", () => {
     const stream = renderTile();
-    const button = overlayButton();
-    const ime = imeInput();
-    // Focusing the tile moves focus to the IME and asks for control. A stolen
-    // revoke leaves that focus where it is.
-    fireEvent.focus(button);
-    emitArmedAt(stream, 1);
-    emitRevoked(stream, 1, "stolen");
-    expect(document.activeElement).toBe(ime);
+    const { button, ime } = leaveImeFocusedAfterSteal(stream);
 
     tapWithGap(button, 200, 300, () => {
       paintNextFrame(stream, 8);
@@ -1117,7 +1352,7 @@ describe("BrowserPeekTile touch translation", () => {
     const stream = renderTile();
     const button = overlayButton();
     const ime = imeInput();
-    fireEvent.focus(ime);
+    act(() => ime.focus());
     emitArmed(stream);
 
     tapWithGap(button, 200, 300, () => {
@@ -1146,7 +1381,7 @@ describe("BrowserPeekTile touch translation", () => {
     const stream = renderTile();
     const button = overlayButton();
     const ime = imeInput();
-    fireEvent.focus(ime);
+    act(() => ime.focus());
     emitArmed(stream);
 
     fireEvent.keyDown(ime, { key: "a", code: "KeyA" });
