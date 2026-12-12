@@ -207,9 +207,22 @@ function serializeComposerClipboardPayload(content: JsonContent): string {
   const payload: ComposerClipboardPayload = {
     schema: CLIPBOARD_SCHEMA,
     version: CLIPBOARD_VERSION,
-    content,
+    content: clipboardCompatibleContent(content),
   };
   return JSON.stringify(payload);
+}
+
+function unavailableAttachmentFileName(node: JsonContent): string {
+  const name = (stringValue(node.attrs?.fileName) ?? "").trim();
+  return name.length > 0 ? name : "File";
+}
+
+function clipboardCompatibleContent(node: JsonContent): JsonContent {
+  if (node.type === "externalUnavailableAttachment") {
+    return { type: "text", text: unavailableAttachmentFileName(node) };
+  }
+  if (node.content === undefined) return node;
+  return { ...node, content: node.content.map(clipboardCompatibleContent) };
 }
 
 export function parseComposerClipboardHtml(html: string): JsonContent | null {
@@ -267,6 +280,9 @@ function composerClipboardInlinePlainText(
   if (node.type === "hardBreak") return "\n";
   if (node.type === "mention") return mentionPlainTextFromAttrs(node.attrs);
   if (node.type === "slashCommand") return ctx.slashText(node.attrs);
+  if (node.type === "externalUnavailableAttachment") {
+    return unavailableAttachmentFileName(node);
+  }
   if (node.type === "imageAttachment" || node.type === "fileAttachment") {
     return ctx.attachmentText(node);
   }

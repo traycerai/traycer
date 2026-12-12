@@ -1,0 +1,509 @@
+import { renderHook } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
+import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import {
+  courierSegmentKey,
+  courierThreadMarks,
+  type CourierThreadMarks,
+} from "@/components/courier/courier-thread-marks";
+import { courierClockLabel } from "@/components/courier/courier-time-label";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
+import { courierThreadSummary } from "@/components/courier/courier-thread-summary";
+import {
+  useRenderedMessages,
+  type RenderedMessagesDisplayContext,
+  type RenderedMessagesInput,
+} from "@/stores/chats/rendered-messages";
+import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+import type { ChatMessage } from "@/stores/composer/chat-store";
+
+const CONTENT: JsonContent = {
+  type: "doc",
+  content: [{ type: "paragraph", content: [{ type: "text", text: "hello" }] }],
+};
+
+const DISPLAY: RenderedMessagesDisplayContext = {
+  resolveUserSenderLabel: () => "You",
+  resolveUserSenderAvatarUrl: () => null,
+  resolveAgentSenderDisplay: () => ({
+    senderLabel: "Bot",
+    providerLabel: "Claude Code",
+    modelLabel: null,
+  }),
+  resolveAgentReasoningLabel: () => null,
+  resolveAgentServiceTierLabel: () => null,
+  contentBlocksPreview: () => "",
+};
+
+type UserRow = Extract<Message, { role: "user" }>;
+type AssistantRow = Extract<Message, { role: "assistant" }>;
+type ContentBlock = AssistantRow["blocks"][number];
+type TextBlock = Extract<ContentBlock, { type: "text" }>;
+type ToolCallBlock = Extract<ContentBlock, { type: "tool_call" }>;
+
+function externalMessage(input: {
+  readonly messageId: string;
+  readonly timestamp: number;
+  readonly occurredAt: number | undefined;
+  readonly late: boolean;
+  readonly displayName: string;
+}): UserRow {
+  return {
+    role: "user",
+    messageId: input.messageId,
+    sender: { type: "user", userId: "owner-1" },
+    message: {
+      kind: "external",
+      content: CONTENT,
+      sender: { displayName: input.displayName, provider: "slack" },
+      replyable: true,
+      late: input.late,
+      ...(input.occurredAt === undefined
+        ? {}
+        : { occurredAt: input.occurredAt }),
+    },
+    timestamp: input.timestamp,
+    sessionAnchor: null,
+  };
+}
+
+function renderMessages(
+  messages: ReadonlyArray<Message>,
+): ReadonlyArray<ChatMessage> {
+  const input = renderedMessagesInput(messages);
+  const { result } = renderHook(() => useRenderedMessages(input, DISPLAY));
+  return result.current;
+}
+
+function renderedMessagesInput(
+  messages: ReadonlyArray<Message>,
+): RenderedMessagesInput {
+  return {
+    messages,
+    events: [],
+    rowContext: {},
+    pendingUserMessages: [],
+    withdrawnMessageId: null,
+    liveAssistantMessage: null,
+    activeTurn: null,
+    runStatus: "idle",
+    setupCardWindows: [],
+    epicId: "epic-external",
+    ownerId: "owner-1",
+    ownerKind: "chat",
+    viewTabId: "tab-1",
+  };
+}
+
+function assistantMessage(blocks: ReadonlyArray<ContentBlock>): AssistantRow {
+  return {
+    role: "assistant",
+    messageId: "assistant-external",
+    sender: {
+      type: "agent",
+      harnessId: "claude",
+      agentId: "bot-1",
+      displayName: "Bot",
+      reply: { expectsReply: false },
+      inReplyTo: null,
+    },
+    blocks: [...blocks],
+    startedAt: 1_000,
+    timestamp: 1_000,
+    turnId: "turn-external",
+    usage: null,
+    reasoningEffort: null,
+    serviceTier: null,
+    envCredentialVar: null,
+    imageResolutions: [],
+  };
+}
+
+function externalReplyTextBlock(input: {
+  readonly blockId: string;
+  readonly timestamp: number;
+  readonly text: string;
+  readonly externalReply: ExternalReplyStamp | undefined;
+}): TextBlock {
+  return {
+    type: "text",
+    blockId: input.blockId,
+    status: "completed",
+    timestamp: input.timestamp,
+    text: input.text,
+    providerNotice: null,
+    ...(input.externalReply === undefined
+      ? {}
+      : { externalReply: input.externalReply }),
+  };
+}
+
+function externalReplyToolCallBlock(
+  externalReply: ExternalReplyStamp,
+): ToolCallBlock {
+  return {
+    type: "tool_call",
+    blockId: "external-tool-call",
+    status: "completed",
+    timestamp: 5_200,
+    toolName: "tool",
+    inputSummary: null,
+    inputDetail: null,
+    taskTodoItems: null,
+    error: null,
+    agentMessageSend: null,
+    managedCommand: null,
+    agentMessageReceipt: null,
+    agentMessageDelivery: null,
+    botSendReceipt: null,
+    request: null,
+    progress: null,
+    backgroundOutput: null,
+    backgroundTask: false,
+    startedAt: 4_900,
+    endedAt: 5_200,
+    stopped: false,
+    imageResults: [],
+    artifact: null,
+    mcpApp: null,
+    feedbackDraft: null,
+    sandbox: null,
+    externalReply,
+  };
+}
+
+describe("rendered external messages", () => {
+  it("keeps admission order while exposing vendor time and suppressing late status", () => {
+    const first = externalMessage({
+      messageId: "external-first",
+      timestamp: 2_000,
+      occurredAt: 1_800,
+      late: false,
+      displayName: "Ada",
+    });
+    const laterArrival = externalMessage({
+      messageId: "external-later-arrival",
+      timestamp: 3_000,
+      occurredAt: 1_600,
+      late: true,
+      displayName: "Ada",
+    });
+
+    const rows = renderMessages([laterArrival, first]);
+
+    expect(
+      rows.map((row) => ({
+        id: row.id,
+        createdAt: row.createdAt,
+        sentAt: row.sentAt,
+        occurredAt: row.externalMessage?.occurredAt,
+      })),
+    ).toEqual([
+      {
+        id: first.messageId,
+        createdAt: first.timestamp,
+        sentAt: undefined,
+        occurredAt: 1_800,
+      },
+      {
+        id: laterArrival.messageId,
+        createdAt: laterArrival.timestamp,
+        sentAt: undefined,
+        occurredAt: 1_600,
+      },
+    ]);
+    const laterRow = rows.at(1);
+    if (laterRow === undefined) throw new Error("expected the later row");
+    expect(laterRow.externalMessage?.late).toBe(true);
+    expect(laterRow.statusLabel).toBeNull();
+  });
+
+  it("leaves sentAt unset when occurredAt is absent", () => {
+    const row = externalMessage({
+      messageId: "external-without-vendor-time",
+      timestamp: 4_200,
+      occurredAt: undefined,
+      late: false,
+      displayName: "Ada",
+    });
+
+    expect(
+      renderMessages([row]).map(
+        ({ createdAt, sentAt, externalMessage: external }) => ({
+          createdAt,
+          sentAt,
+          occurredAt: external?.occurredAt,
+        }),
+      ),
+    ).toEqual([{ createdAt: 4_200, sentAt: undefined, occurredAt: undefined }]);
+  });
+
+  it("keeps stamped text blocks, including empty recovery text, and drops empty unstamped text", () => {
+    const recoveryStamp: ExternalReplyStamp = {
+      sendId: "recovery-send",
+      status: "queued",
+    };
+    const row = assistantMessage([
+      externalReplyTextBlock({
+        blockId: "recovery-text",
+        timestamp: 5_000,
+        text: "Recovered delivery.",
+        externalReply: recoveryStamp,
+      }),
+      externalReplyTextBlock({
+        blockId: "empty-recovery-text",
+        timestamp: 5_100,
+        text: "",
+        externalReply: recoveryStamp,
+      }),
+      externalReplyTextBlock({
+        blockId: "empty-ordinary-text",
+        timestamp: 5_200,
+        text: "",
+        externalReply: undefined,
+      }),
+    ]);
+
+    const assistant = renderMessages([row]).find(
+      (message) => message.role === "assistant",
+    );
+    if (assistant === undefined) throw new Error("expected the assistant row");
+
+    expect(assistant.segments).toMatchObject([
+      {
+        id: "recovery-text",
+        kind: "text",
+        markdown: "Recovered delivery.",
+        externalReply: recoveryStamp,
+        sentAt: 5_000,
+        isStreaming: false,
+      },
+      {
+        id: "empty-recovery-text",
+        kind: "text",
+        markdown: "",
+        externalReply: recoveryStamp,
+        sentAt: 5_100,
+        isStreaming: false,
+      },
+    ]);
+  });
+
+  it("carries a tool-call external reply stamp onto the rendered tool segment", () => {
+    const stamp: ExternalReplyStamp = {
+      sendId: "tool-send",
+      status: "refused",
+    };
+    const assistant = renderMessages([
+      assistantMessage([externalReplyToolCallBlock(stamp)]),
+    ]).find((message) => message.role === "assistant");
+
+    expect(assistant?.segments).toMatchObject([
+      { id: "external-tool-call", kind: "tool", externalReply: stamp },
+    ]);
+  });
+
+  it("updates only reply status at the same text block timestamp", () => {
+    const messageWithStatus = (
+      status: ExternalReplyStamp["status"],
+    ): AssistantRow =>
+      assistantMessage([
+        externalReplyTextBlock({
+          blockId: "same-recovery-block",
+          timestamp: 7_200,
+          text: "Delivery result.",
+          externalReply: { sendId: "same-send", status },
+        }),
+      ]);
+    const initialProps = { message: messageWithStatus("queued") };
+    const { result, rerender } = renderHook(
+      ({ message }) =>
+        useRenderedMessages(renderedMessagesInput([message]), DISPLAY),
+      { initialProps },
+    );
+    const queued = result.current.find((row) => row.role === "assistant")
+      ?.segments[0];
+    expect(queued).toMatchObject({
+      id: "same-recovery-block",
+      externalReply: { sendId: "same-send", status: "queued" },
+      sentAt: 7_200,
+    });
+
+    rerender({ message: messageWithStatus("refused") });
+    const refused = result.current.find((row) => row.role === "assistant")
+      ?.segments[0];
+    expect(refused).toMatchObject({
+      id: "same-recovery-block",
+      externalReply: { sendId: "same-send", status: "refused" },
+      sentAt: 7_200,
+    });
+    expect(refused).not.toBe(queued);
+  });
+
+  it("keeps Courier day order, bubble time and the seen mark on admission time", () => {
+    const todayAt10 = new Date(2026, 11, 12, 10, 0, 0, 0).getTime();
+    const admittedAt = new Date(2026, 11, 12, 10, 5, 0, 0).getTime();
+    const laterAt = new Date(2026, 11, 12, 10, 6, 0, 0).getTime();
+    const yesterdayAt23 = new Date(2026, 11, 11, 23, 0, 0, 0).getTime();
+    const tomorrowAt15 = new Date(2026, 11, 13, 15, 0, 0, 0).getTime();
+    const earlier = assistantAt("assistant-earlier", todayAt10, [
+      externalReplyTextBlock({
+        blockId: "earlier-text",
+        timestamp: todayAt10,
+        text: "Earlier reply.",
+        externalReply: { sendId: "earlier-send", status: "posted" },
+      }),
+    ]);
+    const later = assistantAt("assistant-later", laterAt, [
+      externalReplyTextBlock({
+        blockId: "later-text",
+        timestamp: laterAt,
+        text: "Later reply.",
+        externalReply: { sendId: "later-send", status: "posted" },
+      }),
+    ]);
+    const lateEvent = externalMessage({
+      messageId: "external-late",
+      timestamp: admittedAt,
+      occurredAt: yesterdayAt23,
+      late: true,
+      displayName: "Ada",
+    });
+    const futureEvent = externalMessage({
+      messageId: "external-future",
+      timestamp: admittedAt,
+      occurredAt: tomorrowAt15,
+      late: false,
+      displayName: "Ada",
+    });
+
+    const late = marksFor([earlier, lateEvent, later], null);
+    expect([...late.marks.dayBefore.values()]).toEqual(["Today"]);
+    expect(bubbleLabel(late, "later-text")).toBe(courierClockLabel(laterAt));
+
+    const future = marksFor([earlier, futureEvent, later], {
+      after: admittedAt,
+      upTo: laterAt,
+    });
+    expect(bubbleLabel(future, "later-text")).toBe(courierClockLabel(laterAt));
+    expect(bubbleLabel(future, "later-text")).not.toBe(
+      courierClockLabel(tomorrowAt15),
+    );
+    expect(future.marks.unreadFrom).toBe(rowKeyOf(future.rows, "later-text"));
+  });
+
+  it("credits the external sender in the thread summary at admission time", () => {
+    const admittedAt = 3_000;
+    const named = externalMessage({
+      messageId: "external-named",
+      timestamp: admittedAt,
+      occurredAt: 1_600,
+      late: true,
+      displayName: "Ada",
+    });
+    const blank = externalMessage({
+      messageId: "external-blank",
+      timestamp: admittedAt,
+      occurredAt: 1_600,
+      late: false,
+      displayName: "  ",
+    });
+
+    expect(
+      courierThreadSummary(renderMessages([named]), new Set(), true).newest,
+    ).toEqual({
+      author: "external",
+      sender: { userId: "", name: "Ada", avatarUrl: null },
+      text: "hello",
+      at: admittedAt,
+    });
+    expect(
+      courierThreadSummary(renderMessages([blank]), new Set(), true).newest,
+    ).toEqual({
+      author: "external",
+      sender: { userId: "", name: "Slack · Event", avatarUrl: null },
+      text: "hello",
+      at: admittedAt,
+    });
+  });
+});
+
+function assistantAt(
+  messageId: string,
+  at: number,
+  blocks: ReadonlyArray<ContentBlock>,
+): AssistantRow {
+  return {
+    ...assistantMessage(blocks),
+    messageId,
+    turnId: messageId,
+    timestamp: at,
+    startedAt: at,
+  };
+}
+
+interface DrawnMarks {
+  readonly marks: CourierThreadMarks;
+  readonly rows: ReadonlyArray<TranscriptListRow>;
+}
+
+function marksFor(
+  messages: ReadonlyArray<Message>,
+  unseen: { readonly after: number; readonly upTo: number } | null,
+): DrawnMarks {
+  const projected = projectCourierTranscript({
+    messages: renderMessages(messages),
+    judgingApprovalIds: new Set(),
+  });
+  const rows: TranscriptListRow[] = projected.map((model, ordinal) => ({
+    kind: "hydrated",
+    key: model.id,
+    ordinal,
+    model,
+    part: null,
+  }));
+  const last = rows.at(-1);
+  if (last === undefined || last.kind !== "hydrated") {
+    throw new Error("Courier marks need a hydrated row.");
+  }
+  return {
+    rows,
+    marks: courierThreadMarks(rows, {
+      now: last.model.createdAt,
+      unseen,
+      endCards: new Set(),
+      greetedAt: null,
+    }),
+  };
+}
+
+function rowKeyOf(
+  rows: ReadonlyArray<TranscriptListRow>,
+  segmentId: string,
+): string {
+  const row = rows.find(
+    (entry) =>
+      entry.kind === "hydrated" &&
+      entry.model.segments.some((segment) => segment.id === segmentId),
+  );
+  if (row === undefined || row.kind !== "hydrated") {
+    throw new Error(`No rendered row contains ${segmentId}.`);
+  }
+  return row.key;
+}
+
+function bubbleLabel(drawn: DrawnMarks, segmentId: string): string | undefined {
+  const row = drawn.rows.find(
+    (entry) =>
+      entry.kind === "hydrated" &&
+      entry.model.segments.some((segment) => segment.id === segmentId),
+  );
+  if (row === undefined || row.kind !== "hydrated") {
+    throw new Error(`No rendered row contains ${segmentId}.`);
+  }
+  return drawn.marks.botBubbleTime.get(
+    courierSegmentKey(row.model.id, segmentId),
+  )?.label;
+}

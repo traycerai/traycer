@@ -60,6 +60,7 @@ import {
   type ChatTileUiState,
   findPendingInterview,
   findUnanswerableInterviews,
+  editablePersistentMessageId,
   resolvedTurnStatus,
   selectContextUsage,
   shouldGenerateChatTitleForSubmittedMessage,
@@ -171,6 +172,23 @@ function renderInlineEdit(dirty: boolean) {
   }
   return editing;
 }
+
+describe("editablePersistentMessageId", () => {
+  it("refuses external rows while keeping an ordinary persistent user row editable", () => {
+    expect(editablePersistentMessageId(MESSAGE)).toBe("persisted-message-1");
+
+    const externalMessage: ChatMessage = {
+      ...MESSAGE,
+      externalMessage: {
+        sender: { displayName: "Ada", provider: "slack" },
+        replyable: true,
+        late: false,
+      },
+    };
+    expect(externalMessage.persistentMessageId).toBe("persisted-message-1");
+    expect(editablePersistentMessageId(externalMessage)).toBeNull();
+  });
+});
 
 describe("refusingPersonWrites", () => {
   /** Every action answers its own name, so a call through is visible. */

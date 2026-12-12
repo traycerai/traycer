@@ -90,7 +90,10 @@ function fileDoc(): JsonContent {
   };
 }
 
-function renderChip(scope: ChatAttachmentScopeValue | null) {
+function renderChip(
+  scope: ChatAttachmentScopeValue | null,
+  content: JsonContent,
+) {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
   });
@@ -99,7 +102,7 @@ function renderChip(scope: ChatAttachmentScopeValue | null) {
       <TooltipProvider delayDuration={0}>
         <ChatAttachmentScopeContext value={scope}>
           <ComposerContentRenderer
-            content={fileDoc()}
+            content={content}
             variant={undefined}
             className={undefined}
             testId={undefined}
@@ -130,7 +133,7 @@ describe("transcript file chip", () => {
   it("downloads: reads by hash alone, then saves the bytes under the node's name and type", async () => {
     // "hi" in base64
     mocks.read.mockResolvedValue({ ok: true, bytesBase64: "aGk=" });
-    renderChip(SCOPE);
+    renderChip(SCOPE, fileDoc());
 
     fireEvent.click(
       screen.getByRole("button", { name: "Download report.pdf" }),
@@ -163,7 +166,7 @@ describe("transcript file chip", () => {
 
   it("shows File unavailable inline on missing, with nothing saved", async () => {
     mocks.read.mockResolvedValue({ ok: false, reason: "missing" });
-    const { container } = renderChip(SCOPE);
+    const { container } = renderChip(SCOPE, fileDoc());
 
     fireEvent.click(
       screen.getByRole("button", { name: "Download report.pdf" }),
@@ -183,7 +186,7 @@ describe("transcript file chip", () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.listChats": { major: 1, minor: 0 },
     });
-    const { container } = renderChip(SCOPE);
+    const { container } = renderChip(SCOPE, fileDoc());
 
     expect(screen.queryByRole("button")).toBeNull();
     expect(
@@ -193,10 +196,45 @@ describe("transcript file chip", () => {
   });
 
   it("renders the chip with no action outside a chat scope", () => {
-    renderChip(null);
+    renderChip(null, fileDoc());
 
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.getByLabelText("Attached file report.pdf")).not.toBeNull();
     expect(mocks.read).not.toHaveBeenCalled();
+  });
+
+  it("renders an externally unavailable attachment as the non-downloadable File unavailable chip", () => {
+    const unavailable: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "externalUnavailableAttachment",
+              attrs: {
+                id: "external-file-1",
+                fileName: "design.pdf",
+                mediaType: "application/pdf",
+                size: 4096,
+                availability: "unavailable",
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const { container } = renderChip(SCOPE, unavailable);
+
+    expect(screen.getByText("File unavailable")).not.toBeNull();
+    expect(
+      screen.getByLabelText("design.pdf, file unavailable"),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-file-attachment-state="missing"]'),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", { name: /Download/u })).toBeNull();
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(mocks.saveBlobToDisk).not.toHaveBeenCalled();
   });
 });
