@@ -137,13 +137,29 @@ export function deriveHostNotificationStoppedReason(
 /** The longest bot name a `sender` carries; the host cuts a longer one. */
 export const HOST_NOTIFICATION_SENDER_BOT_TITLE_MAX_LENGTH = 200;
 
+/** A sender's bot: its chat id, its name (`""` when untitled) and its look. */
+const hostNotificationSenderBotSchema = lazySchema(() =>
+  z
+    .object({
+      chatId: idSchema,
+      title: z.string().max(HOST_NOTIFICATION_SENDER_BOT_TITLE_MAX_LENGTH),
+      appearance: chatAppearanceSchema.nullable(),
+    })
+    .nullable(),
+);
+
 /**
  * Who a chat-scoped notification is from, as the chat's host knew it when it
- * wrote the row: the chat's kind and the bot it belongs to (the chat itself
- * for a bot, the bot a thread is of, the bot a worker was started under).
- * `bot` is null when that bot could not be resolved. `title` is the bot's
- * name, `""` when untitled; `appearance` is the bot's mascot, null for the
- * one drawn from its chat id.
+ * wrote the row: the chat's kind, the host that serves the chat, and the bot
+ * it belongs to (the chat itself for a bot, the bot a thread is of, the bot a
+ * worker was started under).
+ *
+ * - `hostId`: the host the chat is bound to (the one that minted it). A
+ *   prompt's payload names no host of its own, so this is where a reader
+ *   finds the chat the row is about. Absent on a row from a host before it,
+ *   which a reader takes as not known.
+ * - `bot`: null when that bot could not be resolved. `title` is the bot's
+ *   name; `appearance` is its mascot, null for the one drawn from its chat id.
  *
  * A row keeps the sender it was written with. A reader that holds the chat's
  * live record prefers it; a row without a sender (an older host, a chat whose
@@ -152,13 +168,8 @@ export const HOST_NOTIFICATION_SENDER_BOT_TITLE_MAX_LENGTH = 200;
 export const hostNotificationChatSenderSchema = lazySchema(() =>
   z.object({
     chatKind: chatKindSchema,
-    bot: z
-      .object({
-        chatId: idSchema,
-        title: z.string().max(HOST_NOTIFICATION_SENDER_BOT_TITLE_MAX_LENGTH),
-        appearance: chatAppearanceSchema.nullable(),
-      })
-      .nullable(),
+    hostId: idSchema.nullable().optional(),
+    bot: hostNotificationSenderBotSchema,
   }),
 );
 export type HostNotificationChatSender = z.infer<
@@ -170,7 +181,9 @@ export type HostNotificationChatSender = z.infer<
  * schema, which declares `sender` as unknown, so a malformed or future sender
  * costs the row its sender and nothing else. A kind this build does not know
  * is no sender; a bot that does not parse (its look included) is `bot: null`,
- * since drawing it from its chat id would show a face it may not have.
+ * since drawing it from its chat id would show a face it may not have; a host
+ * id that does not parse, or none, is `hostId: null`. Each part is read on its
+ * own, so one bad part costs only itself.
  */
 export function parseHostNotificationChatSender(
   payload: unknown,
@@ -183,10 +196,16 @@ export function parseHostNotificationChatSender(
     "chatKind" in sender ? sender.chatKind : undefined,
   );
   if (!chatKind.success) return null;
-  const parsed = hostNotificationChatSenderSchema.safeParse(sender);
+  const hostId = idSchema.safeParse(
+    "hostId" in sender ? sender.hostId : undefined,
+  );
+  const bot = hostNotificationSenderBotSchema.safeParse(
+    "bot" in sender ? sender.bot : undefined,
+  );
   return {
     chatKind: chatKind.data,
-    bot: parsed.success ? parsed.data.bot : null,
+    hostId: hostId.success ? hostId.data : null,
+    bot: bot.success ? bot.data : null,
   };
 }
 

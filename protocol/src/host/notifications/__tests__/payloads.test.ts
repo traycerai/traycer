@@ -538,7 +538,13 @@ describe("parseHostNotificationChatSender", () => {
     { chatKind: "bot", bot: BOT },
     { chatKind: "thread", bot: BOT },
     { chatKind: "agent", bot: null },
-  ])("reads a valid $chatKind sender exactly", (sender) => {
+  ])("reads a valid $chatKind sender with no host as host null", (sender) => {
+    expect(parse(sender)).toEqual({ ...sender, hostId: null });
+  });
+
+  it("reads a valid sender with its host exactly", () => {
+    const sender = { chatKind: "thread", hostId: "host-1", bot: BOT };
+
     expect(parse(sender)).toEqual(sender);
   });
 
@@ -559,8 +565,30 @@ describe("parseHostNotificationChatSender", () => {
   ])("keeps the kind but drops a bot with %s", (_name, bot) => {
     expect(parse({ chatKind: "thread", bot })).toEqual({
       chatKind: "thread",
+      hostId: null,
       bot: null,
     });
+  });
+
+  it.each([
+    ["an empty string", ""],
+    ["a number", 7],
+    ["null", null],
+  ])(
+    "reads a host id that is %s as host null, keeping the kind and bot",
+    (_name, hostId) => {
+      expect(parse({ chatKind: "bot", hostId, bot: BOT })).toEqual({
+        chatKind: "bot",
+        hostId: null,
+        bot: BOT,
+      });
+    },
+  );
+
+  it("keeps a good host id when the bot is malformed", () => {
+    expect(
+      parse({ chatKind: "bot", hostId: "host-1", bot: { ...BOT, chatId: "" } }),
+    ).toEqual({ chatKind: "bot", hostId: "host-1", bot: null });
   });
 
   it("reads a non-object payload as no sender", () => {
