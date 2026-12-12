@@ -324,7 +324,7 @@ describe("messageHitsTreeState: what the tree is told", () => {
 });
 
 describe("EpicSidebarMessageHits", () => {
-  it("heads the section with how many agents matched", () => {
+  it("heads the section with how many workers matched", () => {
     render(
       <EpicSidebarMessageHits
         state={sectionState(

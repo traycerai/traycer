@@ -290,7 +290,7 @@ const ARTIFACTS = [
 
 // `?tree=1` nests the task: three levels of artifacts (a spec, its ticket, the
 // ticket's sub-item) and a title too long for a row, and two bots that each
-// hold a worker, for the drawer's Artifacts and Agents trees.
+// hold a worker, for the drawer's Artifacts and Workers trees.
 const WITH_TREE =
   new URLSearchParams(window.location.search).get("tree") === "1";
 const TREE_ARTIFACTS = [

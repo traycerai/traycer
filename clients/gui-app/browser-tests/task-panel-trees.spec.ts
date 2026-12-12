@@ -20,7 +20,7 @@ declare global {
   }
 }
 
-// The phone drawer's Agents and Artifacts tabs draw the desktop column's own
+// The phone drawer's Workers and Artifacts tabs draw the desktop column's own
 // trees. Nesting, folding, what a tap or a long press does, and the sizes of
 // rows and controls under a finger are layout and real input, so a real
 // browser with touch on (`pointer: coarse`); a 390 window with a mouse keeps
@@ -380,7 +380,7 @@ for (const width of [360, 390] as const) {
       await settled(page);
     });
 
-    test("Agents nests a worker one indent step under its bot", async ({
+    test("Workers nests a worker one indent step under its bot", async ({
       page,
     }) => {
       await openTree(page, "agents", true, 16);
@@ -667,8 +667,8 @@ for (const width of [360, 390] as const) {
     });
 
     for (const [view, name] of [
-      ["agents", "More agent actions"],
-      ["agents", "Filter agents"],
+      ["agents", "More worker actions"],
+      ["agents", "Filter workers"],
       ["artifacts", "More artifact actions"],
       ["artifacts", "Filter artifacts"],
       ["artifacts", "Add artifact"],
