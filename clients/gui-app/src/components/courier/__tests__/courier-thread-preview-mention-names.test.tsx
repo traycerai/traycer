@@ -76,7 +76,7 @@ describe("a thread chip's newest-message preview", () => {
           scope={SCOPE}
           anchorId={ANCHOR_ID}
           anchorText="anchor"
-          side="bot"
+          align="start"
         />
       </EpicSessionContext>,
     );

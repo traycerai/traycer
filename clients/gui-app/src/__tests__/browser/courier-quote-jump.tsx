@@ -210,7 +210,6 @@ function conversation(): ChatMessage[] {
         { type: "paragraph", content: [{ type: "text", text: typed }] },
       ],
     },
-    senderUserId: VIEWER_ID,
   });
   // The bot's reply, quoting an early person message.
   rows.push(

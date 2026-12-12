@@ -236,6 +236,7 @@ export function scene(
     transcriptWindow: null,
     heightCap: null,
     courierSkin: true,
+    getMessageActions: null,
   };
 }
 

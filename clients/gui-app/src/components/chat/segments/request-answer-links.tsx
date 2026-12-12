@@ -32,7 +32,10 @@ export function settledByPerson(settlement: ChatRequestSettlement): boolean {
   return settlement.by === "owner" || settlement.by === "member";
 }
 
-function segmentStamp(segment: MessageSegment): ChatRequestStamp | null {
+/** The request a segment raised, settled or not; `null` for one that raised none. */
+export function requestStampOf(
+  segment: MessageSegment,
+): ChatRequestStamp | null {
   if (segment.kind === "file_change") return segment.request?.stamp ?? null;
   if (segment.kind === "tool" || segment.kind === "approval") {
     return segment.request ?? null;
@@ -67,7 +70,7 @@ export function requestAnswerPlacements(
   const settlements = new Map<string, ChatRequestSettlement>();
   rows.forEach((row, index) => {
     for (const segment of row.segments) {
-      const stamp = segmentStamp(segment);
+      const stamp = requestStampOf(segment);
       if (stamp !== null && stamp.settlement !== null) {
         settlements.set(stamp.requestId, stamp.settlement);
       }
@@ -78,7 +81,7 @@ export function requestAnswerPlacements(
     const last =
       before?.role === "assistant" ? lastDrawnSegment(before) : undefined;
     const adjacent =
-      last !== undefined && segmentStamp(last)?.requestId === requestId;
+      last !== undefined && requestStampOf(last)?.requestId === requestId;
     placements.set(requestId, adjacent ? "adjacent" : "apart");
   });
   for (const [requestId, placement] of placements) {

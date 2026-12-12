@@ -5,6 +5,8 @@ import {
   CourierBotBubble,
 } from "@/components/courier/courier-cards";
 import { OptionKey } from "@/components/courier/courier-pending-cards";
+import { CourierBotColumn } from "@/components/courier/courier-row-author";
+import { useCourierThreadMarks } from "@/components/courier/courier-thread-context";
 import {
   courierClockLabel,
   courierDayLabel,
@@ -174,11 +176,25 @@ function ChatGreetingIntro(props: {
       <span className="self-center text-ui-xs text-muted-foreground tabular-nums">
         {greetedAtLabel(props.at, now, timesShown)}
       </span>
-      <CourierBotBubble focusable={false}>
-        <IntroGreetingText script={props.script} />
-      </CourierBotBubble>
+      <ChatGreetingBubble script={props.script} />
     </div>
   );
+}
+
+/**
+ * The greeting's bubble, which in a chat more than one person writes in sits
+ * beside the bot's mascot, as the bot's first run of bubbles does.
+ */
+function ChatGreetingBubble(props: {
+  readonly script: IntroScript;
+}): ReactNode {
+  const group = useCourierThreadMarks()?.group === true;
+  const bubble = (
+    <CourierBotBubble focusable={false}>
+      <IntroGreetingText script={props.script} />
+    </CourierBotBubble>
+  );
+  return <CourierBotColumn group={group}>{bubble}</CourierBotColumn>;
 }
 
 function IntroThread(props: {

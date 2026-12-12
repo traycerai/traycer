@@ -5,6 +5,7 @@ import {
   ChatMessages,
   type ChatMessageScrollRequest,
 } from "@/components/chat/chat-messages";
+import type { ChatMessageActions } from "@/components/chat/chat-message";
 import { ElementHeightCapOverrideContext } from "@/components/chat/element-height-cap";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
@@ -44,6 +45,14 @@ export interface SceneProps {
   readonly heightCap: number | null;
   /** Whether the list draws the bots view; `false` is the Detailed view's transcript. */
   readonly courierSkin: boolean;
+  /** The message actions the list draws its rows with; `null` draws none. */
+  readonly getMessageActions:
+    | ((message: ChatMessage) => ChatMessageActions | null)
+    | null;
+}
+
+function noMessageActions(): null {
+  return null;
 }
 
 function Scene(props: SceneProps): ReactElement {
@@ -83,7 +92,7 @@ function Scene(props: SceneProps): ReactElement {
                 hydrationSequence={0}
                 coldRewrittenMessageIds={new Set()}
                 backgroundItems={undefined}
-                getMessageActions={() => null}
+                getMessageActions={props.getMessageActions ?? noMessageActions}
                 nextStepActions={null}
                 instanceId="instance-fold"
                 visible

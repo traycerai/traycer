@@ -17,11 +17,16 @@ import { useSampledNow } from "@/lib/relative-time";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
 import {
   COURIER_PERSON_REPLY_AUTHOR,
+  courierPersonName,
+  courierReplyQuoteAuthor,
   courierReplyQuoteOf,
   replyQuoteTargetOf,
   type CourierReplyQuote,
 } from "@/components/courier/courier-reply-quote";
-import { useChatQuoteJump } from "@/components/chat/chat-quote-jump";
+import {
+  useChatQuoteJump,
+  useReplyQuotePersonAuthor,
+} from "@/components/chat/chat-quote-jump";
 import {
   use,
   useCallback,
@@ -78,6 +83,7 @@ import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { useCourierOtherPerson } from "@/components/courier/courier-other-person";
 import {
   BubbleActionButton,
   CourierBubbleActions,
@@ -335,11 +341,18 @@ function RequestAnswerBubble(props: {
 }): ReactNode {
   const recorded = useRecordedRequest(props.requestId);
   const courierSkin = useCourierSkin();
+  const otherPerson = useCourierOtherPerson();
+  // In a chat more than one person writes in, an answer not yet tied to its
+  // request may be anyone's.
+  const group = useCourierThreadMarks()?.group === true;
   const jump = useRequestJump();
   const now = useSampledNow();
   return (
     <div
-      className="flex w-full min-w-0 flex-col items-end"
+      className={cn(
+        "flex w-full min-w-0 flex-col",
+        otherPerson ? "items-start" : "items-end",
+      )}
       data-user-message-display=""
       data-request-answer=""
     >
@@ -352,7 +365,9 @@ function RequestAnswerBubble(props: {
           >
             {recorded === null ? (
               <p className="m-0 text-ui-xs text-muted-foreground">
-                Your answer to an earlier request
+                {group
+                  ? "An answer to an earlier request"
+                  : "Your answer to an earlier request"}
               </p>
             ) : (
               <>
@@ -709,11 +724,19 @@ function UserMessageReplyQuote(props: {
     () => (quote === null ? null : replyQuoteTargetOf(quote, repliedAt)),
     [quote, repliedAt],
   );
+  const quotedAuthor = useReplyQuotePersonAuthor(
+    useChatQuoteJump(),
+    quote?.quoted?.kind === "message" ? quote.quoted.messageId : null,
+  );
   if (quote === null) return null;
   return (
     <CourierQuoteStrip
       side="person"
-      author={quote.author}
+      author={courierReplyQuoteAuthor(
+        quote,
+        quotedAuthor,
+        message.senderUserId === undefined,
+      )}
       text={quote.lines.find((line) => line.trim().length > 0) ?? ""}
       target={target}
     />
@@ -750,6 +773,7 @@ function UserMessageDisplayView({
   const [isOverflowing, setIsOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const courierSkin = useCourierSkin();
+  const otherPerson = useCourierOtherPerson();
   const quoteColor = useCourierBubbleQuoteColor();
   const waitingFor = useStatusWaitingFor();
 
@@ -819,10 +843,7 @@ function UserMessageDisplayView({
 
   return (
     <div
-      className={cn(
-        "group/user-message flex min-w-0 w-full flex-col items-end",
-        courierSkin && "group/courier-bubble",
-      )}
+      className={userMessageColumnClass(courierSkin, otherPerson)}
       data-user-message-display=""
     >
       {visibleSteerBadge !== null ? (
@@ -904,6 +925,7 @@ function UserMessageDisplayView({
         copyText={copyText}
         structuredContent={message.structuredContent}
         onEdit={courierEditAction(actions)}
+        author={courierBubbleAuthor(message)}
       />
       {profileProvenance !== null && tombstoneIdentity !== null ? (
         <UserMessageTombstonedProfileFooter
@@ -915,6 +937,22 @@ function UserMessageDisplayView({
         />
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The column a person's message stands in: at the end, or at the start for
+ * another person's in a bot's conversation, where a bubble is its own hover
+ * group.
+ */
+function userMessageColumnClass(
+  courierSkin: boolean,
+  otherPerson: boolean,
+): string {
+  return cn(
+    "group/user-message flex min-w-0 w-full flex-col",
+    otherPerson ? "items-start" : "items-end",
+    courierSkin && "group/courier-bubble",
   );
 }
 
@@ -1014,6 +1052,14 @@ interface UserMessageCourierInput {
   readonly structuredContent: JsonContent | null;
   /** Opens the editor in place of the bubble, or `null` for no Edit. */
   readonly onEdit: (() => void) | null;
+  /** Who a reply to it names: "You" for the viewer's own, else the writer. */
+  readonly author: string;
+}
+
+/** Who a reply to a person's message names, as the viewer sees it. */
+function courierBubbleAuthor(message: ChatMessageModel): string {
+  if (message.senderUserId === undefined) return COURIER_PERSON_REPLY_AUTHOR;
+  return courierPersonName(message.senderLabel, message.senderUserId);
 }
 
 /**
@@ -1032,6 +1078,7 @@ function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
 
 function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
   const scope = useCourierChatScope();
+  const otherPerson = useCourierOtherPerson();
   const { copied, onCopy } = useUserMessageCopy(
     props.copyText,
     props.structuredContent,
@@ -1044,17 +1091,22 @@ function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
   return (
     <>
       {scope === null ? null : (
-        <div className="mt-2 flex max-w-[86%] min-w-0 self-end empty:hidden">
+        <div
+          className={cn(
+            "mt-2 flex max-w-[86%] min-w-0 empty:hidden",
+            otherPerson ? "self-start" : "self-end",
+          )}
+        >
           <CourierThreadChip
             scope={scope}
             anchorId={props.messageId}
             anchorText={props.copyText}
-            side="person"
+            align={otherPerson ? "start" : "end"}
           />
         </div>
       )}
       <CourierBubbleLine
-        side="person"
+        align={otherPerson ? "start" : "end"}
         actions={userMessageCourierLineActions(scope, props, more)}
       />
     </>
@@ -1073,7 +1125,7 @@ function userMessageCourierLineActions(
   const actions = (
     <CourierBubbleActions
       scope={scope}
-      author={COURIER_PERSON_REPLY_AUTHOR}
+      author={props.author}
       anchor={{
         messageId: props.messageId,
         at: props.at,
