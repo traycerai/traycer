@@ -211,10 +211,11 @@ export function openAgentChat(
  * Opens a chat of the open task by what it is: a bot as its tab
  * ({@link openBotTab}); a thread, an agent or an artifact's chat as its own tab
  * beside its bot, in the task's side pane. On a phone where two tiles fit,
- * a press inside a tile (`mobileTarget`, the other tile) opens it in that
- * other tile, so the tile pressed in keeps its place. It never changes how
- * another chat is shown. Opens nothing while the task is not open, for a chat
- * it does not hold, or for one whose kind is not settled yet.
+ * a press inside a tile of this task, on screen (`mobileTarget`, the other
+ * tile), opens it in that other tile, so the tile pressed in keeps its place.
+ * It never changes how another chat is shown. Opens nothing while the task is
+ * not open, for a chat it does not hold, or for one whose kind is not settled
+ * yet.
  */
 export function openTaskChat(
   taskId: string,
@@ -243,9 +244,11 @@ export function openTaskChat(
     ownerUserId: chat.userId,
     sessionHostId: handle.hostId,
   });
+  const tabs = useEpicCanvasStore.getState();
   if (
     mobileTarget === null ||
-    useEpicCanvasStore.getState().activeTabId !== mobileTarget.tabId ||
+    tabs.activeTabId !== mobileTarget.tabId ||
+    tabs.tabsById[mobileTarget.tabId]?.epicId !== taskId ||
     !readMobileTwoTilesFit()
   ) {
     openInSidePane(taskId, node);
