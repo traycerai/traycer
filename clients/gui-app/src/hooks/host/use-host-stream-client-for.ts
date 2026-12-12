@@ -602,15 +602,23 @@ export function buildHostStreamClient(
         // carrier's own liveness is pinned to a different, already-stale
         // one would install a carrier that is dead from the moment every
         // future owner of that cache key borrows it.
-        const bearerAtAcquire = params.bearer() ?? source;
+        // No fallback to `source` here: `live()` below compares against a
+        // FRESH `params.bearer()` read, so an acquire keyed to the stale
+        // build-time `source` would never equal it again and the carrier
+        // would be dead on arrival for every owner of its cache key.
+        const bearerAtAcquire = params.bearer();
         // The bearer and the user id it belongs to, from that SAME read:
         // a client whose closures survived long enough to read another
-        // user's live bearer must acquire nothing with it, whatever the
-        // epoch says - `muxClient()` catches this and falls back to legacy
-        // for this one attempt, with no latch and no retry of its own.
-        if (bearerAtAcquire.identity.userId !== params.userId)
+        // user's live bearer - or no live bearer at all - must acquire
+        // nothing with it, whatever the epoch says - `muxClient()` catches
+        // this and falls back to legacy for this one attempt, with no latch
+        // and no retry of its own.
+        if (
+          bearerAtAcquire === null ||
+          bearerAtAcquire.identity.userId !== params.userId
+        )
           throw new UnusableRemoteIdentityError(
-            "local mux acquire read a different user's live bearer than this client was bound to",
+            "local mux acquire found no live bearer for the user this client was bound to",
           );
         // The live process instance and dial address, read now: a restart
         // or an address move must mint a new cache key - and supersede the

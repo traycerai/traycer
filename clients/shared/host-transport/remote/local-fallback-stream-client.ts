@@ -715,7 +715,17 @@ export class LocalDiscoveryStreamClient<
       wrapped.start(open(client));
     };
     if (slot.verdict !== "unknown") {
-      start(slot.verdict);
+      try {
+        start(slot.verdict);
+      } catch (error) {
+        // `start` can throw after already registering `wrapped` in
+        // `sessions`/its lane set (`subscribeAtVersion` on a client that
+        // doesn't support it): close it so that registration is undone
+        // rather than left counting toward `isReady` forever with no
+        // session the caller can reach to close it itself.
+        wrapped.close();
+        throw error;
+      }
       return wrapped;
     }
     if (slot.discoverer !== null) {
