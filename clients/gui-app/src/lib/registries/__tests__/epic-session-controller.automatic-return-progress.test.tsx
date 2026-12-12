@@ -109,6 +109,53 @@ describe("automatic return progress deadlines", () => {
     expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
   });
 
+  it("counts two advances toward a moving document requirement while another document stalls", async () => {
+    vi.useFakeTimers();
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-position-progress-twice",
+      2,
+    );
+    const [progressing, stalled] = rig.documents.map((doc) => doc.artifactId);
+    for (const artifactId of [progressing, stalled]) {
+      rig.insert(artifactId, " w01");
+      await rig.waitForPoolUpdates(artifactId, 1);
+      expect(rig.poolTakes(artifactId)).toBe(1);
+    }
+    const candidate = await rig.beginReturnAndWait({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    for (const artifactId of [progressing, stalled])
+      await rig.computerSeedsAndWait(candidate, artifactId);
+    for (const artifactId of [progressing, stalled])
+      await rig.poolAnswersAndWait(artifactId);
+
+    await advance(60_000);
+    rig.insert(progressing, " w02");
+    await rig.waitForPoolUpdates(progressing, 2);
+    expect(rig.poolTakes(progressing)).toBe(1);
+    await rig.poolAnswersAndWait(progressing);
+    await rig.computerTakesPoolSaveAndWait(candidate, progressing);
+    expect(rig.spy.sessions).toHaveLength(3);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+
+    await advance(60_000);
+    rig.insert(progressing, " w03");
+    await rig.waitForPoolUpdates(progressing, 3);
+    expect(rig.poolTakes(progressing)).toBe(1);
+    await rig.poolAnswersAndWait(progressing);
+    await rig.computerTakesPoolSaveAndWait(candidate, progressing);
+    expect(rig.spy.sessions).toHaveLength(3);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+
+    await advance(89_999);
+    expect(rig.spy.sessions).toHaveLength(3);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    await advance(1);
+    expect(rig.spy.sessions).toHaveLength(4);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+  });
+
   it("retries on time when another editor advances an already caught-up document", async () => {
     vi.useFakeTimers();
     const rig = await openAllOnPoolWithLocalHostClient(

@@ -352,6 +352,8 @@ export interface WaitRig {
   computerGoesAway(): void;
   /** The computer is reachable again, and stays so long enough to be the target. */
   computerComesBack(): void;
+  /** Makes another configured computer the selected target. */
+  selectComputer(hostId: string): void;
   /** Publish the same selection authority snapshot again. */
   republishSelection(): void;
   /**
@@ -359,6 +361,10 @@ export interface WaitRig {
    * the copy the pool holds.
    */
   poolServesAgain(sessionIndex: number): Promise<void>;
+  /** A new authority epoch fences the original pool before its replacement. */
+  fencePoolAndWait(): Promise<void>;
+  /** Opens a replacement pool task and awaits its installation. */
+  poolReplacesAndWait(sessionIndex: number): Promise<OpenEpicStoreHandle>;
   /**
    * News that a document was deleted and the pool's answer to its batch reach
    * the window in one step, in the order given.
@@ -550,26 +556,33 @@ interface WaitRigOptions {
 }
 
 export function openWaitRig(options: WaitRigOptions): Promise<WaitRig> {
-  return openWaitRigForHostClientKind(options, "remote");
+  return openWaitRigForHostClientKind(options, "remote", null);
 }
 
 export function openWaitRigWithLocalHostClient(
   options: WaitRigOptions,
 ): Promise<WaitRig> {
-  return openWaitRigForHostClientKind(options, "local");
+  return openWaitRigForHostClientKind(options, "local", null);
 }
 
-function localTargetHostClient(): HostClient<HostRpcRegistry> {
-  const hostEntry = { ...mockLocalHostEntry, hostId: COMPUTER_HOST_ID };
+export function openWaitRigWithTwoLocalHostClients(
+  options: WaitRigOptions,
+  additionalHostId: string,
+): Promise<WaitRig> {
+  return openWaitRigForHostClientKind(options, "local", additionalHostId);
+}
+
+function localTargetHostClient(hostId: string): HostClient<HostRpcRegistry> {
+  const hostEntry = { ...mockLocalHostEntry, hostId };
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     messenger: new MockHostMessenger<HostRpcRegistry>({
       registry: hostRpcRegistry,
-      requestId: () => `request-${COMPUTER_HOST_ID}`,
+      requestId: () => `request-${hostId}`,
       handlers: {},
     }),
     invalidator: { invalidateHostScope: () => undefined },
-    findHostById: (hostId) => (hostId === COMPUTER_HOST_ID ? hostEntry : null),
+    findHostById: (candidateId) => (candidateId === hostId ? hostEntry : null),
   });
   return client.createRequester(hostEntry);
 }
@@ -577,6 +590,7 @@ function localTargetHostClient(): HostClient<HostRpcRegistry> {
 async function openWaitRigForHostClientKind(
   options: WaitRigOptions,
   hostClientKind: "local" | "remote",
+  additionalHostId: string | null,
 ): Promise<WaitRig> {
   const { name } = options;
   const epicId = `epic-${name}`;
@@ -637,11 +651,18 @@ async function openWaitRigForHostClientKind(
     contextMetadata: { userId: "synthetic-user", username: "synthetic-user" },
   });
   if (hostClientKind === "local") {
-    const targetClient = localTargetHostClient();
+    const targetClient = localTargetHostClient(COMPUTER_HOST_ID);
+    const additionalClient =
+      additionalHostId === null
+        ? null
+        : localTargetHostClient(additionalHostId);
     installTestEpicSessionEnvironment({
       ...defaultTestEpicSessionEnvironment(),
-      resolveHostClient: (hostId) =>
-        hostId === COMPUTER_HOST_ID ? targetClient : null,
+      resolveHostClient: (hostId) => {
+        if (hostId === COMPUTER_HOST_ID) return targetClient;
+        if (hostId === additionalHostId) return additionalClient;
+        return null;
+      },
     });
   }
   const controller = getEpicSessionController();
@@ -694,6 +715,16 @@ async function openWaitRigForHostClientKind(
         teamOwned: false,
         route: "relay",
       },
+      ...(additionalHostId === null
+        ? []
+        : [
+            {
+              hostId: additionalHostId,
+              kind: "local" as const,
+              teamOwned: false,
+              route: "direct" as const,
+            },
+          ]),
     ],
     readyComputers: [COMPUTER_HOST_ID],
     authenticatedSessions: true,
@@ -1310,6 +1341,10 @@ async function openWaitRigForHostClientKind(
       authority.connectComputer(COMPUTER_HOST_ID);
       authority.advance(RETURN_TO_TARGET_STABILITY_MS);
     },
+    selectComputer: (hostId) => {
+      authority.connectComputer(hostId);
+      authority.advance(RETURN_TO_TARGET_STABILITY_MS);
+    },
     poolServesAgain: async (sessionIndex) => {
       const session = await spy.waitForSession(sessionIndex);
       const worker = spy.workers.at(sessionIndex);
@@ -1331,6 +1366,33 @@ async function openWaitRigForHostClientKind(
         act(() => deliverPoolDoc(lane, d));
       }
       await flush();
+    },
+    fencePoolAndWait: async () => {
+      assertPoolTaskLanes(poolSession, "expected the original pool lanes");
+      const { status } = poolSession;
+      const fenced = waitForStoreState(
+        poolHandle,
+        () => poolHandle.store.getState().poolTaskStatus === "replace",
+      );
+      act(() => {
+        status.onSnapshot(poolStatusLaneSnapshot(`${name}-new-epoch`), true);
+      });
+      await waitForWorkerOutcome(fenced, poolWorker);
+    },
+    poolReplacesAndWait: async (sessionIndex) => {
+      const session = await spy.waitForSession(sessionIndex);
+      const worker = spy.workers.at(sessionIndex);
+      assertTestFixture(worker, "expected the returning pool worker");
+      poolEpoch = `${name}-pool-${String(sessionIndex)}`;
+      const installed = waitForRegistry(() => {
+        const mounted = registry.peek(epicId);
+        return mounted !== null && mounted !== poolHandle;
+      });
+      openTaskLanes(session, poolEpoch, artifactIds, []);
+      await waitForWorkerOutcome(installed, worker);
+      const current = registry.peek(epicId);
+      assertTestFixture(current, "expected a mounted replacement pool");
+      return current;
     },
     poolDeletesAndAnswers: async (artifactId, order) => {
       assertPoolTaskLanes(poolSession, "expected the pool's lanes");

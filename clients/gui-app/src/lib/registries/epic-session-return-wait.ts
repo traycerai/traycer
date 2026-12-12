@@ -136,8 +136,11 @@ export interface ReturnWaitInspection {
     readonly artifactId: string;
     readonly served: boolean;
     readonly position: number | null;
-    /** Served, taking edits, and still short of the position it must hold. */
-    readonly behind: boolean;
+    /**
+     * The position the computer's copy must hold now; null when the copy takes
+     * no edits or nothing is outstanding.
+     */
+    readonly required: number | null;
   }[];
 }
 
@@ -830,7 +833,9 @@ export function createEpicSessionReturnWait({
           artifactId,
           served: computerServes(artifactId),
           position: readSeq(successor, artifactId),
-          behind: isBehind(artifactId),
+          required: servesReadOnly(artifactId)
+            ? null
+            : requiredPosition(artifactId),
         })),
       };
     },

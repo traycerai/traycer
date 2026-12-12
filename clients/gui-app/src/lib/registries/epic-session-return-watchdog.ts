@@ -1,36 +1,35 @@
 /**
- * The watchdog of one automatic return: one object per (task, candidate
- * computer), owned by the controller's record and outliving every run, blocker
- * and pool handle. It decides whether the candidate computer made progress and,
- * when it did not, how long to wait before redialing that candidate.
+ * One automatic return per task and local computer. A silent candidate has
+ * at most 15 s to publish its snapshot. After the first snapshot, 90 s
+ * without new candidate progress is a stall. A stall schedules a separate
+ * redial delay of 0, 5, 15 or 30 s, capped at 30 s.
  *
- * The bound it keeps, whatever the cloud side is doing: from the computer being
- * reachable, a return that makes no progress is retried no later than 90 s
- * after its last progress and no later than 15 s after an attempt starts
- * without a snapshot.
- *
- * Nothing here knows about the pool, the selection or a run. A run attaches the
- * candidate it is establishing and detaches it when it ends; the deadline, the
- * ladder and the progress watermark stay.
+ * Selection changes through the pool can replace the candidate but cannot
+ * reset the attempt's deadlines, progress or retry count. A replacement
+ * needs its own snapshot. Repeating the same proof buys no more time.
  */
 
-export const RETURN_SNAPSHOT_LIMIT_MS = 15_000;
-export const RETURN_PROGRESS_BUDGET_MS = 90_000;
+const RETURN_SNAPSHOT_LIMIT_MS = 15_000;
+const RETURN_PROGRESS_BUDGET_MS = 90_000;
 const RETRY_LADDER_MS: readonly number[] = [0, 5_000, 15_000, 30_000];
 
-/** What a candidate has proven so far; each field only grows. */
+/** A point-in-time observation. Only the watermark is monotonic. */
 export interface ReturnProof {
   readonly snapshot: boolean;
   readonly transportOpen: boolean;
   readonly cloudConnected: boolean;
   readonly served: readonly string[];
   /**
-   * Positions of the documents still short of what they must hold. A position
-   * that moves on a document already caught up is not progress.
+   * Each open document's published position and the position it must reach
+   * now. A position counts as progress only when it rises from below the
+   * current requirement. A moving requirement, a missing position and edits
+   * above a satisfied requirement prove nothing.
    */
-  readonly behindPositions: ReadonlyMap<string, number>;
-  /** Documents that hold what they must; reaching it once counts as progress. */
-  readonly caughtUp: readonly string[];
+  readonly documents: readonly {
+    readonly artifactId: string;
+    readonly position: number | null;
+    readonly required: number | null;
+  }[];
 }
 
 export interface ReturnRetry {
@@ -41,7 +40,7 @@ export interface ReturnRetry {
 
 export interface WatchedCandidate {
   readonly readProof: () => ReturnProof;
-  /** False while the candidate is mid-install or the pool cannot be left. */
+  /** False during an install or while the computer is too old to serve a document. */
   readonly eligible: () => boolean;
   /** The watchdog judged the candidate stalled; release it, the pool stays. */
   readonly discard: (retry: ReturnRetry) => void;
@@ -71,8 +70,7 @@ interface Watermark {
   transportOpen: boolean;
   cloudConnected: boolean;
   readonly served: Set<string>;
-  readonly behindPositions: Map<string, number>;
-  readonly caughtUp: Set<string>;
+  readonly positions: Map<string, number>;
 }
 
 function emptyWatermark(): Watermark {
@@ -81,12 +79,15 @@ function emptyWatermark(): Watermark {
     transportOpen: false,
     cloudConnected: false,
     served: new Set(),
-    behindPositions: new Map(),
-    caughtUp: new Set(),
+    positions: new Map(),
   };
 }
 
-/** Folds `proof` into `mark`; true when it held anything the mark lacked. */
+/**
+ * Within an attempt, count the first snapshot, first open transport, first
+ * cloud connection, first service of each document and numeric advances
+ * toward a required position. A reconnect cannot repeat any of them.
+ */
 function absorb(mark: Watermark, proof: ReturnProof): boolean {
   let newer = false;
   if (proof.snapshot && !mark.snapshot) {
@@ -107,23 +108,21 @@ function absorb(mark: Watermark, proof: ReturnProof): boolean {
       newer = true;
     }
   }
-  for (const [artifactId, position] of proof.behindPositions) {
-    if (mark.caughtUp.has(artifactId)) continue;
-    const previous = mark.behindPositions.get(artifactId);
-    if (previous === undefined || position > previous) {
-      mark.behindPositions.set(artifactId, position);
-      newer = true;
-    }
-  }
-  for (const artifactId of proof.caughtUp) {
-    if (mark.caughtUp.has(artifactId)) continue;
-    mark.caughtUp.add(artifactId);
-    // Reaching the required position after being behind is the last progress
-    // that document can make; a document first seen caught up proves nothing
-    // beyond being served.
-    if (mark.behindPositions.has(artifactId)) newer = true;
-  }
+  for (const document of proof.documents)
+    if (absorbPosition(mark, document)) newer = true;
   return newer;
+}
+
+/** True when the position rose from below what the document must now hold. */
+function absorbPosition(
+  mark: Watermark,
+  { artifactId, position, required }: ReturnProof["documents"][number],
+): boolean {
+  if (position === null) return false;
+  const previous = mark.positions.get(artifactId);
+  if (previous !== undefined && position <= previous) return false;
+  mark.positions.set(artifactId, position);
+  return previous !== undefined && required !== null && previous < required;
 }
 
 export function createReturnWatchdog({
@@ -135,15 +134,23 @@ export function createReturnWatchdog({
   readonly wake: () => void;
 }): ReturnWatchdog {
   let attempts = 0;
-  let phase: "snapshot" | "progress" = "snapshot";
   let dueAt = timers.now() + RETURN_SNAPSHOT_LIMIT_MS;
   let redialAt: number | null = null;
-  let lastProgressAt = timers.now();
   let mark = emptyWatermark();
   let candidate: WatchedCandidate | null = null;
+  /** Keep a pending snapshot deadline across flaps until a snapshot arrives. */
+  let candidateSnapshotDueAt: number | null = null;
+  /** Only the first expiry without an attached candidate gets a grace window. */
+  let graceGranted = false;
   let verdictHeld = false;
   let timer: number | null = null;
   let disposed = false;
+
+  function nextVerdictAt(): number {
+    return candidateSnapshotDueAt === null
+      ? dueAt
+      : Math.min(dueAt, candidateSnapshotDueAt);
+  }
 
   function disarm(): void {
     if (timer !== null) timers.clearTimer(timer);
@@ -153,7 +160,7 @@ export function createReturnWatchdog({
   function arm(): void {
     disarm();
     if (disposed) return;
-    const at = redialAt ?? dueAt;
+    const at = redialAt ?? nextVerdictAt();
     timer = timers.setTimer(fire, Math.max(0, at - timers.now()));
   }
 
@@ -172,7 +179,7 @@ export function createReturnWatchdog({
       wake();
       return;
     }
-    if (now < dueAt) {
+    if (now < nextVerdictAt()) {
       arm();
       return;
     }
@@ -185,10 +192,12 @@ export function createReturnWatchdog({
     const delayMs =
       RETRY_LADDER_MS[Math.min(attempts, RETRY_LADDER_MS.length - 1)] ?? 30_000;
     attempts += 1;
-    phase = "snapshot";
     mark = emptyWatermark();
-    lastProgressAt = now;
     verdictHeld = false;
+    graceGranted = false;
+    // The retired candidate must not seed the next attempt.
+    candidate = null;
+    candidateSnapshotDueAt = null;
     dueAt = now + delayMs + RETURN_SNAPSHOT_LIMIT_MS;
     if (delayMs === 0) {
       redialAt = null;
@@ -200,37 +209,21 @@ export function createReturnWatchdog({
     return { attempt: attempts, delayMs };
   }
 
-  function record(): void {
-    if (candidate === null) return;
-    const now = timers.now();
-    if (!absorb(mark, candidate.readProof())) return;
-    lastProgressAt = now;
-    if (phase === "snapshot" && mark.snapshot) {
-      phase = "progress";
-      dueAt = now + RETURN_PROGRESS_BUDGET_MS;
-      if (redialAt === null) arm();
-    }
+  function record(proof: ReturnProof): void {
+    if (proof.snapshot) candidateSnapshotDueAt = null;
+    if (absorb(mark, proof) && mark.snapshot)
+      dueAt = timers.now() + RETURN_PROGRESS_BUDGET_MS;
   }
 
-  /** Decides a due verdict as soon as the attached candidate may be judged. */
+  /** Recheck the proof before discarding a candidate, including a held verdict. */
   function settleVerdict(): void {
     if (!verdictHeld || candidate === null || !candidate.eligible()) return;
-    record();
-    const now = timers.now();
-    if (now < dueAt) {
-      verdictHeld = false;
+    record(candidate.readProof());
+    verdictHeld = false;
+    if (timers.now() < nextVerdictAt()) {
+      arm();
       return;
     }
-    if (phase === "progress") {
-      const limit = lastProgressAt + RETURN_PROGRESS_BUDGET_MS;
-      if (now < limit) {
-        verdictHeld = false;
-        dueAt = limit;
-        arm();
-        return;
-      }
-    }
-    verdictHeld = false;
     const stalled = candidate;
     const next = retry();
     stalled.discard(next);
@@ -241,21 +234,28 @@ export function createReturnWatchdog({
   return {
     attach(next) {
       candidate = next;
-      if (verdictHeld && phase === "snapshot" && !mark.snapshot) {
-        // The attempt's own candidate did not exist while the verdict fell
-        // due: it gets the snapshot limit from its start.
-        verdictHeld = false;
-        dueAt = timers.now() + RETURN_SNAPSHOT_LIMIT_MS;
-        arm();
+      const proof = next.readProof();
+      const now = timers.now();
+      if (!proof.snapshot) {
+        if (verdictHeld && !graceGranted) {
+          // Give the returning candidate one chance to publish a snapshot.
+          // Preserve a later delivery deadline if it still has time left.
+          graceGranted = true;
+          verdictHeld = false;
+          candidateSnapshotDueAt = now + RETURN_SNAPSHOT_LIMIT_MS;
+          dueAt = Math.max(dueAt, candidateSnapshotDueAt);
+        } else candidateSnapshotDueAt ??= now + RETURN_SNAPSHOT_LIMIT_MS;
       }
-      record();
-      settleVerdict();
+      record(proof);
+      if (verdictHeld) settleVerdict();
+      else arm();
       return () => {
         if (candidate === next) candidate = null;
       };
     },
     observe() {
-      record();
+      if (candidate === null) return;
+      record(candidate.readProof());
       settleVerdict();
     },
     retry,

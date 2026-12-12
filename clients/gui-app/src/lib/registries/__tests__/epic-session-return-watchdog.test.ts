@@ -75,6 +75,8 @@ type ScriptStep =
   | { readonly kind: "advance"; readonly ms: number }
   | { readonly kind: "progress"; readonly proof: ReturnProof }
   | { readonly kind: "flap" }
+  | { readonly kind: "detach" }
+  | { readonly kind: "attach" }
   | { readonly kind: "pool-blocker" }
   | { readonly kind: "eligible"; readonly value: boolean }
   | { readonly kind: "retry" }
@@ -99,6 +101,8 @@ interface Harness {
   setProof(proof: ReturnProof): void;
   setEligible(value: boolean): void;
   flap(): void;
+  detachCandidate(): void;
+  attachCandidate(): void;
   waitForWakeCount(count: number): Promise<void>;
 }
 
@@ -107,8 +111,7 @@ function proof(input: {
   readonly transportOpen: boolean;
   readonly cloudConnected: boolean;
   readonly served: readonly string[];
-  readonly behindPositions: ReadonlyMap<string, number>;
-  readonly caughtUp: readonly string[];
+  readonly documents: ReturnProof["documents"];
 }): ReturnProof {
   return input;
 }
@@ -165,10 +168,17 @@ function createHarness(initialProof: ReturnProof): Harness {
       watchdog.observe();
     },
     flap() {
-      detach?.();
+      const detachCurrent = detach;
       detach = null;
+      detachCurrent?.();
       attachCandidate();
     },
+    detachCandidate() {
+      const detachCurrent = detach;
+      detach = null;
+      detachCurrent?.();
+    },
+    attachCandidate,
     async waitForWakeCount(count) {
       if (wakes.length >= count) return;
       await new Promise<void>((resolve) => wakeWaiters.set(count, resolve));
@@ -183,8 +193,7 @@ async function runScenario(scenario: Scenario): Promise<void> {
       transportOpen: false,
       cloudConnected: false,
       served: [],
-      behindPositions: new Map(),
-      caughtUp: [],
+      documents: [],
     }),
   );
   for (const step of scenario.steps) {
@@ -197,6 +206,12 @@ async function runScenario(scenario: Scenario): Promise<void> {
         break;
       case "flap":
         harness.flap();
+        break;
+      case "detach":
+        harness.detachCandidate();
+        break;
+      case "attach":
+        harness.attachCandidate();
         break;
       case "pool-blocker":
         harness.watchdog.observe();
@@ -230,14 +245,27 @@ async function runScenario(scenario: Scenario): Promise<void> {
   expect(harness.wakes).toEqual(scenario.wakes);
 }
 
-const loadedProof = proof({
-  snapshot: true,
-  transportOpen: true,
+function loadedDocumentProof(documents: ReturnProof["documents"]): ReturnProof {
+  return proof({
+    snapshot: true,
+    transportOpen: true,
+    cloudConnected: true,
+    served: documents.map((document) => document.artifactId),
+    documents,
+  });
+}
+
+const noSnapshotProof = proof({
+  snapshot: false,
+  transportOpen: false,
   cloudConnected: true,
-  served: ["doc-a"],
-  behindPositions: new Map([["doc-a", 10]]),
-  caughtUp: [],
+  served: [],
+  documents: [],
 });
+
+const loadedProof = loadedDocumentProof([
+  { artifactId: "doc-a", position: 5, required: 10 },
+]);
 
 const scenarios: readonly Scenario[] = [
   {
@@ -272,17 +300,20 @@ const scenarios: readonly Scenario[] = [
     wakes: [15_000],
   },
   {
-    name: "a resumed candidate and pool blockers do not recount old progress",
+    name: "a replacement without its own snapshot gets 15 seconds after reattach",
     steps: [
       { kind: "progress", proof: loadedProof },
-      { kind: "advance", ms: 89_000 },
-      { kind: "flap" },
-      { kind: "pool-blocker" },
-      { kind: "advance", ms: 999 },
+      { kind: "advance", ms: 5_000 },
+      { kind: "detach" },
+      { kind: "progress", proof: noSnapshotProof },
+      { kind: "attach" },
+      { kind: "advance", ms: 14_999 },
+      { kind: "detach" },
+      { kind: "attach" },
       {
         kind: "checkpoint",
         value: {
-          at: 89_999,
+          at: 19_999,
           verdicts: 0,
           wakes: 0,
           attempts: 0,
@@ -292,43 +323,123 @@ const scenarios: readonly Scenario[] = [
       { kind: "advance", ms: 1 },
       { kind: "await-wake", count: 1 },
     ],
+    verdicts: [{ at: 20_000, retry: { attempt: 1, delayMs: 0 } }],
+    retryCalls: [],
+    wakes: [20_000],
+  },
+  {
+    name: "a lost loaded candidate cannot seed the next attempt snapshot or progress",
+    steps: [
+      { kind: "progress", proof: loadedProof },
+      { kind: "advance", ms: 5_000 },
+      { kind: "retry" },
+      // The store listener that retired the old handle can still observe it
+      // before the queued wake starts a new candidate.
+      { kind: "progress", proof: loadedProof },
+      { kind: "await-wake", count: 1 },
+      { kind: "progress", proof: noSnapshotProof },
+      { kind: "attach" },
+      { kind: "advance", ms: 14_999 },
+      {
+        kind: "checkpoint",
+        value: {
+          at: 19_999,
+          verdicts: 0,
+          wakes: 1,
+          attempts: 1,
+          holdsRedial: false,
+        },
+      },
+      { kind: "advance", ms: 1 },
+    ],
+    verdicts: [{ at: 20_000, retry: { attempt: 2, delayMs: 5_000 } }],
+    retryCalls: [{ at: 5_000, retry: { attempt: 1, delayMs: 0 } }],
+    wakes: [5_000],
+  },
+  {
+    name: "a replacement snapshot does not extend the task progress deadline",
+    steps: [
+      { kind: "progress", proof: loadedProof },
+      { kind: "advance", ms: 89_999 },
+      { kind: "detach" },
+      { kind: "advance", ms: 1 },
+      { kind: "progress", proof: loadedProof },
+      { kind: "attach" },
+      { kind: "await-wake", count: 1 },
+    ],
     verdicts: [{ at: 90_000, retry: { attempt: 1, delayMs: 0 } }],
     retryCalls: [],
     wakes: [90_000],
   },
   {
-    name: "movement on a caught-up document cannot keep another stalled document alive",
+    name: "a detached deadline gets one grace window and no second one",
     steps: [
-      {
-        kind: "progress",
-        proof: proof({
-          snapshot: true,
-          transportOpen: true,
-          cloudConnected: true,
-          served: ["doc-a", "doc-b"],
-          behindPositions: new Map([["doc-b", 3]]),
-          caughtUp: ["doc-a"],
-        }),
-      },
-      { kind: "advance", ms: 60_000 },
-      {
-        // Another editor has advanced doc-a again. The proof exposes no raw
-        // position for a document already caught up, so this is no new mark.
-        kind: "progress",
-        proof: proof({
-          snapshot: true,
-          transportOpen: true,
-          cloudConnected: true,
-          served: ["doc-a", "doc-b"],
-          behindPositions: new Map([["doc-b", 3]]),
-          caughtUp: ["doc-a"],
-        }),
-      },
-      { kind: "advance", ms: 29_999 },
+      { kind: "advance", ms: 1 },
+      { kind: "detach" },
+      { kind: "advance", ms: 14_999 },
       {
         kind: "checkpoint",
         value: {
-          at: 89_999,
+          at: 15_000,
+          verdicts: 0,
+          wakes: 0,
+          attempts: 0,
+          holdsRedial: false,
+        },
+      },
+      { kind: "attach" },
+      { kind: "advance", ms: 1 },
+      { kind: "detach" },
+      { kind: "advance", ms: 14_998 },
+      {
+        kind: "checkpoint",
+        value: {
+          at: 29_999,
+          verdicts: 0,
+          wakes: 0,
+          attempts: 0,
+          holdsRedial: false,
+        },
+      },
+      { kind: "advance", ms: 1 },
+      { kind: "attach" },
+      { kind: "await-wake", count: 1 },
+    ],
+    verdicts: [{ at: 30_000, retry: { attempt: 1, delayMs: 0 } }],
+    retryCalls: [],
+    wakes: [30_000],
+  },
+  {
+    name: "two advances toward a new requirement count after the earlier one was met",
+    steps: [
+      {
+        kind: "progress",
+        proof: loadedDocumentProof([
+          { artifactId: "doc-a", position: 5, required: 5 },
+          { artifactId: "doc-b", position: 2, required: 10 },
+        ]),
+      },
+      { kind: "advance", ms: 60_000 },
+      {
+        kind: "progress",
+        proof: loadedDocumentProof([
+          { artifactId: "doc-a", position: 7, required: 10 },
+          { artifactId: "doc-b", position: 2, required: 10 },
+        ]),
+      },
+      { kind: "advance", ms: 60_000 },
+      {
+        kind: "progress",
+        proof: loadedDocumentProof([
+          { artifactId: "doc-a", position: 9, required: 10 },
+          { artifactId: "doc-b", position: 2, required: 10 },
+        ]),
+      },
+      { kind: "advance", ms: 89_999 },
+      {
+        kind: "checkpoint",
+        value: {
+          at: 209_999,
           verdicts: 0,
           wakes: 0,
           attempts: 0,
@@ -338,49 +449,34 @@ const scenarios: readonly Scenario[] = [
       { kind: "advance", ms: 1 },
       { kind: "await-wake", count: 1 },
     ],
-    verdicts: [{ at: 90_000, retry: { attempt: 1, delayMs: 0 } }],
+    verdicts: [{ at: 210_000, retry: { attempt: 1, delayMs: 0 } }],
     retryCalls: [],
-    wakes: [90_000],
+    wakes: [210_000],
   },
   {
-    name: "reaching a required position extends the deadline once",
+    name: "reaching a fixed required position counts once but edits above it do not",
     steps: [
       {
         kind: "progress",
-        proof: proof({
-          snapshot: true,
-          transportOpen: true,
-          cloudConnected: true,
-          served: ["doc-a", "doc-b"],
-          behindPositions: new Map([["doc-b", 3]]),
-          caughtUp: ["doc-a"],
-        }),
+        proof: loadedDocumentProof([
+          { artifactId: "doc-a", position: 5, required: 10 },
+        ]),
       },
       { kind: "advance", ms: 60_000 },
       {
         kind: "progress",
-        proof: proof({
-          snapshot: true,
-          transportOpen: true,
-          cloudConnected: true,
-          served: ["doc-a", "doc-b"],
-          behindPositions: new Map(),
-          caughtUp: ["doc-a", "doc-b"],
-        }),
+        proof: loadedDocumentProof([
+          { artifactId: "doc-a", position: 10, required: 10 },
+        ]),
       },
-      { kind: "advance", ms: 60_000 },
+      { kind: "advance", ms: 20_000 },
       {
         kind: "progress",
-        proof: proof({
-          snapshot: true,
-          transportOpen: true,
-          cloudConnected: true,
-          served: ["doc-a", "doc-b"],
-          behindPositions: new Map(),
-          caughtUp: ["doc-a", "doc-b"],
-        }),
+        proof: loadedDocumentProof([
+          { artifactId: "doc-a", position: 12, required: 10 },
+        ]),
       },
-      { kind: "advance", ms: 29_999 },
+      { kind: "advance", ms: 69_999 },
       {
         kind: "checkpoint",
         value: {
@@ -397,6 +493,133 @@ const scenarios: readonly Scenario[] = [
     verdicts: [{ at: 150_000, retry: { attempt: 1, delayMs: 0 } }],
     retryCalls: [],
     wakes: [150_000],
+  },
+  {
+    name: "pool blockers and candidate flaps preserve the task deadline",
+    steps: [
+      { kind: "progress", proof: loadedProof },
+      { kind: "advance", ms: 45_000 },
+      { kind: "pool-blocker" },
+      { kind: "flap" },
+      { kind: "advance", ms: 44_999 },
+      {
+        kind: "checkpoint",
+        value: {
+          at: 89_999,
+          verdicts: 0,
+          wakes: 0,
+          attempts: 0,
+          holdsRedial: false,
+        },
+      },
+      { kind: "advance", ms: 1 },
+      { kind: "await-wake", count: 1 },
+    ],
+    verdicts: [{ at: 90_000, retry: { attempt: 1, delayMs: 0 } }],
+    retryCalls: [],
+    wakes: [90_000],
+  },
+  {
+    name: "a changed requirement floor alone is not progress",
+    steps: [
+      {
+        kind: "progress",
+        proof: loadedDocumentProof([
+          { artifactId: "doc-a", position: 5, required: 10 },
+        ]),
+      },
+      { kind: "advance", ms: 60_000 },
+      {
+        kind: "progress",
+        proof: loadedDocumentProof([
+          { artifactId: "doc-a", position: 5, required: 12 },
+        ]),
+      },
+      { kind: "advance", ms: 29_999 },
+      {
+        kind: "checkpoint",
+        value: {
+          at: 89_999,
+          verdicts: 0,
+          wakes: 0,
+          attempts: 0,
+          holdsRedial: false,
+        },
+      },
+      { kind: "advance", ms: 1 },
+      { kind: "await-wake", count: 1 },
+    ],
+    verdicts: [{ at: 90_000, retry: { attempt: 1, delayMs: 0 } }],
+    retryCalls: [],
+    wakes: [90_000],
+  },
+  {
+    name: "a null position cannot make progress toward a requirement",
+    steps: [
+      {
+        kind: "progress",
+        proof: loadedDocumentProof([
+          { artifactId: "doc-a", position: null, required: 10 },
+        ]),
+      },
+      { kind: "advance", ms: 60_000 },
+      {
+        kind: "progress",
+        proof: loadedDocumentProof([
+          { artifactId: "doc-a", position: null, required: 10 },
+        ]),
+      },
+      { kind: "advance", ms: 29_999 },
+      {
+        kind: "checkpoint",
+        value: {
+          at: 89_999,
+          verdicts: 0,
+          wakes: 0,
+          attempts: 0,
+          holdsRedial: false,
+        },
+      },
+      { kind: "advance", ms: 1 },
+      { kind: "await-wake", count: 1 },
+    ],
+    verdicts: [{ at: 90_000, retry: { attempt: 1, delayMs: 0 } }],
+    retryCalls: [],
+    wakes: [90_000],
+  },
+  {
+    name: "position changes on a read-only document do not make progress",
+    steps: [
+      {
+        kind: "progress",
+        proof: loadedDocumentProof([
+          { artifactId: "doc-a", position: 5, required: null },
+        ]),
+      },
+      { kind: "advance", ms: 60_000 },
+      {
+        kind: "progress",
+        proof: loadedDocumentProof([
+          { artifactId: "doc-a", position: 7, required: null },
+        ]),
+      },
+      { kind: "advance", ms: 29_999 },
+      {
+        kind: "checkpoint",
+        value: {
+          at: 89_999,
+          verdicts: 0,
+          wakes: 0,
+          attempts: 0,
+          holdsRedial: false,
+        },
+      },
+      { kind: "advance", ms: 1 },
+      { kind: "await-wake", count: 1 },
+    ],
+    verdicts: [{ at: 90_000, retry: { attempt: 1, delayMs: 0 } }],
+    retryCalls: [],
+    wakes: [90_000],
   },
   {
     name: "a verdict waits for eligibility then settles without moving its bound",

@@ -493,10 +493,8 @@ interface PoolRetry {
 }
 
 interface AutomaticReturn {
-  /** The pool session being left; replaced when the pool handle is. */
-  outgoing: OpenEpicStoreHandle;
   readonly targetHostId: string;
-  poolAway: ReturnPoolAway;
+  readonly poolAway: ReturnPoolAway;
   /** Owns the ladder, the deadlines and the progress watermark. */
   readonly watchdog: ReturnWatchdog;
 }
@@ -2053,6 +2051,7 @@ function createEpicSessionController(): EpicSessionController {
     entry.session = null;
     entry.published = null;
     entry.demandHeld = false;
+    clearAutomaticReturn(entry);
     cancelMetadataHold(entry);
     // At once, not at the next publish: the handle is no longer this entry's.
     detachWriteThroughs(entry);
@@ -2076,6 +2075,21 @@ function createEpicSessionController(): EpicSessionController {
     hostId: string,
   ): void {
     if (hostId !== POOL_HOST_ID) entry.originalHostId ??= hostId;
+  }
+
+  function setMountedSession(
+    entry: ControllerEntry,
+    session: MountedSessionState,
+  ): void {
+    const previous = entry.session;
+    entry.session = session;
+    const automatic = entry.automaticReturn;
+    if (automatic === null) return;
+    // A new pool has its own delivery history. Only installing a computer
+    // ends the target's retry ladder, whoever requested the move.
+    if (session.hostId !== POOL_HOST_ID) clearAutomaticReturn(entry);
+    else if (previous?.handle !== session.handle)
+      disposeReturnPoolAway(automatic.poolAway);
   }
 
   function watchSessionReplacement(
@@ -2310,7 +2324,7 @@ function createEpicSessionController(): EpicSessionController {
         inputs.ownerIdentityKeyHostId,
       ),
     };
-    entry.session = nextSession;
+    setMountedSession(entry, nextSession);
     watchSessionReplacement(entry, nextSession);
     // The recovery affordance ("Open on original host") must name a host
     // this session actually served - for a warm adoption, the handle's
@@ -2651,19 +2665,9 @@ function createEpicSessionController(): EpicSessionController {
   ): AutomaticReturn | null {
     if (!isLocalAutomaticPoolReturn(entry, current, targetHostId)) return null;
     const existing = entry.automaticReturn;
-    if (existing?.targetHostId === targetHostId) {
-      // The record belongs to the task and its candidate computer, not to a
-      // pool handle: a replaced pool keeps the ladder and the deadlines.
-      if (existing.outgoing !== current.handle) {
-        disposeReturnPoolAway(existing.poolAway);
-        existing.outgoing = current.handle;
-        existing.poolAway = createReturnPoolAway();
-      }
-      return existing;
-    }
+    if (existing?.targetHostId === targetHostId) return existing;
     clearAutomaticReturn(entry);
     const next: AutomaticReturn = {
-      outgoing: current.handle,
       targetHostId,
       poolAway: createReturnPoolAway(),
       watchdog: createReturnWatchdog({
@@ -2673,7 +2677,13 @@ function createEpicSessionController(): EpicSessionController {
           clearTimer: (timer) => window.clearTimeout(timer),
         },
         wake: () => {
-          if (entry.automaticReturn === next) bumpRetry(entry);
+          // The delay may have expired while a replacement pool is opening.
+          // Selecting this computer again will start the next attempt itself.
+          if (
+            entry.automaticReturn === next &&
+            readTargetHostId(entry) === targetHostId
+          )
+            bumpRetry(entry);
         },
       }),
     };
@@ -2681,7 +2691,7 @@ function createEpicSessionController(): EpicSessionController {
     return next;
   }
 
-  /** A pending redial delay keeps a serving pool; no candidate is built yet. */
+  /** A pending redial delay survives a change of pool authority. */
   function holdsRedialOnPool(
     entry: ControllerEntry,
     automatic: AutomaticReturn | null,
@@ -2690,11 +2700,12 @@ function createEpicSessionController(): EpicSessionController {
     if (
       automatic === null ||
       current === null ||
-      !automatic.watchdog.holdsRedial() ||
-      !poolSessionServes(current)
+      !automatic.watchdog.holdsRedial()
     )
       return false;
-    present(entry, "ready", POOL_HOST_ID);
+    if (poolSessionServes(current)) present(entry, "ready", POOL_HOST_ID);
+    else if (entry.presentation.kind === "ready")
+      present(entry, "establishing", automatic.targetHostId);
     return true;
   }
 
@@ -2739,12 +2750,8 @@ function createEpicSessionController(): EpicSessionController {
     };
     run.hasPendingSuccessor = ownsRestart;
     function retryFailedConstruction(): void {
-      if (
-        automatic !== null &&
-        current !== null &&
-        poolSessionServes(current)
-      ) {
-        present(entry, "ready", POOL_HOST_ID);
+      if (automatic !== null && current !== null) {
+        if (poolSessionServes(current)) present(entry, "ready", POOL_HOST_ID);
         logAutomaticRetry(entry, "construction", automatic.watchdog.retry());
       } else retryConstruction();
     }
@@ -2856,10 +2863,6 @@ function createEpicSessionController(): EpicSessionController {
     function readReturnProof(): ReturnProof {
       const state = nextHandle.store.getState();
       const documents = returnWait?.inspect().documents ?? [];
-      const behindPositions = new Map<string, number>();
-      for (const document of documents)
-        if (document.behind && document.position !== null)
-          behindPositions.set(document.artifactId, document.position);
       return {
         snapshot: state.snapshotLoaded,
         transportOpen: state.hostTransportStatus === "open",
@@ -2867,19 +2870,18 @@ function createEpicSessionController(): EpicSessionController {
         served: documents
           .filter((document) => document.served)
           .map((document) => document.artifactId),
-        behindPositions,
-        caughtUp: documents
-          .filter((document) => document.served && !document.behind)
-          .map((document) => document.artifactId),
+        documents,
       };
     }
 
     function observeAutomaticReturn(): void {
-      if (automatic === null || returnWait === null || run.cancelled) return;
+      if (automatic === null || returnWait === null || run.cancelled || settled)
+        return;
       // The stall verdict is the watchdog's, decided from the candidate's own
       // proof; the blocker below only says what the log line reports.
       automatic.watchdog.observe();
-      if (settled) return;
+      // A held verdict can retire this candidate synchronously.
+      if (returnEnded) return;
       const state = nextHandle.store.getState();
       const inspection = returnWait.inspect();
       if (leavesChainBodyBehind()) returnBlocker = "too-old";
@@ -2964,6 +2966,8 @@ function createEpicSessionController(): EpicSessionController {
      * that never loads is tried on the widening ladder.
      */
     function releaseCandidateToPool(): void {
+      detachWatchdog?.();
+      detachWatchdog = null;
       settled = true;
       lostReturn = true;
       disposeRepointCandidate();
@@ -2981,9 +2985,8 @@ function createEpicSessionController(): EpicSessionController {
     }
 
     function canJudgeReturn(): boolean {
-      return (
-        !run.cancelled && !settled && staysOnPool() && !leavesChainBodyBehind()
-      );
+      // Retiring a stalled candidate is safe even if the pool is fenced.
+      return !run.cancelled && !settled && !leavesChainBodyBehind();
     }
 
     function discardStalledCandidate(retry: ReturnRetry): void {
@@ -3109,7 +3112,7 @@ function createEpicSessionController(): EpicSessionController {
           ownerIdentityKeyHostId,
         ),
       };
-      entry.session = nextSession;
+      setMountedSession(entry, nextSession);
       entry.published = winner;
       winner.refreshDisplayedWriterAuthority?.();
       current?.handle.refreshDisplayedWriterAuthority?.();
@@ -3506,7 +3509,7 @@ function createEpicSessionController(): EpicSessionController {
           ownerIdentityKeyHostId,
         ),
       };
-      entry.session = nextSession;
+      setMountedSession(entry, nextSession);
       entry.published = nextHandle;
       nextHandle.refreshDisplayedWriterAuthority?.();
       outgoing?.handle.refreshDisplayedWriterAuthority?.();
@@ -3569,7 +3572,6 @@ function createEpicSessionController(): EpicSessionController {
       if (installed) {
         returnWait?.moved();
         finishReturnLog("moved");
-        clearAutomaticReturn(entry);
         carry?.start();
       } else carry?.cancel();
       return installed;
@@ -3785,6 +3787,8 @@ function createEpicSessionController(): EpicSessionController {
     // An explicit request replaces the seed and stops being one.
     entry.seededCreateHost = false;
     entry.requestedHostId = originalHostId;
+    // An explicit takeover ends the automatic return and its pending wake.
+    clearAutomaticReturn(entry);
     entry.suspended = false;
     bumpRetry(entry);
   }

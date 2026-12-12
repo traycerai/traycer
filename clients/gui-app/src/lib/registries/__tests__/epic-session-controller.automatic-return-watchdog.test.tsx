@@ -277,6 +277,98 @@ describe("bounded automatic return retries", () => {
     expect(rig.servingHostId()).toBe(POOL_HOST_ID);
   });
 
+  it("gives a replacement candidate its own snapshot deadline after a same-target flap", async () => {
+    vi.useFakeTimers();
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-replacement-snapshot-window",
+      1,
+    );
+    const artifactId = rig.documents[0].artifactId;
+    const first = await rig.beginReturnAndWait({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    expect(first.session.statusClosed).toBe(false);
+    rig.insert(artifactId, " w01");
+    await rig.waitForPoolUpdates(artifactId, 1);
+    expect(rig.poolTakes(artifactId)).toBe(1);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+
+    await advance(5_000);
+    rig.computerGoesAway();
+    rig.republishSelection();
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    rig.computerComesBack();
+    expect(rig.spy.sessions).toHaveLength(4);
+    const replacement = rig.candidateAt(3);
+    expect(replacement.session.statusClosed).toBe(false);
+
+    await advance(14_999);
+    expect(rig.spy.sessions).toHaveLength(4);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    await advance(1);
+    expect(rig.spy.sessions).toHaveLength(5);
+    expect(replacement.session.statusClosed).toBe(true);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+  });
+
+  it("preserves a delayed redial through a fenced pool selection flap", async () => {
+    vi.useFakeTimers();
+    const info = vi.spyOn(appLogger, "info");
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-fenced-pool-keeps-redial",
+      1,
+    );
+    const first = await rig.triggerReturn({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    await act(async () => {
+      transitionCandidate(first, "reconnecting");
+      transitionCandidate(first, "open");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(rig.spy.sessions).toHaveLength(4);
+    const second = rig.candidateAt(3);
+    await act(async () => {
+      transitionCandidate(second, "reconnecting");
+      transitionCandidate(second, "open");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(rig.spy.sessions).toHaveLength(4);
+
+    await rig.fencePoolAndWait();
+    expect(rig.presentation().kind).not.toBe("ready");
+    const { records } = fakeDurableStreamTransports();
+    const openedHosts = () => records.map(({ hostId }) => hostId);
+    const beforeFlap = [COMPUTER, POOL_HOST_ID, COMPUTER, COMPUTER];
+    expect(openedHosts()).toEqual(beforeFlap);
+    expect(info).toHaveBeenCalledWith(
+      "[epic-return] retrying",
+      expect.objectContaining({ attempt: 2, delayMs: 5_000 }),
+    );
+
+    rig.computerGoesAway();
+    rig.republishSelection();
+    const withPoolReplacement = [...beforeFlap, POOL_HOST_ID];
+    expect(openedHosts()).toEqual(withPoolReplacement);
+    const replacementPool = await rig.poolReplacesAndWait(4);
+    expect(replacementPool).not.toBe(rig.poolHandle);
+    expect(replacementPool.hostId).toBe(POOL_HOST_ID);
+
+    rig.computerComesBack();
+    await advance(4_999);
+    expect(openedHosts()).toEqual(withPoolReplacement);
+    expect(rig.registry.peek(rig.epicId)).toBe(replacementPool);
+    await advance(1);
+    expect(openedHosts()).toEqual([...withPoolReplacement, COMPUTER]);
+    expect(info).toHaveBeenCalledWith(
+      "[epic-return] started",
+      expect.objectContaining({ attempt: 3 }),
+    );
+    expect(rig.registry.peek(rig.epicId)).toBe(replacementPool);
+  });
+
   it("retries a candidate that never publishes a snapshot after 15 seconds", async () => {
     vi.useFakeTimers();
     const info = vi.spyOn(appLogger, "info");

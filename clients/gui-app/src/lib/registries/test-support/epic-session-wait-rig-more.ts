@@ -9,6 +9,7 @@ import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/art
 import {
   documentParagraphs,
   openWaitRigWithLocalHostClient,
+  openWaitRigWithTwoLocalHostClients,
   occurrences,
   openWaitRig,
   WAIT_RIG_BASE_TEXT,
@@ -116,20 +117,31 @@ export const openPositionedWait = (
 export const openAllOnPool = (name: string, documentCount: number) =>
   openPositionedWait(name, documentCount, 0);
 
+const localPoolOptions = (name: string, documentCount: number) => ({
+  name,
+  documentCount,
+  openDocumentCount: documentCount,
+  newOnPoolCount: 0,
+  deletedOnComputerCount: 0,
+  withUnchangedParagraph: false,
+  statesPositions: { pool: true, computer: true },
+  withoutPositionCount: 0,
+});
+
 export const openAllOnPoolWithLocalHostClient = (
   name: string,
   documentCount: number,
+) => openWaitRigWithLocalHostClient(localPoolOptions(name, documentCount));
+
+export const openAllOnPoolWithTwoLocalHostClients = (
+  name: string,
+  documentCount: number,
+  additionalHostId: string,
 ) =>
-  openWaitRigWithLocalHostClient({
-    name,
-    documentCount,
-    openDocumentCount: documentCount,
-    newOnPoolCount: 0,
-    deletedOnComputerCount: 0,
-    withUnchangedParagraph: false,
-    statesPositions: { pool: true, computer: true },
-    withoutPositionCount: 0,
-  });
+  openWaitRigWithTwoLocalHostClients(
+    localPoolOptions(name, documentCount),
+    additionalHostId,
+  );
 
 /** The first batch of every document: one insertion, taken, not answered. */
 export async function sendFirstBatch(

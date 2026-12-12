@@ -38,11 +38,13 @@ import { assertTestFixture } from "@/lib/registries/test-support/epic-session-po
 import {
   expectTypedWordsOnce,
   openAllOnPoolWithLocalHostClient,
+  openAllOnPoolWithTwoLocalHostClients,
   setTaskLanes,
 } from "@/lib/registries/test-support/epic-session-wait-rig-more";
 import { appLogger, type AppLogValue } from "@/lib/logger";
 import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 const advance = (ms: number) =>
   act(async () => {
@@ -89,6 +91,71 @@ async function startAutomaticReturn(name: string): Promise<WaitRig> {
 
 describe("automatic return safety and progress", () => {
   useWaitRigHooks();
+
+  it("retries the selected silent computer on a fenced pool without presenting it writable", async () => {
+    vi.useFakeTimers();
+    const rig = await startAutomaticReturn("return-fenced-silent-candidate");
+    expect(useSelectionAuthorityStore.getState().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "host-a",
+    });
+    await rig.fencePoolAndWait();
+    expect(rig.presentation().kind).not.toBe("ready");
+    const commandId = await rig.poolHandle.store
+      .getState()
+      .enqueueWriteCommand({
+        kind: "update-epic-title",
+        title: "write on a fenced pool",
+        updatedAt: 9000,
+      });
+    expect(commandId).toBeNull();
+
+    const { records } = fakeDurableStreamTransports();
+    const beforeDeadline = records.length;
+    const silent = rig.spy.sessions.at(-1);
+    assertTestFixture(silent, "expected a live candidate on the fenced pool");
+    await advance(14_999);
+    expect(records).toHaveLength(beforeDeadline);
+    expect(silent.statusClosed).toBe(false);
+    await advance(1);
+    expect(silent.statusClosed).toBe(true);
+    expect(records.slice(beforeDeadline).map(({ hostId }) => hostId)).toEqual([
+      "host-a",
+    ]);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+    expect(rig.presentation().kind).not.toBe("ready");
+  });
+
+  it("keeps an explicit home takeover through a pending automatic retry wake", async () => {
+    vi.useFakeTimers();
+    const info = vi.spyOn(appLogger, "info");
+    const rig = await startAutomaticReturn(
+      "return-explicit-takeover-pending-wake",
+    );
+    const artifactId = rig.documents[0].artifactId;
+
+    await advance(15_000);
+    expect(rig.spy.sessions).toHaveLength(4);
+    await advance(15_000);
+    expect(info).toHaveBeenCalledWith(
+      "[epic-return] retrying",
+      expect.objectContaining({ delayMs: 5_000 }),
+    );
+    expect(rig.candidateAt(3).session.statusClosed).toBe(true);
+
+    const manual = await rig.beginReturnAndWait({
+      sessionIndex: 4,
+      explicit: true,
+    });
+    // Keep the manual return pending through the automatic wake. A completed
+    // install would itself retire the old watchdog.
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    await advance(5_000);
+    expect(rig.spy.sessions).toHaveLength(5);
+    expect(manual.session.statusClosed).toBe(false);
+    await rig.computerSeedsAndWait(manual, artifactId);
+    expect(rig.servingHostId()).toBe("host-a");
+  });
 
   it("retries a loaded candidate that stops serving an open document and keeps the pool writable", async () => {
     vi.useFakeTimers();
@@ -271,23 +338,43 @@ describe("automatic return safety and progress", () => {
     expect(rig.shown(artifactId)).toEqual([`${WAIT_RIG_BASE_TEXT} w01`]);
   });
 
-  it("cancels the delayed retry when the target changes away", async () => {
+  it("does not let a delayed retry touch a different selected computer", async () => {
     vi.useFakeTimers();
-    const rig = await startAutomaticReturn("return-target-changes");
+    const info = vi.spyOn(appLogger, "info");
+    const rig = await openAllOnPoolWithTwoLocalHostClients(
+      "return-target-changes-to-another-computer",
+      1,
+      "host-b",
+    );
+    const { records } = fakeDurableStreamTransports();
+    await rig.triggerReturn({ sessionIndex: 2, explicit: false });
 
     await advance(15_000);
     expect(rig.spy.sessions).toHaveLength(4);
-    await advance(14_999);
+    await advance(15_000);
     expect(rig.spy.sessions).toHaveLength(4);
-    await advance(1);
-    await advance(0);
-    expect(rig.spy.sessions).toHaveLength(4);
+    const secondCandidate = rig.candidateAt(3);
+    expect(secondCandidate.session.statusClosed).toBe(true);
+    expect(info).toHaveBeenCalledWith(
+      "[epic-return] retrying",
+      expect.objectContaining({ delayMs: 5_000 }),
+    );
 
+    const beforeSwitch = records.length;
+    const hostBCandidateReady = rig.spy.waitForSession(4);
     rig.computerGoesAway();
     rig.republishSelection();
-    await advance(5_001);
+    rig.selectComputer("host-b");
+    const hostBCandidate = await hostBCandidateReady;
+    expect(hostBCandidate.statusClosed).toBe(false);
+    expect(rig.spy.sessions).toHaveLength(5);
+    expect(records.slice(beforeSwitch).map(({ hostId }) => hostId)).toEqual([
+      "host-b",
+    ]);
 
-    expect(rig.spy.sessions).toHaveLength(4);
+    await advance(5_000);
+    expect(rig.spy.sessions).toHaveLength(5);
+    expect(hostBCandidate.statusClosed).toBe(false);
     expect(rig.servingHostId()).toBe(POOL_HOST_ID);
   });
 
