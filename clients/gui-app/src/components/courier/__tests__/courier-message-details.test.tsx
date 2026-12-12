@@ -61,6 +61,7 @@ const SCOPE: CourierChatScope = {
   hostId: "host-1",
   botChatId: "bot-1",
   botName: "Release helper",
+  botTitle: "Release helper",
   canCreateThread: false,
 };
 

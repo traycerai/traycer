@@ -124,9 +124,12 @@ import type {
   ChatMessageUserActions,
 } from "./chat-message";
 import { ChatMessageTimestamp } from "./chat-message-timestamp";
+import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
 import {
-  isUnstoredLocalSend,
+  userRowStatus,
   userRowStatusLabel,
+  useStatusWaitingFor,
+  type UserRowStatus,
 } from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
@@ -310,7 +313,7 @@ export function UserMessageBody({
           agentMessage={message.agentMessage}
           agentSenderInfo={message.agentSenderInfo}
           sentAt={message.sentAt ?? message.createdAt}
-          status={userRowStatusLabel(message, actions)}
+          status={userRowStatusLabel(message, actions, null)}
         />
       </>
     );
@@ -345,7 +348,7 @@ function RequestAnswerBubble(props: {
           <UserMessageStamp
             messageId={props.messageId}
             status={null}
-            sending={false}
+            statusLabel={null}
           >
             {recorded === null ? (
               <p className="m-0 text-ui-xs text-muted-foreground">
@@ -748,13 +751,15 @@ function UserMessageDisplayView({
   const [expanded, setExpanded] = useState(false);
   const courierSkin = useCourierSkin();
   const quoteColor = useCourierBubbleQuoteColor();
+  const waitingFor = useStatusWaitingFor();
 
   // The room a bot's conversation keeps for the corner is part of the text's
   // height, and its coming or going changes no box the observer sees once the
   // text is clamped: measured again whenever it can change, with the setting
   // or, while times are hidden, as the status goes.
   const timesShown = useTimestampsShown();
-  const waiting = userRowStatusLabel(message, actions) !== null;
+  const status = userRowStatus(message, actions);
+  const waiting = status !== null;
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -808,9 +813,9 @@ function UserMessageDisplayView({
   const resolveImageBytes = useSentImageBytesResolver();
   const [imageBytes] = useState(createSentImageBytes);
   useSentMessageSelection(contentRef, resolveImageBytes, imageBytes);
-  // The host has not accepted the message yet: drawn fainter in a bot's
-  // conversation, and it offers only to copy its text.
-  const sending = isUnstoredLocalSend(message);
+  // The host has stored no message for it yet: in a bot's conversation it
+  // offers only to copy its text.
+  const unstored = isUnstoredLocalSend(message);
 
   return (
     <div
@@ -839,8 +844,8 @@ function UserMessageDisplayView({
         <UserMessageBubble>
           <UserMessageStamp
             messageId={message.id}
-            status={userRowStatusLabel(message, actions)}
-            sending={sending}
+            status={status}
+            statusLabel={userRowStatusLabel(message, actions, waitingFor)}
           >
             <UserMessageAttachmentGallery
               attachments={message.attachments}
@@ -894,7 +899,7 @@ function UserMessageDisplayView({
       <UserMessageCourierLine
         messageId={message.id}
         at={message.sentAt ?? message.createdAt}
-        sending={sending}
+        unstored={unstored}
         steered={message.steerBadge?.status === "steered"}
         copyText={copyText}
         structuredContent={message.structuredContent}
@@ -955,14 +960,15 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
  * In a bot's conversation, the bubble's content with its time in the corner,
  * or, until the model has the message, its one status in the time's place, as
  * the transcript's sender line has it; the content alone anywhere else. Until
- * the host accepts the message its content is drawn fainter there, and the
+ * the host has the message its content is drawn fainter there, and the
  * status, which is what the person reads then, is not.
  */
 function UserMessageStamp(props: {
   readonly messageId: string;
   /** Its one status until the model has it, or `null` once it is a message. */
-  readonly status: string | null;
-  readonly sending: boolean;
+  readonly status: UserRowStatus | null;
+  /** What that status reads, `null` with it. */
+  readonly statusLabel: string | null;
   readonly children: ReactNode;
 }): ReactNode {
   const courierSkin = useCourierSkin();
@@ -971,19 +977,28 @@ function UserMessageStamp(props: {
   return (
     <CourierStampedBubble
       side="person"
-      mark={userMessageMark(props.status, time ?? null)}
-      faded={props.sending}
+      mark={userMessageMark(props.status, props.statusLabel, time ?? null)}
+      faded={props.status === "sending"}
     >
       {props.children}
     </CourierStampedBubble>
   );
 }
 
+/**
+ * The corner's mark: a status under way trails off in the clock's room; a
+ * message waiting for the bot is sent, and says for whom in room of its own.
+ */
 function userMessageMark(
-  status: string | null,
+  status: UserRowStatus | null,
+  label: string | null,
   time: CourierBubbleTime | null,
 ): CourierBubbleMark | null {
-  if (status !== null) return { kind: "status", label: `${status}…` };
+  if (status !== null && label !== null) {
+    return status === "waiting"
+      ? { kind: "waiting", label }
+      : { kind: "status", label: `${label}…` };
+  }
   return time === null ? null : { kind: "time", time };
 }
 
@@ -991,7 +1006,8 @@ function userMessageMark(
 interface UserMessageCourierInput {
   readonly messageId: string;
   readonly at: number;
-  readonly sending: boolean;
+  /** The host has stored no message for it yet: it offers only copying. */
+  readonly unstored: boolean;
   /** Whether it was steered into the bot's running turn. */
   readonly steered: boolean;
   readonly copyText: string;
@@ -1005,8 +1021,8 @@ interface UserMessageCourierInput {
  * from it, then the line with the same actions a bot's bubble has, the last of
  * which copies the message's text, and Edit where the message offers it.
  * Deleting a message stays in the Detailed view, so a delete waiting there for
- * its confirm shows no Edit here, and one the host has not accepted yet offers
- * only to copy its text.
+ * its confirm shows no Edit here, and one the host has stored no message for
+ * yet offers only to copy its text.
  */
 function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
   const courierSkin = useCourierSkin();
@@ -1051,7 +1067,7 @@ function userMessageCourierLineActions(
   more: ReadonlyArray<CourierBubbleMoreEntry>,
 ): ReactNode {
   if (scope === null) return null;
-  if (props.sending) {
+  if (props.unstored) {
     return more.length > 0 ? <CourierBubbleMore entries={more} /> : null;
   }
   const actions = (

@@ -293,6 +293,7 @@ import {
   mergeWorktreeIntentsForDisplay,
   projectQueueWithPendingCancellations,
   seededWorktreeIntentForDisplay,
+  unansweredActionIds,
   unconfirmedSendActionIdsOf,
   withdrawnMessageDeliveryId,
   type ChatSessionState,
@@ -3821,6 +3822,7 @@ function useChatTileSessionViewModel(
       pendingBackgroundSessionStop: s.pendingBackgroundSessionStop,
       restore: s.restore,
       pendingActions: s.pendingActions,
+      hashOnlyRecoveries: s.hashOnlyRecoveries,
       unconfirmedSendActionIds: s.unconfirmedSendActionIds,
       acceptedActions: s.acceptedActions,
       pendingUserMessages: s.pendingUserMessages,
@@ -3885,6 +3887,10 @@ function useChatTileSessionViewModel(
   const queuedPromptIds = useMemo(
     () => queuedPromptMessageIds(state.queue.items),
     [state.queue],
+  );
+  const unansweredSendIds = useMemo(
+    () => unansweredActionIds(state.pendingActions, state.hashOnlyRecoveries),
+    [state.pendingActions, state.hashOnlyRecoveries],
   );
   const chatWorktreeStagingKeyId = useMemo(
     () =>
@@ -4197,6 +4203,7 @@ function useChatTileSessionViewModel(
       pendingTurn: state.pendingTurn,
       turnObservedAt: state.turnObservedAt,
       queuedPromptMessageIds: queuedPromptIds,
+      unansweredSendIds,
       waitingPersonSends: queueSplit.waiting,
       withdrawnMessageId: withdrawnMessageDeliveryId(state.messageDelivery),
       liveAssistantMessage: transcript.liveAssistantMessage,

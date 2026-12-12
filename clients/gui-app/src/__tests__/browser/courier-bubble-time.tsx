@@ -19,6 +19,7 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { deliveringUserMessageActionsFor } from "@/components/epic-canvas/renderers/use-chat-message-actions";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -65,8 +66,14 @@ const VIEW_TAB_ID = "bubble-time-tab";
 const INSTANCE_ID = "bubble-time-instance";
 const PARAMS = new URLSearchParams(window.location.search);
 const TIMESTAMPS_HIDDEN = PARAMS.get("timestamps") === "hidden";
-/** The last message's status until accepted: `?status=Setting up`, else Sending. */
+/**
+ * The last message's status until accepted: `Sending` (a local copy, the row's
+ * own label), `Sent` (the host has it, the bot has not taken it: the row's
+ * label too) or `Setting up`, which a row never carries as a label: the host's
+ * delivery phase `preparing` names it through the row's actions.
+ */
 const STATUS = PARAMS.get("status") ?? "Sending";
+const SETTING_UP = STATUS === "Setting up";
 
 /** Ten in the morning today, so every time reads as a clock and no date. */
 const START = new Date().setHours(10, 0, 0, 0);
@@ -160,10 +167,13 @@ const SETTLED_ROWS: ReadonlyArray<ChatMessage> = [
   ),
 ];
 
+const LAST_ROW_ID = person(6, START + 11 * MINUTE, "").id;
+
 /** The person's last message, before or after the host accepts it. */
 function lastRow(text: string, accepted: boolean): ChatMessage {
   const row = person(6, START + 11 * MINUTE, text);
-  return accepted ? row : { ...row, statusLabel: STATUS };
+  if (accepted) return row;
+  return { ...row, statusLabel: SETTING_UP ? null : STATUS };
 }
 
 function encodeBase64(bytes: Uint8Array): string {
@@ -221,6 +231,7 @@ const SCOPE: CourierChatScope = {
   hostId: HOST_ID,
   botChatId: CHAT_ID,
   botName: "A bot",
+  botTitle: "A bot",
   canCreateThread: false,
 };
 
@@ -273,7 +284,11 @@ function Transcript(): ReactNode {
                 hydrationSequence={0}
                 coldRewrittenMessageIds={new Set()}
                 backgroundItems={undefined}
-                getMessageActions={() => null}
+                getMessageActions={(message) =>
+                  SETTING_UP && !accepted && message.id === LAST_ROW_ID
+                    ? deliveringUserMessageActionsFor("preparing", false, false)
+                    : null
+                }
                 nextStepActions={null}
                 instanceId={INSTANCE_ID}
                 visible

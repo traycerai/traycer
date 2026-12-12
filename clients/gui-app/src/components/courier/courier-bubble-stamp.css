@@ -325,6 +325,10 @@
   display: inline-block;
   visibility: hidden;
   min-width: var(--courier-stamp-min, 0);
+  max-width: 100%;
+  /* Not `hidden`: an inline-block that is a scroll container sits on its
+     bottom edge, which would move every bubble's last line. */
+  overflow: clip;
   padding-inline-start: 0.5rem;
   font-size: var(--text-ui-xs);
   line-height: 1;
@@ -334,9 +338,15 @@
   user-select: none;
 }
 
+/*
+ * A label wider than the bubble (a waiting message naming a long bot) ends in
+ * an ellipsis inside it: the copy above is capped at the line, and the label
+ * at the bubble.
+ */
 [data-courier-bubble-stamp] {
   display: flex;
   justify-content: flex-end;
+  max-width: 100%;
   margin-top: 0.25rem;
   line-height: 1;
   white-space: nowrap;

@@ -16,6 +16,7 @@ import type {
   ChatMessageDeliveryPhase,
   ChatMessageUserActions,
 } from "@/components/chat/chat-message";
+import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   buildAbForkWorkspaceSeed,
@@ -165,8 +166,9 @@ const PREPARING_WAIT_SHOWN_ACTIONS = deliveringUserMessageActions(null);
 
 /**
  * The actions of a row the host has accepted and not started. `pending` always
- * reads "Sending": the model does not have the prompt yet, and nothing else on
- * screen says so.
+ * shows its status - "Sent · waiting for" the bot in a bot's conversation,
+ * "Sending" elsewhere (`userRowStatusLabel`): the model does not have the
+ * prompt yet, and nothing else on screen says so.
  *
  * `preparing` reads "Setting up" only when nothing else on screen shows the
  * wait, and a status here would repeat it. Two things can: the setup card,
@@ -1203,7 +1205,7 @@ export function useChatMessageActions(
           interviewDeliveryRetry,
         };
       }
-      if (message.statusLabel === "Sending")
+      if (isUnstoredLocalSend(message))
         return DELIVERING_USER_MESSAGE_ACTIONS.pending;
       const persistentMessageId = editablePersistentMessageId(message);
       if (persistentMessageId === null) return null;
