@@ -1022,6 +1022,13 @@ final class PushBindingStoreTests: XCTestCase {
 
     // MARK: Installation key selection and pin
 
+    func testBootCreatesExactlyOneInstallationKeyWhenNoneIsListed() throws {
+        let fixture = try openRegisterFixture(suffix: "boot-creates-key")
+
+        XCTAssertEqual(fixture.environment.keys.createCount, 1)
+        XCTAssertEqual(fixture.environment.keys.count(installationId: try installationId(fixture)), 1)
+    }
+
     func testSelectionPrefersTheEnrolledHashThenTheLowestHashInAnyOrder() throws {
         let keys = try (0..<3).map { _ in try makeSoftwareKey() }
             .sorted { try keyHash(of: $0).lexicographicallyPrecedes(try keyHash(of: $1)) }
@@ -1053,11 +1060,9 @@ final class PushBindingStoreTests: XCTestCase {
 
     func testRegisterAndJournaledRemoveAreSignedByTheSameKeyAndVerifyUnderTheAdvertisedKey() throws {
         let fixture = try openRegisterFixture(suffix: "same-key")
-        let installationId = try installationId(fixture)
-        let keys = try (0..<2).map { _ in try makeSoftwareKey() }
-            .sorted { try keyHash(of: $0).lexicographicallyPrecedes(try keyHash(of: $1)) }
-        // Listed highest first: the choice must not follow the listing.
-        keys.reversed().forEach { fixture.environment.keys.add($0, installationId: installationId) }
+        let pair = try sortedKeyPair()
+        // Exactly these two, highest first: the choice must not follow the listing.
+        let baseline = try setCandidates([pair.higher, pair.lower], fixture)
         let held = try holdRegister(fixture)
         fixture.environment.transport.failForeground(at: held.index)
         wait(for: [held.completion], timeout: 3)
@@ -1069,12 +1074,12 @@ final class PushBindingStoreTests: XCTestCase {
 
         let registerBinding = try binding(of: held.request)
         let removeBinding = try binding(of: remove.request)
-        let expected = try spkiDER(of: keys[0]).base64EncodedString()
+        let expected = try spkiDER(of: pair.lower).base64EncodedString()
         XCTAssertEqual(registerBinding["publicKey"] as? String, expected)
         XCTAssertEqual(removeBinding["publicKey"] as? String, expected)
         XCTAssertTrue(try signatureVerifies(registerBinding))
         XCTAssertTrue(try signatureVerifies(removeBinding))
-        XCTAssertEqual(fixture.environment.keys.createCount, 0)
+        XCTAssertEqual(fixture.environment.keys.createCount, baseline)
     }
 
     func testJournaledRemoveIsSignedAgainNowNotWithTheSignatureStoredAtTheClose() throws {
@@ -1129,15 +1134,15 @@ final class PushBindingStoreTests: XCTestCase {
     func testConfirmPinsTheKeyThatSignedTheConfirmingRequestAndTheRemoveKeepsUsingIt() throws {
         let fixture = try openRegisterFixture(suffix: "pin-signer")
         let installationId = try installationId(fixture)
-        let first = try makeSoftwareKey()
-        fixture.environment.keys.add(first, installationId: installationId)
+        let pair = try sortedKeyPair()
+        let first = pair.higher
+        let baseline = try setCandidates([first], fixture)
         let held = try holdRegister(fixture)
+        let heldBinding = try binding(of: held.request)
+        XCTAssertEqual(heldBinding["publicKey"] as? String, try spkiDER(of: first).base64EncodedString())
+        XCTAssertTrue(try signatureVerifies(heldBinding))
         // A key that sorts lower appears before the answer arrives.
-        var lower = try makeSoftwareKey()
-        while !(try keyHash(of: lower).lexicographicallyPrecedes(try keyHash(of: first))) {
-            lower = try makeSoftwareKey()
-        }
-        fixture.environment.keys.add(lower, installationId: installationId)
+        fixture.environment.keys.add(pair.lower, installationId: installationId)
 
         try settle(held, fixture, body: answer(
             outcome: "applied", incarnation: fixture.incarnation, secretHash: held.secretHash,
@@ -1161,6 +1166,7 @@ final class PushBindingStoreTests: XCTestCase {
         XCTAssertEqual(try fixture.environment.credentials.readInstallation(account: pinAccount), pin)
         XCTAssertEqual(fixture.environment.credentials.addedAccounts.filter { $0 == pinAccount }.count, 1)
         XCTAssertFalse(fixture.environment.credentials.updatedAccounts.contains(pinAccount))
+        XCTAssertEqual(fixture.environment.keys.createCount, baseline)
     }
 
     func testRefusedRegisterAnswersNeverWriteThePin() throws {
@@ -1182,35 +1188,40 @@ final class PushBindingStoreTests: XCTestCase {
 
     func testNoPinSelectsTheLowestHashAndTheFirstConfirmWritesIt() throws {
         let fixture = try openRegisterFixture(suffix: "pin-absent")
-        let installationId = try installationId(fixture)
-        let keys = try (0..<2).map { _ in try makeSoftwareKey() }
-            .sorted { try keyHash(of: $0).lexicographicallyPrecedes(try keyHash(of: $1)) }
-        keys.reversed().forEach { fixture.environment.keys.add($0, installationId: installationId) }
+        let pair = try sortedKeyPair()
+        try setCandidates([pair.higher, pair.lower], fixture)
         let pinAccount = try keyPinAccount(fixture)
         XCTAssertNil(try fixture.environment.credentials.readInstallation(account: pinAccount))
         let held = try holdRegister(fixture)
 
         XCTAssertEqual(
-            try binding(of: held.request)["publicKey"] as? String, try spkiDER(of: keys[0]).base64EncodedString())
+            try binding(of: held.request)["publicKey"] as? String, try spkiDER(of: pair.lower).base64EncodedString())
         try settle(held, fixture, body: answer(
             outcome: "applied", incarnation: fixture.incarnation, secretHash: held.secretHash,
             prefRevision: try registrationPrefRevision(held.request),
             bindingRevision: try registrationBindingRevision(held.request)))
 
         XCTAssertEqual(
-            try fixture.environment.credentials.readInstallation(account: pinAccount), try keyHash(of: keys[0]))
+            try fixture.environment.credentials.readInstallation(account: pinAccount), try keyHash(of: pair.lower))
     }
 
     func testPinnedKeyMissingMakesSigningUnavailableAndTheRemoveIsRetainedUntilItReturns() throws {
         let fixture = try openRegisterFixture(suffix: "pin-key-missing")
         let installationId = try installationId(fixture)
         let pinned = try makeSoftwareKey()
-        fixture.environment.keys.add(pinned, installationId: installationId)
+        // Exactly the target key: boot's own key is replaced, so it is the signer.
+        let baseline = try setCandidates([pinned], fixture)
         let held = try holdRegister(fixture)
+        let heldBinding = try binding(of: held.request)
+        XCTAssertEqual(heldBinding["publicKey"] as? String, try spkiDER(of: pinned).base64EncodedString())
+        XCTAssertTrue(try signatureVerifies(heldBinding))
         try settle(held, fixture, body: answer(
             outcome: "applied", incarnation: fixture.incarnation, secretHash: held.secretHash,
             prefRevision: try registrationPrefRevision(held.request),
             bindingRevision: try registrationBindingRevision(held.request)))
+        XCTAssertEqual(
+            try fixture.environment.credentials.readInstallation(account: try keyPinAccount(fixture)),
+            try keyHash(of: pinned))
         try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
         drain(fixture.store)
         let transport = fixture.environment.transport
@@ -1231,28 +1242,28 @@ final class PushBindingStoreTests: XCTestCase {
         XCTAssertEqual(transport.foregroundCount, foreground)
         XCTAssertEqual(transport.backgroundCount, background)
         XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
-        XCTAssertEqual(fixture.environment.keys.createCount, 0)
+        XCTAssertEqual(fixture.environment.keys.createCount, baseline)
 
         fixture.environment.keys.add(pinned, installationId: installationId)
         let resumed = try sendRemove(fixture, channel: .foreground)
-        XCTAssertEqual(
-            try binding(of: resumed.request)["publicKey"] as? String, try spkiDER(of: pinned).base64EncodedString())
+        let resumedBinding = try binding(of: resumed.request)
+        XCTAssertEqual(resumedBinding["publicKey"] as? String, try spkiDER(of: pinned).base64EncodedString())
+        XCTAssertTrue(try signatureVerifies(resumedBinding))
+        XCTAssertEqual(fixture.environment.keys.createCount, baseline)
     }
 
     func testMalformedExistingPinSelectsTheLowestHashAndIsRepairedByTheConfirmedRegister() throws {
         for (name, value) in [("short", Data(repeating: 7, count: 5)), ("long", Data(repeating: 7, count: 33)),
                               ("empty", Data())] {
             let fixture = try openRegisterFixture(suffix: "pin-malformed-\(name)")
-            let installationId = try installationId(fixture)
-            let keys = try (0..<2).map { _ in try makeSoftwareKey() }
-                .sorted { try keyHash(of: $0).lexicographicallyPrecedes(try keyHash(of: $1)) }
-            keys.reversed().forEach { fixture.environment.keys.add($0, installationId: installationId) }
+            let pair = try sortedKeyPair()
+            let baseline = try setCandidates([pair.higher, pair.lower], fixture)
             let pinAccount = try keyPinAccount(fixture)
             try fixture.environment.credentials.addInstallation(account: pinAccount, value: value)
             let held = try holdRegister(fixture)
             XCTAssertEqual(
                 try binding(of: held.request)["publicKey"] as? String,
-                try spkiDER(of: keys[0]).base64EncodedString(), name)
+                try spkiDER(of: pair.lower).base64EncodedString(), name)
             XCTAssertEqual(try fixture.environment.credentials.readInstallation(account: pinAccount), value, name)
 
             try settle(held, fixture, body: answer(
@@ -1262,8 +1273,8 @@ final class PushBindingStoreTests: XCTestCase {
 
             XCTAssertEqual(
                 try fixture.environment.credentials.readInstallation(account: pinAccount),
-                try keyHash(of: keys[0]), name)
-            XCTAssertEqual(fixture.environment.keys.createCount, 0, name)
+                try keyHash(of: pair.lower), name)
+            XCTAssertEqual(fixture.environment.keys.createCount, baseline, name)
             XCTAssertEqual(fixture.environment.credentials.updatedAccounts.filter { $0 == pinAccount }.count, 1, name)
             // Only the seed was added: the repair is an update, as SecItemAdd would refuse a duplicate.
             XCTAssertEqual(fixture.environment.credentials.addedAccounts.filter { $0 == pinAccount }.count, 1, name)
@@ -1272,8 +1283,7 @@ final class PushBindingStoreTests: XCTestCase {
 
     func testWellFormedPinMatchingNoKeyFailsTheRegisterWithoutFallbackOrOverwrite() throws {
         let fixture = try openRegisterFixture(suffix: "pin-no-match")
-        let installationId = try installationId(fixture)
-        fixture.environment.keys.add(try makeSoftwareKey(), installationId: installationId)
+        let baseline = try setCandidates([try makeSoftwareKey()], fixture)
         let pin = Data(SHA256.hash(data: Data("a deleted key".utf8)))
         let pinAccount = try keyPinAccount(fixture)
         try fixture.environment.credentials.addInstallation(account: pinAccount, value: pin)
@@ -1284,16 +1294,15 @@ final class PushBindingStoreTests: XCTestCase {
 
         guard case .failure? = failed else { return XCTFail("a pin that names no key must fail signing") }
         XCTAssertEqual(fixture.environment.transport.foregroundCount, sent)
-        XCTAssertEqual(fixture.environment.keys.createCount, 0)
+        XCTAssertEqual(fixture.environment.keys.createCount, baseline)
         XCTAssertEqual(try fixture.environment.credentials.readInstallation(account: pinAccount), pin)
         XCTAssertEqual(fixture.environment.credentials.updatedAccounts.count, updates)
     }
 
     func testDelayedConfirmationOfASecondRegisterByTheSameKeyLeavesTheWellFormedPinAlone() throws {
         let fixture = try openRegisterFixture(suffix: "pin-delayed-same")
-        let installationId = try installationId(fixture)
         let key = try makeSoftwareKey()
-        fixture.environment.keys.add(key, installationId: installationId)
+        try setCandidates([key], fixture)
         let first = try holdRegister(fixture)
         let second = try holdRegister(fixture)
         let pinAccount = try keyPinAccount(fixture)
@@ -1321,13 +1330,14 @@ final class PushBindingStoreTests: XCTestCase {
     func testDefensivelyADelayedConfirmationFromAnotherKeyNeverOverwritesTheWellFormedPin() throws {
         let fixture = try openRegisterFixture(suffix: "pin-delayed-other")
         let installationId = try installationId(fixture)
-        let firstKey = try makeSoftwareKey()
-        fixture.environment.keys.add(firstKey, installationId: installationId)
+        let pair = try sortedKeyPair()
+        let firstKey = pair.higher
+        let lower = pair.lower
+        try setCandidates([firstKey], fixture)
         let first = try holdRegister(fixture)
-        var lower = try makeSoftwareKey()
-        while !(try keyHash(of: lower).lexicographicallyPrecedes(try keyHash(of: firstKey))) {
-            lower = try makeSoftwareKey()
-        }
+        let firstBinding = try binding(of: first.request)
+        XCTAssertEqual(firstBinding["publicKey"] as? String, try spkiDER(of: firstKey).base64EncodedString())
+        XCTAssertTrue(try signatureVerifies(firstBinding))
         fixture.environment.keys.add(lower, installationId: installationId)
         let second = try holdRegister(fixture)
         XCTAssertEqual(
@@ -1393,8 +1403,7 @@ final class PushBindingStoreTests: XCTestCase {
 
     func testUnreadablePinFailsSigningWithoutFallingBackToAnotherKey() throws {
         let fixture = try openRegisterFixture(suffix: "pin-unreadable")
-        let installationId = try installationId(fixture)
-        fixture.environment.keys.add(try makeSoftwareKey(), installationId: installationId)
+        let baseline = try setCandidates([try makeSoftwareKey()], fixture)
         fixture.environment.credentials.failingReadAccounts = [try keyPinAccount(fixture)]
         let sent = fixture.environment.transport.foregroundCount
 
@@ -1402,7 +1411,7 @@ final class PushBindingStoreTests: XCTestCase {
 
         guard case .failure? = failed else { return XCTFail("an unreadable pin must fail the register") }
         XCTAssertEqual(fixture.environment.transport.foregroundCount, sent)
-        XCTAssertEqual(fixture.environment.keys.createCount, 0)
+        XCTAssertEqual(fixture.environment.keys.createCount, baseline)
     }
 
     // MARK: Register wire body and stale generation
@@ -1444,6 +1453,21 @@ final class PushBindingStoreTests: XCTestCase {
         XCTAssertTrue(value["request"] is NSNull)
         XCTAssertEqual(value["confirmed"] as? Bool, false)
         XCTAssertEqual(fixture.environment.transport.foregroundCount, sent)
+    }
+
+    /// Boot has already created one key for the installation. Replaces the
+    /// candidate set with exactly `keys` and returns the creation count to hold.
+    @discardableResult
+    private func setCandidates(_ keys: [SecKey], _ fixture: RegisterFixture) throws -> Int {
+        fixture.environment.keys.replaceAll(keys, installationId: try installationId(fixture))
+        return fixture.environment.keys.createCount
+    }
+
+    /// Two keys ordered by their SPKI hash.
+    private func sortedKeyPair() throws -> (lower: SecKey, higher: SecKey) {
+        let keys = try (0..<2).map { _ in try makeSoftwareKey() }
+            .sorted { try keyHash(of: $0).lexicographicallyPrecedes(try keyHash(of: $1)) }
+        return (keys[0], keys[1])
     }
 
     private func installationId(_ fixture: RegisterFixture) throws -> String {
@@ -2001,6 +2025,13 @@ private final class MemoryPushBindingKeys: PushBindingKeys {
         lock.lock()
         defer { lock.unlock() }
         stored[installationId, default: []].append(key)
+    }
+
+    /// Makes `keys` the exact candidate set, in the order given.
+    func replaceAll(_ keys: [SecKey], installationId: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        stored[installationId] = keys
     }
 
     func remove(_ key: SecKey, installationId: String) {
