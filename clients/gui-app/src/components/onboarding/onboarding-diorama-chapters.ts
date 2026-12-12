@@ -136,7 +136,7 @@ export const DIORAMA_CHAPTERS: readonly DioramaChapter[] = [
     id: "panels",
     label: "Panels",
     title: "Switch panels.",
-    line: "Agents, terminals, git, pull requests and files, all for this task.",
+    line: "Workers, terminals, git, pull requests and files, all for this task.",
     durationMs: 5500,
     beats: [
       { atMs: 0, ...PANEL_SPOTLIGHT, panel: "chats" },
@@ -315,7 +315,7 @@ export const PHONE_SCENES: readonly PhoneScene[] = [
   {
     id: "tabs",
     label: "Tabs",
-    caption: "Swipe between agents, terminals and browsers.",
+    caption: "Swipe between workers, terminals and browsers.",
     durationMs: 4000,
     beats: [
       { atMs: 0, surface: "task", spotlight: "tab-trigger", turn: "answered" },

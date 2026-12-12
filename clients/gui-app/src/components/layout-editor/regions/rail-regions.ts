@@ -27,7 +27,7 @@ import { alwaysAvailable } from "@/lib/settings/settings-availability";
  *
  * Everything they say identically is said once in {@link railRegionBase}, and
  * their name and icon come from `LEFT_PANEL_DEFINITIONS` rather than from a
- * second list here - which is why the Chats panel is "Agents" in the index.
+ * second list here - which is why the Chats panel is "Workers" in the index.
  */
 
 const RAIL_ROWS = [{ kind: "position-order", group: "rail" }] as const;
@@ -69,7 +69,11 @@ export const RAIL_BOTS_REGION: LayoutRegion<"railBots"> = {
 
 export const RAIL_AGENTS_REGION: LayoutRegion<"railAgents"> = {
   id: "railAgents",
-  ...railRegionBase("railAgents", ["chats", "conversations", "agents"], null),
+  ...railRegionBase(
+    "railAgents",
+    ["chats", "conversations", "agents", "workers"],
+    null,
+  ),
 };
 
 export const RAIL_THREADS_REGION: LayoutRegion<"railThreads"> = {

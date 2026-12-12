@@ -502,7 +502,7 @@ function DioramaWindow(props: {
                 data-active={beat.panel === "chats"}
               >
                 <SidebarSection
-                  title="Agents"
+                  title="Workers"
                   icon={<MessagesSquare className="size-3.5" />}
                   beat={beat}
                   regionId="agents"
@@ -969,7 +969,7 @@ function PhoneScene(props: {
         >
           <div className="mx-auto mb-3 mt-2.5 h-1 w-9 rounded-full bg-foreground/20" />
           <div className="mb-2 flex items-center gap-4 border-b border-border px-4 pb-2.5 text-ui-sm text-muted-foreground">
-            <span className="font-medium text-foreground">Agents</span>
+            <span className="font-medium text-foreground">Workers</span>
             <span>Terminals</span>
             <span>Browsers</span>
             <span>Artifacts</span>

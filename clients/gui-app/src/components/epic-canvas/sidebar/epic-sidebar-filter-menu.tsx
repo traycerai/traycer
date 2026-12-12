@@ -271,7 +271,7 @@ export function ChatFilterMenu(props: {
     CHAT_OWNERSHIP_OPTIONS.find((option) => option.value === filter.ownership)
       ?.label ?? "All";
   const triggerLabel = viewTriggerLabel({
-    base: "Filter agents",
+    base: "Filter workers",
     filterCount,
     sort,
     // Gated on `canArchive` alongside the Show detail itself: a stored
