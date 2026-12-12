@@ -68,6 +68,7 @@ export class BrowserDebugSession {
   private readonly bindingCalledListeners = new Set<
     (params: Record<string, unknown>) => void
   >();
+  private readonly physicalRetireListeners = new Set<() => void>();
   private readonly messageListener = (...args: unknown[]) => {
     this.handleDebuggerMessage(args);
   };
@@ -98,6 +99,10 @@ export class BrowserDebugSession {
    */
   private deviceMetricsOverride: Record<string, unknown> | null = null;
   private touchEmulation = false;
+  private touchRevision = 0;
+  private touchApplied: boolean | null = null;
+  private touchPending: { enabled: boolean; promise: Promise<void> } | null =
+    null;
   private fieldEditHandler:
     | ((
         operation: BrowserCdpTextEditOperation,
@@ -218,6 +223,7 @@ export class BrowserDebugSession {
     this.renewing = true;
     try {
       browserDebugger.detach();
+      this.notePhysicalAttachmentRetired();
     } catch (err) {
       log.warn("[browser-view] debugger detach for renewal failed", {
         error: describeLogError(err),
@@ -232,6 +238,100 @@ export class BrowserDebugSession {
     attached.catch(() => undefined);
     const renewed = this.isAttached();
     for (const listener of Array.from(this.renewedListeners)) listener(renewed);
+  }
+
+  /** Retire a stalled attachment only when this observer is its sole user. */
+  renewIfSoleLease(): void {
+    try {
+      if (
+        this.disposed ||
+        this.leases !== 1 ||
+        this.bareLeases !== 0 ||
+        !this.attachedBySession ||
+        !this.isAttached()
+      )
+        return;
+      this.renewAttachment();
+    } catch (error) {
+      log.warn("[browser-view] stalled field reader could not renew", {
+        error: describeLogError(error),
+      });
+    }
+  }
+
+  /**
+   * A reader STOP is safe to forget only when it succeeds or its actual
+   * debugger attachment ends. A logical lease release can leave an external
+   * debugger attached, so it must not settle this fence.
+   */
+  stopFieldReader(contextId: number, expression: string): Promise<void> {
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      let attachedDebugger: BrowserViewDebugger | null = null;
+      const attachmentGone = (): boolean => {
+        try {
+          return (
+            this.webContents.isDestroyed() ||
+            (attachedDebugger !== null && !attachedDebugger.isAttached())
+          );
+        } catch {
+          return false;
+        }
+      };
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        this.physicalRetireListeners.delete(finish);
+        try {
+          attachedDebugger?.off("detach", finish);
+        } catch {
+          // The guest may already have destroyed its debugger.
+        }
+        resolve();
+      };
+      this.physicalRetireListeners.add(finish);
+      try {
+        attachedDebugger = this.liveDebugger();
+        if (attachedDebugger === null || !attachedDebugger.isAttached()) {
+          finish();
+          return;
+        }
+        attachedDebugger.on("detach", finish);
+      } catch {
+        if (attachmentGone()) finish();
+        return;
+      }
+      if (attachmentGone()) {
+        finish();
+        return;
+      }
+      try {
+        if (!this.isReady()) return;
+        const debuggerForStop = attachedDebugger;
+        if (debuggerForStop === null) return;
+        void debuggerForStop
+          .sendCommand("Runtime.evaluate", { contextId, expression }, undefined)
+          .then(
+            (response) => {
+              if (
+                isRecord(response) &&
+                response.exceptionDetails === undefined &&
+                isRecord(response.result)
+              )
+                finish();
+            },
+            () => {
+              if (attachmentGone()) finish();
+            },
+          );
+      } catch {
+        if (attachmentGone()) finish();
+      }
+    });
+  }
+
+  private notePhysicalAttachmentRetired(): void {
+    for (const listener of Array.from(this.physicalRetireListeners)) listener();
   }
 
   /** Internal desktop consumers share this attachment owner. */
@@ -461,24 +561,22 @@ export class BrowserDebugSession {
   /** Touch belongs to an existing lease; it never attaches a debugger. */
   async setTouchEmulation(enabled: boolean): Promise<void> {
     if (this.leases === 0 && this.bareLeases === 0) return;
-    if (this.touchEmulation === enabled) return;
+    if (this.touchEmulation === enabled) {
+      if (enabled && this.isAttached()) await this.replayTouch();
+      return;
+    }
     const previous = this.touchEmulation;
     this.touchEmulation = enabled;
+    const revision = ++this.touchRevision;
     if (!this.isAttached()) return;
     const generation = this.attachmentGeneration;
     try {
-      await this.raceWithAttachmentEnd(
-        this.webContents.debugger.sendCommand(
-          "Emulation.setTouchEmulationEnabled",
-          { enabled },
-          undefined,
-        ),
-        "Browser debugger detached during command",
-      );
+      await this.sendTouch(enabled);
     } catch (error) {
       if (
         (this.leases > 0 || this.bareLeases > 0) &&
         this.attachmentGeneration === generation &&
+        this.touchRevision === revision &&
         this.touchEmulation === enabled
       )
         this.touchEmulation = previous;
@@ -635,7 +733,6 @@ export class BrowserDebugSession {
       return Promise.reject(new Error("Browser debug session is disposed"));
     }
     if (this.leases === 0 && this.bareLeases === 0) return Promise.resolve();
-    const needsReplay = !this.isAttached() && this.touchEmulation;
     try {
       this.ensureAttached();
       // A detach nobody asked for is heard, as it is for a full lease.
@@ -646,17 +743,51 @@ export class BrowserDebugSession {
       });
       return Promise.reject(err);
     }
-    if (needsReplay) {
-      return this.raceWithAttachmentEnd(
-        this.webContents.debugger.sendCommand(
-          "Emulation.setTouchEmulationEnabled",
-          { enabled: true },
-          undefined,
-        ),
-        "Browser debugger detached during command",
-      ).then(() => undefined);
-    }
-    return Promise.resolve();
+    return this.replayTouch();
+  }
+
+  private replayTouch(): Promise<void> {
+    if (!this.touchEmulation) return Promise.resolve();
+    if (this.touchPending?.enabled === true) return this.touchPending.promise;
+    if (this.touchApplied === true && this.touchPending === null)
+      return Promise.resolve();
+    return this.sendTouch(true);
+  }
+
+  private sendTouch(enabled: boolean): Promise<void> {
+    const generation = this.attachmentGeneration;
+    let pending!: { enabled: boolean; promise: Promise<void> };
+    const promise = this.raceWithAttachmentEnd(
+      this.webContents.debugger.sendCommand(
+        "Emulation.setTouchEmulationEnabled",
+        { enabled },
+        undefined,
+      ),
+      "Browser debugger detached during command",
+    ).then(
+      () => {
+        if (
+          this.attachmentGeneration === generation &&
+          this.touchPending === pending
+        ) {
+          this.touchApplied = enabled;
+          this.touchPending = null;
+        }
+      },
+      (error: unknown) => {
+        if (
+          this.attachmentGeneration === generation &&
+          this.touchPending === pending
+        ) {
+          this.touchApplied = null;
+          this.touchPending = null;
+        }
+        throw error;
+      },
+    );
+    pending = { enabled, promise };
+    this.touchPending = pending;
+    return promise;
   }
 
   /**
@@ -670,8 +801,9 @@ export class BrowserDebugSession {
     }
     if (this.leases === 0) return Promise.resolve();
     if (this.isAttached()) {
-      if (this.enabled) return Promise.resolve();
-      if (this.enablePromise !== null) return this.enablePromise;
+      if (this.enabled) return this.replayTouch();
+      if (this.enablePromise !== null)
+        return this.enablePromise.then(() => this.replayTouch());
     }
     try {
       this.ensureAttached();
@@ -699,13 +831,7 @@ export class BrowserDebugSession {
                   error: describeLogError(error),
                 });
               }),
-        this.touchEmulation
-          ? browserDebugger.sendCommand(
-              "Emulation.setTouchEmulationEnabled",
-              { enabled: true },
-              undefined,
-            )
-          : Promise.resolve(),
+        this.replayTouch(),
         browserDebugger.sendCommand("Page.enable", {}, undefined),
         browserDebugger.sendCommand("Runtime.enable", {}, undefined),
         browserDebugger.sendCommand("Network.enable", {}, undefined),
@@ -751,6 +877,7 @@ export class BrowserDebugSession {
         if (this.attachedBySession && browserDebugger.isAttached()) {
           try {
             browserDebugger.detach();
+            this.notePhysicalAttachmentRetired();
           } catch (detachErr) {
             log.warn("[browser-view] debugger detach after enable failed", {
               error: describeLogError(detachErr),
@@ -769,6 +896,8 @@ export class BrowserDebugSession {
     this.disposed = true;
     this.enablePromise = null;
     const browserDebugger = this.liveDebugger();
+    if (browserDebugger === null || !browserDebugger.isAttached())
+      this.notePhysicalAttachmentRetired();
     if (
       this.touchEmulation &&
       !this.attachedBySession &&
@@ -784,6 +913,8 @@ export class BrowserDebugSession {
         .catch(() => undefined);
     }
     this.touchEmulation = false;
+    this.touchApplied = null;
+    this.touchPending = null;
     this.stopListening();
     this.sessionEnd.abort();
     this.frameRoutes.rejectPending("Browser debug session was disposed");
@@ -802,6 +933,7 @@ export class BrowserDebugSession {
     ) {
       try {
         browserDebugger.detach();
+        this.notePhysicalAttachmentRetired();
       } catch (err) {
         log.warn("[browser-view] debugger detach failed", {
           error: describeLogError(err),
@@ -844,6 +976,7 @@ export class BrowserDebugSession {
     const reason = args
       .map((value) => (typeof value === "string" ? value : null))
       .find((value) => value !== null);
+    this.notePhysicalAttachmentRetired();
     this.stopListening();
     this.resetDetachedState();
     // The detached debugger took its interception with it.
@@ -855,6 +988,7 @@ export class BrowserDebugSession {
     if (this.disposed) throw new Error("Browser debug session is disposed");
     const browserDebugger = this.webContents.debugger;
     if (!browserDebugger.isAttached()) {
+      this.notePhysicalAttachmentRetired();
       this.resetDetachedState();
       // A fresh attachment intercepts nothing, whatever the last one held.
       this.fileChooser.reset();
@@ -875,7 +1009,11 @@ export class BrowserDebugSession {
         )
         .catch(() => undefined);
     }
-    if (this.bareLeases === 0) this.touchEmulation = false;
+    if (this.bareLeases === 0) {
+      this.touchEmulation = false;
+      this.touchApplied = null;
+      this.touchPending = null;
+    }
     // Nobody who set the override is left to want it back.
     this.forgetDeviceMetricsOverride();
     if (this.bareLeases > 0) {
@@ -898,13 +1036,17 @@ export class BrowserDebugSession {
     // exists to report the ones we did not ask for.
     this.stopListening();
     this.resetDetachedState();
-    if (browserDebugger === null || !attached) return;
+    if (browserDebugger === null || !attached) {
+      this.notePhysicalAttachmentRetired();
+      return;
+    }
     if (!attachedBySession) {
       void this.fileChooser.sync();
       return;
     }
     try {
       browserDebugger.detach();
+      this.notePhysicalAttachmentRetired();
     } catch (err) {
       log.warn("[browser-view] debugger detach failed", {
         error: describeLogError(err),
@@ -926,6 +1068,8 @@ export class BrowserDebugSession {
     this.enablePromise = null;
     this.attachedBySession = false;
     this.attachmentGeneration += 1;
+    this.touchApplied = null;
+    this.touchPending = null;
     this.frameRoutes.resetForNewAttachment();
     // The attachment took every child session with it.
     this.claimedSessionIds.clear();

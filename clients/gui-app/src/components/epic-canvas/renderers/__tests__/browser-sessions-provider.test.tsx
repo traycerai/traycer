@@ -43,6 +43,7 @@ import {
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type {
+  StatusChangeHandler,
   StreamConnectionStatus,
   StreamContinuity,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -261,13 +262,7 @@ class FakeStreamSession {
         binaryPayload: Uint8Array | null,
       ) => void)
     | null = null;
-  private statusHandler:
-    | ((
-        status: StreamConnectionStatus,
-        reason: null,
-        continuity: StreamContinuity | null,
-      ) => void)
-    | null = null;
+  private statusHandler: StatusChangeHandler | null = null;
   closed = false;
   negotiatedSchemaVersion = LIVE_BROWSER_STREAM_VERSION;
 
@@ -300,13 +295,7 @@ class FakeStreamSession {
     this.serverHandler = handler;
   }
 
-  onStatusChange(
-    handler: (
-      status: StreamConnectionStatus,
-      reason: null,
-      continuity: StreamContinuity | null,
-    ) => void,
-  ): void {
+  onStatusChange(handler: StatusChangeHandler): void {
     this.statusHandler = handler;
   }
 
@@ -326,7 +315,7 @@ class FakeStreamSession {
     if (this.dropUntilLive) {
       this.transportLive = status === "open";
     }
-    this.statusHandler?.(status, null, continuity);
+    this.statusHandler?.(status, null, null, continuity);
   }
 
   emit(
@@ -697,6 +686,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
           hostClient={hostClient}
           scope={epicScope("epic-1")}
         >
+          <Probe />
           <BrowserTabTile
             placement={{
               kind: "canvas",
@@ -798,7 +788,15 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     vi.useFakeTimers();
     act(() => {
       coordinatorStream.emitStatus("reconnecting", "held");
+    });
+    expect(screen.getByTestId("inventory-ready").textContent).toBe("ready");
+    expect(screen.getByTestId("count").textContent).toBe("1");
+    expect(screen.getByText("session-1")).toBeTruthy();
+    act(() => {
       coordinatorStream.emitStatus("reconnecting", null);
+    });
+    expect(screen.getByTestId("inventory-ready").textContent).toBe("loading");
+    act(() => {
       screencastStream.emitStatus("reconnecting", null);
     });
     act(() => {

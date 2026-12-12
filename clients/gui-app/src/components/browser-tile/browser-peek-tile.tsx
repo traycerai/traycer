@@ -329,8 +329,16 @@ function useHeldViewport(
 function disabledViewport(
   viewport: BrowserViewportPresentation,
   disabled: boolean,
+  session: ScreencastSession,
+  sessions: BrowserSessionsState | null,
 ): BrowserViewportPresentation {
   if (!disabled || viewport.controller === null) return viewport;
+  // A watcher can magnify the local picture without changing the host page.
+  const canPinch =
+    viewport.watchOnly &&
+    sessions?.lifecycle === "live" &&
+    session.presentation === "live" &&
+    !session.inputHeld;
   const noop = (): void => {};
   return {
     ...viewport,
@@ -339,7 +347,7 @@ function disabledViewport(
       disabled: true,
       open: noop,
       claim: noop,
-      setPreviewScale: noop,
+      setPreviewScale: canPinch ? viewport.controller.setPreviewScale : noop,
       setRatio: noop,
       setRatioLocked: noop,
       reset: () => Promise.resolve(),
@@ -617,7 +625,12 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     presentedViewport,
     crashed,
   );
-  const visibleViewport = disabledViewport(presentedViewport, inputDisabled);
+  const visibleViewport = disabledViewport(
+    presentedViewport,
+    inputDisabled,
+    session,
+    browserSessions,
+  );
   // A touch viewer that follows page focus hands nothing on from the bar: an
   // accepted address only dismisses its keyboard.
   const blurAddress = useCallback(() => {
@@ -798,6 +811,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
         viewport={frameViewport(visibleViewport, session.presentation, crashed)}
         surfaceRef={null}
         focusRect={session.textFieldRect}
+        onPinchStart={session.cancelTouchForPinch}
       >
         <div
           ref={viewportRef}
@@ -823,6 +837,8 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
             ) : null}
             <ScreencastPeekSurface
               session={session}
+              visible={visible}
+              crashed={crashed}
               watchOnly={watchOnly}
               overlay={status.overlay}
               showStartPage={showStartPage}
@@ -1037,17 +1053,43 @@ function PeekNativeElsewhereGate(props: {
   );
 }
 
-/** The pixels and everything that reaches them. */
-function ScreencastPeekSurface(props: {
+interface ScreencastPeekSurfaceProps {
   readonly session: ScreencastSession;
+  readonly visible: boolean;
+  readonly crashed: boolean;
   readonly watchOnly: boolean;
   readonly overlay: string | null;
   readonly showStartPage: boolean;
   /** The armed tile's owner id, `null` while unarmed. */
   readonly inputOwnerId: string | null;
   readonly videoSnapshot: string | null;
-}) {
+}
+
+function visiblePagePresentation(
+  props: ScreencastPeekSurfaceProps,
+): ScreencastSession["presentation"] | null {
+  if (
+    !props.visible ||
+    props.crashed ||
+    props.showStartPage ||
+    props.session.lifecycle === "complete"
+  )
+    return null;
+  return props.session.presentation;
+}
+
+function fieldEditStatus(session: ScreencastSession): string | null {
+  if (session.fieldEditConflict)
+    return "The field changed. Some edits couldn’t be applied.";
+  return session.composing ? "Composing text…" : null;
+}
+
+/** The pixels and everything that reaches them. */
+function ScreencastPeekSurface(props: ScreencastPeekSurfaceProps) {
   const session = props.session;
+  const presentation = visiblePagePresentation(props);
+  const opening = presentation === "opening" && props.videoSnapshot === null;
+  const fieldStatus = presentation === "live" ? fieldEditStatus(session) : null;
   const inputOwnerId = props.inputOwnerId;
   const { overlayButtonRef, imeInputRef } = session.refs;
   const frameSize = session.frameSize;
@@ -1082,6 +1124,7 @@ function ScreencastPeekSurface(props: {
       >
         <ScreencastSurface
           session={session}
+          showLoader={opening}
           videoSnapshot={props.videoSnapshot}
         />
         {props.overlay === null ? null : (
@@ -1095,19 +1138,22 @@ function ScreencastPeekSurface(props: {
           </div>
         ) : null}
       </button>
+      {opening ? (
+        <span role="status" className="sr-only">
+          Connecting
+        </span>
+      ) : null}
       <textarea
         ref={imeInputRef}
         aria-label="Browser IME input"
         {...keyInputProps}
       />
-      {!props.showStartPage &&
-      session.composing &&
-      session.presentation === "live" ? (
+      {fieldStatus !== null ? (
         <div
           aria-live="polite"
           className="pointer-events-none absolute right-3 top-3 rounded-sm bg-background/90 px-2 py-1 text-ui-xs text-muted-foreground"
         >
-          Composing text…
+          {fieldStatus}
         </div>
       ) : null}
     </>

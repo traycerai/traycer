@@ -870,34 +870,315 @@ describe("injected browser field reader", () => {
     { name: "pre", whiteSpace: "pre" },
     { name: "pre-wrap", whiteSpace: "pre-wrap" },
   ])(
-    "preserves literal whitespace in contenteditable $name",
+    "normalizes line endings while preserving literal whitespace in contenteditable $name",
     ({ whiteSpace }) => {
       const window = page(
-        `<div id="editor" contenteditable="true" tabindex="0" style="white-space: ${whiteSpace}">alpha\n  beta</div>`,
+        `<div id="editor" contenteditable="true" tabindex="0" style="white-space: ${whiteSpace}">placeholder</div>`,
       );
       installReader(window);
       const editor = window.document.querySelector<HTMLElement>("#editor");
-      const text = editor?.firstChild;
-      if (editor === null || text?.nodeType !== window.Node.TEXT_NODE)
-        throw new Error("missing preserved whitespace text node");
+      if (editor === null)
+        throw new Error("missing preserved whitespace editor");
+      const text = textNode(window, editor.firstChild);
+      text.data = "alpha\r\n  beta\rgamma";
       editor.focus();
       const selection = window.document.getSelection();
       if (selection === null) throw new Error("document has no selection");
       const range = window.document.createRange();
-      range.setStart(text, 8);
+      range.setStart(text, 9);
       range.collapse(true);
       selection.removeAllRanges();
       selection.addRange(range);
 
       expect(read(window)).toMatchObject({
         mode: "mirrored",
-        text: "alpha\n  beta",
+        text: "alpha\n  beta\ngamma",
         selectionStart: 8,
         selectionEnd: 8,
       });
       window.close();
     },
   );
+
+  it.each([
+    {
+      name: "one normal space across inline nodes",
+      whiteSpace: "normal",
+      childWhiteSpace: "normal",
+      left: "A ",
+      right: "B",
+      mode: "mirrored",
+      text: "A B",
+    },
+    {
+      name: "two collapsed spaces across inline nodes",
+      whiteSpace: "normal",
+      childWhiteSpace: "normal",
+      left: "A ",
+      right: " B",
+      mode: "keys",
+      text: "",
+    },
+    {
+      name: "preserved spaces across inline nodes",
+      whiteSpace: "pre-wrap",
+      childWhiteSpace: "pre-wrap",
+      left: "A ",
+      right: " B",
+      mode: "mirrored",
+      text: "A  B",
+    },
+  ])(
+    "handles $name according to CSS white-space",
+    ({ whiteSpace, childWhiteSpace, left, right, mode, text }) => {
+      const window = page(
+        `<div id="editor" contenteditable="true" tabindex="0" style="white-space: ${whiteSpace}"><span id="left" style="white-space: ${childWhiteSpace}">x</span><span id="right" style="white-space: ${childWhiteSpace}">y</span></div>`,
+      );
+      installReader(window);
+      const editor = window.document.querySelector<HTMLElement>("#editor");
+      const leftNode = textNode(
+        window,
+        editor?.querySelector("#left")?.firstChild ?? null,
+      );
+      const rightNode = textNode(
+        window,
+        editor?.querySelector("#right")?.firstChild ?? null,
+      );
+      if (editor === null) throw new Error("missing editor fixture");
+      leftNode.data = left;
+      rightNode.data = right;
+      editor.focus();
+      const selection = window.document.getSelection();
+      if (selection === null) throw new Error("document has no selection");
+      const range = window.document.createRange();
+      range.setStart(leftNode, 0);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+
+      expect(read(window)).toMatchObject({ mode, text });
+      window.close();
+    },
+  );
+
+  it("normalizes CRLF and lone CR while mapping selection and composition offsets", () => {
+    const window = page(
+      '<div id="editor" contenteditable="true" tabindex="0" style="white-space: pre-wrap">placeholder</div>',
+    );
+    installReader(window);
+    const editor = window.document.querySelector<HTMLElement>("#editor");
+    const text = textNode(window, editor?.firstChild ?? null);
+    if (editor === null) throw new Error("missing editor fixture");
+    text.data = "A😀\r\nB\rC";
+    editor.focus();
+    const selection = window.document.getSelection();
+    if (selection === null) throw new Error("document has no selection");
+    selection.setBaseAndExtent(text, 7, text, 3);
+
+    const reader = fieldReader(window);
+    const reversed = reader.read();
+    expect(reversed).toMatchObject({
+      mode: "mirrored",
+      text: "A😀\nB\nC",
+      selectionStart: 3,
+      selectionEnd: 6,
+    });
+    expect(selection.anchorOffset).toBe(7);
+    expect(selection.focusOffset).toBe(3);
+    if (reversed.targetToken === null)
+      throw new Error("reader did not identify the editor");
+    expect(
+      reader.setSelection({
+        documentToken: reversed.documentToken,
+        targetToken: reversed.targetToken,
+        selectionStart: reversed.selectionStart,
+        selectionEnd: reversed.selectionEnd,
+      }),
+    ).toBe(true);
+    expect(selection.anchorNode).toBe(text);
+    expect(selection.anchorOffset).toBe(3);
+    expect(selection.focusNode).toBe(text);
+    expect(selection.focusOffset).toBe(7);
+
+    const betweenCrLf = window.document.createRange();
+    betweenCrLf.setStart(text, 4);
+    betweenCrLf.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(betweenCrLf);
+    expect(reader.read()).toMatchObject({ selectionStart: 4, selectionEnd: 4 });
+    expect(
+      reader.setSelection({
+        documentToken: reversed.documentToken,
+        targetToken: reversed.targetToken,
+        selectionStart: 4,
+        selectionEnd: 4,
+      }),
+    ).toBe(true);
+    expect(selection.anchorOffset).toBe(5);
+    expect(selection.focusOffset).toBe(5);
+
+    reader.start();
+    editor.dispatchEvent(
+      new window.CompositionEvent("compositionstart", {
+        bubbles: true,
+        data: "",
+      }),
+    );
+    editor.dispatchEvent(
+      new window.CompositionEvent("compositionupdate", {
+        bubbles: true,
+        data: "😀\r\nx\ry",
+      }),
+    );
+    expect(reader.read()).toMatchObject({
+      composingStart: 4,
+      composingEnd: 10,
+    });
+    reader.stop();
+    window.close();
+  });
+
+  it("normalizes CRLF split across inline text nodes and maps reverse selection offsets", () => {
+    const window = page(
+      '<div id="editor" contenteditable="true" tabindex="0" style="white-space: pre-wrap"><span id="left" style="white-space: pre-wrap">x</span><span id="right" style="white-space: pre-wrap">y</span></div>',
+    );
+    installReader(window);
+    const editor = window.document.querySelector<HTMLElement>("#editor");
+    const left = textNode(
+      window,
+      editor?.querySelector("#left")?.firstChild ?? null,
+    );
+    const right = textNode(
+      window,
+      editor?.querySelector("#right")?.firstChild ?? null,
+    );
+    if (editor === null) throw new Error("missing editor fixture");
+    left.data = "A\r";
+    right.data = "\nB";
+    editor.focus();
+    const selection = window.document.getSelection();
+    if (selection === null) throw new Error("document has no selection");
+    selection.setBaseAndExtent(right, 2, left, 1);
+
+    const reader = fieldReader(window);
+    const reversed = reader.read();
+    expect(reversed).toMatchObject({
+      mode: "mirrored",
+      text: "A\nB",
+      selectionStart: 1,
+      selectionEnd: 3,
+    });
+    expect(selection.anchorNode).toBe(right);
+    expect(selection.anchorOffset).toBe(2);
+    expect(selection.focusNode).toBe(left);
+    expect(selection.focusOffset).toBe(1);
+    if (reversed.targetToken === null)
+      throw new Error("reader did not identify the editor");
+
+    expect(
+      reader.setSelection({
+        documentToken: reversed.documentToken,
+        targetToken: reversed.targetToken,
+        selectionStart: reversed.selectionStart,
+        selectionEnd: reversed.selectionEnd,
+      }),
+    ).toBe(true);
+    expect(selection.anchorNode).toBe(left);
+    expect(selection.anchorOffset).toBe(1);
+    expect(selection.focusNode).toBe(right);
+    expect(selection.focusOffset).toBe(2);
+    window.close();
+  });
+
+  it("prepares deletion of a normalized CRLF as one newline", () => {
+    const window = page(
+      '<div id="editor" contenteditable="true" tabindex="0" style="white-space: pre-wrap">placeholder</div>',
+    );
+    installReader(window);
+    const editor = window.document.querySelector<HTMLElement>("#editor");
+    const text = textNode(window, editor?.firstChild ?? null);
+    if (editor === null) throw new Error("missing editor fixture");
+    text.data = "AB\r\nCD";
+    editor.focus();
+    const selection = window.document.getSelection();
+    if (selection === null) throw new Error("document has no selection");
+    const caret = window.document.createRange();
+    caret.setStart(text, 4);
+    caret.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(caret);
+    const reader = fieldReader(window);
+    const sample = reader.read();
+    expect(sample).toMatchObject({ text: "AB\nCD", selectionStart: 3 });
+    if (sample.targetToken === null)
+      throw new Error("reader did not identify the editor");
+
+    expect(
+      reader.prepareEdit({
+        documentToken: sample.documentToken,
+        targetToken: sample.targetToken,
+        deleteBefore: 1,
+        deleteAfter: 0,
+        replaceComposing: false,
+      }),
+    ).toBe(true);
+    expect(selection.anchorNode).toBe(text);
+    expect(selection.anchorOffset).toBe(2);
+    expect(selection.focusNode).toBe(text);
+    expect(selection.focusOffset).toBe(4);
+    window.close();
+  });
+
+  it("keeps a generated break separate from a preceding text-node CR", () => {
+    const window = page(
+      '<div id="editor" contenteditable="true" tabindex="0" style="white-space: pre-wrap"><span id="left" style="white-space: pre-wrap">x</span><br><span id="right" style="white-space: pre-wrap">y</span></div>',
+    );
+    installReader(window);
+    const editor = window.document.querySelector<HTMLElement>("#editor");
+    const left = textNode(
+      window,
+      editor?.querySelector("#left")?.firstChild ?? null,
+    );
+    const right = textNode(
+      window,
+      editor?.querySelector("#right")?.firstChild ?? null,
+    );
+    if (editor === null) throw new Error("missing editor fixture");
+    left.data = "A\r";
+    right.data = "B";
+    editor.focus();
+    const selection = window.document.getSelection();
+    if (selection === null) throw new Error("document has no selection");
+    selection.setBaseAndExtent(right, 0, left, 1);
+    const reader = fieldReader(window);
+    const reversed = reader.read();
+    expect(reversed).toMatchObject({
+      mode: "mirrored",
+      text: "A\n\nB",
+      selectionStart: 1,
+      selectionEnd: 3,
+    });
+    expect(selection.anchorNode).toBe(right);
+    expect(selection.anchorOffset).toBe(0);
+    expect(selection.focusNode).toBe(left);
+    expect(selection.focusOffset).toBe(1);
+    if (reversed.targetToken === null)
+      throw new Error("reader did not identify the editor");
+
+    expect(
+      reader.setSelection({
+        documentToken: reversed.documentToken,
+        targetToken: reversed.targetToken,
+        selectionStart: 1,
+        selectionEnd: 3,
+      }),
+    ).toBe(true);
+    expect(selection.anchorNode).toBe(left);
+    expect(selection.anchorOffset).toBe(1);
+    expect(selection.focusNode).toBe(editor);
+    expect(selection.focusOffset).toBe(2);
+    window.close();
+  });
 
   it.each([
     { name: "normal", whiteSpace: "normal", text: "alpha  beta" },
@@ -1388,8 +1669,6 @@ describe("injected browser field reader", () => {
 
     second.focus();
     first.focus();
-    const after = reader.read();
-    expect(after.targetToken).not.toBe(before.targetToken);
     expect(
       reader.prepareEdit({
         documentToken: before.documentToken,
@@ -1399,6 +1678,8 @@ describe("injected browser field reader", () => {
         replaceComposing: false,
       }),
     ).toBe(false);
+    const after = reader.read();
+    expect(after.targetToken).not.toBe(before.targetToken);
     reader.stop();
     window.close();
   });
@@ -1639,70 +1920,68 @@ describe("injected browser field reader", () => {
     window.close();
   });
 
-  it("refreshes synchronously after a sibling mutation before selection and edit preparation", () => {
-    const window = page(
-      '<style>#preceding.active ~ #editor #second { display: block; }</style><div id="preceding"></div><div id="editor" contenteditable="true" tabindex="0">alpha<span id="second">beta</span></div>',
-    );
-    installReader(window);
-    const preceding = window.document.querySelector<HTMLElement>("#preceding");
-    const editor = window.document.querySelector<HTMLElement>("#editor");
-    if (preceding === null || editor === null)
-      throw new Error("missing editor fixture");
-    editor.focus();
-    const textNode = editor.firstChild;
-    if (textNode?.nodeType !== window.Node.TEXT_NODE)
-      throw new Error("missing alpha text node");
-    const selection = window.document.getSelection();
-    if (selection === null) throw new Error("document has no selection");
-    const initialRange = window.document.createRange();
-    initialRange.setStart(textNode, 5);
-    initialRange.collapse(true);
-    selection.removeAllRanges();
-    selection.addRange(initialRange);
+  it.each(["selection", "edit"] as const)(
+    "refreshes synchronously after a sibling mutation before %s as its first operation",
+    (operation) => {
+      const window = page(
+        '<style>#preceding.active ~ #editor #second { display: block; }</style><div id="preceding"></div><div id="editor" contenteditable="true" tabindex="0">alpha<span id="second">beta</span></div>',
+      );
+      installReader(window);
+      const preceding =
+        window.document.querySelector<HTMLElement>("#preceding");
+      const editor = window.document.querySelector<HTMLElement>("#editor");
+      const second = window.document.querySelector<HTMLElement>("#second");
+      if (preceding === null || editor === null || second === null)
+        throw new Error("missing editor fixture");
+      const alpha = textNode(window, editor.firstChild);
+      const beta = textNode(window, second.firstChild);
+      const selection = window.document.getSelection();
+      if (selection === null) throw new Error("document has no selection");
+      editor.focus();
+      const initialRange = window.document.createRange();
+      initialRange.setStart(alpha, 5);
+      initialRange.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(initialRange);
 
-    const reader = fieldReader(window);
-    const initial = reader.read();
-    expect(initial.text).toBe("alphabeta");
-    if (initial.targetToken === null)
-      throw new Error("reader did not identify the editor");
-    reader.start();
-    preceding.classList.add("active");
+      const reader = fieldReader(window);
+      const initial = reader.read();
+      expect(initial.text).toBe("alphabeta");
+      if (initial.targetToken === null)
+        throw new Error("reader did not identify the editor");
+      reader.start();
+      preceding.classList.add("active");
 
-    expect(reader.read()).toMatchObject({
-      text: "alpha\nbeta",
-      selectionStart: 5,
-      selectionEnd: 5,
-    });
-    expect(
-      reader.setSelection({
-        documentToken: initial.documentToken,
-        targetToken: initial.targetToken,
-        selectionStart: 6,
-        selectionEnd: 6,
-      }),
-    ).toBe(true);
-    expect(reader.read()).toMatchObject({
-      text: "alpha\nbeta",
-      selectionStart: 6,
-      selectionEnd: 6,
-    });
-    expect(
-      reader.prepareEdit({
-        documentToken: initial.documentToken,
-        targetToken: initial.targetToken,
-        deleteBefore: 1,
-        deleteAfter: 0,
-        replaceComposing: false,
-      }),
-    ).toBe(true);
-    expect(reader.read()).toMatchObject({
-      text: "alpha\nbeta",
-      selectionStart: 5,
-      selectionEnd: 6,
-    });
-    reader.stop();
-    window.close();
-  });
+      if (operation === "selection") {
+        expect(
+          reader.setSelection({
+            documentToken: initial.documentToken,
+            targetToken: initial.targetToken,
+            selectionStart: 6,
+            selectionEnd: 6,
+          }),
+        ).toBe(true);
+        expect(selection.anchorNode).toBe(beta);
+        expect(selection.anchorOffset).toBe(1);
+      } else {
+        expect(
+          reader.prepareEdit({
+            documentToken: initial.documentToken,
+            targetToken: initial.targetToken,
+            deleteBefore: 1,
+            deleteAfter: 0,
+            replaceComposing: false,
+          }),
+        ).toBe(true);
+        expect(selection.anchorNode).toBe(alpha);
+        expect(selection.anchorOffset).toBe(4);
+        expect(selection.focusNode).toBe(alpha);
+        expect(selection.focusOffset).toBe(5);
+      }
+      reader.stop();
+      window.close();
+    },
+  );
 
   it("publishes synchronous programmatic text and selection changes on the next frame", () => {
     const window = page(
@@ -1801,11 +2080,27 @@ describe("injected browser field reader", () => {
       throw new Error("missing editor fixture");
     const changedText = textNode(window, second.firstChild);
     editor.focus();
+    const selection = window.document.getSelection();
+    if (selection === null) throw new Error("document has no selection");
+    const range = window.document.createRange();
+    range.setStart(changedText, 1);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
     const reader = fieldReader(window);
     const delivered = reader.read();
+    expect(delivered.mode).toBe("mirrored");
     if (delivered.targetToken === null)
       throw new Error("reader did not identify the editor");
 
+    expect(
+      reader.setSelection({
+        documentToken: delivered.documentToken,
+        targetToken: delivered.targetToken,
+        selectionStart: 6,
+        selectionEnd: 6,
+      }),
+    ).toBe(true);
     changedText.data = "gamma";
 
     expect(
@@ -1969,6 +2264,54 @@ describe("injected browser field reader", () => {
     window.close();
   });
 
+  it("refuses the next match when an iframe load invalidates a prepared edit", () => {
+    const window = page(
+      '<div id="editor" contenteditable="true" tabindex="0">alpha beta</div><iframe></iframe>',
+    );
+    const { frame } = installReader(window);
+    const editor = window.document.querySelector<HTMLElement>("#editor");
+    const iframe = window.document.querySelector("iframe");
+    if (editor === null || iframe === null)
+      throw new Error("missing editor or iframe fixture");
+    const text = textNode(window, editor.firstChild);
+    editor.focus();
+    const selection = window.document.getSelection();
+    if (selection === null) throw new Error("document has no selection");
+    const range = window.document.createRange();
+    range.setStart(text, 10);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const reader = fieldReader(window);
+    reader.start();
+    frame();
+    const sample = reader.read();
+    if (sample.targetToken === null)
+      throw new Error("reader did not identify the editor");
+    const identity = {
+      documentToken: sample.documentToken,
+      targetToken: sample.targetToken,
+    };
+
+    expect(
+      reader.prepareEdit({
+        ...identity,
+        deleteBefore: 1,
+        deleteAfter: 0,
+        replaceComposing: false,
+      }),
+    ).toBe(true);
+    range.setStart(text, 5);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    iframe.dispatchEvent(new window.Event("load"));
+
+    expect(reader.matches(identity)).toBe(false);
+    reader.stop();
+    window.close();
+  });
+
   it("blocks prepare and selection after a failed match until a fresh read", () => {
     const window = page(
       '<div id="editor" contenteditable="true" tabindex="0">alpha beta</div>',
@@ -2123,7 +2466,6 @@ describe("injected browser field reader", () => {
             targetToken: initial.targetToken,
           }),
         ).toBe(false);
-        expect(reader.read()).toMatchObject({ mode: "keys", text: "" });
       } else if (boundary === "selection") {
         expect(
           reader.setSelection({

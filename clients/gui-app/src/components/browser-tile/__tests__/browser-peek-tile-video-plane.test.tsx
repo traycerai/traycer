@@ -47,6 +47,12 @@ type TextFieldFrame = Extract<
   { kind: "textField" }
 >;
 
+const loadedJpegSources = new WeakMap<HTMLImageElement, string>();
+const decodedVideoSources = new WeakMap<
+  HTMLVideoElement,
+  HTMLVideoElement["srcObject"]
+>();
+
 /**
  * The video plane end to end through the REAL hook, controller, transport and
  * media registry: only the peer connection is stood in, through the registry's
@@ -376,18 +382,20 @@ function restoreVisibility(): void {
  * pixels are there, the load event the tile listens for is not.
  */
 function markImageComplete(image: HTMLImageElement): void {
-  Object.defineProperty(image, "complete", {
-    configurable: true,
-    value: true,
-  });
-}
-
-function paintImage(image: HTMLImageElement): void {
   Object.defineProperties(image, {
     complete: { configurable: true, value: true },
     currentSrc: { configurable: true, value: image.src },
     naturalWidth: { configurable: true, value: 800 },
   });
+  image.addEventListener(
+    "load",
+    () => loadedJpegSources.set(image, image.currentSrc),
+    { once: true },
+  );
+}
+
+function paintImage(image: HTMLImageElement): void {
+  markImageComplete(image);
   fireEvent.load(image);
 }
 
@@ -400,9 +408,17 @@ function paintedPictureVisible(): boolean {
   const video = screen.queryByTestId("browser-screencast-video");
   return (
     !loaderShown() &&
-    ((image !== null && !image.hidden) ||
+    ((image !== null &&
+      !image.hidden &&
+      image.complete &&
+      image.naturalWidth > 0 &&
+      image.currentSrc === image.src &&
+      loadedJpegSources.get(image) === image.src) ||
       (video instanceof HTMLVideoElement &&
-        !video.className.includes("opacity-0")))
+        !video.className.includes("opacity-0") &&
+        video.srcObject !== null &&
+        decodedVideoSources.get(video) === video.srcObject &&
+        planeStates(liveStream()).some((frame) => frame.state === "live")))
   );
 }
 
@@ -424,6 +440,7 @@ function decodeFrame(video: HTMLVideoElement): void {
   act(() => {
     fireEvent.timeUpdate(video);
   });
+  decodedVideoSources.set(video, video.srcObject);
 }
 
 function presentQueuedVideoFrame(
@@ -437,9 +454,18 @@ function presentQueuedVideoFrame(
   if (frame === undefined) {
     throw new Error("expected a queued frame callback for the active stream");
   }
+  presentQueuedVideoCallback(video, frame, now);
+}
+
+function presentQueuedVideoCallback(
+  video: HTMLVideoElement,
+  frame: QueuedVideoFrame,
+  now: number,
+): void {
   act(() => {
     frame.callback(now, TEST_VIDEO_FRAME_METADATA);
   });
+  decodedVideoSources.set(video, frame.source);
 }
 
 function screencastImage(): HTMLImageElement | null {
@@ -609,6 +635,7 @@ describe("BrowserPeekTile video plane", () => {
 
     setVisibility("hidden");
     act(() => {
+      decodedVideoSources.set(video, video.srcObject);
       fireEvent.loadedData(video);
     });
 
@@ -636,9 +663,7 @@ describe("BrowserPeekTile video plane", () => {
       throw new Error("expected a queued callback for the old stream");
     }
 
-    act(() => {
-      oldCallback.callback(40, TEST_VIDEO_FRAME_METADATA);
-    });
+    presentQueuedVideoCallback(oldVideo, oldCallback, 40);
     expect(planeStates(stream)).toHaveLength(1);
     expect(planeStates(stream).at(-1)).toMatchObject({
       negotiationId: 1,
@@ -649,12 +674,12 @@ describe("BrowserPeekTile video plane", () => {
     const replacementVideo = attachTrack(1);
     expect(replacementVideo.srcObject).not.toBe(oldSource);
     expect(planeStates(stream)).toHaveLength(1);
+    expect(paintedPictureVisible()).toBe(false);
 
-    act(() => {
-      oldCallback.callback(80, TEST_VIDEO_FRAME_METADATA);
-    });
+    presentQueuedVideoCallback(replacementVideo, oldCallback, 80);
 
     expect(planeStates(stream)).toHaveLength(1);
+    expect(paintedPictureVisible()).toBe(false);
   });
 
   it("keeps the painted JPEG visible and suppresses input before video paints", async () => {
@@ -1025,6 +1050,7 @@ describe("BrowserPeekTile video plane", () => {
     const renewedImage = screencastImage();
     if (renewedImage === null) throw new Error("expected the renewed JPEG");
     expect(screen.getByText("Reconnecting")).toBeTruthy();
+    expect(paintedPictureVisible()).toBe(false);
     markImageComplete(renewedImage);
     fireEvent.load(renewedImage);
 
@@ -1652,9 +1678,7 @@ describe("BrowserPeekTile video plane", () => {
     const firstFrame = callbacks.findLast((queued) => queued.source === source);
     if (firstFrame === undefined)
       throw new Error("expected the first video frame");
-    act(() => {
-      firstFrame.callback(50, TEST_VIDEO_FRAME_METADATA);
-    });
+    presentQueuedVideoCallback(video, firstFrame, 50);
     expect(paintedPictureVisible()).toBe(true);
 
     act(() => {
@@ -1667,9 +1691,7 @@ describe("BrowserPeekTile video plane", () => {
     if (nextFrame === undefined || nextFrame === firstFrame) {
       throw new Error("expected the next video frame");
     }
-    act(() => {
-      nextFrame.callback(100, TEST_VIDEO_FRAME_METADATA);
-    });
+    presentQueuedVideoCallback(video, nextFrame, 100);
 
     expect({
       picture: paintedPictureVisible(),
@@ -1724,6 +1746,7 @@ describe("BrowserPeekTile video plane", () => {
       paintJpeg(1, [1, 2, 3]);
       const image = screencastImage();
       if (image === null) throw new Error("expected the initial JPEG");
+      markImageComplete(image);
       fireEvent.load(image);
       expect(paintedPictureVisible()).toBe(true);
 
@@ -1753,10 +1776,6 @@ describe("BrowserPeekTile video plane", () => {
     const image = screencastImage();
     if (image === null) throw new Error("expected the JPEG cover");
     markImageComplete(image);
-    Object.defineProperties(image, {
-      currentSrc: { configurable: true, value: image.src },
-      naturalWidth: { configurable: true, value: 800 },
-    });
     fireEvent.load(image);
 
     await offer(1, "video");
@@ -1797,10 +1816,6 @@ describe("BrowserPeekTile video plane", () => {
     const image = screencastImage();
     if (image === null) throw new Error("expected the initial JPEG");
     markImageComplete(image);
-    Object.defineProperties(image, {
-      currentSrc: { configurable: true, value: image.src },
-      naturalWidth: { configurable: true, value: 800 },
-    });
     fireEvent.load(image);
 
     act(() => {
@@ -1894,6 +1909,7 @@ describe("BrowserPeekTile video plane", () => {
         null,
       );
       decoded.callback(15_100, TEST_VIDEO_FRAME_METADATA);
+      decodedVideoSources.set(video, decoded.source);
       liveStream().emit(
         { kind: "captureMode", hasBinaryPayload: false, mode: "jpeg" },
         null,
@@ -2392,6 +2408,9 @@ describe("BrowserPeekTile input ack", () => {
         null,
       );
     });
+    expect(
+      original.sentFrames.filter((frame) => frame.kind === "textEdit"),
+    ).toEqual([]);
     expect(document.activeElement).toBe(input);
     act(() => {
       original.emit(
@@ -3069,18 +3088,66 @@ describe("BrowserPeekTile input ack", () => {
     const replacement = liveStream();
     expect(replacement).not.toBe(original);
     act(() => replacement.emitStatus("open"));
+    paintJpeg(2, [4, 5, 6]);
+    const firstReplacementImage = screencastImage();
+    if (firstReplacementImage === null)
+      throw new Error("expected the replacement stream picture");
+    markImageComplete(firstReplacementImage);
+    fireEvent.load(firstReplacementImage);
     clickTile(controls);
 
-    expect(
-      replacement.sentFrames.filter(
-        (frame) => frame.kind === "arm" && "resumeField" in frame,
-      ),
-    ).toEqual([]);
+    const replacementArm = replacement.sentFrames.findLast(
+      (frame) => frame.kind === "arm",
+    );
+    expect(replacementArm).toMatchObject({ kind: "arm", armEpoch: 2 });
+    expect(replacementArm).not.toHaveProperty("resumeField");
+    act(() => {
+      replacement.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 2 },
+        null,
+      );
+      replacement.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      replacement.emit(
+        textFieldFrame({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 0,
+        }),
+        null,
+      );
+    });
+    paintJpeg(3, [7, 8, 9]);
+    const replacementImage = screencastImage();
+    if (replacementImage === null)
+      throw new Error("expected a fresh replacement picture");
+    markImageComplete(replacementImage);
+    fireEvent.load(replacementImage);
+
     expect(
       replacement.sentFrames.filter(
         (frame) => frame.kind === "textEdit" && frame.text === "b",
       ),
     ).toEqual([]);
+    const replacementInput = imeInput();
+    replacementInput.focus();
+    replacementInput.value = "ac";
+    replacementInput.setSelectionRange(2, 2);
+    fireEvent(
+      replacementInput,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "c",
+      }),
+    );
+    expect(
+      replacement.sentFrames.filter((frame) => frame.kind === "textEdit"),
+    ).toMatchObject([{ kind: "textEdit", editSeq: 1, text: "c" }]);
   });
 
   it("retires the current field tail when its arm is revoked as stolen", () => {
@@ -3167,6 +3234,7 @@ describe("BrowserPeekTile input ack", () => {
       (frame) => frame.kind === "arm",
     );
     expect(resumedArm).toMatchObject({ kind: "arm", armEpoch: 2 });
+    expect(resumedArm).not.toHaveProperty("resumeField");
     act(() => {
       stream.emit(
         { kind: "armed", hasBinaryPayload: false, armEpoch: 2 },
@@ -3174,9 +3242,9 @@ describe("BrowserPeekTile input ack", () => {
       );
       stream.emit(
         textFieldFrame({
-          text: "ab",
-          selectionStart: 2,
-          selectionEnd: 2,
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
           appliedSeq: 0,
           sampleSeq: 2,
         }),
@@ -3361,6 +3429,416 @@ describe("BrowserPeekTile input ack", () => {
       { kind: "textEdit", editSeq: 3, text: "c" },
     ]);
     expect(mirroredEdits(stream)).toHaveLength(3);
+  });
+
+  it.each([
+    ["mark missing", false],
+    ["original mark retained", true],
+  ] as const)(
+    "reconciles a sent composition commit when reconnect reports %s",
+    (_case, markRetained) => {
+      const matchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+        ...matchMedia(query),
+        matches: query === "(pointer: coarse)",
+      }));
+      renderPeekTile(
+        <BrowserPeekTile
+          scope={{ kind: "epic", epicId: "epic-1" }}
+          visible={hookState.visible}
+          onConvertToPip={() => {}}
+          onRequestNewTab={null}
+          onRequestCloseTab={null}
+          node={peekNode}
+          completeMeans="ended"
+        />,
+      );
+      const stream = liveStream();
+      act(() => stream.emitStatus("open"));
+      paintJpeg(1, [1, 2, 3]);
+      const image = screencastImage();
+      if (image === null) throw new Error("expected the initial picture");
+      markImageComplete(image);
+      fireEvent.load(image);
+      fireEvent.focus(
+        screen.getByRole("button", { name: "Browser screencast controls" }),
+      );
+      act(() => {
+        stream.emit(
+          { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+          null,
+        );
+        stream.emit(
+          { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+          null,
+        );
+        stream.emit(
+          textFieldFrame({
+            text: "cat",
+            selectionStart: 3,
+            selectionEnd: 3,
+            composingStart: 0,
+            composingEnd: 3,
+            sampleSeq: 1,
+          }),
+          null,
+        );
+      });
+      const input = imeInput();
+      input.focus();
+      fireEvent.compositionStart(input);
+      fireEvent.compositionEnd(input, { data: "cat" });
+      expect(mirroredEdits(stream)).toMatchObject([
+        {
+          kind: "textEdit",
+          text: "cat",
+          composing: false,
+          replaceComposing: true,
+        },
+      ]);
+
+      act(() => stream.emitStatus("reconnecting"));
+      act(() => stream.emitStatus("open"));
+      const resumedArm = stream.sentFrames.findLast(
+        (frame) => frame.kind === "arm",
+      );
+      expect(resumedArm).toMatchObject({
+        kind: "arm",
+        armEpoch: 2,
+        resumeField: { documentToken: "document-1", targetToken: "field-1" },
+      });
+      act(() => {
+        stream.emit(
+          { kind: "armed", hasBinaryPayload: false, armEpoch: 2 },
+          null,
+        );
+        stream.emit(
+          { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+          null,
+        );
+        stream.emit(
+          textFieldFrame({
+            text: "cat",
+            selectionStart: 3,
+            selectionEnd: 3,
+            composingStart: markRetained ? 0 : null,
+            composingEnd: markRetained ? 3 : null,
+            appliedSeq: 0,
+            sampleSeq: 0,
+          }),
+          null,
+        );
+      });
+      paintJpeg(2, [4, 5, 6]);
+      const resumedImage = screencastImage();
+      if (resumedImage === null)
+        throw new Error("expected the resumed picture");
+      markImageComplete(resumedImage);
+      fireEvent.load(resumedImage);
+
+      if (markRetained) {
+        expect(mirroredEdits(stream)).toMatchObject([
+          { kind: "textEdit", armEpoch: 1, text: "cat", composing: false },
+          {
+            kind: "textEdit",
+            armEpoch: 2,
+            editSeq: 1,
+            text: "cat",
+            composing: false,
+          },
+        ]);
+        expect(mirroredEdits(stream)).toHaveLength(2);
+      } else {
+        expect(mirroredEdits(stream)).toMatchObject([
+          { kind: "textEdit", armEpoch: 1, text: "cat", composing: false },
+        ]);
+        expect(mirroredEdits(stream)).toHaveLength(1);
+      }
+      expect(input.value).toBe("cat");
+      expect(
+        screen.queryByText(
+          "The field changed. Some edits couldn’t be applied.",
+        ),
+      ).toBeNull();
+    },
+  );
+
+  it.each(["accepted edit", "new target"] as const)(
+    "reports an incompatible relative deletion and clears the notice on %s",
+    (recovery) => {
+      const matchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+        ...matchMedia(query),
+        matches: query === "(pointer: coarse)",
+      }));
+      renderPeekTile(
+        <BrowserPeekTile
+          scope={{ kind: "epic", epicId: "epic-1" }}
+          visible={hookState.visible}
+          onConvertToPip={() => {}}
+          onRequestNewTab={null}
+          onRequestCloseTab={null}
+          node={peekNode}
+          completeMeans="ended"
+        />,
+      );
+      const stream = liveStream();
+      act(() => stream.emitStatus("open"));
+      paintJpeg(1, [1, 2, 3]);
+      const image = screencastImage();
+      if (image === null) throw new Error("expected the initial picture");
+      markImageComplete(image);
+      fireEvent.load(image);
+      fireEvent.focus(
+        screen.getByRole("button", { name: "Browser screencast controls" }),
+      );
+      act(() => {
+        stream.emit(
+          { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+          null,
+        );
+        stream.emit(
+          { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+          null,
+        );
+        stream.emit(
+          textFieldFrame({
+            text: "ab",
+            selectionStart: 2,
+            selectionEnd: 2,
+            sampleSeq: 1,
+          }),
+          null,
+        );
+        stream.emitContinuityStatus("reconnecting", "held");
+      });
+      const input = imeInput();
+      input.focus();
+      input.value = "a";
+      input.setSelectionRange(1, 1);
+      fireEvent(
+        input,
+        new InputEvent("input", {
+          bubbles: true,
+          cancelable: true,
+          inputType: "deleteContentBackward",
+          data: null,
+        }),
+      );
+      expect(mirroredEdits(stream)).toEqual([]);
+
+      act(() => stream.emitStatus("open"));
+      const resumeArm = stream.sentFrames.findLast(
+        (frame) => frame.kind === "arm",
+      );
+      expect(resumeArm).toMatchObject({
+        kind: "arm",
+        armEpoch: 2,
+        resumeField: { documentToken: "document-1", targetToken: "field-1" },
+      });
+      act(() => {
+        stream.emit(
+          { kind: "armed", hasBinaryPayload: false, armEpoch: 2 },
+          null,
+        );
+        stream.emit(
+          { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+          null,
+        );
+        stream.emit(
+          textFieldFrame({
+            text: "ab",
+            selectionStart: 1,
+            selectionEnd: 1,
+            sampleSeq: 0,
+          }),
+          null,
+        );
+      });
+      paintJpeg(2, [4, 5, 6]);
+      const resumedImage = screencastImage();
+      if (resumedImage === null)
+        throw new Error("expected the resumed picture");
+      markImageComplete(resumedImage);
+      fireEvent.load(resumedImage);
+
+      expect(
+        screen.getByText("The field changed. Some edits couldn’t be applied."),
+      ).toBeTruthy();
+      expect(mirroredEdits(stream)).toEqual([]);
+      expect(input.value).toBe("ab");
+
+      if (recovery === "accepted edit") {
+        input.value = "aXb";
+        input.setSelectionRange(2, 2);
+        fireEvent(
+          input,
+          new InputEvent("input", {
+            bubbles: true,
+            cancelable: true,
+            inputType: "insertText",
+            data: "X",
+          }),
+        );
+        expect(mirroredEdits(stream)).toMatchObject([
+          { kind: "textEdit", editSeq: 1, text: "X" },
+        ]);
+      } else {
+        act(() => {
+          stream.emit(
+            textFieldFrame({
+              targetToken: "field-2",
+              text: "other",
+              selectionStart: 5,
+              selectionEnd: 5,
+              sampleSeq: 1,
+            }),
+            null,
+          );
+        });
+      }
+      expect(
+        screen.queryByText(
+          "The field changed. Some edits couldn’t be applied.",
+        ),
+      ).toBeNull();
+    },
+  );
+
+  it("clears the revoked epoch watchdog and ignores a stale revoke of the active epoch", () => {
+    vi.useFakeTimers();
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={peekNode}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    act(() => stream.emitStatus("open"));
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the initial picture");
+    markImageComplete(image);
+    fireEvent.load(image);
+    const controls = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    giveSurfaceABox(image);
+    giveSurfaceABox(controls);
+    fireEvent.focus(controls);
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(textFieldFrame({ sampleSeq: 1 }), null);
+    });
+    const input = imeInput();
+    input.focus();
+    physicalPrintable(input, "x", "KeyX", "x");
+    expect(stream.sentFrames.some((frame) => frame.kind === "keyboard")).toBe(
+      true,
+    );
+    act(() => {
+      stream.emit(
+        {
+          kind: "revoked",
+          hasBinaryPayload: false,
+          armEpoch: 1,
+          cause: "stolen",
+        },
+        null,
+      );
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(screen.queryByText("Stale")).toBeNull();
+    expect(input.disabled).toBe(false);
+
+    clickTile(controls);
+    const armTwo = stream.sentFrames.findLast((frame) => frame.kind === "arm");
+    expect(armTwo).toMatchObject({ kind: "arm", armEpoch: 2 });
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 2 },
+        null,
+      );
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({
+          text: "x",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 0,
+        }),
+        null,
+      );
+    });
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("x");
+    input.value = "xy";
+    input.setSelectionRange(2, 2);
+    fireEvent(
+      input,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "y",
+      }),
+    );
+    const epochTwoEdit = stream.sentFrames.findLast(
+      (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
+    );
+    if (epochTwoEdit?.kind !== "textEdit") {
+      throw new Error("expected an unacknowledged second-epoch edit");
+    }
+    act(() => {
+      stream.emit(
+        {
+          kind: "revoked",
+          hasBinaryPayload: false,
+          armEpoch: 1,
+          cause: "stolen",
+        },
+        null,
+      );
+      vi.advanceTimersByTime(3_000);
+    });
+    const pointerCountWhileStalled = pointerFrames().length;
+    clickTile(controls);
+    expect(pointerFrames()).toHaveLength(pointerCountWhileStalled);
+
+    act(() => {
+      stream.emit(
+        {
+          kind: "inputAck",
+          hasBinaryPayload: false,
+          armEpoch: 2,
+          lastSeq: epochTwoEdit.seq,
+        },
+        null,
+      );
+    });
+    clickTile(controls);
+    expect(pointerFrames()).toHaveLength(pointerCountWhileStalled + 2);
   });
 });
 

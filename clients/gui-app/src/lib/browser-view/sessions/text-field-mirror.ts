@@ -57,11 +57,13 @@ interface FieldState {
   readonly value: TextFieldValue;
 }
 
-interface FieldReconciliation {
+export interface FieldReconciliation {
   readonly value: TextFieldValue;
   /** Non-null on the first snapshot of a replacement subscription. */
   readonly renumbered: ReadonlyMap<number, number> | null;
   readonly matchedTail: boolean;
+  readonly editConflict: boolean;
+  readonly displacedMark: boolean;
 }
 
 function clamp(value: number, length: number): number {
@@ -88,11 +90,101 @@ function matchingPrefix(
       state.value.text === snapshot.text &&
       state.windowStart + state.value.selectionStart ===
         snapshot.selectionStart &&
-      state.windowStart + state.value.selectionEnd === snapshot.selectionEnd
+      state.windowStart + state.value.selectionEnd === snapshot.selectionEnd &&
+      absoluteOffset(state, state.value.composingStart) ===
+        snapshot.composingStart &&
+      absoluteOffset(state, state.value.composingEnd) === snapshot.composingEnd
     )
       matched = index;
   }
   return matched;
+}
+
+function absoluteOffset(
+  state: FieldState,
+  offset: number | null,
+): number | null {
+  return offset === null ? null : state.windowStart + offset;
+}
+
+// The textarea clips offsets to its window. A selection or mark extending
+// past that window must never look like a shorter, fully visible replacement.
+function replayBaseline(
+  snapshot: TextFieldSnapshot,
+  value: TextFieldValue,
+): FieldState {
+  const { windowStart, selectionEnd, composingStart, composingEnd } = snapshot;
+  return {
+    windowStart,
+    value: {
+      ...value,
+      selectionEnd: selectionEnd - windowStart,
+      composingStart:
+        composingStart === null ? null : composingStart - windowStart,
+      composingEnd: composingEnd === null ? null : composingEnd - windowStart,
+    },
+  };
+}
+
+// A replacement is tied to the exact text it removed. The window can shift
+// across a reconnect, so compare the affected range in field coordinates.
+function replacementRange(
+  state: FieldState,
+  edit: TextFieldEdit,
+): { readonly start: number; readonly text: string } | null {
+  const { value, windowStart } = state;
+  const start = edit.replaceComposing
+    ? value.composingStart
+    : value.selectionEnd - edit.deleteBefore;
+  const end = edit.replaceComposing
+    ? value.composingEnd
+    : value.selectionEnd + edit.deleteAfter;
+  if (
+    start === null ||
+    end === null ||
+    start < 0 ||
+    end < start ||
+    end > value.text.length
+  )
+    return null;
+  return { start: windowStart + start, text: value.text.slice(start, end) };
+}
+
+function compatibleEdit(
+  before: FieldState | null,
+  current: FieldState,
+  edit: TextFieldEdit,
+): boolean {
+  if (
+    !edit.replaceComposing &&
+    edit.deleteBefore === 0 &&
+    edit.deleteAfter === 0
+  )
+    return true;
+  if (before === null) return false;
+  const expected = replacementRange(before, edit);
+  const actual = replacementRange(current, edit);
+  return (
+    expected !== null &&
+    actual !== null &&
+    expected.start === actual.start &&
+    expected.text === actual.text
+  );
+}
+
+function alreadyCommitted(
+  after: FieldState,
+  current: FieldState,
+  edit: TextFieldEdit,
+): boolean {
+  return (
+    edit.replaceComposing &&
+    !edit.composing &&
+    current.value.composingStart === null &&
+    current.value.composingEnd === null &&
+    current.windowStart === after.windowStart &&
+    current.value.text === after.value.text
+  );
 }
 
 function changedTextRange(
@@ -166,6 +258,29 @@ export function applyTextFieldEdit(
   };
 }
 
+function replayOperation(
+  state: FieldState,
+  operation: TextFieldOperation,
+  prediction: TextFieldEdit | undefined,
+): TextFieldValue {
+  const { value, windowStart } = state;
+  if (operation.kind === "textEdit")
+    return applyTextFieldEdit(value, operation);
+  if (operation.kind === "textRead")
+    return prediction === undefined
+      ? value
+      : applyTextFieldEdit(value, prediction);
+  const local = (offset: number): number =>
+    clamp(offset - windowStart, value.text.length);
+  return {
+    ...value,
+    selectionStart: local(operation.selectionStart),
+    selectionEnd: local(operation.selectionEnd),
+    composingStart: null,
+    composingEnd: null,
+  };
+}
+
 /** The same target's outstanding edits survive snapshots and reconnects. */
 export class TextFieldMirror {
   private documentToken: string | null = null;
@@ -191,50 +306,91 @@ export class TextFieldMirror {
   }
 
   expectNewSubscription(lastSentSequence: number): void {
+    if (this.awaitingSnapshot) return;
     this.awaitingSnapshot = true;
     this.sentBeforeReconnect = lastSentSequence;
+  }
+
+  private replayStart(snapshot: TextFieldSnapshot): number {
+    // Only sent operations could have produced this snapshot. A sent key's
+    // effect is whatever the page reports, even when it prevented the key.
+    const sent = this.pending.filter(
+      (operation) => operation.editSeq <= this.sentBeforeReconnect,
+    );
+    if (sent.some((operation) => operation.kind === "textRead"))
+      return sent.length;
+    const matched = matchingPrefix(
+      this.base,
+      this.states.slice(0, sent.length),
+      snapshot,
+    );
+    return matched < 0 ? sent.length : matched;
   }
 
   private reconcileNewSubscription(
     snapshot: TextFieldSnapshot,
     changed: boolean,
-  ): { renumbered: Map<number, number>; matchedTail: boolean } {
+    initial: TextFieldValue,
+  ): FieldReconciliation {
     this.awaitingSnapshot = false;
     const renumbered = new Map<number, number>();
-    const sentRead = this.pending.some(
-      (operation) =>
-        operation.kind === "textRead" &&
-        operation.editSeq <= this.sentBeforeReconnect,
-    );
-    let matched = changed
-      ? -1
-      : matchingPrefix(this.base, this.states, snapshot);
-    // Unsent operations cannot be reflected by the page, even if its new
-    // value happens to match their optimistic result.
-    const firstUnsent = this.pending.findIndex(
-      (operation) => operation.editSeq > this.sentBeforeReconnect,
-    );
-    if (matched >= 0 && firstUnsent >= 0)
-      matched = Math.min(matched, firstUnsent);
-    const matchedTail = !changed;
-    let tail: TextFieldOperation[] = [];
-    if (!changed && (sentRead || matched < 0))
-      tail = this.pending.filter(
-        (operation) => operation.editSeq > this.sentBeforeReconnect,
-      );
-    else if (!changed && matched >= 0) tail = this.pending.slice(matched);
-    const oldPredictions = this.predictions;
-    this.predictions = new Map();
-    this.pending = tail.map((operation, index) => {
-      const editSeq = index + 1;
+    const pending: TextFieldOperation[] = [];
+    const predictions = new Map<number, TextFieldEdit>();
+    const states: FieldState[] = [];
+    const windowStart = snapshot.windowStart;
+    let value = initial;
+    let baseline = replayBaseline(snapshot, initial);
+    let editConflict = false;
+    let displacedMark = false;
+    const start = changed ? this.pending.length : this.replayStart(snapshot);
+    for (let index = start; index < this.pending.length; index += 1) {
+      const operation = this.pending[index];
+      const before = index === 0 ? this.base : this.states[index - 1];
+      const current = { windowStart, value };
+      if (
+        operation.kind === "textEdit" &&
+        !compatibleEdit(before, baseline, operation)
+      ) {
+        // A page can finish a marked word during loss. Reissuing its commit
+        // without the mark would insert the word a second time.
+        if (
+          operation.editSeq > this.sentBeforeReconnect &&
+          !alreadyCommitted(this.states[index], current, operation)
+        ) {
+          editConflict = true;
+          displacedMark = operation.composing;
+        }
+        continue;
+      }
+      if (operation.kind === "textEdit") displacedMark = false;
+      const editSeq = pending.length + 1;
       renumbered.set(operation.editSeq, editSeq);
-      const prediction = oldPredictions.get(operation.editSeq);
+      const prediction = this.predictions.get(operation.editSeq);
       if (prediction !== undefined)
-        this.predictions.set(editSeq, { ...prediction, editSeq });
-      return { ...operation, editSeq };
-    });
-    this.nextSequence = this.pending.length + 1;
-    return { renumbered, matchedTail };
+        predictions.set(editSeq, { ...prediction, editSeq });
+      pending.push({ ...operation, editSeq });
+      value = replayOperation(current, operation, prediction);
+      baseline = {
+        windowStart,
+        value:
+          operation.kind === "textSelect"
+            ? { ...value, selectionEnd: operation.selectionEnd - windowStart }
+            : value,
+      };
+      states.push({ windowStart, value });
+    }
+    this.nextSequence = pending.length + 1;
+    this.pending = pending;
+    this.predictions = predictions;
+    this.states = states;
+    this.base = { windowStart, value: initial };
+    return {
+      value,
+      renumbered,
+      matchedTail: !changed,
+      editConflict,
+      displacedMark,
+    };
   }
 
   reconcile(
@@ -257,14 +413,13 @@ export class TextFieldMirror {
       composingEnd:
         snapshot.composingEnd === null ? null : local(snapshot.composingEnd),
     };
-    let renumbered: Map<number, number> | null = null;
-    let matchedTail = true;
-    if (this.awaitingSnapshot) {
-      ({ renumbered, matchedTail } = this.reconcileNewSubscription(
-        snapshot,
-        changed,
-      ));
-    } else if (changed) {
+    if (changed) {
+      this.documentToken = snapshot.documentToken;
+      this.targetToken = snapshot.targetToken;
+    }
+    if (this.awaitingSnapshot)
+      return this.reconcileNewSubscription(snapshot, changed, initial);
+    if (changed) {
       this.pending = [];
       this.predictions.clear();
       this.nextSequence = Math.max(
@@ -280,32 +435,24 @@ export class TextFieldMirror {
       }
       this.nextSequence = Math.max(this.nextSequence, snapshot.appliedSeq + 1);
     }
-    if (changed) {
-      this.documentToken = snapshot.documentToken;
-      this.targetToken = snapshot.targetToken;
-    }
     this.base = { windowStart: snapshot.windowStart, value: initial };
     this.states = [];
     let value = initial;
     for (const operation of this.pending) {
-      if (operation.kind === "textEdit")
-        value = applyTextFieldEdit(value, operation);
-      else if (operation.kind === "textSelect")
-        value = {
-          ...value,
-          selectionStart: local(operation.selectionStart),
-          selectionEnd: local(operation.selectionEnd),
-          composingStart: null,
-          composingEnd: null,
-        };
-      else {
-        const prediction = this.predictions.get(operation.editSeq);
-        if (prediction !== undefined)
-          value = applyTextFieldEdit(value, prediction);
-      }
+      value = replayOperation(
+        { windowStart: snapshot.windowStart, value },
+        operation,
+        this.predictions.get(operation.editSeq),
+      );
       this.states.push({ windowStart: snapshot.windowStart, value });
     }
-    return { value, renumbered, matchedTail };
+    return {
+      value,
+      renumbered: null,
+      matchedTail: true,
+      editConflict: false,
+      displacedMark: false,
+    };
   }
 
   read(

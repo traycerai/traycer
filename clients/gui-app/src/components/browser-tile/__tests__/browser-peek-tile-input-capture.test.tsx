@@ -1,11 +1,5 @@
 import "../../../../__tests__/test-browser-apis";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  screen,
-  waitFor,
-} from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -282,6 +276,11 @@ function loadScreencastImage(): HTMLImageElement {
   vi.spyOn(image, "getBoundingClientRect").mockReturnValue(
     new DOMRect(0, 0, 800, 600),
   );
+  Object.defineProperties(image, {
+    complete: { configurable: true, value: true },
+    currentSrc: { configurable: true, value: image.src },
+    naturalWidth: { configurable: true, value: 800 },
+  });
   fireEvent.load(image);
   return image;
 }
@@ -401,10 +400,18 @@ describe("BrowserPeekTile input capture", () => {
     emitMirroredField(stream);
     fireEvent.focus(imeInput());
 
-    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
-    await waitFor(() => {
-      expect(framesOfKind(stream, "textEdit")).toHaveLength(1);
+    let signalTextEdit: () => void = () => {};
+    const textEditSent = new Promise<void>((resolve) => {
+      signalTextEdit = resolve;
     });
+    const deliver = stream.sendClientFrame.bind(stream);
+    vi.spyOn(stream, "sendClientFrame").mockImplementation((frame, payload) => {
+      deliver(frame, payload);
+      if (frame.kind === "textEdit") signalTextEdit();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    await textEditSent;
+    expect(framesOfKind(stream, "textEdit")).toHaveLength(1);
     expect(framesOfKind(stream, "textEdit")).toMatchObject([
       { kind: "textEdit", editSeq: 1, text: "pasted once" },
     ]);

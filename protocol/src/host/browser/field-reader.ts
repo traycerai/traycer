@@ -125,7 +125,8 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     const textSegments = new WeakMap();
     const textNodes = [];
     const ignored = new WeakSet();
-    let text = "", ambiguousWhitespace = false;
+    const syntheticNewlines = new Set();
+    let text = "", ambiguousWhitespace = false, trailingSpace = null;
     const point = (node, end) => {
       if (node.nodeType === 3) return [node, end ? node.data.length : 0];
       const last = node.lastChild;
@@ -139,6 +140,12 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     };
     const append = (value, before, after, node) => {
       if (!value.length) return;
+      if (!node) {
+        trailingSpace = null;
+        for (let index = 0; index < value.length; index++) {
+          if (value[index] === "\\n") syntheticNewlines.add(text.length + index);
+        }
+      }
       const from = text.length;
       text += value;
       const segment = { from, to: text.length, before, after, node };
@@ -163,23 +170,47 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
         const child = children[index];
         if (child.nodeType !== 1 && child.nodeType !== 3) continue;
         if (collapses && whitespace(child) && (block(previous) || block(following[index]))) { ignored.add(child); continue; }
-        if (collapses && child.nodeType === 3 && /[\\t\\n\\f\\r]| {2,}/.test(child.data)) ambiguousWhitespace = true;
-        if (!collapses && !preserves && child.nodeType === 3 && /[\\t\\n\\f\\r ]/.test(child.data)) ambiguousWhitespace = true;
         if (previous && (block(previous) || block(child))) append("\\n", point(previous, true), point(child, false), null);
-        if (child.nodeType === 3) append(child.data, point(child, false), point(child, true), child);
-        else if (child.nodeType === 1 && child.localName === "br") {
+        if (child.nodeType === 3) {
+          if (collapses && /[\\t\\n\\f\\r]| {2,}/.test(child.data)) ambiguousWhitespace = true;
+          if (trailingSpace && child.data.startsWith(" ") && (collapses || trailingSpace === "collapsing")) ambiguousWhitespace = true;
+          if (!collapses && !preserves && /[\\t\\n\\f\\r ]/.test(child.data)) ambiguousWhitespace = true;
+          if (child.data.length) trailingSpace = child.data.endsWith(" ") ? (collapses ? "collapsing" : "preserved") : null;
+          append(child.data, point(child, false), point(child, true), child);
+        } else if (child.nodeType === 1 && child.localName === "br") {
           if (!child.classList.contains("ProseMirror-trailingBreak") && !(children.length === 1 && block(parent))) append("\\n", [parent, index], [parent, index + 1], null);
         } else if (child.nodeType === 1) walk(child);
         previous = child;
       }
     };
     walk(element);
-    const offsetOf = (node, offset) => {
+    // Text controls normalize CRLF and CR to LF. Keep DOM ranges in raw
+    // offsets while exposing offsets in the normalized UTF-16 string.
+    const rawText = text;
+    const removedLineFeeds = [], normalizedBoundaries = [];
+    if (rawText.includes("\\r")) {
+      for (let index = rawText.indexOf("\\r\\n"); index !== -1; index = rawText.indexOf("\\r\\n", index + 2)) {
+        if (!syntheticNewlines.has(index + 1)) {
+          removedLineFeeds.push(index + 1);
+          normalizedBoundaries.push(index + 1 - normalizedBoundaries.length);
+        }
+      }
+      text = rawText.replace(/\\r\\n?/g, (value, index) => value.length === 2 && syntheticNewlines.has(index + 1) ? "\\n\\n" : "\\n");
+    }
+    const countBefore = (positions, offset) => {
+      let low = 0, high = positions.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (positions[middle] < offset) low = middle + 1; else high = middle;
+      }
+      return low;
+    };
+    const rawOffsetOf = (node, offset) => {
       if (ignored.has(node)) return null;
       const direct = textSegments.get(node);
       if (direct) return direct.from + Math.min(offset, direct.to - direct.from);
       if (node === element && offset === 0) return 0;
-      if (node === element && offset === element.childNodes.length) return text.length;
+      if (node === element && offset === element.childNodes.length) return rawText.length;
       const probe = element.ownerDocument.createRange();
       probe.setStart(node, offset); probe.collapse(true);
       for (const segment of segments) {
@@ -188,9 +219,9 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
         if (comparison > 0) return segment.from;
         if (comparison === 0) return segment.to;
       }
-      return text.length;
+      return rawText.length;
     };
-    const locate = (offset) => {
+    const rawLocate = (offset) => {
       let low = 0, high = segments.length;
       while (low < high) {
         const middle = (low + high) >>> 1;
@@ -209,6 +240,11 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       }
       return [element, element.childNodes.length];
     };
+    const offsetOf = (node, offset) => {
+      const raw = rawOffsetOf(node, offset);
+      return raw === null ? null : raw - countBefore(removedLineFeeds, raw);
+    };
+    const locate = (offset) => rawLocate(offset + countBefore(normalizedBoundaries, offset + 1));
     return { text, offsetOf, locate, ambiguousWhitespace, textNodes };
   };
   let editorCache = null, lastReadMap = null, publishedMap = null, preparedEditor = null, editorRevision = 0, reconcileRequired = false;
@@ -264,7 +300,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
   function frameLoaded(event) {
     if (!running) return;
     const frame = event.target;
-    if (frame && (frame.localName === "iframe" || frame.localName === "frame")) { clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; previous = ""; connectFrame(frame); }
+    if (frame && (frame.localName === "iframe" || frame.localName === "frame")) { if (preparedEditor) requireReconciliation(); clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; previous = ""; connectFrame(frame); }
   }
   function scan(root) {
     if (!running || scanned.has(root)) return;
@@ -294,7 +330,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
       watch(element.ownerDocument);
     }, true);
     doc.addEventListener("compositionstart", () => { if (!running) { composingStart = composingEnd = null; return; } const sample = read(false); composingStart = sample.selectionStart; composingEnd = sample.selectionEnd; }, true);
-    doc.addEventListener("compositionupdate", (event) => { if (composingStart !== null) composingEnd = composingStart + event.data.length; }, true);
+    doc.addEventListener("compositionupdate", (event) => { if (composingStart !== null) composingEnd = composingStart + event.data.replace(/\\r\\n?/g, "\\n").length; }, true);
     doc.addEventListener("compositionend", () => { composingStart = composingEnd = null; }, true);
   }
   const read = (emitted = true, quick = false) => {

@@ -52,6 +52,7 @@ const sample: BrowserFieldReaderSample = {
   composingEnd: null,
   rect: null,
 };
+const successfulStopResponse = { result: { type: "undefined" } } as const;
 
 function composingEdit(
   targetToken: string,
@@ -73,6 +74,8 @@ interface SubscribedReader {
   readonly ready: Promise<boolean>;
   readonly samples: BrowserFieldReaderSample[];
   readonly observationGenerations: number[];
+  readonly readinessNotifications: boolean[];
+  readonly failures: number[];
   readonly subscription: BrowserFieldSubscription;
   waitForSamples(count: number): Promise<void>;
   waitForFailure(): Promise<void>;
@@ -81,6 +84,8 @@ interface SubscribedReader {
 function subscribe(observer: BrowserFieldObserver): SubscribedReader {
   const samples: BrowserFieldReaderSample[] = [];
   const observationGenerations: number[] = [];
+  const readinessNotifications: boolean[] = [];
+  const failures: number[] = [];
   const sampleWaiters: Array<() => void> = [];
   let failureCount = 0;
   const failureWaiters: Array<() => void> = [];
@@ -94,9 +99,13 @@ function subscribe(observer: BrowserFieldObserver): SubscribedReader {
       observationGenerations.push(observationGeneration);
       for (const resolve of sampleWaiters.splice(0)) resolve();
     },
-    resolveReady,
+    (supported) => {
+      readinessNotifications.push(supported);
+      resolveReady(supported);
+    },
     () => {
       failureCount += 1;
+      failures.push(failureCount);
       for (const resolve of failureWaiters.splice(0)) resolve();
     },
   );
@@ -104,6 +113,8 @@ function subscribe(observer: BrowserFieldObserver): SubscribedReader {
     ready,
     samples,
     observationGenerations,
+    readinessNotifications,
+    failures,
     subscription,
     waitForSamples: async (count) => {
       while (samples.length < count)
@@ -127,6 +138,10 @@ function setup(executionContextId: number) {
   harness.webContents.debugger.responses.set("Runtime.evaluate", {
     result: { value: sample },
   });
+  harness.webContents.debugger.responses.set(
+    `Runtime.evaluate:${BROWSER_FIELD_READER_STOP}`,
+    successfulStopResponse,
+  );
   return { ...harness, observer: new BrowserFieldObserver(harness.session) };
 }
 
@@ -1093,7 +1108,7 @@ describe("BrowserFieldObserver", () => {
         "Runtime.evaluate",
         BROWSER_FIELD_READER_STOP,
         undefined,
-        {},
+        successfulStopResponse,
       );
       deferredStopPending = false;
       await h.webContents.debugger.until(
@@ -1132,7 +1147,7 @@ describe("BrowserFieldObserver", () => {
           "Runtime.evaluate",
           BROWSER_FIELD_READER_STOP,
           undefined,
-          {},
+          successfulStopResponse,
         );
       }
       if (deferredStartPending) {
@@ -1215,7 +1230,7 @@ describe("BrowserFieldObserver", () => {
         "Runtime.evaluate",
         BROWSER_FIELD_READER_STOP,
         undefined,
-        {},
+        successfulStopResponse,
       );
       deferredStopPending = false;
       await h.webContents.debugger.until(
@@ -1233,10 +1248,436 @@ describe("BrowserFieldObserver", () => {
           "Runtime.evaluate",
           BROWSER_FIELD_READER_STOP,
           undefined,
-          {},
+          successfulStopResponse,
         );
       }
       reader.subscription.release();
+      h.session.dispose();
+    }
+  });
+
+  it("stops only after the last of two enabled captures releases", async () => {
+    const h = setup(74);
+    const first = subscribe(h.observer);
+    const second = subscribe(h.observer);
+    let deferredStopPending = false;
+    try {
+      await expect(Promise.all([first.ready, second.ready])).resolves.toEqual([
+        true,
+        true,
+      ]);
+      first.subscription.setEnabled(true, 1);
+      second.subscription.setEnabled(true, 1);
+      await Promise.all([first.waitForSamples(1), second.waitForSamples(1)]);
+      expect(
+        runtimeExpressionCount(
+          h.webContents.debugger.commands,
+          BROWSER_FIELD_READER_START,
+        ),
+      ).toBe(1);
+
+      first.subscription.release();
+      expect(
+        runtimeExpressionCount(
+          h.webContents.debugger.commands,
+          BROWSER_FIELD_READER_STOP,
+        ),
+      ).toBe(0);
+
+      h.webContents.debugger.deferResponseForExpression(
+        "Runtime.evaluate",
+        BROWSER_FIELD_READER_STOP,
+        undefined,
+      );
+      deferredStopPending = true;
+      second.subscription.release();
+      await h.webContents.debugger.until(() =>
+        h.webContents.debugger.commands.some(
+          (command) =>
+            command.method === "Runtime.evaluate" &&
+            command.params.contextId === 74 &&
+            command.params.expression === BROWSER_FIELD_READER_STOP,
+        ),
+      );
+      expect(
+        runtimeExpressionCount(
+          h.webContents.debugger.commands,
+          BROWSER_FIELD_READER_STOP,
+        ),
+      ).toBe(1);
+      h.webContents.debugger.resolveResponseForExpression(
+        "Runtime.evaluate",
+        BROWSER_FIELD_READER_STOP,
+        undefined,
+        successfulStopResponse,
+      );
+      deferredStopPending = false;
+      await h.webContents.debugger.until(
+        () => !h.webContents.debugger.attached,
+      );
+    } finally {
+      if (deferredStopPending) {
+        h.webContents.debugger.resolveResponseForExpression(
+          "Runtime.evaluate",
+          BROWSER_FIELD_READER_STOP,
+          undefined,
+          successfulStopResponse,
+        );
+      }
+      first.subscription.release();
+      second.subscription.release();
+      h.session.dispose();
+    }
+  });
+
+  it.each(["full", "bare"] as const)(
+    "keeps a stalled reader's stop fence while another %s lease owns the attachment",
+    async (leaseKind) => {
+      vi.useFakeTimers();
+      const h = setup(72);
+      const otherLease =
+        leaseKind === "full" ? h.session.acquire() : h.session.acquireBare();
+      const reader = subscribe(h.observer);
+      let replacement: SubscribedReader | null = null;
+      let deferredStopPending = false;
+      try {
+        await otherLease.ready();
+        await expect(reader.ready).resolves.toBe(true);
+        reader.subscription.setEnabled(true, 1);
+        await reader.waitForSamples(1);
+        const attachmentGeneration =
+          h.webContents.debugger.attachmentGeneration;
+
+        h.webContents.debugger.deferResponseForExpression(
+          "Runtime.evaluate",
+          BROWSER_FIELD_READER_STOP,
+          undefined,
+        );
+        deferredStopPending = true;
+        reader.subscription.release();
+        await h.webContents.debugger.until(() =>
+          h.webContents.debugger.commands.some(
+            (command) =>
+              command.method === "Runtime.evaluate" &&
+              command.params.contextId === 72 &&
+              command.params.expression === BROWSER_FIELD_READER_STOP,
+          ),
+        );
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(h.webContents.debugger.attached).toBe(true);
+        expect(h.webContents.debugger.attachmentGeneration).toBe(
+          attachmentGeneration,
+        );
+
+        replacement = subscribe(h.observer);
+        replacement.subscription.setEnabled(true, 2);
+        await expect(replacement.ready).resolves.toBe(true);
+        expect(
+          runtimeExpressionCount(
+            h.webContents.debugger.commands,
+            BROWSER_FIELD_READER_START,
+          ),
+        ).toBe(1);
+
+        h.webContents.debugger.resolveResponseForExpression(
+          "Runtime.evaluate",
+          BROWSER_FIELD_READER_STOP,
+          undefined,
+          successfulStopResponse,
+        );
+        deferredStopPending = false;
+        await h.webContents.debugger.until(
+          () =>
+            runtimeExpressionCount(
+              h.webContents.debugger.commands,
+              BROWSER_FIELD_READER_START,
+            ) === 2,
+        );
+        await replacement.waitForSamples(1);
+        expect(replacement.samples).toEqual([sample]);
+      } finally {
+        vi.useRealTimers();
+        if (deferredStopPending) {
+          h.webContents.debugger.resolveResponseForExpression(
+            "Runtime.evaluate",
+            BROWSER_FIELD_READER_STOP,
+            undefined,
+            successfulStopResponse,
+          );
+        }
+        reader.subscription.release();
+        replacement?.subscription.release();
+        otherLease.release();
+        h.session.dispose();
+      }
+    },
+  );
+
+  it("retains an external attachment's STOP fence until physical detach and reattachment", async () => {
+    vi.useFakeTimers();
+    const h = setup(73);
+    h.webContents.debugger.attach("1.3");
+    const reader = subscribe(h.observer);
+    let replacement: SubscribedReader | null = null;
+    let deferredStopPending = false;
+    try {
+      await expect(reader.ready).resolves.toBe(true);
+      reader.subscription.setEnabled(true, 1);
+      await reader.waitForSamples(1);
+      const attachmentGeneration = h.webContents.debugger.attachmentGeneration;
+
+      h.webContents.debugger.deferResponseForExpression(
+        "Runtime.evaluate",
+        BROWSER_FIELD_READER_STOP,
+        undefined,
+      );
+      deferredStopPending = true;
+      reader.subscription.release();
+      await h.webContents.debugger.until(() =>
+        h.webContents.debugger.commands.some(
+          (command) =>
+            command.method === "Runtime.evaluate" &&
+            command.params.contextId === 73 &&
+            command.params.expression === BROWSER_FIELD_READER_STOP,
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.webContents.debugger.attached).toBe(true);
+      expect(h.webContents.debugger.attachmentGeneration).toBe(
+        attachmentGeneration,
+      );
+
+      replacement = subscribe(h.observer);
+      replacement.subscription.setEnabled(true, 2);
+      await expect(replacement.ready).resolves.toBe(true);
+      expect(
+        runtimeExpressionCount(
+          h.webContents.debugger.commands,
+          BROWSER_FIELD_READER_START,
+        ),
+      ).toBe(1);
+
+      h.webContents.debugger.resolveResponseForExpression(
+        "Runtime.evaluate",
+        BROWSER_FIELD_READER_STOP,
+        undefined,
+        {},
+      );
+      deferredStopPending = false;
+      await h.webContents.debugger.sendCommand(
+        "Page.getFrameTree",
+        {},
+        undefined,
+      );
+      expect(
+        runtimeExpressionCount(
+          h.webContents.debugger.commands,
+          BROWSER_FIELD_READER_START,
+        ),
+      ).toBe(1);
+
+      h.webContents.debugger.detach();
+      h.webContents.debugger.attach("1.3");
+      h.observer.navigationStarted();
+      h.observer.navigationSettled();
+      await h.webContents.debugger.until(
+        () =>
+          runtimeExpressionCount(
+            h.webContents.debugger.commands,
+            BROWSER_FIELD_READER_START,
+          ) === 2,
+      );
+      await replacement.waitForSamples(1);
+      expect(replacement.samples).toEqual([sample]);
+      expect(
+        h.webContents.debugger.commands
+          .filter(
+            (command) =>
+              command.method === "Runtime.evaluate" &&
+              command.params.expression === BROWSER_FIELD_READER_START,
+          )
+          .map((command) => command.params.contextId),
+      ).toEqual([73, 73]);
+
+      expect(
+        runtimeExpressionCount(
+          h.webContents.debugger.commands,
+          BROWSER_FIELD_READER_START,
+        ),
+      ).toBe(2);
+    } finally {
+      vi.useRealTimers();
+      if (deferredStopPending) {
+        h.webContents.debugger.resolveResponseForExpression(
+          "Runtime.evaluate",
+          BROWSER_FIELD_READER_STOP,
+          undefined,
+          successfulStopResponse,
+        );
+      }
+      reader.subscription.release();
+      replacement?.subscription.release();
+      h.session.dispose();
+    }
+  });
+
+  it("restarts in a reused context after a transient attachment read failure and owned renewal", async () => {
+    vi.useFakeTimers();
+    const h = setup(70);
+    const reader = subscribe(h.observer);
+    let replacement: SubscribedReader | null = null;
+    let renewedAttached = false;
+    let detachEvents = 0;
+    const countDetach = (): void => {
+      detachEvents += 1;
+    };
+    h.webContents.debugger.on("detach", countDetach);
+    const unlistenRenewed = h.session.onRenewed((attached) => {
+      if (attached) renewedAttached = true;
+    });
+    try {
+      await expect(reader.ready).resolves.toBe(true);
+      reader.subscription.setEnabled(true, 1);
+      await reader.waitForSamples(1);
+      const attachmentGeneration = h.webContents.debugger.attachmentGeneration;
+      let attachmentReadFailed = false;
+      vi.spyOn(h.webContents.debugger, "isAttached").mockImplementationOnce(
+        () => {
+          attachmentReadFailed = true;
+          throw new Error("transient attachment read failure");
+        },
+      );
+
+      reader.subscription.release();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await h.webContents.debugger.until(
+        () => detachEvents >= 2 && !h.webContents.debugger.attached,
+      );
+
+      expect(detachEvents).toBe(2);
+      expect(attachmentReadFailed).toBe(true);
+      expect(renewedAttached).toBe(true);
+      expect(h.webContents.debugger.attachmentGeneration).toBeGreaterThan(
+        attachmentGeneration + 1,
+      );
+      expect(
+        runtimeExpressionCount(
+          h.webContents.debugger.commands,
+          BROWSER_FIELD_READER_STOP,
+        ),
+      ).toBe(0);
+
+      replacement = subscribe(h.observer);
+      await expect(replacement.ready).resolves.toBe(true);
+      replacement.subscription.setEnabled(true, 2);
+      await replacement.waitForSamples(1);
+
+      const startCommands = h.webContents.debugger.commands.filter(
+        (command) =>
+          command.method === "Runtime.evaluate" &&
+          command.params.expression === BROWSER_FIELD_READER_START,
+      );
+      expect(startCommands).toHaveLength(2);
+      expect(startCommands.map((command) => command.params.contextId)).toEqual([
+        70, 70,
+      ]);
+      expect(replacement.samples).toEqual([sample]);
+    } finally {
+      vi.useRealTimers();
+      h.webContents.debugger.off("detach", countDetach);
+      unlistenRenewed();
+      reader.subscription.release();
+      replacement?.subscription.release();
+      h.session.dispose();
+    }
+  });
+
+  it("releases the observer lease when timeout renewal keeps failing and retains the STOP fence", async () => {
+    vi.useFakeTimers();
+    const h = setup(71);
+    const reader = subscribe(h.observer);
+    let replacement: SubscribedReader | null = null;
+    let attachmentReadFailures = 0;
+    let injectAttachmentReadFailure = false;
+    const isAttached = vi
+      .spyOn(h.webContents.debugger, "isAttached")
+      .mockImplementation(() => {
+        if (injectAttachmentReadFailure && attachmentReadFailures < 3) {
+          attachmentReadFailures += 1;
+          throw new Error("transient attachment read failure");
+        }
+        return h.webContents.debugger.attached;
+      });
+    const detach = vi
+      .spyOn(h.webContents.debugger, "detach")
+      .mockImplementationOnce(() => {
+        throw new Error("transient detach failure");
+      });
+    try {
+      await expect(reader.ready).resolves.toBe(true);
+      reader.subscription.setEnabled(true, 1);
+      await reader.waitForSamples(1);
+
+      injectAttachmentReadFailure = true;
+      reader.subscription.release();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(attachmentReadFailures).toBe(3);
+      expect(detach).toHaveBeenCalledOnce();
+      expect(h.webContents.debugger.attached).toBe(true);
+      expect(
+        runtimeExpressionCount(
+          h.webContents.debugger.commands,
+          BROWSER_FIELD_READER_STOP,
+        ),
+      ).toBe(0);
+
+      const runtimeEnablesBefore = h.webContents.debugger.commands.filter(
+        (command) => command.method === "Runtime.enable",
+      ).length;
+      replacement = subscribe(h.observer);
+      replacement.subscription.setEnabled(true, 2);
+      await expect(replacement.ready).resolves.toBe(true);
+      await h.webContents.debugger.until(
+        () =>
+          h.webContents.debugger.commands.filter(
+            (command) => command.method === "Runtime.enable",
+          ).length > runtimeEnablesBefore,
+      );
+      expect(
+        runtimeExpressionCount(
+          h.webContents.debugger.commands,
+          BROWSER_FIELD_READER_START,
+        ),
+      ).toBe(1);
+
+      isAttached.mockRestore();
+      detach.mockRestore();
+      h.webContents.debugger.detach();
+      h.observer.navigationStarted();
+      h.observer.navigationSettled();
+      await h.webContents.debugger.until(
+        () =>
+          runtimeExpressionCount(
+            h.webContents.debugger.commands,
+            BROWSER_FIELD_READER_START,
+          ) === 2,
+      );
+      await replacement.waitForSamples(1);
+      expect(replacement.samples).toEqual([sample]);
+      const startCommands = h.webContents.debugger.commands.filter(
+        (command) =>
+          command.method === "Runtime.evaluate" &&
+          command.params.expression === BROWSER_FIELD_READER_START,
+      );
+      expect(startCommands.map((command) => command.params.contextId)).toEqual([
+        71, 71,
+      ]);
+    } finally {
+      vi.useRealTimers();
+      isAttached.mockRestore();
+      detach.mockRestore();
+      reader.subscription.release();
+      replacement?.subscription.release();
       h.session.dispose();
     }
   });
@@ -1311,6 +1752,72 @@ describe("BrowserFieldObserver", () => {
       );
       await reader.waitForFailure();
       expect(reader.samples).toEqual([]);
+    } finally {
+      reader.subscription.release();
+      h.session.dispose();
+    }
+  });
+
+  it("does not stop a capture after repeated binding failures reported as unsupported", async () => {
+    const h = setup(68);
+    let bindingAttempts = 0;
+    h.webContents.debugger.onSendCommand = (command) => {
+      if (command.method !== "Runtime.addBinding") return;
+      bindingAttempts += 1;
+      if (bindingAttempts <= 2) {
+        h.webContents.debugger.failures.set(
+          "Runtime.addBinding",
+          new Error("reader unsupported"),
+        );
+      } else {
+        h.webContents.debugger.failures.delete("Runtime.addBinding");
+      }
+    };
+    const first = subscribe(h.observer);
+    const second = subscribe(h.observer);
+    try {
+      await expect(Promise.all([first.ready, second.ready])).resolves.toEqual([
+        false,
+        false,
+      ]);
+      await h.webContents.debugger.until(() => bindingAttempts === 2);
+
+      expect(first.readinessNotifications).toEqual([false]);
+      expect(second.readinessNotifications).toEqual([false]);
+      expect(first.failures).toEqual([]);
+      expect(second.failures).toEqual([]);
+    } finally {
+      first.subscription.release();
+      second.subscription.release();
+      h.session.dispose();
+    }
+  });
+
+  it("fails a previously supported capture when a later binding installation fails", async () => {
+    const h = setup(69);
+    const reader = subscribe(h.observer);
+    try {
+      await expect(reader.ready).resolves.toBe(true);
+      const bindingAttempts = h.webContents.debugger.commands.filter(
+        (command) => command.method === "Runtime.addBinding",
+      ).length;
+      h.webContents.debugger.failures.set(
+        "Runtime.addBinding",
+        new Error("reader installation failed"),
+      );
+
+      h.observer.navigationStarted();
+      h.observer.navigationSettled();
+      await h.webContents.debugger.until(
+        () =>
+          h.webContents.debugger.commands.filter(
+            (command) => command.method === "Runtime.addBinding",
+          ).length > bindingAttempts,
+      );
+      await reader.waitForFailure();
+
+      expect(reader.readinessNotifications).toEqual([true]);
+      expect(reader.failures).toEqual([1]);
     } finally {
       reader.subscription.release();
       h.session.dispose();

@@ -117,6 +117,7 @@ export function ScreencastPixels(props: {
  */
 export function ScreencastSurface(props: {
   readonly session: ScreencastSession;
+  readonly showLoader: boolean;
   readonly videoSnapshot: string | null;
 }) {
   const { session } = props;
@@ -145,7 +146,7 @@ export function ScreencastSurface(props: {
         cursor={session.presentation === "live" ? session.agentCursor : null}
         frameSize={session.frameSize}
       />
-      {session.presentation === "opening" && props.videoSnapshot === null ? (
+      {props.showLoader ? (
         <div className="absolute inset-0 flex items-center justify-center bg-background">
           <AgentSpinningDots
             className={undefined}
