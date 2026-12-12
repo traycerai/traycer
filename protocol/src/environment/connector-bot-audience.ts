@@ -10,7 +10,6 @@ export const connectorBotAudienceQuerySchema = z.strictObject({
   taskId: identifier,
   botOwnerKey: identifier,
   botChatId: identifier,
-  environmentId: identifier,
 });
 export type ConnectorBotAudienceQuery = z.infer<
   typeof connectorBotAudienceQuerySchema
