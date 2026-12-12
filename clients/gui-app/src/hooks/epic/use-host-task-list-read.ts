@@ -122,37 +122,46 @@ export function useHostTaskListRead(
       ];
     });
     if (due.length === 0) return;
-    const earliest = Math.min(...due.map((retry) => retry.time));
-    const timer = window.setTimeout(
-      () => {
-        // Each refetchQueries filters the entire cache, even for an exact
-        // key. Resolve the due entries through the client's own hash and
-        // make one pass. A newer failure has its own deadline.
-        const now = Date.now();
-        const failed = new Set(
-          due.flatMap(({ key, time, errorCount, series }) => {
-            if (time > now) return [];
-            const state = queryClient.getQueryState(key);
-            if (
-              state?.status !== "error" ||
-              state.fetchStatus !== "idle" ||
-              state.errorUpdateCount !== errorCount
-            )
-              return [];
-            // Cancellation can restore this same error, including its old
-            // timestamp. Its deadline has already bought one attempt.
-            series.consumed = errorCount;
-            return [state];
-          }),
-        );
-        if (failed.size === 0) return;
-        void queryClient.refetchQueries(
-          { type: "active", predicate: (query) => failed.has(query.state) },
-          { cancelRefetch: false },
-        );
-      },
-      Math.max(earliest - Date.now(), 0),
-    );
+    // The observer may never render the intermediate fetching state if
+    // cancellation immediately restores the very same error. Keep the later
+    // deadlines alive independently, with one timer for the next group.
+    due.sort((a, b) => a.time - b.time);
+    let timer: number;
+    let cursor = 0;
+    function scheduleNext() {
+      if (cursor === due.length) return;
+      timer = window.setTimeout(
+        retryDue,
+        Math.max(due[cursor].time - Date.now(), 0),
+      );
+    }
+    function retryDue() {
+      const now = Date.now();
+      const start = cursor;
+      while (cursor < due.length && due[cursor].time <= now) cursor++;
+      scheduleNext();
+      // Resolve the due entries through the client's own hash, then
+      // perform a single filtered refetch across the cache.
+      const failed = new Set(
+        due.slice(start, cursor).flatMap(({ key, errorCount, series }) => {
+          const state = queryClient.getQueryState(key);
+          if (
+            state?.status !== "error" ||
+            state.fetchStatus !== "idle" ||
+            state.errorUpdateCount !== errorCount
+          )
+            return [];
+          series.consumed = errorCount;
+          return [state];
+        }),
+      );
+      if (failed.size === 0) return;
+      void queryClient.refetchQueries(
+        { type: "active", predicate: (query) => failed.has(query.state) },
+        { cancelRefetch: false },
+      );
+    }
+    scheduleNext();
     return () => window.clearTimeout(timer);
   }, [hostId, queryClient, ready, failures, taskIds, userId]);
 

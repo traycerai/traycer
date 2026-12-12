@@ -93,7 +93,10 @@ import {
   cloudEpicTasksQueryKey,
   LIST_CLOUD_TASKS_REQUEST,
 } from "@/lib/cloud-epic-tasks-query/query";
-import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import {
+  hostQueryKeys,
+  openTaskContextReadKey,
+} from "@/lib/query-keys/host-query-keys";
 import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   computerPinAcknowledgementAt11,
@@ -126,6 +129,9 @@ const registrations = vi.hoisted(
     readonly peak: Map<string, number>;
   } => ({ live: new Map(), peak: new Map() }),
 );
+const pinStateHook = vi.hoisted((): { useRealHook: boolean } => ({
+  useRealHook: false,
+}));
 
 // Partial: the registry itself stays real; the wrapper only counts how many
 // registrations of each id are live at the same time.
@@ -173,7 +179,14 @@ vi.mock(
       >();
     return {
       ...actual,
-      useEpicTaskPinnedStates: () => new Map<string, TaskPinnedState>(),
+      useEpicTaskPinnedStates: (epicIds: readonly string[]) => {
+        const states = actual.useEpicTaskPinnedStates(
+          pinStateHook.useRealHook ? epicIds : [],
+        );
+        return pinStateHook.useRealHook
+          ? states
+          : new Map<string, TaskPinnedState>();
+      },
     };
   },
 );
@@ -456,7 +469,7 @@ function recordPoolMenuManifests(
   }
 }
 
-async function mountPoolOnlyTaskMenu(options: {
+interface TaskMenuFixtureOptions {
   readonly epicId: string;
   readonly listed: boolean;
   readonly livePoolSession: boolean;
@@ -468,7 +481,39 @@ async function mountPoolOnlyTaskMenu(options: {
   readonly includeLocalSelection?: boolean;
   readonly existingComputerReading?: TaskPinnedState | null;
   readonly useRealStripMenu?: boolean;
-}): Promise<{
+  readonly poolConfigured?: boolean;
+  readonly bindingHostId?: string;
+  readonly taskContextResponseBuilder?: (
+    taskIds: readonly string[],
+  ) => GetTaskContextsResponse;
+}
+
+function renderTaskMenu(
+  options: TaskMenuFixtureOptions,
+  taskComputer: { readonly hostId: string } | null,
+): void {
+  const { epicId } = options;
+  openEpicTab(epicId);
+  if (taskComputer !== null) registerTaskSession(epicId, taskComputer.hostId);
+  else if (options.taskPeer === "pool" || options.livePoolSession)
+    registerPoolTaskSession(epicId);
+  let presentation: ReactNode;
+  if (options.useRealStripMenu) {
+    presentation = <TabStrip />;
+  } else if (options.windowPeer === "personal") {
+    presentation = <ComputerContextTaskMenuPresentation epicId={epicId} />;
+  } else {
+    presentation = (
+      <PoolTaskMenuPresentation
+        epicId={epicId}
+        existingReading={options.existingComputerReading}
+      />
+    );
+  }
+  render(<RouterProvider router={buildRouter("/elsewhere", presentation)} />);
+}
+
+async function mountPoolOnlyTaskMenu(options: TaskMenuFixtureOptions): Promise<{
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly selection: SelectionAuthorityFixture;
 }> {
@@ -486,7 +531,9 @@ async function mountPoolOnlyTaskMenu(options: {
   const userId = "synthetic-tab-viewer";
   const { selection, localProcessEntry, remoteEntries, taskComputer } =
     await selectPoolMenuPeers(windowPeer, taskPeer, includeLocalSelection);
-  const plan = routing.createHostRpcTierPlan(poolEntry);
+  const plan = routing.createHostRpcTierPlan(
+    options.poolConfigured === false ? null : poolEntry,
+  );
   vi.spyOn(routing, "readProcessHostRpcTierPlan").mockReturnValue(plan);
   useAuthStore.getState().setSignedIn(
     {
@@ -517,29 +564,31 @@ async function mountPoolOnlyTaskMenu(options: {
           { hasMore: false, nextCursor: undefined },
           userId,
         ),
-      "epic.getTaskContexts": ({ taskIds }) =>
-        taskContextsAt14(
-          taskIds,
-          taskIds.map((taskId): TaskContextScenarioAt14 =>
-            taskPeer === "team"
-              ? {
-                  kind: "local-home-found",
-                  taskId,
-                  title: "Team local task",
-                  userId,
-                  recentAt: 10,
-                  pinned: computerPinned,
-                }
-              : {
-                  kind: "cloud-found",
-                  taskId,
-                  title: "Computer context task",
-                  grant: directHistoryGrant("owner", userId),
-                  recentAt: 10,
-                  pinned: computerPinned,
-                },
-          ),
-        ),
+      "epic.getTaskContexts": ({ taskIds }) => {
+        const responseBuilder = options.taskContextResponseBuilder;
+        if (responseBuilder !== undefined) return responseBuilder(taskIds);
+        const scenarios = taskIds.map((taskId): TaskContextScenarioAt14 => {
+          if (taskPeer === "team") {
+            return {
+              kind: "local-home-found",
+              taskId,
+              title: "Team local task",
+              userId,
+              recentAt: 10,
+              pinned: computerPinned,
+            };
+          }
+          return {
+            kind: "cloud-found",
+            taskId,
+            title: "Computer context task",
+            grant: directHistoryGrant("owner", userId),
+            recentAt: 10,
+            pinned: computerPinned,
+          };
+        });
+        return taskContextsAt14(taskIds, scenarios);
+      },
       "epic.setPinned": ({ pinned }) =>
         taskPeer === "pool"
           ? poolPinAcknowledgementAt11(pinned)
@@ -620,9 +669,19 @@ async function mountPoolOnlyTaskMenu(options: {
       },
     }),
   );
-  runtimeBinding.current = binding;
+  const bindingHostId = options.bindingHostId ?? null;
+  const bindingHostClient =
+    bindingHostId === null
+      ? binding.hostClient
+      : binding.hostClient.createRequesterForHostId(bindingHostId);
+  const testBinding: HostRuntimeBinding<HostRpcRegistry> = {
+    ...binding,
+    hostClient: bindingHostClient,
+    hostId: bindingHostId,
+  };
+  runtimeBinding.current = testBinding;
   pinBinding.current = {
-    hostClient: binding.hostClient,
+    hostClient: testBinding.hostClient,
     directory,
   };
   recordPoolMenuManifests(
@@ -647,34 +706,16 @@ async function mountPoolOnlyTaskMenu(options: {
       ),
     );
   }
-  openEpicTab(epicId);
-  if (taskPeer === "pool") registerPoolTaskSession(epicId);
-  else if (taskComputer !== null)
-    registerTaskSession(epicId, taskComputer.hostId);
-  else if (livePoolSession) registerPoolTaskSession(epicId);
-  let presentation: ReactNode;
-  if (options.useRealStripMenu) {
-    presentation = <TabStrip />;
-  } else if (windowPeer === "personal") {
-    presentation = <ComputerContextTaskMenuPresentation epicId={epicId} />;
-  } else {
-    presentation = (
-      <PoolTaskMenuPresentation
-        epicId={epicId}
-        existingReading={options.existingComputerReading}
-      />
-    );
-  }
-  render(<RouterProvider router={buildRouter("/elsewhere", presentation)} />);
+  renderTaskMenu(options, taskComputer);
   return { messenger, selection };
 }
 
-function waitForTaskContextSuccess(
+function waitForQuerySuccess<T>(
   queryKey: readonly unknown[],
   requireFetchCycle: boolean,
-): Promise<GetTaskContextsResponse> {
+): Promise<T> {
   const currentData = () => {
-    const state = queryClient.getQueryState<GetTaskContextsResponse>(queryKey);
+    const state = queryClient.getQueryState<T>(queryKey);
     return state?.status === "success" &&
       state.fetchStatus === "idle" &&
       state.data !== undefined
@@ -717,6 +758,7 @@ describe("useTabStripController", () => {
     });
     registrations.live.clear();
     registrations.peak.clear();
+    pinStateHook.useRealHook = false;
     setHomeTabEnabled(false);
     resetStores();
     useTaskLossRegister.setState({ byUserId: {} });
@@ -730,6 +772,7 @@ describe("useTabStripController", () => {
     setHomeTabEnabled(false);
     resetStores();
     useTaskLossRegister.setState({ byUserId: {} });
+    pinStateHook.useRealHook = false;
     if (runtimeBinding.current !== null) {
       runtimeBinding.current.runtime.dispose();
       runtimeBinding.current.directory.dispose();
@@ -949,6 +992,157 @@ describe("useTabStripController", () => {
     },
   );
 
+  it("retries the settled window presentation miss on menu open when no pool is configured, even though the team peer would defer account lists to a pool", async () => {
+    pinStateHook.useRealHook = true;
+    let contextAnswerNumber = 0;
+    const { messenger } = await mountPoolOnlyTaskMenu({
+      epicId: "team-window-personal-session-no-pool-plan",
+      listed: false,
+      livePoolSession: true,
+      windowPeer: "team",
+      taskPeer: "personal",
+      poolConfigured: false,
+      bindingHostId: teamSandboxEntry.hostId,
+      useRealStripMenu: true,
+      taskContextResponseBuilder: (taskIds) => {
+        contextAnswerNumber += 1;
+        const scenarios = taskIds.map((taskId): TaskContextScenarioAt14 => {
+          if (contextAnswerNumber === 1) {
+            return { kind: "confirmed-absent", taskId };
+          }
+          return {
+            kind: "cloud-found",
+            taskId,
+            title: "Restored window reading",
+            grant: directHistoryGrant("owner", "synthetic-tab-viewer"),
+            recentAt: 10,
+            pinned: false,
+          };
+        });
+        return taskContextsAt14(taskIds, scenarios);
+      },
+    });
+    const epicId = "team-window-personal-session-no-pool-plan";
+    const readKey = openTaskContextReadKey(
+      teamSandboxEntry.hostId,
+      "synthetic-tab-viewer",
+      epicId,
+    );
+    const trigger = await screen.findByTestId(`tab-epic-${epicId}`);
+    const initialReadState = queryClient.getQueryState(readKey);
+    expect(
+      initialReadState?.fetchStatus === "fetching" ||
+        initialReadState?.status === "success",
+    ).toBe(true);
+    await waitForQuerySuccess<GetTaskContextsResponse>(readKey, false);
+    const initialWindowReads = messenger.calls.filter(
+      (call) => call.method === "epic.getTaskContexts",
+    );
+    expect(initialWindowReads).toHaveLength(1);
+    expect(initialWindowReads[0]?.authority.endpoint.hostId).toBe(
+      teamSandboxEntry.hostId,
+    );
+    expect(
+      queryClient.getQueryData<GetTaskContextsResponse>(readKey)?.tasks[epicId],
+    ).toMatchObject({ status: "confirmed-absent" });
+
+    const refresh = waitForQuerySuccess<GetTaskContextsResponse>(readKey, true);
+    fireEvent.contextMenu(trigger);
+    expect(queryClient.getQueryState(readKey)?.fetchStatus).toBe("fetching");
+    await refresh;
+    await screen.findByText("Pin Task in History");
+
+    const windowReads = messenger.calls.filter(
+      (call) =>
+        call.method === "epic.getTaskContexts" &&
+        call.authority.endpoint.hostId === teamSandboxEntry.hostId,
+    );
+    expect(windowReads).toHaveLength(2);
+    expect(windowReads.map((call) => call.params)).toEqual([
+      { taskIds: [epicId] },
+      { taskIds: [epicId] },
+    ]);
+    expect(
+      messenger.calls.filter(
+        (call) =>
+          call.method === "epic.getTaskContexts" &&
+          call.authority.endpoint.hostId === personalRemoteEntry.hostId,
+      ),
+    ).toEqual([]);
+    expect(
+      messenger.calls.filter((call) => call.method === "epic.listTasks"),
+    ).toEqual([]);
+  });
+
+  it("keeps a pool task on the pool list after a settled miss instead of refetching the team window", async () => {
+    pinStateHook.useRealHook = true;
+    const { messenger } = await mountPoolOnlyTaskMenu({
+      epicId: "team-window-pool-task-list-miss",
+      listed: false,
+      livePoolSession: true,
+      windowPeer: "team",
+      taskPeer: "pool",
+      poolConfigured: true,
+      bindingHostId: teamSandboxEntry.hostId,
+      useRealStripMenu: true,
+      taskContextResponseBuilder: (taskIds) =>
+        taskContextsAt14(
+          taskIds,
+          taskIds.map((taskId): TaskContextScenarioAt14 => ({
+            kind: "unknown",
+            taskId,
+            reason: "transport",
+          })),
+        ),
+    });
+    const epicId = "team-window-pool-task-list-miss";
+    const windowReadKey = openTaskContextReadKey(
+      teamSandboxEntry.hostId,
+      "synthetic-tab-viewer",
+      epicId,
+    );
+    const trigger = await screen.findByTestId(`tab-epic-${epicId}`);
+    const initialReadState = queryClient.getQueryState(windowReadKey);
+    expect(
+      initialReadState?.fetchStatus === "fetching" ||
+        initialReadState?.status === "success",
+    ).toBe(true);
+    await waitForQuerySuccess<GetTaskContextsResponse>(windowReadKey, false);
+    const originalWindowReads = messenger.calls.filter(
+      (call) => call.method === "epic.getTaskContexts",
+    );
+    expect(originalWindowReads).toHaveLength(1);
+    expect(originalWindowReads[0]?.authority.endpoint.hostId).toBe(
+      teamSandboxEntry.hostId,
+    );
+
+    const poolListKey = cloudEpicTasksQueryKey(
+      POOL_HOST_ID,
+      "synthetic-tab-viewer",
+      LIST_CLOUD_TASKS_REQUEST,
+    );
+    const poolListSettled = waitForQuerySuccess<unknown>(poolListKey, true);
+    fireEvent.contextMenu(trigger);
+    expect(queryClient.getQueryState(poolListKey)?.fetchStatus).toBe(
+      "fetching",
+    );
+    expect(queryClient.getQueryState(windowReadKey)?.fetchStatus).toBe("idle");
+    await poolListSettled;
+    await screen.findByTestId(`tab-pin-history-${epicId}`);
+    expect(screen.getByTestId(`tab-pin-history-${epicId}`).textContent).toBe(
+      "Pin Task in History — pin state unknown",
+    );
+
+    const listCalls = messenger.calls.filter(
+      (call) => call.method === "epic.listTasks",
+    );
+    expect(listCalls).toHaveLength(1);
+    expect(listCalls[0]?.authority.endpoint.hostId).toBe(POOL_HOST_ID);
+    expect(
+      messenger.calls.filter((call) => call.method === "epic.getTaskContexts"),
+    ).toEqual(originalWindowReads);
+  });
+
   it.each([
     {
       windowPeer: "pool" as const,
@@ -1114,7 +1308,10 @@ describe("useTabStripController", () => {
     );
     const trigger = await screen.findByTestId(`tab-epic-${epicId}`);
     fireEvent.contextMenu(trigger);
-    const initialRead = waitForTaskContextSuccess(readKey, false);
+    const initialRead = waitForQuerySuccess<GetTaskContextsResponse>(
+      readKey,
+      false,
+    );
     await act(async () => {
       await initialRead;
     });
@@ -1149,7 +1346,10 @@ describe("useTabStripController", () => {
         call.method === "epic.getTaskContexts" &&
         call.authority.endpoint.hostId !== personalRemoteEntry.hostId,
     );
-    const refreshedAnswer = waitForTaskContextSuccess(readKey, true);
+    const refreshedAnswer = waitForQuerySuccess<GetTaskContextsResponse>(
+      readKey,
+      true,
+    );
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
     fireEvent.contextMenu(trigger);
@@ -1211,7 +1411,10 @@ describe("useTabStripController", () => {
     );
     const trigger = await screen.findByText("Open task menu");
     fireEvent.contextMenu(trigger);
-    const initialContextRead = waitForTaskContextSuccess(readKey, false);
+    const initialContextRead = waitForQuerySuccess<GetTaskContextsResponse>(
+      readKey,
+      false,
+    );
     await act(async () => {
       await initialContextRead;
     });

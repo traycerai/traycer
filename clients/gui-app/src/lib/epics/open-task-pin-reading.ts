@@ -1,3 +1,4 @@
+import type { Query, QueryClient } from "@tanstack/react-query";
 import type { TaskLossEntry } from "@/stores/epics/task-loss-register-store";
 import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 
@@ -72,4 +73,33 @@ export function copyAnsweredLoss(from: unknown, to: unknown): void {
     return;
   const loss = answered.get(from);
   if (loss !== undefined) answered.set(to, loss);
+}
+
+// Only the replacement read for a cancelled refresh on a different
+// computer is reconciling fields around a committed pin. Capture that
+// intent during dispatch. An ordinary later read can change the bit again.
+const resuming = new WeakSet<readonly unknown[]>();
+
+export function resumeInterruptedTaskReads(
+  client: QueryClient,
+  queries: ReadonlySet<Query>,
+  committedHost: string | null,
+): void {
+  for (const query of queries) {
+    if (committedHost !== null && committedHost !== query.queryKey[1]) {
+      resuming.add(query.queryKey);
+    }
+  }
+  try {
+    void client.invalidateQueries(
+      { predicate: (query) => queries.has(query) },
+      { cancelRefetch: false },
+    );
+  } finally {
+    for (const query of queries) resuming.delete(query.queryKey);
+  }
+}
+
+export function isResumingPinRead(key: readonly unknown[]): boolean {
+  return resuming.has(key);
 }

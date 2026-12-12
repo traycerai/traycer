@@ -1,3 +1,4 @@
+import { taskPinMenuHost } from "@/lib/epics/task-pin-menu-host";
 import {
   taskLossFor,
   useTaskLossRegister,
@@ -12,10 +13,7 @@ import {
   type HostDirectoryEntry,
 } from "@traycer-clients/shared/host-client/host-directory";
 import { readAppServingDecision } from "@/lib/host/app-serving-decision";
-import {
-  accountWideAnswerer,
-  isTeamComputer,
-} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { isTeamComputer } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   useQueries,
   useQuery,
@@ -681,17 +679,10 @@ export function useRetryUnansweredTaskPinReading(
         return;
       }
       if (hostId === null || !idsRef.current.includes(epicId)) return;
-      // The computer menu mounts its own singleton. Only that requester
-      // can answer it, so don't also retry the window's presentation key.
       const sessionHost = getEpicSessionHostId(epicId);
       if (
         sessionHost !== null &&
-        sessionHost !== POOL_HOST_ID &&
-        accountWideAnswerer(
-          "epic.listTasks",
-          null,
-          readAppServingDecision(),
-        ) === "pool"
+        taskPinMenuHost(sessionHost, readAppServingDecision()) !== null
       )
         return;
       const queryKey = openTaskContextReadKey(hostId, userId, epicId);

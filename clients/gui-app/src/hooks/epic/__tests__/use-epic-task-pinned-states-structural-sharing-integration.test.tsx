@@ -9,11 +9,18 @@ import {
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import {
   GET_TASK_CONTEXTS_MAX_IDS,
+  isFoundTaskContext,
   type GetTaskContextsResponse,
   type ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { recordPublications } from "@/lib/test-support/held-query-reads";
 
 /**
  * The two presentation hooks over ONE real QueryClient.
@@ -34,6 +41,7 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 
 const HOST_ID = "host-1";
 const USER_ID = "user-1";
+const WRITE_HOST_ID = "host-2";
 
 interface GetTaskContextsParams {
   readonly taskIds: ReadonlyArray<string>;
@@ -46,10 +54,13 @@ const transport = vi.hoisted(() => {
     contextUserId: string | null;
     /** Route the list and pin views through separate requesters in one case. */
     useRequesterProxies: boolean;
+    /** The named computer that actually handled each pin write. */
+    writeTargets: string[];
   } = {
     dispatched: [],
     contextUserId: "user-1",
     useRequesterProxies: false,
+    writeTargets: [],
   };
   return state;
 });
@@ -181,12 +192,23 @@ function requesterProxy() {
 }
 const listRequester = requesterProxy();
 const pinRequester = requesterProxy();
+const writeComputerRequester = {
+  ...mockClient,
+  getActiveHostId: () => WRITE_HOST_ID,
+  request: (method: string, params: unknown) => {
+    transport.writeTargets.push(WRITE_HOST_ID);
+    return mockClient.request(method, params);
+  },
+};
 const stableHostClient = {
   ...mockClient,
   getAuthorityRegistry: () => sharedAuthorityRegistry,
   resolveHostById: (hostId: string) =>
-    hostId === HOST_ID ? { hostId, label: "Test host" } : null,
+    hostId === HOST_ID || hostId === WRITE_HOST_ID
+      ? { ...mockLocalHostEntry, hostId }
+      : null,
   createRequesterForHostId: (hostId: string | null) => {
+    if (hostId === WRITE_HOST_ID) return writeComputerRequester;
     if (hostId !== HOST_ID) return null;
     if (transport.useRequesterProxies) return listRequester;
     return mockClient;
@@ -236,6 +258,7 @@ import {
 import { useCloudEpicTasksPagesStore } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 const PROFILE = { userId: USER_ID, userName: "U", email: "u@example.com" };
 const CONTEXT = { userId: USER_ID, username: "U" };
@@ -321,6 +344,7 @@ beforeEach(() => {
   transport.dispatched.length = 0;
   transport.contextUserId = USER_ID;
   transport.useRequesterProxies = false;
+  transport.writeTargets.length = 0;
   pinWrite.hold = false;
   pinWrite.settle = null;
   useTaskLossRegister.setState({ byUserId: {} });
@@ -331,6 +355,7 @@ beforeEach(() => {
   });
   homed.clear();
   for (const id of Object.keys(world)) Reflect.deleteProperty(world, id);
+  resetNegotiatedManifests();
 });
 
 afterEach(() => {
@@ -342,6 +367,7 @@ afterEach(() => {
     deletedEpicIdsByScope: {},
   });
   useAuthStore.getState().setSignedOut();
+  resetNegotiatedManifests();
   vi.restoreAllMocks();
 });
 
@@ -935,6 +961,251 @@ function observerCount(
     .find({ queryKey: openTaskContextReadKey(HOST_ID, USER_ID, taskId) })
     ?.getObserversCount();
 }
+
+interface PinSnapshot {
+  readonly title: string | undefined;
+  readonly pinned: boolean | undefined;
+}
+
+function pinSnapshot(answer: GetTaskContextsResponse): PinSnapshot | undefined {
+  const row = answer.tasks["epic-b"];
+  if (!isFoundTaskContext(row)) return undefined;
+  return {
+    title: row.task.epic?.light?.title,
+    pinned: row.task.pinned,
+  };
+}
+
+function titledResponse(
+  epicId: string,
+  title: string,
+  pinned: boolean,
+): GetTaskContextsResponse {
+  const task = listTaskLight(epicId, pinned);
+  const epic = task.epic;
+  const light = epic?.light;
+  if (
+    epic === undefined ||
+    epic === null ||
+    light === undefined ||
+    light === null
+  )
+    throw new Error("The test task must have epic light fields.");
+  return {
+    tasks: {
+      [epicId]: {
+        status: "found",
+        task: { ...task, epic: { ...epic, light: { ...light, title } } },
+      },
+    },
+    localHomedTaskIds: undefined,
+  };
+}
+
+function configurePoolWithServingAndWritingComputers(): void {
+  mountTestSelectionAuthority({
+    hosts: [
+      { hostId: HOST_ID, kind: "local", teamOwned: false, route: "direct" },
+      {
+        hostId: WRITE_HOST_ID,
+        kind: "local",
+        teamOwned: false,
+        route: "direct",
+      },
+    ],
+    localHostId: HOST_ID,
+    savedPick: HOST_ID,
+    readyComputers: [HOST_ID, WRITE_HOST_ID],
+    pool: "ready",
+  });
+  recordNegotiatedHostMethods(HOST_ID, ["epic.listTasks"]);
+}
+
+function holdTaskContextReads() {
+  const answers: Array<(answer: GetTaskContextsResponse) => void> = [];
+  const requestSpy = vi
+    .spyOn(mockClient, "requestWithSignal")
+    .mockImplementation(
+      () =>
+        new Promise<GetTaskContextsResponse>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+  return { answers, restore: () => requestSpy.mockRestore() };
+}
+
+function renderComputerPinReaders(queryClient: QueryClient) {
+  return renderHook(
+    () => ({
+      pins: useEpicTaskPinnedStates(["epic-b"]),
+      list: useHostTaskListRead(HOST_ID, ["epic-b"], USER_ID),
+      setPinned: useEpicSetPinned(),
+    }),
+    { wrapper: makeWrapper(queryClient) },
+  );
+}
+
+async function readyComputerPinCase() {
+  signIn(USER_ID);
+  configurePoolWithServingAndWritingComputers();
+  world["epic-b"] = { pinned: true };
+  const queryClient = newQueryClient();
+  const key = openTaskContextReadKey(HOST_ID, USER_ID, "epic-b");
+  const publications = recordPublications(queryClient);
+  const firstAnswer = observeTaskAnswer(queryClient, "epic-b", "found");
+  const view = renderComputerPinReaders(queryClient);
+  await act(async () => {
+    await firstAnswer;
+  });
+  await elapse(0);
+  expect(asked()).toEqual([["epic-b"]]);
+  expect(view.result.current.pins.get("epic-b")).toMatchObject({
+    pinned: true,
+    pinnedKnown: true,
+  });
+  // The initial dispatch can happen in a queued microtask. Install the hold
+  // only after its successful publication so it captures refreshes alone.
+  const held = holdTaskContextReads();
+  return { queryClient, key, publications, view, held };
+}
+
+describe("a computer B pin while computer A serves the window", () => {
+  useControlledTime();
+
+  it("keeps A's refreshed title with B's acknowledged pin when A replies with its old bit", async () => {
+    const { queryClient, key, publications, view, held } =
+      await readyComputerPinCase();
+    try {
+      askAgain(queryClient, "epic-b");
+      await elapse(0);
+      expect(held.answers).toHaveLength(1);
+
+      await act(async () => {
+        await view.result.current.setPinned.mutateAsync({
+          epicId: "epic-b",
+          pinned: false,
+          isLocalHome: false,
+          hostId: WRITE_HOST_ID,
+        });
+      });
+      expect(transport.writeTargets).toEqual([WRITE_HOST_ID]);
+      await elapse(0);
+      expect(held.answers).toHaveLength(2);
+      const acknowledgedAt =
+        publications.dataFor<GetTaskContextsResponse>(key).length;
+      const oldRefresh = held.answers[0];
+      const resumedRefresh = held.answers[1];
+
+      const resumedAnswer = observeTaskAnswer(queryClient, "epic-b", "found");
+      oldRefresh(response({ "epic-b": { pinned: true } }));
+      resumedRefresh(titledResponse("epic-b", "new-title", true));
+      await act(async () => {
+        await resumedAnswer;
+      });
+      await elapse(0);
+
+      expect(view.result.current.list?.tasks["epic-b"]).toMatchObject({
+        status: "found",
+        task: { pinned: false, epic: { light: { title: "new-title" } } },
+      });
+      expect(view.result.current.pins.get("epic-b")).toMatchObject({
+        pinned: false,
+        pinnedKnown: true,
+      });
+      expect(
+        publications
+          .dataFor<GetTaskContextsResponse>(key)
+          .slice(acknowledgedAt)
+          .map(pinSnapshot)
+          .every((publication) => publication?.pinned === false),
+      ).toBe(true);
+      expect(
+        publications
+          .dataFor<GetTaskContextsResponse>(key)
+          .slice(acknowledgedAt)
+          .map(pinSnapshot)
+          .some((publication) => publication?.title === "new-title"),
+      ).toBe(true);
+    } finally {
+      for (const answer of held.answers)
+        answer(response({ "epic-b": { pinned: true } }));
+      await elapse(0);
+      held.restore();
+      publications.unsubscribe();
+    }
+  });
+
+  it("does not let A's older refresh restore the prior acknowledgment after a newer B write", async () => {
+    const { queryClient, key, publications, view, held } =
+      await readyComputerPinCase();
+    try {
+      askAgain(queryClient, "epic-b");
+      await elapse(0);
+      expect(held.answers).toHaveLength(1);
+
+      await act(async () => {
+        await view.result.current.setPinned.mutateAsync({
+          epicId: "epic-b",
+          pinned: false,
+          isLocalHome: false,
+          hostId: WRITE_HOST_ID,
+        });
+      });
+      await elapse(0);
+      expect(held.answers).toHaveLength(2);
+
+      // A's resumed read is out with the first acknowledged value. B then
+      // commits a newer value before that held answer is allowed to land.
+      await act(async () => {
+        await view.result.current.setPinned.mutateAsync({
+          epicId: "epic-b",
+          pinned: true,
+          isLocalHome: false,
+          hostId: WRITE_HOST_ID,
+        });
+      });
+      expect(transport.writeTargets).toEqual([WRITE_HOST_ID, WRITE_HOST_ID]);
+      await elapse(0);
+      expect(held.answers).toHaveLength(3);
+      const newestAcknowledgedAt =
+        publications.dataFor<GetTaskContextsResponse>(key).length;
+      const oldRefresh = held.answers[0];
+      const firstAcknowledgedRefresh = held.answers[1];
+      const newestRefresh = held.answers[2];
+
+      const newestAnswer = observeTaskAnswer(queryClient, "epic-b", "found");
+      oldRefresh(response({ "epic-b": { pinned: true } }));
+      firstAcknowledgedRefresh(titledResponse("epic-b", "old-ack", false));
+      newestRefresh(titledResponse("epic-b", "latest-title", true));
+      await act(async () => {
+        await newestAnswer;
+      });
+      await elapse(0);
+
+      expect(view.result.current.list?.tasks["epic-b"]).toMatchObject({
+        status: "found",
+        task: { pinned: true, epic: { light: { title: "latest-title" } } },
+      });
+      expect(view.result.current.pins.get("epic-b")).toMatchObject({
+        pinned: true,
+        pinnedKnown: true,
+      });
+      expect(
+        publications
+          .dataFor<GetTaskContextsResponse>(key)
+          .slice(newestAcknowledgedAt)
+          .map(pinSnapshot)
+          .every((publication) => publication?.pinned === true),
+      ).toBe(true);
+    } finally {
+      for (const answer of held.answers)
+        answer(response({ "epic-b": { pinned: true } }));
+      await elapse(0);
+      held.restore();
+      publications.unsubscribe();
+    }
+  });
+});
 
 describe("a task list remounted while the pin controls stay mounted", () => {
   useControlledTime();

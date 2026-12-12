@@ -13,6 +13,7 @@ import {
 import { useMemo } from "react";
 import {
   pinContextReading,
+  isResumingPinRead,
   noteAnsweredLoss,
   unansweredLoss,
   carriesAnsweredLoss,
@@ -211,6 +212,7 @@ type Read = {
   readonly client: Requester;
   readonly taskId: string;
   readonly context: QueryFunctionContext;
+  readonly committedPin: boolean | undefined;
   readonly resolve: (data: GetTaskContextsResponse) => void;
   readonly reject: (error: unknown) => void;
 };
@@ -220,6 +222,18 @@ type Read = {
 // The window and an explicitly named requester can be different routing
 // views of one client. Only views sharing its authority can share the RPC.
 const pending = new WeakMap<object, Map<string, Read[]>>();
+
+function committedPinForRefresh(
+  context: QueryFunctionContext,
+  taskId: string,
+): boolean | undefined {
+  if (!isResumingPinRead(context.queryKey)) return undefined;
+  const data = context.client.getQueryData<GetTaskContextsResponse>(
+    context.queryKey,
+  );
+  const row = pinContextReading(data)?.tasks[taskId];
+  return foundForTask(row, taskId) ? row.task.pinned : undefined;
+}
 
 function requestOpenTaskContext(
   client: Requester,
@@ -236,7 +250,14 @@ function requestOpenTaskContext(
   const key = JSON.stringify([scope.hostId, scope.userId]);
   const { promise, resolve, reject } =
     Promise.withResolvers<GetTaskContextsResponse>();
-  const read = { client, taskId, context, resolve, reject };
+  const read = {
+    client,
+    taskId,
+    context,
+    committedPin: committedPinForRefresh(context, taskId),
+    resolve,
+    reject,
+  };
   const sameScope = byScope.get(key);
   if (sameScope !== undefined) {
     sameScope.push(read);
@@ -319,7 +340,7 @@ async function dispatch(scope: Scope, reads: readonly Read[]): Promise<void> {
     }
     for (const read of reads) {
       if (read.context.signal.aborted) read.reject(read.context.signal.reason);
-      else read.resolve(taskAnswer(response, read.taskId, scope, sentAt));
+      else read.resolve(taskAnswer(response, read, scope, sentAt));
     }
   } catch (error) {
     if (error instanceof CancelledError) {
@@ -361,12 +382,26 @@ function withdrawnAnswer(
   };
 }
 
+function withCommittedPin(
+  row: GetTaskContextsResponse["tasks"][string],
+  committedPin: boolean | undefined,
+) {
+  if (
+    committedPin === undefined ||
+    !isFoundTaskContext(row) ||
+    row.task.pinned === committedPin
+  )
+    return row;
+  return { ...row, task: { ...row.task, pinned: committedPin } };
+}
+
 function taskAnswer(
   response: GetTaskContextsResponse,
-  taskId: string,
+  read: Read,
   scope: Scope,
   sentAt: number,
 ): GetTaskContextsResponse {
+  const { taskId, committedPin } = read;
   // A chip can learn a denial or deletion without cancelling this request.
   // An earlier found row cannot undo a later scoped loss.
   const loss = taskLossFor(
@@ -388,7 +423,7 @@ function taskAnswer(
   const kind = response.taskKindByTaskId?.[taskId];
   const answer: GetTaskContextsResponse = {
     tasks: Object.hasOwn(response.tasks, taskId)
-      ? { [taskId]: response.tasks[taskId] }
+      ? { [taskId]: withCommittedPin(row, committedPin) }
       : {},
     ...(response.localHomedTaskIds === undefined
       ? {}

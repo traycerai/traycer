@@ -1,3 +1,4 @@
+import { resumeInterruptedTaskReads } from "@/lib/epics/open-task-pin-reading";
 import {
   OPEN_TASK_READ_TAG,
   taskContextsKeyAsksFor,
@@ -340,16 +341,17 @@ export function useEpicSetPinned() {
         }
         toastFromHostError(error, "Couldn't update pinned task.");
       },
-      onSettled: (_data, _error, _variables, ctx) => {
+      onSettled: (_data, error, _variables, ctx) => {
         // A pin patch answers only the pin. Resume any interrupted reads
         // for home, kind or access after the commit or rollback, even when
         // the patch marked the old data fresh. Do not recreate a lost key.
         if (ctx === undefined || ctx.interrupted.size === 0) return;
         const interrupted = new Set(ctx.interrupted);
         ctx.interrupted.clear();
-        void queryClient.invalidateQueries(
-          { predicate: (query) => interrupted.has(query) },
-          { cancelRefetch: false },
+        resumeInterruptedTaskReads(
+          queryClient,
+          interrupted,
+          error === null ? ctx.hostId : null,
         );
       },
     },

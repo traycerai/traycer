@@ -827,6 +827,85 @@ it("asks only for the stale task and the new one when a list stays mounted past 
 });
 
 describe("useHostTaskListRead when the five-second retry is cancelled", () => {
+  it("keeps B's staggered retry at its original eight-second deadline when A's five-second retry is cancelled", async () => {
+    notifyManager.setScheduler(defaultScheduler);
+    let attemptsA = 0;
+    let attemptsB = 0;
+    requestWithSignal.mockImplementation((_method, params) => {
+      const taskId = params.taskIds[0];
+      if (taskId === "task-a") {
+        attemptsA += 1;
+        if (attemptsA === 1) return Promise.reject(failure());
+        if (attemptsA === 2)
+          return Promise.reject(
+            new HostRequestControlFlowError("waiter-cancelled"),
+          );
+        return Promise.resolve(answer("task-a"));
+      }
+      attemptsB += 1;
+      if (attemptsB === 1) return Promise.reject(failure());
+      return Promise.resolve(answer("task-b"));
+    });
+
+    const { rerender, queryClient } = renderRead(["task-a"]);
+    await elapse(0);
+    expect(askedIds()).toEqual([["task-a"]]);
+
+    await elapse(3 * SECOND);
+    rerender(["task-a", "task-b"]);
+    await elapse(0);
+    expect(askedIds()).toEqual([["task-a"], ["task-b"]]);
+    const taskAKey = openTaskContextReadKey(HOST_ID, USER_ID, "task-a");
+    const firstFailureA = queryClient.getQueryState(taskAKey);
+    expect(firstFailureA?.status).toBe("error");
+    expect(firstFailureA?.error).toBeInstanceOf(Error);
+    const firstError = firstFailureA?.error;
+    const firstErrorUpdatedAt = firstFailureA?.errorUpdatedAt;
+    const firstErrorUpdateCount = firstFailureA?.errorUpdateCount;
+
+    await elapse(2 * SECOND - 1);
+    expect(askedIds()).toEqual([["task-a"], ["task-b"]]);
+    await elapse(1);
+    expect(askedIds()).toEqual([["task-a"], ["task-b"], ["task-a"]]);
+    const cancelledA = queryClient.getQueryState(taskAKey);
+    expect(cancelledA?.status).toBe("error");
+    expect(cancelledA?.fetchStatus).toBe("idle");
+    expect(cancelledA?.error).toBe(firstError);
+    expect(cancelledA?.errorUpdatedAt).toBe(firstErrorUpdatedAt);
+    expect(cancelledA?.errorUpdateCount).toBe(firstErrorUpdateCount);
+
+    await elapse(3 * SECOND - 1);
+    expect(askedIds()).toEqual([["task-a"], ["task-b"], ["task-a"]]);
+    await elapse(1);
+    expect(askedIds()).toEqual([
+      ["task-a"],
+      ["task-b"],
+      ["task-a"],
+      ["task-b"],
+    ]);
+    await elapse(0);
+    expect(
+      queryClient.getQueryData<GetTaskContextsResponse>(
+        openTaskContextReadKey(HOST_ID, USER_ID, "task-b"),
+      )?.tasks["task-b"],
+    ).toEqual({ status: "confirmed-absent" });
+    expect(
+      queryClient.getQueryState(
+        openTaskContextReadKey(HOST_ID, USER_ID, "task-b"),
+      )?.status,
+    ).toBe("success");
+
+    await elapse(10 * 60 * SECOND);
+    expect(askedIds()).toEqual([
+      ["task-a"],
+      ["task-b"],
+      ["task-a"],
+      ["task-b"],
+    ]);
+    expect(attemptsA).toBe(2);
+    expect(attemptsB).toBe(2);
+  });
+
   it.each([
     [
       "a host below the minimum version",

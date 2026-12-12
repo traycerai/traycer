@@ -1,9 +1,7 @@
+import { taskPinMenuHost } from "@/lib/epics/task-pin-menu-host";
 import { TabAppearanceMenu } from "./tab-appearance-menu";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
-import {
-  accountWideAnswerer,
-  readProcessHostRpcTierPlan,
-} from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import {
   getEpicSessionHostId,
   useEpicSessionHostIdForEpic,
@@ -323,27 +321,13 @@ function AddressedEpicTabMenuItems(
 ): ReactNode {
   const sessionHostId = useEpicSessionHostIdForEpic(props.tab.epicId);
   const windowHostId = useServingPeerHostId();
-  const poolAnswersList =
-    accountWideAnswerer("epic.listTasks", null, useAppServingDecision()) ===
-    "pool";
-  if (
-    poolAnswersList &&
-    sessionHostId === POOL_HOST_ID &&
-    props.existingReading?.home !== "local"
-  ) {
+  const menuHost = taskPinMenuHost(sessionHostId, useAppServingDecision());
+  if (menuHost === POOL_HOST_ID && props.existingReading?.home !== "local") {
     return <PoolEpicTabMenuItems {...props} />;
   }
-  if (
-    sessionHostId !== null &&
-    sessionHostId !== POOL_HOST_ID &&
-    poolAnswersList
-  ) {
+  if (menuHost !== null && menuHost !== POOL_HOST_ID) {
     return (
-      <ComputerEpicTabMenuItems
-        key={sessionHostId}
-        {...props}
-        hostId={sessionHostId}
-      />
+      <ComputerEpicTabMenuItems key={menuHost} {...props} hostId={menuHost} />
     );
   }
   const reading = props.existingReading;
