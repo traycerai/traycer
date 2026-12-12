@@ -1,147 +1,22 @@
 import { useCallback, useSyncExternalStore, type ReactNode } from "react";
-import {
-  taskChatMarkKind,
-  type TaskChatMarkKind,
-  type TaskChatMarkState,
-} from "@/components/task-bots/task-chat-mark";
+import type { TaskChatMarkState } from "@/components/task-bots/task-chat-mark";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
-import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { HostNotificationChatSender } from "@traycer/protocol/host/notifications/payloads";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
-import type { NotificationPayload } from "@/lib/notifications/payload";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
-
-/** The chat of a task a notification is about. */
-export interface NotificationChat {
-  readonly epicId: string;
-  readonly chatId: string;
-  /**
-   * The host that serves the chat, where the notification names it (a chat
-   * notification's own binding, else its sender's), else `null`. Never the
-   * host that sent the notification, which can be another one.
-   */
-  readonly hostId: string | null;
-  /** Who the row says it is from, or `null` for a row that says nothing. */
-  readonly sender: HostNotificationChatSender | null;
-}
-
-/**
- * The chat a notification is about, with the sender its row carries, or
- * `null` for one about anything else: a task, a terminal, a sandbox, a pull
- * request, a host operation. A prompt names no host of its own, so its
- * sender's is the one it has.
- */
-export function notificationChatOf(
-  payload: NotificationPayload | null,
-  sender: HostNotificationChatSender | null,
-): NotificationChat | null {
-  if (payload === null) return null;
-  const senderHostId = sender?.hostId ?? null;
-  switch (payload.kind) {
-    case "chat":
-      if (payload.chatId === undefined) return null;
-      return {
-        epicId: payload.epicId,
-        chatId: payload.chatId,
-        hostId: payload.hostId ?? senderHostId,
-        sender,
-      };
-    case "approval":
-      if (payload.epicId === undefined || payload.chatId === undefined) {
-        return null;
-      }
-      return {
-        epicId: payload.epicId,
-        chatId: payload.chatId,
-        hostId: senderHostId,
-        sender,
-      };
-    case "interview":
-    case "feedbackDraft":
-      return {
-        epicId: payload.epicId,
-        chatId: payload.chatId,
-        hostId: senderHostId,
-        sender,
-      };
-    case "artifact":
-    case "browserSession":
-    case "epic":
-    case "hostSurface":
-    case "session":
-    case "terminal":
-      return null;
-  }
-}
-
-/** The mark `chat` wears in the task whose store state is `state`. */
-function chatMarkKindIn(
-  state: TaskChatMarkState,
-  chat: Pick<NotificationChat, "chatId" | "hostId">,
-): TaskChatMarkKind | null {
-  return taskChatMarkKind(state, {
-    chatId: chat.chatId,
-    ownerUserId: null,
-    hostId: chat.hostId,
-  });
-}
-
-/**
- * The mark a notification's chat wears, or `null` when it has none here: the
- * chat's live record where this window holds it, by the one decider every
- * task surface uses, else the sender its row carries. This is the one place a
- * notification looks its chat up: only a task with a live session in this
- * window holds its chats' records.
- */
-export function notificationChatMarkKind(
-  chat: NotificationChat,
-): TaskChatMarkKind | null {
-  const handle = getOpenEpicRegistry().peek(chat.epicId);
-  const live =
-    handle === null ? null : chatMarkKindIn(handle.store.getState(), chat);
-  return live ?? senderMarkOf(chat.sender)?.kind ?? null;
-}
-
-/** The mark a row's sender draws without the chat's record. */
-type SenderMark =
-  | {
-      readonly kind: "bot";
-      readonly botChatId: string;
-      readonly appearance: ChatAppearance | null;
-    }
-  | { readonly kind: "thread" }
-  | { readonly kind: "agent" };
-
-/**
- * A bot is drawn only with its face known: a sender whose bot is `null` has
- * none to draw, and the chat id alone would draw a face it may not have.
- */
-function senderMarkOf(
-  sender: HostNotificationChatSender | null,
-): SenderMark | null {
-  if (sender === null) return null;
-  switch (sender.chatKind) {
-    case "bot":
-      return sender.bot === null
-        ? null
-        : {
-            kind: "bot",
-            botChatId: sender.bot.chatId,
-            appearance: sender.bot.appearance,
-          };
-    case "thread":
-      return { kind: "thread" };
-    case "agent":
-      return { kind: "agent" };
-  }
-}
+import {
+  chatMarkKindIn,
+  senderMarkOf,
+  type NotificationChat,
+  type SenderMark,
+} from "@/components/notifications/notification-chat";
 
 /**
  * The live session of task `epicId`, or `null`. The session itself is the

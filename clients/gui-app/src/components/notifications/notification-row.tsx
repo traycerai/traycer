@@ -25,8 +25,8 @@ import { FeedbackDraftSendControl } from "@/components/notifications/feedback-dr
 import {
   NotificationChatMark,
   NotificationMarkBadge,
-  notificationChatOf,
 } from "@/components/notifications/notification-chat-mark";
+import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { SecretGrantRequestCard } from "@/components/notifications/secret-grant-request-card";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {

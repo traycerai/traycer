@@ -1,0 +1,158 @@
+import {
+  taskChatMarkKind,
+  type TaskChatMarkKind,
+  type TaskChatMarkState,
+} from "@/components/task-bots/task-chat-mark";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import type { HostNotificationChatSender } from "@traycer/protocol/host/notifications/payloads";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import type { NotificationPayload } from "@/lib/notifications/payload";
+
+/** The chat of a task a notification is about. */
+export interface NotificationChat {
+  readonly epicId: string;
+  readonly chatId: string;
+  /**
+   * The host that serves the chat, where the notification names it (a chat
+   * notification's own binding, else its sender's), else `null`. Never the
+   * host that sent the notification, which can be another one.
+   */
+  readonly hostId: string | null;
+  /** Who the row says it is from, or `null` for a row that says nothing. */
+  readonly sender: HostNotificationChatSender | null;
+}
+
+/** The chat a notification's route names, with the host the route itself names. */
+interface NotificationChatTarget {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly hostId: string | null;
+}
+
+/**
+ * The chat a route is about, or `null` for one about anything else: a task,
+ * a terminal, a sandbox, a pull request, a host operation. A chat route names
+ * its host; a prompt names none; a browser request names the chat that asked.
+ */
+function notificationChatTargetOf(
+  payload: NotificationPayload,
+): NotificationChatTarget | null {
+  switch (payload.kind) {
+    case "chat":
+      return payload.chatId === undefined
+        ? null
+        : {
+            epicId: payload.epicId,
+            chatId: payload.chatId,
+            hostId: payload.hostId ?? null,
+          };
+    case "approval":
+      return payload.epicId === undefined || payload.chatId === undefined
+        ? null
+        : { epicId: payload.epicId, chatId: payload.chatId, hostId: null };
+    case "interview":
+    case "feedbackDraft":
+      return { epicId: payload.epicId, chatId: payload.chatId, hostId: null };
+    case "browserSession":
+      return payload.requestingChatId === undefined
+        ? null
+        : {
+            epicId: payload.epicId,
+            chatId: payload.requestingChatId,
+            hostId: null,
+          };
+    case "artifact":
+    case "epic":
+    case "hostSurface":
+    case "session":
+    case "terminal":
+      return null;
+  }
+}
+
+/**
+ * The chat a notification is about, with the sender its row carries, or
+ * `null` for one about nothing chat-shaped. A route that names no host takes
+ * its sender's. A route and a sender that name two different hosts
+ * contradict each other, so neither the sender nor its host is used: the
+ * chat is marked only by a live record on the route's own host.
+ */
+export function notificationChatOf(
+  payload: NotificationPayload | null,
+  sender: HostNotificationChatSender | null,
+): NotificationChat | null {
+  if (payload === null) return null;
+  const target = notificationChatTargetOf(payload);
+  if (target === null) return null;
+  const senderHostId = sender?.hostId ?? null;
+  if (
+    target.hostId !== null &&
+    senderHostId !== null &&
+    target.hostId !== senderHostId
+  ) {
+    return { ...target, sender: null };
+  }
+  return { ...target, hostId: target.hostId ?? senderHostId, sender };
+}
+
+/** The mark `chat` wears in the task whose store state is `state`. */
+export function chatMarkKindIn(
+  state: TaskChatMarkState,
+  chat: Pick<NotificationChat, "chatId" | "hostId">,
+): TaskChatMarkKind | null {
+  return taskChatMarkKind(state, {
+    chatId: chat.chatId,
+    ownerUserId: null,
+    hostId: chat.hostId,
+  });
+}
+
+/**
+ * The mark a notification's chat wears, or `null` when it has none here: the
+ * chat's live record where this window holds it, by the one decider every
+ * task surface uses, else the sender its row carries. This is the one place a
+ * notification looks its chat up: only a task with a live session in this
+ * window holds its chats' records.
+ */
+export function notificationChatMarkKind(
+  chat: NotificationChat,
+): TaskChatMarkKind | null {
+  const handle = getOpenEpicRegistry().peek(chat.epicId);
+  const live =
+    handle === null ? null : chatMarkKindIn(handle.store.getState(), chat);
+  return live ?? senderMarkOf(chat.sender)?.kind ?? null;
+}
+
+/** The mark a row's sender draws without the chat's record. */
+export type SenderMark =
+  | {
+      readonly kind: "bot";
+      readonly botChatId: string;
+      readonly appearance: ChatAppearance | null;
+    }
+  | { readonly kind: "thread" }
+  | { readonly kind: "agent" };
+
+/**
+ * A bot is drawn only with its face known: a sender whose bot is `null` has
+ * none to draw, and the chat id alone would draw a face it may not have.
+ */
+export function senderMarkOf(
+  sender: HostNotificationChatSender | null,
+): SenderMark | null {
+  if (sender === null) return null;
+  switch (sender.chatKind) {
+    case "bot":
+      return sender.bot === null
+        ? null
+        : {
+            kind: "bot",
+            botChatId: sender.bot.chatId,
+            appearance: sender.bot.appearance,
+          };
+    case "thread":
+      return { kind: "thread" };
+    case "agent":
+      return { kind: "agent" };
+  }
+}

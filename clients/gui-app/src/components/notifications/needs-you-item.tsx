@@ -2,8 +2,8 @@ import type { ReactNode } from "react";
 import {
   NotificationChatMark,
   NotificationMarkBadge,
-  notificationChatOf,
 } from "@/components/notifications/notification-chat-mark";
+import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
 import {
   APPROVAL_TONE,

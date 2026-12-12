@@ -184,6 +184,10 @@ export interface MergedNotificationRow {
    * (an older host, a chat whose kind was never stated) and on every row that
    * is not about a chat. */
   readonly chatSender?: HostNotificationChatSender | null;
+  /** The chat name a prompt row was filed under, from the row itself (its
+   * cloud presentation, else its payload), so a row from another host never
+   * takes a name from this host's store. Absent or `null` when it names none. */
+  readonly filedChatTitle?: string | null;
   readonly hostKind: HostNotificationFeedEntry["kind"] | null;
   readonly appLocalKind: AppLocalNotificationEntry["kind"] | null;
   readonly globalEntry: NotificationEntry | null;
@@ -2950,6 +2954,7 @@ function rowFromHostEntryForOrigin(
   feedId: string,
 ): MergedNotificationRow {
   const presentation = formatHostNotificationPresentation(entry);
+  const known = knownPayloadOfHostEntry(entry);
   return {
     feedId,
     source: "host",
@@ -2958,11 +2963,12 @@ function rowFromHostEntryForOrigin(
     readAt: entry.readAt,
     title: presentation.title,
     body: presentation.body,
-    payload: payloadFromHostEntry(entry),
-    agentSurface: agentSurfaceFromHostEntry(entry),
+    payload: known === null ? null : navigationPayloadFromKnown(known),
+    agentSurface: agentSurfaceOfKnown(known),
     secrets: secretsNotificationDetail(entry.kind, entry.payload),
-    requestKind: requestKindOfHostEntry(entry),
-    chatSender: chatSenderOfHostEntry(entry),
+    requestKind: requestKindOfKnown(known),
+    chatSender: chatSenderOfKnown(known),
+    filedChatTitle: promptChatTitleOfKnown(known),
     hostKind: entry.kind,
     appLocalKind: null,
     globalEntry: null,
@@ -3035,6 +3041,7 @@ export function rowFromCloudFeedRow(
   row: HostNotificationsCloudFeedRowV110,
 ): MergedNotificationRow {
   const fallback = formatHostNotificationPresentation(row.entry);
+  const known = knownPayloadOfHostEntry(row.entry);
   const title =
     nonEmptyCloudPresentationTitle(row.presentation.epicTitle) ??
     nonEmptyCloudPresentationTitle(row.presentation.chatTitle) ??
@@ -3048,11 +3055,14 @@ export function rowFromCloudFeedRow(
     readAt: row.entry.readAt,
     title,
     body: fallback.body,
-    payload: payloadFromHostEntry(row.entry),
-    agentSurface: agentSurfaceFromHostEntry(row.entry),
+    payload: known === null ? null : navigationPayloadFromKnown(known),
+    agentSurface: agentSurfaceOfKnown(known),
     secrets: secretsNotificationDetail(row.entry.kind, row.entry.payload),
-    requestKind: requestKindOfHostEntry(row.entry),
-    chatSender: chatSenderOfHostEntry(row.entry),
+    requestKind: requestKindOfKnown(known),
+    chatSender: chatSenderOfKnown(known),
+    filedChatTitle:
+      nonEmptyCloudPresentationTitle(row.presentation.chatTitle) ??
+      promptChatTitleOfKnown(known),
     hostKind: row.entry.kind,
     appLocalKind: null,
     globalEntry: null,
@@ -3187,48 +3197,53 @@ function isCurrentHostNotificationPageMutation(
   );
 }
 
-function payloadFromHostEntry(
+/**
+ * Second-stage semantic parse, once per row: the known payload schemas are
+ * the ONLY contract. A payload this build understands, under its matching row
+ * kind, maps to a typed navigation target compile-linked to the producer
+ * schemas; anything else (a payload from a newer host, a malformed row, or a
+ * cross-kind contradiction) renders generically with no deep link, no request
+ * kind, no surface and no sender. Degrade, never error.
+ */
+function knownPayloadOfHostEntry(
   entry: HostNotificationFeedEntry,
-): NotificationPayload | null {
-  // Second-stage semantic parse: the known payload schemas are the ONLY
-  // contract - a payload this build understands, under its matching row
-  // kind, maps to a typed navigation target compile-linked to the producer
-  // schemas; anything else (a payload from a newer host, a malformed row, or
-  // a cross-kind contradiction) renders generically with no deep-link.
-  // Degrade, never error.
-  const known = parseKnownHostNotificationPayloadForKind(
-    entry.kind,
-    entry.payload,
-  );
-  return known === null ? null : navigationPayloadFromKnown(known);
+): HostNotificationKnownPayload | null {
+  return parseKnownHostNotificationPayloadForKind(entry.kind, entry.payload);
 }
 
-function requestKindOfHostEntry(
-  entry: HostNotificationFeedEntry,
+function requestKindOfKnown(
+  known: HostNotificationKnownPayload | null,
 ): HostNotificationAgentRequestPayload["requestKind"] | null {
-  const known = parseKnownHostNotificationPayloadForKind(
-    entry.kind,
-    entry.payload,
-  );
   return known?.kind === "agent_request" ? known.requestKind : null;
 }
 
 /** The row's sender; a terminal agent's row is not a chat's and has none. */
-function chatSenderOfHostEntry(
-  entry: HostNotificationFeedEntry,
+function chatSenderOfKnown(
+  known: HostNotificationKnownPayload | null,
 ): HostNotificationChatSender | null {
-  return agentSurfaceFromHostEntry(entry) === "tui"
+  return known === null || known.kind === "epic"
     ? null
-    : parseHostNotificationChatSender(entry.payload);
+    : parseHostNotificationChatSender(known);
 }
 
-function agentSurfaceFromHostEntry(
-  entry: HostNotificationFeedEntry,
+/** The chat name a prompt's payload carries, for its Needs you line. */
+function promptChatTitleOfKnown(
+  known: HostNotificationKnownPayload | null,
+): string | null {
+  if (
+    known === null ||
+    (known.kind !== "approval" &&
+      known.kind !== "interview" &&
+      known.kind !== "agent_request")
+  ) {
+    return null;
+  }
+  return known.chatTitle.length > 0 ? known.chatTitle : null;
+}
+
+function agentSurfaceOfKnown(
+  known: HostNotificationKnownPayload | null,
 ): "gui" | "tui" | null {
-  const known = parseKnownHostNotificationPayloadForKind(
-    entry.kind,
-    entry.payload,
-  );
   if (known === null) return null;
   if (known.kind === "epic") return "tui";
   if (
@@ -3355,6 +3370,7 @@ function navigationPayloadFromKnown(
         epicId: known.epicId,
         sessionId: known.sessionId,
         tabId: known.tabId,
+        requestingChatId: known.chatId,
       };
     // A chat's recovery opens that chat. A row naming no chat opens its task:
     // the detached folder is a fact about the task's workspace.

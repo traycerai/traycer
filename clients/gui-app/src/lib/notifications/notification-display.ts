@@ -14,11 +14,11 @@ import type {
   NotificationShowOutcome,
 } from "@traycer-clients/shared/platform/runner-host";
 import { createElement, type ReactNode } from "react";
+import { NotificationChatMark } from "@/components/notifications/notification-chat-mark";
 import {
-  NotificationChatMark,
   notificationChatMarkKind,
   notificationChatOf,
-} from "@/components/notifications/notification-chat-mark";
+} from "@/components/notifications/notification-chat";
 import { toast } from "sonner";
 import {
   APP_LOCAL_NOTIFICATION_SEVERITY,
@@ -165,22 +165,32 @@ export function displayForwardedForegroundNotification(
         ),
       )
     : eligible.title;
-  // A relay without occurrences says it is a batch only by its key.
-  const single =
-    eligible.feedOccurrences === undefined
-      ? eligible.replaceKey !== NOTIFICATION_BATCH_REPLACE_KEY
-      : eligible.feedOccurrences.length === 1;
   toast(title, {
     description: actionable ? undefined : eligible.body,
     id: eligible.replaceKey ?? undefined,
-    icon: single
-      ? chatToastIcon(
-          activationRoute(parsed),
-          parsed?.kind === "v1" ? parsed.envelope.sender : null,
-        )
-      : undefined,
+    icon: relayedToastIcon(eligible, parsed),
   });
   target.playChime(chimeEventType);
+}
+
+/**
+ * A relayed toast's icon: its chat's mark, from the route and the sender its
+ * envelope carries, for a toast about one notification; none for a batch.
+ */
+function relayedToastIcon(
+  display: NotificationForegroundDisplay,
+  parsed: ParsedNotificationActivationPayload | null,
+): ReactNode {
+  // A relay without occurrences says it is a batch only by its key.
+  const single =
+    display.feedOccurrences === undefined
+      ? display.replaceKey !== NOTIFICATION_BATCH_REPLACE_KEY
+      : display.feedOccurrences.length === 1;
+  if (!single) return undefined;
+  return chatToastIcon(
+    activationRoute(parsed),
+    parsed?.kind === "v1" ? parsed.envelope.sender : null,
+  );
 }
 
 function eligibleForegroundDisplay(
@@ -248,7 +258,7 @@ function feedOccurrenceIsFocused(
  * Only app-local displays are excluded, and they are identified POSITIVELY -
  * by `foregroundAppLocal`, which their path always sets, or by an app-local
  * envelope. Everything else counts as a feed row, deliberately including a
- * display whose activation payload is `null`: `payloadFromHostEntry` degrades
+ * display whose activation payload is `null`: the row's payload parse degrades
  * an unrecognized payload (a newer host's shape, a cross-kind row) to null
  * while the row's durable `epicId`/`chatId` stay authoritative. Treating
  * those as unattributable would hand precisely the rows the entity gate
