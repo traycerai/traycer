@@ -3,20 +3,27 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // The line over a thread: the thread's bot (a button that opens the bot's
-// chat), the thread's title, and Follow and More. A bot named by its
-// generated title can be long: its name truncates, capped at half the row,
-// and Follow and More stay on the screen with the title keeping room. A wide
-// tile with a normal name draws the bot at its natural width. Widths are the
+// chat), the thread's title, and at its right end the Detailed view eye. A bot
+// named by its generated title can be long: its name truncates, capped at half
+// the row, and the eye stays on the screen with the title keeping room. A wide
+// tile with a normal name draws the eye at the row's right end. Widths are the
 // claim, so a real browser.
 
 const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
 const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
 const HEADER = '[data-testid="courier-thread-header"]';
+const EYE = '[data-testid="courier-detailed-view-toggle"]';
+/** The row's horizontal padding (`px-4`). */
+const ROW_PADDING_PX = 16;
 
-async function openHeader(page: Page, name: "long" | "short"): Promise<void> {
-  await page.goto(`${fixture("courier-thread-header")}?name=${name}`);
+async function openHeader(
+  page: Page,
+  name: "long" | "short",
+  extra: string = "",
+): Promise<void> {
+  await page.goto(`${fixture("courier-thread-header")}?name=${name}${extra}`);
   await expect(page.locator(HEADER)).toBeVisible();
-  await expect(page.getByTestId("courier-thread-more")).toBeVisible();
+  await expect(page.locator(HEADER).locator(EYE)).toBeVisible();
   await nextFrames(page, 3);
 }
 
@@ -39,6 +46,23 @@ function isTruncated(target: Locator): Promise<boolean> {
   return target.evaluate((node) => node.scrollWidth > node.clientWidth);
 }
 
+/** The eye (or pill) sits inside the row, on screen, right of the title. */
+async function expectEyeInRow(page: Page, width: number): Promise<void> {
+  const header = await box(page.locator(HEADER));
+  const eye = await box(page.locator(HEADER).locator(EYE));
+  const title = await box(titleOf(page));
+  expect(eye.x).toBeGreaterThanOrEqual(title.x + title.width - 0.5);
+  expect(eye.x + eye.width).toBeLessThanOrEqual(
+    Math.min(header.x + header.width, width) + 0.5,
+  );
+  expect(eye.y).toBeGreaterThanOrEqual(header.y - 0.5);
+  expect(eye.y + eye.height).toBeLessThanOrEqual(
+    header.y + header.height + 0.5,
+  );
+  await expect(page.getByTestId("courier-thread-follow")).toHaveCount(0);
+  await expect(page.getByTestId("courier-thread-more")).toHaveCount(0);
+}
+
 for (const width of [360, 390] as const) {
   test.describe(`phone ${String(width)} wide`, () => {
     test.use({
@@ -48,7 +72,7 @@ for (const width of [360, 390] as const) {
       deviceScaleFactor: 1,
     });
 
-    test("a long bot name truncates and Follow and More stay on screen", async ({
+    test("a long bot name truncates and the eye stays on screen", async ({
       page,
     }) => {
       await openHeader(page, "long");
@@ -59,16 +83,9 @@ for (const width of [360, 390] as const) {
         });
       }
 
+      await expectEyeInRow(page, width);
       const header = await box(page.locator(HEADER));
-      const more = await box(page.getByTestId("courier-thread-more"));
-      const follow = await box(page.getByTestId("courier-thread-follow"));
       const bot = await box(botButton(page));
-      // Both buttons are fully inside the header and the viewport.
-      expect(more.x + more.width).toBeLessThanOrEqual(
-        Math.min(header.x + header.width, width) + 0.5,
-      );
-      expect(follow.x).toBeGreaterThanOrEqual(0);
-      expect(follow.x + follow.width).toBeLessThanOrEqual(more.x + 0.5);
       // The bot's name is cut, to no more than half the row.
       expect(bot.width).toBeLessThanOrEqual(header.width / 2 + 1);
       expect(await isTruncated(botButton(page).locator("span.truncate"))).toBe(
@@ -77,24 +94,54 @@ for (const width of [360, 390] as const) {
       // The thread's title keeps room.
       expect((await box(titleOf(page))).width).toBeGreaterThan(40);
     });
+
+    test("the pill in Detailed view fits the row with a long bot name", async ({
+      page,
+    }) => {
+      await openHeader(page, "long", "&detailed=1");
+
+      await expect(page.locator(HEADER).locator(EYE)).toContainText(
+        "Detailed view",
+      );
+      await expectEyeInRow(page, width);
+      const header = await box(page.locator(HEADER));
+      const bot = await box(botButton(page));
+      expect(bot.width).toBeLessThanOrEqual(header.width / 2 + 1);
+      expect((await box(titleOf(page))).width).toBeGreaterThan(40);
+    });
   });
 }
 
 test.describe("desktop", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
-  test("a normal bot name is drawn whole, and Follow and More keep their places", async ({
-    page,
-  }) => {
+  test("the eye sits at the row's right end", async ({ page }) => {
     await openHeader(page, "short");
 
-    const bot = await box(botButton(page));
-    const follow = await box(page.getByTestId("courier-thread-follow"));
-    const more = await box(page.getByTestId("courier-thread-more"));
-    // Measured before the bot button could shrink: its natural width, and
-    // Follow and More at the row's right end.
-    expect(Math.abs(bot.width - 133.8)).toBeLessThanOrEqual(2);
-    expect(Math.abs(follow.x - 1202)).toBeLessThanOrEqual(2);
-    expect(Math.abs(more.x - 1236)).toBeLessThanOrEqual(2);
+    await expectEyeInRow(page, 1280);
+    const header = await box(page.locator(HEADER));
+    const eye = await box(page.locator(HEADER).locator(EYE));
+    expect(
+      Math.abs(eye.x + eye.width - (header.x + header.width - ROW_PADDING_PX)),
+    ).toBeLessThanOrEqual(2);
+  });
+
+  test("the pill sits at the row's right end too", async ({ page }) => {
+    await openHeader(page, "short", "&detailed=1");
+
+    const header = await box(page.locator(HEADER));
+    const eye = await box(page.locator(HEADER).locator(EYE));
+    expect(
+      Math.abs(eye.x + eye.width - (header.x + header.width - ROW_PADDING_PX)),
+    ).toBeLessThanOrEqual(2);
+  });
+
+  test("the row is as tall with the eye as with the pill", async ({ page }) => {
+    await openHeader(page, "short");
+    const withEye = (await box(page.locator(HEADER))).height;
+    await openHeader(page, "short", "&detailed=1");
+    const withPill = (await box(page.locator(HEADER))).height;
+
+    expect(Math.abs(withEye - withPill)).toBeLessThanOrEqual(1);
   });
 });

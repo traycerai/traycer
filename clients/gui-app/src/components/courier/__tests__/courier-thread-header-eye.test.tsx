@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
@@ -60,7 +66,10 @@ function warm(oldHistory: ChatOldHistory | undefined): ReactNode {
   return handle as unknown as ReactNode;
 }
 
-function inSession(children: ReactNode, oldHistory?: ChatOldHistory): ReactNode {
+function inSession(
+  children: ReactNode,
+  oldHistory?: ChatOldHistory,
+): ReactNode {
   const handle = warm(oldHistory);
   return (
     <EpicSessionContext value={handle as never}>{children}</EpicSessionContext>
@@ -86,7 +95,9 @@ describe("a thread's header", () => {
   it("has no bell and no menu", () => {
     render(inSession(header(true)));
     expect(screen.getByTestId("courier-thread-header")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Follow(ing)? this thread/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /Follow(ing)? this thread/ }),
+    ).toBeNull();
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
     expect(screen.queryByTestId("courier-thread-follow")).toBeNull();
     expect(screen.queryByTestId("courier-thread-more")).toBeNull();
@@ -94,7 +105,11 @@ describe("a thread's header", () => {
 
   it("carries the one eye inside the row, which switches Detailed view on and off", () => {
     function Probe() {
-      return <span data-testid="probe">{String(useCourierDetailedView(THREAD))}</span>;
+      return (
+        <span data-testid="probe">
+          {String(useCourierDetailedView(THREAD))}
+        </span>
+      );
     }
     render(
       inSession(
@@ -105,7 +120,9 @@ describe("a thread's header", () => {
       ),
     );
     const row = screen.getByTestId("courier-thread-header");
-    expect(screen.getAllByTestId("courier-detailed-view-toggle")).toHaveLength(1);
+    expect(screen.getAllByTestId("courier-detailed-view-toggle")).toHaveLength(
+      1,
+    );
     const button = within(row).getByTestId("courier-detailed-view-toggle");
     expect(button.getAttribute("aria-label")).toBe("Detailed view");
     expect(button.getAttribute("aria-pressed")).toBe("false");
@@ -143,7 +160,9 @@ describe("a thread's header", () => {
   it("keeps the eye in the tile the phone's header is for", () => {
     render(
       inSession(
-        <MobileHeaderChatContext value={THREAD}>{header(true)}</MobileHeaderChatContext>,
+        <MobileHeaderChatContext value={THREAD}>
+          {header(true)}
+        </MobileHeaderChatContext>,
       ),
     );
     expect(
@@ -193,17 +212,18 @@ describe("the floating eye", () => {
   it("insets a bot's chat for the eye and a thread's not", () => {
     const handle = warm(undefined);
     const wrapper = ({ children }: { children: ReactNode }) => (
-      <EpicSessionContext value={handle as never}>{children}</EpicSessionContext>
+      <EpicSessionContext value={handle as never}>
+        {children}
+      </EpicSessionContext>
     );
     const thread = renderHook(
       () => useCourierDetailedViewToggleInset(THREAD, true),
       { wrapper },
     );
     expect(thread.result.current).toBe("");
-    const bot = renderHook(
-      () => useCourierDetailedViewToggleInset(BOT, true),
-      { wrapper },
-    );
+    const bot = renderHook(() => useCourierDetailedViewToggleInset(BOT, true), {
+      wrapper,
+    });
     expect(bot.result.current).toBe("pt-12");
   });
 });

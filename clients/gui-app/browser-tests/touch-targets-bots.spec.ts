@@ -80,24 +80,16 @@ const SURFACES: readonly Surface[] = [
     desktop: { width: null, height: 32 },
   },
   {
-    name: "the thread header's Follow",
+    name: "the thread header's eye",
     kind: "hit",
     open: async (page) => {
       await page.goto(`${fixture("courier-thread-header")}?name=short`);
-      await expect(page.getByTestId("courier-thread-follow")).toBeVisible();
+      await expect(
+        page.getByTestId("courier-detailed-view-toggle"),
+      ).toBeVisible();
     },
-    target: (page) => page.getByTestId("courier-thread-follow"),
-    desktop: { width: 28, height: 28 },
-  },
-  {
-    name: "the thread header's More",
-    kind: "hit",
-    open: async (page) => {
-      await page.goto(`${fixture("courier-thread-header")}?name=short`);
-      await expect(page.getByTestId("courier-thread-more")).toBeVisible();
-    },
-    target: (page) => page.getByTestId("courier-thread-more"),
-    desktop: { width: 28, height: 28 },
+    target: (page) => page.getByTestId("courier-detailed-view-toggle"),
+    desktop: { width: 30, height: 30 },
   },
   {
     name: "the migration row's Try again",

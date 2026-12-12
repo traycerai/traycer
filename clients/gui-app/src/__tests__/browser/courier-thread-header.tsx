@@ -4,6 +4,7 @@ import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
+import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { setCourierReply } from "@/stores/courier/courier-reply-store";
 import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import {
@@ -27,8 +28,9 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * The real `CourierThreadHeader` over a thread of a bot, as the thread's tile
  * draws it above the conversation. `?name=long` gives the bot a name of about
  * sixty characters, as bots named by their generated title can have; the
- * default is a short one. The thread has messages, so Follow and More show.
- * `?reply=1` also draws the message box's reply bar, with a quote to cancel.
+ * default is a short one. The thread has messages, so its Detailed view eye
+ * shows at the row's right end; `?detailed=1` puts the thread in Detailed view,
+ * where the eye is the labelled pill. `?reply=1` also draws the message box's reply bar, with a quote to cancel.
  */
 const EPIC_ID = "thread-header-epic";
 const HOST_ID = "thread-header-host";
@@ -117,6 +119,10 @@ SESSION.store.setState({
   },
 });
 
+if (new URLSearchParams(window.location.search).get("detailed") === "1") {
+  setCourierDetailedView("thread-header-thread", true);
+}
+
 const REPLY = new URLSearchParams(window.location.search).get("reply") === "1";
 if (REPLY) {
   setCourierReply(
@@ -143,10 +149,6 @@ export function HeaderFixture(): ReactNode {
             chatId="thread-header-thread"
             sessionHostId={HOST_ID}
             hasMessages
-            tile={{
-              tabId: "thread-header-tab",
-              instanceId: "thread-header-tile",
-            }}
           />
           {REPLY ? (
             <div className="p-4">
