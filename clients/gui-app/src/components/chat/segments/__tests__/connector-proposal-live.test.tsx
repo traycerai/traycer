@@ -460,6 +460,17 @@ function mountedServicesQuery(client: QueryClient) {
   return found[0];
 }
 
+function observedServicesQuery(client: QueryClient) {
+  const observed = client
+    .getQueryCache()
+    .findAll({ queryKey: scopeKey() })
+    .filter((query) => query.getObserversCount() > 0);
+  if (observed.length !== 1) {
+    throw new Error("expected one observed services query");
+  }
+  return observed[0];
+}
+
 function readRefusalKind(error: unknown): string {
   if (!(error instanceof EnvironmentCloudError)) {
     throw new Error("expected a connector read error");
@@ -804,6 +815,87 @@ describe("ConnectorProposalLive", () => {
     }>(refused.queryKey);
     if (restored === undefined) throw new Error("missing restored answer");
     expect(restored.sequence).not.toBe(retained.sequence);
+    expectNoUrlOrReason();
+  });
+
+  it("keeps an action refusal when a held read finishes late", async () => {
+    const held = deferred<Response>();
+    const rotated = deferred<Response>();
+    let phase: "list" | "held" | "rotated" = "list";
+    servicesRoute = () => {
+      if (phase === "held") return held.promise;
+      if (phase === "rotated") return rotated.promise;
+      return jsonListed(CATALOGUE_ID, "disconnected");
+    };
+    const connect: UnifiedConnectorConnect = () => {
+      throw new EnvironmentCloudError(
+        "not_readable",
+        "Could not read connectors.",
+      );
+    };
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+    if (runtime === null) throw new Error("auth runtime was not started");
+    const signedIn = runtime;
+
+    await screen.findByRole("button", { name: "Connect" });
+    phase = "held";
+    void live.queryClient
+      .refetchQueries({ queryKey: scopeKey() })
+      .catch(() => undefined);
+    await waitFor(() => {
+      expect(servicesCalls).toHaveLength(2);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    });
+    const readsAtRefusal = servicesCalls.length;
+
+    await act(async () => {
+      held.resolve(jsonListed(CATALOGUE_ID, "connected"));
+      await held.promise;
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(servicesCalls).toHaveLength(readsAtRefusal);
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
+    const refused = mountedServicesQuery(live.queryClient);
+    expect(refused.state.data).toBeUndefined();
+    expect(readRefusalKind(refused.state.error)).toBe("not_readable");
+
+    phase = "rotated";
+    await act(async () => {
+      await signInOwnEnvironmentAs(signedIn, VIEWER_ID, "user-1-rotated-token");
+    });
+    await waitFor(() => {
+      expect(servicesCalls.length).toBeGreaterThan(readsAtRefusal);
+    });
+    const rotatedQuery = observedServicesQuery(live.queryClient);
+    act(() => {
+      rotatedQuery.setState({
+        ...rotatedQuery.state,
+        data: { value: listed(CATALOGUE_ID, "disconnected"), sequence: 50 },
+        error: null,
+        status: "success",
+        fetchStatus: "fetching",
+      });
+    });
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+
+    await act(async () => {
+      rotated.resolve(jsonListed(CATALOGUE_ID, "disconnected"));
+      await rotated.promise;
+    });
+    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
     expectNoUrlOrReason();
   });
 

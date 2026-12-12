@@ -174,10 +174,24 @@ function rememberConnectorServicesDenial(
   }
   deniedAnswers.set(denial.issuingQuery, denial.cachedSequence);
   if (denial.auth === null) return;
+  rememberEnvironmentDenial(
+    denial.auth,
+    denial.environmentId,
+    denial.viewerId,
+    denial.cloud,
+  );
+}
+
+function rememberEnvironmentDenial(
+  auth: object,
+  environmentId: string,
+  viewerId: string,
+  cloud: EnvironmentCloud,
+): void {
   const denied =
-    deniedEnvironments.get(denial.auth) ?? new Map<string, EnvironmentCloud>();
-  denied.set(denialKey(denial.environmentId, denial.viewerId), denial.cloud);
-  deniedEnvironments.set(denial.auth, denied);
+    deniedEnvironments.get(auth) ?? new Map<string, EnvironmentCloud>();
+  denied.set(denialKey(environmentId, viewerId), cloud);
+  deniedEnvironments.set(auth, denied);
 }
 
 function forgetConnectorServicesDenial(
@@ -408,31 +422,61 @@ export function captureRenderedConnectorServices(input: {
   };
 }
 
-/** Publishes not_readable on the matching row. A newer sequence stays. */
-export function retireConnectorServicesRead(input: {
+function matchedActionRefusal(input: {
+  readonly auth: ConnectorServicesAuth;
+  readonly cloud: EnvironmentCloud;
+  readonly answer: ConnectorServicesAnswerScope;
+  readonly client: QueryClient;
+  readonly query: Query;
+}): boolean {
+  const era: ConnectorServicesEra = {
+    authorized: true,
+    cloud: input.cloud,
+    auth: input.auth,
+    viewerId: input.answer.viewerId,
+    generation: input.answer.generation,
+    authzEpoch: input.answer.authzEpoch,
+  };
+  return (
+    connectorServicesEraCurrent(era) &&
+    renderedAnswerMatchesLive(input.answer, input.auth, true) &&
+    renderedAnswerRetained(input.client, input.answer, input.query)
+  );
+}
+
+/**
+ * Publishes not_readable on the matching row after its read stops.
+ * A newer sequence stays. The same sign-in keeps the refusal across a
+ * bearer change until a later read succeeds.
+ */
+export async function retireConnectorServicesRead(input: {
   readonly client: QueryClient;
   readonly auth: ConnectorServicesAuth | null;
   readonly cloud: EnvironmentCloud | null;
   readonly answer: ConnectorServicesAnswerScope;
   readonly query: Query;
-}): void {
+}): Promise<void> {
   const auth = input.auth;
   const cloud = input.cloud;
   if (auth === null || cloud === null) return;
-  const era: ConnectorServicesEra = {
-    authorized: true,
-    cloud,
+  const matched = {
     auth,
-    viewerId: input.answer.viewerId,
-    generation: input.answer.generation,
-    authzEpoch: input.answer.authzEpoch,
+    cloud,
+    answer: input.answer,
+    client: input.client,
+    query: input.query,
   };
-  if (!connectorServicesEraCurrent(era)) return;
-  if (!renderedAnswerMatchesLive(input.answer, auth, true)) return;
-  if (!renderedAnswerRetained(input.client, input.answer, input.query)) {
-    return;
-  }
+  if (!matchedActionRefusal(matched)) return;
+  // revert would put the pre-fetch success back after this refusal.
+  await input.query.cancel({ revert: false });
+  if (!matchedActionRefusal(matched)) return;
   deniedAnswers.set(input.query, input.answer.sequence);
+  rememberEnvironmentDenial(
+    auth,
+    input.answer.environmentId,
+    input.answer.viewerId,
+    cloud,
+  );
   publishConnectorServicesRefusal(input.query);
 }
 
