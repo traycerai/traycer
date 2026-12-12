@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import type {
-  DragStep,
+  DragStepInput,
   DragStepResult,
 } from "./support/chat-tree-drag-globals.d.ts";
 import { centreOf, fixture, type Point } from "./support/fixtures.ts";
@@ -59,13 +59,13 @@ async function scrollTop(page: Page): Promise<number> {
 
 async function scrollStep(
   page: Page,
-  input: { readonly kind: DragStep; readonly y: number | null },
+  input: DragStepInput,
   action: () => Promise<void>,
   timeout: number,
 ): Promise<DragStepResult> {
   await page.evaluate(
-    ({ step, pointerY }) => window.__chatTreeDragProbe.armStep(step, pointerY),
-    { step: input.kind, pointerY: input.y },
+    (step) => window.__chatTreeDragProbe.armStep(step),
+    input,
   );
   try {
     await action();
@@ -240,11 +240,9 @@ async function attachJson(name: string, value: unknown): Promise<void> {
 
 /**
  * Holds the pointer at the deepest point of dnd-kit's bottom auto-scroll strip
- * that lies on a mounted row other than `dragged`, re-aiming after every move
- * of the list, until the list has scrolled `px`. A point between rows is over
- * the panel's un-nest zone, whose ancestors do not include the scroller, and a
- * point above the strip asks for no scroll. A wait only succeeds on a
- * scroll offset change or a committed loss of the scroll ancestor.
+ * that lies on a mounted row other than `dragged` until the list scrolls
+ * past `px`. Re-aim when the pointer loses the scroller: a point between rows
+ * is over the panel's un-nest zone, whose ancestors do not include the scroller.
  */
 async function autoScrollBy(
   page: Page,
@@ -255,12 +253,7 @@ async function autoScrollBy(
   let reaims = 0;
   let y = 0;
   const deadline = Date.now() + 90_000;
-  while ((await scrollTop(page)) <= px) {
-    if (Date.now() > deadline) {
-      throw new Error(
-        `auto-scroll never passed ${String(px)}px (${String(reaims)} re-aims)`,
-      );
-    }
+  while (Date.now() <= deadline) {
     const read = await readStrip(page, x, {
       held: null,
       dragged,
@@ -278,9 +271,9 @@ async function autoScrollBy(
     try {
       outcome = await scrollStep(
         page,
-        { kind: "edge", y: y },
+        { kind: "edge", pointerY: y, scrollPast: px },
         () => page.mouse.move(x, y, { steps: 2 }),
-        Math.max(1, Math.min(5_000, deadline - Date.now())),
+        Math.max(1, deadline - Date.now()),
       );
     } catch (error) {
       const frames = await page.evaluate(() =>
@@ -295,7 +288,7 @@ async function autoScrollBy(
       await attachJson("strip", held);
       throw error;
     }
-    if (outcome.outcome === "advanced") continue;
+    if (outcome.outcome === "advanced") return { reaims, y };
     const held = await readStrip(page, x, {
       held: y,
       dragged,
@@ -318,7 +311,9 @@ async function autoScrollBy(
     await attachJson("dnd-target", outcome);
     throw new Error("the committed drop target and the current hit disagree");
   }
-  return { reaims, y };
+  throw new Error(
+    `auto-scroll never passed ${String(px)}px (${String(reaims)} re-aims)`,
+  );
 }
 
 test("D: the dragged row stays mounted through a far scroll, the overlay stays under the pointer and auto-scroll keeps going", async ({

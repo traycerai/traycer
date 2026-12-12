@@ -1,4 +1,11 @@
-export type DragStep = "edge" | "middle" | "keyboard";
+export type DragStepInput =
+  | {
+      readonly kind: "edge";
+      readonly pointerY: number;
+      readonly scrollPast: number;
+    }
+  | { readonly kind: "middle"; readonly pointerY: number }
+  | { readonly kind: "keyboard"; readonly pointerY: null };
 
 export interface DragStepResult {
   readonly outcome: "advanced" | "panel-gap" | "committed";
@@ -16,7 +23,7 @@ declare global {
       }>;
       expand(id: string): void;
       collapse(id: string): void;
-      armStep(kind: DragStep, pointerY: number | null): void;
+      armStep(input: DragStepInput): void;
       finishInput(): void;
       scrollGeneration(): number;
       stepResult(): Promise<DragStepResult>;
