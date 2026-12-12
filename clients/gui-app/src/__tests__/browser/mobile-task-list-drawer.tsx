@@ -84,12 +84,12 @@ const HOST_COUNT = countParam("hosts", 6, 6);
 const TASK_COUNT = countParam("tasks", 14, 14);
 
 const LOCAL_HOST: LocalHostSnapshot = {
-  hostId: "fixture-host-devbox",
-  websocketUrl: "ws://127.0.0.1:9/devbox",
+  hostId: "fixture-host-workstation",
+  websocketUrl: "ws://127.0.0.1:9/workstation",
   version: "2.0.0",
   pid: 1,
-  systemHostName: "devbox",
-  displayName: "devbox.asia-south1-b.c.example-project-41234.internal",
+  systemHostName: "workstation-7",
+  displayName: "workstation-7.us-central1-a.c.sample-project.internal",
   availability: "available",
 };
 
@@ -109,19 +109,19 @@ function remote(
 }
 
 const REMOTE_HOSTS: readonly HostDirectoryEntry[] = [
-  remote("fixture-host-mbp", "MacBook Pro of someone (2)", true),
+  remote("fixture-host-laptop", "Studio laptop of the sample team (2)", true),
   remote(
-    "fixture-host-build",
-    "build-vm-01.europe-west4-a.c.example-project-41234.internal (staging)",
+    "fixture-host-render",
+    "render-node-3.eu-north1-c.c.sample-project.internal (staging)",
     true,
   ),
-  remote("fixture-host-sandbox", "Sandbox 7f3a9c2e-long-running-review", true),
+  remote("fixture-host-review", "Review sandbox 2b8d-long-running-check", true),
   remote(
     "fixture-host-gpu",
-    "gpu-runner-02.us-central1-a.c.example-project-41234.internal (nightly)",
+    "gpu-runner-09.us-east1-b.c.sample-project.internal (nightly)",
     false,
   ),
-  remote("fixture-host-mini", "Mac mini", true),
+  remote("fixture-host-office", "Office desktop", true),
 ].slice(0, HOST_COUNT - 1);
 
 const REGISTRY: HostListResponse = {
@@ -269,11 +269,11 @@ installTabSyncCoordinator({ readyPromise: Promise.resolve() });
 useAuthStore.getState().setSignedIn(
   {
     userId: FIXTURE_ORGANIZATION_OWNER_ID,
-    userName: "Alexandra Longname-Example",
-    email: "alexandra.longname-example@example-company.com",
+    userName: "Sample Person-Longname",
+    email: "sample.person@example.com",
     avatarUrl: null,
   },
-  { userId: FIXTURE_ORGANIZATION_OWNER_ID, username: "alexandra" },
+  { userId: FIXTURE_ORGANIZATION_OWNER_ID, username: "sample.person" },
   [],
 );
 useLayoutStore.setState({

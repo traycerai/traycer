@@ -19,7 +19,7 @@ const MODES = [
   { name: "app", query: "?app=1", app: true },
 ] as const;
 
-const NAME = "Alexandra Longname-Example";
+const NAME = "Sample Person-Longname";
 
 type Mode = (typeof MODES)[number];
 
