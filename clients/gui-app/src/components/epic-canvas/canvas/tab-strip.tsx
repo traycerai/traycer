@@ -65,7 +65,10 @@ import {
 } from "@/components/task-bots/task-panel/task-panel-open";
 import { useCourierViewSwitchOffered } from "@/components/courier/use-courier-chat";
 import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
-import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import {
+  useExistingChatSessionHandle,
+  useTileSessionAddress,
+} from "@/lib/registries/chat-session-registry";
 import {
   setCourierDetailedView,
   useCourierDetailedView,
@@ -462,10 +465,14 @@ export function TabStrip(props: TabStripProps) {
   );
 }
 
-/** A chat in front of a strip: its id and the host its tab is bound to. */
+/**
+ * A chat in front of a strip: its id, the host its tab is bound to, and the
+ * tile instance that shows it.
+ */
 interface ActiveChatTile {
   readonly chatId: string;
   readonly hostId: string;
+  readonly instanceId: string;
 }
 
 function activeChatTile(
@@ -474,7 +481,11 @@ function activeChatTile(
 ): ActiveChatTile | null {
   const active = tabs.find((tab) => tab.instanceId === activeTabId);
   if (active === undefined || active.type !== "chat") return null;
-  return { chatId: active.id, hostId: active.hostId };
+  return {
+    chatId: active.id,
+    hostId: active.hostId,
+    instanceId: active.instanceId,
+  };
 }
 
 function TabStripTools(props: {
@@ -748,7 +759,8 @@ export function DetailedViewMenuItem(props: {
   const detailed = useCourierDetailedView(chatId);
   const blankThread = useIsBlankNewThread(props.chat);
   const emptyBot = useIsEmptyBotChat(props.chat);
-  if (!offered || blankThread || emptyBot) return null;
+  // Nothing to show yet is a reason not to go in, never one to stay.
+  if (!offered || ((blankThread || emptyBot) && !detailed)) return null;
   return (
     <DropdownMenuItem
       onSelect={() => {
@@ -786,9 +798,10 @@ function useIsBlankNewThread(chat: ActiveChatTile): boolean {
 const NO_SESSION_SUBSCRIBE = (): (() => void) => () => {};
 
 /**
- * Whether the chat is a bot's, not a thread, and the session its tile holds
- * has loaded a transcript with no row in it: the rule the eye draws by.
- * `false` while nothing is loaded, and with no session open here.
+ * Whether the chat is a bot's, not a thread, and the session its tile
+ * instance selected has loaded a transcript with no row in it: the rule the
+ * eye draws by. `false` while nothing is loaded, and before the tile has
+ * selected a session: what is not known here is not empty.
  */
 function useIsEmptyBotChat(chat: ActiveChatTile): boolean {
   const epicId = useMaybeEpicStore((s) => s.epicId, null);
@@ -798,10 +811,11 @@ function useIsEmptyBotChat(chat: ActiveChatTile): boolean {
       s.chats.byId[chat.chatId].threadOf === undefined,
     false,
   );
+  const address = useTileSessionAddress(chat.instanceId);
   const handle = useExistingChatSessionHandle(
     epicId ?? "",
-    chat.chatId,
-    botChat && epicId !== null ? chat.hostId : null,
+    address ?? chat.chatId,
+    botChat && epicId !== null && address !== null ? chat.hostId : null,
   );
   return useSyncExternalStore(
     handle === null ? NO_SESSION_SUBSCRIBE : handle.store.subscribe,
