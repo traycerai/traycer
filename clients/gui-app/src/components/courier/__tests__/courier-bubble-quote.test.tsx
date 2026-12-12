@@ -178,7 +178,7 @@ describe("CourierBubbleQuote: a way to the message", () => {
     });
   });
 
-  it("jumps on Enter and on Space with the strip focused", async () => {
+  it("jumps on Enter and on Space with the strip focused, and lets go of focus", async () => {
     const targets: ChatTranscriptJumpTarget[] = [];
     renderQuote({
       chat: {
@@ -190,10 +190,17 @@ describe("CourierBubbleQuote: a way to the message", () => {
     });
     const user = userEvent.setup();
 
+    const strip = screen.getByRole("button");
+
     await user.tab();
-    expect(screen.getByRole("button")).toBe(document.activeElement);
+    expect(strip).toBe(document.activeElement);
     await user.keyboard("{Enter}");
+    expect(strip).not.toBe(document.activeElement);
+
+    await user.tab();
+    expect(strip).toBe(document.activeElement);
     await user.keyboard(" ");
+    expect(strip).not.toBe(document.activeElement);
 
     expect(targets).toEqual([
       { kind: "message", messageId: "person-message-1" },
