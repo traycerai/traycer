@@ -74,6 +74,7 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { epicMutationKeys } from "@/lib/query-keys";
 import {
   MASCOT_DEFAULT_COLORS,
+  chatMascot,
   chatMascotColor,
   drawsSameMascot,
   savedChatAppearance,
@@ -263,6 +264,7 @@ function BotSettingsFormWithConnectors(
   const channels = useBotChannelsForm({
     bot,
     botName: props.chat.title,
+    look: chatMascot(props.chat.id, props.chat.appearance ?? null),
     canEdit: useCanWriteOwn(props.chat),
   });
   return <BotSettingsForm {...formProps} connectors={{ channels }} />;
@@ -357,7 +359,14 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
               hostId,
               appearance: mascot,
             })
-            .then((answer) => answer.updated),
+            .then((answer) => {
+              if (answer.updated) {
+                connectors?.channels.appearanceSaved(
+                  chatMascot(chat.id, mascot),
+                );
+              }
+              return answer.updated;
+            }),
       });
     }
     const trimmedMemory = memory.text.trim();

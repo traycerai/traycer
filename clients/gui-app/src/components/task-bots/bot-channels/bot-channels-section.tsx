@@ -209,7 +209,7 @@ function SlackChannel(props: {
   readonly locked: boolean;
 }): ReactNode {
   const { form, slack, locked } = props;
-  const update = useBotChannelUpdateMutation(form.bot);
+  const update = useBotChannelUpdateMutation(form.bot, form.connectedAvatar);
   const handle = handleOfInput(form.handleText);
   const updateRefusal = refusalOf(update.error);
   const refusal = updateRefusal ?? slack.refusal;

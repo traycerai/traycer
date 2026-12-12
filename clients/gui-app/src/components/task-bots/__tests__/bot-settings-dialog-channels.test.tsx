@@ -21,6 +21,7 @@ import {
   ENABLED_SLACK,
   binding,
   checkboxes,
+  createPublisher,
   createServer,
   nth,
   opsOf,
@@ -36,8 +37,19 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  BotAvatarPublisherContext,
+  type BotAvatarPublisher,
+} from "@/hooks/bot-connectors/bot-avatar-sync";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
+import {
+  MASCOT_DEFAULT_COLORS,
+  chatMascot,
+  chatMascotColor,
+  savedChatAppearance,
+} from "@/lib/task-bots/mascot-mark";
+import { mascotPng } from "@/lib/task-bots/mascot-png";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -52,11 +64,19 @@ import {
 // - Support probe: reads the process-wide RPC tier plan, which only a booted
 //   app sets. Answering false keeps Mascot, Memory and Runs on read-only and
 //   adds no write to Save.
+//   A test names the methods its host has in `host.methods`.
+const host = vi.hoisted(() => ({
+  methods: new Set<string>(),
+  appearanceUpdated: true,
+}));
 vi.mock("@/hooks/host/use-host-supports-method", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/host/use-host-supports-method")
   >()),
-  useHostSupportsMethod: () => false,
+  useHostSupportsMethod: (
+    _hostId: string | null,
+    method: string | { readonly method: string },
+  ) => host.methods.has(typeof method === "string" ? method : method.method),
 }));
 // - Host client and directory row: both resolve through a mounted host runtime.
 vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
@@ -111,7 +131,7 @@ vi.mock(
       typeof import("@/hooks/epic/use-epic-set-chat-appearance-mutation")
     >()),
     useEpicSetChatAppearance: () => ({
-      mutateAsync: () => Promise.resolve({ updated: true }),
+      mutateAsync: () => Promise.resolve({ updated: host.appearanceUpdated }),
     }),
   }),
 );
@@ -185,6 +205,7 @@ function warmTask(ownerId: string | null): void {
 
 function Providers(props: {
   readonly server: Server;
+  readonly publisher: BotAvatarPublisher | null;
   readonly children: ReactNode;
 }): ReactNode {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -193,11 +214,13 @@ function Providers(props: {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <BotConnectorSettingsClientContext value={props.server.client}>
-          <EpicSessionContext.Provider value={handle}>
-            <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
-              {props.children}
-            </EpicViewTabContext.Provider>
-          </EpicSessionContext.Provider>
+          <BotAvatarPublisherContext value={props.publisher}>
+            <EpicSessionContext.Provider value={handle}>
+              <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
+                {props.children}
+              </EpicViewTabContext.Provider>
+            </EpicSessionContext.Provider>
+          </BotAvatarPublisherContext>
         </BotConnectorSettingsClientContext>
       </TooltipProvider>
     </QueryClientProvider>
@@ -205,14 +228,20 @@ function Providers(props: {
 }
 
 /** Opens the bot's settings in a task whose bot is owned by `ownerId`. */
-function openDialog(server: Server, ownerId: string | null): void {
+function openDialog(
+  server: Server,
+  ownerId: string | null,
+  publisher: BotAvatarPublisher | null,
+): void {
   warmTask(ownerId);
   act(() => {
     openBotSettings(EPIC_ID, BOT_ID);
   });
   render(<BotSettingsDialogMount epicId={EPIC_ID} />, {
     wrapper: (props: { readonly children: ReactNode }) => (
-      <Providers server={server}>{props.children}</Providers>
+      <Providers server={server} publisher={publisher}>
+        {props.children}
+      </Providers>
     ),
   });
 }
@@ -247,6 +276,8 @@ afterEach(() => {
   closeBotSettings();
   coolAllEpics();
   queryClient.clear();
+  host.methods.clear();
+  host.appearanceUpdated = true;
   signOut();
 });
 
@@ -257,7 +288,7 @@ describe("the bot settings dialog's Channels section", () => {
       bindings: [STORED],
     });
     const user = userEvent.setup();
-    openDialog(server, OWNER_ID);
+    openDialog(server, OWNER_ID, null);
 
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("general");
@@ -296,7 +327,7 @@ describe("the bot settings dialog's Channels section", () => {
       bindings: [STORED],
     });
     const user = userEvent.setup();
-    openDialog(server, OWNER_ID);
+    openDialog(server, OWNER_ID, null);
 
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("general");
@@ -344,7 +375,7 @@ describe("the bot settings dialog's Channels section", () => {
       bindingUpdateFailure: { kind: "unavailable" },
     });
     const user = userEvent.setup();
-    openDialog(server, OWNER_ID);
+    openDialog(server, OWNER_ID, null);
 
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByText("general");
@@ -371,7 +402,7 @@ describe("the bot settings dialog's Channels section", () => {
       bindings: [STORED],
     });
     const user = userEvent.setup();
-    openDialog(server, null);
+    openDialog(server, null, null);
 
     const dialog = await screen.findByRole("dialog");
     const name = within(dialog).getByRole("textbox", { name: "Name" });
@@ -395,12 +426,88 @@ describe("the bot settings dialog's Channels section", () => {
       channels: [ENABLED_SLACK],
       bindings: [STORED],
     });
-    openDialog(server, ownerId);
+    openDialog(server, ownerId, null);
 
     const dialog = await screen.findByRole("dialog");
     await within(dialog).findByRole("textbox", { name: "Name" });
 
     expect(within(dialog).queryByText("I want this")).toBeNull();
     expect(within(dialog).queryByText("Not available yet")).toBeNull();
+  });
+});
+
+describe("the mascot saved from the bot settings dialog", () => {
+  /** A swatch of the dialog's quick row other than the colour the bot has. */
+  function otherSwatch(): { readonly name: string; readonly hex: string } {
+    const own = chatMascotColor(BOT_ID, null);
+    const other = MASCOT_DEFAULT_COLORS.find((color) => color.hex !== own);
+    if (other === undefined) throw new Error("no other swatch");
+    return other;
+  }
+
+  it("publishes the saved look once the Mascot write landed", async () => {
+    host.methods.add("epic.setChatAppearance");
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [STORED],
+    });
+    const avatar = createPublisher();
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, avatar.publisher);
+
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("general");
+    const swatch = otherSwatch();
+    await user.click(
+      within(dialog).getByRole("button", { name: `Mascot: ${swatch.name}` }),
+    );
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(avatar.stages).toHaveLength(1);
+    });
+    expect(avatar.stages[0].bot).toEqual(KEY);
+    expect(avatar.stages[0].png).toEqual(
+      mascotPng(
+        chatMascot(BOT_ID, {
+          ...savedChatAppearance(BOT_ID, null),
+          color: swatch.hex,
+        }),
+      ),
+    );
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    });
+  });
+
+  it("publishes nothing when the Mascot write is not saved", async () => {
+    host.methods.add("epic.setChatAppearance");
+    host.appearanceUpdated = false;
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [STORED],
+    });
+    const avatar = createPublisher();
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, avatar.publisher);
+
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("general");
+    await user.click(
+      within(dialog).getByRole("button", {
+        name: `Mascot: ${otherSwatch().name}`,
+      }),
+    );
+    await user.click(saveButton());
+
+    await within(dialog).findByText(
+      "Couldn't save Mascot. Save again to retry.",
+    );
+    expect(avatar.stages).toEqual([]);
+    expect(avatar.commits).toEqual([]);
+    expect(useBotSettingsDialogStore.getState().target).toEqual({
+      taskId: EPIC_ID,
+      botChatId: BOT_ID,
+    });
   });
 });
