@@ -491,6 +491,7 @@ function shouldPromoteToolSegment(
   if (isMcpAppToolCall(segment)) return true;
   // A feedback draft waits on the reader: its card stands on its own.
   if (segment.feedbackDraft !== null) return true;
+  if (segment.connectorProposal !== undefined) return true;
   if (segment.sandboxSetupProposal !== undefined) return true;
   // So does a question the agent raised.
   if (segment.request !== undefined) return true;

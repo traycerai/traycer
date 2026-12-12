@@ -4,6 +4,8 @@ import { create } from "zustand";
 export interface BotSettingsTarget {
   readonly taskId: string;
   readonly botChatId: string;
+  /** One number per open. A Save closes only the opening it was pressed on. */
+  readonly opening: number;
 }
 
 interface BotSettingsDialogState {
@@ -18,8 +20,13 @@ export const useBotSettingsDialogStore = create<BotSettingsDialogState>()(
   () => ({ target: null }),
 );
 
+let nextSettingsOpening = 0;
+
 export function openBotSettings(taskId: string, botChatId: string): void {
-  useBotSettingsDialogStore.setState({ target: { taskId, botChatId } });
+  nextSettingsOpening += 1;
+  useBotSettingsDialogStore.setState({
+    target: { taskId, botChatId, opening: nextSettingsOpening },
+  });
 }
 
 export function closeBotSettings(): void {

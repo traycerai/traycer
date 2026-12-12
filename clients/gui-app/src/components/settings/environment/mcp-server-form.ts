@@ -3,6 +3,7 @@ import type {
   EnvironmentMcpServerCredentialV11,
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { EnvironmentSecret } from "@traycer/protocol/host/environment-schemas";
+import type { RenderedMcpServerFence } from "@traycer-clients/shared/environment/configuration-settings";
 import type {
   EnvironmentMcpServer,
   McpServerSave,
@@ -200,6 +201,7 @@ export function mcpServerSave(
   form: McpServerForm,
   server: EnvironmentMcpServer | null,
   environmentId: string,
+  fence: RenderedMcpServerFence | null,
 ): McpServerSave {
   return {
     request: {
@@ -213,5 +215,6 @@ export function mcpServerSave(
       offFor: server?.item?.offFor ?? [],
     },
     seenItemRevision: server?.item?.revision ?? null,
+    fence,
   };
 }

@@ -1964,6 +1964,7 @@ export function AssistantSegment({
           artifact={segment.artifact}
           mcpApp={segment.mcpApp}
           feedbackDraft={segment.feedbackDraft}
+          connectorProposal={segment.connectorProposal}
           sandbox={segment.sandbox ?? null}
           variant="card"
           headerFindUnitId={
