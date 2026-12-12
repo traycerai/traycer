@@ -12,7 +12,7 @@ import type {
  * message as sent; a renderer that does not know it draws the quote as it
  * always has, and an editor that loads the message drops it.
  */
-const REPLY_TO_ATTR = "courierReplyTo";
+export const COURIER_REPLY_TO_ATTR = "courierReplyTo";
 
 /** Who a reply to the viewer's own message names. */
 export const COURIER_PERSON_REPLY_AUTHOR = "You";
@@ -22,6 +22,21 @@ export const COURIER_PERSON_REPLY_AUTHOR = "You";
  * wrote it: their name is not known, or the message is not loaded.
  */
 export const COURIER_TEAMMATE_REPLY_AUTHOR = "Teammate";
+
+/**
+ * Another person's name as a bubble shows it and a reply to it names them:
+ * their label, or "Teammate" where the label is empty or is only the member id
+ * the chat could not put a name to.
+ */
+export function courierPersonName(
+  label: string | null,
+  userId: string | null,
+): string {
+  const name = label?.trim() ?? "";
+  return name.length === 0 || name === userId
+    ? COURIER_TEAMMATE_REPLY_AUTHOR
+    : name;
+}
 
 /** A reply's quote, read back from the message the person sent with it. */
 export interface CourierReplyQuote {
@@ -51,7 +66,7 @@ export function courierReplyQuoteNode(reply: CourierReply): JsonContent {
   };
   return {
     ...quote,
-    attrs: { [REPLY_TO_ATTR]: reply.quoted },
+    attrs: { [COURIER_REPLY_TO_ATTR]: reply.quoted },
     content: [author, ...(quote.content ?? [])],
   };
 }
@@ -71,6 +86,26 @@ export function courierReplyQuoteOf(
   content: JsonContent | null,
   botName: string | null,
 ): CourierReplyQuote | null {
+  const quote = leadingReplyQuote(content);
+  if (
+    quote === null ||
+    (quote.quoted === null &&
+      quote.author !== botName &&
+      quote.author !== COURIER_PERSON_REPLY_AUTHOR)
+  ) {
+    return null;
+  }
+  return quote;
+}
+
+/**
+ * The blockquote a message leads with, read as a reply's quote whether or not
+ * it carries the id of the message it answers; `null` where it leads with
+ * anything else.
+ */
+function leadingReplyQuote(
+  content: JsonContent | null,
+): CourierReplyQuote | null {
   if (content === null) return null;
   const nodes = content.content ?? [];
   if (nodes.length === 0 || nodes[0].type !== "blockquote") return null;
@@ -87,19 +122,46 @@ export function courierReplyQuoteOf(
         .join(""),
     );
   }
-  const quoted = quotedMessageOf(first.attrs?.[REPLY_TO_ATTR]);
-  if (
-    quoted === null &&
-    author !== botName &&
-    author !== COURIER_PERSON_REPLY_AUTHOR
-  ) {
-    return null;
-  }
   return {
     author,
     lines,
-    quoted,
+    quoted: quotedMessageOf(first.attrs?.[COURIER_REPLY_TO_ATTR]),
     rest: { ...content, content: nodes.slice(1) },
+  };
+}
+
+/**
+ * An edit of a reply, as it is sent: the editor keeps no id on a quote, so a
+ * quote the edit left as it was gets back the id of the message it answers,
+ * from the message before the edit. A quote the edit changed, or one the
+ * message did not lead with, is sent as edited.
+ */
+export function withCourierReplyTarget(
+  original: JsonContent | null,
+  edited: JsonContent,
+): JsonContent {
+  const before = leadingReplyQuote(original);
+  const after = leadingReplyQuote(edited);
+  if (
+    before === null ||
+    before.quoted === null ||
+    after === null ||
+    after.quoted !== null ||
+    after.author !== before.author ||
+    after.lines.join("\n") !== before.lines.join("\n")
+  ) {
+    return edited;
+  }
+  const [first, ...rest] = edited.content ?? [];
+  return {
+    ...edited,
+    content: [
+      {
+        ...first,
+        attrs: { ...first.attrs, [COURIER_REPLY_TO_ATTR]: before.quoted },
+      },
+      ...rest,
+    ],
   };
 }
 
@@ -127,22 +189,25 @@ export function replyQuoteTargetOf(
  * Who a reply's quote names, for the reader. The reply stored the author as
  * its sender saw it, so "You" in a quote of a person's message is whoever
  * sent the reply. A person's message the rows hold names its author for this
- * reader: "You" for the reader's own, else the writer's name
- * (`quotedAuthor`, `null` for the reader's own, `undefined` while it is not
- * loaded). While it is not loaded, the stored author stands, except a "You"
- * in another person's reply, which names no one the reader knows.
+ * reader (`quotedAuthor`): "You" for the reader's own (`null`), the writer's
+ * name, or "Teammate" for a writer the chat cannot name (`""`); `undefined`
+ * while it is not loaded. Otherwise, a reply without the message's id
+ * included, the stored author stands, except a "You" in another person's
+ * reply, which names no one the reader knows.
  */
 export function courierReplyQuoteAuthor(
   quote: CourierReplyQuote,
   quotedAuthor: string | null | undefined,
   repliedByViewer: boolean,
 ): string {
-  if (quote.quoted?.kind !== "message") return quote.author;
-  if (quotedAuthor === null) return COURIER_PERSON_REPLY_AUTHOR;
-  if (quotedAuthor !== undefined && quotedAuthor.length > 0) {
-    return quotedAuthor;
+  if (quote.quoted?.kind === "block") return quote.author;
+  if (quote.quoted !== null && quotedAuthor !== undefined) {
+    if (quotedAuthor === null) return COURIER_PERSON_REPLY_AUTHOR;
+    return quotedAuthor.length > 0
+      ? quotedAuthor
+      : COURIER_TEAMMATE_REPLY_AUTHOR;
   }
-  if (repliedByViewer || quote.author !== COURIER_PERSON_REPLY_AUTHOR) {
+  if (quote.author !== COURIER_PERSON_REPLY_AUTHOR || repliedByViewer) {
     return quote.author;
   }
   return COURIER_TEAMMATE_REPLY_AUTHOR;

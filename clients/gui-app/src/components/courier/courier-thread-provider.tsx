@@ -14,6 +14,8 @@ import { useCourierUnseenOnShow } from "@/components/courier/use-courier-chat";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import { useOwnerPrItems } from "@/hooks/pr/use-owner-pr-references";
 import { useSampledNow } from "@/lib/relative-time";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import { useEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useCourierGroupChat,
@@ -90,6 +92,9 @@ export function CourierThreadProvider(props: {
   const greetedAt = useChatGreeting(chatId)?.at ?? null;
   const shownGroup = useCourierGroupChat(chatId);
   const viewerUserId = useAuthStore((s) => s.profile?.userId ?? null);
+  const ownerUserId = useEpicStore(
+    (s) => chatRow(s.chats.byId, chatId)?.userId ?? null,
+  );
   const marks = useMemo(
     () =>
       courierThreadMarks(rows, {
@@ -99,8 +104,18 @@ export function CourierThreadProvider(props: {
         greetedAt,
         group: shownGroup,
         viewerUserId,
+        ownerUserId,
       }),
-    [rows, today, unseen, placement, greetedAt, shownGroup, viewerUserId],
+    [
+      rows,
+      today,
+      unseen,
+      placement,
+      greetedAt,
+      shownGroup,
+      viewerUserId,
+      ownerUserId,
+    ],
   );
   const markGroup = useCourierGroupChatStore((s) => s.markGroup);
   useEffect(() => {

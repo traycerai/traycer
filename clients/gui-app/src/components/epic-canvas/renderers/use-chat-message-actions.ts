@@ -43,6 +43,7 @@ import {
   revertPromptArtifactCount,
   type RevertScope,
 } from "@/lib/chat/file-edits-below-message";
+import { withCourierReplyTarget } from "@/components/courier/courier-reply-quote";
 import {
   editClearsLaterMessages,
   editClearsQuotedMessage,
@@ -676,11 +677,17 @@ export function useChatMessageActions(
       if (!canModifyMessages) return;
       const sender = userMessageSenderForProfile(profile);
       if (sender === null) return;
+      const committed = committedInlineEditRef.current;
       const sent = chatActions.editUserMessage({
         targetMessageId: edit.targetMessageId,
-        content: buildSubmittedChatJSONContent(
-          inlineHashOnlyImageBytes(edit.content, draftImageBase64ByHash),
-          slashCatalog,
+        content: withCourierReplyTarget(
+          committed?.sessionId === edit.sessionId
+            ? committed.originalMessage.structuredContent
+            : null,
+          buildSubmittedChatJSONContent(
+            inlineHashOnlyImageBytes(edit.content, draftImageBase64ByHash),
+            slashCatalog,
+          ),
         ),
         sender,
         settings: editSettings,

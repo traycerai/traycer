@@ -17,7 +17,7 @@ import { useSampledNow } from "@/lib/relative-time";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
 import {
   COURIER_PERSON_REPLY_AUTHOR,
-  COURIER_TEAMMATE_REPLY_AUTHOR,
+  courierPersonName,
   courierReplyQuoteAuthor,
   courierReplyQuoteOf,
   replyQuoteTargetOf,
@@ -341,11 +341,18 @@ function RequestAnswerBubble(props: {
 }): ReactNode {
   const recorded = useRecordedRequest(props.requestId);
   const courierSkin = useCourierSkin();
+  const otherPerson = useCourierOtherPerson();
+  // In a chat more than one person writes in, an answer not yet tied to its
+  // request may be anyone's.
+  const group = useCourierThreadMarks()?.group === true;
   const jump = useRequestJump();
   const now = useSampledNow();
   return (
     <div
-      className="flex w-full min-w-0 flex-col items-end"
+      className={cn(
+        "flex w-full min-w-0 flex-col",
+        otherPerson ? "items-start" : "items-end",
+      )}
       data-user-message-display=""
       data-request-answer=""
     >
@@ -358,7 +365,9 @@ function RequestAnswerBubble(props: {
           >
             {recorded === null ? (
               <p className="m-0 text-ui-xs text-muted-foreground">
-                Your answer to an earlier request
+                {group
+                  ? "An answer to an earlier request"
+                  : "Your answer to an earlier request"}
               </p>
             ) : (
               <>
@@ -1050,8 +1059,7 @@ interface UserMessageCourierInput {
 /** Who a reply to a person's message names, as the viewer sees it. */
 function courierBubbleAuthor(message: ChatMessageModel): string {
   if (message.senderUserId === undefined) return COURIER_PERSON_REPLY_AUTHOR;
-  const name = message.senderLabel ?? "";
-  return name.length > 0 ? name : COURIER_TEAMMATE_REPLY_AUTHOR;
+  return courierPersonName(message.senderLabel, message.senderUserId);
 }
 
 /**

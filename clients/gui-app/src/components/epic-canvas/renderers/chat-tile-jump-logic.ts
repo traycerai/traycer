@@ -500,7 +500,8 @@ export interface ReplyQuoteIndex {
   }>;
   /**
    * Who wrote each person's message the rows hold, by its row id: another
-   * person's name, or `null` for the viewer's own.
+   * person's name, `""` for one the chat cannot name, or `null` for the
+   * viewer's own.
    */
   readonly personAuthors: ReadonlyMap<string, string | null>;
 }
@@ -516,6 +517,18 @@ function replyQuoteRowsComplete(
   return (
     transcriptWindow === null || unhydratedRowCount(transcriptWindow) === 0
   );
+}
+
+/**
+ * Who wrote a person's row: `null` for the viewer's own, which names no
+ * sender, else the sender's label, `""` where that label is only the member
+ * id the chat could not put a name to.
+ */
+function personAuthorOf(message: ChatMessageModel): string | null {
+  const userId = message.senderUserId;
+  if (userId === undefined) return null;
+  const label = message.senderLabel?.trim() ?? "";
+  return label === userId ? "" : label;
 }
 
 export function buildReplyQuoteIndex(
@@ -551,11 +564,7 @@ export function buildReplyQuoteIndex(
   for (const message of messages) {
     messageIds.add(message.id);
     if (message.role === "user" && message.agentSenderInfo === null) {
-      // A row names its sender only when someone other than the viewer wrote it.
-      personAuthors.set(
-        message.id,
-        message.senderUserId === undefined ? null : (message.senderLabel ?? ""),
-      );
+      personAuthors.set(message.id, personAuthorOf(message));
     }
     if (message.persistentMessageId !== null) {
       messageIds.add(message.persistentMessageId);

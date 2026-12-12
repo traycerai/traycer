@@ -1,3 +1,5 @@
+import type { ChatRequestSettlement } from "@traycer/protocol/persistence/epic/content-blocks";
+import { requestStampOf } from "@/components/chat/segments/request-answer-links";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
 import { courierSegmentTime } from "@/components/courier/courier-transcript-projection";
 import {
@@ -39,8 +41,12 @@ export interface CourierThreadMarks {
   readonly group: boolean;
   /** List key of the item each run of the bot or of another person opens on. */
   readonly authorStart: ReadonlySet<string>;
-  /** List key of each message another person wrote, in a group chat. */
-  readonly otherPersonRows: ReadonlySet<string>;
+  /**
+   * List key of each message another person wrote, in a group chat, with
+   * their member id: `null` for someone the chat cannot name, a Slack author
+   * with no linked member or a member who answered one of the bot's requests.
+   */
+  readonly otherPersonRows: ReadonlyMap<string, string | null>;
   /**
    * Of those, a run that ends on a card rather than a bubble, with its time
    * under that card. A run that ends on the running turn has none until it
@@ -71,6 +77,8 @@ export interface CourierMarksContext {
   readonly group: boolean;
   /** The signed-in person, whose messages from Slack are their own. */
   readonly viewerUserId: string | null;
+  /** Who owns the chat, which tells whose answer a request's settlement is. */
+  readonly ownerUserId: string | null;
 }
 
 /** When a bubble was sent, and the clock label it shows. */
@@ -81,7 +89,8 @@ export interface CourierBubbleTime {
 
 /**
  * Whose run it is: the bot's, the viewer's (an agent's message too), or
- * another person's, by their member or Slack id.
+ * another person's, by their member or Slack id. A member the chat cannot
+ * name has an empty id.
  */
 type Side = "you" | "bot" | `member:${string}` | `slack:${string}`;
 
@@ -107,7 +116,7 @@ interface MutableMarks {
   readonly cardRunTime: Map<string, string>;
   readonly group: boolean;
   readonly authorStart: Set<string>;
-  readonly otherPersonRows: Set<string>;
+  readonly otherPersonRows: Map<string, string | null>;
   unreadFrom: string | null;
 }
 
@@ -206,34 +215,86 @@ interface Walk {
   readonly endCards: ReadonlySet<string>;
 }
 
+/** What tells who wrote a person's row, beside the row itself. */
+interface Authorship {
+  readonly viewerUserId: string | null;
+  readonly ownerUserId: string | null;
+  /** Each settled request the rows hold, by request id. */
+  readonly settlements: ReadonlyMap<string, ChatRequestSettlement>;
+}
+
 /**
  * Who wrote a person's row: another person, by the member id the row names
  * only for someone other than the viewer, or by the Slack author, a member
  * when their Slack account is linked to one; else the viewer. An agent's
  * message is no person's.
  */
-function personSide(message: ChatMessage, viewerUserId: string | null): Side {
+function personSide(message: ChatMessage, authorship: Authorship): Side {
+  const requestId = requestIdOfAnswerMessage(message.id);
+  if (requestId !== null) return answerSide(requestId, authorship);
   if (message.agentSenderInfo !== null) return "you";
   const slack = message.slackMessage;
   if (slack !== undefined) {
     const member = slack.author.traycerUserId;
     if (member === null) return `slack:${slack.author.slackUserId}`;
-    return member === viewerUserId ? "you" : `member:${member}`;
+    return member === authorship.viewerUserId ? "you" : `member:${member}`;
   }
   return message.senderUserId === undefined
     ? "you"
     : `member:${message.senderUserId}`;
 }
 
+/**
+ * Who gave the answer to request `requestId` the host delivered: the
+ * settlement names only the answerer's role, so it is another person's only
+ * where the viewer's own role rules the viewer out, the owner's when the
+ * viewer is not the owner, a member's, unnamed, when the viewer is. Any other
+ * answer is drawn as the viewer's, as before.
+ */
+function answerSide(requestId: string, authorship: Authorship): Side {
+  const { viewerUserId, ownerUserId } = authorship;
+  const by = authorship.settlements.get(requestId)?.by;
+  if (ownerUserId === null || viewerUserId === null) return "you";
+  if (by === "owner" && ownerUserId !== viewerUserId) {
+    return `member:${ownerUserId}`;
+  }
+  if (by === "member" && ownerUserId === viewerUserId) return "member:";
+  return "you";
+}
+
+/** The member id of another person's side, `null` for one with none. */
+function sideMember(side: Side): string | null {
+  if (!side.startsWith("member:")) return null;
+  const member = side.slice("member:".length);
+  return member.length === 0 ? null : member;
+}
+
+/** Each settled request the rows hold, by request id. */
+function rowSettlements(
+  rows: ReadonlyArray<TranscriptListRow>,
+): ReadonlyMap<string, ChatRequestSettlement> {
+  const settlements = new Map<string, ChatRequestSettlement>();
+  for (const row of rows) {
+    if (row.kind !== "hydrated" || row.model.role !== "assistant") continue;
+    for (const segment of row.model.segments) {
+      const stamp = requestStampOf(segment);
+      if (stamp !== null && stamp.settlement !== null) {
+        settlements.set(stamp.requestId, stamp.settlement);
+      }
+    }
+  }
+  return settlements;
+}
+
 /** Whether a row the list holds is another person's message. */
 function isOtherPersonRow(
   row: TranscriptListRow,
-  viewerUserId: string | null,
+  authorship: Authorship,
 ): boolean {
   return (
     row.kind === "hydrated" &&
     row.model.role === "user" &&
-    personSide(row.model, viewerUserId) !== "you"
+    personSide(row.model, authorship) !== "you"
   );
 }
 
@@ -328,7 +389,8 @@ function walkPersonRow(
   },
   marks: MutableMarks,
 ): void {
-  if (row.side !== "you") marks.otherPersonRows.add(row.key);
+  if (row.side !== "you")
+    marks.otherPersonRows.set(row.key, sideMember(row.side));
   if (walk.run === null || walk.run.side !== row.side) {
     closeRun(walk.run, marks);
     walk.run = openRun(row.side, row.key, row.at, row.messageId);
@@ -351,6 +413,11 @@ export function courierThreadMarks(
   rows: ReadonlyArray<TranscriptListRow>,
   context: CourierMarksContext,
 ): CourierThreadMarks {
+  const authorship: Authorship = {
+    viewerUserId: context.viewerUserId,
+    ownerUserId: context.ownerUserId,
+    settlements: rowSettlements(rows),
+  };
   const marks: MutableMarks = {
     dayBefore: new Map(),
     botBubbleTime: new Map(),
@@ -358,10 +425,9 @@ export function courierThreadMarks(
     runEnd: new Set(),
     cardRunTime: new Map(),
     group:
-      context.group ||
-      rows.some((row) => isOtherPersonRow(row, context.viewerUserId)),
+      context.group || rows.some((row) => isOtherPersonRow(row, authorship)),
     authorStart: new Set(),
-    otherPersonRows: new Set(),
+    otherPersonRows: new Map(),
     unreadFrom: null,
   };
   const walk: Walk = {
@@ -409,9 +475,7 @@ export function courierThreadMarks(
       walk.run = null;
       continue;
     }
-    const side = marks.group
-      ? personSide(message, context.viewerUserId)
-      : "you";
+    const side = marks.group ? personSide(message, authorship) : "you";
     walkPersonRow(
       walk,
       { key: row.key, at, messageId: message.id, side },
