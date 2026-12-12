@@ -45,7 +45,13 @@ export function revealedChatIdOf(tab: EpicCanvasTileRef): string | null {
 /** The task panel row a tile's reveal lands on; null for any other tile. */
 export function revealedPanelRowOf(tab: EpicCanvasTileRef): PanelRowRef | null {
   const chatId = revealedChatIdOf(tab);
-  return chatId === null ? null : { kind: "chat", id: chatId };
+  return chatId === null
+    ? null
+    : {
+        kind: "chat",
+        id: chatId,
+        published: tab.type === TILE_KIND_PUBLISHED_CHAT,
+      };
 }
 
 /**

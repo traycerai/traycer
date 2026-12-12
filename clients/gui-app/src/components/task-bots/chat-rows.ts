@@ -113,6 +113,11 @@ export function isTaskBotOrThread(
 export interface PanelRowRef {
   readonly kind: "chat";
   readonly id: string;
+  /**
+   * Shown as its published copy, which may be another person's chat with
+   * the same id, so only a panel row proves the copy is this task's chat.
+   */
+  readonly published: boolean;
 }
 
 /**
