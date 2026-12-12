@@ -193,7 +193,7 @@ describe("the place chip and a version's choices", () => {
     /** Asks to widen to the task, and presses Widen once against a refusal; resolves once the version is read again. */
     async function refusedOnce(
       shell: SkillStoreShell,
-      wider: readonly (typeof WIDER)[number][],
+      wider: readonly (typeof WIDER)[number][] | undefined,
     ): Promise<HTMLElement> {
       const user = userEvent.setup();
       const dialog = await openNotes();
@@ -203,7 +203,11 @@ describe("the place chip and a version's choices", () => {
       const question = await screen.findByRole("dialog", {
         name: "Widen notes to Release plan?",
       });
-      shell.addVersion("v1", { "SKILL.md": SKILL_MD }, { wider });
+      shell.addVersion(
+        "v1",
+        { "SKILL.md": SKILL_MD },
+        wider === undefined ? {} : { wider },
+      );
       shell.onWrite = () => ({
         status: 400,
         body: { code: "skill_place_refused" },
@@ -217,21 +221,27 @@ describe("the place chip and a version's choices", () => {
       return question;
     }
 
-    it("turns Widen off once the version read no longer offers the task", async () => {
-      const shell = page(WIDER);
-      const question = await refusedOnce(shell, WIDER.slice(1));
-      const widen = within(question).getByRole("button", { name: "Widen" });
+    it.each([
+      { answer: "omits wider", wider: undefined },
+      { answer: "offers other places", wider: WIDER.slice(1) },
+    ])(
+      "turns Widen off when the same version's read $answer",
+      async ({ wider }) => {
+        const shell = page(WIDER);
+        const question = await refusedOnce(shell, wider);
+        const widen = within(question).getByRole("button", { name: "Widen" });
 
-      await waitFor(() => {
-        expect(widen).toHaveProperty("disabled", true);
-      });
-      await userEvent.setup().click(widen);
+        await waitFor(() => {
+          expect(widen).toHaveProperty("disabled", true);
+        });
+        await userEvent.setup().click(widen);
 
-      expect(shell.writes()).toEqual([TASK_WIDENING]);
-      expect(
-        within(question).getByRole("button", { name: "Cancel" }),
-      ).toHaveProperty("disabled", false);
-    });
+        expect(shell.writes()).toEqual([TASK_WIDENING]);
+        expect(
+          within(question).getByRole("button", { name: "Cancel" }),
+        ).toHaveProperty("disabled", false);
+      },
+    );
 
     it("keeps Widen for a retry with the same base while the version read still offers the task", async () => {
       const shell = page(WIDER);

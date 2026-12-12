@@ -123,22 +123,17 @@ interface ChosenWidening extends SkillWidenWrite {
 
 /**
  * Whether the choice may still be sent, by `answer`, the last successful
- * version read. Only an answer for the version that offered it, listing
- * wider places without it, retires it. A newer version's answer leaves the
+ * version read. An answer for the version that offered it retires it if
+ * the choice is absent. A newer version's answer leaves the
  * press to send the captured base and meet the store's stale answer.
  */
 function stillOffered(
   answer: SkillVersion | undefined,
   chosen: ChosenWidening,
 ): boolean {
-  if (
-    answer === undefined ||
-    answer.version !== chosen.offeredBy ||
-    answer.wider === undefined
-  )
-    return true;
+  if (answer === undefined || answer.version !== chosen.offeredBy) return true;
   const { to } = chosen;
-  return answer.wider.some((each) =>
+  return (answer.wider ?? []).some((each) =>
     each.kind === "factory" && to.kind === "factory"
       ? each.taskId === to.taskId
       : each.kind === to.kind,
