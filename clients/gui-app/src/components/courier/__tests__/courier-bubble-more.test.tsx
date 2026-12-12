@@ -198,6 +198,7 @@ describe("on a phone", () => {
       <CourierBubbleLine
         place="below"
         align="end"
+        gapOnly={false}
         actions={
           <CourierBubbleActions
             scope={SCOPE}

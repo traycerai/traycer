@@ -4,6 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import type { ChatSessionAnchor } from "@traycer/protocol/persistence/epic/schemas";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -12,6 +13,10 @@ import { CourierConversationScope } from "@/components/courier/courier-conversat
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import {
+  TombstonedProfileContext,
+  type TombstonedProfileVerdict,
+} from "@/components/chat/use-tombstoned-profile-label";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import {
@@ -21,6 +26,7 @@ import {
 import { encodeBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { WAITING_STATUS_LABEL } from "@/stores/composer/chat-store";
 import type {
   ApprovalSegment,
   ChatMessage,
@@ -55,6 +61,8 @@ declare global {
     __courierBubbleLineRoom?: {
       readonly ready: true;
       readonly setTheme: (mode: "light" | "dark") => void;
+      /** Adds a send to the running turn, as the agent's next message would. */
+      readonly appendSend: () => void;
     };
   }
 }
@@ -158,15 +166,46 @@ const QUESTION_ANSWERED: InterviewSegment = {
   forkedWithoutAnswer: false,
 };
 
-const APPROVAL_DECIDED: ApprovalSegment = {
-  id: "decided-approval",
-  kind: "approval",
-  toolName: "bash",
-  description: "bun run test",
-  inputSummary: "bun run test",
-  inputDetail: deriveToolInputDetail("bash", { command: "bun run test" }),
-  decision: { approved: true, reason: null },
+function decidedApproval(id: string, command: string): ApprovalSegment {
+  return {
+    id,
+    kind: "approval",
+    toolName: "bash",
+    description: command,
+    inputSummary: command,
+    inputDetail: deriveToolInputDetail("bash", { command }),
+    decision: { approved: true, reason: null },
+  };
+}
+
+/** The profile a person's message ran on, removed since: its footer shows. */
+const REMOVED_PROFILE_ID = "office-profile";
+const FOOTER_ANCHOR: ChatSessionAnchor = {
+  harnessId: "claude",
+  hostId: HOST_ID,
+  sessionId: "session-1",
+  sessionWorkspaceSnapshot: {
+    workspaceKind: "session-snapshot",
+    primaryWorkspace: "/repo",
+    secondaryWorkspaces: [],
+  },
+  claudeMessageUuid: "uuid-1",
+  turnTailUuid: null,
+  createdAt: 100,
+  coveredUntilMessageId: null,
+  profileId: REMOVED_PROFILE_ID,
+  labelSnapshot: "Office",
+  accountUuid: null,
+  accentColor: null,
 };
+
+function resolveRemovedProfile(
+  anchor: ChatSessionAnchor,
+): TombstonedProfileVerdict | null {
+  return anchor.profileId === REMOVED_PROFILE_ID
+    ? { label: "Office", removedOnThisHost: true }
+    : null;
+}
 
 /** A message long enough to wrap, led by its own name so a spec can find it. */
 function say(name: string): string {
@@ -189,6 +228,24 @@ function botRow(
     segments,
   };
 }
+
+/** The agent's turn still running: not completed, and its row ends on its last send. */
+const RUNNING_ROW_INDEX = 20;
+const WAITING_ROW_INDEX = 21;
+
+function runningRow(at: number, sends: number): ChatMessage {
+  return {
+    ...makeMessageAt(RUNNING_ROW_INDEX, "assistant", at),
+    completedAt: null,
+    runState: "running",
+    persistentMessageId: `record-${String(RUNNING_ROW_INDEX)}`,
+    segments: RUNNING_NAMES.slice(0, sends).map((name) =>
+      bubble(`running-${name}`, at, say(`Run ${name}`)),
+    ),
+  };
+}
+
+const RUNNING_NAMES = ["one", "two", "three", "four"] as const;
 
 const SVG =
   "data:image/svg+xml;base64," +
@@ -227,7 +284,7 @@ function conversation(): ChatMessage[] {
     ]),
     botRow(2, at(1), [
       bubble("wrapped", at(1), say("Answered")),
-      APPROVAL_DECIDED,
+      decidedApproval("decided-approval", "bun run test"),
     ]),
     botRow(3, at(1), [
       bubble("pair-first", at(1), say("Pair first")),
@@ -275,6 +332,31 @@ function conversation(): ChatMessage[] {
     botRow(17, later + MINUTE_MS, [
       bubble("later", later + MINUTE_MS, say("Later")),
     ]),
+    // A link in the bubble's last line, then a decided approval of the turn.
+    botRow(18, later + 2 * MINUTE_MS, [
+      bubble(
+        "link",
+        later + 2 * MINUTE_MS,
+        "Link: the full notes are at [the release notes](https://example.com/release-notes)",
+      ),
+      decidedApproval("decided-approval-link", "bun run lint"),
+    ]),
+    // The message of a profile since removed, which shows "Ran on" under it.
+    {
+      ...personRow(19, later + 3 * MINUTE_MS, "Person footer: run it again."),
+      sessionAnchor: FOOTER_ANCHOR,
+    },
+    // The agent still working: three sends so far.
+    runningRow(later + 4 * MINUTE_MS, 3),
+    // Sent, and waiting for the bot: its label stands in the bubble's corner.
+    {
+      ...personRow(
+        WAITING_ROW_INDEX,
+        later + 5 * MINUTE_MS,
+        "Person waiting: is it done yet?",
+      ),
+      statusLabel: WAITING_STATUS_LABEL,
+    },
   ];
 }
 
@@ -338,10 +420,27 @@ const messengerFactory = createFixtureMessengerFactory({
 });
 
 function Conversation(): ReactNode {
-  const [messages] = useState<ChatMessage[]>(conversation);
+  const [messages, setMessages] = useState<ChatMessage[]>(conversation);
   const subagentDrillIn = useSubagentDrillIn(true);
   useLayoutEffect(() => {
     setInstanceLive(INSTANCE_ID, true);
+  }, []);
+  useLayoutEffect(() => {
+    window.__courierBubbleLineRoom = {
+      ready: true,
+      setTheme: (mode) => {
+        useSettingsStore.getState().setTheme(mode);
+      },
+      appendSend: () => {
+        setMessages((before) =>
+          before.map((message) =>
+            message.runState === null
+              ? message
+              : runningRow(message.createdAt, message.segments.length + 1),
+          ),
+        );
+      },
+    };
   }, []);
   const noop = useCallback(() => undefined, []);
   return (
@@ -403,13 +502,6 @@ useAuthStore.setState({
   },
 });
 
-window.__courierBubbleLineRoom = {
-  ready: true,
-  setTheme: (mode) => {
-    useSettingsStore.getState().setTheme(mode);
-  },
-};
-
 export function CourierBubbleLineRoomFixture(): ReactNode {
   return (
     <FixtureProviders
@@ -420,9 +512,11 @@ export function CourierBubbleLineRoomFixture(): ReactNode {
       <EpicSessionContext value={SESSION}>
         <EpicViewTabContext value={VIEW_TAB_ID}>
           <TabHostContext value={HOST_ID}>
-            <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
-              <Conversation />
-            </div>
+            <TombstonedProfileContext value={resolveRemovedProfile}>
+              <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
+                <Conversation />
+              </div>
+            </TombstonedProfileContext>
           </TabHostContext>
         </EpicViewTabContext>
       </EpicSessionContext>

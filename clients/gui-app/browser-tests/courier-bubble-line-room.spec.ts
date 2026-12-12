@@ -1,6 +1,7 @@
 import {
   expect,
   test,
+  type ElementHandle,
   type Locator,
   type Page,
   type TestInfo,
@@ -18,9 +19,12 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 declare global {
   interface Window {
+    __linkTaps?: string[];
+    __events?: string[];
     __courierBubbleLineRoom?: {
       readonly ready: true;
       readonly setTheme: (mode: "light" | "dark") => void;
+      readonly appendSend: () => void;
     };
   }
 }
@@ -29,19 +33,28 @@ interface BubbleCase {
   readonly name: string;
   /** The words the bubble opens with, which no other bubble shares. */
   readonly text: string;
-  /** What is drawn right after the bubble. */
-  readonly next: (page: Page) => Locator;
+  /** What is drawn right after the bubble; `null` for the last thing in the list. */
+  readonly next: ((page: Page) => Locator) | null;
   /**
    * How far the pill may reach into the next item's box. An item of the same
    * turn sits 8px below, so the pill hangs 12px and reaches 4px into its empty top; the rest
    * are a row away.
    */
   readonly maxBoxOverlap: number;
+  /** How far the pill hangs below its bubble's bottom edge. */
+  readonly hang: number;
+  /** A "Ran on" footer stands under the bubble, which the pill must clear. */
+  readonly footer: boolean;
+  /** The status the bubble's corner reads (a waiting message), which the pill must clear. */
+  readonly stamp: string | null;
 }
 
 const ANY_BUBBLE =
   '[data-courier-bubble], [data-user-message-display] > [tabindex="-1"]';
 const IN_TURN_OVERLAP = 4;
+/** The pill hangs 12px under a bubble, 8px under a running turn's last send. */
+const COMPLETED_HANG = 12;
+const RUNNING_HANG = 8;
 
 function bubbleBox(page: Page, text: string): Locator {
   return page.locator(ANY_BUBBLE).filter({ hasText: text });
@@ -57,84 +70,127 @@ const CASES: ReadonlyArray<BubbleCase> = [
     text: "Oneline:",
     next: (page) => page.getByTestId("courier-answered-question"),
     maxBoxOverlap: IN_TURN_OVERLAP,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
   },
   {
     name: "wrapped text, then a decided approval of the same turn",
     text: "Answered:",
-    next: (page) => page.locator("[data-activity-group]"),
+    next: (page) =>
+      page.locator('[data-message-id="message-2"] [data-activity-group]'),
     maxBoxOverlap: IN_TURN_OVERLAP,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
   },
   {
     name: "wrapped text, then the next bubble of the same turn",
     text: "Pair first:",
     next: nextBubble("Pair second:"),
     maxBoxOverlap: 0,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
   },
   {
     name: "wrapped text ending its row, then another bot row",
     text: "Pair second:",
     next: nextBubble("Next bot:"),
     maxBoxOverlap: 0,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
   },
   {
     name: "wrapped text, then a bubble ending in code",
     text: "Next bot:",
     next: nextBubble("Code:"),
     maxBoxOverlap: 0,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
   },
   {
     name: "code block",
     text: "Code:",
     next: nextBubble("Table:"),
     maxBoxOverlap: 0,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
   },
   {
     name: "table",
     text: "Table:",
     next: nextBubble("Image:"),
     maxBoxOverlap: 0,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
   },
   {
     name: "image",
     text: "Image:",
     next: nextBubble("Quote:"),
     maxBoxOverlap: 0,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
   },
   {
     name: "a quote strip leading the message",
     text: "Quote:",
     next: nextBubble("List:"),
     maxBoxOverlap: 0,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
   },
   {
     name: "list",
     text: "List:",
     next: nextBubble("Last bot:"),
     maxBoxOverlap: 0,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
   },
   {
     name: "the last bot bubble of a run, then a person's bubble",
     text: "Last bot:",
     next: nextBubble("Person short:"),
     maxBoxOverlap: 0,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
   },
   {
     name: "person's one line, then their long message",
     text: "Person short:",
     next: nextBubble("Line 0 of a long message"),
     maxBoxOverlap: 0,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
   },
   {
     name: "person's long message with Show more, then their next bubble",
     text: "Line 0 of a long message",
     next: nextBubble("Person wrapped:"),
     maxBoxOverlap: 0,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
   },
   {
     name: "person's wrapped text, then the bot's row",
     text: "Person wrapped:",
     next: nextBubble("End:"),
     maxBoxOverlap: 0,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
   },
   {
     name: "person's bubble, then a day label",
@@ -142,27 +198,98 @@ const CASES: ReadonlyArray<BubbleCase> = [
     next: (page) =>
       page.locator('[data-message-id="message-16"] > span').first(),
     maxBoxOverlap: 0,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
   },
   {
     name: "person's first bubble, then the bot's row",
     text: "Person one:",
     next: nextBubble("Oneline:"),
     maxBoxOverlap: 0,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
   },
 ];
 
-const ANSWERED_CASE = CASES[0];
-const PERSON_CASE = CASES[13];
-/** The last row of the conversation, where the list rests when it opens. */
-const LAST_CASE: BubbleCase = {
-  name: "the last bubble",
-  text: "Later:",
-  next: nextBubble("Later:"),
-  maxBoxOverlap: 0,
-};
+const NEW_CASES: ReadonlyArray<BubbleCase> = [
+  {
+    name: "a link in its last line, then a decided approval of the same turn",
+    text: "Link:",
+    next: (page) =>
+      page.locator('[data-message-id="message-18"] [data-activity-group]'),
+    maxBoxOverlap: IN_TURN_OVERLAP,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: null,
+  },
+  {
+    name: "person's bubble with a 'Ran on' footer, then a running turn",
+    text: "Person footer:",
+    next: nextBubble("Run one:"),
+    maxBoxOverlap: 0,
+    hang: COMPLETED_HANG,
+    footer: true,
+    stamp: null,
+  },
+  {
+    name: "person's message sent and waiting for the bot, the last row",
+    text: "Person waiting:",
+    next: null,
+    maxBoxOverlap: 0,
+    hang: COMPLETED_HANG,
+    footer: false,
+    stamp: "Sent · waiting for Release helper",
+  },
+  {
+    name: "running turn, first send, then its second",
+    text: "Run one:",
+    next: nextBubble("Run two:"),
+    maxBoxOverlap: 0,
+    hang: RUNNING_HANG,
+    footer: false,
+    stamp: null,
+  },
+  {
+    name: "running turn, second send, then its third",
+    text: "Run two:",
+    next: nextBubble("Run three:"),
+    maxBoxOverlap: 0,
+    hang: RUNNING_HANG,
+    footer: false,
+    stamp: null,
+  },
+  {
+    name: "running turn, its last send so far, then a waiting message",
+    text: "Run three:",
+    next: nextBubble("Person waiting:"),
+    maxBoxOverlap: 0,
+    hang: RUNNING_HANG,
+    footer: false,
+    stamp: null,
+  },
+];
+
+const ALL_CASES: ReadonlyArray<BubbleCase> = [...CASES, ...NEW_CASES];
+
+function caseNamed(text: string): BubbleCase {
+  const found = ALL_CASES.find((candidate) => candidate.text === text);
+  if (found === undefined) throw new Error(`no case opens with ${text}`);
+  return found;
+}
+
+const ANSWERED_CASE = caseNamed("Oneline:");
+const PERSON_CASE = caseNamed("Person wrapped:");
+const LINK_CASE = caseNamed("Link:");
+const APPROVAL_CASE = caseNamed("Answered:");
+const FOOTER_CASE = caseNamed("Person footer:");
+const RUNNING_CASE = caseNamed("Run two:");
+/** The last row of the conversation: the list rests on it when it opens. */
+const LAST_CASE = caseNamed("Person waiting:");
 
 /**
- * Every row's height at rest, as `main` draws them before the pill (7b4b89f0a0
+ * Every row's height at rest, as `main` draws them without the pill (caeb8b00ad
  * with only this fixture and spec on it, at the sandbox's and CI's fonts): the
  * pill takes no room, so no row may differ. Rows by their key.
  */
@@ -187,6 +314,12 @@ const ROW_HEIGHTS: Record<"desktop" | "phone", Record<string, number>> = {
     "message-15": 76,
     "message-16": 118,
     "message-17": 100,
+    "message-18": 128,
+    "message-19": 96,
+    "message-20": 82,
+    "message-20#running-three": 92,
+    "message-20#running-two": 82,
+    "message-21": 76,
   },
   phone: {
     "message-0": 131,
@@ -207,9 +340,18 @@ const ROW_HEIGHTS: Record<"desktop" | "phone", Record<string, number>> = {
     "message-14": 113,
     "message-15": 65,
     "message-16": 131,
-    "message-17": 113,
+    "message-17": 106,
+    "message-18": 149,
+    "message-19": 85,
+    "message-20": 106,
+    "message-20#running-three": 137,
+    "message-20#running-two": 106,
+    "message-21": 89,
   },
 };
+
+/** The fixture's running turn: its row's message id is `message-20`. */
+const RUNNING_ROW_INDEX = 20;
 
 const SCROLLER = '[data-testid="chat-messages-scroll"]';
 
@@ -238,6 +380,27 @@ async function boxOf(locator: Locator): Promise<Box> {
     left: box.x,
     right: box.x + box.width,
   };
+}
+
+async function heightOf(locator: Locator): Promise<number> {
+  return locator.evaluate((el) => el.getBoundingClientRect().height);
+}
+
+/** The drawn rows of one message by key, with their heights. */
+async function heightsOfRowsOf(
+  page: Page,
+  messageId: string,
+): Promise<Record<string, number>> {
+  return page.evaluate((id) => {
+    const heights: Record<string, number> = {};
+    for (const row of document.querySelectorAll(
+      `[data-message-id="${id}"][data-row-key]`,
+    )) {
+      heights[row.getAttribute("data-row-key") ?? ""] =
+        row.getBoundingClientRect().height;
+    }
+    return heights;
+  }, messageId);
 }
 
 /** Every drawn row's top and height, by its key. */
@@ -284,7 +447,8 @@ interface Subject {
   readonly bubble: Locator;
   readonly pill: Locator;
   readonly actions: Locator;
-  readonly next: Locator;
+  /** What follows the bubble; `null` for the last thing in the list. */
+  readonly next: Locator | null;
 }
 
 async function subjectOf(page: Page, bubbleCase: BubbleCase): Promise<Subject> {
@@ -296,12 +460,17 @@ async function subjectOf(page: Page, bubbleCase: BubbleCase): Promise<Subject> {
   const bubble = group
     .locator('[data-courier-bubble], [tabindex="-1"]')
     .first();
-  const next = bubbleCase.next(page);
+  const next = bubbleCase.next === null ? null : bubbleCase.next(page);
   // The list opens at its end, where only the last rows are mounted.
   const scroller = page.locator(SCROLLER);
   await expect
     .poll(async () => {
-      if ((await group.count()) > 0 && (await next.count()) > 0) return true;
+      if (
+        (await group.count()) > 0 &&
+        (next === null || (await next.count()) > 0)
+      ) {
+        return true;
+      }
       const top = await scroller.evaluate((el) => el.scrollTop);
       await scroller.evaluate((el) =>
         el.scrollBy({ top: -el.clientHeight / 2 }),
@@ -311,13 +480,14 @@ async function subjectOf(page: Page, bubbleCase: BubbleCase): Promise<Subject> {
     })
     .toBe(true);
   await bubble.scrollIntoViewIfNeeded();
-  await expect(next).toBeVisible();
   // Rows that mounted on the way settle their heights before the reading.
+  const settling = next ?? bubble;
+  await expect(settling).toBeVisible();
   await expect
     .poll(async () => {
-      const before = await boxOf(next);
+      const before = await boxOf(settling);
       await nextFrames(page, 20);
-      return before.top === (await boxOf(next)).top;
+      return before.top === (await boxOf(settling)).top;
     })
     .toBe(true);
   return {
@@ -327,6 +497,12 @@ async function subjectOf(page: Page, bubbleCase: BubbleCase): Promise<Subject> {
     actions: group.getByTestId("courier-bubble-actions"),
     next,
   };
+}
+
+function nextOf(subject: Subject): Locator {
+  if (subject.next === null)
+    throw new Error("this bubble has nothing after it");
+  return subject.next;
 }
 
 /** The actions have faded in: the pill is what the reader sees. */
@@ -345,102 +521,127 @@ interface PillReading {
   readonly nextBoxOverlap: number;
   /** How far the pill's bottom is below its row's bottom. */
   readonly belowRow: number;
+  /** How far the pill's bottom hangs below its bubble's bottom edge. */
+  readonly hang: number;
+  /** How far the pill's bottom is below the top of a "Ran on" footer's text it overlaps sideways (negative: clear). */
+  readonly footerOverlap: number;
 }
 
 /** Measures the shown pill against its bubble's content and what follows. */
-async function readPill(subject: Subject): Promise<PillReading> {
-  return subject.group.evaluate(
-    (group, nextHandle) => {
-      const pill = group.querySelector('[data-testid="courier-bubble-line"]');
-      const bubble =
-        group.querySelector("[data-courier-bubble]") ??
-        group.querySelector(':scope > [tabindex="-1"]');
-      if (pill === null || bubble === null)
-        throw new Error("no pill or bubble");
-      const pillEl: Element = pill;
-      const p = pill.getBoundingClientRect();
-      const overlapsSideways = (r: DOMRect): boolean =>
-        r.right > p.left && r.left < p.right;
+async function readPill(
+  subject: Subject,
+  next: ElementHandle<Element> | null,
+): Promise<PillReading> {
+  return subject.group.evaluate((group, nextElement) => {
+    const pill = group.querySelector('[data-testid="courier-bubble-line"]');
+    const bubble =
+      group.querySelector("[data-courier-bubble]") ??
+      group.querySelector(':scope > [tabindex="-1"]');
+    if (pill === null || bubble === null) throw new Error("no pill or bubble");
+    const pillEl: Element = pill;
+    const p = pill.getBoundingClientRect();
+    const overlapsSideways = (r: DOMRect): boolean =>
+      r.right > p.left && r.left < p.right;
 
-      // The content boxes a text node or a block draws, less what a clamp cuts away.
-      function clippedBottom(node: Element, rect: DOMRect): number {
-        let bottom = rect.bottom;
-        for (
-          let el: Element | null = node;
-          el !== null && el !== group;
-          el = el.parentElement
-        ) {
-          if (getComputedStyle(el).overflowY !== "visible") {
-            bottom = Math.min(bottom, el.getBoundingClientRect().bottom);
-          }
+    // The content boxes a text node or a block draws, less what a clamp cuts away.
+    function clippedBottom(node: Element, rect: DOMRect): number {
+      let bottom = rect.bottom;
+      for (
+        let el: Element | null = node;
+        el !== null && el !== group;
+        el = el.parentElement
+      ) {
+        if (getComputedStyle(el).overflowY !== "visible") {
+          bottom = Math.min(bottom, el.getBoundingClientRect().bottom);
         }
-        return bottom;
       }
-      function textRects(
-        root: Element,
-      ): Array<{ rect: DOMRect; bottom: number }> {
-        const found: Array<{ rect: DOMRect; bottom: number }> = [];
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-        for (let t = walker.nextNode(); t !== null; t = walker.nextNode()) {
-          if ((t.textContent ?? "").trim() === "" || pillEl.contains(t))
-            continue;
-          const range = document.createRange();
-          range.selectNodeContents(t);
-          const owner = t.parentElement;
-          if (owner === null) continue;
-          for (const rect of Array.from(range.getClientRects())) {
-            const bottom = clippedBottom(owner, rect);
-            // Text cut away entirely paints nothing.
-            if (bottom <= rect.top + 0.5) continue;
-            found.push({ rect, bottom });
-          }
+      return bottom;
+    }
+    function textRects(
+      root: Element,
+    ): Array<{ rect: DOMRect; bottom: number }> {
+      const found: Array<{ rect: DOMRect; bottom: number }> = [];
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let t = walker.nextNode(); t !== null; t = walker.nextNode()) {
+        if ((t.textContent ?? "").trim() === "" || pillEl.contains(t)) continue;
+        const range = document.createRange();
+        range.selectNodeContents(t);
+        const owner = t.parentElement;
+        if (owner === null) continue;
+        for (const rect of Array.from(range.getClientRects())) {
+          const bottom = clippedBottom(owner, rect);
+          // Text cut away entirely paints nothing.
+          if (bottom <= rect.top + 0.5) continue;
+          found.push({ rect, bottom });
         }
-        return found;
       }
+      return found;
+    }
 
-      let ownBottomOverlap = Number.NEGATIVE_INFINITY;
-      const own: Array<{ rect: DOMRect; bottom: number }> = textRects(bubble);
-      for (const el of bubble.querySelectorAll(
-        "img, table, pre, button, [data-courier-bubble-stamp]",
-      )) {
-        if (pill.contains(el)) continue;
-        const rect = el.getBoundingClientRect();
-        if (rect.height > 0)
-          own.push({ rect, bottom: clippedBottom(el, rect) });
-      }
-      for (const { rect, bottom } of own) {
-        if (!overlapsSideways(rect)) continue;
-        ownBottomOverlap = Math.max(ownBottomOverlap, bottom - p.top);
-      }
+    let ownBottomOverlap = Number.NEGATIVE_INFINITY;
+    const own: Array<{ rect: DOMRect; bottom: number }> = textRects(bubble);
+    for (const el of bubble.querySelectorAll(
+      "img, table, pre, button, [data-courier-bubble-stamp]",
+    )) {
+      if (pill.contains(el)) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.height > 0) own.push({ rect, bottom: clippedBottom(el, rect) });
+    }
+    for (const { rect, bottom } of own) {
+      if (!overlapsSideways(rect)) continue;
+      ownBottomOverlap = Math.max(ownBottomOverlap, bottom - p.top);
+    }
 
-      const next =
-        nextHandle === null ? null : document.querySelector(nextHandle);
-      let nextContentOverlap = Number.NEGATIVE_INFINITY;
-      let nextBoxOverlap = Number.NEGATIVE_INFINITY;
-      if (next !== null) {
-        nextBoxOverlap = p.bottom - next.getBoundingClientRect().top;
-        const rects = textRects(next).map((t) => t.rect);
-        for (const el of next.querySelectorAll("svg, img"))
-          rects.push(el.getBoundingClientRect());
-        const tops = rects
-          .filter((r) => r.height > 0 && overlapsSideways(r))
-          .map((r) => r.top);
-        if (tops.length > 0) nextContentOverlap = p.bottom - Math.min(...tops);
+    // What follows the bubble: how far the pill reaches into its box and its content.
+    function readNext(next: Element | null): {
+      contentOverlap: number;
+      boxOverlap: number;
+    } {
+      if (next === null) {
+        return {
+          contentOverlap: Number.NEGATIVE_INFINITY,
+          boxOverlap: Number.NEGATIVE_INFINITY,
+        };
       }
-      const row = group.closest("[data-row-key]");
+      const rects = textRects(next).map((t) => t.rect);
+      for (const el of next.querySelectorAll("svg, img"))
+        rects.push(el.getBoundingClientRect());
+      const tops = rects
+        .filter((r) => r.height > 0 && overlapsSideways(r))
+        .map((r) => r.top);
       return {
-        ownContentOverlap: ownBottomOverlap,
-        nextContentOverlap,
-        nextBoxOverlap,
-        belowRow:
-          row === null ? 0 : p.bottom - row.getBoundingClientRect().bottom,
+        contentOverlap:
+          tops.length > 0
+            ? p.bottom - Math.min(...tops)
+            : Number.NEGATIVE_INFINITY,
+        boxOverlap: p.bottom - next.getBoundingClientRect().top,
       };
-    },
-    await subject.next.evaluate((el) => {
-      el.setAttribute("data-line-room-next", "");
-      return "[data-line-room-next]";
-    }),
-  );
+    }
+    // Anything the group draws beside its bubble and the pill: the footer.
+    function footerOverlapOf(): number {
+      const tops: number[] = [];
+      for (const child of Array.from(group.children)) {
+        if (child === bubble || child.contains(pill)) continue;
+        for (const { rect } of textRects(child)) {
+          if (overlapsSideways(rect)) tops.push(rect.top);
+        }
+      }
+      return tops.length === 0
+        ? Number.NEGATIVE_INFINITY
+        : p.bottom - Math.min(...tops);
+    }
+    const following = readNext(nextElement);
+    const row = group.closest("[data-row-key]");
+    return {
+      ownContentOverlap: ownBottomOverlap,
+      nextContentOverlap: following.contentOverlap,
+      nextBoxOverlap: following.boxOverlap,
+      belowRow:
+        row === null ? 0 : p.bottom - row.getBoundingClientRect().bottom,
+      hang: p.bottom - bubble.getBoundingClientRect().bottom,
+      footerOverlap: footerOverlapOf(),
+    };
+  }, next);
 }
 
 async function expectPillClear(
@@ -448,7 +649,10 @@ async function expectPillClear(
   bubbleCase: BubbleCase,
   testInfo: TestInfo,
 ): Promise<void> {
-  const reading = await readPill(subject);
+  // A target that does not resolve throws here: it must fail, not pass unchecked.
+  const next =
+    subject.next === null ? null : await subject.next.elementHandle();
+  const reading = await readPill(subject, next);
   testInfo.annotations.push({
     type: "pill",
     description: JSON.stringify(reading),
@@ -461,6 +665,18 @@ async function expectPillClear(
   );
   // A row paints only inside its own box.
   expect(reading.belowRow).toBeLessThanOrEqual(0.5);
+  expect(reading.hang).toBeCloseTo(bubbleCase.hang, 0);
+  if (bubbleCase.stamp !== null) {
+    // The label is there to be cleared; the stamp check above covers its box.
+    await expect(
+      subject.group.locator("[data-courier-bubble-stamp]"),
+    ).toContainText(bubbleCase.stamp);
+  }
+  if (bubbleCase.footer) {
+    // The footer's text is there to be cleared, not absent.
+    expect(reading.footerOverlap).toBeGreaterThan(Number.NEGATIVE_INFINITY);
+    expect(reading.footerOverlap).toBeLessThanOrEqual(0.5);
+  }
 }
 
 async function picture(
@@ -499,7 +715,7 @@ test.describe("desktop 1000x900", () => {
     expect(await restingRowHeights(page)).toEqual(ROW_HEIGHTS.desktop);
   });
 
-  for (const bubbleCase of CASES) {
+  for (const bubbleCase of ALL_CASES) {
     test(`hover: ${bubbleCase.name}`, async ({ page }, testInfo) => {
       await openFixture(page);
       const subject = await subjectOf(page, bubbleCase);
@@ -512,6 +728,12 @@ test.describe("desktop 1000x900", () => {
 
       await expectPillClear(subject, bubbleCase, testInfo);
       expect(await rowBoxes(page)).toEqual(rowsBefore);
+      if (bubbleCase === FOOTER_CASE) {
+        await picture(page, testInfo, "pill-review-footer");
+      }
+      if (bubbleCase === RUNNING_CASE) {
+        await picture(page, testInfo, "pill-review-running");
+      }
     });
   }
 
@@ -550,6 +772,47 @@ test.describe("desktop 1000x900", () => {
     }
   }
 
+  test("a running turn that gains a send keeps its earlier rows' heights and their pills inside them", async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page);
+    const runningId = `message-${String(RUNNING_ROW_INDEX)}`;
+    await subjectOf(page, RUNNING_CASE);
+    const heightsBefore = await heightsOfRowsOf(page, runningId);
+    // One row per send so far.
+    expect(Object.keys(heightsBefore)).toHaveLength(3);
+
+    await page.evaluate(() => window.__courierBubbleLineRoom?.appendSend());
+    await expect(bubbleBox(page, "Run four:")).toBeVisible();
+    await nextFrames(page, 10);
+
+    const heightsAfter = await heightsOfRowsOf(page, runningId);
+    expect(Object.keys(heightsAfter)).toHaveLength(4);
+    for (const [key, height] of Object.entries(heightsBefore)) {
+      expect(heightsAfter[key]).toBe(height);
+    }
+
+    // Every part, the earlier ones and the new last, keeps its pill in its row.
+    const afterCases: ReadonlyArray<BubbleCase> = [
+      { ...RUNNING_CASE, text: "Run one:", next: nextBubble("Run two:") },
+      { ...RUNNING_CASE, next: nextBubble("Run three:") },
+      { ...caseNamed("Run three:"), next: nextBubble("Run four:") },
+      {
+        ...caseNamed("Run three:"),
+        text: "Run four:",
+        next: nextBubble("Person waiting:"),
+      },
+    ];
+    for (const bubbleCase of afterCases) {
+      const part = await subjectOf(page, bubbleCase);
+      await hoverBubble(part);
+      await expectActionsShown(part.actions);
+      await nextFrames(page, 4);
+      await expectPillClear(part, bubbleCase, testInfo);
+      await page.mouse.move(1, 1);
+    }
+  });
+
   test("a list following its end stays at the end while the last bubble is hovered or focused", async ({
     page,
   }) => {
@@ -570,7 +833,7 @@ test.describe("desktop 1000x900", () => {
     }
 
     await page.mouse.move(1, 1);
-    await subject.group.getByRole("button", { name: "Reply" }).focus();
+    await subject.actions.getByRole("button").first().focus();
     for (let frame = 0; frame < 5; frame += 1) {
       await nextFrames(page, 6);
       expect(await atEnd()).toBeLessThanOrEqual(1);
@@ -592,12 +855,13 @@ test.describe("phone 390x844", () => {
     expect(await restingRowHeights(page)).toEqual(ROW_HEIGHTS.phone);
   });
 
-  for (const bubbleCase of CASES) {
+  for (const bubbleCase of ALL_CASES.filter((c) => c.next !== null)) {
     test(`tap: ${bubbleCase.name}`, async ({ page }) => {
       await openFixture(page);
       const subject = await subjectOf(page, bubbleCase);
+      const next = nextOf(subject);
       const room = async (): Promise<number> =>
-        (await boxOf(subject.next)).top - (await boxOf(subject.bubble)).bottom;
+        (await boxOf(next)).top - (await boxOf(subject.bubble)).bottom;
       const roomBefore = await room();
 
       await subject.bubble.tap();
@@ -607,7 +871,7 @@ test.describe("phone 390x844", () => {
       // The line opens in place under the bubble: it takes room, and what
       // follows moves down for it instead of the line covering it.
       expect((await boxOf(subject.pill)).bottom).toBeLessThanOrEqual(
-        (await boxOf(subject.next)).top + 0.01,
+        (await boxOf(next)).top + 0.01,
       );
       expect(await room()).toBeGreaterThan(roomBefore);
     });
@@ -615,51 +879,290 @@ test.describe("phone 390x844", () => {
 });
 
 test.describe("tablet 820x1180, touch", () => {
-  // Wide enough for the pill; Chrome reports a coarse pointer, which gives the
-  // buttons their 44px hit area, only while it emulates a mobile device.
+  // Wide enough for the pill, but a finger drives it: Chrome reports a coarse
+  // pointer only while it emulates a mobile device, so the actions are the
+  // line under the bubble, as on a phone, and never the pill.
   test.use({
     viewport: { width: 820, height: 1180 },
     hasTouch: true,
     isMobile: true,
   });
 
-  test("a tap on a bubble shows its pill, whose buttons keep a 44px hit area", async ({
+  async function openLine(page: Page, subject: Subject): Promise<void> {
+    expect(
+      await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
+    ).toBe(true);
+    await subject.bubble.tap({ position: { x: 30, y: 10 } });
+    await expectActionsShown(subject.actions);
+    await nextFrames(page, 4);
+  }
+
+  /** A real touch at a point, which lands on whatever is there. */
+  async function touchAt(
+    page: Page,
+    x: number,
+    y: number,
+    testInfo: TestInfo,
+  ): Promise<ReadonlyArray<string>> {
+    await page.evaluate(() => {
+      window.__events = [];
+      for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
+        document.addEventListener(
+          type,
+          (event) => {
+            const t = event.target instanceof Element ? event.target : null;
+            window.__events?.push(
+              `${type}:${t?.tagName ?? "?"}:${t?.getAttribute("aria-label") ?? t?.getAttribute("data-slot") ?? ""}`,
+            );
+          },
+          true,
+        );
+      }
+    });
+    await page.touchscreen.tap(x, y);
+    const events = await page.evaluate(() => window.__events ?? []);
+    testInfo.annotations.push({
+      type: "events",
+      description: JSON.stringify(events),
+    });
+    await nextFrames(page, 4);
+    return events;
+  }
+
+  /** What `elementFromPoint` finds at a point sits inside `locator`. */
+  async function hitIsIn(
+    locator: Locator,
+    x: number,
+    y: number,
+  ): Promise<boolean> {
+    return locator.evaluate(
+      (el, point) => el.contains(document.elementFromPoint(point.x, point.y)),
+      { x, y },
+    );
+  }
+
+  test("the actions are the line under the bubble: closed at rest, opened in place by a tap", async ({
+    page,
+  }) => {
+    await openFixture(page);
+    const subject = await subjectOf(page, ANSWERED_CASE);
+    const next = nextOf(subject);
+    await expect(subject.pill).not.toHaveCSS("position", "absolute");
+    expect(await heightOf(subject.pill)).toBeLessThan(1);
+    const roomBefore =
+      (await boxOf(next)).top - (await boxOf(subject.bubble)).bottom;
+
+    await openLine(page, subject);
+
+    expect((await boxOf(subject.pill)).bottom).toBeLessThanOrEqual(
+      (await boxOf(next)).top + 0.01,
+    );
+    expect(
+      (await boxOf(next)).top - (await boxOf(subject.bubble)).bottom,
+    ).toBeGreaterThan(roomBefore);
+  });
+
+  test("a tap on the decided approval under an opened line opens the approval, not the details", async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page);
+    const subject = await subjectOf(page, APPROVAL_CASE);
+    const trigger = nextOf(subject).getByRole("button").first();
+    await openLine(page, subject);
+    await picture(page, testInfo, "pill-review-tablet-open");
+
+    const line = await boxOf(subject.pill);
+    const box = await boxOf(trigger);
+    const x = box.left + 30;
+    // Seven px below where the line ends nothing of the line is left to hit.
+    expect(
+      await subject.pill.evaluate(
+        (el, point) => el.contains(document.elementFromPoint(point.x, point.y)),
+        { x, y: line.bottom + 7 },
+      ),
+    ).toBe(false);
+    expect(await hitIsIn(trigger, x, box.top + 2)).toBe(true);
+
+    const events = await touchAt(page, x, box.top + 2, testInfo);
+
+    // The press and the release both land on the approval's own button.
+    expect(events).toEqual([
+      "pointerdown:BUTTON:Approved 1 request",
+      "mousedown:BUTTON:Approved 1 request",
+      "mouseup:BUTTON:Approved 1 request",
+      "click:BUTTON:Approved 1 request",
+    ]);
+    await expect(trigger).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
+  });
+
+  test("a tap on the answered question's toggle under an opened line opens the card, not the details", async ({
     page,
   }, testInfo) => {
     await openFixture(page);
     const subject = await subjectOf(page, ANSWERED_CASE);
-    await expect(subject.pill).toHaveCSS("position", "absolute");
+    const toggle = nextOf(subject).locator("button[aria-expanded]").first();
+    await openLine(page, subject);
+
+    const box = await boxOf(toggle);
+    const x = box.left + 30;
+    expect(await hitIsIn(toggle, x, box.top + 2)).toBe(true);
+    const events = await touchAt(page, x, box.top + 2, testInfo);
+
+    // The press and the release both land on the toggle itself.
     expect(
-      await page.evaluate(() => matchMedia("(pointer: coarse)").matches),
-    ).toBe(true);
-
-    await subject.bubble.tap({ position: { x: 30, y: 10 } });
-    await expectActionsShown(subject.actions);
-    await nextFrames(page, 4);
-    await expectPillClear(subject, ANSWERED_CASE, testInfo);
-    await picture(page, testInfo, "pill-tablet-tap");
-
-    // The touch scope gives each button an invisible box 44px tall and as wide
-    // as the button around its icon: points 9px past the icon's top and bottom
-    // edge still hit it (its width, 24px, is not widened).
-    const buttons = subject.pill.getByRole("button");
-    const count = await buttons.count();
-    expect(count).toBeGreaterThan(0);
-    for (let i = 0; i < count; i += 1) {
-      const button = buttons.nth(i);
-      const box = await boxOf(button);
-      const x = (box.left + box.right) / 2;
-      for (const y of [box.top - 9, box.bottom + 9]) {
-        const hit = await page.evaluate(
-          ([px, py]) =>
-            document
-              .elementFromPoint(px, py)
-              ?.closest("button")
-              ?.getAttribute("aria-label") ?? null,
-          [x, y],
-        );
-        expect(hit).toBe(await button.getAttribute("aria-label"));
-      }
-    }
+      events.map((event) => event.split(":")[0] + ":" + event.split(":")[1]),
+    ).toEqual([
+      "pointerdown:BUTTON",
+      "mousedown:BUTTON",
+      "mouseup:BUTTON",
+      "click:BUTTON",
+    ]);
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
   });
+
+  test("a tap on a link in the bubble's last line reaches the link under an opened line", async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page);
+    const subject = await subjectOf(page, LINK_CASE);
+    const link = subject.group.getByRole("link", { name: "the release notes" });
+    await openLine(page, subject);
+    await page.evaluate(() => {
+      window.__linkTaps = [];
+      document.addEventListener(
+        "click",
+        (event) => {
+          // Staying on the page: the click is only recorded.
+          event.preventDefault();
+          const target = event.target instanceof Element ? event.target : null;
+          window.__linkTaps?.push(
+            target?.closest("a")?.textContent ??
+              target?.closest("button")?.getAttribute("aria-label") ??
+              "elsewhere",
+          );
+        },
+        true,
+      );
+    });
+
+    const box = await boxOf(link);
+    // The link's own bottom edge, where the line used to reach over it.
+    const x = (box.left + box.right) / 2;
+    expect(await hitIsIn(link, x, box.bottom - 2)).toBe(true);
+    await touchAt(page, x, box.bottom - 2, testInfo);
+
+    expect(await page.evaluate(() => window.__linkTaps)).toEqual([
+      "the release notes",
+    ]);
+  });
+
+  for (const [label, bubbleCase] of [
+    ["answered question", ANSWERED_CASE],
+    ["decided approval", APPROVAL_CASE],
+  ] as const) {
+    test(`closed, no point of the line's room belongs to it: ${label}`, async ({
+      page,
+    }) => {
+      await openFixture(page);
+      const subject = await subjectOf(page, bubbleCase);
+      await openLine(page, subject);
+      const open = await boxOf(subject.pill);
+      const buttons = await subject.pill
+        .getByRole("button")
+        .evaluateAll((els) =>
+          els.map((el) => {
+            const r = el.getBoundingClientRect();
+            return {
+              left: r.left,
+              right: r.right,
+              top: r.top,
+              bottom: r.bottom,
+            };
+          }),
+        );
+      await subject.bubble.evaluate(() => {
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+      });
+      await expect.poll(() => heightOf(subject.pill)).toBeLessThan(1);
+      await nextFrames(page, 4);
+
+      // Everywhere the open line and its buttons' hit areas were.
+      const points: Array<{ x: number; y: number }> = [];
+      for (let x = open.left + 4; x < open.right; x += 12) {
+        for (const y of [
+          open.top - 6,
+          open.top + 2,
+          open.bottom - 2,
+          open.bottom + 6,
+        ]) {
+          points.push({ x, y });
+        }
+      }
+      for (const button of buttons) {
+        const x = (button.left + button.right) / 2;
+        for (const y of [
+          button.top - 6,
+          (button.top + button.bottom) / 2,
+          button.bottom + 6,
+        ]) {
+          points.push({ x, y });
+        }
+      }
+      const hits = await page.evaluate(
+        (probes) =>
+          probes.filter(
+            ({ x, y }) =>
+              (document
+                .elementFromPoint(x, y)
+                ?.closest('[data-testid="courier-bubble-line"]') ?? null) !==
+              null,
+          ),
+        points,
+      );
+      expect(hits).toEqual([]);
+    });
+
+    test(`opened, its buttons keep 44px of height and stop short of what follows: ${label}`, async ({
+      page,
+    }) => {
+      await openFixture(page);
+      const subject = await subjectOf(page, bubbleCase);
+      const next = nextOf(subject);
+      await openLine(page, subject);
+
+      const buttons = subject.pill.getByRole("button");
+      const count = await buttons.count();
+      expect(count).toBeGreaterThan(0);
+      for (let i = 0; i < count; i += 1) {
+        const button = buttons.nth(i);
+        const box = await boxOf(button);
+        const x = (box.left + box.right) / 2;
+        const middle = (box.top + box.bottom) / 2;
+        // 44px tall: points 21px either side of the centre still hit it.
+        for (const y of [middle - 21, middle + 21]) {
+          expect(await hitIsIn(button, x, y)).toBe(true);
+        }
+      }
+
+      // What follows keeps its own top: a point on its first text is its own.
+      const textTop = await next.evaluate((el) => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let t = walker.nextNode(); t !== null; t = walker.nextNode()) {
+          if ((t.textContent ?? "").trim() === "") continue;
+          const range = document.createRange();
+          range.selectNodeContents(t);
+          const rect = range.getClientRects().item(0);
+          if (rect !== null) {
+            return { x: rect.left + rect.width / 2, y: rect.top + 1 };
+          }
+        }
+        throw new Error("the next item draws no text");
+      });
+      expect(await hitIsIn(next, textTop.x, textTop.y)).toBe(true);
+    });
+  }
 });
