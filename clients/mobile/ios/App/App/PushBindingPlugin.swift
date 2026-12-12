@@ -70,7 +70,7 @@ public class PushBindingPlugin: CAPPlugin, CAPBridgedPlugin {
     private var store: PushBindingStore { PushBindingStore.shared }
 
     override public func load() {
-        store.registrationRequired = { [weak self] in
+        store.setRegistrationRequired { [weak self] in
             self?.notifyListeners("registrationRequired", data: [:], retainUntilConsumed: true)
         }
         store.observeLifecycle()
@@ -278,6 +278,10 @@ final class PushBindingStore {
 
     private struct State: Codable {
         var installationId: String
+        // A background response can arrive after the same item was
+        // reconfirmed and the process relaunched. Neither its hash nor
+        // the revision of the journal row distinguishes those confirmations.
+        var confirmationId: UUID?
         var seq: Int64 = 0
         var incarnations: Int64 = 0
         var origin: String?
@@ -306,7 +310,7 @@ final class PushBindingStore {
         let keyHash: Data
     }
 
-    private enum Verdict { case done, retry, keep, needsRegistration }
+    private enum Verdict { case done, retry, keep, needsRegistration, staleRefusal }
 
     private static let maxAttempts = 8
     private static let firstRetryDelay: TimeInterval = 30
@@ -330,7 +334,8 @@ final class PushBindingStore {
     private var bootId: String?
     private var lastCommitSeq: Int64 = 0
     private var pendingRegisters: [PendingRegister] = []
-    var registrationRequired: (() -> Void)?
+    private var registrationListener: (() -> Void)?
+    private var registrationRequested = false
     private var legacyDev = false
     // An ambiguous response holds this process's retries until registration.
     private var registrationReady = true
@@ -414,6 +419,23 @@ final class PushBindingStore {
     }
 
     // MARK: Plugin calls
+
+    func setRegistrationRequired(_ listener: @escaping () -> Void) {
+        queue.async {
+            self.registrationListener = listener
+            if self.registrationRequested { self.requestRegistration() }
+        }
+    }
+
+    private func requestRegistration() {
+        guard let listener = registrationListener else {
+            // A cold background completion can precede plugin load.
+            registrationRequested = true
+            return
+        }
+        registrationRequested = false
+        listener()
+    }
 
     func run(_ call: CAPPluginCall, _ body: @escaping (PushBindingStore) throws -> [String: Any]?) {
         queue.async {
@@ -679,12 +701,12 @@ final class PushBindingStore {
     /// attempt count not saved, say), it is tried again after the backoff
     /// while the app stays runnable; the journal keeps the work for the next
     /// edge, activation or launch either way. Called on `queue`.
-    private func handOff(_ key: String, attempt: Int) {
+    private func handOff(_ key: String, attempt: Int, expectedHash: String? = nil) {
         guard backgrounded, let state = loadedState, stillPending(key, state) else { return }
-        if scheduleBackground(key: key) { return }
+        if scheduleBackground(key: key, expectedHash: expectedHash) != .failed { return }
         guard attempt + 1 < Self.maxAttempts else { return }
         queue.asyncAfter(deadline: .now() + Self.firstRetryDelay * pow(2, Double(attempt))) { [weak self] in
-            self?.handOff(key, attempt: attempt + 1)
+            self?.handOff(key, attempt: attempt + 1, expectedHash: expectedHash)
         }
     }
 
@@ -796,7 +818,7 @@ final class PushBindingStore {
                             var ack: [String: Any] = ["reopen": false, "incarnation": NSNull()]
                             if let index = self.pendingRegisters.firstIndex(where: { $0.requestId == requestId }) {
                                 let pending = self.pendingRegisters.remove(at: index)
-                                let currentState = try self.state()
+                                var currentState = try self.state()
                                 let sameIdentity = currentState.installationId == pending.installationId &&
                                     currentState.origin == pending.origin
                                 if (200..<300).contains(status), let answer,
@@ -805,9 +827,18 @@ final class PushBindingStore {
                                    answer.installationSecretHash == pending.secretHash, sameIdentity {
                                     var item = try self.installationItem(create: false)
                                     if Self.hash(item.secret) == pending.secretHash {
+                                        // Persist the fence before making the item usable. A failed
+                                        // save leaves the old item untouched. A failed Keychain write
+                                        // leaves a candidate, never a newly confirmed item with an old
+                                        // fence. Only a complete acknowledgement reopens this queue.
+                                        self.registrationReady = false
+                                        currentState.confirmationId = UUID()
+                                        try self.save(currentState)
                                         self.keepEnrolledKey(pending.keyHash, state: currentState)
-                                        item.confirmed = true
-                                        try self.updateInstallationItem(item)
+                                        if !item.confirmed {
+                                            item.confirmed = true
+                                            try self.updateInstallationItem(item)
+                                        }
                                         confirmed = true
                                     }
                                 }
@@ -819,6 +850,7 @@ final class PushBindingStore {
                                     ack = try self.ackRegister(pending, status: status, answer: answer) ?? ack
                                 }
                                 if confirmed {
+                                    self.registrationRequested = false
                                     self.registrationReady = true
                                     self.flushLocked(edge: self.backgrounded)
                                     self.flushLocked(edge: true, viaBackground: true)
@@ -864,14 +896,20 @@ final class PushBindingStore {
         }
     }
 
-    fileprivate func finishBackground(key: String, secretHash: String, installationId: String,
-                                      requestURL: String, status: Int, body: Data?) {
-        queue.async { self.settleBackground(key: key, secretHash: secretHash, installationId: installationId,
-                                          requestURL: requestURL, status: status, body: body, attempt: 0) }
+    fileprivate struct BackgroundAttempt {
+        let key: String
+        let secretHash: String
+        let installationId: String
+        let requestURL: String
+        let confirmationId: UUID?
+    }
+
+    fileprivate func finishBackground(_ sent: BackgroundAttempt, status: Int, body: Data?) {
+        queue.async { self.settleBackground(sent, status: status, body: body, attempt: 0) }
     }
 
     fileprivate func unidentifiedBackgroundAttempt() {
-        queue.async { self.registrationRequired?() }
+        queue.async { self.requestRegistration() }
     }
 
     private func requireAuthenticatedRegistration(resetCurrentItem: Bool) {
@@ -882,27 +920,28 @@ final class PushBindingStore {
             // A failed update leaves this process's retries held.
             try? updateInstallationItem(item)
         }
-        registrationRequired?()
+        requestRegistration()
     }
 
     /// Settles a background-session answer. A journal that can't be read now
     /// (the first read of a cold wake, say) is read again a few times while
     /// the wake is held: the upload is over, so nothing else retries it.
     /// Called on `queue`.
-    private func settleBackground(key: String, secretHash: String, installationId: String,
-                                  requestURL: String, status: Int, body: Data?, attempt: Int) {
+    private func settleBackground(_ sent: BackgroundAttempt, status: Int, body: Data?, attempt: Int) {
         if attempt < Self.wakeRetries, (try? state()) == nil {
             wakeWork.enter()
             queue.asyncAfter(deadline: .now() + Self.wakeRetryDelay * pow(2, Double(attempt))) {
-                self.settleBackground(key: key, secretHash: secretHash, installationId: installationId,
-                                      requestURL: requestURL, status: status, body: body, attempt: attempt + 1)
+                self.settleBackground(sent, status: status, body: body, attempt: attempt + 1)
                 self.wakeWork.leave()
             }
             return
         }
         // Not recorded: the committed state still holds the request.
+        let key = sent.key
         let verdict = (try? settle(key: key, status: status, answer: Self.answer(body), sentWithBearer: false,
-                                   secretHash: secretHash, installationId: installationId, requestURL: requestURL)) ?? .retry
+                                   secretHash: sent.secretHash, installationId: sent.installationId,
+                                   confirmationId: sent.confirmationId, requestURL: sent.requestURL)) ?? .retry
+        if verdict == .staleRefusal { return }
         if verdict == .needsRegistration {
             if let bearerRequest = authenticatedRequest(key: key) {
                 wakeWork.enter()
@@ -912,6 +951,8 @@ final class PushBindingStore {
             }
             return
         }
+        let expectedHash = Self.isTransient(status) && key.hasPrefix("remove:")
+            ? Self.presentedHash(sent.secretHash) : nil
         if verdict != .done, let bearerRequest = authenticatedRequest(key: key) {
             // iOS gave the app runnable time: the authenticated cleanup goes
             // now, on the no-redirect session, and the OS completion waits for
@@ -921,41 +962,39 @@ final class PushBindingStore {
             sendForeground(key: key, request: bearerRequest, sentWithBearer: true) {
                 self.wakeWork.leave()
             }
-            retryHandOff(key)
+            retryHandOff(key, expectedHash: expectedHash)
         } else if verdict == .retry {
-            retryHandOff(key)
+            retryHandOff(key, expectedHash: expectedHash)
         }
     }
 
-    /// The next background copy of `key` after an answer the background
-    /// session delivered. If it cannot be handed off now (its body or attempt
-    /// count not saved, say), it is tried again while the app can run: a few
-    /// quick tries that the OS completion of a background relaunch waits for,
-    /// then `handOff`'s backoff while the app stays in the background. The
+    /// A failed handoff gets a few quick tries while the app can run.
+    /// A background relaunch waits for them before completing. Then
+    /// `handOff` backs off while the app stays in the background. The
     /// journal keeps the work for the next edge, activation or launch if iOS
     /// suspends the app first. Called on `queue`.
-    private func retryHandOff(_ key: String) {
-        if scheduleBackground(key: key) { return }
+    private func retryHandOff(_ key: String, expectedHash: String?) {
+        if scheduleBackground(key: key, expectedHash: expectedHash) != .failed { return }
         guard let state = loadedState, stillPending(key, state), attemptsLeft(key, state) else { return }
         wakeWork.enter()
-        retryHandOffInWake(key, attempt: 0)
+        retryHandOffInWake(key, attempt: 0, expectedHash: expectedHash)
     }
 
     /// One quick retry of `key`'s handoff, holding the wake until it is done.
-    private func retryHandOffInWake(_ key: String, attempt: Int) {
+    private func retryHandOffInWake(_ key: String, attempt: Int, expectedHash: String?) {
         queue.asyncAfter(deadline: .now() + Self.wakeRetryDelay * pow(2, Double(attempt))) { [weak self] in
             guard let self else { return }
             guard let state = self.loadedState, self.stillPending(key, state), self.attemptsLeft(key, state),
-                  !self.scheduleBackground(key: key)
+                  self.scheduleBackground(key: key, expectedHash: expectedHash) == .failed
             else {
                 self.wakeWork.leave()
                 return
             }
             if attempt + 1 < Self.wakeRetries {
-                self.retryHandOffInWake(key, attempt: attempt + 1)
+                self.retryHandOffInWake(key, attempt: attempt + 1, expectedHash: expectedHash)
             } else {
                 self.wakeWork.leave()
-                self.handOff(key, attempt: 1)
+                self.handOff(key, attempt: 1, expectedHash: expectedHash)
             }
         }
     }
@@ -1049,7 +1088,7 @@ final class PushBindingStore {
                 // The send is cancelled only once a durable upload exists. If
                 // the handoff fails, the send keeps running (it settles when
                 // the app next runs) and the handoff is retried while runnable.
-                if scheduleBackground(key: key) {
+                if scheduleBackground(key: key) == .scheduled {
                     handedOff.insert(request.taskIdentifier)
                     request.cancel()
                     inFlight[key] = nil
@@ -1109,7 +1148,7 @@ final class PushBindingStore {
                 // copy, which suspension may stall. The attempts
                 // `scheduleBackground` counts bound the duplicates; a failed
                 // handoff is retried while the app stays runnable.
-                if !scheduleBackground(key: key) { handOff(key, attempt: 1) }
+                if scheduleBackground(key: key) == .failed { handOff(key, attempt: 1) }
                 continue
             }
             guard inFlight[key] == nil else { continue }
@@ -1131,7 +1170,7 @@ final class PushBindingStore {
         guard var current = loadedState, let origin = current.origin, let due = newPrefsDue(current) else { return false }
         guard let cached = try? prefsStamp(active: due.0, prefs: due.1, state: &current) else { return false }
         let key = "prefs:\(cached.incarnation):\(cached.prefSeq)"
-        if viaBackground { return scheduleBackground(key: key) }
+        if viaBackground { return scheduleBackground(key: key) == .scheduled }
         if inFlight[key] != nil { return true }
         guard let request = try? prefsRequest(cached, origin: origin) else { return false }
         sendForeground(key: key, request: request, sentWithBearer: false)
@@ -1145,6 +1184,7 @@ final class PushBindingStore {
     ) {
         let secretHash = attemptMarker(request, key: key)
         let installationId = loadedState?.installationId
+        let confirmationId = loadedState?.confirmationId
         let slot = TaskSlot()
         let dataTask = foregroundTask(request) { [weak self] data, response, error in
             guard let self else {
@@ -1163,14 +1203,17 @@ final class PushBindingStore {
                 // Not recorded: the committed state still holds the request.
                 let verdict = (try? self.settle(
                     key: key, status: status, answer: Self.answer(data), sentWithBearer: sentWithBearer,
-                    secretHash: secretHash, installationId: installationId,
+                    secretHash: secretHash, installationId: installationId, confirmationId: confirmationId,
                     requestURL: request.url?.absoluteString)) ?? .retry
                 if verdict == .retry {
-                    // Bearerless on the background session, so the binding
-                    // closes even if the app is suspended (tried again while
-                    // the app runs, if it cannot be handed off now)...
-                    if !self.scheduleBackground(key: key), self.backgrounded { self.handOff(key, attempt: 1) }
-                    // ...and the authenticated copy again on this no-redirect
+                    if !sentWithBearer, key.hasPrefix("remove:"), Self.isTransient(status) {
+                        // The same temporary read failure can outlast settlement.
+                        // Retry the handoff even if the app stays in front.
+                        self.retryHandOff(key, expectedHash: Self.presentedHash(secretHash))
+                    } else if self.scheduleBackground(key: key) == .failed, self.backgrounded {
+                        self.handOff(key, attempt: 1)
+                    }
+                    // Retry the authenticated copy on this no-redirect
                     // session while the app is up, until its attempts are spent.
                     if sentWithBearer { self.retryForeground(key: key) }
                 }
@@ -1201,20 +1244,28 @@ final class PushBindingStore {
         }
     }
 
-    /// The next bearerless try of `key` on the background session, after the
-    /// backoff, unless its attempts are spent: true once the upload task
-    /// exists. Called on `queue`.
-    @discardableResult
-    private func scheduleBackground(key: String) -> Bool {
-        guard var state = loadedState, let origin = state.origin else { return false }
+    private enum Handoff { case scheduled, parked, failed }
+
+    /// A failed handoff can be retried. A changed item parks the row for
+    /// another edge, even if the settlement read failed. Called on `queue`.
+    private func scheduleBackground(key: String, expectedHash: String? = nil) -> Handoff {
+        guard var state = loadedState, let origin = state.origin else { return .failed }
         let request: URLRequest
         let attempt: Int
+        let secretHash: String
         if key.hasPrefix("remove:") {
             let requestId = String(key.dropFirst("remove:".count))
             guard let index = state.removes.firstIndex(where: { $0.requestId == requestId }),
                   state.removes[index].attempts < Self.maxAttempts,
-                  let built = try? removeRequest(state.removes[index], bearer: nil, state: state)
-            else { return false }
+                  let built = try? removeRequest(state.removes[index], bearer: nil, state: state),
+                  let marker = attemptMarker(built, key: key)
+            else { return .failed }
+            if let expectedHash, Self.presentedHash(marker) != expectedHash {
+                // Building a candidate request already asks for registration.
+                if !marker.hasPrefix("candidate-") { requestRegistration() }
+                return .parked
+            }
+            secretHash = marker
             attempt = state.removes[index].attempts
             state.removes[index].attempts += 1
             request = built
@@ -1224,35 +1275,41 @@ final class PushBindingStore {
             guard prefsDue(state) != nil, let cached = state.prefs,
                   key == "prefs:\(cached.incarnation):\(cached.prefSeq)",
                   state.prefsAttempts < Self.maxAttempts,
-                  let built = try? prefsRequest(cached, origin: origin)
-            else { return false }
+                  let built = try? prefsRequest(cached, origin: origin),
+                  let marker = attemptMarker(built, key: key)
+            else { return .failed }
+            secretHash = marker
             attempt = state.prefsAttempts
             state.prefsAttempts += 1
             request = built
         }
-        guard let body = request.httpBody, let secretHash = attemptMarker(request, key: key) else { return false }
+        guard let body = request.httpBody else { return .failed }
         let directory = uploadDirectory()
         let file = directory.appendingPathComponent(UUID().uuidString)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try body.write(to: file, options: .atomic)
         } catch {
-            return false
+            return .failed
         }
         // The attempt counts once the body is ready to hand off.
         guard (try? save(state)) != nil else {
             try? FileManager.default.removeItem(at: file)
-            return false
+            return .failed
         }
         var upload = request
         upload.httpBody = nil
         let task = backgroundTask(upload, file: file)
         // A background session copies the body when the task is created.
         try? FileManager.default.removeItem(at: file)
-        task.taskDescription = "v2|\(key)|\(secretHash)|\(state.installationId)"
+        if key.hasPrefix("remove:"), let confirmationId = state.confirmationId {
+            task.taskDescription = "v3|\(key)|\(secretHash)|\(state.installationId)|\(confirmationId.uuidString)"
+        } else {
+            task.taskDescription = "v2|\(key)|\(secretHash)|\(state.installationId)"
+        }
         task.earliestBeginDate = Date().addingTimeInterval(Self.firstRetryDelay * pow(2, Double(attempt)))
         task.resume()
-        return true
+        return .scheduled
     }
 
     private func uploadDirectory() -> URL {
@@ -1325,7 +1382,7 @@ final class PushBindingStore {
         let oldHeaderless = allowMissingItem && bearer == nil && path == "api/v3/user/push-tokens/remove" &&
             (origin != compiled || origin != loadedState?.origin)
         if path != "api/v3/user/push-tokens", !registrationReady && !authenticatedRemove && !oldHeaderless {
-            registrationRequired?()
+            requestRegistration()
             throw BindingError(message: "push registration is required")
         }
         var item: InstallationItem?
@@ -1347,13 +1404,13 @@ final class PushBindingStore {
                     guard current.confirmed || candidate else {
                         throw BindingError(message: "push registration is required")
                     }
-                    if !current.confirmed { registrationRequired?() }
+                    if !current.confirmed { requestRegistration() }
                     item = current
                 } catch is MissingInstallationItem where allowMissingItem && bearer == nil &&
                     path == "api/v3/user/push-tokens/remove" {
                     item = nil
                 } catch {
-                    registrationRequired?()
+                    requestRegistration()
                     throw BindingError(message: "push registration is required")
                 }
             }
@@ -1437,13 +1494,18 @@ final class PushBindingStore {
         return ["reopen": reopen, "incarnation": state.active.map { $0.incarnation as Any } ?? NSNull()]
     }
 
+    private static func isTransient(_ status: Int) -> Bool {
+        status == 0 || status == 408 || status == 429 || status >= 500
+    }
+
     /// What one answer to `key` settles. Called on `queue`.
     private func settle(key: String, status: Int, answer: Answer?, sentWithBearer: Bool,
-                        secretHash: String?, installationId: String?, requestURL: String?) throws -> Verdict {
+                        secretHash: String?, installationId: String?, confirmationId: UUID?,
+                        requestURL: String?) throws -> Verdict {
         var state = try self.state()
         // An old installation's answer cannot alter the current installation.
         guard installationId == state.installationId else {
-            registrationRequired?()
+            requestRegistration()
             return .keep
         }
         let oldIssuerAttempt: Bool
@@ -1469,8 +1531,24 @@ final class PushBindingStore {
         if sentWithBearer && !scopedAuthenticatedAttempt { return .keep }
         let settlingRemove = key.hasPrefix("remove:") && (200..<300).contains(status) &&
             (answer?.outcome == "applied" || answer?.outcome == "replay" || answer?.outcome == "superseded")
+        let transient = Self.isTransient(status)
+        // Classify a single observation. A read failure between the candidate
+        // check and the hash check must not change a retry into a refusal.
+        var attemptItem: InstallationItem?
+        if !oldIssuerAttempt, let secretHash {
+            do {
+                attemptItem = try installationItem(create: false)
+            } catch is MissingInstallationItem {
+                attemptItem = nil
+            } catch {
+                if transient && registrationReady && !sentWithBearer && key.hasPrefix("remove:") &&
+                    !secretHash.hasPrefix("legacy-") {
+                    return .retry
+                }
+            }
+        }
         let itemMatchesAttempt: Bool
-        if !oldIssuerAttempt, let secretHash, let item = try? installationItem(create: false) {
+        if let secretHash, let item = attemptItem {
             let currentHash = Self.hash(item.secret)
             itemMatchesAttempt = secretHash == currentHash || secretHash == "legacy-" + currentHash ||
                 secretHash == "candidate-" + currentHash
@@ -1484,7 +1562,7 @@ final class PushBindingStore {
         let candidateAttempt: Bool
         if key.hasPrefix("remove:"), !sentWithBearer, !oldIssuerAttempt, !legacyDev, let secretHash,
            let compiled = try? resolvedOrigin(), requestURL == compiled + "/api/v3/user/push-tokens/remove",
-           let item = try? installationItem(create: false), secretHash == "candidate-" + Self.hash(item.secret) {
+           let item = attemptItem, secretHash == "candidate-" + Self.hash(item.secret) {
             candidateAttempt = true
         } else {
             candidateAttempt = false
@@ -1507,7 +1585,7 @@ final class PushBindingStore {
                       let issuer = remove.origin ?? state.origin,
                       Self.signedRemoveMatches(remove, state: state, issuer: issuer),
                       Self.legacyRemoveURL(issuer)?.absoluteString == requestURL else {
-                    registrationRequired?()
+                    requestRegistration()
                     return .keep
                 }
             } else {
@@ -1515,13 +1593,13 @@ final class PushBindingStore {
                       key == "prefs:\(cached.incarnation):\(cached.prefSeq)",
                       let compiled = try? resolvedOrigin(),
                       requestURL == compiled + "/api/v3/user/push-tokens/preferences" else {
-                    registrationRequired?()
+                    requestRegistration()
                     return .keep
                 }
             }
             #if DEBUG
             if legacyDev || URL(string: requestURL ?? "")?.scheme == "http" {
-                registrationRequired?()
+                requestRegistration()
                 return .keep
             }
             #endif
@@ -1536,10 +1614,19 @@ final class PushBindingStore {
                let requestURL, requestURL != compiled + "/api/v3/user/push-tokens/remove" {
                 return .keep
             }
+            // A v2 task and a pre-upgrade state both have no identifier.
+            // Once a register confirms, only a refusal of that confirmation
+            // can close its gate. Successes still settle the original row.
+            if key.hasPrefix("remove:"), !sentWithBearer, let current = state.confirmationId,
+               confirmationId != current {
+                // Confirmation flushes the journal on both sessions. Leave
+                // the row eligible without queuing yet another copy here.
+                return .staleRefusal
+            }
         }
         guard registrationReady || oldIssuerAttempt || scopedAuthenticatedAttempt || settlingRemove else {
             if status == 403 && !candidateAttempt { requireAuthenticatedRegistration(resetCurrentItem: itemMatchesAttempt) }
-            else { registrationRequired?() }
+            else { requestRegistration() }
             return .needsRegistration
         }
         let legacyAttempt = secretHash?.hasPrefix("legacy-") == true
@@ -1549,39 +1636,35 @@ final class PushBindingStore {
                     requireAuthenticatedRegistration(resetCurrentItem: itemMatchesAttempt)
                     return .needsRegistration
                 }
-                registrationRequired?()
+                requestRegistration()
                 return .keep
             }
             guard !sentWithBearer, key.hasPrefix("remove:") else { return .keep }
             let requestId = String(key.dropFirst("remove:".count))
             guard let remove = state.removes.first(where: { $0.requestId == requestId }) else {
-                registrationRequired?()
+                requestRegistration()
                 return .keep
             }
             guard let issuer = remove.origin ?? state.origin,
                   remove.origin != nil || issuer == state.origin,
                   Self.signedRemoveMatches(remove, state: state, issuer: issuer),
                   Self.legacyRemoveURL(issuer)?.absoluteString == requestURL else {
-                registrationRequired?()
+                requestRegistration()
                 return .keep
             }
             if !oldIssuerAttempt, secretHash != currentLegacyMarker(allowUnconfirmed: settlingRemove) {
-                registrationRequired?()
+                requestRegistration()
                 return .keep
             }
             if !(200..<300).contains(status) { return .retry }
         } else if (!sentWithBearer || status == 403) && !releasesRefusedBearer {
-            let presentedHash = secretHash.map {
-                $0.hasPrefix("candidate-") ? String($0.dropFirst("candidate-".count)) : $0
-            }
-            guard let presentedHash, let item = try? installationItem(create: false),
+            guard let presentedHash = Self.presentedHash(secretHash), let item = attemptItem,
                   item.confirmed || settlingRemove || candidateAttempt,
                   Self.hash(item.secret) == presentedHash else {
-                registrationRequired?()
+                requestRegistration()
                 return .keep
             }
         }
-        let transient = status == 0 || status == 408 || status == 429 || status >= 500
         if key.hasPrefix("remove:") {
             let requestId = String(key.dropFirst("remove:".count))
             guard let index = state.removes.firstIndex(where: { $0.requestId == requestId }) else { return .done }
@@ -1941,6 +2024,11 @@ final class PushBindingStore {
         return hash(secret)
     }
 
+    private static func presentedHash(_ marker: String?) -> String? {
+        guard let marker, !marker.hasPrefix("legacy-") else { return nil }
+        return marker.hasPrefix("candidate-") ? String(marker.dropFirst("candidate-".count)) : marker
+    }
+
     /// What an answer to `request` is settled against: the hash of the item it
     /// presents, `candidate-` before it when a remove presents an item no
     /// register had confirmed when it was sent, or a legacy marker. Read in
@@ -1981,17 +2069,25 @@ final class PushBindingStore {
         }
     }
 
-    fileprivate func backgroundAttempt(_ task: URLSessionTask) -> (String, String, String, String)? {
+    fileprivate func backgroundAttempt(_ task: URLSessionTask) -> BackgroundAttempt? {
         backgroundAttempt(description: task.taskDescription, request: task.originalRequest)
     }
 
-    private func backgroundAttempt(description: String?, request: URLRequest?) -> (String, String, String, String)? {
+    private func backgroundAttempt(description: String?, request: URLRequest?) -> BackgroundAttempt? {
         guard let marker = description, let request,
               request.httpMethod == "POST",
               let url = request.url else { return nil }
         let parts = marker.split(separator: "|", omittingEmptySubsequences: false)
-        guard parts.count == 4, parts[0] == "v2",
-              UUID(uuidString: String(parts[3])) != nil else { return nil }
+        let confirmationId: UUID?
+        if parts.count == 4, parts[0] == "v2" {
+            confirmationId = nil
+        } else if parts.count == 5, parts[0] == "v3", parts[1].hasPrefix("remove:"),
+                  let id = UUID(uuidString: String(parts[4])) {
+            confirmationId = id
+        } else {
+            return nil
+        }
+        guard UUID(uuidString: String(parts[3])) != nil else { return nil }
         let key = String(parts[1])
         let attempt = String(parts[2])
         if attempt.hasPrefix("legacy-") {
@@ -2013,7 +2109,8 @@ final class PushBindingStore {
         else if key.hasPrefix("prefs:") { path = "/api/v3/user/push-tokens/preferences" }
         else { return nil }
         guard url.path == path else { return nil }
-        return (key, attempt, String(parts[3]), url.absoluteString)
+        return BackgroundAttempt(key: key, secretHash: attempt, installationId: String(parts[3]),
+                                 requestURL: url.absoluteString, confirmationId: confirmationId)
     }
 
     #if DEBUG
@@ -2040,14 +2137,13 @@ final class PushBindingStore {
 
     func testDeliverBackground(description: String?, request: URLRequest?, responseURL: URL?,
                                status: Int, body: Data?) {
-        guard let (key, marker, installationId, requestURL) = backgroundAttempt(description: description, request: request)
+        guard let sent = backgroundAttempt(description: description, request: request)
         else {
             unidentifiedBackgroundAttempt()
             return
         }
         let effectiveStatus = request?.url == responseURL ? status : 0
-        finishBackground(key: key, secretHash: marker, installationId: installationId,
-                         requestURL: requestURL, status: effectiveStatus, body: body)
+        finishBackground(sent, status: effectiveStatus, body: body)
     }
     #endif
 
@@ -2344,7 +2440,7 @@ private final class BackgroundDelegate: NSObject, URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let body = bodies.removeValue(forKey: task.taskIdentifier)
-        guard let (key, secretHash, installationId, requestURL) = store.backgroundAttempt(task) else {
+        guard let attempt = store.backgroundAttempt(task) else {
             store.unidentifiedBackgroundAttempt()
             return
         }
@@ -2354,8 +2450,7 @@ private final class BackgroundDelegate: NSObject, URLSessionDataDelegate {
         if let sent = task.originalRequest?.url, task.response?.url != sent {
             status = 0
         }
-        store.finishBackground(key: key, secretHash: secretHash, installationId: installationId,
-                               requestURL: requestURL, status: status, body: body)
+        store.finishBackground(attempt, status: status, body: body)
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

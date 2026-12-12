@@ -8,6 +8,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -22,9 +23,20 @@ public class PushBindingPlugin extends Plugin {
 
     private final ExecutorService registrations = Executors.newSingleThreadExecutor();
 
+    private final Runnable registrationRequired = () -> bridge.execute(() ->
+        notifyListeners("registrationRequired", new JSObject(), true));
+
     @Override
     public void load() {
-        store().setRegistrationRequired(() -> bridge.execute(() -> notifyListeners("registrationRequired", new JSObject())));
+        store().setRegistrationRequired(registrationRequired);
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        store().clearRegistrationRequired(registrationRequired);
+        // Already accepted calls must finish recording their native answers.
+        registrations.shutdown();
+        super.handleOnDestroy();
     }
 
     private PushBindingStore store() {
@@ -168,20 +180,24 @@ public class PushBindingPlugin extends Plugin {
             call.reject("incarnation, generation and bearer are required");
             return;
         }
-        registrations.execute(() -> {
-            try {
-                JSONObject response = store().register(incarnation.longValue(), generation.longValue(), bearer);
-                JSObject result = new JSObject();
-                result.put("request", response.opt("request"));
-                result.put("result", response.opt("result"));
-                result.put("confirmed", response.optBoolean("confirmed"));
-                result.put("reopen", response.optBoolean("reopen"));
-                result.put("incarnation", response.opt("incarnation"));
-                call.resolve(result);
-            } catch (PushBindingStore.BindingException error) {
-                call.reject(error.getMessage());
-            }
-        });
+        try {
+            registrations.execute(() -> {
+                try {
+                    JSONObject response = store().register(incarnation.longValue(), generation.longValue(), bearer);
+                    JSObject result = new JSObject();
+                    result.put("request", response.opt("request"));
+                    result.put("result", response.opt("result"));
+                    result.put("confirmed", response.optBoolean("confirmed"));
+                    result.put("reopen", response.optBoolean("reopen"));
+                    result.put("incarnation", response.opt("incarnation"));
+                    call.resolve(result);
+                } catch (PushBindingStore.BindingException error) {
+                    call.reject(error.getMessage());
+                }
+            });
+        } catch (RejectedExecutionException error) {
+            call.reject("push binding is shutting down");
+        }
     }
 
     @Override

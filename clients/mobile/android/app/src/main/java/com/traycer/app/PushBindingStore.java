@@ -370,7 +370,14 @@ final class PushBindingStore {
     private final String trustedOrigin;
     private final boolean debugBuild;
     private boolean legacyDev;
-    private volatile Runnable registrationRequired;
+    private Runnable registrationRequired;
+    private boolean registrationRequested;
+    // HTTP completions do not outlive this store. Even a register for the
+    // same secret supersedes refusals for the previous confirmation.
+    private long confirmation;
+    // Per journal row, only the sent hashes and their confirmation flags.
+    // Resolve before another bearerless send, even on the last charged attempt.
+    private final Map<String, Map<String, Boolean>> pendingRemoveRefusals = new HashMap<>();
     private boolean recoveryRequired;
     /** The state as last saved, or null before the first read. */
     private String committed;
@@ -448,8 +455,18 @@ final class PushBindingStore {
         return legacyDev ? "legacy-dev" : "native";
     }
 
-    void setRegistrationRequired(Runnable listener) {
+    synchronized void setRegistrationRequired(Runnable listener) {
         registrationRequired = listener;
+        if (registrationRequested) requestRegistration();
+    }
+
+    synchronized void clearRegistrationRequired(Runnable listener) {
+        if (registrationRequired == listener) registrationRequired = null;
+    }
+
+    private void requestRegistration() {
+        registrationRequested = registrationRequired == null;
+        if (!registrationRequested) registrationRequired.run();
     }
 
     private static boolean isLocalHttp(String origin) {
@@ -790,6 +807,11 @@ final class PushBindingStore {
             status >= 200 && status < 300 && answer != null && answer.incarnation == pending.incarnation &&
             ("applied".equals(answer.outcome) || "replay".equals(answer.outcome))) {
             confirmed = installationSecret.confirm(pending.origin, pending.installationId, pending.secretHash, answer.installationSecretHash);
+            if (confirmed) {
+                confirmation++;
+                pendingRemoveRefusals.clear();
+                registrationRequested = false;
+            }
         }
         boolean recoveryAck = recoveryRequired && pending != null && pending.recovers403 && confirmed;
         boolean recoveryReopen = current && recoveryRequired && pending.recovers403 && pending.acknowledgementValid &&
@@ -812,8 +834,7 @@ final class PushBindingStore {
             jobs.schedule(REMOVE_JOB_ID, null);
         }
         if (recoveryRequired && pending != null && (!pending.recovers403 || recoveryReopen)) {
-            Runnable listener = registrationRequired;
-            if (listener != null) listener.run();
+            requestRegistration();
         }
         JSONObject active = state().optJSONObject("active");
         return new Object[] { reopen, active == null ? null : active.optLong("incarnation"), confirmed };
@@ -1030,15 +1051,25 @@ final class PushBindingStore {
             String issuer = remove.optString("origin", s.optString("origin", null));
             String current = authorizedOrigin(s);
             if (current == null || issuer == null ||
-                !removeStampMatches(remove, issuer, s.optString("installationId", null)) ||
-                remove.optInt("attempts") >= MAX_ATTEMPTS) return false;
+                !removeStampMatches(remove, issuer, s.optString("installationId", null))) return false;
             oldIssuer = !issuer.equals(current);
             if (oldIssuer && !allowedLegacyIssuer(issuer)) return false;
             ownIssuer = !remove.isNull("origin");
             scopedBearer = ownIssuer && remove.has("bearer") && !retryBearerless.contains(key);
+            boolean spent = remove.optInt("attempts") >= MAX_ATTEMPTS;
+            if (!oldIssuer && pendingRemoveRefusals.containsKey(key)) {
+                try {
+                    resolveRemoveRefusals(s, key);
+                } catch (BindingException error) {
+                    // A recovered bearer can settle this row independently.
+                    // preparedEligible still blocks an unauthenticated fallback.
+                    if (!scopedBearer || spent) throw error;
+                }
+            }
+            if (spent) return false;
             if (oldIssuer403Held.contains(key) && !scopedBearer) return false;
-            if (uncertain403Held.containsKey(key) && !scopedBearer && !hasNewConfirmedItem(s, key)) return false;
             if (nativeRecoveryActive(s.optString("origin", null)) && !scopedBearer) return false;
+            if (uncertain403Held.containsKey(key) && !scopedBearer && !hasNewConfirmedItem(s, key)) return false;
             if (oldIssuer || scopedBearer) return true;
         } else if ((uncertain403Held.containsKey(key) && !hasNewConfirmedItem(s, key)) ||
             !snapshotDue(s, snapshot) || s.optInt("prefsAttempts") >= MAX_ATTEMPTS) {
@@ -1048,8 +1079,7 @@ final class PushBindingStore {
         if (!legacyDev && trustedOrigin != null && trustedOrigin.equals(s.optString("origin", null))) {
             PushInstallationSecret.Item item = installationSecret.read(trustedOrigin, s.optString("installationId"));
             if ((item == null && !key.startsWith(REMOVE_KEY)) || (item != null && !item.confirmed)) {
-                Runnable listener = registrationRequired;
-                if (listener != null) listener.run();
+                requestRegistration();
                 // A remove journaled for this authn, with no bearer to send,
                 // presents the candidate no register has confirmed rather than
                 // wait for a register a signed-out phone never sends. authn
@@ -1077,26 +1107,21 @@ final class PushBindingStore {
     private boolean sendOne(String key, Snapshot snapshot, Run run) {
         Outgoing request;
         boolean charged;
+        long confirmationAtSend;
         synchronized (this) {
             try {
-                // Settled, spent, acknowledged or held back since this run began.
                 if (run.stopped || !sendable(state(), key, snapshot)) return false;
                 request = prepare(key);
+                // Keep eligibility, the charge and the confirmation it uses
+                // together. A concurrent refusal must not consume an attempt
+                // by making a charged request ineligible before dispatch.
                 if (run.stopped || !preparedEligible(key, request)) return false;
                 charged = charge(key);
+                // A stop during the write still keeps the durable charge.
+                if (run.stopped) return false;
+                confirmationAtSend = confirmation;
             } catch (BindingException error) {
-                // It could not be prepared now (a key or store failure):
-                // nothing is sent, so nothing is charged.
                 LOG.log(Level.WARNING, "push binding job could not prepare a request", error);
-                return false;
-            }
-        }
-        // Where the request starts: a stop read here keeps the charge and sends
-        // nothing, and a later one finds the request on the wire.
-        synchronized (this) {
-            try {
-                if (run.stopped || !preparedEligible(key, request)) return false;
-            } catch (BindingException error) {
                 return false;
             }
         }
@@ -1104,7 +1129,7 @@ final class PushBindingStore {
         int status = transport.post(request.url, request.bearer, request.secret, request.body, body);
         synchronized (this) {
             try {
-                Verdict verdict = settle(key, status, Answer.of(body[0]), request);
+                Verdict verdict = settle(key, status, Answer.of(body[0]), request, confirmationAtSend);
                 return verdict != Verdict.RETRY && charged && !request.bearerHeld;
             } catch (BindingException error) {
                 // Not recorded: the committed state still holds the request,
@@ -1124,7 +1149,8 @@ final class PushBindingStore {
         if (!request.installationId.equals(s.optString("installationId", null)) ||
             !request.currentOrigin.equals(s.optString("origin", null))) return false;
         if (request.scopedAuthenticated) return true;
-        if (oldIssuer403Held.contains(key) || nativeRecoveryActive(request.currentOrigin)) return false;
+        if (oldIssuer403Held.contains(key) || pendingRemoveRefusals.containsKey(key) ||
+            nativeRecoveryActive(request.currentOrigin)) return false;
         if (!uncertain403Held.containsKey(key)) return true;
         if (!request.secretConfirmed || request.secretHash == null || !hasNewConfirmedItem(s, key)) return false;
         PushInstallationSecret.Item current = itemAtTarget(request.url);
@@ -1369,18 +1395,73 @@ final class PushBindingStore {
         return false;
     }
 
+    /**
+     * The job rechecks eligibility after settlement and on its next run.
+     * If the read fails transiently, leave classification pending. Do
+     * not equate an unreadable item with a refusal of the current secret.
+     */
+    private Verdict resolveRemoveRefusals(JSONObject s, String key) throws BindingException {
+        PushInstallationSecret.Item current;
+        try {
+            current = installationSecret.read(trustedOrigin, s.optString("installationId"));
+        } catch (UnusableSecretException lost) {
+            // Only authenticated registration can replace an unusable item.
+            // Overlapping refusals must not invalidate that recovery in flight.
+            pendingRemoveRefusals.remove(key);
+            if (!recoveryRequired) {
+                requireRecovery(s, false);
+                requestRegistration();
+            }
+            return Verdict.RETRY;
+        }
+        String hash = current == null ? null : current.hash();
+        Map<String, Boolean> sent = pendingRemoveRefusals.remove(key);
+        Boolean confirmedAtSend = sent.get(hash);
+        if (current != null && confirmedAtSend == null) {
+            uncertain403Held.computeIfAbsent(key, unused -> new HashSet<>()).addAll(sent.keySet());
+            requestRegistration();
+        } else if (current != null && Boolean.FALSE.equals(confirmedAtSend)) {
+            // A candidate refusal cannot invalidate a later confirmation.
+            if (current.confirmed) jobs.schedule(REMOVE_JOB_ID, null);
+        } else if (current != null && current.confirmed && removeOf(s, key).has("bearer")) {
+            return recoveryRequired ? Verdict.RETRY : Verdict.KEEP;
+        } else {
+            requireRecovery(s, current != null);
+            requestRegistration();
+        }
+        return Verdict.RETRY;
+    }
+
+    private void requireRecovery(JSONObject s, boolean resetItem) {
+        recoveryRequired = true;
+        for (PendingRegister pending : pendingRegisters) {
+            pending.recovers403 = false;
+            pending.acknowledgementValid = false;
+        }
+        if (resetItem) {
+            try {
+                installationSecret.unconfirm(trustedOrigin, s.optString("installationId"));
+            } catch (BindingException error) {
+                // Keep the process gate closed until a register confirms.
+            }
+        }
+    }
+
     /** What one answer to `key` settles. Called holding this. */
-    private Verdict settle(String key, int status, Answer answer, Outgoing request) throws BindingException {
+    private Verdict settle(String key, int status, Answer answer, Outgoing request, long confirmationAtSend)
+        throws BindingException {
         JSONObject s = state();
         boolean sentWithBearer = request.bearer != null;
         if (!attemptStillNames(s, key, request)) return Verdict.DONE;
         if (!request.installationId.equals(s.optString("installationId", null)) ||
             !request.currentOrigin.equals(s.optString("origin", null))) return Verdict.RETRY;
         if (oldIssuer403Held.contains(key) && request.bearer == null) return Verdict.RETRY;
-        if (uncertain403Held.containsKey(key) && !request.scopedAuthenticated && !provedCurrentResult(status, answer, request)) {
+        boolean refusedSecret = status == 403 && key.startsWith(REMOVE_KEY) && request.secretHash != null;
+        if (refusedSecret && confirmationAtSend != confirmation) return Verdict.RETRY;
+        if (!refusedSecret && uncertain403Held.containsKey(key) && !request.scopedAuthenticated &&
+            !provedCurrentResult(status, answer, request)) {
             if (status == 403) {
-                Runnable listener = registrationRequired;
-                if (listener != null) listener.run();
+                requestRegistration();
             }
             return Verdict.RETRY;
         }
@@ -1389,8 +1470,7 @@ final class PushBindingStore {
             if (!request.url.equals(url(request.issuer, "api/v3/user/push-tokens/remove"))) return Verdict.RETRY;
         }
         if (status == 403 && debugBuild && isLocalHttpOriginOfRequest(request.url)) {
-            Runnable listener = registrationRequired;
-            if (listener != null) listener.run();
+            requestRegistration();
             return Verdict.RETRY;
         }
         if (status == 403 && (request.oldIssuer || !request.issuer.equals(s.optString("origin", null)))) {
@@ -1405,59 +1485,37 @@ final class PushBindingStore {
             }
             return Verdict.RETRY;
         }
+        if (refusedSecret) {
+            // Coalesce overlaps per hash. A candidate reply must never mask
+            // a refusal of the same item sent after confirmation.
+            pendingRemoveRefusals.computeIfAbsent(key, unused -> new HashMap<>())
+                .merge(request.secretHash, request.secretConfirmed, Boolean::logicalOr);
+            return resolveRemoveRefusals(s, key);
+        }
         if (status == 403) {
             PushInstallationSecret.Item current;
             try {
                 current = installationSecret.read(trustedOrigin, s.optString("installationId"));
             } catch (BindingException error) {
                 uncertain403Held.computeIfAbsent(key, unused -> new HashSet<>()).add(request.itemHashAtSend);
-                Runnable listener = registrationRequired;
-                if (listener != null) listener.run();
+                requestRegistration();
                 return Verdict.RETRY;
             }
             if (current != null && (request.itemHashAtSend == null || !request.itemHashAtSend.equals(current.hash()))) {
                 uncertain403Held.computeIfAbsent(key, unused -> new HashSet<>()).add(request.itemHashAtSend);
-                Runnable listener = registrationRequired;
-                if (listener != null) listener.run();
-                return Verdict.RETRY;
-            }
-            // The current candidate, presented by a bearerless remove before
-            // any register confirmed it: authn did not hold it, which says
-            // nothing of a confirmed secret. The remove waits for its next
-            // charged send; when a register confirmed that candidate while
-            // this one was out, the answer is stale and the confirmed item
-            // goes now, on the budget left.
-            if (current != null && key.startsWith(REMOVE_KEY) && request.bearer == null && request.secret != null && !request.secretConfirmed) {
-                if (current.confirmed) jobs.schedule(REMOVE_JOB_ID, null);
+                requestRegistration();
                 return Verdict.RETRY;
             }
             boolean currentConfirmedAttempt = request.secretConfirmed && current != null && current.confirmed &&
                 request.secretHash != null && request.secretHash.equals(current.hash());
-            // A remove whose confirmed item is refused, with no bearer kept to
-            // try next, stays journaled: authn no longer holds that secret, so
-            // the remove waits, as for any refused secret, until a register
-            // confirms one.
-            JSONObject refusedRemove = key.startsWith(REMOVE_KEY) && request.bearer == null ? removeOf(s, key) : null;
             // A bearer refused by the remove's own authn presented no secret
             // and says nothing of one: with an item to present, the bearer is
             // dropped for good below and the signed remove goes on without it.
             boolean bearerRefused = key.startsWith(REMOVE_KEY) && request.bearer != null && current != null;
-            if (!bearerRefused && (!currentConfirmedAttempt || (refusedRemove != null && !refusedRemove.has("bearer")))) {
-                recoveryRequired = true;
-                for (PendingRegister pending : pendingRegisters) {
-                    pending.recovers403 = false;
-                    pending.acknowledgementValid = false;
-                }
-                if (current != null && request.itemHashAtSend != null && request.itemHashAtSend.equals(current.hash())) {
-                    try {
-                        installationSecret.unconfirm(trustedOrigin, s.optString("installationId"));
-                    } catch (BindingException error) {
-                        // Keep the process gate closed; a successful register can recover it.
-                    }
-                }
+            if (!bearerRefused && !currentConfirmedAttempt) {
+                requireRecovery(s, current != null && request.itemHashAtSend != null);
                 if (key.startsWith(REMOVE_KEY) && request.bearer != null && removeOf(s, key) != null) retryBearerless.add(key);
-                Runnable listener = registrationRequired;
-                if (listener != null) listener.run();
+                requestRegistration();
                 return Verdict.RETRY;
             }
             if (recoveryRequired && !bearerRefused) return Verdict.RETRY;
@@ -1512,6 +1570,7 @@ final class PushBindingStore {
                 removes.remove(index);
                 oldIssuer403Held.remove(key);
                 uncertain403Held.remove(key);
+                pendingRemoveRefusals.remove(key);
             }
             save(s);
             return verdict;

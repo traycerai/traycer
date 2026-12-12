@@ -194,10 +194,6 @@ final class PushBindingStoreTests: XCTestCase {
             after: firstStart, key: oldRemoveKey))
         XCTAssertTrue(firstProbe.record.request.value(forHTTPHeaderField: "Authorization") == nil)
         XCTAssertTrue(firstProbe.record.request.value(forHTTPHeaderField: "x-push-installation-secret") == nil)
-        let wake = expectation(description: "invalid background marker emits a registration wake")
-        try currentStore.testOnQueue { store in
-            store.registrationRequired = { wake.fulfill() }
-        }
         let unknownMarker = try XCTUnwrap(taskDescription(
             firstProbe.record.task.taskDescription, replacingMarker: "legacy-untrusted"))
         let uploadCountBeforeInvalidMarker = environment.transport.backgroundCount
@@ -208,7 +204,10 @@ final class PushBindingStoreTests: XCTestCase {
             status: 503,
             body: nil)
         drain(currentStore)
-        wait(for: [wake], timeout: 3)
+        let wakeCount = RequiredCounter(currentStore, drain: drain)
+        XCTAssertEqual(wakeCount.count, 1)
+        wakeCount.install(on: currentStore, drain: drain)
+        XCTAssertEqual(wakeCount.count, 1)
         XCTAssertEqual(removeCount(in: try stateSnapshot(currentStore)), 1)
         XCTAssertTrue(try installationItemIsConfirmed(environment.credentials, account: currentAccount))
         XCTAssertEqual(environment.transport.backgroundCount, uploadCountBeforeInvalidMarker)
@@ -647,7 +646,8 @@ final class PushBindingStoreTests: XCTestCase {
         let (fixture, candidate) = try closeWithUnansweredCandidate("changed")
         let sent = try sendRemove(fixture, channel: .background)
         try assertSentOnCandidate(sent, candidate, fixture)
-        let required = RequiredCounter(fixture.store)
+        let required = RequiredCounter(fixture.store, drain: drain)
+        let beforeRefusal = required.count
         let replacementSecret = Data(repeating: 9, count: 32)
         let replacement = Data([0]) + replacementSecret
         try fixture.environment.credentials.updateInstallation(account: fixture.account, value: replacement)
@@ -655,7 +655,7 @@ final class PushBindingStoreTests: XCTestCase {
 
         sent.answer(403, nil)
 
-        XCTAssertGreaterThanOrEqual(required.count, 1)
+        XCTAssertGreaterThan(required.count, beforeRefusal)
         XCTAssertEqual(fixture.environment.transport.backgroundCount, before)
         XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
         XCTAssertEqual(try fixture.environment.credentials.readInstallation(account: fixture.account), replacement)
@@ -686,7 +686,7 @@ final class PushBindingStoreTests: XCTestCase {
         drain(fixture.store)
         let sent = try sendRemove(fixture, channel: .foreground)
         try assertSentOnCandidate(sent, confirmed, fixture)
-        let required = RequiredCounter(fixture.store)
+        let required = RequiredCounter(fixture.store, drain: drain)
 
         sent.answer(403, nil)
 
@@ -767,7 +767,10 @@ final class PushBindingStoreTests: XCTestCase {
             // The same secret is confirmed while the attempt is on the wire.
             let confirmed = Data([1]) + Data(item.dropFirst())
             try fixture.environment.credentials.updateInstallation(account: fixture.account, value: confirmed)
-            let required = RequiredCounter(fixture.store)
+            let required = RequiredCounter(fixture.store, drain: drain)
+            // The unconfirmed send already requested registration before listener installation.
+            let beforeRefusal = required.count
+            XCTAssertEqual(beforeRefusal, 1)
             let transport = fixture.environment.transport
             let foreground = transport.foregroundCount
             let background = transport.backgroundCount
@@ -775,7 +778,7 @@ final class PushBindingStoreTests: XCTestCase {
             sent.answer(403, nil)
 
             XCTAssertEqual(try fixture.environment.credentials.readInstallation(account: fixture.account), confirmed)
-            XCTAssertEqual(required.count, 0)
+            XCTAssertEqual(required.count, beforeRefusal)
             let state = try stateSnapshot(fixture.store)
             XCTAssertEqual(removeCount(in: state), 1)
             XCTAssertGreaterThanOrEqual(try XCTUnwrap(removeAttempts(in: state)), attemptsAtSend)
@@ -783,6 +786,389 @@ final class PushBindingStoreTests: XCTestCase {
             XCTAssertNil(rekick.value(forHTTPHeaderField: "Authorization"))
             let header = try XCTUnwrap(rekick.value(forHTTPHeaderField: "x-push-installation-secret"))
             XCTAssertEqual(try secretHeaderHash(header), candidate)
+        }
+    }
+
+    func testCurrentConfirmation403RecoversButOlderConfirmation403DoesNotInEitherOrder() throws {
+        for staleFirst in [true, false] {
+            let fixture = try openRegisterFixture(suffix: "confirmation-order-\(staleFirst)")
+            _ = try registerAndConfirm(
+                store: fixture.store, environment: fixture.environment, incarnation: fixture.incarnation,
+                generation: fixture.generation, bearer: "synthetic-bearer")
+            try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+            drain(fixture.store)
+            let key = try removeKey(in: stateSnapshot(fixture.store), origin: currentOrigin)
+
+            let oldStart = fixture.environment.transport.backgroundCount
+            fixture.store.testFlush(edge: false, viaBackground: true)
+            drain(fixture.store)
+            let oldAttempt = try XCTUnwrap(fixture.environment.transport.waitForBackgroundRequest(
+                after: oldStart, key: key))
+            let oldDescription = try XCTUnwrap(oldAttempt.record.task.taskDescription)
+            let oldParts = try XCTUnwrap(ParsedPushTaskDescription(oldDescription))
+            let oldConfirmationId = try XCTUnwrap(confirmationId(in: stateSnapshot(fixture.store)))
+            XCTAssertTrue(oldParts.confirmationId == oldConfirmationId)
+
+            let incarnation = try openLogin(
+                store: fixture.store, bootId: fixture.bootId, commitSeq: 3,
+                userId: "user-\(fixture.incarnation)", familyId: "family-\(fixture.incarnation)")
+            _ = try registerAndConfirm(
+                store: fixture.store, environment: fixture.environment, incarnation: incarnation,
+                generation: fixture.generation, bearer: "synthetic-recovered-bearer")
+            let currentAttempt = try XCTUnwrap(fixture.environment.transport.waitForBackgroundRequest(
+                after: oldStart + 1, key: key))
+            let currentParts = try XCTUnwrap(ParsedPushTaskDescription(currentAttempt.record.task.taskDescription))
+            let currentConfirmationId = try XCTUnwrap(confirmationId(in: stateSnapshot(fixture.store)))
+            XCTAssertTrue(oldParts.version == "v3" && oldParts.confirmationId != nil)
+            XCTAssertTrue(currentParts.version == "v3" && currentParts.confirmationId != nil)
+            XCTAssertTrue(currentParts.confirmationId == currentConfirmationId)
+            XCTAssertTrue(oldParts.confirmationId != currentParts.confirmationId)
+
+            let scheduledAfterConfirmation = fixture.environment.transport.backgroundCount
+            let required = RequiredCounter(fixture.store, drain: drain)
+            let requiredBaseline = required.count
+            if staleFirst {
+                fixture.store.testDeliverBackground(
+                    description: oldDescription, request: oldAttempt.record.request,
+                    responseURL: oldAttempt.record.request.url, status: 403, body: nil)
+                drain(fixture.store)
+                XCTAssertEqual(required.count, requiredBaseline)
+                XCTAssertTrue(try installationItemIsConfirmed(
+                    fixture.environment.credentials, account: fixture.account))
+                XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+                XCTAssertEqual(fixture.environment.transport.backgroundCount, scheduledAfterConfirmation)
+            }
+
+            fixture.store.testDeliverBackground(
+                description: currentAttempt.record.task.taskDescription, request: currentAttempt.record.request,
+                responseURL: currentAttempt.record.request.url, status: 403, body: nil)
+            drain(fixture.store)
+            let afterCurrentRefusal = required.count
+            XCTAssertGreaterThan(afterCurrentRefusal, requiredBaseline)
+            XCTAssertFalse(try installationItemIsConfirmed(
+                fixture.environment.credentials, account: fixture.account))
+            XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+
+            if !staleFirst {
+                fixture.store.testDeliverBackground(
+                    description: oldDescription, request: oldAttempt.record.request,
+                    responseURL: oldAttempt.record.request.url, status: 403, body: nil)
+                drain(fixture.store)
+                XCTAssertEqual(required.count, afterCurrentRefusal)
+                XCTAssertEqual(fixture.environment.transport.backgroundCount, scheduledAfterConfirmation)
+                XCTAssertFalse(try installationItemIsConfirmed(
+                    fixture.environment.credentials, account: fixture.account))
+                XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+            }
+        }
+    }
+
+    func testOlderForegroundAndBackgroundConfirmationRefusalsDoNotAddFollowUps() throws {
+        for channel in RemoveChannel.allCases {
+            let fixture = try openRegisterFixture(suffix: "old-confirmation-\(channel)")
+            _ = try registerAndConfirm(
+                store: fixture.store, environment: fixture.environment, incarnation: fixture.incarnation,
+                generation: fixture.generation, bearer: "synthetic-bearer")
+            try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+            drain(fixture.store)
+            let key = try removeKey(in: stateSnapshot(fixture.store), origin: currentOrigin)
+            let oldAttempt = try sendRemove(fixture, channel: channel)
+            let oldBackgroundCount = fixture.environment.transport.backgroundCount
+
+            let incarnation = try openLogin(
+                store: fixture.store, bootId: fixture.bootId, commitSeq: 3,
+                userId: "user-old-confirmation", familyId: "family-old-confirmation")
+            _ = try registerAndConfirm(
+                store: fixture.store, environment: fixture.environment, incarnation: incarnation,
+                generation: fixture.generation, bearer: "synthetic-recovered-bearer")
+            let currentAttempt = try XCTUnwrap(fixture.environment.transport.waitForBackgroundRequest(
+                after: oldBackgroundCount, key: key))
+            let currentParts = try XCTUnwrap(ParsedPushTaskDescription(currentAttempt.record.task.taskDescription))
+            let stateConfirmation = try XCTUnwrap(confirmationId(in: stateSnapshot(fixture.store)))
+            XCTAssertTrue(currentParts.confirmationId == stateConfirmation)
+
+            let scheduledBeforeStaleResponse = fixture.environment.transport.backgroundCount
+            let required = RequiredCounter(fixture.store, drain: drain)
+            let baseline = required.count
+            oldAttempt.answer(403, nil)
+
+            XCTAssertEqual(required.count, baseline)
+            XCTAssertTrue(try installationItemIsConfirmed(
+                fixture.environment.credentials, account: fixture.account))
+            XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+            XCTAssertEqual(fixture.environment.transport.backgroundCount, scheduledBeforeStaleResponse)
+            fixture.store.testDeliverBackground(
+                description: currentAttempt.record.task.taskDescription, request: currentAttempt.record.request,
+                responseURL: currentAttempt.record.request.url, status: 200,
+                body: try answer(outcome: "applied", incarnation: fixture.incarnation))
+            drain(fixture.store)
+            XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 0)
+            XCTAssertEqual(fixture.environment.transport.backgroundCount, scheduledBeforeStaleResponse)
+        }
+    }
+
+    func testOlderConfirmation403AfterRelaunchDoesNotDuplicateTheConfirmedFollowUp() throws {
+        let fixture = try openRegisterFixture(suffix: "confirmation-relaunch")
+        _ = try registerAndConfirm(
+            store: fixture.store, environment: fixture.environment, incarnation: fixture.incarnation,
+            generation: fixture.generation, bearer: "synthetic-bearer")
+        try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+        drain(fixture.store)
+        let key = try removeKey(in: stateSnapshot(fixture.store), origin: currentOrigin)
+        let oldStart = fixture.environment.transport.backgroundCount
+        fixture.store.testFlush(edge: false, viaBackground: true)
+        drain(fixture.store)
+        let oldAttempt = try XCTUnwrap(fixture.environment.transport.waitForBackgroundRequest(
+            after: oldStart, key: key))
+        let oldParts = try XCTUnwrap(ParsedPushTaskDescription(oldAttempt.record.task.taskDescription))
+        let oldConfirmationId = try XCTUnwrap(confirmationId(in: stateSnapshot(fixture.store)))
+        XCTAssertTrue(oldParts.confirmationId == oldConfirmationId)
+
+        let incarnation = try openLogin(
+            store: fixture.store, bootId: fixture.bootId, commitSeq: 3,
+            userId: "user-relaunched", familyId: "family-relaunched")
+        _ = try registerAndConfirm(
+            store: fixture.store, environment: fixture.environment, incarnation: incarnation,
+            generation: fixture.generation, bearer: "synthetic-recovered-bearer")
+        let currentAttempt = try XCTUnwrap(fixture.environment.transport.waitForBackgroundRequest(
+            after: oldStart + 1, key: key))
+        let currentParts = try XCTUnwrap(ParsedPushTaskDescription(currentAttempt.record.task.taskDescription))
+        let currentConfirmationId = try XCTUnwrap(confirmationId(in: stateSnapshot(fixture.store)))
+        XCTAssertTrue(oldParts.version == "v3" && oldParts.confirmationId != nil)
+        XCTAssertTrue(currentParts.version == "v3" && currentParts.confirmationId != nil)
+        XCTAssertTrue(currentParts.confirmationId == currentConfirmationId)
+        XCTAssertTrue(oldParts.confirmationId != currentParts.confirmationId)
+
+        let restarted = fixture.environment.makeStore()
+        _ = try boot(restarted, origin: currentOrigin)
+        drain(restarted)
+        let scheduledBeforeStaleResponse = fixture.environment.transport.backgroundCount
+        let required = RequiredCounter(restarted, drain: drain)
+        let requiredBaseline = required.count
+        restarted.testDeliverBackground(
+            description: currentAttempt.record.task.taskDescription, request: currentAttempt.record.request,
+            responseURL: currentAttempt.record.request.url, status: 403, body: nil)
+        drain(restarted)
+        let afterCurrentRefusal = required.count
+        XCTAssertGreaterThan(afterCurrentRefusal, requiredBaseline)
+        XCTAssertFalse(try installationItemIsConfirmed(
+            fixture.environment.credentials, account: fixture.account))
+
+        restarted.testDeliverBackground(
+            description: oldAttempt.record.task.taskDescription, request: oldAttempt.record.request,
+            responseURL: oldAttempt.record.request.url, status: 403, body: nil)
+        drain(restarted)
+
+        XCTAssertEqual(required.count, afterCurrentRefusal)
+        XCTAssertFalse(try installationItemIsConfirmed(
+            fixture.environment.credentials, account: fixture.account))
+        XCTAssertEqual(removeCount(in: try stateSnapshot(restarted)), 1)
+        XCTAssertEqual(fixture.environment.transport.backgroundCount, scheduledBeforeStaleResponse)
+    }
+
+    func testOlderConfirmationSuccessStillSettlesAfterReconfirmation() throws {
+        let fixture = try openRegisterFixture(suffix: "confirmation-success")
+        _ = try registerAndConfirm(
+            store: fixture.store, environment: fixture.environment, incarnation: fixture.incarnation,
+            generation: fixture.generation, bearer: "synthetic-bearer")
+        try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+        drain(fixture.store)
+        let key = try removeKey(in: stateSnapshot(fixture.store), origin: currentOrigin)
+        let oldStart = fixture.environment.transport.backgroundCount
+        fixture.store.testFlush(edge: false, viaBackground: true)
+        drain(fixture.store)
+        let oldAttempt = try XCTUnwrap(fixture.environment.transport.waitForBackgroundRequest(
+            after: oldStart, key: key))
+
+        let incarnation = try openLogin(
+            store: fixture.store, bootId: fixture.bootId, commitSeq: 3,
+            userId: "user-success", familyId: "family-success")
+        _ = try registerAndConfirm(
+            store: fixture.store, environment: fixture.environment, incarnation: incarnation,
+            generation: fixture.generation, bearer: "synthetic-recovered-bearer")
+        let scheduledAfterConfirmation = fixture.environment.transport.backgroundCount
+
+        fixture.store.testDeliverBackground(
+            description: oldAttempt.record.task.taskDescription, request: oldAttempt.record.request,
+            responseURL: oldAttempt.record.request.url,
+            status: 200,
+            body: try answer(outcome: "applied", incarnation: fixture.incarnation))
+        drain(fixture.store)
+
+        XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 0)
+        XCTAssertEqual(fixture.environment.transport.backgroundCount, scheduledAfterConfirmation)
+    }
+
+    func testLegacyV2CandidateRefusalBeforeOrAcrossConfirmationKeepsTheRow() throws {
+        for confirmBeforeRefusal in [false, true] {
+            let (fixture, candidate) = try closeWithUnansweredCandidate("legacy-v2-\(confirmBeforeRefusal)")
+            let key = try removeKey(in: stateSnapshot(fixture.store), origin: currentOrigin)
+            let oldStart = fixture.environment.transport.backgroundCount
+            fixture.store.testFlush(edge: false, viaBackground: true)
+            drain(fixture.store)
+            let oldAttempt = try XCTUnwrap(fixture.environment.transport.waitForBackgroundRequest(
+                after: oldStart, key: key))
+            let oldDescription = try XCTUnwrap(oldAttempt.record.task.taskDescription)
+            let oldParts = try XCTUnwrap(ParsedPushTaskDescription(oldDescription))
+            XCTAssertTrue(oldParts.version == "v2" && oldParts.confirmationId == nil)
+            let stateBeforeConfirmation = try stateSnapshot(fixture.store)
+            XCTAssertTrue(confirmationId(in: stateBeforeConfirmation) == nil)
+
+            if confirmBeforeRefusal {
+                let incarnation = try openLogin(
+                    store: fixture.store, bootId: fixture.bootId, commitSeq: 3,
+                    userId: "user-legacy-v2", familyId: "family-legacy-v2")
+                _ = try registerAndConfirm(
+                    store: fixture.store, environment: fixture.environment, incarnation: incarnation,
+                    generation: fixture.generation, bearer: "synthetic-bearer")
+            }
+            let restarted = fixture.environment.makeStore()
+            _ = try boot(restarted, origin: currentOrigin)
+            let scheduledBeforeOldResponse = fixture.environment.transport.backgroundCount
+            let required = RequiredCounter(restarted, drain: drain)
+            restarted.testDeliverBackground(
+                description: oldDescription, request: oldAttempt.record.request,
+                responseURL: oldAttempt.record.request.url, status: 403, body: nil)
+            drain(restarted)
+
+            XCTAssertEqual(removeCount(in: try stateSnapshot(restarted)), 1)
+            if confirmBeforeRefusal {
+                XCTAssertEqual(required.count, 0)
+                XCTAssertTrue(try installationItemIsConfirmed(
+                    fixture.environment.credentials, account: fixture.account))
+                XCTAssertEqual(fixture.environment.transport.backgroundCount, scheduledBeforeOldResponse)
+            } else {
+                try assertItemUnconfirmed(fixture, hash: candidate)
+                XCTAssertEqual(fixture.environment.transport.backgroundKeys(after: scheduledBeforeOldResponse), [key])
+            }
+        }
+    }
+
+    func testRelaunchedStoreRecoversOnValidV2RefusalAndTreatsMalformedV3AsUnidentified() throws {
+        let (fixture, hash) = try closeWithUnansweredCandidate("legacy-confirmed")
+        // An upgraded installation can have a confirmed item but no confirmation ID in State.
+        let item = try XCTUnwrap(try fixture.environment.credentials.readInstallation(account: fixture.account))
+        try fixture.environment.credentials.updateInstallation(
+            account: fixture.account, value: Data([1]) + Data(item.dropFirst()))
+        let key = try removeKey(in: stateSnapshot(fixture.store), origin: currentOrigin)
+        let start = fixture.environment.transport.backgroundCount
+        fixture.store.testFlush(edge: false, viaBackground: true)
+        drain(fixture.store)
+        let upload = try XCTUnwrap(fixture.environment.transport.waitForBackgroundRequest(after: start, key: key))
+        let description = try XCTUnwrap(upload.record.task.taskDescription)
+        XCTAssertTrue(description.hasPrefix("v2|"))
+        let restarted = fixture.environment.makeStore()
+        _ = try boot(restarted, origin: currentOrigin)
+        XCTAssertTrue(confirmationId(in: try stateSnapshot(restarted)) == nil)
+        let required = RequiredCounter(restarted, drain: drain)
+        let request = upload.record.request
+        let invalid = "v3|" + String(description.dropFirst(3)) + "|not-a-uuid"
+        restarted.testDeliverBackground(
+            description: invalid, request: request, responseURL: request.url, status: 403, body: nil)
+        drain(restarted)
+        XCTAssertEqual(required.count, 1)
+        XCTAssertTrue(try installationItemIsConfirmed(fixture.environment.credentials, account: fixture.account))
+        restarted.testDeliverBackground(
+            description: description, request: request, responseURL: request.url, status: 403, body: nil)
+        drain(restarted)
+        XCTAssertEqual(required.count, 2)
+        try assertItemUnconfirmed(fixture, hash: hash)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(restarted)), 1)
+    }
+
+    func testTransientRemoveSettlementReadRetriesHandoffForForegroundAndBackgroundCopies() throws {
+        for channel in RemoveChannel.allCases {
+            let fixture = try openRegisterFixture(suffix: "settlement-read-\(channel)")
+            _ = try registerAndConfirm(
+                store: fixture.store, environment: fixture.environment, incarnation: fixture.incarnation,
+                generation: fixture.generation, bearer: "synthetic-bearer")
+            try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+            drain(fixture.store)
+            let key = try removeKey(in: stateSnapshot(fixture.store), origin: currentOrigin)
+            let sent = try sendRemove(fixture, channel: channel)
+            let backgroundStart = fixture.environment.transport.backgroundCount
+            fixture.environment.credentials.failingReads = 2
+
+            sent.answer(503, nil)
+
+            // The transport signals creation before the store sets the marker and resumes the task.
+            let retry = try XCTUnwrap(fixture.environment.transport.waitForBackgroundCount(backgroundStart + 1))
+            drain(fixture.store)
+            XCTAssertTrue(retry.task.resumed)
+            XCTAssertEqual(fixture.environment.transport.backgroundKeys(after: backgroundStart), [key])
+            XCTAssertEqual(
+                try XCTUnwrap(removeAttempts(in: stateSnapshot(fixture.store))),
+                channel == .background ? 2 : 1)
+            XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+            XCTAssertTrue(try installationItemIsConfirmed(
+                fixture.environment.credentials, account: fixture.account))
+        }
+    }
+
+    func testTransientRemoveSettlementWithAReadableChangedItemStaysParked() throws {
+        for channel in RemoveChannel.allCases {
+            let (fixture, candidate) = try closeWithUnansweredCandidate("changed-settlement-\(channel)")
+            let sent = try sendRemove(fixture, channel: channel)
+            let backgroundStart = fixture.environment.transport.backgroundCount
+            let replacement = Data([0]) + Data(repeating: channel == .foreground ? 42 : 43, count: 32)
+            try fixture.environment.credentials.updateInstallation(account: fixture.account, value: replacement)
+
+            sent.answer(503, nil)
+
+            let state = try stateSnapshot(fixture.store)
+            XCTAssertEqual(removeCount(in: state), 1)
+            XCTAssertEqual(try XCTUnwrap(removeAttempts(in: state)), channel == .background ? 1 : 0)
+            XCTAssertEqual(fixture.environment.transport.backgroundCount, backgroundStart)
+            let readableHash = sha256Hex(Data(try XCTUnwrap(
+                try fixture.environment.credentials.readInstallation(account: fixture.account)).dropFirst()))
+            XCTAssertTrue(readableHash == sha256Hex(Data(replacement.dropFirst())))
+            XCTAssertTrue(sha256Hex(Data(replacement.dropFirst())) != candidate)
+        }
+    }
+
+    func testFailedSettlementReadWithAChangedItemParksBothChannelsUntilTheSameItemReturns() throws {
+        for failingReads in [1, 2] {
+            for channel in RemoveChannel.allCases {
+                let (fixture, candidate) = try closeWithUnansweredCandidate(
+                    "failed-changed-settlement-\(failingReads)-\(channel)")
+                let original = try XCTUnwrap(
+                    try fixture.environment.credentials.readInstallation(account: fixture.account))
+                let sent = try sendRemove(fixture, channel: channel)
+                let backgroundStart = fixture.environment.transport.backgroundCount
+                let foregroundStart = fixture.environment.transport.foregroundCount
+                let required = RequiredCounter(fixture.store, drain: drain)
+                let demanded = expectation(description: "changed candidate requests registration")
+                fixture.store.setRegistrationRequired { demanded.fulfill() }
+                drain(fixture.store)
+                let replacement = Data([0]) + Data(repeating: channel == .foreground ? 52 : 53, count: 32)
+                try fixture.environment.credentials.updateInstallation(account: fixture.account, value: replacement)
+                fixture.environment.credentials.failingReads = failingReads
+
+                sent.answer(503, nil)
+                wait(for: [demanded], timeout: 3)
+
+                required.install(on: fixture.store, drain: drain)
+                let held = try stateSnapshot(fixture.store)
+                XCTAssertEqual(removeCount(in: held), 1)
+                XCTAssertEqual(
+                    try XCTUnwrap(removeAttempts(in: held)), channel == .background ? 1 : 0)
+                XCTAssertEqual(fixture.environment.transport.backgroundCount, backgroundStart)
+                XCTAssertEqual(fixture.environment.transport.foregroundCount, foregroundStart)
+                let readableReplacement = try XCTUnwrap(
+                    try fixture.environment.credentials.readInstallation(account: fixture.account))
+                XCTAssertTrue(sha256Hex(Data(readableReplacement.dropFirst())) ==
+                              sha256Hex(Data(replacement.dropFirst())))
+                XCTAssertTrue(sha256Hex(Data(readableReplacement.dropFirst())) != candidate)
+
+                try fixture.environment.credentials.updateInstallation(account: fixture.account, value: original)
+                let retry = try sendRemove(fixture, channel: channel)
+                XCTAssertTrue(retry.request.url?.absoluteString ==
+                              "\(currentOrigin)/api/v3/user/push-tokens/remove")
+                XCTAssertNil(retry.request.value(forHTTPHeaderField: "Authorization"))
+                let header = try XCTUnwrap(retry.request.value(forHTTPHeaderField: "x-push-installation-secret"))
+                XCTAssertTrue(try secretHeaderHash(header) == candidate)
+                XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+            }
         }
     }
 
@@ -937,6 +1323,85 @@ final class PushBindingStoreTests: XCTestCase {
             generation: fixture.generation, bearer: "synthetic-bearer")
         XCTAssertEqual(try registrationSecretHash(request), candidate)
         XCTAssertTrue(try installationItemIsConfirmed(fixture.environment.credentials, account: fixture.account))
+    }
+
+    private func reopenWithPendingRemoval(_ suffix: String) throws -> RegisterFixture {
+        let (closed, _) = try closeWithUnansweredCandidate(suffix)
+        let incarnation = try openLogin(
+            store: closed.store, bootId: closed.bootId, commitSeq: 3,
+            userId: "next-user", familyId: "next-family")
+        return RegisterFixture(
+            environment: closed.environment, store: closed.store, incarnation: incarnation,
+            generation: closed.generation, account: closed.account, bootId: closed.bootId)
+    }
+
+    func testFailedConfirmationStateSaveDoesNotConfirmOrFlushAndNextRegisterRecovers() throws {
+        let fixture = try reopenWithPendingRemoval("confirmation-save-failure")
+        let key = try removeKey(in: stateSnapshot(fixture.store), origin: currentOrigin)
+        let held = try holdRegister(fixture)
+        let foregroundBeforeAck = fixture.environment.transport.foregroundCount
+        let backgroundBeforeAck = fixture.environment.transport.backgroundCount
+        let required = RequiredCounter(fixture.store, drain: drain)
+        let requiredBaseline = required.count
+        fixture.environment.state.failNextSave()
+
+        try settle(held, fixture, body: answer(
+            outcome: "applied", incarnation: fixture.incarnation, secretHash: held.secretHash,
+            prefRevision: registrationPrefRevision(held.request),
+            bindingRevision: registrationBindingRevision(held.request)))
+
+        guard case .failure? = held.outcome.result else {
+            return XCTFail("a failed confirmation state save must fail the register")
+        }
+        try assertItemUnconfirmed(fixture, hash: held.secretHash)
+        XCTAssertTrue(confirmationId(in: try stateSnapshot(fixture.store)) == nil)
+        XCTAssertEqual(required.count, requiredBaseline)
+        XCTAssertEqual(fixture.environment.transport.foregroundCount, foregroundBeforeAck)
+        XCTAssertEqual(fixture.environment.transport.backgroundCount, backgroundBeforeAck)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+
+        _ = try registerAndConfirm(
+            store: fixture.store, environment: fixture.environment, incarnation: fixture.incarnation,
+            generation: fixture.generation, bearer: "synthetic-retry-bearer")
+        XCTAssertTrue(try installationItemIsConfirmed(
+            fixture.environment.credentials, account: fixture.account))
+        XCTAssertEqual(fixture.environment.transport.foregroundCount, foregroundBeforeAck + 1)
+        XCTAssertEqual(fixture.environment.transport.backgroundKeys(after: backgroundBeforeAck), [key])
+    }
+
+    func testFailedConfirmationItemUpdateDoesNotReportOrFlushAndNextRegisterRecovers() throws {
+        let fixture = try reopenWithPendingRemoval("confirmation-item-failure")
+        let key = try removeKey(in: stateSnapshot(fixture.store), origin: currentOrigin)
+        let held = try holdRegister(fixture)
+        let foregroundBeforeAck = fixture.environment.transport.foregroundCount
+        let backgroundBeforeAck = fixture.environment.transport.backgroundCount
+        let required = RequiredCounter(fixture.store, drain: drain)
+        let requiredBaseline = required.count
+        fixture.environment.credentials.failingUpdateAccounts = [fixture.account]
+
+        try settle(held, fixture, body: answer(
+            outcome: "applied", incarnation: fixture.incarnation, secretHash: held.secretHash,
+            prefRevision: registrationPrefRevision(held.request),
+            bindingRevision: registrationBindingRevision(held.request)))
+
+        guard case .failure? = held.outcome.result else {
+            return XCTFail("a failed confirmation item update must fail the register")
+        }
+        try assertItemUnconfirmed(fixture, hash: held.secretHash)
+        XCTAssertTrue((try stateSnapshot(fixture.store))["confirmationId"] is String)
+        XCTAssertEqual(required.count, requiredBaseline)
+        XCTAssertEqual(fixture.environment.transport.foregroundCount, foregroundBeforeAck)
+        XCTAssertEqual(fixture.environment.transport.backgroundCount, backgroundBeforeAck)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+
+        fixture.environment.credentials.failingUpdateAccounts = []
+        _ = try registerAndConfirm(
+            store: fixture.store, environment: fixture.environment, incarnation: fixture.incarnation,
+            generation: fixture.generation, bearer: "synthetic-retry-bearer")
+        XCTAssertTrue(try installationItemIsConfirmed(
+            fixture.environment.credentials, account: fixture.account))
+        XCTAssertEqual(fixture.environment.transport.foregroundCount, foregroundBeforeAck + 1)
+        XCTAssertEqual(fixture.environment.transport.backgroundKeys(after: backgroundBeforeAck), [key])
     }
 
     func testMissingInstallationItemIsCreatedForTheRegister() throws {
@@ -1506,12 +1971,17 @@ final class PushBindingStoreTests: XCTestCase {
         private let lock = NSLock()
         private var value = 0
 
-        init(_ store: PushBindingStore) {
-            store.registrationRequired = { [self] in
+        init(_ store: PushBindingStore, drain: (PushBindingStore) -> Void) {
+            install(on: store, drain: drain)
+        }
+
+        func install(on store: PushBindingStore, drain: (PushBindingStore) -> Void) {
+            store.setRegistrationRequired { [self] in
                 lock.lock()
                 value += 1
                 lock.unlock()
             }
+            drain(store)
         }
 
         var count: Int {
@@ -1791,6 +2261,11 @@ final class PushBindingStoreTests: XCTestCase {
         return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
+    private func confirmationId(in state: [String: Any]) -> UUID? {
+        guard let value = state["confirmationId"] as? String else { return nil }
+        return UUID(uuidString: value)
+    }
+
     private func activeUser(in state: [String: Any]) -> String? {
         (state["active"] as? [String: Any])?["userId"] as? String
     }
@@ -1867,15 +2342,11 @@ final class PushBindingStoreTests: XCTestCase {
     }
 
     private func taskAttemptMarker(_ description: String?) -> String? {
-        guard let description else { return nil }
-        let parts = description.split(separator: "|", omittingEmptySubsequences: false)
-        return parts.count == 4 ? String(parts[2]) : nil
+        ParsedPushTaskDescription(description)?.marker
     }
 
     private func taskDescription(_ description: String?, replacingMarker marker: String) -> String? {
-        guard let description else { return nil }
-        var parts = description.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 4 else { return nil }
+        guard let description, var parts = ParsedPushTaskDescription.parts(description) else { return nil }
         parts[2] = marker
         return parts.joined(separator: "|")
     }
@@ -1884,6 +2355,34 @@ final class PushBindingStoreTests: XCTestCase {
         let completion = expectation(description: "push binding queue drained")
         store.testDrain { completion.fulfill() }
         wait(for: [completion], timeout: 3)
+    }
+}
+
+private struct ParsedPushTaskDescription {
+    let version: String
+    let marker: String
+    let confirmationId: UUID?
+
+    init?(_ description: String?) {
+        guard let description,
+              let parts = Self.parts(description) else { return nil }
+        version = parts[0]
+        marker = parts[2]
+        confirmationId = parts.count == 5 ? UUID(uuidString: parts[4]) : nil
+    }
+
+    static func parts(_ description: String) -> [String]? {
+        let parts = description.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        if parts.count == 4, parts[0] == "v2",
+           (parts[1].hasPrefix("remove:") || parts[1].hasPrefix("prefs:")),
+           !parts[2].isEmpty, UUID(uuidString: parts[3]) != nil {
+            return parts
+        }
+        if parts.count == 5, parts[0] == "v3", parts[1].hasPrefix("remove:"), !parts[2].isEmpty,
+           UUID(uuidString: parts[3]) != nil, UUID(uuidString: parts[4]) != nil {
+            return parts
+        }
+        return nil
     }
 }
 
@@ -1929,6 +2428,7 @@ private final class MutablePushBindingOrigin {
 private final class MemoryPushBindingState: PushBindingStateBacking {
     private let lock = NSLock()
     private var stored: Data?
+    private var failingSaves = 0
 
     func load() throws -> Data? {
         lock.lock()
@@ -1939,7 +2439,17 @@ private final class MemoryPushBindingState: PushBindingStateBacking {
     func saveAtomically(_ data: Data) throws {
         lock.lock()
         defer { lock.unlock() }
+        if failingSaves > 0 {
+            failingSaves -= 1
+            throw NSError(domain: "test-state-save", code: 1)
+        }
         stored = data
+    }
+
+    func failNextSave() {
+        lock.lock()
+        defer { lock.unlock() }
+        failingSaves += 1
     }
 
     func replaceJournaledRemoveSignature(with signature: String) throws {
@@ -2056,6 +2566,7 @@ private final class MemoryPushBindingCredentials: PushBindingCredentials {
     /// Accounts whose reads or adds fail like a Keychain status error.
     var failingReadAccounts: Set<String> = []
     var failingAddAccounts: Set<String> = []
+    var failingUpdateAccounts: Set<String> = []
     private(set) var addedAccounts: [String] = []
     private(set) var updatedAccounts: [String] = []
 
@@ -2088,6 +2599,9 @@ private final class MemoryPushBindingCredentials: PushBindingCredentials {
     func updateInstallation(account: String, value: Data) throws {
         lock.lock()
         defer { lock.unlock() }
+        if failingUpdateAccounts.contains(account) {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed))
+        }
         guard installations[account] != nil else {
             throw NSError(domain: "test-installation-item", code: 1)
         }
@@ -2237,9 +2751,9 @@ private final class ControlledPushBindingTransport: PushBindingTransport {
     }
 
     private static func requestKey(_ description: String?) -> String? {
-        guard let description else { return nil }
-        let parts = description.split(separator: "|", omittingEmptySubsequences: false)
-        return parts.count == 4 ? String(parts[1]) : nil
+        guard let description,
+              let parts = ParsedPushTaskDescription.parts(description) else { return nil }
+        return parts[1]
     }
 
     /// A request sent before the caller looked, that no answer has settled yet.

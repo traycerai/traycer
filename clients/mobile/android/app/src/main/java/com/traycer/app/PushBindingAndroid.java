@@ -383,15 +383,14 @@ final class PushBindingAndroid {
                 SecretKey key;
                 if (installation) {
                     key = (SecretKey) keyStore.getKey(alias, null);
-                    // Null also when Keystore could not be asked (API 26-30
-                    // reads a failed call as no key), so the key is gone only
-                    // if this same Keystore then still reads the signing key,
-                    // which boot makes before any register can create an item,
-                    // and after that still reads no key here.
+                    // On API 26–30 a failed lookup can return null. A readable
+                    // signing key between two null item reads rules out some
+                    // outages, but two item-specific failures can still cause
+                    // replacement of an intact item.
                     if (key == null) {
                         if (!reads(keyStore, control)) throw new PushBindingStore.BindingException("the sealing key is unavailable");
                         key = (SecretKey) keyStore.getKey(alias, null);
-                        if (key == null) throw new PushBindingStore.UnusableSecretException("the installation key is gone");
+                        if (key == null) throw new PushBindingStore.UnusableSecretException("the installation key could not be read after a successful control read");
                     }
                 } else {
                     // A missing alias may also mean Keystore is unavailable.
