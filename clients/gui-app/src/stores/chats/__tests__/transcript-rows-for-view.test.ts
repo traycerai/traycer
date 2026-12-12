@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
 import { buildRowSkeleton } from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
@@ -203,6 +204,24 @@ describe("the bots view's list leaves out the rows it hides", () => {
     expect(plan(atEnd.shown)).toEqual(["row:0"]);
   });
 
+  it("keeps the placeholder of a new bot's unloaded greeting instruction, beside the agent message it leaves out", () => {
+    const greeting = agentRecord(botGreetingMessageId("chat-1"), 2);
+    const { shown } = botsView({
+      window: windowOf({
+        rowCount: 3,
+        spans: [span(0, ["p-0"])],
+        skeleton: [entryOf(P0), entryOf(greeting), entryOf(AGENT_2)],
+        skeletonComplete: true,
+        invalidated: false,
+      }),
+      all: [personModel("p-0")],
+    });
+
+    // The greeting row is not drawn once loaded, but the greeting turn after
+    // it is read through it, so it loads like main; the agent's message goes.
+    expect(plan(shown)).toEqual(["row:0", "hole:1"]);
+  });
+
   it("keeps the placeholder of an unloaded bot turn, between drawn rows and at the end", () => {
     const { full, shown } = botsView({
       window: windowOf({
@@ -313,6 +332,13 @@ describe("courierHidesUnloadedRow agrees with the projection of the same record"
     expect(courierHidesUnloadedRow(entryOf(record))).toBe(
       projectedAway(rendered),
     );
+  });
+
+  it("does not hide a new bot's greeting instruction, though Traycer sent it", () => {
+    const greeting = entryOf(agentRecord(botGreetingMessageId("chat-1"), 1));
+
+    expect(greeting.sentByAgent).toBe(true);
+    expect(courierHidesUnloadedRow(greeting)).toBe(false);
   });
 
   it("does not hide a person's reaction to a send, which is drawn once loaded", () => {
