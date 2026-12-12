@@ -135,10 +135,14 @@ export function SkillsRailAdd(props: RailBodyProps): ReactNode {
   return <RailHeaderAdd label={ADD_SKILL_LABEL} onClick={askToAddSkill} />;
 }
 
-/** A zero is not a count while the task's records have not answered. */
+/**
+ * No count until the task's records have answered: before then the list is
+ * still loading, and a teammate's bots, which come from elsewhere, would
+ * make a part of the list read as all of it.
+ */
 function RailHeaderCount(props: { readonly count: number }): ReactNode {
   const loaded = useEpicSnapshotLoaded();
-  if (props.count === 0 && !loaded) return null;
+  if (!loaded) return null;
   return (
     <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
       {String(props.count)}
