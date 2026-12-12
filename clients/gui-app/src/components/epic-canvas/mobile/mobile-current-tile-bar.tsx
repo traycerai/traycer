@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { ContentMinimapButton } from "@/components/minimap/content-minimap-button";
 import { MobileFrontTabInHeader } from "@/components/epic-canvas/mobile/mobile-front-tab-header";
+import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
+import { tileChatId } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import {
   MobileTileLabel,
   type MobileTileLabelParts,
@@ -144,12 +146,28 @@ function MobileCurrentTileBarBody(
   const { icon } = label;
   const titleClassName =
     "min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground";
+  const chatId = tileChatId(tile);
 
   return (
     <div
       data-mobile-shell-touch-scope=""
       className="shrink-0 border-b border-canvas-border/70 bg-canvas"
     >
+      {/* The `bar` form under the desktop chrome has no phone header to draw
+          the task's drawer, which the edge swipe and a comment tap open, so
+          the bar draws it. */}
+      {onSwitch === null ? (
+        <MobileTaskPanelDrawer
+          epicId={epicId}
+          tabId={tabId}
+          frontInstanceId={tile.instanceId}
+          frontChat={
+            chatId === null
+              ? null
+              : { chatId, hostId: tile.hostId, instanceId: tile.instanceId }
+          }
+        />
+      ) : null}
       <div
         data-testid={
           onSwitch === null

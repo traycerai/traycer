@@ -31,7 +31,7 @@ async function openView(
   await page.goto(
     `${fixture("task-panel-tabs")}?drawer=${drawer ? "1" : "0"}&view=${view}`,
   );
-  await expect(page.getByTestId("task-panel-tab-bots")).toBeVisible();
+  await expect(page.getByTestId("mobile-switcher-tab-bots")).toBeVisible();
   await nextFrames(page, 4);
 }
 

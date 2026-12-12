@@ -12,7 +12,8 @@ import {
 declare global {
   interface Window {
     __taskPanelProbe?: {
-      readonly showView: (view: string) => void;
+      readonly showPanel: (panelId: string) => void;
+      readonly reverseRail: () => void;
       readonly closeCount: () => number;
       readonly reopenDrawer: () => void;
       readonly openedTiles: () => ReadonlyArray<string>;

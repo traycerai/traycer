@@ -4160,9 +4160,8 @@ describe("<SideTabStrip />", () => {
       fireEvent.click(panelToggle());
 
       expect(useMobileTaskPanelStore.getState().openTabId).toBe("e-alpha");
-      expect(useTaskPanelStore.getState().viewByTabId["e-alpha"]).toBe("bots");
       expect(useLeftPanelStore.getState().activePanelIdByTabId["e-alpha"]).toBe(
-        "artifacts",
+        "bots",
       );
     });
   });
@@ -4187,7 +4186,9 @@ describe("<SideTabStrip />", () => {
       fireEvent.click(screen.getByTestId("task-row-panel-toggle"));
 
       expect(useMobileTaskPanelStore.getState().openTabId).toBe("e-alpha");
-      expect(useTaskPanelStore.getState().viewByTabId["e-alpha"]).toBe("bots");
+      expect(useLeftPanelStore.getState().activePanelIdByTabId["e-alpha"]).toBe(
+        "bots",
+      );
     });
   });
 

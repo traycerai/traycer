@@ -437,7 +437,9 @@ describe("showTaskPanel", () => {
 
     showTaskPanel(TASK_ID, "skills", null);
 
-    expect(useTaskPanelStore.getState().viewByTabId[tabId]).toBe("skills");
+    expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(
+      "skills",
+    );
     expect(useLeftPanelStore.getState().isMainCollapsed(tabId)).toBe(false);
     expect(useMobileTaskPanelStore.getState().openTabId).toBe(tabId);
   });

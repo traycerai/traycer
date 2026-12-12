@@ -10,7 +10,11 @@ import {
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { SwitcherCategoryTabs } from "@/components/epic-canvas/mobile/switcher-category-tabs";
-import { switcherCategories } from "@/components/epic-canvas/mobile/switcher-categories";
+import {
+  listedInSheet,
+  shownCategory,
+  switcherCategories,
+} from "@/components/epic-canvas/mobile/switcher-categories";
 import {
   useLayoutRail,
   usePanelVisibilityOverrides,
@@ -107,16 +111,18 @@ function isEmbedOriginatedTileRef(ref: EpicCanvasTileRef): boolean {
  */
 export function TileSwitcherList(props: TileSwitcherListProps) {
   const { epicId, tabId, onClose } = props;
-  // Every panel is reachable (a chip or under More), so the rail-shared
-  // selection is always one the list can show.
-  const activeCategory = useActiveLeftPanelId(tabId);
+  // The rail-shared selection can be a panel this list has no tab for (Bots,
+  // Threads and Skills live in the phone's drawer): the list then shows its
+  // first, and leaves the selection for the drawer to show again.
+  const chosenCategory = useActiveLeftPanelId(tabId);
   const setActivePanelId = useLeftPanelStore((s) => s.setActivePanelId);
   const rail = useLayoutRail();
   const visibilityOverrides = usePanelVisibilityOverrides();
   const categories = useMemo(
-    () => switcherCategories(rail, visibilityOverrides),
+    () => switcherCategories(rail, visibilityOverrides, listedInSheet),
     [rail, visibilityOverrides],
   );
+  const activeCategory = shownCategory(categories, chosenCategory);
 
   const handleCategoryChange = useCallback(
     (value: string) => {
@@ -140,8 +146,8 @@ export function TileSwitcherList(props: TileSwitcherListProps) {
   // row opens close via their own `onClose`.
   //
   // The tiles this list chooses for: a slot's own sheet or pane watches that
-  // slot, and the phone's sheet (no target) watches both, since an open from
-  // the first tile's body lands beside it.
+  // slot, and a list with no target watches both, since an open from the
+  // first tile's body lands beside it.
   const reading = useMobileTileReading(tabId);
   const target = use(MobileTileOpenTargetContext)?.slot ?? null;
   const primaryTile =
@@ -171,7 +177,7 @@ export function TileSwitcherList(props: TileSwitcherListProps) {
 
   return (
     <Tabs
-      value={activeCategory}
+      value={activeCategory ?? ""}
       onValueChange={handleCategoryChange}
       className="min-h-0 flex-1 gap-0"
     >

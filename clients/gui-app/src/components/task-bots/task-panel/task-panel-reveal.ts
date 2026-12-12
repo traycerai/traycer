@@ -20,6 +20,7 @@ import {
   requestSidebarNodeReveal,
 } from "@/stores/epics/sidebar-node-reveal-store";
 import {
+  drawerPanelForTaskPanelView,
   railPanelForTaskPanelView,
   useTaskPanelStore,
   type TaskPanelView,
@@ -146,7 +147,9 @@ function revealInDrawer(
   nodeId: string,
 ): void {
   requestSidebarNodeReveal(tabId, nodeId);
-  useTaskPanelStore.getState().showView(tabId, view);
+  useLeftPanelStore
+    .getState()
+    .setActivePanelId(tabId, drawerPanelForTaskPanelView(view));
   useLeftPanelStore.getState().setMainCollapsed(tabId, false);
 }
 

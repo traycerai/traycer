@@ -8,10 +8,8 @@ import {
   epicTabRightActionsKey,
   useMobileHeaderStore,
 } from "@/stores/layout/mobile-header-store";
-import {
-  useIsMobileSwitcherMounted,
-  useMobileSwitcherStore,
-} from "@/stores/epics/mobile-switcher-store";
+import { useIsMobileSwitcherMounted } from "@/stores/epics/mobile-switcher-store";
+import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import {
   useRegisteredEpicLocalHome,
   useRegisteredEpicPermissionRole,
@@ -47,24 +45,23 @@ import {
 
 /**
  * Fills the mobile-header right-actions slot on the epic route with the tab
- * switcher trigger. Tapping it opens the switcher sheet, which the epic tile
- * view mounts - the two halves talk through `useMobileSwitcherStore` because
- * this trigger renders from the app provider stack, OUTSIDE the epic session
- * tree.
+ * switcher trigger. Tapping it opens the task's drawer, which the epic tile
+ * view mounts - the two halves talk through stores because this trigger
+ * renders from the app provider stack, OUTSIDE the epic session tree.
  *
- * Disabled until a sheet is actually mounted for this tab. The header slot is
- * bound for the whole epic PANE, but the sheet only mounts from the canvas
+ * Disabled until a drawer is actually mounted for this tab. The header slot is
+ * bound for the whole epic PANE, but the drawer only mounts from the canvas
  * branches that have a session and a loaded snapshot - so while the epic is
  * still loading (header titled, body a skeleton), and on the fetch-error and
  * repoint-failure branches, this control is on screen with nothing listening.
  * It used to accept the tap anyway and write the open flag into the store,
- * which read as a dead button and then popped the sheet open unasked once the
+ * which read as a dead button and then popped the list open unasked once the
  * canvas mounted and picked the stale flag up. Natively `disabled`, not
  * `aria-disabled`: the tap must not reach `setOpen` at all, and the base button
  * variant already carries the muted `disabled:opacity-50` treatment.
  *
  * Ungated by permission: switching tabs reads, it does not mutate, so a viewer
- * gets the same trigger. The create actions inside the sheet carry their own
+ * gets the same trigger. The create actions inside the drawer carry their own
  * editor gate.
  *
  * Drawn only in the `bar` form: in the `pane` form each tile's own header
@@ -72,7 +69,7 @@ import {
  */
 export function EpicMobileSwitcherTrigger(props: { readonly tabId: string }) {
   const { tabId } = props;
-  const setOpen = useMobileSwitcherStore((state) => state.setOpen);
+  const setOpen = useMobileTaskPanelStore((state) => state.setOpen);
   const mounted = useIsMobileSwitcherMounted(tabId);
   const form = useMobileTileListForm(tabId);
   if (form !== "bar") return null;

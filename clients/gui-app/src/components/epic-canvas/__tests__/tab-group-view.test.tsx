@@ -142,7 +142,6 @@ import {
   EpicSessionContext,
   __getOpenEpicRegistryForTests,
 } from "@/lib/registries/epic-session-registry";
-import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import {
   chatProjection,
   coolAllEpics,
@@ -3630,7 +3629,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     ).toBe("file-tree");
   });
 
-  it("reveals a workspace file in the task panel's Files while the rail's File Tree is off", () => {
+  it("reveals a workspace file by opening the column while the rail's File Tree is off", () => {
     const tabs = [SPEC, WORKSPACE_FILE_TAB];
     seedCanvas(tabs, SPEC.instanceId);
     useEpicLeftPanelStore.getState().setMainCollapsed(VIEW_TAB_ID, true);
@@ -3647,7 +3646,10 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       useFileTreeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID]
         ?.filePath,
     ).toBe("src/lib/a.ts");
-    expect(useTaskPanelStore.getState().viewByTabId[VIEW_TAB_ID]).toBe("files");
+    // A File Tree the layout switched off is never made the active panel.
+    expect(
+      useEpicLeftPanelStore.getState().activePanelIdByTabId[VIEW_TAB_ID],
+    ).not.toBe("file-tree");
     expect(useEpicLeftPanelStore.getState().isMainCollapsed(VIEW_TAB_ID)).toBe(
       false,
     );
@@ -3753,7 +3755,9 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
     ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: false });
-    expect(useTaskPanelStore.getState().viewByTabId[VIEW_TAB_ID]).toBe("bots");
+    expect(
+      useEpicLeftPanelStore.getState().activePanelIdByTabId[VIEW_TAB_ID],
+    ).toBe("bots");
   });
 
   function renderTabMenu(

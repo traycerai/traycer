@@ -271,13 +271,13 @@ describe("revealChatInTaskPanel on the phone's drawer", () => {
     viewport.mobile = true;
   });
 
-  it("shows the Agents view, opens the panel, and asks it to reveal the agent's row", () => {
-    useTaskPanelStore.getState().showView(TAB, "bots");
+  it("shows the Chats panel, opens the panel, and asks it to reveal the agent's row", () => {
+    useLeftPanelStore.getState().setActivePanelId(TAB, "bots");
     useLeftPanelStore.getState().setMainCollapsed(TAB, true);
 
     revealChatInTaskPanel(handleOf(), TAB, "agent-1");
 
-    expect(useTaskPanelStore.getState().viewByTabId[TAB]).toBe("agents");
+    expect(activePanel()).toBe("chats");
     expect(useLeftPanelStore.getState().mainCollapsedByTabId[TAB]).toBe(false);
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
@@ -285,22 +285,22 @@ describe("revealChatInTaskPanel on the phone's drawer", () => {
   });
 
   it("moves nothing for an archived agent, which has no row", () => {
-    useTaskPanelStore.getState().showView(TAB, "bots");
+    useLeftPanelStore.getState().setActivePanelId(TAB, "bots");
 
     revealChatInTaskPanel(handleOf(), TAB, "agent-archived");
 
-    expect(useTaskPanelStore.getState().viewByTabId[TAB]).toBe("bots");
+    expect(activePanel()).toBe("bots");
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB],
     ).toBeUndefined();
   });
 
   it("still shows Bots for a bot", () => {
-    useTaskPanelStore.getState().showView(TAB, "agents");
+    useLeftPanelStore.getState().setActivePanelId(TAB, "chats");
 
     revealChatInTaskPanel(handleOf(), TAB, "bot-1");
 
-    expect(useTaskPanelStore.getState().viewByTabId[TAB]).toBe("bots");
+    expect(activePanel()).toBe("bots");
   });
 });
 
@@ -333,13 +333,13 @@ describe("revealSkillInTaskPanel", () => {
     ).toBeUndefined();
   });
 
-  it("shows the Skills view in the phone's drawer", () => {
+  it("shows the Skills panel in the phone's drawer", () => {
     viewport.mobile = true;
 
     expect(revealSkillInTaskPanel(handleOf(), TAB, SKILL_ARTIFACT_ID)).toBe(
       true,
     );
 
-    expect(useTaskPanelStore.getState().viewByTabId[TAB]).toBe("skills");
+    expect(activePanel()).toBe("skills");
   });
 });

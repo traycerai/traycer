@@ -74,7 +74,7 @@ const UNSENT_HISTORY: ReadonlyArray<ChatMessage> = [
   },
 ];
 
-function renderItem(): void {
+function renderItem(separatorBefore: boolean): void {
   warmEpic(EPIC_ID, [
     chatProjection(BOT_ID, { chatKind: "bot", hostId: HOST_ID }),
     chatProjection(THREAD_ID, {
@@ -98,6 +98,7 @@ function renderItem(): void {
     <DetailedViewMenuItem
       chat={{ chatId: THREAD_ID, hostId: HOST_ID, instanceId: "thread-tile" }}
       onSwitched={null}
+      separatorBefore={separatorBefore}
     />,
     {
       wrapper: Menu,
@@ -119,15 +120,27 @@ describe("the task menu's Detailed view for a thread started on its own", () => 
     const summary = courierThreadSummary(UNSENT_HISTORY, new Set(), true);
     expect(summary).toEqual({ count: 0, newest: null, hasHistory: true });
 
-    renderItem();
+    renderItem(false);
     publish(UNSENT_HISTORY);
     expect(
       screen.queryByRole("menuitem", { name: "Detailed view" }),
     ).not.toBeNull();
   });
 
+  it("heads the item with exactly one separator where the menu asks, and draws none for a thread that is offered nothing", () => {
+    renderItem(true);
+    publish([]);
+    expect(screen.queryAllByRole("separator")).toHaveLength(0);
+
+    publish(UNSENT_HISTORY);
+
+    const item = screen.getByRole("menuitem", { name: "Detailed view" });
+    expect(screen.getAllByRole("separator")).toHaveLength(1);
+    expect(item.previousElementSibling?.getAttribute("role")).toBe("separator");
+  });
+
   it("is not offered for a thread with nothing in it yet", () => {
-    renderItem();
+    renderItem(false);
     publish([]);
     expect(
       screen.queryByRole("menuitem", { name: "Detailed view" }),
@@ -136,7 +149,7 @@ describe("the task menu's Detailed view for a thread started on its own", () => 
 
   it("keeps the way out for a thread with nothing in it that is in Detailed view", () => {
     setCourierDetailedView(THREAD_ID, true);
-    renderItem();
+    renderItem(false);
     publish([]);
     expect(
       screen.queryByRole("menuitem", { name: "Leave detailed view" }),
@@ -144,7 +157,7 @@ describe("the task menu's Detailed view for a thread started on its own", () => 
   });
 
   it("is offered for a thread with a send to the person", () => {
-    renderItem();
+    renderItem(false);
     publish([
       { ...makeMessage(0, "user"), content: "Check it." },
       {
@@ -218,6 +231,7 @@ describe("the task menu's Detailed view for an old bot chat", () => {
                 instanceId: "old-bot-tile",
               }}
               onSwitched={null}
+              separatorBefore={false}
             />
           </DropdownMenuContent>
         </DropdownMenu>
@@ -320,6 +334,7 @@ describe("the task menu's Detailed view for a new bot", () => {
                 instanceId: "new-bot-tile",
               }}
               onSwitched={null}
+              separatorBefore={false}
             />
           </DropdownMenuContent>
         </DropdownMenu>

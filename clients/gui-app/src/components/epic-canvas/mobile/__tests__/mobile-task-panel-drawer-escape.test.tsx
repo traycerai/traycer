@@ -6,10 +6,12 @@ import {
   render,
   renderHook,
   screen,
+  within,
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { MobileTaskPanelDrawer } from "@/components/epic-canvas/mobile/mobile-task-panel-drawer";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
@@ -21,6 +23,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
+  EpicSessionPresentationContext,
+  type EpicSessionPresentation,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
@@ -117,7 +121,11 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
       <TooltipProvider>
         <EpicSessionContext.Provider value={handle}>
           <EpicViewTabContext.Provider value={tabId}>
-            {props.children}
+            <SnapshotLoadingProvider
+              value={{ snapshotLoaded: true, snapshotFetchError: null }}
+            >
+              {props.children}
+            </SnapshotLoadingProvider>
           </EpicViewTabContext.Provider>
         </EpicSessionContext.Provider>
       </TooltipProvider>
@@ -248,12 +256,10 @@ describe("the phone's task drawer menu for the chat behind it", () => {
   async function expectMenuWithoutDetailedView(): Promise<void> {
     const user = userEvent.setup();
     await user.click(await screen.findByTestId("task-panel-more"));
-    const files = await screen.findByRole("menuitem", { name: /Files/ });
+    const menu = await screen.findByRole("menu");
     expect(
       screen.queryByRole("menuitem", { name: /detailed view/i }),
     ).toBeNull();
-    const menu = files.closest('[role="menu"]');
-    if (menu === null) throw new Error("the menu is not open");
     const children = Array.from(menu.children);
     const isSeparator = (el: Element): boolean =>
       el.getAttribute("role") === "separator";
@@ -263,10 +269,17 @@ describe("the phone's task drawer menu for the chat behind it", () => {
       if (index > 0)
         expect(isSeparator(el) && isSeparator(children[index - 1])).toBe(false);
     });
-    expect(children[children.indexOf(files) - 1].getAttribute("role")).toBe(
-      "separator",
-    );
   }
+
+  it("leaves Files, Comments and Sharing out of the menu: they are tabs of the panel's row", async () => {
+    renderOpenDrawer(null);
+    await userEvent.setup().click(await screen.findByTestId("task-panel-more"));
+    const menu = await screen.findByRole("menu");
+
+    for (const name of ["Files", "Comments", "Sharing"]) {
+      expect(within(menu).queryByRole("menuitem", { name })).toBeNull();
+    }
+  });
 
   it("offers no Detailed view, and no stray separator, for a worker chat in front", async () => {
     renderOpenDrawer({
@@ -287,5 +300,48 @@ describe("the phone's task drawer menu for the chat behind it", () => {
       instanceId: "drawer-escape-tile",
     });
     await expectMenuWithoutDetailedView();
+  });
+});
+
+describe("the phone's task drawer while its task reconnects", () => {
+  function renderDrawerDuring(presentation: EpicSessionPresentation): void {
+    useMobileTaskPanelStore.getState().setOpen(tabId, true);
+    render(
+      <EpicSessionPresentationContext.Provider value={presentation}>
+        <MobileTaskPanelDrawer
+          epicId={EPIC_ID}
+          tabId={tabId}
+          frontInstanceId={null}
+          frontChat={null}
+        />
+      </EpicSessionPresentationContext.Provider>,
+      { wrapper: Providers },
+    );
+  }
+
+  const SESSION_HOSTS = {
+    targetHostId: null,
+    originalHostId: null,
+    retry: () => undefined,
+    openOnOriginalHost: () => undefined,
+  };
+
+  it.each(["establishing", "failed"] as const)(
+    "takes no input while the task is %s",
+    (kind) => {
+      renderDrawerDuring({ kind, ...SESSION_HOSTS });
+
+      expect(
+        screen.getByTestId("mobile-task-panel-drawer").hasAttribute("inert"),
+      ).toBe(true);
+    },
+  );
+
+  it("takes input once the task is ready", () => {
+    renderDrawerDuring({ kind: "ready", ...SESSION_HOSTS });
+
+    expect(
+      screen.getByTestId("mobile-task-panel-drawer").hasAttribute("inert"),
+    ).toBe(false);
   });
 });

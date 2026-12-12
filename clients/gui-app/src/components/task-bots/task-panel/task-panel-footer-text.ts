@@ -31,12 +31,11 @@ function footerText(
       return myThreads
         ? "Threads you follow."
         : "Every thread in this task, followed or not.";
-    case "open":
-      return "Terminals, browsers and simulators in this task.";
     case "bots":
     case "agents":
     case "artifacts":
     case "changes":
+    case "open":
     case "files":
     case "comments":
     case "sharing":
