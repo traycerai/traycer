@@ -512,11 +512,10 @@ export class BrowserFieldObserver {
       const refused = await result("target-changed");
       if (
         !nativeInputMayHaveBeenSent &&
-        refused.sample !== null &&
         current() &&
         operation.kind === "edit" &&
-        operation.composing &&
-        operation.text !== ""
+        (refused.sample !== null ||
+          (cancelling && !this.hasEnabledSubscriber()))
       )
         return { ...refused, compositionNotSent: true };
       return refused;
@@ -535,7 +534,9 @@ export class BrowserFieldObserver {
       return snapshot;
     }
     if (cancelling) {
-      if (!(await matches())) return result("target-changed");
+      const matched = await matches();
+      if (matched === false) return refusedBeforeInput();
+      if (matched === null) return result("target-changed");
       nativeInputMayHaveBeenSent = true;
       await this.session.sendCommand(
         "Input.imeSetComposition",

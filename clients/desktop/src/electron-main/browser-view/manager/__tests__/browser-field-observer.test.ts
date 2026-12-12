@@ -1699,6 +1699,38 @@ describe("BrowserFieldObserver", () => {
       h.webContents.debugger.responses.set("Runtime.evaluate:matches(", {
         result: { value: false },
       });
+      const inputsBeforeRefusedCancellation =
+        h.webContents.debugger.commands.filter((command) =>
+          command.method.startsWith("Input."),
+        ).length;
+      await expect(
+        h.session.dispatch(ROOT_TARGET, {
+          kind: "cdpApplyTextEdit",
+          operation: {
+            kind: "edit",
+            documentToken: "document-1",
+            targetToken: "expired-target",
+            deleteBefore: 0,
+            deleteAfter: 0,
+            replaceComposing: true,
+            text: "",
+            composing: true,
+          },
+        }),
+      ).resolves.toEqual({
+        kind: "cdpApplyTextEdit",
+        ok: true,
+        outcome: "target-changed",
+        sample: null,
+        compositionNotSent: true,
+      });
+      expect(
+        h.webContents.debugger.commands.filter((command) =>
+          command.method.startsWith("Input."),
+        ),
+      ).toHaveLength(inputsBeforeRefusedCancellation);
+
+      h.observer.navigationStarted();
       await expect(
         h.session.dispatch(ROOT_TARGET, {
           kind: "cdpApplyTextEdit",
@@ -1726,11 +1758,54 @@ describe("BrowserFieldObserver", () => {
   });
 
   it.each([
-    ["prepareEdit refusal", "prepare"],
-    ["stale target", "matches"],
+    [
+      "prepareEdit refusal",
+      "prepare",
+      composingEdit("target-1", "private composing text"),
+      { ...sample, sampleSeq: 1 },
+    ],
+    [
+      "stale target",
+      "matches",
+      composingEdit("stale-target", "private composing text"),
+      { ...sample, sampleSeq: 1 },
+    ],
+    [
+      "non-composing commit with an active prior mark",
+      "prepare",
+      {
+        kind: "edit",
+        documentToken: "document-1",
+        targetToken: "target-1",
+        deleteBefore: 0,
+        deleteAfter: 0,
+        replaceComposing: true,
+        text: "commit text",
+        composing: false,
+      },
+      {
+        ...sample,
+        sampleSeq: 1,
+        text: "prior marked value",
+        composingStart: 0,
+        composingEnd: 12,
+      },
+    ],
+    [
+      "empty cancellation with an active prior mark",
+      "matches",
+      composingEdit("target-1", ""),
+      {
+        ...sample,
+        sampleSeq: 1,
+        text: "prior marked value",
+        composingStart: 0,
+        composingEnd: 12,
+      },
+    ],
   ] as const)(
-    "reports a composing edit was not sent after a valid pre-input %s refusal",
-    async (_label, refusal) => {
+    "reports an edit's input was not sent after a valid pre-input %s refusal",
+    async (_label, refusal, operation, postRefusalSample) => {
       const h = setup(63);
       const reader = subscribe(h.observer);
       try {
@@ -1748,7 +1823,6 @@ describe("BrowserFieldObserver", () => {
             result: { value: false },
           });
         }
-        const postRefusalSample = { ...sample, sampleSeq: 1 };
         h.webContents.debugger.responses.set(
           `Runtime.evaluate:${BROWSER_FIELD_READER_READ}`,
           { result: { value: postRefusalSample } },
@@ -1758,10 +1832,7 @@ describe("BrowserFieldObserver", () => {
         await expect(
           h.session.dispatch(ROOT_TARGET, {
             kind: "cdpApplyTextEdit",
-            operation: composingEdit(
-              refusal === "matches" ? "stale-target" : "target-1",
-              "private composing text",
-            ),
+            operation,
           }),
         ).resolves.toEqual({
           kind: "cdpApplyTextEdit",
@@ -1792,7 +1863,7 @@ describe("BrowserFieldObserver", () => {
     ["malformed matches result", "malformed-matches"],
     ["failed matches RPC", "failed-matches"],
     ["missing refusal snapshot", "missing-snapshot"],
-    ["composition cancellation", "cancellation"],
+    ["invalid context", "invalid-context"],
   ] as const)(
     "does not claim composition was unsent after a %s",
     async (_label, scenario) => {
@@ -1852,13 +1923,10 @@ describe("BrowserFieldObserver", () => {
             { result: { value: sample } },
           );
         }
-        const operation =
-          scenario === "cancellation"
-            ? composingEdit("target-1", "")
-            : composingEdit("target-1", "private composing text");
+        if (scenario === "invalid-context") h.observer.navigationStarted();
         const result = await h.session.dispatch(ROOT_TARGET, {
           kind: "cdpApplyTextEdit",
-          operation,
+          operation: composingEdit("target-1", "private composing text"),
         });
         if (
           scenario === "missing-snapshot" ||
@@ -1872,6 +1940,13 @@ describe("BrowserFieldObserver", () => {
               kind: "cdp_error",
               message: "The field edit could not be applied.",
             },
+          });
+        } else if (scenario === "invalid-context") {
+          expect(result).toMatchObject({
+            kind: "cdpApplyTextEdit",
+            ok: true,
+            outcome: "target-changed",
+            sample: null,
           });
         } else {
           expect(result).toMatchObject({

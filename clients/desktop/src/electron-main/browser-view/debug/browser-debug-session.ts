@@ -360,9 +360,7 @@ export class BrowserDebugSession {
           sample,
           ...(outcome.outcome === "target-changed" &&
           outcome.compositionNotSent === true &&
-          command.operation.kind === "edit" &&
-          command.operation.composing &&
-          command.operation.text !== ""
+          command.operation.kind === "edit"
             ? { compositionNotSent: true as const }
             : {}),
         };
