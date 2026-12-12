@@ -463,15 +463,13 @@ export function useChatComposerSubmit(
     },
     [draftAddress, editorRef, pickerStore, taskId],
   );
-  // A side chat whose create is still out: its question stays in the box
-  // until the host answers, and a second submit of it would ask twice.
-  const sideChatPending = useRef(false);
   const submitSideChat = useCallback(
     (
       submit: (input: ChatComposerSideChatInput) => boolean | Promise<boolean>,
       input: ChatComposerSideChatInput,
     ): void => {
-      if (sideChatPending.current) return;
+      // While a create is out the question stays in the box; a second submit
+      // of it is refused by `submit` itself, which outlives this composer.
       const accepted = submit(input);
       // A desktop draft is held by its delivery, which retires it once the
       // side chat is made and returns it when the create fails.
@@ -483,9 +481,7 @@ export function useChatComposerSubmit(
       // Cleared only while the draft is still the question that was asked: an
       // edit made while the create was out is newer, and stays.
       const askedRevision = readComposerDraftSnapshot(draftAddress).revision;
-      sideChatPending.current = true;
       void accepted.then((created) => {
-        sideChatPending.current = false;
         if (!created) return;
         if (readComposerDraftSnapshot(draftAddress).revision !== askedRevision)
           return;

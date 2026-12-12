@@ -5389,6 +5389,10 @@ function useChatTileSessionViewModel(
   // someone else's chat can still fork it (the fork dialog allows exactly
   // that), and the side chat is the viewer's own.
   const sideChatCancelsRef = useRef(new Set<CancelFn>());
+  // A side chat whose create is still out. Its question stays in the box until
+  // the host answers, so a second submit would ask it twice. Held here, not
+  // in the composer: ending a queue edit remounts the composer.
+  const sideChatOutRef = useRef(false);
   useEffect(() => {
     const cancels = sideChatCancelsRef.current;
     return () => {
@@ -5398,7 +5402,7 @@ function useChatTileSessionViewModel(
   }, []);
   const startSideChatFromComposer = useCallback(
     (input: ChatComposerSideChatInput): boolean | Promise<boolean> => {
-      if (profile === null) return false;
+      if (profile === null || sideChatOutRef.current) return false;
       const side = sideConversationOf(currentEpicId, node.id, activeHostId);
       if (side.kind === "refused") {
         toast.error(side.message);
@@ -5495,7 +5499,11 @@ function useChatTileSessionViewModel(
         dispatchUi({ type: "endQueueEdit" });
       }
       // The composer keeps the question until the side chat is made.
-      return started.created;
+      sideChatOutRef.current = true;
+      return started.created.then((created) => {
+        sideChatOutRef.current = false;
+        return created;
+      });
     },
     [
       activeHostId,
