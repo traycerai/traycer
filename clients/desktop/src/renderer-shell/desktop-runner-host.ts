@@ -1,4 +1,8 @@
 import { type SandboxSetupBuildCalls } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import {
+  applyHostPqKeySignal,
+  type HostPqKeySignal,
+} from "@traycer-clients/shared/host-client/host-key-pin";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
@@ -756,6 +760,10 @@ export interface DesktopPlatformBridge {
     onMismatch(handler: (entry: HostKeyPinMismatch) => void): {
       dispose: () => void;
     };
+    onPqSignal(handler: (entry: HostPqKeySignal) => void): {
+      dispose: () => void;
+    };
+    snapshotPqSignals(): Promise<readonly HostPqKeySignal[]>;
   };
   display: {
     list(): Promise<DisplayTopology>;
@@ -984,9 +992,6 @@ export class DesktopRunnerHost implements IRunnerHost {
   // False for a launch booted in the `none` lifecycle mode: main runs no
   // local-host lanes, so nothing may wait on, provision or manage one.
   readonly hasLocalHost: boolean;
-  // Every build reaches the control plane: main sends a staging build's calls
-  // through IAP with its proxy token (`iap-proxy-token.ts`).
-  readonly sandboxControlUnavailableReason: string | null = null;
   // The renderer's own clipboard takes images, and where a MIME type defeats
   // it the main-process nativeImage bridge picks the write up.
   readonly canCopyImages: boolean = true;
@@ -1060,6 +1065,11 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.globalShortcuts = options.bridge.globalShortcuts;
     this.support = options.bridge.support;
     this.platform = options.bridge.platform;
+    this.bridgeSubscriptions.push(
+      this.platform.hostKeyPin.onPqSignal((signal) => {
+        applyHostPqKeySignal(signal);
+      }),
+    );
     const badgeApp = options.bridge.platform.app;
     this.appIconBadge = {
       countSource: "bell",

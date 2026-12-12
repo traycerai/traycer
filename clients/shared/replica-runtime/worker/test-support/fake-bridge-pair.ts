@@ -87,8 +87,11 @@ export interface FakeBridgePair {
    * primitive whose whole value is being a dumb pipe.
    */
   setDelivery(next: FakeBridgeDelivery): void;
-  /** Holds the next matching frame from main to worker without queuing other frames. */
-  holdNextMainFrame(matches: (message: unknown) => boolean): () => void;
+  /**
+   * Holds the next matching frame from main to worker and every main frame
+   * after it, in order, as a slow worker would; the answer delivers them.
+   */
+  holdMainFramesFrom(matches: (message: unknown) => boolean): () => void;
 }
 
 export type FakeBridgeDelivery = "sync" | "queued";
@@ -107,8 +110,8 @@ export function createFakeBridgePair(
   // `setDelivery`. Read at each delivery rather than captured, so a flip
   // applies to every frame after it and to none before.
   let deliveryMode: FakeBridgeDelivery = delivery;
-  let heldMainMatch: ((message: unknown) => boolean) | null = null;
-  let releaseHeldMainFrame: (() => void) | null = null;
+  let fifoMainMatch: ((message: unknown) => boolean) | null = null;
+  let fifoMainFrames: Array<() => void> | null = null;
 
   const mainListeners = new Set<(message: unknown) => void>();
   const workerListeners = new Set<(message: unknown) => void>();
@@ -139,9 +142,13 @@ export function createFakeBridgePair(
           // mutate the collection being walked.
           for (const listener of [...peers]) listener(delivered);
         };
-        if (record === fromMain && heldMainMatch?.(delivered) === true) {
-          heldMainMatch = null;
-          releaseHeldMainFrame = deliver;
+        if (record === fromMain && fifoMainFrames !== null) {
+          fifoMainFrames.push(deliver);
+          return;
+        }
+        if (record === fromMain && fifoMainMatch?.(delivered) === true) {
+          fifoMainMatch = null;
+          fifoMainFrames = [deliver];
           return;
         }
         if (deliveryMode === "sync") {
@@ -220,16 +227,19 @@ export function createFakeBridgePair(
     setDelivery(next): void {
       deliveryMode = next;
     },
-    holdNextMainFrame(matches): () => void {
-      if (heldMainMatch !== null || releaseHeldMainFrame !== null) {
-        throw new Error("fake bridge pair already has a held main frame");
+    holdMainFramesFrom(matches): () => void {
+      if (fifoMainMatch !== null || fifoMainFrames !== null) {
+        throw new Error("fake bridge pair already holds main frames");
       }
-      heldMainMatch = matches;
+      fifoMainMatch = matches;
       return () => {
-        heldMainMatch = null;
-        const release = releaseHeldMainFrame;
-        releaseHeldMainFrame = null;
-        release?.();
+        fifoMainMatch = null;
+        const frames = fifoMainFrames ?? [];
+        fifoMainFrames = null;
+        for (const deliver of frames) {
+          if (deliveryMode === "sync") deliver();
+          else queue.push(deliver);
+        }
       };
     },
     sever(): void {

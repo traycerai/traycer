@@ -62,6 +62,16 @@ const EDIT_TOOL_NAMES = new Set([
 
 const RUN_TOOL_NAMES = new Set(["bash", "shell", "run_command", "command"]);
 
+/**
+ * A tool's name as a person reads it: without its `mcp__<server>__`,
+ * `<server>/` or `<server>.` prefix.
+ */
+export function bareToolName(toolName: string): string {
+  const mcp = toolName.replace(/^mcp__.+?__/, "");
+  if (mcp !== toolName) return mcp;
+  return toolName.replace(/^[^/.\s]+[/.]/, "");
+}
+
 export function normalizedToolName(toolName: string): string {
   return toolName.toLowerCase().replace(/[\s.-]+/g, "_");
 }
@@ -95,7 +105,7 @@ export function toolCallActivityLabel(
   toolName: string,
   inputSummary: string | null,
 ): string {
-  const detail = activityLabelLine(inputSummary ?? toolName);
+  const detail = activityLabelLine(inputSummary ?? bareToolName(toolName));
   const kind = activityToolKind(toolName);
   switch (kind) {
     case "read":

@@ -154,7 +154,6 @@ describe("RecordsCanvasLayoutStore", () => {
       [{ boardPath: "a.html", x: 50, y: 60 }],
       [{ noteId: "n1", x: 15, y: 25 }],
     );
-    store.moveBoardOrder("b.html", "a.html");
     store.addNote("n2", {
       type: "sticky",
       x: 1,
@@ -193,11 +192,6 @@ describe("RecordsCanvasLayoutStore", () => {
         hasBinaryPayload: false,
         boards: [{ boardPath: "a.html", x: 50, y: 60 }],
         notes: [{ noteId: "n1", x: 15, y: 25 }],
-      },
-      {
-        kind: "reorderBoards",
-        hasBinaryPayload: false,
-        orderedBoardPaths: ["b.html", "a.html"],
       },
       {
         kind: "addNote",

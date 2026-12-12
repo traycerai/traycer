@@ -1,5 +1,11 @@
 import { useState, type ReactNode } from "react";
-import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import {
+  SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT,
+  SANDBOX_REFUSAL_CODE_PROVIDER_FAILED,
+  type SandboxCreateAccepted,
+  type SandboxSummary,
+} from "@traycer/protocol/host/sandbox-control";
+import { isSandboxTerminalState } from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxDestroyDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -9,7 +15,10 @@ import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
-import { useSandboxCreate } from "@/hooks/sandboxes/use-sandbox-create-mutation";
+import {
+  SandboxCreateError,
+  useSandboxCreate,
+} from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
 import { useSandboxDestroy } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
 import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
@@ -19,7 +28,6 @@ import {
 } from "@/lib/sandboxes/sandbox-row-lines";
 import { sandboxVerbPendingLine } from "@/lib/sandboxes/sandbox-strings";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
-import { createErrorNeedsFreshKey } from "@/lib/sandboxes/staged-sandbox-run";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { openSandboxDetails } from "@/stores/sandboxes/sandbox-details-store";
 import { useSandboxFailedRowRetryStore } from "@/stores/sandboxes/sandbox-failed-row-retry-store";
@@ -32,20 +40,27 @@ function failedRowRetryScope(
 }
 
 /**
- * Sends a claimed Retry and always releases the claim. The key is cleared
- * after an accepted create or an answer proving nothing was created.
+ * Sends a claimed Retry and releases the claim when its answer arrives.
  */
 async function sendClaimedRetry(
-  send: () => Promise<unknown>,
+  send: () => Promise<SandboxCreateAccepted>,
   accountAndRow: string | null,
   requestKey: string,
 ): Promise<void> {
   let clearKey = false;
   try {
-    await send();
-    clearKey = true;
+    const accepted = await send();
+    clearKey = isSandboxTerminalState(accepted.sandbox.state);
   } catch (error: unknown) {
-    clearKey = error instanceof Error && createErrorNeedsFreshKey(error);
+    const failure = error instanceof SandboxCreateError ? error.failure : null;
+    clearKey =
+      failure?.kind === "refused" &&
+      ((failure.status === 402 &&
+        failure.code === SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT) ||
+        (failure.status === 502 &&
+          failure.code === SANDBOX_REFUSAL_CODE_PROVIDER_FAILED &&
+          "createdSandbox" in failure &&
+          failure.createdSandbox !== undefined));
   } finally {
     useSandboxFailedRowRetryStore
       .getState()

@@ -85,15 +85,19 @@ export function doctorTriviallyGreenIssueCodesForVantage(
  * signature check would ever get to weigh in on.
  */
 const httpAssetUrlSchema = lazySchema(() =>
-  z
-    .string()
-    .refine(
-      (value) =>
-        URL.canParse(value) &&
-        (new URL(value).protocol === "https:" ||
-          new URL(value).protocol === "http:"),
-      { message: "must be an http(s) URL" },
-    ),
+  z.string().refine(
+    // `new URL` rather than `URL.canParse`, which is above the phone's
+    // WebView floor (`clients/mobile/platform-floor.json`).
+    (value) => {
+      try {
+        const { protocol } = new URL(value);
+        return protocol === "https:" || protocol === "http:";
+      } catch {
+        return false;
+      }
+    },
+    { message: "must be an http(s) URL" },
+  ),
 );
 
 /**

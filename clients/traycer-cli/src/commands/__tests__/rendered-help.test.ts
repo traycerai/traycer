@@ -1570,6 +1570,7 @@ describe("rendered root/parent/leaf --help (CLI command audit regression suite)"
         // proof instead of contending. Machine-minted, single-use,
         // clock-bounded - never something a person types.
         "traycer host start --adoption-nonce",
+        "traycer host start --launcher-retry",
         "traycer host apply --attempt-adoption",
         "traycer host ensure --attempt-adoption",
         "traycer host install --attempt-adoption",

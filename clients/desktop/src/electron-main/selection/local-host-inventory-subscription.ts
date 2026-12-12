@@ -177,6 +177,7 @@ export interface LocalHostInventorySubscriptionDeps {
      */
     readonly openedAtGeneration: number;
   }) => void;
+  readonly onLegacySnapshot: (openedAtGeneration: number) => void;
   /**
    * Whether the push is currently covering the personal rows. `false` is made
    * whenever this module is not certain of the opposite. A diagnostic: the
@@ -275,6 +276,13 @@ export function startLocalHostInventorySubscription(
           // time one arrived, until the next poll restored them. Such a
           // snapshot covers nothing here: it is not forwarded, and the poll
           // keeps reading the whole registry.
+          if (!snapshot.includesPqKeys) {
+            snapshotCoversSubscription = false;
+            setPushActive(false);
+            if (speaksForTheSubscription())
+              deps.onLegacySnapshot(generationAtOpen);
+            return;
+          }
           if (!snapshot.includesSandboxRows) {
             snapshotCoversSubscription = false;
             setPushActive(false);

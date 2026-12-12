@@ -44,6 +44,7 @@ import {
 } from "@/lib/composer/landing-image-budget";
 import { getImageBytes } from "@/lib/composer/landing-image-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { resetCloudDraftReadAdmissionForTests } from "@/lib/drafts/cloud-draft-read-admission";
 import {
   recordCloudDraftImageSources,
   readCloudDraftImageBytes,
@@ -94,6 +95,9 @@ function rootLandingImages(...hashes: string[]): void {
 
 /** The caller's own wait, mirrored from `cloud-draft-image-recovery.ts`. */
 const CALLER_READ_TIMEOUT_MS = 10_000;
+
+/** The transfer's own cap, mirrored from `cloud-draft-image-recovery.ts`. */
+const TRANSFER_CAP_MS = 60_000;
 
 /**
  * The account every fixture identity below belongs to. The signed-in fixture
@@ -205,6 +209,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   resetCloudDraftImageRecoveryForTests();
+  resetCloudDraftReadAdmissionForTests();
   // A stalled write-back never reaches its `finally`, so its reservation
   // would otherwise outlive the case.
   resetLandingImageBudgetReservationsForTesting();
@@ -332,6 +337,44 @@ describe("cloud-draft-image-recovery - transfer lifetime (F2)", () => {
     gate.resolve();
     await flushRealTimers(10);
 
+    expect(await getImageBytes(hash)).toEqual(bytes);
+  });
+
+  it("stores a fifth image after four payload reads that never answer reach the transfer cap", async () => {
+    const wedged = await Promise.all(
+      Array.from({ length: 4 }, async () => {
+        const image = uniqueBytes(4);
+        return { hash: await sha256HexOf(image) };
+      }),
+    );
+    const bytes = uniqueBytes(4);
+    const hash = await sha256HexOf(bytes);
+    rootLandingImages(...wedged.map((image) => image.hash), hash);
+    const { client } = recordingClient((_method, params) => {
+      const { ref } = params as { ref: { sha256: string } };
+      if (ref.sha256 !== hash) return new Promise<never>(() => {});
+      return Promise.resolve({
+        outcome: {
+          status: "ok" as const,
+          bytesBase64: toBase64(bytes),
+          byteLength: bytes.byteLength,
+        },
+      });
+    });
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const transfer = recoverCloudDraftImages({
+      identity: IDENTITY,
+      hostId: "host-a",
+      client,
+      hashes: [...wedged.map((image) => image.hash), hash],
+    });
+    // The four wedged reads have to be on the wire before the cap can
+    // abandon them. The fifth stays behind those four slots until then.
+    await flushFakeTimers(5);
+    await vi.advanceTimersByTimeAsync(TRANSFER_CAP_MS);
+    await flushFakeTimers(30);
+    await transfer;
     expect(await getImageBytes(hash)).toEqual(bytes);
   });
 });

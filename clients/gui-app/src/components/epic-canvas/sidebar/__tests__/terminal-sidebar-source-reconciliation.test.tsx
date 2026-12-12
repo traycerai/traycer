@@ -204,6 +204,7 @@ vi.mock("@/hooks/terminal/use-plain-terminal-authority", () => ({
           }
         : { status: authority.capability },
     canMutate: authority.canMutate,
+    query: stubHostQueryResult(undefined),
     collection: durableCollection.value,
     coverage: durableCollection.value?.coverage ?? null,
   }),
@@ -274,6 +275,7 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
 }));
 
 import { TerminalsPanelBody } from "../epic-terminal-sidebar";
+import { stubHostQueryResult } from "@/lib/host/test-support/stub-host-query-result";
 
 function wrapper(node: ReactNode): ReactNode {
   const queryClient = new QueryClient({

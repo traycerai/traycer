@@ -9,7 +9,25 @@ import type {
   HostFleetSnapshot,
   SelectionSubscription,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import type { AuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import {
+  fleetConfirmsHostAbsent,
+  SELECTION_AUTHORITY_CONTRACT_VERSION,
+  type HostFleetEntry,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  createIncrementingIncarnationIds,
+  SelectionAuthorityEngineImpl,
+  systemAuthorityClock,
+  type AuthorityLog,
+} from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import {
+  InMemoryAuthorityIdentitySource,
+  InMemoryHostFleetSource,
+  inertLocalHostOutageSignal,
+  InMemoryPreferredHostStore,
+  unavailableLocalHostEnsurePort,
+} from "@traycer-clients/shared/host-selection/in-process-selection-authority";
+import { createFakeAuthorityClock } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
 import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   HostConnectivity,
@@ -44,6 +62,15 @@ import type {
   RegisteredHostsPush,
 } from "../../../ipc-contracts/host-types";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import {
+  applyHostPqKeySignal,
+  clearHostKeyPinStore,
+  installHostKeyPinStore,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import type { DesktopAuthSessionSnapshot } from "../../../ipc-contracts/window-types";
 import type { LocalHostIdentityFiles } from "../../host/local-host-identity";
@@ -861,7 +888,7 @@ describe("DesktopHostFleetSource", () => {
     fleet.dispose();
   });
 
-  it("stamps the identity generation at fetch START, so a late completion carries the OLD generation", async () => {
+  it("drops a registry completion from the retired identity generation", async () => {
     const dir = await makeTempDir();
     const enrollmentFile = await writeEnrollment(dir, "local-host");
     const authSession = new DesktopAuthSession();
@@ -900,11 +927,8 @@ describe("DesktopHostFleetSource", () => {
     registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [] } });
     await Promise.resolve();
 
-    // The publish produced by the FIRST (stale) fetch must still carry
-    // generation 0, whatever revision it lands at.
-    expect(publishedGenerations).toContain(0);
-    const staleIndex = publishedGenerations.lastIndexOf(0);
-    expect(staleIndex).toBeGreaterThanOrEqual(0);
+    expect(publishedGenerations).not.toContain(0);
+    expect(publishedGenerations).toContain(1);
     fleet.dispose();
   });
 
@@ -956,7 +980,10 @@ describe("DesktopHostFleetSource", () => {
       response: { hosts: [buildHostListItem("host-a")] },
     });
     await inFlightA;
-    expect(snapshots.at(-1)).toMatchObject({ identityGeneration: 0 });
+    expect(snapshots.at(-1)).toMatchObject({
+      identityGeneration: 1,
+      hosts: [],
+    });
 
     // THEN complete B's own refresh with B's rows.
     registry.calls[1]?.resolve({
@@ -1022,12 +1049,18 @@ describe("DesktopHostFleetSource", () => {
     identity.set("user-b", 1);
     await registry.started(1);
 
-    // Resolve B's fetch FIRST...
+    // Resolve B's fetch FIRST and wait for its admission to publish.
+    const accountBPublished = nextSnapshotWhere(
+      fleet,
+      (snapshot) =>
+        snapshot.identityGeneration === 1 &&
+        snapshot.hosts.some((entry) => entry.hostId === "host-b"),
+    );
     registry.calls[1]?.resolve({
       kind: "ok",
       response: { hosts: [buildHostListItem("host-b")] },
     });
-    await Promise.resolve();
+    await accountBPublished;
     // B's own refresh reads the local id BEFORE the enrollment file is
     // rewritten below, so it still synthesizes "local-a" as local here - the
     // point of this assertion is only that host-b's row landed.
@@ -1045,9 +1078,9 @@ describe("DesktopHostFleetSource", () => {
       response: { hosts: [buildHostListItem("host-a")] },
     });
     await inFlightA;
-    // Published verbatim, stamped with the generation it was FETCHED under -
-    // this is what lets the engine itself reject it.
-    expect(snapshots.at(-1)).toMatchObject({ identityGeneration: 0 });
+    // The retired completion never reaches listeners; only the incoming
+    // identity's own refresh may publish rows.
+    expect(snapshots.at(-1)).toMatchObject({ identityGeneration: 1 });
 
     // Force a republish under the CURRENT generation with no new fetch: a
     // local-host change, no listRegisteredHosts call involved at all.
@@ -2084,7 +2117,7 @@ describe("DesktopHostFleetSource publishRegistryResponse", () => {
     fleet.dispose();
   });
 
-  it("stamps the push with the identityKey captured at fetch START - a late completion still publishes, under the OLD identity", async () => {
+  it("drops a late fetch completion instead of publishing rows for a retired identity", async () => {
     const dir = await makeTempDir();
     const enrollmentFile = await writeEnrollment(dir, "local-host");
     const authSession = new DesktopAuthSession();
@@ -2120,15 +2153,7 @@ describe("DesktopHostFleetSource publishRegistryResponse", () => {
     registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [] } });
     await Promise.resolve();
 
-    // The FIRST (stale) fetch's completion is still published - a late
-    // completion is published so the renderer can drop it by its own stamp -
-    // but stamped with the identity it was FETCHED under, "user-a", never
-    // the "user-b" that was current when it happened to resolve.
-    const stalePush = published.find((push) => push.identityKey === "user-a");
-    expect(stalePush).toBeDefined();
-    expect(stalePush?.response.hosts.map((row) => row.hostId)).toEqual([
-      "local-host",
-    ]);
+    expect(published.some((push) => push.identityKey === "user-a")).toBe(false);
     fleet.dispose();
   });
 
@@ -2270,6 +2295,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
         onRows: (read) => {
           void fleet.acceptPushedRows(read);
         },
+        onLegacySnapshot: () => undefined,
         onPushActiveChanged: (active) => {
           coverage.push(active);
         },
@@ -2311,7 +2337,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       const { fleet, published, hostIds, subscription, session, coverage } =
         await wired();
       const publishedBefore = published.length;
-      session.negotiatedSchemaVersion = { major: 1, minor: 1 };
+      session.negotiatedSchemaVersion = { major: 1, minor: 3 };
 
       session.emit(
         {
@@ -2706,6 +2732,861 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     ]);
     fleet.dispose();
   });
+
+  it("does not pin or alert for a keyed push whose identity retires during pin admission", async () => {
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const identity = new FakeIdentitySource("user-a", 0);
+    const host = new FakeHostLifecycle();
+    const rowKey = staticKeyHex("stale-push-static");
+    const offeredPqKey = pqKeyWire("stale-push-offered");
+    const storedPqKey = pqKeyWire("stale-push-stored");
+    const pqRead = deferred<string | null>();
+    const pqReadStarted = deferred<void>();
+    const pinPq = vi.fn(
+      async (_hostId: string, _publicKey: string, key: string) => key,
+    );
+    const mismatch = vi.fn();
+    installHostKeyPinStore({
+      store: {
+        read: async () => rowKey,
+        pin: async (_hostId, publicKey) => publicKey,
+        readPq: () => {
+          pqReadStarted.resolve();
+          return pqRead.promise;
+        },
+        pinPq,
+        describeLocation: () => "test host-key pins",
+      },
+      onMismatch: mismatch,
+      onPinWriteFailed: () => undefined,
+    });
+    const { fleet, published } = buildFleetSourceWithPublisher({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: async () => ({ kind: "network-error" }),
+    });
+
+    try {
+      const pushing = fleet.acceptPushedRows({
+        response: {
+          hosts: [
+            {
+              ...buildHostListItem("stale-push-host"),
+              publicKey: rowKey,
+              pqPublicKey: offeredPqKey,
+            },
+          ],
+        },
+        readAtMs: 1_000,
+        openedAtGeneration: 0,
+      });
+      await pqReadStarted.promise;
+      identity.set("user-b", 1);
+      pqRead.resolve(storedPqKey);
+      await pushing;
+
+      expect(published).toEqual([]);
+      expect(pinPq).not.toHaveBeenCalled();
+      expect(mismatch).not.toHaveBeenCalled();
+    } finally {
+      fleet.dispose();
+      clearHostKeyPinStore();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// DesktopHostFleetSource: the credential a read or push is admitted under
+// ---------------------------------------------------------------------------
+
+describe("DesktopHostFleetSource fences a read on its credential", () => {
+  type CredentialChange = "rotated" | "revoked";
+
+  function changeCredential(
+    authSession: DesktopAuthSession,
+    change: CredentialChange,
+  ): void {
+    if (change === "rotated") {
+      setVerifiedSession(authSession, signedInSnapshot("user-a", "token-2"));
+      return;
+    }
+    authSession.revokeVerification("token-1");
+  }
+
+  /** A keyed row, and a pin store whose PQ read the test releases. */
+  async function keyedFleet() {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const rowKey = staticKeyHex("fenced-host");
+    const row: HostListItem = {
+      ...buildHostListItem("remote-host"),
+      publicKey: rowKey,
+      pqPublicKey: pqKeyWire("fenced-host"),
+    };
+    const pqRead = deferred<string | null>();
+    const pqReadStarted = deferred<void>();
+    const pinPq = vi.fn(
+      async (_hostId: string, _publicKey: string, key: string) => key,
+    );
+    installHostKeyPinStore({
+      store: {
+        read: async () => rowKey,
+        pin: async (_hostId, publicKey) => publicKey,
+        readPq: () => {
+          pqReadStarted.resolve();
+          return pqRead.promise;
+        },
+        pinPq,
+        describeLocation: () => "test host-key pins",
+      },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    const registry = recordingRegistryFetch();
+    const { fleet, published } = buildFleetSourceWithPublisher({
+      identity: new FakeIdentitySource("user-a", 0),
+      authSession,
+      host,
+      listRegisteredHosts: registry.fetch,
+    });
+    return {
+      authSession,
+      fleet,
+      published,
+      registry,
+      row,
+      pqRead,
+      pqReadStarted,
+      pinPq,
+    };
+  }
+
+  const hostIds = (fleet: DesktopHostFleetSource): string[] =>
+    fleet.snapshot().hosts.map((entry) => entry.hostId);
+
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  it.each(["rotated", "revoked"] as const)(
+    "does not report an earlier fleet as the answer after the poll's bearer was %s",
+    async (change) => {
+      const { authSession, fleet, registry, row, pqRead } = await keyedFleet();
+      pqRead.resolve(null);
+      const first = fleet.refresh();
+      await registry.started(0);
+      registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [row] } });
+      await expect(first).resolves.toEqual({ kind: "published" });
+
+      const stale = fleet.refresh();
+      await registry.started(1);
+      changeCredential(authSession, change);
+      registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [] } });
+      await expect(stale).resolves.toEqual({ kind: "unavailable" });
+      fleet.dispose();
+    },
+  );
+
+  it("reports a newer adopted bearer answer after an older poll is discarded", async () => {
+    const { authSession, fleet, registry, row, pqRead } = await keyedFleet();
+    pqRead.resolve(null);
+    const stale = fleet.refresh();
+    await registry.started(0);
+    changeCredential(authSession, "rotated");
+    const newer = fleet.refresh();
+    await registry.started(1);
+    registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [row] } });
+    await expect(newer).resolves.toEqual({ kind: "published" });
+    registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [] } });
+    await expect(stale).resolves.toEqual({ kind: "published" });
+    expect(hostIds(fleet)).toContain("remote-host");
+    fleet.dispose();
+  });
+
+  it.each(["rotated", "revoked"] as const)(
+    "drops a poll answered after its bearer was %s, before any pin work",
+    async (change) => {
+      const { authSession, fleet, published, registry, row, pqRead, pinPq } =
+        await keyedFleet();
+      pqRead.resolve(null);
+      const refreshing = fleet.refresh();
+      await registry.started(0);
+      changeCredential(authSession, change);
+      registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [row] } });
+      await refreshing;
+
+      expect(published).toEqual([]);
+      expect(hostIds(fleet)).not.toContain("remote-host");
+      expect(pinPq).not.toHaveBeenCalled();
+      fleet.dispose();
+    },
+  );
+
+  it.each(["rotated", "revoked"] as const)(
+    "drops a poll whose bearer was %s during pin admission",
+    async (change) => {
+      const {
+        authSession,
+        fleet,
+        published,
+        registry,
+        row,
+        pqRead,
+        pqReadStarted,
+        pinPq,
+      } = await keyedFleet();
+      const refreshing = fleet.refresh();
+      await registry.started(0);
+      registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [row] } });
+      await pqReadStarted.promise;
+      changeCredential(authSession, change);
+      pqRead.resolve(null);
+      await refreshing;
+
+      expect(published).toEqual([]);
+      expect(hostIds(fleet)).not.toContain("remote-host");
+      expect(pinPq).not.toHaveBeenCalled();
+      fleet.dispose();
+    },
+  );
+
+  it("drops a push whose session lost verification during pin admission", async () => {
+    const { authSession, fleet, published, row, pqRead, pqReadStarted, pinPq } =
+      await keyedFleet();
+    const pushing = fleet.acceptPushedRows({
+      response: { hosts: [row] },
+      readAtMs: 1_000,
+      openedAtGeneration: 0,
+    });
+    await pqReadStarted.promise;
+    changeCredential(authSession, "revoked");
+    pqRead.resolve(null);
+    await pushing;
+
+    expect(published).toEqual([]);
+    expect(hostIds(fleet)).not.toContain("remote-host");
+    expect(pinPq).not.toHaveBeenCalled();
+    fleet.dispose();
+  });
+
+  it("keeps a push whose same-user bearer rotated during pin admission", async () => {
+    // A push is not bound to the bearer a poll was sent with: it needs only a
+    // session that is still verified.
+    const { authSession, fleet, published, row, pqRead, pqReadStarted } =
+      await keyedFleet();
+    const pushing = fleet.acceptPushedRows({
+      response: { hosts: [row] },
+      readAtMs: 1_000,
+      openedAtGeneration: 0,
+    });
+    await pqReadStarted.promise;
+    changeCredential(authSession, "rotated");
+    pqRead.resolve(null);
+    await pushing;
+
+    expect(published).toEqual([
+      { identityKey: "user-a", response: { hosts: [row] } },
+    ]);
+    expect(hostIds(fleet)).toContain("remote-host");
+    fleet.dispose();
+  });
+});
+
+describe("DesktopHostFleetSource rechecks one scope after admitting the other", () => {
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  it.each([
+    { signal: "conflict" as const, offeredPqKey: pqKeyWire("personal-host") },
+    // This answer's own keyless row is dropped, never given the held K.
+    { signal: "held" as const, offeredPqKey: null },
+  ])(
+    "neither publishes nor keeps a personal row overtaken by a $signal signal while the team rows are admitted",
+    async ({ signal, offeredPqKey }) => {
+      const dir = await makeTempDir();
+      const authSession = new DesktopAuthSession();
+      setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+      const host = new FakeHostLifecycle();
+      host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+      const personal: HostListItem = {
+        ...buildHostListItem("personal-host"),
+        publicKey: staticKeyHex("personal-host"),
+        pqPublicKey: offeredPqKey,
+      };
+      const team: HostListItem = {
+        ...buildTeamHostListItem("team-host"),
+        publicKey: staticKeyHex("team-host"),
+        pqPublicKey: pqKeyWire("team-host"),
+      };
+      let holdTeamRead = false;
+      const teamRead = deferred<string | null>();
+      const teamReadStarted = deferred<void>();
+      installHostKeyPinStore({
+        store: {
+          read: async (hostId) => staticKeyHex(hostId),
+          pin: async (_hostId, publicKey) => publicKey,
+          readPq: (hostId) => {
+            if (!holdTeamRead || hostId !== "team-host") {
+              return Promise.resolve(null);
+            }
+            teamReadStarted.resolve();
+            return teamRead.promise;
+          },
+          pinPq: async (_hostId, _publicKey, key) => key,
+          describeLocation: () => "test host-key pins",
+        },
+        onMismatch: () => undefined,
+        onPinWriteFailed: () => undefined,
+      });
+      const { fleet, published } = buildFleetSourceWithPublisher({
+        identity: new FakeIdentitySource("user-a", 0),
+        authSession,
+        host,
+        listRegisteredHosts: async () => ({
+          kind: "ok",
+          response: { hosts: [personal, team] },
+        }),
+      });
+      const hostIds = (): string[] =>
+        fleet
+          .snapshot()
+          .hosts.map((entry) => entry.hostId)
+          .sort();
+
+      await fleet.refresh();
+      expect(hostIds()).toEqual(["local-host", "personal-host", "team-host"]);
+
+      holdTeamRead = true;
+      const refreshing = fleet.refresh();
+      // The personal rows have already passed admission for this read.
+      await teamReadStarted.promise;
+      const identity = {
+        hostId: personal.hostId,
+        publicKey: personal.publicKey,
+      };
+      applyHostPqKeySignal(
+        signal === "conflict"
+          ? { kind: signal, ...identity }
+          : {
+              kind: signal,
+              ...identity,
+              pqPublicKey: pqKeyWire("personal-host"),
+            },
+      );
+      teamRead.resolve(null);
+      await refreshing;
+
+      expect(published).toHaveLength(2);
+      expect(published[1]?.response.hosts.map((row) => row.hostId)).toEqual([
+        "team-host",
+      ]);
+      expect(hostIds()).toEqual(["local-host", "team-host"]);
+      fleet.dispose();
+    },
+  );
+});
+
+describe("DesktopHostFleetSource projects a held K onto retained rows only", () => {
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  it("gives a retained keyless row the held K, and drops a retained row keyed otherwise", async () => {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const keyless: HostListItem = {
+      ...buildTeamHostListItem("keyless-host"),
+      publicKey: staticKeyHex("keyless-host"),
+    };
+    const keyedOtherwise: HostListItem = {
+      ...buildTeamHostListItem("keyed-host"),
+      publicKey: staticKeyHex("keyed-host"),
+      pqPublicKey: pqKeyWire("keyed-host-on-the-row"),
+    };
+    const pushed = buildHostListItem("pushed-host");
+    const { fleet, published } = buildFleetSourceWithPublisher({
+      identity: new FakeIdentitySource("user-a", 0),
+      authSession,
+      host,
+      listRegisteredHosts: async () => ({
+        kind: "ok",
+        response: { hosts: [keyless, keyedOtherwise] },
+      }),
+    });
+    await fleet.refresh();
+
+    // The process now holds only these, which differ from what is retained.
+    clearHostKeyPinStore();
+    for (const [row, name] of [
+      [keyless, "keyless-host-held"],
+      [keyedOtherwise, "keyed-host-held"],
+    ] as const) {
+      applyHostPqKeySignal({
+        kind: "held",
+        hostId: row.hostId,
+        publicKey: row.publicKey,
+        pqPublicKey: pqKeyWire(name),
+      });
+    }
+    // A push speaks for the personal rows alone, so the team rows are retained.
+    await fleet.acceptPushedRows({
+      response: { hosts: [pushed] },
+      readAtMs: 1_000,
+      openedAtGeneration: 0,
+    });
+
+    expect(published).toHaveLength(2);
+    expect(published[1]?.response.hosts).toEqual([
+      pushed,
+      { ...keyless, pqPublicKey: pqKeyWire("keyless-host-held") },
+    ]);
+    expect(
+      fleet
+        .snapshot()
+        .hosts.map((entry) => entry.hostId)
+        .sort(),
+    ).toEqual(["keyless-host", "local-host", "pushed-host"]);
+    fleet.dispose();
+  });
+});
+
+describe("a preferred host whose row is withheld for its K", () => {
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  it("stays preferred while a listing withholds its row, and is cleared once one omits it", async () => {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const keyed: HostListItem = {
+      ...buildHostListItem("preferred-host"),
+      publicKey: staticKeyHex("preferred-host"),
+      pqPublicKey: pqKeyWire("preferred-host"),
+    };
+    const other = buildHostListItem("other-host");
+    let rows: HostListItem[] = [keyed, other];
+    const identity = new FakeIdentitySource("user-a", 0);
+    const fleet = buildFleetSource({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: async () => ({
+        kind: "ok",
+        response: { hosts: rows },
+      }),
+    });
+    const preferredStore = new InMemoryPreferredHostStore();
+    preferredStore.save("user-a", "preferred-host");
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet,
+      identity,
+      localHostEnsure: unavailableLocalHostEnsurePort,
+      localOutage: inertLocalHostOutageSignal,
+      preferredStore,
+      clock: createFakeAuthorityClock(1_000),
+      newIncarnationId: createIncrementingIncarnationIds(),
+      log: silentLog,
+      poolConfigured: false,
+    });
+    await fleet.refresh();
+    expect(preferredStore.load("user-a")).toBe("preferred-host");
+
+    // Registered, but listed without the K this process holds: not absent.
+    rows = [{ ...keyed, pqPublicKey: null }, other];
+    await fleet.refresh();
+
+    // The withheld row is not offered to anyone to dial.
+    expect(fleet.snapshot().hosts.map((entry) => entry.hostId)).not.toContain(
+      "preferred-host",
+    );
+    expect(engine.snapshot().fleetMembership?.hostIds).toContain(
+      "preferred-host",
+    );
+    expect(
+      fleetConfirmsHostAbsent(
+        engine.snapshot().fleetMembership,
+        "preferred-host",
+      ),
+    ).toBe(false);
+    expect(preferredStore.load("user-a")).toBe("preferred-host");
+
+    rows = [other];
+    await fleet.refresh();
+
+    expect(
+      fleetConfirmsHostAbsent(
+        engine.snapshot().fleetMembership,
+        "preferred-host",
+      ),
+    ).toBe(true);
+    expect(preferredStore.load("user-a")).toBeNull();
+    engine.dispose();
+    fleet.dispose();
+  });
+});
+
+describe("a push never establishes that a host left the account", () => {
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  /**
+   * The preferred host was a personal host, and is now a team's: the personal
+   * push omits it, the bearer read has not yet listed it under the team, and
+   * the registry has held it throughout.
+   */
+  async function preferredPersonalHost() {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const moving = buildHostListItem("moving-host");
+    const other = buildHostListItem("other-host");
+    let rows: HostListItem[] = [moving, other];
+    const identity = new FakeIdentitySource("user-a", 0);
+    const { fleet, setNow } = buildFleetSourceWithPublisher({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: async () => ({
+        kind: "ok",
+        response: { hosts: rows },
+      }),
+    });
+    const preferredStore = new InMemoryPreferredHostStore();
+    preferredStore.save("user-a", "moving-host");
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet,
+      identity,
+      localHostEnsure: unavailableLocalHostEnsurePort,
+      localOutage: inertLocalHostOutageSignal,
+      preferredStore,
+      clock: createFakeAuthorityClock(1_000),
+      newIncarnationId: createIncrementingIncarnationIds(),
+      log: silentLog,
+      poolConfigured: false,
+    });
+    await fleet.refresh();
+    expect(preferredStore.load("user-a")).toBe("moving-host");
+
+    // The real subscription, as selection-authority-ipc wires it.
+    const streamClient = new FakeStreamClient(true);
+    const subscription = startLocalHostInventorySubscription({
+      localHost: () => ({
+        hostId: "local-host",
+        websocketUrl: "ws://local-host",
+        version: MINIMUM_HOST_VERSION,
+      }),
+      onLocalHostChanged: () => () => undefined,
+      identity: () => ({
+        userId: identity.current().identityKey,
+        generation: identity.current().generation,
+      }),
+      onAuthChanged: () => () => undefined,
+      openStreamClient: () => streamClient,
+      onRows: (read) => {
+        void fleet.acceptPushedRows(read);
+      },
+      onLegacySnapshot: () => undefined,
+      onPushActiveChanged: () => undefined,
+      log: silentLog,
+    });
+    const session = streamClient.sessions[0];
+    if (session === undefined) throw new Error("no session opened");
+    session.negotiatedSchemaVersion = { major: 1, minor: 3 };
+    const pushed = vi.fn();
+    const stopPushes = fleet.onChanged(pushed);
+    return {
+      engine,
+      fleet,
+      preferredStore,
+      other,
+      moving,
+      setRegistry: (next: HostListItem[]) => {
+        rows = next;
+      },
+      /** The push the local host sends, without the moved host. */
+      pushWithout: async (stale: boolean) => {
+        const before = pushed.mock.calls.length;
+        session.emit(
+          {
+            kind: "snapshot",
+            hasBinaryPayload: false,
+            hosts: [other],
+            fetchedAtMs: 2_000,
+            stale,
+          },
+          null,
+        );
+        await vi.waitFor(() => {
+          expect(pushed.mock.calls.length).toBeGreaterThan(before);
+        });
+        setNow(3_000);
+      },
+      dispose: () => {
+        stopPushes.dispose();
+        subscription.dispose();
+        engine.dispose();
+        fleet.dispose();
+      },
+    };
+  }
+
+  it.each([false, true])(
+    "keeps the preference through a personal push that omits the host (stale: %s), until a complete bearer read does",
+    async (stale) => {
+      const world = await preferredPersonalHost();
+
+      await world.pushWithout(stale);
+
+      expect(
+        fleetConfirmsHostAbsent(
+          world.engine.snapshot().fleetMembership,
+          "moving-host",
+        ),
+      ).toBe(false);
+      expect(world.preferredStore.load("user-a")).toBe("moving-host");
+
+      // The bearer read sees it under the team: still in the registry.
+      world.setRegistry([
+        world.other,
+        {
+          ...world.moving,
+          owner: { kind: "team", id: "team-1", name: "Platform" },
+        },
+      ]);
+      await world.fleet.refresh();
+      expect(world.preferredStore.load("user-a")).toBe("moving-host");
+
+      // Only a complete bearer read that leaves it out removes it.
+      world.setRegistry([world.other]);
+      await world.fleet.refresh();
+      expect(
+        fleetConfirmsHostAbsent(
+          world.engine.snapshot().fleetMembership,
+          "moving-host",
+        ),
+      ).toBe(true);
+      expect(world.preferredStore.load("user-a")).toBeNull();
+      world.dispose();
+    },
+  );
+});
+
+describe("a bearer read overtaken by a newer push", () => {
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  it("does not establish that a host left the account while the newer push is still being admitted", async () => {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const moving = buildHostListItem("moving-host");
+    const other = buildHostListItem("other-host");
+    const keyed: HostListItem = {
+      ...buildHostListItem("keyed-host"),
+      publicKey: staticKeyHex("keyed-host"),
+      pqPublicKey: pqKeyWire("keyed-host"),
+    };
+    const pinRead = deferred<string | null>();
+    const pinReadStarted = deferred<void>();
+    let holdKeyedRead = false;
+    installHostKeyPinStore({
+      store: {
+        read: async (hostId) => staticKeyHex(hostId),
+        pin: async (_hostId, publicKey) => publicKey,
+        readPq: (hostId) => {
+          if (!holdKeyedRead || hostId !== "keyed-host") {
+            return Promise.resolve(null);
+          }
+          pinReadStarted.resolve();
+          return pinRead.promise;
+        },
+        pinPq: async (_hostId, _publicKey, key) => key,
+        describeLocation: () => "test host-key pins",
+      },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    const polls: Array<() => Promise<HostListFetchResult>> = [
+      async () => ({ kind: "ok", response: { hosts: [moving, other] } }),
+    ];
+    const pollStarted = deferred<void>();
+    const overtakenPoll = deferred<HostListFetchResult>();
+    polls.push(() => {
+      pollStarted.resolve();
+      return overtakenPoll.promise;
+    });
+    polls.push(async () => ({ kind: "ok", response: { hosts: [other] } }));
+    const identity = new FakeIdentitySource("user-a", 0);
+    const { fleet, setNow } = buildFleetSourceWithPublisher({
+      identity,
+      authSession,
+      host,
+      listRegisteredHosts: () => {
+        const next = polls.shift();
+        if (next === undefined) throw new Error("no poll answer queued");
+        return next();
+      },
+    });
+    const preferredStore = new InMemoryPreferredHostStore();
+    preferredStore.save("user-a", "moving-host");
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet,
+      identity,
+      localHostEnsure: unavailableLocalHostEnsurePort,
+      localOutage: inertLocalHostOutageSignal,
+      preferredStore,
+      clock: createFakeAuthorityClock(1_000),
+      newIncarnationId: createIncrementingIncarnationIds(),
+      log: silentLog,
+      poolConfigured: false,
+    });
+    setNow(1_000);
+    await fleet.refresh();
+    expect(preferredStore.load("user-a")).toBe("moving-host");
+
+    holdKeyedRead = true;
+    setNow(2_000);
+    const poll = fleet.refresh();
+    await pollStarted.promise;
+    // A newer push starts and parks in key admission, behind the poll.
+    setNow(3_000);
+    const push = fleet.acceptPushedRows({
+      response: { hosts: [other, keyed] },
+      readAtMs: 3_000,
+      openedAtGeneration: 0,
+    });
+    await pinReadStarted.promise;
+
+    // The older poll finishes first, without the moved host.
+    overtakenPoll.resolve({ kind: "ok", response: { hosts: [other] } });
+    await poll;
+
+    expect(
+      fleetConfirmsHostAbsent(engine.snapshot().fleetMembership, "moving-host"),
+    ).toBe(false);
+    expect(preferredStore.load("user-a")).toBe("moving-host");
+
+    pinRead.resolve(null);
+    await push;
+    // Once nothing newer is pending, a complete bearer read settles it.
+    setNow(4_000);
+    await fleet.refresh();
+    expect(preferredStore.load("user-a")).toBeNull();
+    engine.dispose();
+    fleet.dispose();
+  });
+});
+
+describe("a registry read that completes while a push is turned away or admitted", () => {
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  async function pollInFlightOnSecondAccount() {
+    const dir = await makeTempDir();
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-b", "token-b"));
+    const host = new FakeHostLifecycle();
+    host.identityEnrollmentFile = await writeEnrollment(dir, "local-host");
+    const answer = deferred<HostListFetchResult>();
+    const polled = deferred<void>();
+    const keyed: HostListItem = {
+      ...buildHostListItem("keyed-host"),
+      publicKey: staticKeyHex("keyed-host"),
+      pqPublicKey: pqKeyWire("keyed-host"),
+    };
+    const pinRead = deferred<string | null>();
+    const pinReadStarted = deferred<void>();
+    installHostKeyPinStore({
+      store: {
+        read: async (hostId) => staticKeyHex(hostId),
+        pin: async (_hostId, publicKey) => publicKey,
+        readPq: (hostId) => {
+          if (hostId !== "keyed-host") return Promise.resolve(null);
+          pinReadStarted.resolve();
+          return pinRead.promise;
+        },
+        pinPq: async (_hostId, _publicKey, key) => key,
+        describeLocation: () => "test host-key pins",
+      },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    // The second account: generation 1, after account A left at generation 0.
+    const { fleet, setNow } = buildFleetSourceWithPublisher({
+      identity: new FakeIdentitySource("user-b", 1),
+      authSession,
+      host,
+      listRegisteredHosts: () => {
+        polled.resolve();
+        return answer.promise;
+      },
+    });
+    setNow(2_000);
+    const poll = fleet.refresh();
+    await polled.promise;
+    return { fleet, poll, answer, keyed, pinRead, pinReadStarted, setNow };
+  }
+
+  it("still publishes a complete registry when the push turned away meanwhile came from the account that left", async () => {
+    const { fleet, poll, answer } = await pollInFlightOnSecondAccount();
+
+    await fleet.acceptPushedRows({
+      response: { hosts: [buildHostListItem("stale-host")] },
+      readAtMs: 3_000,
+      openedAtGeneration: 0,
+    });
+    answer.resolve({
+      kind: "ok",
+      response: { hosts: [buildHostListItem("other-host")] },
+    });
+    await poll;
+
+    expect(fleet.snapshot().registryComplete).toBe(true);
+    expect(fleet.snapshot().registryHostIds).toEqual(["other-host"]);
+    fleet.dispose();
+  });
+
+  it("does not publish a complete registry while a newer push for this account is still being admitted", async () => {
+    const { fleet, poll, answer, keyed, pinRead, pinReadStarted, setNow } =
+      await pollInFlightOnSecondAccount();
+
+    setNow(3_000);
+    const push = fleet.acceptPushedRows({
+      response: { hosts: [keyed] },
+      readAtMs: 3_000,
+      openedAtGeneration: 1,
+    });
+    await pinReadStarted.promise;
+    answer.resolve({
+      kind: "ok",
+      response: { hosts: [buildHostListItem("other-host")] },
+    });
+    await poll;
+
+    expect(fleet.snapshot().registryComplete).not.toBe(true);
+    pinRead.resolve(null);
+    await push;
+    fleet.dispose();
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -2803,6 +3684,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
       onRows: (read) => {
         void fleet.acceptPushedRows(read);
       },
+      onLegacySnapshot: () => undefined,
       onPushActiveChanged: (active) => {
         coverage.push(active);
       },
@@ -2815,7 +3697,7 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
     registerRegisteredHostsBroadcast(bridge, fleet);
     const session = streamClient.sessions[0];
     if (session === undefined) throw new Error("no session opened");
-    session.negotiatedSchemaVersion = { major: 1, minor: 1 };
+    session.negotiatedSchemaVersion = { major: 1, minor: 3 };
 
     return {
       fleet,
@@ -3464,5 +4346,70 @@ describe("createDesktopLocalHostEnsurePort", () => {
       reason: "deferred",
       deferred: true,
     });
+  });
+});
+
+describe("createDesktopLocalHostEnsurePort under the selection engine", () => {
+  class HangingStartController extends FakeHostController {
+    override async convergeReady(
+      force: boolean,
+      intent: LocalHostMutationIntent,
+      versionPolicy: ConvergeReadyVersionPolicy,
+    ): Promise<MutationOutcome<ConvergeReadyOk>> {
+      await super.convergeReady(force, intent, versionPolicy);
+      return new Promise(() => undefined);
+    }
+  }
+
+  const localEntry: HostFleetEntry = {
+    hostId: "L",
+    kind: "local",
+    teamOwned: false,
+    route: "direct",
+  };
+
+  it("serves the open pool while the own computer's start never completes", () => {
+    const controller = new HangingStartController();
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet: new InMemoryHostFleetSource({
+        revision: 0,
+        identityGeneration: 0,
+        localHostId: "L",
+        hosts: [localEntry],
+      }),
+      identity: new InMemoryAuthorityIdentitySource("account"),
+      localHostEnsure: createDesktopLocalHostEnsurePort(controller),
+      localOutage: inertLocalHostOutageSignal,
+      clock: systemAuthorityClock,
+      newIncarnationId: createIncrementingIncarnationIds(),
+      preferredStore: new InMemoryPreferredHostStore(),
+      log: silentLog,
+      poolConfigured: true,
+    });
+    const seq = engine.allocateAttachSeq("window");
+    const attached = engine.attach("window", {
+      attachSeq: seq,
+      callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+      liveSessions: [],
+    });
+    if (!attached.ok) throw new Error("expected the attach to succeed");
+    expect(controller.convergeReadyCalls).toHaveLength(1);
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "L",
+    });
+
+    engine.ingestEvidence("window", attached.incarnationId, {
+      kind: "session",
+      hostId: "pool",
+      sessionId: "pool",
+      transition: "established",
+      transportKind: "remote-relay",
+      at: Date.now(),
+    });
+
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    expect(controller.convergeReadyCalls).toHaveLength(1);
+    engine.dispose();
   });
 });

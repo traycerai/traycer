@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 /**
  * `RuntimeHostMessenger`'s ready-boundary forwarding for a PICKER-selected
  * remote host - the one host scope nothing else holds a session for (the
@@ -181,6 +182,7 @@ function controllableSession(): ControllableSession {
     // view's release, not a terminal close.
     isClosed: () => terminallyClosed,
     isReady: () => session.ready,
+    noiseSuite: () => (session.ready ? 1 : null),
     // Structural member: this fake models readiness, never silence.
     isSilentFor: () => false,
     sendUnary: vi.fn(() => Promise.resolve({}) as never),
@@ -246,6 +248,7 @@ const REMOTE_HOST_ID = "remote-host-b";
 const LOCAL_HOST_ID = "local-host-a";
 
 const remoteEntry: RemoteHostDirectoryEntry = {
+  ...keylessDirectoryPq,
   hostId: REMOTE_HOST_ID,
   label: "Remote B",
   kind: "remote",

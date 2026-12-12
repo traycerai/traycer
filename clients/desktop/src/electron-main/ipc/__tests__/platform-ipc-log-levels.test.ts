@@ -2,6 +2,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IpcMainInvokeEvent } from "electron";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import { registerPlatformIpc } from "../platform-ipc";
+import {
+  applyHostPqKeySignal,
+  clearHostKeyPinStore,
+  type HostPqKeySignal,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 
 const setLogLevelMock = vi.hoisted(() => vi.fn());
 const setLogLevelsMock = vi.hoisted(() => vi.fn());
@@ -151,5 +160,39 @@ describe("logLevels:set", () => {
     expect(setDesktopLogLevelMock).toHaveBeenCalledWith("warn");
     expect(setLogLevelMock).not.toHaveBeenCalled();
     expect(setLogLevelsMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("registerPlatformIpc: post-quantum signal snapshot", () => {
+  afterEach(() => {
+    clearHostKeyPinStore();
+  });
+
+  it("answers a later window with the keys main holds and the hosts it fenced", async () => {
+    const handlers = new Map<string, InvokeHandler>();
+    registerPlatformIpc({
+      handleInvoke: (channel: string, handler: InvokeHandler) => {
+        handlers.set(channel, handler);
+      },
+      resolveSenderWindowId: () => null,
+    });
+    const held: HostPqKeySignal = {
+      kind: "held",
+      hostId: "held-host",
+      publicKey: staticKeyHex("held-host"),
+      pqPublicKey: pqKeyWire("held-host"),
+    };
+    const conflict: HostPqKeySignal = {
+      kind: "conflict",
+      hostId: "fenced-host",
+      publicKey: staticKeyHex("fenced-host"),
+    };
+    // Learned before any window asks.
+    applyHostPqKeySignal(held);
+    applyHostPqKeySignal(conflict);
+    const snapshot = handlers.get(RunnerHostInvoke.hostPqKeySignalsSnapshot);
+    if (snapshot === undefined) throw new Error("snapshot handler missing");
+
+    expect(await snapshot(IPC_EVENT)).toEqual([held, conflict]);
   });
 });

@@ -14,7 +14,7 @@
  * subscription and a cloud lookup this render has no clients for. The stub renders the real `ChatDeadTileBanner`, so a Clone button on
  * screen is one banner MOUNT - exactly the count under test.
  */
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -22,6 +22,7 @@ import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { ChatReplicaReadResponse } from "@traycer/protocol/host/epic/chat-replica-read";
 import type { CloudChatRead } from "@traycer-clients/shared/cloud-chat/cloud-chat-reader";
 import { ActiveTabBody } from "@/components/epic-canvas/canvas/tab-group-view";
+import { reportChatTileComposing } from "@/components/chat/composer/composer-composition";
 import type { ChatDeadTileBannerReason } from "@/components/epic-canvas/renderers/dead-tile-banner";
 import { resetChatRemoteDeletionRegistryForTesting } from "@/components/epic-canvas/surface-host/remote-deleted-chat-registry";
 import type { CloudChatTranscriptState } from "@/lib/chats/cloud-chat-transcript-state";
@@ -317,6 +318,26 @@ describe("published-copy substitution renders exactly one dead-tile banner", () 
       "Clone this agent to continue while the host is offline; the original stays there.",
     );
     expect(bannerText).not.toContain("host-A");
+  });
+
+  it("keeps the live tile while a word is being composed in its box, and swaps in the copy once the word is in", async () => {
+    testState.sessionHostId = "host-B";
+    testState.unreachableHostIds.add(CHAT.hostId);
+    reportChatTileComposing(CHAT.instanceId, true);
+
+    render(activeTabBody());
+
+    expect(screen.getByTestId("tile-surface-slot")).not.toBeNull();
+    expect(screen.queryByTestId("chat-tile-session-view")).toBeNull();
+
+    act(() => {
+      reportChatTileComposing(CHAT.instanceId, false);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-tile-session-view")).not.toBeNull();
+    });
+    expect(screen.queryByTestId("tile-surface-slot")).toBeNull();
   });
 
   it("for a same-host offline owner with a cloud copy: still one banner", async () => {

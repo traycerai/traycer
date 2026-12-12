@@ -38,6 +38,7 @@ export function useTileTitleRename(args: {
   const chatWriteRoute = useChatWriteRoute(
     tile.type === "chat" && matchesProjection,
     tile.id,
+    "epic.renameChat",
   );
   const terminalRenamable =
     terminalControl === null ||
@@ -61,7 +62,7 @@ export function useTileTitleRename(args: {
   const editable =
     tileRenameKind(tile) !== null &&
     canMutate &&
-    chatWriteRoute !== "unavailable" &&
+    chatWriteRoute === "registry-rpc" &&
     terminalRenamable;
   return { editable, commit };
 }

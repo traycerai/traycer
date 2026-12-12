@@ -31,6 +31,7 @@
   "devDependencies": {
     "@eslint/js": "catalog:",
     "@maschwenk/tsrslint": "0.1.6",
+    "@mdn/browser-compat-data": "6.1.5",
     "@shadcn/lint": "0.1.0",
     "@tanstack/eslint-plugin-query": "catalog:",
     "@tanstack/eslint-plugin-router": "catalog:",
@@ -44,6 +45,7 @@
     "concurrently": "^10.0.6",
     "esbuild": "catalog:",
     "eslint": "catalog:",
+    "eslint-plugin-compat": "7.0.2",
     "eslint-plugin-jsx-a11y": "catalog:",
     "eslint-plugin-oxlint": "1.80.0",
     "eslint-plugin-react": "catalog:",
@@ -199,7 +201,6 @@
     "material-file-icons": "^2.4.0",
     "mermaid": "^11.17.2",
     "motion": "^12.43.0",
-    "next-themes": "^0.4.6",
     "node-stream-zip": "^1.16.0",
     "pathe": "^2.0.3",
     "pdfjs-dist": "^5.4.296",

@@ -7,6 +7,7 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import { createImageResolutionUpdatedFrame } from "@traycer/protocol/host/agent/gui/subscribe";
+import { accumulateTurnContent } from "@traycer/protocol/host/agent/gui/agent-runtime-accumulator";
 import {
   assistantRowId,
   assistantSliceRowId,
@@ -453,6 +454,7 @@ function windowedSnapshot(input: {
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -3270,11 +3272,9 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
     // The gap between a delta ARRIVING and a delta being APPLIED. The stream
     // coordinator coalesces, so a frame sits in the buffer for a tick; a range
     // answer landing inside that tick folds into a window that has not absorbed
-    // it yet. Everywhere else that is harmless, because the active arm keeps the
-    // held copy and the buffered write lands on it a moment later - but the
-    // repair path hands the served body the seat, and the host may have sliced
-    // that body AFTER the very write still sitting in the buffer. Applying it
-    // then writes the same text a second time.
+    // it yet. The repair path hands the served body the seat, and the host may
+    // have sliced that body AFTER the very write still sitting in the buffer.
+    // Applying it then writes the same text a second time.
     const harness = createDeferredFlushHarness();
     try {
       seatedTail(harness);
@@ -3335,6 +3335,70 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
       harness.flushDeltas();
 
       expect(publishedTurnText(harness)).toBe("before missed later");
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
+  it("does not apply a buffered block event twice onto an ordinary range answer that already carries it", () => {
+    // Not the repair path: a plain answer for the streaming row, seated
+    // because the client holds nothing newer. Folded after the seat, the
+    // buffered start appended a second copy of the block and put the row's
+    // `blocksVersion` past the host's, so every later serve of the row lost.
+    const harness = createDeferredFlushHarness();
+    try {
+      seatedTail(harness);
+      raiseActiveTurn(harness.callbacks(), "t-9");
+      harness.handle.store
+        .getState()
+        .reportVisibleTranscriptRange({ fromOrdinal: 10, toOrdinal: 11 });
+      const requestId = harness.lastRangeRequestId();
+      const started = {
+        type: "file_change.started",
+        blockId: "fc-1",
+        timestamp: 5,
+        filePath: "/repo/package.json",
+        operation: "edit",
+      } as const;
+      harness.callbacks().onBlockDelta({
+        kind: "blockDelta",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        event: started,
+      });
+
+      const served = assistantWithBlocks("assistant-10", 10, "t-9", [
+        accumulateTurnContent({ blocks: [], blocksVersion: 0 }, started)
+          .blocks[0],
+      ]);
+      harness.callbacks().onRange(
+        rangeFrame({
+          requestId,
+          epoch: 1,
+          fromOrdinal: 10,
+          rowIds: [assistantRowId("t-9")],
+          messages: [
+            served.role === "assistant"
+              ? { ...served, blocksVersion: 1 }
+              : served,
+          ],
+        }),
+      );
+      harness.flushDeltas();
+
+      const row = harness.handle.store
+        .getState()
+        .messages.find((message) => message.messageId === "assistant-10");
+      expect(
+        row?.role === "assistant"
+          ? {
+              copies: row.blocks.filter((block) => block.blockId === "fc-1")
+                .length,
+              blocksVersion: row.blocksVersion,
+            }
+          : null,
+      ).toEqual({ copies: 1, blocksVersion: 1 });
     } finally {
       harness.handle.dispose();
     }

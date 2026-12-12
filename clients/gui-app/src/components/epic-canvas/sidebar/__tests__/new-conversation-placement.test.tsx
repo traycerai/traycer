@@ -626,7 +626,6 @@ const stubHostClient = {
 };
 interface PoolTestHostBinding {
   readonly auth: {
-    readonly sandboxControlUnavailableReason: () => null;
     readonly environmentCloud: () => {
       readonly onOriginSignIn: () => boolean;
     };
@@ -653,7 +652,6 @@ interface PoolTestHostBinding {
 }
 function createPoolHostBinding(): PoolTestHostBinding {
   const auth = {
-    sandboxControlUnavailableReason: () => null,
     environmentCloud: () => ({ onOriginSignIn: () => true }),
     createSandbox: testState.poolCreateSandbox,
     chosenSignIn: () => ({

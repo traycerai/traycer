@@ -379,6 +379,7 @@ function openRunningStream(callbacks: ChatStreamCallbacks): void {
       activeTurn: runningTurn("turn-1"),
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],

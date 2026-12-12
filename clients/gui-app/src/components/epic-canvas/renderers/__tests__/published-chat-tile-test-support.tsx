@@ -70,7 +70,10 @@ import {
   fleetHost,
   type TestAuthority,
 } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
-import { CONFIRMED_DEATH_REFUSAL_STREAK } from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import {
+  CONFIRMED_DEATH_REFUSAL_STREAK,
+  FAILOVER_CANDIDATE_STABILITY_MS,
+} from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import {
   poolEntry,
   remoteEntry,
@@ -83,6 +86,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import type {
   HostUnavailability,
   RemoteHostDirectoryEntry,
+  RemoteHostSandboxFacts,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { HostRuntimeContext } from "@/lib/host/runtime";
@@ -192,7 +196,7 @@ interface MockReplicaQueryResult {
 }
 
 export interface MockHostReachability {
-  readonly status: "reachable" | "unreachable";
+  readonly status: "reachable" | "unreachable" | "checking" | "host-starting";
   readonly hostLabel: string;
   /** Only the offline-owner recovery cases read these two. */
   readonly unavailability?: HostUnavailability | null;
@@ -867,6 +871,7 @@ export function poolWindowSnapshot(
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -1067,14 +1072,30 @@ export function render(ui: ReactNode): RenderResult {
   });
 }
 
+/**
+ * A computer row whose key does not decode, as these canvas cases are built
+ * on: its own remote transport never builds, so a case sees only the pool's
+ * and the cover's reads.
+ */
+function canvasComputerRow(
+  hostId: string,
+  sandbox: RemoteHostSandboxFacts | null,
+): RemoteHostDirectoryEntry {
+  return {
+    ...remoteEntry(hostId, sandbox),
+    publicKey: `pubkey-${hostId}`,
+    pqPublicKey: null,
+  };
+}
+
 /** Rows the recovery cases dial: the serving host and the copy's owner. */
-const OWNER_BASE_ROW = remoteEntry("owner-host-1", null);
+const OWNER_BASE_ROW = canvasComputerRow("owner-host-1", null);
 
 const OWNER_HOST_ID = "host-origin";
 
 export const LEGACY_TEAM_SANDBOX_HOST_ID = "team-sandbox-legacy";
 
-const LEGACY_TEAM_SANDBOX_ROW = remoteEntry(
+const LEGACY_TEAM_SANDBOX_ROW = canvasComputerRow(
   LEGACY_TEAM_SANDBOX_HOST_ID,
   sandboxFacts("team-1"),
 );
@@ -1086,9 +1107,9 @@ export const OFFLINE_OWNER_ROW: RemoteHostDirectoryEntry = {
 };
 
 const HOST_ROWS: readonly HostDirectoryEntry[] = [
-  remoteEntry("host-1", null),
+  canvasComputerRow("host-1", null),
   OFFLINE_OWNER_ROW,
-  remoteEntry(OWNER_HOST_ID, null),
+  canvasComputerRow(OWNER_HOST_ID, null),
   LEGACY_TEAM_SANDBOX_ROW,
   mockRemoteHostEntry,
 ];
@@ -1277,6 +1298,7 @@ export function installPublishedChatTileHooks(): void {
 }
 
 export function mountPublishedChatCanvas() {
+  let sessionClientHostId: string | null = null;
   const TAB_ID = "pool-switch-tab";
 
   const TASK_ID = "task-1";
@@ -1360,6 +1382,7 @@ export function mountPublishedChatCanvas() {
     readonly reporterId: string;
     readonly incarnationId: string;
     ownerSessionId: string;
+    readonly serveFromB: () => Promise<void>;
   }
 
   interface PendingPoolCopyRead {
@@ -1555,7 +1578,15 @@ export function mountPublishedChatCanvas() {
       <TestRouterProvider>
         <HostRuntimeContext.Provider value={fixtureState.accountBinding}>
           <EpicSessionContext value={session}>
-            <EpicSessionHostClientContext value={runtimeClient()}>
+            <EpicSessionHostClientContext
+              value={
+                sessionClientHostId === null
+                  ? runtimeClient()
+                  : runtimeClient().createRequesterForHostId(
+                      sessionClientHostId,
+                    )
+              }
+            >
               <ChatServingWitnessContext value={canvasServingWitness}>
                 <PaneVisibilityContext value>
                   <TabBodySelectedContext value>
@@ -1670,7 +1701,10 @@ export function mountPublishedChatCanvas() {
       initialFleet: {
         identityGeneration: 0,
         localHostId: null,
-        hosts: [fleetHost(OWNER_NODE.hostId, "remote")],
+        hosts: [
+          fleetHost(OWNER_NODE.hostId, "remote"),
+          fleetHost("host-1", "remote"),
+        ],
       },
       initialIdentityKey: "account-canvas-chat-switch",
       clock,
@@ -1700,6 +1734,25 @@ export function mountPublishedChatCanvas() {
       reporterId,
       incarnationId: attach.incarnationId,
       ownerSessionId,
+      serveFromB: async () => {
+        authority.engine.ingestEvidence(reporterId, attach.incarnationId, {
+          kind: "session",
+          hostId: "host-1",
+          sessionId: "canvas-b-session",
+          transition: "established",
+          transportKind: "remote-relay",
+          at: authority.clock.now(),
+        });
+        expect(
+          await authority.engine.activate(
+            reporterId,
+            attach.incarnationId,
+            "host-1",
+          ),
+        ).toEqual({ ok: true });
+        authority.clock.advance(FAILOVER_CANDIDATE_STABILITY_MS + 1);
+        publishTestSelectionAuthority(authority.engine);
+      },
     };
     handleHostIds.set(
       session,
@@ -2044,7 +2097,8 @@ export function mountPublishedChatCanvas() {
       fixtureState.accountBinding.directory,
       "findById",
     ).mockImplementation((hostId) => {
-      if (hostId === OWNER_HOST_ID) return remoteEntry(OWNER_HOST_ID, null);
+      if (hostId === OWNER_HOST_ID)
+        return canvasComputerRow(OWNER_HOST_ID, null);
       if (hostId === LEGACY_TEAM_SANDBOX_HOST_ID) {
         return LEGACY_TEAM_SANDBOX_ROW;
       }
@@ -2112,6 +2166,7 @@ export function mountPublishedChatCanvas() {
     canvasStreamCallbacks = [];
     fixtureState.accountBinding = null;
     canvasServingWitness = null;
+    sessionClientHostId = null;
     __resetAppLocalNotificationsStoreForTests();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   });
@@ -2152,6 +2207,13 @@ export function mountPublishedChatCanvas() {
     expectOnePoolFailureNotification,
     poolFailureNotificationId,
     ensureInitialPoolFailureNotification,
+    get session() {
+      return session;
+    },
+    /** The computer the epic session's own client is pinned to; `null` addresses none. */
+    set sessionClientHostId(hostId: string | null) {
+      sessionClientHostId = hostId;
+    },
     get canvasStreamCallbacks() {
       return canvasStreamCallbacks;
     },

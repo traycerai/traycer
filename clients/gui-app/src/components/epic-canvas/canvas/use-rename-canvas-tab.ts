@@ -1,9 +1,11 @@
+import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { useCallback } from "react";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useEpicRenameChat } from "@/hooks/epic/use-epic-chat-mutations";
 import { useEpicRenameArtifact } from "@/hooks/epic/use-epic-node-mutations";
 import { resolveChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
+import { readHostCannotTakeWrite } from "@/hooks/host/use-host-cannot-take-write";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
@@ -162,23 +164,25 @@ export function useRenameCanvasTabCommit(
         epicHandle.store.getState(),
         tab,
       );
-      // Last line for a chat the host's chat store cannot address. A tab
-      // title is renamed by inline edit rather than by a menu entry, so
-      // there is no affordance to disable here; the sidebar and switcher
-      // entries that DO have one are disabled with `CHAT_NOT_ADOPTED_COPY`.
+      // Last line for a chat the host's chat store cannot address, or whose
+      // computer cannot take the rename (`readHostCannotTakeWrite` on the
+      // tab's host, where the rename is sent). The tab strip opens no editor
+      // in the second case; the sidebar and switcher entries are disabled in
+      // both.
       // Nothing is sent and nothing is written to the doc - on a host with a
       // record plane the doc is not the authority, so a local write loses to
       // record-wins on the next answer - and no overlay stamp is taken, since
       // an optimistic patch for a mutation that is never sent is a row that
       // renames and then snaps back.
       if (
-        matchesProjection &&
-        resolveChatWriteRoute({
-          chatsById: epicHandle.store.getState().chats.byId,
-          isChatRow: true,
-          nodeId: id,
-          sessionHostId: getEpicSessionHandleHostId(epicHandle),
-        }) === "unavailable"
+        (matchesProjection &&
+          resolveChatWriteRoute({
+            chatsById: epicHandle.store.getState().chats.byId,
+            isChatRow: true,
+            nodeId: id,
+            sessionHostId: getEpicSessionHandleHostId(epicHandle),
+          }) === "unavailable") ||
+        readHostCannotTakeWrite(tab.hostId, readLocalHostIdSnapshot)
       ) {
         return false;
       }

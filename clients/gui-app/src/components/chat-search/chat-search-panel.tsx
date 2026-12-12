@@ -6,6 +6,8 @@
  * and opens results on that host. Results are host-local, so there is no
  * cross-host merge here.
  */
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
+import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { SearchIcon } from "lucide-react";
@@ -102,6 +104,9 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
     hostId,
     client,
   );
+  // On Traycer cloud with no computer serving, a search has nowhere to run:
+  // the results area holds the way to a computer instead of a wait.
+  const computerNeeded = useComputerNeededFor(hostId, "chat.search");
   const activeEpicId = useActiveEpicId();
   const taskTitles = useChatSearchTaskTitles();
   const scope = useChatSearchStore((state) => state.scope);
@@ -195,9 +200,14 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
     chatCursors: currentPaging.chatCursors,
     messageCursors: currentPaging.messageCursors,
   });
-  const unsupported = methodUnsupported || status.kind === "unsupported";
-  const awaitingHost =
-    !unsupported && debouncedQuery.length > 0 && !hostReachable;
+  const { unsupported, awaitingHost, showComputerNeeded, showError } =
+    searchAvailability({
+      computerNeeded,
+      methodUnsupported,
+      statusKind: status.kind,
+      queryTyped: debouncedQuery.length > 0,
+      hostReachable,
+    });
 
   const navigate = useNavigate();
   const openTarget = useCallback(
@@ -368,6 +378,9 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
             to search your agents.
           </p>
         ) : null}
+        {showComputerNeeded ? (
+          <ComputerNeededState testId="chat-search-computer-needed" />
+        ) : null}
         {awaitingHost ? (
           <p
             role="status"
@@ -376,7 +389,7 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
             Waiting for the host to connect…
           </p>
         ) : null}
-        {!unsupported && status.kind === "error" ? (
+        {showError && status.kind === "error" ? (
           <p
             role="alert"
             className="px-3 py-6 text-center text-ui-sm text-destructive"
@@ -406,6 +419,41 @@ export function ChatSearchPanel(props: { readonly onClose: () => void }) {
       </div>
     </div>
   );
+}
+
+/**
+ * Which of the results area's lines a search shows. A search that needs a
+ * computer the app cannot reach shows the way to one, and none of the lines
+ * about the host: its refusal is not an old host, a wait or an error.
+ */
+function searchAvailability(input: {
+  readonly computerNeeded: boolean;
+  readonly methodUnsupported: boolean;
+  readonly statusKind: string;
+  readonly queryTyped: boolean;
+  readonly hostReachable: boolean;
+}): {
+  readonly unsupported: boolean;
+  readonly awaitingHost: boolean;
+  readonly showComputerNeeded: boolean;
+  readonly showError: boolean;
+} {
+  if (input.computerNeeded) {
+    return {
+      unsupported: false,
+      awaitingHost: false,
+      showComputerNeeded: input.queryTyped,
+      showError: false,
+    };
+  }
+  const unsupported =
+    input.methodUnsupported || input.statusKind === "unsupported";
+  return {
+    unsupported,
+    awaitingHost: !unsupported && input.queryTyped && !input.hostReachable,
+    showComputerNeeded: false,
+    showError: !unsupported,
+  };
 }
 
 function resultCountLabel(

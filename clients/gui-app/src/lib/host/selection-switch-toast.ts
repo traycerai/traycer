@@ -29,12 +29,13 @@ export function toastSelectionSwitched(input: {
   readonly previousEffectiveHostId: string | null;
   readonly returnedToDepartedHost?: true;
   readonly hostLabel: string;
-}): void {
+}): boolean {
   if (input.cause !== "failover" && input.cause !== "recovery") {
-    return;
+    return false;
   }
   if (input.previousEffectiveHostId === null && !input.returnedToDepartedHost) {
-    return;
+    return false;
   }
   toast.info(`Switched to ${input.hostLabel}`);
+  return true;
 }

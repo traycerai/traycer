@@ -3,6 +3,7 @@ import {
   resolveModelBySlug,
 } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { toSelectablePermissionMode } from "@traycer/protocol/persistence/epic/foundation";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import {
   advertisedServiceTierOption,
@@ -37,11 +38,10 @@ export interface OwnerSettingsHeaderView {
    *  Same `AccentDot` projection the composer's model-picker trigger uses, so
    *  the same profile reads as the same mark on both surfaces. */
   readonly profileAccentDot: ProfileAccentDotInput | null;
-  /** The raw mode, not a pre-resolved label: the header needs BOTH the label
-   *  and the mode's icon, and `findPermissionOption` is the single source of
-   *  truth for that pair (`landing-options`). Resolving only the label here is
-   *  what let this surface drift into hardcoding one padlock for all three
-   *  modes. */
+  /** The mode the chat runs as (a removed mode runs as Auto), not a
+   *  pre-resolved label: the header needs BOTH the label and the mode's icon,
+   *  and `findPermissionOption` is the single source of truth for that pair
+   *  (`landing-options`). */
   readonly permissionMode: PermissionMode;
 }
 
@@ -84,7 +84,7 @@ export function deriveOwnerSettingsHeader(
       settings.profileId,
       input.profiles,
     ),
-    permissionMode: settings.permissionMode,
+    permissionMode: toSelectablePermissionMode(settings.permissionMode),
   };
 }
 

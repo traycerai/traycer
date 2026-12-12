@@ -9,6 +9,7 @@ import type {
   BodyBlockTarget,
   BodyBlockTargets,
   HeldLaterState,
+  ServedBlock,
 } from "@/lib/editor/place-uncovered-body-changes";
 import type { HeldBodyStates } from "./held-body-states";
 import type { ArtifactBodyReplaySource } from "../artifact-room-tier";
@@ -17,6 +18,8 @@ import {
   readBodyBatchProof,
   snapshotContainsBodyProof,
   snapshotContainsSnapshot,
+  snapshotHoldsHistory,
+  snapshotExtendsNatively,
   type BodyBatchProof,
 } from "../body-update-coverage";
 
@@ -444,11 +447,13 @@ function heldReplay(
   held: HeldPlacement | undefined,
   owner: BindingWork | undefined,
   pending: readonly PlannedPlacement[],
-): Pick<BodyReplayBlocks, "later" | "client"> {
-  if (held === undefined) return { later: undefined, client: undefined };
+): Pick<BodyReplayBlocks, "later" | "served" | "client"> {
+  if (held === undefined)
+    return { later: undefined, served: undefined, client: undefined };
   return {
     later: (block, seed) =>
       held.states.holds(held.index, linkedBlocks(block, owner, pending), seed),
+    served: (seed) => held.states.served(seed),
     client: held.states.client,
   };
 }
@@ -468,6 +473,7 @@ export interface BodyReplayBlocks {
   readonly previous: BodyBlockTargets;
   readonly translated: Map<string, BodyBlockTarget>;
   readonly later: HeldLaterState | undefined;
+  readonly served: ServedBlock | undefined;
   readonly client: number | undefined;
 }
 
@@ -549,7 +555,7 @@ function continuedInterval(
     after === null ||
     !snapshotContainsSnapshot(after, before) ||
     (previous === null
-      ? !snapshotContainsSnapshot(authority, before)
+      ? !snapshotExtendsNatively(authority, before, after)
       : !Y.equalSnapshots(previous, before)) ||
     !addsNewStruct(before, after, resident)
   )
@@ -1193,7 +1199,7 @@ export class OwedBodyWork {
       const native =
         authority !== null &&
         nativeBasis !== null &&
-        snapshotContainsSnapshot(nativeBasis, from);
+        snapshotExtendsNatively(nativeBasis, from, to);
       let written: Chunk | null;
       let blocks: BodyBlockTargets | undefined;
       if (native) {
@@ -1322,10 +1328,10 @@ export class OwedBodyWork {
       const available = pendingWrites.has(write) ? seed : saved;
       if (available === null) return false;
       if (write.native)
-        return snapshotContainsSnapshot(available, write.before);
+        return snapshotExtendsNatively(available, write.before, write.after);
       return (
         snapshotContainsBodyProof(available, write.proof) ||
-        snapshotContainsSnapshot(available, write.destination)
+        snapshotHoldsHistory(available, write.destination)
       );
     };
     // "settled": no later edit of this chain can change what it did here.

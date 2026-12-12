@@ -1,4 +1,5 @@
 import { useEffectEvent, useLayoutEffect } from "react";
+import { focusCanvasPageBox, listenForKeys } from "@/lib/canvas-page";
 import { isCanvasTextInput } from "./canvas-model";
 
 /**
@@ -10,10 +11,11 @@ import { isCanvasTextInput } from "./canvas-model";
  */
 export function useCanvasFullscreenSurface(
   surface: HTMLDivElement | null,
-  active: boolean,
+  fullscreenBoard: string | null,
   onClose: () => void,
   onStep: (direction: -1 | 1) => void,
 ): void {
+  const active = fullscreenBoard !== null;
   // The callbacks change with the board shown, and the effect must not follow
   // them: re-running it would move focus back to the exit button on every
   // step, out from under a reader stepping with the header buttons.
@@ -47,10 +49,11 @@ export function useCanvasFullscreenSurface(
     if (!active || element === null) return;
     const previous = document.activeElement;
     element.querySelector<HTMLButtonElement>("[data-canvas-exit]")?.focus();
-    const listener = (event: KeyboardEvent): void => onKey(element, event);
-    element.addEventListener("keydown", listener);
+    const stopListening = listenForKeys(element, (event) =>
+      onKey(element, event),
+    );
     return () => {
-      element.removeEventListener("keydown", listener);
+      stopListening();
       if (
         previous instanceof HTMLElement &&
         previous.isConnected &&
@@ -60,4 +63,20 @@ export function useCanvasFullscreenSurface(
         previous.focus({ preventScroll: true });
     };
   }, [active, surface]);
+  // Only the board shown can take the keyboard, so a frame that still holds
+  // it once another board is shown is the board just hidden. That board is
+  // back in edit, where its page forwards no arrows, and every key would go
+  // to it unheard. The surface takes the keyboard instead, so the next arrow
+  // steps again; a press into the new board hands the keyboard to it.
+  // Drawn in a canvas page, the boards keep the keyboard in that page, which
+  // focus here does not reach. There it can be on the board just hidden, on
+  // a box of the canvas hidden with it, which drops it to that page's body,
+  // or, on opening, on whatever was pressed to open. Its box takes it.
+  useLayoutEffect(() => {
+    if (surface === null || fullscreenBoard === null) return;
+    const focused = document.activeElement;
+    if (focused instanceof HTMLIFrameElement && surface.contains(focused))
+      surface.focus({ preventScroll: true });
+    focusCanvasPageBox(surface);
+  }, [fullscreenBoard, surface]);
 }

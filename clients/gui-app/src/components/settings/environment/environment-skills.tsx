@@ -85,7 +85,6 @@ import { SkillsIntroduction } from "./configuration-introduction";
 import { OnHostOnlySkills } from "./on-host-only-entries";
 import { TeamContentNeedsHost } from "./team-content-needs-host";
 import { TeamReadFailed } from "./team-read-failed";
-import { TeamSkills } from "./team-skills";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import { TeamViewingHostPicker } from "./team-viewing-host-picker";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
@@ -120,7 +119,6 @@ function useSkillProviders(): readonly ProviderId[] {
 /**
  * The configuration's skills from its room, and which of its writes the
  * serving tier takes: each is offered only once that tier advertised it.
- * `TeamSkills` is drawn for a serving tier that predates the list.
  */
 function useServedSkills() {
   const scope = useTeamViewingHost();
@@ -235,14 +233,10 @@ function EnvironmentSkills(props: {
   if (served.listVersion === null) return wrap(<SkillsReading name={name} />);
   if (served.listVersion === false)
     return wrap(
-      hosted ? (
-        <TeamSkills providerId={props.providerId} />
-      ) : (
-        <TeamReadFailed
-          message={skillsReadFailed(name)}
-          onRetry={() => void served.query.refetch()}
-        />
-      ),
+      <TeamReadFailed
+        message={skillsReadFailed(name)}
+        onRetry={() => void served.query.refetch()}
+      />,
     );
   const { query } = served;
   if (query.isPending) return wrap(<SkillsReading name={name} />);

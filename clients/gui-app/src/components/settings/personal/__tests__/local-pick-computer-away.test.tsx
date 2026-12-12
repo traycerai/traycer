@@ -93,6 +93,7 @@ import {
 } from "@/components/settings/host-scope/use-host-scope";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
+import { serveComputer } from "@/lib/host/test-support/serving-computer";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { SettingsPanelForSection } from "@/components/settings/settings-modal-content";
 import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-settings-panel";
@@ -103,7 +104,10 @@ import { browserTabId } from "@/lib/browser-tab-identity";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
-import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import type {
+  HostFleetEntry,
+  HostLeaseSnapshot,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { EnvironmentStatusResponseV13 } from "@traycer/protocol/host/environment-schemas";
@@ -163,6 +167,37 @@ function setHostLists(input: {
   world.leases = [...input.leases];
   world.activeHostId = WINDOW_HOST_ID;
   world.options = null;
+}
+
+/** The window's computer and G, as the selection authority's fleet. */
+const WINDOW_AND_AWAY_FLEET: readonly HostFleetEntry[] = [
+  {
+    hostId: WINDOW_HOST_ID,
+    kind: "local",
+    teamOwned: false,
+    route: "relay",
+  },
+  {
+    hostId: AWAY_HOST_ID,
+    kind: "remote",
+    teamOwned: false,
+    route: "relay",
+  },
+];
+
+/**
+ * The window's computer serves, and the authority holds a live session to G.
+ * The host lists are not told, so their row for G stays as `setHostLists`
+ * left it.
+ */
+function holdServingLeaseOnAway(): void {
+  mountTestSelectionAuthority({
+    hosts: WINDOW_AND_AWAY_FLEET,
+    localHostId: WINDOW_HOST_ID,
+    savedPick: WINDOW_HOST_ID,
+    readyComputers: [WINDOW_HOST_ID, AWAY_HOST_ID],
+    pool: "disabled",
+  });
 }
 
 function recordManifests(): void {
@@ -302,6 +337,7 @@ async function addSecret(add: HTMLElement): Promise<void> {
 describe("Personal pick, window computer moved to Personal: Secrets lists and saves Personal's secrets", () => {
   it("shows the real page, not the update line, and reads and writes Personal's environment", async () => {
     world.activeHostId = WINDOW_HOST_ID;
+    serveComputer(WINDOW_HOST_ID);
     world.registry = [listItem(WINDOW_HOST_ID, "connectable")];
     world.directory = [mockLocalHostEntry];
     useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
@@ -461,10 +497,25 @@ describe("Local pick of a computer the HOSTS list shows offline", () => {
     expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
   });
 
-  it("a caller that does not read a listed-offline computer as away still dials it", () => {
+  it("a Hosts-scope pick of a computer listed offline 30 minutes ago, with no lease, reads unreachable, builds no client and sends it nothing", () => {
     recordManifests();
     setHostLists({ awayConnectivity: "offline", leases: [] });
-    world.clients.set(AWAY_HOST_ID, reachableAwayClient("moved"));
+    // Inside the relay fuse's 4-hour grace, so the entry stays dialable.
+    world.registry = world.registry.map((item) =>
+      item.hostId === AWAY_HOST_ID
+        ? {
+            ...item,
+            status: {
+              ...item.status,
+              lastSeenAt: new Date(
+                Date.now() - 30 * 60 * SECONDS,
+              ).toISOString(),
+            },
+          }
+        : item,
+    );
+    const away = awayClient();
+    world.clients.set(AWAY_HOST_ID, away.client);
     const harness = mountWindowHost(personalStatusHandler("moved"));
     const { result } = renderHook(
       () =>
@@ -472,7 +523,6 @@ describe("Local pick of a computer the HOSTS list shows offline", () => {
           scopedHostId: AWAY_HOST_ID,
           setScopedHostId: () => undefined,
           defaultsToFirstHost: true,
-          offlineReadsAway: false,
         }),
       {
         wrapper: (props) => (
@@ -487,8 +537,9 @@ describe("Local pick of a computer the HOSTS list shows offline", () => {
 
     expect(result.current.hostId).toBe(AWAY_HOST_ID);
     expect(result.current.host?.health.state).toBe("offline");
-    expect(result.current.status).toBe("ready");
-    expect(result.current.client).not.toBeNull();
+    expect(result.current.status).toBe("unreachable");
+    expect(result.current.client).toBeNull();
+    expect(away.messenger.calls).toEqual([]);
   });
 
   it("keeps the update line for a Local pick whose secrets have not moved", async () => {
@@ -646,7 +697,7 @@ const MOVE_PAGES: ReadonlyArray<{
   readonly name: string;
   readonly section: SettingsSectionId;
 }> = [
-  { name: "MCP servers", section: "mcp-servers" },
+  { name: "Connectors", section: "mcp-servers" },
   { name: "Skills", section: "skills" },
   { name: "Sandboxes", section: "sandboxes" },
   { name: "Storage", section: "storage" },
@@ -699,94 +750,110 @@ describe("Local pick of a computer listed offline: the Move offer pages", () => 
   );
 
   // Every corner raises the floor to 1.4.0. A listed-offline computer is away
-  // whatever its version; an online one below the floor is not away, so it
-  // gets the Move offer and its status read, as it does on main.
+  // whatever its version, unless a lease shows it serving; an online one
+  // below the floor is not away, so it gets the Move offer and its status
+  // read, as it does on main.
   it.each([
     {
       name: "listed offline and current",
       connectivity: "offline" as const,
       version: "1.4.2",
+      servingLease: false,
       away: true,
     },
     {
       name: "listed offline and below the minimum version",
       connectivity: "offline" as const,
       version: "1.3.0",
+      servingLease: false,
       away: true,
+    },
+    {
+      name: "listed offline on a stale row and below the minimum version, with a serving lease",
+      connectivity: "offline" as const,
+      version: "1.3.0",
+      servingLease: true,
+      away: false,
     },
     {
       name: "online and below the minimum version",
       connectivity: "connectable" as const,
       version: "1.3.0",
+      servingLease: false,
       away: false,
     },
     {
       name: "online and current",
       connectivity: "connectable" as const,
       version: "1.4.2",
+      servingLease: false,
       away: false,
     },
-  ])("Skills on a computer $name", async ({ connectivity, version, away }) => {
-    world.minimumHostVersion = "1.4.0";
-    world.awayAppVersion = version;
-    recordRegionManifests();
-    localPick();
-    setHostLists({ awayConnectivity: connectivity, leases: [] });
-    const awayCalls = awayClient();
-    world.clients.set(
-      AWAY_HOST_ID,
-      away
-        ? awayCalls.client
-        : buildEnvironmentClient({
-            hostId: AWAY_HOST_ID,
-            handlers: { "environment.status": () => NOT_MOVED_STATUS },
-          }).client,
-    );
-    const harness = mountWindowHost({
-      "environment.status": () => NOT_MOVED_STATUS,
-    });
-    nameAwayHostInHarnessDirectory();
-    vi.useFakeTimers({
-      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
-    });
-    try {
-      render(settingsPage(harness, "skills"));
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(0);
-      });
-
-      if (away) {
-        // Its detail line names the registry row's state, which this
-        // computer's version changes, so only the title is held.
-        expect(
-          within(screen.getByTestId("host-scope-unreachable")).getByText(
-            `Can't reach ${AWAY_HOST_NAME} from here`,
-          ),
-        ).not.toBeNull();
-        expect(screen.queryByTestId("local-move-page-move")).toBeNull();
-        expect(screen.queryByTestId("local-move-page")).toBeNull();
-      } else {
-        expect(screen.getByTestId("local-move-page-move")).not.toBeNull();
-        expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
-      }
-      // Past the steady poll lane: a status read still enabled would have fired.
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(10 * SECONDS);
-      });
-      const sentToAway = hostIdsOf(harness, "environment.status").filter(
-        (hostId) => hostId === AWAY_HOST_ID,
+  ])(
+    "Skills on a computer $name",
+    async ({ connectivity, version, servingLease, away }) => {
+      world.minimumHostVersion = "1.4.0";
+      world.awayAppVersion = version;
+      recordRegionManifests();
+      localPick();
+      setHostLists({ awayConnectivity: connectivity, leases: [] });
+      if (servingLease) holdServingLeaseOnAway();
+      const awayCalls = awayClient();
+      world.clients.set(
+        AWAY_HOST_ID,
+        away
+          ? awayCalls.client
+          : buildEnvironmentClient({
+              hostId: AWAY_HOST_ID,
+              handlers: { "environment.status": () => NOT_MOVED_STATUS },
+            }).client,
       );
-      if (away) {
-        expect(sentToAway).toEqual([]);
-        expect(awayCalls.messenger.calls).toEqual([]);
-        expect(screen.getByTestId("host-scope-unreachable")).not.toBeNull();
-      } else {
-        expect(sentToAway.length).toBeGreaterThanOrEqual(1);
+      const harness = mountWindowHost({
+        "environment.status": () => NOT_MOVED_STATUS,
+      });
+      nameAwayHostInHarnessDirectory();
+      vi.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+      });
+      try {
+        render(settingsPage(harness, "skills"));
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+
+        if (away) {
+          // Its detail line names the registry row's state, which this
+          // computer's version changes, so only the title is held.
+          expect(
+            within(screen.getByTestId("host-scope-unreachable")).getByText(
+              `Can't reach ${AWAY_HOST_NAME} from here`,
+            ),
+          ).not.toBeNull();
+          expect(screen.queryByTestId("local-move-page-move")).toBeNull();
+          expect(screen.queryByTestId("local-move-page")).toBeNull();
+        } else {
+          expect(screen.getByTestId("local-move-page-move")).not.toBeNull();
+          expect(screen.queryByTestId("host-scope-unreachable")).toBeNull();
+        }
+        // Past the steady poll lane: a status read still enabled would have fired.
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(10 * SECONDS);
+        });
+        const sentToAway = hostIdsOf(harness, "environment.status").filter(
+          (hostId) => hostId === AWAY_HOST_ID,
+        );
+        if (away) {
+          expect(sentToAway).toEqual([]);
+          expect(awayCalls.messenger.calls).toEqual([]);
+          expect(screen.getByTestId("host-scope-unreachable")).not.toBeNull();
+        } else {
+          expect(sentToAway.length).toBeGreaterThanOrEqual(1);
+        }
+      } finally {
+        vi.useRealTimers();
       }
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+    },
+  );
 
   it.each(MOVE_IN_PROGRESS_CASES)(
     "$name: Skills keeps showing $line when the computer goes away, and sends it no further request",
@@ -878,25 +945,13 @@ function setActiveAwayHostLists(input: {
   world.activeHostId = AWAY_HOST_ID;
   world.options = null;
   // The ambient requester follows the effective host, which is G itself: the
-  // authority's own pick, the computer a person saved, with a live session.
+  // authority's own pick, the computer a person saved. No session is live, so
+  // the computer's offline listing is not contradicted by a lease.
   mountTestSelectionAuthority({
-    hosts: [
-      {
-        hostId: WINDOW_HOST_ID,
-        kind: "local",
-        teamOwned: false,
-        route: "relay",
-      },
-      {
-        hostId: AWAY_HOST_ID,
-        kind: "remote",
-        teamOwned: false,
-        route: "relay",
-      },
-    ],
+    hosts: WINDOW_AND_AWAY_FLEET,
     localHostId: WINDOW_HOST_ID,
     savedPick: AWAY_HOST_ID,
-    readyComputers: [AWAY_HOST_ID],
+    readyComputers: [],
     pool: "disabled",
   });
 }

@@ -15,7 +15,6 @@ import {
   type KeyboardEvent,
 } from "react";
 import {
-  Background,
   ReactFlow,
   useStore,
   type NodeChange,
@@ -60,6 +59,8 @@ import {
 import { CanvasBoardNode, CanvasNoteNode } from "./canvas-nodes";
 import { CanvasPageMenu } from "./canvas-pages";
 import { CanvasToolbar, CanvasViewControls } from "./canvas-toolbar";
+import { CanvasDotGrid } from "./canvas-dot-grid";
+import { createCanvasSeenViewport } from "./canvas-seen-viewport";
 import {
   useCanvasSelectionStore,
   type CanvasSelection,
@@ -675,6 +676,9 @@ function CanvasEditorSurface({
       ].filter((layer) => layer !== null && layer !== undefined),
     [],
   );
+  const [seenViewport] = useState(() =>
+    createCanvasSeenViewport(startingView.viewport),
+  );
   const [size, setSize] = useState({ width: 0, height: 0 });
   const theme = useSyncExternalStore(
     subscribeResolvedTheme,
@@ -868,6 +872,7 @@ function CanvasEditorSurface({
     suspended: activeFullscreen !== null,
     onMove: setViewport,
     onSettle: setSettledViewport,
+    onSeen: seenViewport.show,
   });
   const centerBoard = useCallback(
     (path: string): void => {
@@ -1025,6 +1030,7 @@ function CanvasEditorSurface({
       // Only fullscreen covers the canvas; an in-place playing board leaves
       // the rest of the page editable, pasting included.
       play: activeFullscreen !== null,
+      playedBoard: activeFullscreen ?? playingBoard,
       commenting,
       setCommenting,
       order: snapshot.order,
@@ -1038,6 +1044,7 @@ function CanvasEditorSurface({
     frameEvents,
     tool,
     activeFullscreen,
+    playingBoard,
     commenting,
     readOnly,
     snapshot.order,
@@ -1293,8 +1300,6 @@ function CanvasEditorSurface({
     setChosenPage(id);
     setInteractions({});
   };
-  const moveOrder = (path: string, before: string | null): void =>
-    store.moveBoardOrder(path, before);
   // Arming a tool never stops play; only the stop icon, Escape with nothing
   // more local to do, a play elsewhere, a link hop or a page switch does.
   const chooseTool = (next: CanvasTool): void => {
@@ -1619,8 +1624,8 @@ function CanvasEditorSurface({
                     }}
                     aria-label="Canvas workspace"
                   >
-                    <Background
-                      color="var(--border)"
+                    <CanvasDotGrid
+                      seen={seenViewport}
                       className={presentation.backgroundClassName}
                     />
                     <CanvasShownViewport onShown={onShownViewport} />
@@ -1689,7 +1694,6 @@ function CanvasEditorSurface({
                                   }}
                                   onRemove={(id) => store.removePage(id)}
                                   onCenterBoard={centerBoard}
-                                  onMoveBoard={moveOrder}
                                 />
                               }
                             />
@@ -1701,7 +1705,7 @@ function CanvasEditorSurface({
                             commenting={commenting}
                             trailing={
                               <>
-                                {frameEvents?.renderToolbarControls?.()}
+                                {frameEvents?.renderToolbarControls?.(null)}
                                 <ArtifactExpandButton />
                               </>
                             }
@@ -1711,7 +1715,7 @@ function CanvasEditorSurface({
                             canRedo={state.canRedo}
                             zoom={{
                               ready: flow !== null,
-                              percent: Math.round(viewport.zoom * 100),
+                              seen: seenViewport,
                               canZoomIn: viewport.zoom < 4,
                               canZoomOut: viewport.zoom > 0.05,
                               onZoomIn: () => {

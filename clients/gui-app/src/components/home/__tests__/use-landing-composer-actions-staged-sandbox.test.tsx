@@ -36,7 +36,10 @@ import {
 // Type-only, so it is erased before `vi.hoisted` runs and cannot re-enter the
 // module this file mocks.
 import type { ImageReclaimOutcome } from "@/lib/composer/landing-image-store";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type {
+  HostClient,
+  HostRequestDispatchOptions,
+} from "@traycer-clients/shared/host-client/host-client";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
@@ -146,22 +149,30 @@ const landingMocks = vi.hoisted(() => ({
           payload: unknown,
           _signal: AbortSignal | undefined,
           requirement: RequiredHostMethodVersion,
+        ): Promise<unknown> =>
+          landingMocks.routedAbove(hostId, method, payload, requirement),
+        /**
+         * The keyed entry point a retried write goes out through: the same
+         * floor check, and the retry key recorded beside the call it rode on.
+         */
+        requestWithOptions: (
+          method: string,
+          payload: unknown,
+          options: HostRequestDispatchOptions,
         ): Promise<unknown> => {
-          landingMocks.floors.push({ hostId, method, requirement });
-          const negotiated = (landingMocks.connections.get(hostId) ??
-            landingMocks.modernConnection)[requirement.method];
-          if (!negotiatedVersionMeetsRequirement(negotiated, requirement)) {
-            return Promise.reject(
-              new HostMethodVersionUnsatisfiedError({
-                requirement,
-                negotiated,
-                requestId: "request-floor",
-                method,
+          landingMocks.retryKeys.push({
+            hostId,
+            method,
+            idempotencyKey: options.idempotencyKey,
+          });
+          return options.requiredHostMethodVersion === null
+            ? landingMocks.routed(hostId, method, payload)
+            : landingMocks.routedAbove(
                 hostId,
-              }),
-            );
-          }
-          return landingMocks.routed(hostId, method, payload);
+                method,
+                payload,
+                options.requiredHostMethodVersion,
+              );
         },
         request: (method: string, payload: unknown): Promise<unknown> =>
           landingMocks.routed(hostId, method, payload),
@@ -184,6 +195,35 @@ const landingMocks = vi.hoisted(() => ({
     hostId: string;
     method: string;
     requirement: RequiredHostMethodVersion;
+  }>,
+  /** {@link routed} behind the version floor a host's connection enforces. */
+  routedAbove: (
+    hostId: string,
+    method: string,
+    payload: unknown,
+    requirement: RequiredHostMethodVersion,
+  ): Promise<unknown> => {
+    landingMocks.floors.push({ hostId, method, requirement });
+    const negotiated = (landingMocks.connections.get(hostId) ??
+      landingMocks.modernConnection)[requirement.method];
+    if (!negotiatedVersionMeetsRequirement(negotiated, requirement)) {
+      return Promise.reject(
+        new HostMethodVersionUnsatisfiedError({
+          requirement,
+          negotiated,
+          requestId: "request-floor",
+          method,
+          hostId,
+        }),
+      );
+    }
+    return landingMocks.routed(hostId, method, payload);
+  },
+  /** Every keyed write, with the retry key it carried, by host. */
+  retryKeys: [] as Array<{
+    hostId: string;
+    method: string;
+    idempotencyKey: string | null;
   }>,
   routed: (
     hostId: string,
@@ -574,6 +614,7 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     resetNegotiatedManifests();
     landingMocks.connections.clear();
     landingMocks.floors.length = 0;
+    landingMocks.retryKeys.length = 0;
     useStoppedSandboxSendReceiptStore.setState({ receipts: {}, strips: {} });
     landingMocks.request.mockReset();
     landingMocks.recordMutations.length = 0;
@@ -1457,6 +1498,14 @@ describe("useLandingComposerActions.startTaskOnStagedSandbox", () => {
     expect(landingMocks.deleteRequest).toHaveBeenCalledWith(PLACEMENT_HOST_ID, {
       ids: [epicId],
     });
+    // It went out keyed, so a retry of this delete reuses the same key.
+    expect(landingMocks.retryKeys).toEqual([
+      {
+        hostId: PLACEMENT_HOST_ID,
+        method: "epic.batchDelete",
+        idempotencyKey: expect.any(String) as string,
+      },
+    ]);
     // The chat-list read that decided the delete went to the placement host.
     // That read carries no version floor.
     expect(

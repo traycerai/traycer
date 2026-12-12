@@ -148,6 +148,9 @@ export function InterviewQuestionHeader(props: {
   );
 }
 
+/** A pager arrow is tapped on a narrow column: 44px there. */
+const PAGER_TARGET = "@max-md:size-11";
+
 export function InterviewQuestionPager(props: {
   readonly current: number;
   readonly total: number;
@@ -157,11 +160,12 @@ export function InterviewQuestionPager(props: {
 }) {
   if (props.total <= 1) return null;
   return (
-    <div className="flex shrink-0 items-center gap-1 text-ui-sm text-muted-foreground">
+    <div className="flex shrink-0 items-center gap-1 text-ui-xs text-muted-foreground">
       <Button
         type="button"
         size="icon-xs"
         variant="ghost"
+        className={PAGER_TARGET}
         disabled={props.disabled || props.current <= 1}
         onClick={props.onPrevious}
         aria-label="Previous question"
@@ -175,6 +179,7 @@ export function InterviewQuestionPager(props: {
         type="button"
         size="icon-xs"
         variant="ghost"
+        className={PAGER_TARGET}
         disabled={props.disabled || props.current >= props.total}
         onClick={props.onNext}
         aria-label="Next question"

@@ -27,7 +27,7 @@ import {
 } from "../../host/pid-metadata";
 import { isHostBelowCompatibilityFloor } from "../../host/compat-recovery";
 import {
-  isWindowsHostStopExitWorker,
+  isWindowsHostStopWorker,
   retryWindowsHostStopClaim,
 } from "../../host/windows-host-stop-handoff";
 import { isProcessAlive } from "../../store/cli-lock";
@@ -292,17 +292,6 @@ class ShutdownClaimAddressedProcessError extends Error {
   }
 }
 
-class ShutdownClaimDeniedError extends CliError {
-  constructor() {
-    super({
-      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-      message: "The host refused to shut down.",
-      details: null,
-      exitCode: 1,
-    });
-  }
-}
-
 function isShutdownClaimRefusal(error: unknown): boolean {
   return (
     isTargetAnswer(error) ||
@@ -439,7 +428,7 @@ async function beginShutdownClaim(
         )
       : callHostRpcAtEndpoint(method, params, endpoint);
   const transitionId = `cli-${operation}-${randomUUID()}`;
-  const exitWorker = isWindowsHostStopExitWorker();
+  const exitWorker = isWindowsHostStopWorker();
   const failedRpc = (
     error: unknown,
   ): Extract<ShutdownClaimRefusal, { readonly kind: "unreachable" }> => {
@@ -548,10 +537,7 @@ async function beginShutdownClaim(
     );
     if ("terminalRefusal" in claimed) throw claimed.terminalRefusal;
     if (gate !== undefined) gate.answered = true;
-    if ("denied" in claimed) {
-      if (claimed.denied === "busy") return { kind: "busy" };
-      throw new ShutdownClaimDeniedError();
-    }
+    if ("denied" in claimed) return { kind: "busy" };
     const { token } = claimed.granted;
     const release = async (): Promise<void> => {
       await releaseClaim(token);
@@ -638,7 +624,6 @@ async function beginShutdownClaim(
       },
     };
   } catch (error) {
-    if (error instanceof ShutdownClaimDeniedError) throw error;
     if (exitWorker && isShutdownClaimRefusal(error))
       throw hostRpcToCliError(error);
     return failedRpc(error);

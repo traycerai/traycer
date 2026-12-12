@@ -41,6 +41,8 @@ import type {
 } from "@/stores/composer/chat-store";
 import { QUEUE_PAUSED_AFTER_ERROR_CODE } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { makeMessage } from "./chat-message-fixtures";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
 import {
   persistedCompaction,
   REFUSED_COMPACTION_ERROR,
@@ -2525,5 +2527,39 @@ describe("the find unit of a message sent with traycer_send_message", () => {
     expect(unit?.owningChain).toEqual([
       deriveA2ASendCollapsibleKey(TILE_INSTANCE_ID, "send-agent"),
     ]);
+  });
+});
+
+describe("chat find projection of a request answer", () => {
+  it("indexes an agent's message but not Traycer's message carrying a person's answer", () => {
+    const fromAgent = (id: string, agentId: string): ChatMessageModel => ({
+      ...makeMessage(3, "user"),
+      id,
+      content: "Use the staging database",
+      agentSenderInfo: {
+        agentId,
+        senderTitle: null,
+        expectReply: false,
+        responseId: null,
+      },
+    });
+    const text = (message: ChatMessageModel): string =>
+      buildChatFindRows([message], TILE_INSTANCE_ID, new Set(), {
+        hideReasoning: false,
+        queuePauseReasonProtocolSupported: null,
+        splitLongTurns: true,
+      })
+        .map(rowSearchText)
+        .join("\n");
+
+    expect(text(fromAgent("message-3", "agent-2"))).toContain("staging");
+    expect(
+      text(
+        fromAgent(
+          requestAnswerMessageId("req-1"),
+          TRAYCER_SYSTEM_SENDER_AGENT_ID,
+        ),
+      ),
+    ).not.toContain("staging");
   });
 });

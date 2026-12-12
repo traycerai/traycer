@@ -1,4 +1,12 @@
-import { remoteTerminalRpcErrorCode } from "@traycer/protocol/host-transport/remote/rpc-types";
+import {
+  admittedHostKeyIdentity,
+  admittedHostKeySuite,
+  acceptHostPqKeyForDial,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  markRequestNotSent,
+  remoteTerminalRpcErrorCode,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
@@ -54,6 +62,7 @@ import { DEFAULT_DIAL_TIMEOUT_MS } from "@traycer-clients/shared/host-transport/
 import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
 import { createWhatwgWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-ws-factory";
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
+import { dialTraceFor } from "@/lib/host/dial-trace";
 import { appServerClock } from "@/lib/clock/app-server-clock";
 import { getGuiClientIdentity } from "@/lib/host/client-identity";
 import {
@@ -196,6 +205,9 @@ export function buildRawHostMessengerForTarget<
       clientIdentity: getGuiClientIdentity(),
       windowLineageId: nextPoolConnectionLineageId,
       proactiveWakeEligible: true,
+      // Same as the stream builder: whichever builds the session sets it.
+      readsTaskUnavailable: true,
+      ...dialTraceFor(params.target.hostId, "pool"),
     });
     if (poolTransport === null) return null;
     return {
@@ -223,6 +235,7 @@ export function buildRawHostMessengerForTarget<
       relayAttachUrl: params.target.websocketUrl,
       authnBaseUrl: params.authnBaseUrl,
       hostPublicKey: params.target.publicKey,
+      hostPqPublicKey: params.target.pqPublicKey,
       bearer: params.bearer,
       hostTokens: params.hostTokens,
       opensReleasedWay: () => {
@@ -259,6 +272,7 @@ export function buildRawHostMessengerForTarget<
       // reconnect replay could double-execute. Messenger-only bindings are in
       // fact a case the process-wide sweep exists to reach.
       proactiveWakeEligible: true,
+      ...dialTraceFor(params.target.hostId, "host-messenger"),
     });
     if (remoteTransport === null) return null;
     return {
@@ -631,8 +645,48 @@ class RuntimeHostMessenger<
     if (verdictRejection !== null) {
       return verdictRejection;
     }
+    if (
+      isRemoteHostDirectoryEntry(target) &&
+      !acceptHostPqKeyForDial(
+        target.hostId,
+        target.publicKey,
+        target.pqPublicKey,
+      )
+    ) {
+      return Promise.reject(
+        markRequestNotSent(
+          new HostRpcError({
+            code: "RPC_ERROR",
+            message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
+            requestId: this.requestId(),
+            method,
+            fatalDetails: null,
+          }),
+        ),
+      );
+    }
     const remoteMessenger = this.remoteMessengerFor(target, authority);
     if (remoteMessenger === null) {
+      if (
+        isRemoteHostDirectoryEntry(target) &&
+        !acceptHostPqKeyForDial(
+          target.hostId,
+          target.publicKey,
+          target.pqPublicKey,
+        )
+      ) {
+        return Promise.reject(
+          markRequestNotSent(
+            new HostRpcError({
+              code: "RPC_ERROR",
+              message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
+              requestId: this.requestId(),
+              method,
+              fatalDetails: null,
+            }),
+          ),
+        );
+      }
       return Promise.reject(
         new HostRpcError({
           code: "RPC_ERROR",
@@ -685,8 +739,48 @@ class RuntimeHostMessenger<
     if (verdictRejection !== null) {
       return verdictRejection;
     }
+    if (
+      isRemoteHostDirectoryEntry(target) &&
+      !acceptHostPqKeyForDial(
+        target.hostId,
+        target.publicKey,
+        target.pqPublicKey,
+      )
+    ) {
+      return Promise.reject(
+        markRequestNotSent(
+          new HostRpcError({
+            code: "RPC_ERROR",
+            message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
+            requestId: this.requestId(),
+            method,
+            fatalDetails: null,
+          }),
+        ),
+      );
+    }
     const remoteMessenger = this.remoteMessengerFor(target, authority);
     if (remoteMessenger === null) {
+      if (
+        isRemoteHostDirectoryEntry(target) &&
+        !acceptHostPqKeyForDial(
+          target.hostId,
+          target.publicKey,
+          target.pqPublicKey,
+        )
+      ) {
+        return Promise.reject(
+          markRequestNotSent(
+            new HostRpcError({
+              code: "RPC_ERROR",
+              message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
+              requestId: this.requestId(),
+              method,
+              fatalDetails: null,
+            }),
+          ),
+        );
+      }
       return Promise.reject(
         new HostRpcError({
           code: "RPC_ERROR",
@@ -779,9 +873,20 @@ class RuntimeHostMessenger<
     // freshly-built session read the lease this call was authorized under.
     this.currentBearer = authority.bearer;
     const existing = this.remoteBindings.get(target.hostId);
+    const negotiated = existing?.transport.session.noiseSuite() ?? null;
+    const suiteMatches =
+      !isRemoteHostDirectoryEntry(target) ||
+      negotiated === null ||
+      negotiated ===
+        admittedHostKeySuite(
+          target.hostId,
+          target.publicKey,
+          target.pqPublicKey,
+        );
     if (
       existing !== undefined &&
       existing.key === nextKey &&
+      suiteMatches &&
       !existing.transport.session.isClosed()
     ) {
       return existing.transport.messenger;
@@ -820,6 +925,15 @@ class RuntimeHostMessenger<
     });
     if (built === null || built.remoteTransport === null) {
       return null;
+    }
+    // A listener the build's sweep ran can dispatch through this messenger
+    // and install this host's binding first. That binding is the current
+    // one: this build's view is released unstarted, and the request goes
+    // there.
+    const nested = this.remoteBindings.get(target.hostId);
+    if (nested !== undefined) {
+      built.remoteTransport.session.close();
+      return nested.transport.messenger;
     }
     built.remoteTransport.session.start();
     // Every ready boundary (the clean first open included) un-strands the
@@ -1248,7 +1362,7 @@ function remoteTransportKey(entry: HostDirectoryEntry): string | null {
     entry.hostId,
     entry.websocketUrl,
     entry.version ?? "",
-    entry.publicKey,
+    admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey),
     entry.owner === null ? "" : `${entry.owner.kind}:${entry.owner.id}`,
   ].join(TRANSPORT_KEY_SEPARATOR);
 }

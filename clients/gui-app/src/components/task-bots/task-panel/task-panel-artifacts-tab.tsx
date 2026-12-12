@@ -257,13 +257,16 @@ function TaskArtifactRow(props: {
                   epicId={epicId}
                   sessionHostId={props.sessionHostId}
                   entry={entry}
-                  rightClassName="group-hover/artifact-row:me-7 group-has-[[aria-expanded=true]]/artifact-row:me-7"
+                  rightClassName="group-hover/artifact-row:me-7 group-has-[[aria-expanded=true]]/artifact-row:me-7 pointer-coarse:me-7"
                 />
                 <SidebarRowMoreMenu
                   nodeId={artifact.id}
                   label={`Artifact actions for ${nodeName}`}
                   entries={menuEntries}
-                  className="absolute end-1.5 top-1.5 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/artifact-row:opacity-100 aria-expanded:opacity-100"
+                  // Shown on touch, where there is no hover to reveal it: an
+                  // unseen menu over the row's time took the taps meant to
+                  // open the artifact.
+                  className="absolute end-1.5 top-1.5 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/artifact-row:opacity-100 aria-expanded:opacity-100 pointer-coarse:opacity-100"
                 />
               </>
             )}

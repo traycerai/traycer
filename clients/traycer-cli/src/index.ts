@@ -47,6 +47,7 @@ import {
   windowsHostStopCommand,
   type WindowsHandoffOutcome,
   type WindowsHandoffRequest,
+  type WindowsHostHandoffOutcome,
 } from "./service/windows-handoff-record";
 import { buildCliFinalizeUpgradeCommand } from "./commands/cli-finalize-upgrade";
 import { cliIdentityCommand } from "./commands/cli-identity";
@@ -205,8 +206,6 @@ import {
   finishAfterProcessFatal,
   finishAndExit,
   isProcessFatal,
-  markCommandSettled,
-  markCommandStarted,
   markProcessFatal,
 } from "./runner/exit";
 import { parsePositiveIntegerArg } from "./runner/parse-positive-integer-arg";
@@ -452,7 +451,7 @@ export function commanderCommandPath(command: CommanderCommand): string {
 
 type HostStopWorker = {
   readonly command: string;
-  outcome: WindowsHandoffOutcome | null;
+  outcome: WindowsHostHandoffOutcome | null;
 };
 
 let hostStopWorker: HostStopWorker | null = null;
@@ -497,11 +496,21 @@ function withRunner(
         async (ctx) => {
           try {
             const result = await guarded(ctx);
+            const data = result.data;
+            const noRelaunch =
+              typeof data === "object" &&
+              data !== null &&
+              ((worker.command === "host restart" &&
+                "restarted" in data &&
+                data.restarted === false) ||
+                (worker.command === "host free-port-and-restart" &&
+                  "restartedLabel" in data &&
+                  data.restartedLabel === null));
             worker.outcome = {
               exitCode: result.exitCode,
-              error: null,
-              data: result.data ?? null,
-              text: result.human === null ? [] : [result.human],
+              errorMessage: null,
+              noRelaunch,
+              text: result.human,
             };
             return result;
           } catch (error) {
@@ -557,28 +566,15 @@ function withRunner(
         );
         ensureUntilMutate = false;
         if (handoff !== null) {
-          await runCommand(async (ctx) => {
-            if (handoff.wait === null) {
-              return {
+          await runCommand(
+            () =>
+              Promise.resolve({
                 data: { handedOff: true, command: windowsStop },
                 human: hostStopHandoffMessage(windowsStop),
                 exitCode: 0,
-              };
-            }
-            const outcome = await handoff.wait();
-            if (outcome.error !== null) {
-              for (const line of outcome.text) ctx.output.human(line);
-              throw cliError({
-                ...outcome.error,
-                exitCode: outcome.exitCode,
-              });
-            }
-            return {
-              data: outcome.data,
-              human: outcome.text.join("\n") || null,
-              exitCode: outcome.exitCode,
-            };
-          }, flags);
+              }),
+            flags,
+          );
           return;
         }
       } catch (error) {
@@ -1317,6 +1313,12 @@ function registerHostCommands(program: Command): void {
       )
       .addOption(
         new Option(
+          "--launcher-retry",
+          "Internal: launcher will retry",
+        ).hideHelp(),
+      )
+      .addOption(
+        new Option(
           "--transition-id <id>",
           "Internal: lifecycle transition id",
         ).hideHelp(),
@@ -1411,6 +1413,7 @@ function registerHostCommands(program: Command): void {
           cwd: typeof opts.cwd === "string" ? opts.cwd : null,
           serviceLabel,
           adoptionNonce,
+          launcherRetry: opts.launcherRetry === true,
           transitionId,
           probeNonce,
         }),
@@ -2614,6 +2617,7 @@ export function hostStartOptionsFromCommand(input: {
   readonly cwd: string | null;
   readonly serviceLabel: string | null;
   readonly adoptionNonce: string | null;
+  readonly launcherRetry?: boolean;
   readonly transitionId: string | null;
   readonly probeNonce: string | null;
 }): RunHostStartOptions {
@@ -2654,6 +2658,7 @@ export function hostStartOptionsFromCommand(input: {
       cwd: input.cwd,
       serviceLabel: input.serviceLabel,
       adoptionNonce: input.adoptionNonce,
+      ...(input.launcherRetry === true ? { launcherRetry: true } : {}),
     };
   }
   if (
@@ -3557,7 +3562,7 @@ function registerTaskCommands(program: Command): void {
       )
       .option(
         "--permission-mode <mode>",
-        "Permission mode for the first agent. Omit to use `full_access`.",
+        "Permission mode for the first agent: `auto` or `full_access`. Omit to use `full_access`.",
       )
       .option(
         "--profile <ambient|id>",
@@ -3691,7 +3696,7 @@ function registerAgentCommands(
       )
       .option(
         "--permission-mode <mode>",
-        `Permission mode. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
+        `Permission mode: \`auto\` or \`full_access\`. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
       ),
     (opts) =>
       buildAgentCreateCommand({
@@ -3738,7 +3743,7 @@ function registerAgentCommands(
       .option("--name <name>", "Display name for the forked agent")
       .option(
         "--permission-mode <mode>",
-        `Permission mode for the forked agent. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
+        `Permission mode for the forked agent: \`auto\` or \`full_access\`. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
       )
       .option("--profile <ambient|id>", forkProfileHelp)
       .option(
@@ -3892,7 +3897,7 @@ function registerAgentCommands(
       )
       .option(
         "--permission-mode <mode>",
-        `Permission mode for future turns. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
+        `Permission mode for future turns: \`auto\` or \`full_access\`. ${A2A_PERMISSION_MODE_INSTRUCTION} Omit this flag to use \`full_access\`.`,
       ),
     (opts) =>
       buildAgentConfigureCommand({
@@ -4104,10 +4109,8 @@ const hostStopWorkerId = isTraycerCliEntrypoint(entryArgv)
   ? selectWindowsHostStopWorker(process.argv)
   : null;
 if (hostStopWorkerId !== null) {
-  markCommandStarted();
   void runWindowsHostStopWorker(hostStopWorkerId, executeWindowsHostStopRequest)
     .catch(() => 1)
-    .finally(markCommandSettled)
     .then(finishAndExit);
 }
 

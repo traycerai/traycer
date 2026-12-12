@@ -46,7 +46,11 @@ import type {
 installTabSyncCoordinator({ readyPromise: Promise.resolve() });
 
 const routerState = vi.hoisted(() => ({ pathname: "/" }));
-const mockUnsynced = vi.hoisted(() => ({ epicIds: new Set<string>() }));
+const mockUnsynced = vi.hoisted(() => ({
+  epicIds: new Set<string>(),
+  /** The device-copy discards a confirmed close asked for, as `[epicId, tabId]`. */
+  deviceCopyDiscards: [] as [string, string][],
+}));
 const navigateSpy = vi.hoisted(() => vi.fn());
 const requestCloseWindowSpy = vi.hoisted(() =>
   vi.fn((_windowId: string) => Promise.resolve()),
@@ -121,6 +125,9 @@ vi.mock("@/providers/windows-bridge-context", () => ({
 // its consumers fall back to the app-wide client.
 vi.mock("@/lib/registries/epic-session-registry", () => ({
   epicHasUnsyncedEdits: (epicId: string) => mockUnsynced.epicIds.has(epicId),
+  discardEpicDeviceCopyOnClose: (epicId: string, tabId: string) => {
+    mockUnsynced.deviceCopyDiscards.push([epicId, tabId]);
+  },
   releaseOpenEpicSessionIfUnused: () => undefined,
   getOpenEpicRegistry: () => ({
     subscribe: () => () => undefined,
@@ -215,6 +222,7 @@ function resetStores(): void {
   useTabRecoveryHistory.setState({ entries: [], ready: true });
   useTabVisualOrderStore.setState({ keys: null });
   mockUnsynced.epicIds.clear();
+  mockUnsynced.deviceCopyDiscards.length = 0;
 }
 
 function epicHeaderTab(epicId: string, tabId: string, name: string): HeaderTab {
@@ -845,6 +853,8 @@ describe("useCloseTabFlow", () => {
     );
     expect(new Set(recoveredIds)).toEqual(new Set([a, b]));
     expect(useTabsStore.getState().stripOrder).toEqual([refC]);
+    // Only the dirty tab whose discard was confirmed loses its device copy.
+    expect(mockUnsynced.deviceCopyDiscards).toEqual([["epic-a", a]]);
   });
 
   it("cancels a dirty active group close without changing tabs or history", () => {

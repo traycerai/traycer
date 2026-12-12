@@ -1,12 +1,8 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type { RemovedAccountCredentials } from "@traycer/protocol/config/credentials-mutation";
-import {
-  EMPTY_RETIREMENT_HISTORY,
-  type CredentialRetirementHistory,
-} from "@traycer/protocol/config/credentials-wal";
 import type { SelectionAuthoritySnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { IpcMainInvokeEvent } from "electron";
 import { describe, expect, it, vi } from "vitest";
@@ -139,22 +135,8 @@ class RecordingBridge {
   readonly fanOuts: FanOutCall[] = [];
   readonly sent: SentCall[] = [];
   readonly disposeFns: Array<() => void> = [];
+  selectionSnapshot: () => SelectionAuthoritySnapshot | null = () => null;
   departedPinHost: string | null = null;
-  private selection: SelectionAuthoritySnapshot | null = null;
-  private readonly selectionListeners = new Set<() => void>();
-  selectionSnapshot(): SelectionAuthoritySnapshot | null {
-    return this.selection;
-  }
-  onSelectionPlacementChanged(listener: () => void): () => void {
-    this.selectionListeners.add(listener);
-    return () => {
-      this.selectionListeners.delete(listener);
-    };
-  }
-  select(snapshot: SelectionAuthoritySnapshot): void {
-    this.selection = snapshot;
-    for (const listener of this.selectionListeners) listener();
-  }
   pinHostAbsentFromCompleteFleet(hostId: string): boolean {
     return hostId === this.departedPinHost;
   }
@@ -174,19 +156,7 @@ class RecordingBridge {
     (removed: RemovedAccountCredentials, cancelled: string | null) => void
   >();
 
-  private readonly retirementListeners = new Set<
-    (history: CredentialRetirementHistory | null) => void
-  >();
-
   readonly authTokenStore = {
-    onAccountRetirements: (
-      listener: (history: CredentialRetirementHistory | null) => void,
-    ): (() => void) => {
-      this.retirementListeners.add(listener);
-      return () => {
-        this.retirementListeners.delete(listener);
-      };
-    },
     onCredentialRemoved: (
       listener: (
         removed: RemovedAccountCredentials,
@@ -199,10 +169,6 @@ class RecordingBridge {
       };
     },
   };
-
-  accountEvidenceFailed(): void {
-    for (const listener of this.retirementListeners) listener(null);
-  }
 
   credentialRemoved(removed: RemovedAccountCredentials): void {
     for (const listener of this.removals) listener(removed, null);
@@ -288,7 +254,6 @@ async function withHarnessUsingRoutes(
   serviceRoutes: readonly DesktopStateRoute[],
   run: (harness: Harness) => Promise<void>,
   options: {
-    readonly readAccountRetirements?: () => Promise<CredentialRetirementHistory>;
     readonly savedWindows?: (
       store: DesktopStateStore,
       directory: string,
@@ -311,9 +276,6 @@ async function withHarnessUsingRoutes(
     fs,
     clock,
     logger: new RecordingLogger(),
-    ...(options.readAccountRetirements === undefined
-      ? {}
-      : { readAccountRetirements: options.readAccountRetirements }),
   });
   const disk =
     options.savedWindows === undefined
@@ -965,94 +927,108 @@ describe("desktop state account ipc", () => {
     });
   });
 
-  it.each(["cold credential receipt", "saved account-choice cutoff"] as const)(
-    "checks the %s before importing a saved landing choice",
-    async (evidence) => {
-      const removedWhileClosed = {
-        accountHash: accountHash(ACCOUNT_A),
-        id: randomUUID(),
-        epoch: 1,
-      };
-      const draftId = "upgrade-source";
-      await withHarnessUsingRoutes(
-        new FsControl(),
-        DESKTOP_STATE_ROUTES,
-        async (harness) => {
-          const { bridge, session } = harness;
-          session.set(signedIn(ACCOUNT_A, EMAIL_A));
-          await bindWindow(
-            harness,
-            CONTENTS_1,
-            ACCOUNT_A,
-            "upgrade-closed-logout",
-          );
-          const windows = bridge.perWindowState;
-          if (windows === undefined)
-            throw new Error("Saved window state unavailable");
-          await vi.waitFor(() =>
-            expect(windows.get(WINDOW_1).landingDrafts).toMatchObject([
-              { id: draftId, settings: null, content: { type: "doc" } },
-            ]),
-          );
-          const reopened = new DesktopStateService({
-            directory: harness.directory,
-            routes: DESKTOP_STATE_ROUTES,
-            fs: createTrackedFs(new FsControl()),
-            clock: new FakeClock(START_MS),
-            logger: new RecordingLogger(),
-          });
-          const account = await reopened.loadAccount({
-            requestId: "reopen-upgraded-account",
-            accountId: ACCOUNT_A,
-            importReport: EMPTY_SCAN,
-            emailImport: null,
-            admit: () => true,
-            stillAdmitted: () => true,
-          });
-          expect(account).not.toBeNull();
-          expect(account?.records[RUN_KEY].value).toBeNull();
-        },
-        {
-          readAccountRetirements: () =>
-            Promise.resolve({
-              receipts:
-                evidence === "cold credential receipt"
-                  ? [removedWhileClosed]
-                  : [],
+  it("checks the saved account-choice cutoff before importing a landing choice", async () => {
+    const accountHashValue = accountHash(ACCOUNT_A);
+    await withHarnessUsingRoutes(
+      new FsControl(),
+      DESKTOP_STATE_ROUTES,
+      async (harness) => {
+        const { session, bridge } = harness;
+        session.set(signedIn(ACCOUNT_A, EMAIL_A));
+        await bindWindow(
+          harness,
+          CONTENTS_1,
+          ACCOUNT_A,
+          "upgrade-closed-logout",
+        );
+        const windows = bridge.perWindowState;
+        if (windows === undefined)
+          throw new Error("Saved window state unavailable");
+        await vi.waitFor(() =>
+          expect(windows.get(WINDOW_1).landingDrafts).toMatchObject([
+            {
+              id: "upgrade-source",
+              settings: null,
+              content: { type: "doc" },
+            },
+          ]),
+        );
+        const reopened = new DesktopStateService({
+          directory: harness.directory,
+          routes: DESKTOP_STATE_ROUTES,
+          fs: createTrackedFs(new FsControl()),
+          clock: new FakeClock(START_MS),
+          logger: new RecordingLogger(),
+        });
+        const account = await reopened.loadAccount({
+          requestId: "reopen-upgraded-account",
+          accountId: ACCOUNT_A,
+          importReport: EMPTY_SCAN,
+          emailImport: null,
+          admit: () => true,
+          stillAdmitted: () => true,
+        });
+        expect(account).not.toBeNull();
+        expect(account?.records[RUN_KEY].value).toBeNull();
+      },
+      {
+        savedWindows: async (store, directory) => {
+          await writeFile(
+            join(directory, "import.json"),
+            JSON.stringify({
+              formatVersion: 1,
+              body: [],
+              clearGeneration: 1,
+              clearCutoff: 0,
+              recordCutoffs: {},
+              accountChoiceCutoffs: { [accountHashValue]: 1 },
+              clearFiles: [],
             }),
-          savedWindows: async (store, directory) => {
-            if (evidence === "saved account-choice cutoff") {
-              await writeFile(
-                join(directory, "import.json"),
-                JSON.stringify({
-                  formatVersion: 1,
-                  body: [],
-                  clearGeneration: 1,
-                  clearCutoff: 0,
-                  recordCutoffs: {},
-                  accountChoiceCutoffs: { [removedWhileClosed.accountHash]: 1 },
-                  clearFiles: [],
-                }),
-              );
-            }
-            await new PerWindowState(store).update(WINDOW_1, {
-              landingDrafts: [
-                {
-                  id: draftId,
-                  content: { type: "doc" },
-                  selection: null,
-                  lastTouchedAt: 1,
-                  settings: { model: "legacy" },
-                  workspace: null,
-                  closed: false,
-                },
-              ],
-            });
-          },
+          );
+          await new PerWindowState(store).update(WINDOW_1, {
+            landingDrafts: [
+              {
+                id: "upgrade-source",
+                content: { type: "doc" },
+                selection: null,
+                lastTouchedAt: 1,
+                settings: { model: "legacy" },
+                workspace: null,
+                closed: false,
+              },
+            ],
+          });
         },
-      );
-    },
-  );
+      },
+    );
+  });
+
+  it("clears a live sign-out before the first window binds", async () => {
+    await withHarness(new FsControl(), async (harness) => {
+      const { bridge, session, service, directory } = harness;
+      session.set(signedIn(ACCOUNT_A, EMAIL_A));
+      await service.setItem({
+        requestId: "pick-before-initialization-sign-out",
+        id: { key: RUN_KEY, accountId: ACCOUNT_A },
+        value: record("account-a-pick"),
+      });
+      await service.flush();
+
+      bridge.credentialRemoved({
+        accountId: ACCOUNT_A,
+        token: `token-${ACCOUNT_A}`,
+        legacyEmail: EMAIL_A,
+      });
+      await service.flush();
+
+      expect(await reopenedLabel(directory, ACCOUNT_A)).toBeNull();
+      expect(bridge.fanOuts).toContainEqual({
+        channel: RunnerHostEvent.authAccountRetired,
+        payload: { accountId: ACCOUNT_A, legacyEmail: EMAIL_A },
+      });
+      expect(session.get().status).toBe("signed-out");
+    });
+  });
 
   it.each(["canonical", "email", "departed"] as const)(
     "checks admission when replaying a held account scan (%s)",
@@ -1163,6 +1139,9 @@ describe("desktop state account ipc", () => {
         token: `token-${ACCOUNT_A}`,
         legacyEmail: EMAIL_A,
       });
+      const pendingAdmissionId = accounts.current().admissionId;
+      expect(pendingAdmissionId).toBeGreaterThan(admissionId);
+      expect(accounts.current().accountId).toBeNull();
       await service.flush();
       const lateEdit = invoke(
         bridge,
@@ -1178,142 +1157,24 @@ describe("desktop state account ipc", () => {
       await expect(lateEdit).rejects.toMatchObject({
         name: "DesktopStateAdmissionError",
       });
+      const freshDepartedEdit = invoke(
+        bridge,
+        RunnerHostInvoke.desktopStateSetItem,
+        CONTENTS_2,
+        {
+          requestId: "fresh-departed-edit",
+          admissionId: pendingAdmissionId,
+          id: { key: RUN_KEY, accountId: ACCOUNT_A },
+          value: record("fresh-departed-pick"),
+        },
+      );
+      await expect(freshDepartedEdit).rejects.toMatchObject({
+        name: "DesktopStateAdmissionError",
+      });
 
       failCutoff = false;
       await service.flush();
       expect(await reopenedLabel(directory, ACCOUNT_A)).toBeNull();
-    });
-  });
-
-  it("resets an installed account and owns a fresh retry despite an older WAL read", async () => {
-    const olderRead = Promise.withResolvers<CredentialRetirementHistory>();
-    const started = Promise.withResolvers<void>();
-    let holdNext = false;
-    let recoveryReads = 0;
-    const readRetirements = (): Promise<CredentialRetirementHistory> => {
-      if (holdNext) {
-        holdNext = false;
-        started.resolve();
-        return olderRead.promise;
-      }
-      recoveryReads += 1;
-      return Promise.resolve(EMPTY_RETIREMENT_HISTORY);
-    };
-    await withHarnessUsingRoutes(
-      new FsControl(),
-      DESKTOP_STATE_ROUTES,
-      async (harness) => {
-        const { bridge, clock, accounts, session, service } = harness;
-        try {
-          session.set(signedIn(ACCOUNT_A, EMAIL_A));
-          await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "before-wal-fault");
-          const oldAdmission = accounts.current().admissionId;
-          await invoke(
-            bridge,
-            RunnerHostInvoke.desktopStateSetItem,
-            CONTENTS_2,
-            {
-              id: { key: RUN_KEY, accountId: ACCOUNT_A },
-              requestId: "seed-before-fault",
-              admissionId: oldAdmission,
-              value: record("mounted-picks"),
-            },
-          );
-          await service.flush();
-
-          holdNext = true;
-          const supersededLoad = invoke(
-            bridge,
-            RunnerHostInvoke.desktopStateLoadAccount,
-            CONTENTS_2,
-            {
-              accountId: ACCOUNT_A,
-              admissionId: oldAdmission,
-              requestId: "superseded-read",
-              importReport: EMPTY_SCAN,
-              emailImport: null,
-            },
-          );
-          await started.promise;
-          bridge.accountEvidenceFailed();
-          expect(admissionFans(bridge).at(-1)).toEqual({
-            accountId: ACCOUNT_A,
-            admissionId: oldAdmission + 1,
-            writeAdmissionId: oldAdmission,
-          });
-
-          const count = recoveryReads;
-          clock.advance(1_000);
-          const device = await invoke(
-            bridge,
-            RunnerHostInvoke.desktopStateOpen,
-            CONTENTS_2,
-            {
-              requestId: "device-during-account-fault",
-              importReport: EMPTY_SCAN,
-            },
-          );
-          const deviceKey = "traycer-gui-app:settings";
-          expect(device).toMatchObject({
-            records: { [deviceKey]: { value: null } },
-          });
-          await expect(
-            invoke(
-              bridge,
-              RunnerHostInvoke.desktopStateSaveConfirmed,
-              CONTENTS_2,
-              {
-                requestId: "device-confirm",
-                admissionId: null,
-                id: { key: deviceKey, accountId: null },
-                operation: {
-                  kind: "list-add",
-                  list: "browser-dev-origins",
-                  item: "http://localhost:5173",
-                },
-                version: 1,
-                clearRevision: 0,
-              },
-            ),
-          ).resolves.toMatchObject({ saved: true });
-          expect(recoveryReads).toBeGreaterThan(count);
-
-          // The retry returns before the first read is released.
-          await bindWindow(harness, CONTENTS_2, ACCOUNT_A, "after-owned-retry");
-          olderRead.resolve(EMPTY_RETIREMENT_HISTORY);
-          await expect(supersededLoad).resolves.toMatchObject({
-            kind: "stale",
-          });
-          expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
-            "mounted-picks",
-          );
-        } finally {
-          olderRead.resolve(EMPTY_RETIREMENT_HISTORY);
-        }
-      },
-      { readAccountRetirements: readRetirements },
-    );
-  });
-
-  it("commits a bound account edit after WAL evidence recovers in the same write lifetime", async () => {
-    await withHarness(new FsControl(), async (harness) => {
-      const { accounts, bridge, service, session } = harness;
-      session.set(signedIn(ACCOUNT_A, EMAIL_A));
-      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "before-wal-hold-edit");
-      const beforeHold = accounts.current().admissionId;
-      bridge.accountEvidenceFailed();
-      await invoke(bridge, RunnerHostInvoke.desktopStateSetItem, CONTENTS_1, {
-        requestId: "edit-during-wal-hold",
-        admissionId: beforeHold,
-        id: { key: RUN_KEY, accountId: ACCOUNT_A },
-        value: record("pick-during-wal-hold"),
-      });
-      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBeNull();
-      await service.observeAccountRetirements(EMPTY_RETIREMENT_HISTORY);
-      await service.flush();
-      expect(await reopenedLabel(harness.directory, ACCOUNT_A)).toBe(
-        "pick-during-wal-hold",
-      );
     });
   });
 
@@ -1391,43 +1252,6 @@ describe("desktop state account ipc", () => {
       });
 
       expect(remotePartitionWriterId()).not.toBe(before);
-    });
-  });
-
-  it("preserves the last clear revision when a receipt renews the admission", async () => {
-    await withHarness(new FsControl(), async (harness) => {
-      const { accounts, bridge, service, session } = harness;
-      session.set(signedIn(ACCOUNT_A, EMAIL_A));
-      await bindWindow(harness, CONTENTS_1, ACCOUNT_A, "before-clear");
-      const cleared = await invoke(
-        bridge,
-        RunnerHostInvoke.desktopStateClear,
-        CONTENTS_1,
-        { requestId: "clear-before-receipt" },
-      );
-      const afterClear = accounts.current();
-      expect(afterClear).toMatchObject({ clearRevision: expect.any(Number) });
-      expect(cleared).toMatchObject({ revision: afterClear.clearRevision });
-
-      const receipt = {
-        accountHash: createHash("sha256")
-          .update(ACCOUNT_A)
-          .digest("hex")
-          .slice(0, 16),
-        id: "8b5fd151-a0a6-4c44-b7f8-fefa61ed8bbb",
-        epoch: 1,
-      };
-      await service.observeAccountRetirements({ receipts: [receipt] });
-
-      expect(admissionFans(bridge).at(-1)).toMatchObject({
-        accountId: afterClear.accountId,
-        clearRevision: afterClear.clearRevision,
-        admissionId: afterClear.admissionId + 1,
-        retirementReceipt: receipt.id,
-      });
-      expect(accounts.current().stagingCutoffs).toMatchObject({
-        accounts: { [receipt.accountHash]: expect.any(Number) },
-      });
     });
   });
 
@@ -2122,10 +1946,15 @@ describe("desktop state account ipc", () => {
   });
 });
 
-describe("landing staging placement", () => {
-  it.each(["following host", "deposed pin"])(
-    "releases the old pick after changing the %s and refuses late writes there",
-    async (placement) => {
+describe("an explicit repoint while a computer serves the landing draft", () => {
+  it.each([
+    { pick: "picked", slotHost: "picked", kept: true },
+    { pick: "picked", slotHost: "serving", kept: true },
+    { pick: null, slotHost: "serving", kept: true },
+    { pick: null, slotHost: "departed", kept: false },
+  ])(
+    "checks the $slotHost slot with pick $pick (kept: $kept)",
+    async ({ pick, slotHost, kept }) => {
       await withHarnessUsingRoutes(
         new FsControl(),
         DESKTOP_STATE_ROUTES,
@@ -2134,46 +1963,21 @@ describe("landing staging placement", () => {
           if (windows === undefined)
             throw new Error("window state is required");
           const draftId = "staged";
-          const key = "traycer-gui-app:worktree-intent-staging";
-          const slot = `landing:old-host:${draftId}`;
-          const snapshot = (
-            effectiveHostId: string,
-            revision: number,
-          ): SelectionAuthoritySnapshot => ({
-            contractVersion: 1,
-            revision,
-            effectiveHostId,
-            preferredHostId: effectiveHostId,
-            targetHostId: effectiveHostId,
-            servingPeer: null,
-            noPeerPresentation: null,
-            leases:
-              effectiveHostId === "old-host"
-                ? []
-                : [
-                    {
-                      hostId: "old-host",
-                      status: "dead",
-                      dead: { reason: "offline" },
-                    },
-                  ],
-          });
-          bridge.select({
-            ...snapshot("old-host", 1),
-            effectiveHostId:
-              placement === "deposed pin" ? "new-host" : "old-host",
-          });
-          if (placement === "deposed pin") {
-            await service.setPins({
-              requestId: "pin-old",
-              id: { key: PINS_KEY, accountId: ACCOUNT_A },
-              clearRevision: 0,
-              version: 1,
-              changes: [
-                { surfaceKey: `composer\u001f${WINDOW_1}`, hostId: "old-host" },
-              ],
-            });
-          }
+          const slot = `landing:${slotHost}:${draftId}`;
+          const id = {
+            key: "traycer-gui-app:worktree-intent-staging",
+            accountId: ACCOUNT_A,
+          };
+          const intent = {
+            entries: [
+              {
+                kind: "local" as const,
+                workspacePath: "/staged",
+                repoIdentifier: null,
+                isPrimary: true,
+              },
+            ],
+          };
           await windows.update(WINDOW_1, {
             landingDrafts: [
               {
@@ -2187,98 +1991,61 @@ describe("landing staging placement", () => {
               },
             ],
           });
-          const write = {
-            requestId: "stage-old",
-            id: { key, accountId: ACCOUNT_A },
+          const connecting: SelectionAuthoritySnapshot = {
+            contractVersion: 1,
+            revision: 1,
+            effectiveHostId: pick,
+            preferredHostId: pick,
+            targetHostId: pick,
+            servingPeer: { kind: "computer", hostId: "serving" },
+            noPeerPresentation: null,
+            leases: [],
+          };
+          bridge.selectionSnapshot = () => connecting;
+          await service.setItem({
+            requestId: "stage",
+            id,
             value: {
               version: 2,
-              state: {
-                intentByKey: {
-                  [slot]: {
-                    entries: [
-                      {
-                        kind: "local",
-                        workspacePath: "/old",
-                        repoIdentifier: null,
-                        isPrimary: true,
-                      },
-                    ],
-                  },
-                },
-                consumeIdBySlot: {},
-              },
+              state: { intentByKey: { [slot]: intent }, consumeIdBySlot: {} },
             },
-          };
-          await service.setItem(write);
-          await service.flush();
+          });
           const path = join(
             directory,
             `worktree-intent-staging.${accountHash(ACCOUNT_A)}.json`,
           );
+          await service.flush();
           expect(await readFile(path, "utf8")).toContain(slot);
-          bridge.select(snapshot("new-host", 2));
-          await vi.waitFor(async () =>
-            expect(await readFile(path, "utf8")).not.toContain(slot),
-          );
-          const delayed = {
-            id: write.id,
-            clearRevision: 0,
-          };
-          await expect(
+          const releaseObserved = (requestId: string) =>
             service.setItem({
-              ...delayed,
-              requestId: "delayed-merge",
+              requestId,
+              id,
               edit: {
                 version: 2,
                 fields: [],
                 operation: {
-                  kind: "staging-merge",
+                  kind: "staging-release-observed",
                   slot,
-                  onlyMissing: false,
-                  entries: [
-                    {
-                      kind: "local",
-                      workspacePath: "/late-writer",
-                      repoIdentifier: null,
-                      isPrimary: true,
-                    },
-                  ],
+                  expected: intent,
+                  expectedConsumeId: null,
                 },
               },
-            }),
-          ).resolves.toMatchObject({ outcome: "refused" });
-          await expect(
-            service.setItem({
-              ...write,
-              requestId: "delayed-record",
-            }),
-          ).resolves.toMatchObject({ outcome: "refused" });
-          await expect(
-            service.setItem({
-              ...delayed,
-              requestId: "delayed-consume",
-              edit: {
-                version: 2,
-                fields: [
-                  {
-                    kind: "set",
-                    path: ["consumeIdBySlot", slot],
-                    value: "old-dispatch",
-                  },
-                ],
-              },
-            }),
-          ).resolves.toMatchObject({ outcome: "refused" });
+            });
+          await releaseObserved("explicit-repoint");
           await service.flush();
-          expect(await readFile(path, "utf8")).not.toContain(slot);
-
-          bridge.select({ ...snapshot("old-host", 3), leases: [] });
-          await expect(
-            service.setItem({
-              ...write,
-              requestId: "picked-after-return",
-            }),
-          ).resolves.toMatchObject({ outcome: "applied" });
+          expect.soft((await readFile(path, "utf8")).includes(slot)).toBe(kept);
+          if (pick === "picked" && slotHost === "serving") {
+            bridge.selectionSnapshot = () => ({
+              ...connecting,
+              revision: 2,
+              servingPeer: { kind: "computer", hostId: pick },
+            });
+            await service.flush();
+            expect(await readFile(path, "utf8")).toContain(slot);
+            await releaseObserved("repoint-after-pick-serves");
+            await service.flush();
+            expect(await readFile(path, "utf8")).not.toContain(slot);
+          }
         },
         { savedWindows: () => Promise.resolve() },
       );

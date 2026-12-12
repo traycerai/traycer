@@ -18,8 +18,10 @@ import {
   useHostQuery,
   useHostQueryEntryHash,
 } from "@/hooks/host/use-host-query";
+import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 import {
   artifactVersionPaging,
+  artifactVersionsAvailability,
   useLiveCurrentVersionNumber,
   useVersionPagePlaceholder,
   type ArtifactVersionState,
@@ -111,10 +113,13 @@ export function useHtmlArtifactVersion(props: {
   const client = useTabHostClient();
   const hostId = useTabHostId();
   const viewTabId = useEpicViewTabId();
-  const supported = useHostSupportsMethod(
-    hostId,
-    "epic.listHtmlArtifactVersions",
-  );
+  const availability = artifactVersionsAvailability({
+    supported: useHostSupportsMethod(hostId, "epic.listHtmlArtifactVersions"),
+    computerNeeded: useComputerNeededFor(
+      hostId,
+      "epic.listHtmlArtifactVersions",
+    ),
+  });
   const [before, setBefore] = useState<string | undefined>(undefined);
   const liveSelection = liveHtmlArtifactSelection(props.artifact);
   const selectedVersion = selectedHtmlVersion(props.pinned, props.artifact);
@@ -140,7 +145,9 @@ export function useHtmlArtifactVersion(props: {
     cacheKeyIdentity,
     options: {
       enabled:
-        supported && viewTabId !== null && props.artifact?.kind === "html",
+        availability === "available" &&
+        viewTabId !== null &&
+        props.artifact?.kind === "html",
       placeholderData,
     },
   });
@@ -173,7 +180,7 @@ export function useHtmlArtifactVersion(props: {
     currentVersionNumber,
     selectionAvailable: viewTabId !== null,
     selectVersion,
-    supported,
+    availability,
     history,
     ...artifactVersionPaging(before, setBefore, history.data?.nextCursor),
   };

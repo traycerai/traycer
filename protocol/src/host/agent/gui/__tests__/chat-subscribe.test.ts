@@ -52,6 +52,7 @@ import {
   chatSubscribeV150,
   chatSubscribeV151,
   chatSubscribeV152,
+  chatSubscribeV153,
   createImageResolutionUpdatedFrame,
   chatApprovalStateSchema,
   chatApprovalStateSchemaPreAuto,
@@ -1937,6 +1938,7 @@ describe("chat.subscribe@1.6 (image generation)", () => {
     artifact: null,
     mcpApp: null,
     feedbackDraft: null,
+    request: null,
   };
 
   const resolutionStates = imageResolutionStateSchema.options;
@@ -2406,9 +2408,11 @@ describe("chat.subscribe registry membership", () => {
     // `<=1.42` peer. `48` adds a sandbox setup proposal stamp to a tool call,
     // `49` the open request's `expected`, and `50` the created sandbox stamp.
     // `51` carries open shells only, and shells on another host, stripped for
-    // every `<=1.50` peer, and `52` a send's quoted person message, stripped
-    // for every `<=1.51` peer.
-    expect(entry[1].latestMinor).toBe(52);
+    // every `<=1.50` peer, `52` a send's quoted person message, stripped
+    // for every `<=1.51` peer, `53` a tool call's `personReaction`, stripped
+    // for every `<=1.52` peer, and `54` the requests an agent raises,
+    // stripped for every `<=1.53` peer.
+    expect(entry[1].latestMinor).toBe(54);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
     expect(entry[1].versions[8].contract).toBe(chatSubscribeV18);
@@ -2449,6 +2453,7 @@ describe("chat.subscribe registry membership", () => {
     expect(entry[1].versions[50].contract).toBe(chatSubscribeV150);
     expect(entry[1].versions[51].contract).toBe(chatSubscribeV151);
     expect(entry[1].versions[52].contract).toBe(chatSubscribeV152);
+    expect(entry[1].versions[53].contract).toBe(chatSubscribeV153);
     expect(chatSubscribeV17.schemaVersion).toEqual({ major: 1, minor: 7 });
     expect(chatSubscribeV18.schemaVersion).toEqual({ major: 1, minor: 8 });
     expect(chatSubscribeV19.schemaVersion).toEqual({ major: 1, minor: 9 });

@@ -20,6 +20,12 @@ export const CREDS: StoredCredentials = {
 
 export const isWindows = process.platform === "win32";
 
+// The lock wait the desktop and CLI stores pass in production. A case that
+// expects to get the lock waits as long as a real caller would: on Windows a
+// scanner can keep a just-released lock's name taken for a moment, which a
+// real caller's wait absorbs and a sub-second test wait does not.
+export const PRODUCTION_LOCK_WAIT_MS = 12_000;
+
 export function credentialsMutationFixture() {
   let workDir: string;
   let credentialsPath: string;

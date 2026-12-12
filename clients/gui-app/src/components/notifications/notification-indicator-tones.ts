@@ -179,7 +179,10 @@ export function notificationFeedTone(
   if (input.hostKind === "browser.human.needed") {
     return NOTIFICATION_STATUS_TONES.browser;
   }
-  if (input.hostKind === "interview.requested") {
+  if (
+    input.hostKind === "interview.requested" ||
+    input.hostKind === "request.opened"
+  ) {
     return input.resolvedAt === null ? INTERVIEW_TONE : RESOLVED_INTERVIEW_TONE;
   }
   if (input.hostKind === "approval.requested") {

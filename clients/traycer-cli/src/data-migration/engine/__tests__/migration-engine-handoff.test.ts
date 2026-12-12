@@ -39,7 +39,7 @@ import {
 
 type MoveRequest = Extract<WindowsHandoffRequest, { kind: "move" }>;
 
-const HANDED_OFF: WindowsHostStopHandoff = { wait: null };
+const HANDED_OFF: WindowsHostStopHandoff = true;
 
 function digestOf(
   impact: readonly SessionImpact[],

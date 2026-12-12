@@ -44,6 +44,11 @@ import type {
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { openPoolWriteAdoptionFixture } from "@/stores/epics/open-epic/test-support/pool-write-adoption-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 
 vi.mock("sonner", () => ({
   toast: { error: vi.fn(), success: vi.fn() },
@@ -113,9 +118,16 @@ vi.mock("@/hooks/terminal/use-terminal-rename-for-mutation", () => ({
   useTerminalRenameFor: () => ({ mutate: vi.fn(), isPending: false }),
 }));
 
-vi.mock("@/hooks/epic/use-epic-record-mutation-client", () => ({
-  useEpicRecordMutationClient: () => () => null,
-}));
+vi.mock(
+  "@/hooks/epic/use-epic-record-mutation-client",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/epic/use-epic-record-mutation-client")
+      >();
+    return { ...actual, useEpicRecordMutationClient: () => () => null };
+  },
+);
 
 const deletedArtifacts = vi.hoisted(() => ({ available: false }));
 
@@ -290,6 +302,129 @@ describe("SwitcherRowActions chat delete", () => {
       chatId: NODE_ID,
       hostId: HOST_B,
     });
+  });
+});
+
+describe("SwitcherRowActions chat controls when the owner's computer cannot take them", () => {
+  const STAND_IN = "host-stand-in";
+
+  function openMenu(): { rename: HTMLElement; delete: HTMLElement } {
+    render(
+      <SwitcherRowActions
+        epicId={EPIC_ID}
+        tabId={tabId}
+        kind="chat"
+        nodeId={NODE_ID}
+        name="Shared agent"
+      />,
+      { wrapper: Wrapper },
+    );
+    fireEvent.pointerDown(screen.getByTestId(`switcher-more-${NODE_ID}`), {
+      button: 0,
+    });
+    return {
+      rename: screen.getByTestId(`switcher-rename-${NODE_ID}`),
+      delete: screen.getByTestId(`switcher-delete-${NODE_ID}`),
+    };
+  }
+
+  function isDisabled(item: HTMLElement): boolean {
+    return item.getAttribute("aria-disabled") === "true";
+  }
+
+  beforeEach(() => {
+    resetNegotiatedManifests();
+  });
+  afterEach(() => {
+    resetNegotiatedManifests();
+  });
+
+  it("shows Rename and Delete disabled on Traycer cloud, and a press sends nothing", () => {
+    mountWriteGateFleet({
+      servedBy: "cloud",
+      computers: { [HOST_B]: "offline" },
+    });
+    const menu = openMenu();
+
+    expect(isDisabled(menu.rename)).toBe(true);
+    expect(isDisabled(menu.delete)).toBe(true);
+    fireEvent.click(menu.delete);
+    expect(screen.queryByTestId("confirm-action")).toBeNull();
+    expect(deleteChatMutate).not.toHaveBeenCalled();
+  });
+
+  it("enables Delete for a ready stand-in on Traycer cloud, and keeps Rename disabled", () => {
+    recordNegotiatedHostManifest(STAND_IN, {
+      "epic.setChatArchived": { major: 1, minor: 1 },
+      "epic.deleteChat": { major: 1, minor: 2 },
+    });
+    mountWriteGateFleet({
+      servedBy: "cloud",
+      computers: { [HOST_B]: "offline", [STAND_IN]: "ready" },
+    });
+    const menu = openMenu();
+
+    expect(isDisabled(menu.rename)).toBe(true);
+    expect(isDisabled(menu.delete)).toBe(false);
+    fireEvent.click(menu.delete);
+    fireEvent.click(screen.getByTestId("confirm-action"));
+    expect(deleteChatMutate).toHaveBeenCalledExactlyOnceWith({
+      epicId: EPIC_ID,
+      chatId: NODE_ID,
+      hostId: HOST_B,
+    });
+  });
+
+  it.each([
+    ["team computer", "teamComputers"],
+    ["cloud sandbox", "sandboxes"],
+  ] as const)(
+    "leaves Rename and Delete enabled on Traycer cloud for a %s that is up and not dialed",
+    (_name, field) => {
+      mountWriteGateFleet({
+        servedBy: "cloud",
+        computers: {},
+        [field]: { [HOST_B]: "connecting" },
+      });
+      const menu = openMenu();
+
+      expect(isDisabled(menu.rename)).toBe(false);
+      expect(isDisabled(menu.delete)).toBe(false);
+    },
+  );
+
+  it("shows Rename and Delete disabled on Traycer cloud for a team computer whose lease is dead", () => {
+    mountWriteGateFleet({
+      servedBy: "cloud",
+      computers: {},
+      teamComputers: { [HOST_B]: "offline" },
+    });
+    const menu = openMenu();
+
+    expect(isDisabled(menu.rename)).toBe(true);
+    expect(isDisabled(menu.delete)).toBe(true);
+  });
+
+  it("shows Rename and Delete disabled on a computer whose chat's computer is offline", () => {
+    mountWriteGateFleet({
+      servedBy: { computer: STAND_IN },
+      computers: { [HOST_B]: "offline", [STAND_IN]: "ready" },
+    });
+    const menu = openMenu();
+
+    expect(isDisabled(menu.rename)).toBe(true);
+    expect(isDisabled(menu.delete)).toBe(true);
+  });
+
+  it("leaves Rename and Delete enabled on a computer whose chat's computer is not yet dialed", () => {
+    mountWriteGateFleet({
+      servedBy: { computer: STAND_IN },
+      computers: { [HOST_B]: "connecting", [STAND_IN]: "ready" },
+    });
+    const menu = openMenu();
+
+    expect(isDisabled(menu.rename)).toBe(false);
+    expect(isDisabled(menu.delete)).toBe(false);
   });
 });
 

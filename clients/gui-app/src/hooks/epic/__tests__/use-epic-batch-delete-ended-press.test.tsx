@@ -63,7 +63,8 @@ const hosts = vi.hoisted(() => {
     getActiveHostId: (): string => hostId,
     getRequestContextUserId: (): string => "user-1",
     getRequestContext: () => ({ credentials: "token-a" }),
-    request: (
+    // A delete carries its retry key, so each leg is sent keyed.
+    requestWithOptions: (
       _method: string,
       params: { readonly ids: readonly string[] },
     ): Promise<BatchDeleteResponse> =>

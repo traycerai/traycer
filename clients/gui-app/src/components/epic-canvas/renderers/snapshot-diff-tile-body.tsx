@@ -70,7 +70,13 @@ import {
   type DiffTabToolbarView,
   type DiffTabToolbarViewPatch,
 } from "@/components/epic-canvas/git-diff/diff-tab-toolbar";
-import { SnapshotDiffSourceUnavailableBanner } from "./dead-tile-banner";
+import {
+  SnapshotDiffOnComputerBanner,
+  SnapshotDiffSourceUnavailableBanner,
+} from "./dead-tile-banner";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useHostReachability } from "@/hooks/agent/use-host-reachability";
+import { useOutOfReachComputerLabel } from "@/hooks/chats/use-chat-computer-out-of-reach";
 import { BoundedTileLoad } from "./tile-host-load-state";
 
 const SNAPSHOT_DIFF_LOADING_FIND_MESSAGE =
@@ -232,6 +238,10 @@ function SnapshotDiffTileResolved(props: {
 }): ReactNode {
   const { node, handle, viewTabId } = props;
   const tabHostClient = useTabHostClient();
+  const tabHostId = useTabHostId();
+  const tabHostUnreachable =
+    useHostReachability(tabHostId).status === "unreachable";
+  const computerLabel = useOutOfReachComputerLabel(tabHostId);
   const diffViewerPreferences = useDiffViewerPreferences();
   const source = useStore(
     handle.store,
@@ -356,7 +366,11 @@ function SnapshotDiffTileResolved(props: {
     hostRows,
     hostRowsComplete,
   });
-  const tileIsDocument = tileDocument !== null;
+  const reads = snapshotDiffReads({
+    tileDocument,
+    segmentHashes,
+    computerOutOfReach: tabHostId === POOL_HOST_ID || tabHostUnreachable,
+  });
 
   const segmentQuery = useSnapshotDiffQuery({
     // The snapshot blobs were written by the host this TILE is bound to - the
@@ -364,7 +378,7 @@ function SnapshotDiffTileResolved(props: {
     client: tabHostClient,
     beforeHash: segmentHashes?.beforeHash ?? null,
     afterHash: segmentHashes?.afterHash ?? null,
-    enabled: segmentHashes !== null && !tileIsDocument,
+    enabled: reads.segment,
   });
 
   const cumulative = useSnapshotResolveCumulativeDiffs({
@@ -377,7 +391,7 @@ function SnapshotDiffTileResolved(props: {
     hostRows,
     hostRowsComplete,
     inlineChanges: accumulatedFileChanges,
-    enabled: segmentHashes === null && !tileIsDocument,
+    enabled: reads.cumulative,
   });
 
   const resolved = useMemo<ReadonlyArray<ResolvedSnapshotDiff>>(() => {
@@ -428,6 +442,23 @@ function SnapshotDiffTileResolved(props: {
     () => snapshotBundleSectionEntries(resolved, hostRows),
     [hostRows, resolved],
   );
+
+  if (reads.onComputer) {
+    return (
+      <SnapshotDiffTileShell node={node} viewTabId={viewTabId}>
+        <SnapshotDiffFindRegistration
+          tileInstanceId={node.instanceId}
+          source={createMissingDiffTileFindSource({
+            coverageMessage: SNAPSHOT_DIFF_MISSING_FIND_MESSAGE,
+          })}
+        />
+        <SnapshotDiffOnComputerBanner
+          hostLabel={computerLabel}
+          testId={`snapshot-diff-on-computer-${node.id}`}
+        />
+      </SnapshotDiffTileShell>
+    );
+  }
 
   if (!snapshotLoaded || segmentPending || cumulative.isLoading) {
     return (
@@ -626,6 +657,33 @@ function snapshotTileDocument(args: {
     if (!present) return null;
   }
   return { filePath, kind };
+}
+
+/**
+ * Which snapshot reads the tile sends. A document tile sends none: it draws
+ * its copy line from the path alone. A hash-backed tile reads its segment by
+ * hash, and every other kind resolves the accumulated set.
+ *
+ * The snapshot blobs live only on the chat's computer, so while that computer
+ * is known to be unreachable no read is sent, and a tile that is not a
+ * document names it (`onComputer`).
+ */
+function snapshotDiffReads(args: {
+  readonly tileDocument: { readonly filePath: string } | null;
+  readonly segmentHashes: { readonly filePath: string } | null;
+  readonly computerOutOfReach: boolean;
+}): {
+  readonly segment: boolean;
+  readonly cumulative: boolean;
+  readonly onComputer: boolean;
+} {
+  const diffable = args.tileDocument === null;
+  const sends = diffable && !args.computerOutOfReach;
+  return {
+    segment: sends && args.segmentHashes !== null,
+    cumulative: sends && args.segmentHashes === null,
+    onComputer: diffable && args.computerOutOfReach,
+  };
 }
 
 function snapshotDiffMetadataUnits(args: {

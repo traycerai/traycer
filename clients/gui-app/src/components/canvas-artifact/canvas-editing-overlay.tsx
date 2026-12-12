@@ -1,6 +1,10 @@
 import { CanvasCommentAction } from "./canvas-comments";
-import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
-import { useState, useSyncExternalStore } from "react";
+import {
+  type AnchoredDraftOwner,
+  ownsAnchoredDraft,
+  useAnchoredDraftStore,
+} from "@/stores/comments/anchored-draft-store";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
 import type {
   CanvasFrameRegistry,
@@ -18,6 +22,8 @@ import {
   type CanvasBoardDocument,
 } from "./canvas-board-document";
 import { CanvasInlineTextEditor } from "./canvas-inline-text-editor";
+import { useCanvasEditComputerNeeded } from "./use-artboard-edit";
+import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { canvasRetypeTarget } from "./canvas-inline-text-edit";
 import { CANVAS_SCRIPT_TEXT_NOTE } from "./canvas-text-validation";
 import type { CanvasElementLocator } from "@/lib/sandbox/canvas-bridge";
@@ -81,7 +87,15 @@ function EditingControls(props: {
   readonly onClose: () => void;
 }) {
   const request = props.request;
+  // Retyping saves through an element edit, which needs a computer.
+  const computerNeeded = useCanvasEditComputerNeeded();
   if (request === null) return null;
+  if (computerNeeded)
+    return (
+      <EditingStatus>
+        <ComputerNeededState testId="canvas-retype-computer-needed" />
+      </EditingStatus>
+    );
   const source =
     props.document?.sha256 === props.selection.servedSha256
       ? canvasSourceElement(props.document, props.selection.element)
@@ -108,13 +122,18 @@ function EditingControls(props: {
   let message = "Ask the agent to change this element.";
   if (props.pending) message = "Opening text…";
   else if (target !== null) message = CANVAS_SCRIPT_TEXT_NOTE;
+  return <EditingStatus>{message}</EditingStatus>;
+}
+
+/** Why a retype opened no editor, where the editor would have been. */
+function EditingStatus(props: { readonly children: ReactNode }) {
   return (
     <div
       role="status"
       className="canvas-nopan touch-auto absolute left-2 top-2 z-30 rounded border bg-popover p-2 text-ui-xs pointer-events-auto"
       onPointerDown={(event) => event.stopPropagation()}
     >
-      {message}
+      {props.children}
     </div>
   );
 }
@@ -139,20 +158,21 @@ function boardSelection(
     ? state.selection
     : null;
 }
-export function CanvasEditingOverlay(props: {
-  readonly scope: CanvasAnnotationScope;
-  readonly tileId: string;
-  readonly boardPath: string;
-  readonly registry: CanvasFrameRegistry;
-  /** See `CanvasSelectionOverlay`'s `pointerInPage`. */
-  readonly pointerInPage: boolean;
-  readonly onPick: (
-    path: string,
-    point: { x: number; y: number; additive?: boolean },
-  ) => void;
-  readonly onRetire: (path: string) => void;
-  readonly onEscape: () => void;
-}) {
+export function CanvasEditingOverlay(
+  props: AnchoredDraftOwner & {
+    readonly scope: CanvasAnnotationScope;
+    readonly boardPath: string;
+    readonly registry: CanvasFrameRegistry;
+    /** See `CanvasSelectionOverlay`'s `pointerInPage`. */
+    readonly pointerInPage: boolean;
+    readonly onPick: (
+      path: string,
+      point: { x: number; y: number; additive?: boolean },
+    ) => void;
+    readonly onRetire: (path: string) => void;
+    readonly onEscape: () => void;
+  },
+) {
   useSyncExternalStore(props.registry.subscribe, props.registry.getSnapshot);
   const selection = useCanvasSelectionStore((state) =>
     boardSelection(state, props.scope.artifactId, props.boardPath),
@@ -173,8 +193,8 @@ export function CanvasEditingOverlay(props: {
   // The bar is painted invisible rather than unmounted, so its send keeps
   // which chat it attached to, and it shows again when the box closes, since
   // the element is still selected.
-  const draftOpen = useAnchoredDraftStore(
-    (state) => state.byEpicId[props.scope.epicId]?.tileId === props.tileId,
+  const draftOpen = useAnchoredDraftStore((state) =>
+    ownsAnchoredDraft(state.byEpicId[props.scope.epicId], props),
   );
   const entry = props.registry.get(props.boardPath);
   const request = currentRetype(selection, entry, generation, dismissed);
@@ -230,6 +250,7 @@ export function CanvasEditingOverlay(props: {
           <CanvasCommentAction
             scope={props.scope}
             tileId={props.tileId}
+            commentCardId={props.commentCardId}
             selection={selection}
             registry={props.registry}
           />

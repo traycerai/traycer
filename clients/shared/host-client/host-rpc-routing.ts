@@ -42,7 +42,8 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   History (`epic.listTasks`), the title a reference to a chat is drawn with
  *   (`epic.getChatTitle`), the notification cloud feed
  *   (`host.notifications.cloudFeed.subscribe`), `environment.list` and
- *   `environment.binding.read`, `organization.*` and `autoPolicy.*`, a
+ *   `environment.binding.read`, `organization.*`, `autoPolicy.*` and
+ *   `chatAutoArchive.*` (the account's auto-archive policy), a
  *   configuration's own cloud state (its records, secrets, members, host
  *   list, history and plans, and the skills and guide its room holds: what
  *   its Settings pages read and edit, so they work with no host running it; a
@@ -64,14 +65,24 @@ import { getNegotiatedStreamMethodVersion } from "../host-transport/negotiated-s
  *   method support on its connection. An addressed pool needs to advertise
  *   the method, except for the session-floor methods `host.status` and
  *   `host.getRuntimeCapabilities`. Cloud-feed mutations use this route to
- *   follow the peer selected for their stream.
+ *   follow the peer selected for their stream. `host.usage.summary` too: the
+ *   account's usage, which Settings asks of whoever serves the app, while a
+ *   chat's usage and a session with no cloud verdict ask one computer's.
+ *   And the task records the cloud holds, which a computer relays and the
+ *   pool answers itself: a task's browser tabs (`browser.catalog.read`), its
+ *   titles and contexts (`epic.getTaskContexts`), its host list
+ *   (`epic.listTaskHosts`), its simulator catalog (`simulator.catalog.read`),
+ *   its agent graph feed (`host.communicationGraph.subscribe`) and the agent
+ *   a reference names (`agent.resolveReference`).
  * - `target-host-live-pool-at-rest` - a chat's transcript: its host serves
  *   it while it is live, the pool at rest (a team sandbox that is not awake,
  *   or a machine that dropped the chat's records). Which one is the caller's
  *   choice ({@link chatServingHostId}); both are allowed here. The
  *   whole-download pair (`epic.resolveCloudChatHead`,
  *   `epic.readCloudChatPart`) too: the pool serves it for a chat at rest that
- *   its index cannot open.
+ *   its index cannot open. And a chat's image and file reads
+ *   (`epic.readChatAttachment`, `epic.readChatFile`), which follow the peer
+ *   serving the chat's transcript.
  *
  * A `target-host` or `sender-host` method is never sent to the pool:
  * dispatching one on a pool requester is refused before anything leaves.
@@ -106,9 +117,30 @@ export type ClientHostUnaryRpcMethod = Exclude<
 >;
 export type HostStreamRpcMethod = keyof HostStreamRpcRegistry & string;
 
+/**
+ * The routes {@link decideHostRpcDispatch} never sends to the pool: a
+ * computer's own work (`target-host`, `sender-host`) is refused when the pool
+ * is the target, and `selected-host` goes only to a host that serves input
+ * devices. A method the pool's handshake lists under one of these, it cannot
+ * serve.
+ */
+export const ROUTES_THE_POOL_NEVER_SERVES: ReadonlySet<HostRpcRoute> =
+  new Set<HostRpcRoute>(["target-host", "sender-host", "selected-host"]);
+
 /** The client route of `method`, unary or stream; `null` when none is declared. */
 export function hostRpcRouteOf(method: string): HostRpcRoute | null {
   return ROUTE_BY_METHOD.get(method) ?? null;
+}
+
+/**
+ * Whether a refusal says the peer a call was aimed at serves no such method
+ * for as long as it is that peer: a host that predates it
+ * (`E_HOST_UNSUPPORTED`), or Traycer cloud asked for a computer's own
+ * (`E_COMPUTER_NEEDED`, refused here before anything is sent). Asking the
+ * same peer again gets the same answer.
+ */
+export function isUnservedMethodCode(code: RpcErrorCode): boolean {
+  return code === "E_HOST_UNSUPPORTED" || code === "E_COMPUTER_NEEDED";
 }
 
 /**
@@ -355,11 +387,19 @@ export function decideHostRpcDispatch(
       return { kind: "dispatch", entry: selectedHost };
     case "target-host":
     case "sender-host":
-      if (target !== null && isPoolHostDirectoryEntry(target)) {
+      // A requester bound to no host while Traycer cloud serves has no
+      // computer to send this to, the same answer as one naming the cloud.
+      if (
+        target === null
+          ? plan.pool !== null &&
+            serving.servingPeer !== null &&
+            isPoolHostDirectoryEntry(serving.servingPeer)
+          : isPoolHostDirectoryEntry(target)
+      ) {
         return {
           kind: "refuse",
-          code: "E_HOST_UNSUPPORTED",
-          message: "The server pool does not serve this method",
+          code: "E_COMPUTER_NEEDED",
+          message: "This needs one of your computers",
         };
       }
       return dispatchToTarget(target);
@@ -595,9 +635,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "agent.listHarnessModels": "target-host",
   "agent.listProviderProfiles": "target-host",
   "agent.resolveMessagePeer": "target-host",
-  // The computer the asking surface is on answers which agent a reference
-  // names, never the pool: only a host can answer as its own tools do.
-  "agent.resolveReference": "target-host",
+  "agent.resolveReference": "addressed-peer",
   "agent.roles.claim": "target-host",
   "agent.roles.list": "target-host",
   "agent.roles.relinquish": "target-host",
@@ -613,7 +651,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "autoJudge.set": "target-host",
   "autoPolicy.get": "account-wide",
   "autoPolicy.set": "account-wide",
-  "browser.catalog.read": "target-host",
+  "browser.catalog.read": "addressed-peer",
   "browser.repl.releaseRealm": "target-host",
   "browser.repl.requestApproval": "target-host",
   "browser.repl.runCell": "target-host",
@@ -637,8 +675,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "chat.mcpApp.updateModelContext": "target-host",
   "chat.readAccumulatedFileChange": "target-host",
   "chat.search": "target-host",
-  "chatAutoArchive.get": "target-host",
-  "chatAutoArchive.set": "target-host",
+  "chatAutoArchive.get": "account-wide",
+  "chatAutoArchive.set": "account-wide",
   "comments.listThreads": "target-host",
   "comments.setThreadStatus": "target-host",
   "config.browser.get": "target-host",
@@ -801,11 +839,16 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.getChatRunSettings": "target-host",
   "epic.getChatRunSettingsBatch": "target-host",
   "epic.getChatTitle": "account-wide",
-  "epic.getTaskContexts": "target-host",
+  "epic.getTaskContexts": "addressed-peer",
   "epic.getWorkspaceContext": "target-host",
   "epic.grantAccess": "addressed-peer",
   // On the chat's own host: the pool holds the copy, never the records.
   "epic.hydrateChat": "target-host",
+  // Kept files are on the computer that kept them.
+  "epic.keptFiles.list": "target-host",
+  "epic.keptFiles.read": "target-host",
+  "epic.keptFiles.remove": "target-host",
+  "epic.keptFiles.restore": "target-host",
   "epic.listChatPublicationTargets": "target-host",
   "epic.listChatRecords": "addressed-peer",
   "epic.listCloudChatPayloads": "target-host",
@@ -814,7 +857,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.listCommentThreads": "addressed-peer",
   "epic.listFileArtifactVersions": "target-host",
   "epic.listHtmlArtifactVersions": "target-host",
-  "epic.listTaskHosts": "target-host",
+  "epic.listTaskHosts": "addressed-peer",
   // History: the server pool's pages. What only a host knows - its
   // local-homed rows, preserved orphans and tombstones - comes from that
   // host's own `epic.localHistory.read`, and the app composes the two.
@@ -829,8 +872,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.mentionTickets": "target-host",
   "epic.prepareArtifactImage": "addressed-peer",
   "epic.readArtifactObject": "addressed-peer",
-  "epic.readChatAttachment": "target-host",
-  "epic.readChatFile": "target-host",
+  "epic.readChatAttachment": "target-host-live-pool-at-rest",
+  "epic.readChatFile": "target-host-live-pool-at-rest",
   // The whole-download pair: a host the device holds reads them as a byte
   // pipe, and the pool serves them for a chat its index cannot open
   // (`CHAT_INDEX_UNAVAILABLE` on `chat.subscribe`).
@@ -918,7 +961,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "host.update.continue": "target-host",
   "host.update.install": "target-host",
   "host.usage.sandboxSummary": "target-host",
-  "host.usage.summary": "target-host",
+  "host.usage.summary": "addressed-peer",
   "lifecycle.claimShutdown": "target-host",
   "lifecycle.commitShutdown": "target-host",
   "lifecycle.releaseShutdown": "target-host",
@@ -1009,7 +1052,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "sandboxSetup.recordTaskStarted": "target-host",
   "sessionImport.status": "target-host",
   "simulator.action": "target-host",
-  "simulator.catalog.read": "target-host",
+  "simulator.catalog.read": "addressed-peer",
   "simulator.close": "target-host",
   "simulator.detail": "target-host",
   "simulator.instances": "target-host",
@@ -1105,7 +1148,7 @@ export const HOST_STREAM_RPC_ROUTES = {
   "git.subscribeStatus": "target-host",
   "host.browserPreparation.subscribe": "target-host",
   "host.chatRecords.subscribe": "target-host",
-  "host.communicationGraph.subscribe": "target-host",
+  "host.communicationGraph.subscribe": "addressed-peer",
   "host.hostInventory.subscribe": "target-host",
   "host.notifications.cloudFeed.subscribe": "account-wide",
   "host.notifications.feed.subscribe": "target-host",

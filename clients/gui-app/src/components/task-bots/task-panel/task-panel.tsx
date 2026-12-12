@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -7,6 +8,7 @@ import {
 } from "react";
 import {
   Bot,
+  BotMessageSquare,
   FolderTree,
   MessageSquareText,
   MessagesSquare,
@@ -56,6 +58,11 @@ import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import type { LeftPanelId } from "@/lib/left-panel-ids";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { cn } from "@/lib/utils";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import {
+  horizontalScrollFadeClass,
+  useHorizontalScrollEdges,
+} from "@/hooks/ui/use-horizontal-scroll-edges";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   CHAT_ARCHIVE_VISIBILITY,
@@ -88,6 +95,7 @@ import {
 } from "./use-teammate-task-bots";
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import {
+  TaskPanelCanvasScreenProvider,
   useArchivedTaskBots,
   useFrontBotChatId,
   useOpenTaskBots,
@@ -103,10 +111,13 @@ const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
   open: "Open",
 };
 
-/** Each tab's icon; the three today's rail also has are drawn as the rail draws them. */
+/**
+ * Each tab's icon, the one its rail panel wears; Changes and Open wear their
+ * first panel's (Git Diff, Terminals).
+ */
 const TAB_ICONS: Readonly<Record<TaskPanelTab, LucideIcon>> = {
   bots: Bot,
-  agents: getLeftPanelDefinition("chats").icon,
+  agents: BotMessageSquare,
   artifacts: getLeftPanelDefinition("artifacts").icon,
   threads: MessagesSquare,
   changes: getLeftPanelDefinition("git-diff").icon,
@@ -154,7 +165,9 @@ export function TaskPanel(props: {
   const chats = useOpenTaskChatRows();
   return (
     <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
-      <TaskPanelBody epicId={props.epicId} tabId={props.tabId} />
+      <TaskPanelCanvasScreenProvider>
+        <TaskPanelBody epicId={props.epicId} tabId={props.tabId} />
+      </TaskPanelCanvasScreenProvider>
     </TaskChatIndicatorScope>
   );
 }
@@ -170,6 +183,11 @@ function TaskPanelBody(props: {
   const tabList = useRef<HTMLDivElement>(null);
   const moreRegion = useRef<HTMLElement>(null);
   useFocusFollowsView({ tabList, moreRegion }, view);
+  // In the phone's drawer each tab carries its name, and the row scrolls
+  // sideways, as the tab switcher's categories do.
+  const inDrawer = useTaskPanelDrawerClose() !== null;
+  const tabEdges = useHorizontalScrollEdges(tabList, tabList);
+  useShownTabInView(tabList, view, inDrawer);
   const bots = useOpenTaskBots(epicId);
   const teammateBots = useTeammateTaskBots(epicId);
   const frontBotId = useFrontBotChatId(tabId);
@@ -206,6 +224,12 @@ function TaskPanelBody(props: {
               variant="line"
               size="icon"
               aria-label="In this task"
+              className={cn(
+                inDrawer && [
+                  "no-scrollbar min-w-0 flex-1 overflow-x-auto",
+                  horizontalScrollFadeClass(tabEdges),
+                ],
+              )}
             >
               {TASK_PANEL_TABS.map((tab) => {
                 const Icon = TAB_ICONS[tab];
@@ -222,6 +246,12 @@ function TaskPanelBody(props: {
                       variant="icon"
                       aria-label={TAB_LABELS[tab]}
                       data-testid={`task-panel-tab-${tab}`}
+                      // `min-h-[44px]`, not `min-h-11`: the phone shell's root
+                      // font makes a rem-based 11 short of the 44px the touch
+                      // scope's hit area fits exactly.
+                      className={cn(
+                        inDrawer && "min-h-[44px] flex-none gap-1.5 px-2.5",
+                      )}
                       // Radix focuses a trigger from script on mouse down, and
                       // Chromium shows script focus as keyboard focus: every
                       // click drew the focus ring over the underline. A click
@@ -236,6 +266,9 @@ function TaskPanelBody(props: {
                       }}
                     >
                       <Icon />
+                      {inDrawer ? (
+                        <span className="text-ui-xs">{TAB_LABELS[tab]}</span>
+                      ) : null}
                       {view === tab ? (
                         <DropLine
                           orientation="horizontal"
@@ -413,8 +446,9 @@ function TaskPanelHeader(props: {
 const DRAWER_HEAD_BUTTON_CLASS = "size-8.5";
 
 /**
- * The row of tabs; in the phone's drawer, with the shown view's name at its
- * end, since there no tooltip names an icon.
+ * The row of tabs; in the phone's drawer, with a More view's name at its end
+ * while one shows, since then no tab is chosen and each tab names only
+ * itself.
  */
 function DrawerTabRow(props: {
   readonly view: TaskPanelView;
@@ -426,12 +460,14 @@ function DrawerTabRow(props: {
   return (
     <div className="flex min-w-0 items-center pe-3.5">
       {props.children}
-      <span
-        data-testid="task-panel-view-name"
-        className="ms-auto truncate ps-2 text-ui-xs font-semibold text-foreground"
-      >
-        {isTaskPanelTab(view) ? TAB_LABELS[view] : MORE_VIEWS[view].label}
-      </span>
+      {isTaskPanelTab(view) ? null : (
+        <span
+          data-testid="task-panel-view-name"
+          className="max-w-[40%] shrink-0 truncate ps-2 text-ui-xs font-semibold text-foreground"
+        >
+          {MORE_VIEWS[view].label}
+        </span>
+      )}
     </div>
   );
 }
@@ -671,18 +707,26 @@ function TaskPanelFooter(props: {
   readonly view: TaskPanelView;
 }): ReactNode {
   const threadFilter = useTaskThreadFilter(props.tabId);
+  // The phone shows one tile, so nothing opens beside the chat there.
+  const oneTile = useIsMobileViewport();
   if (props.view === "changes") {
     return <TaskChangesFooter epicId={props.epicId} />;
   }
-  const text = footerText(props.view, threadFilter === "mine");
+  const text = footerText(props.view, threadFilter === "mine", oneTile);
   if (text === null) return null;
   return <PanelFooter>{text}</PanelFooter>;
 }
 
-function footerText(view: TaskPanelView, myThreads: boolean): string | null {
+function footerText(
+  view: TaskPanelView,
+  myThreads: boolean,
+  oneTile: boolean,
+): string | null {
   switch (view) {
     case "artifacts":
-      return "What the bots made in this task. Click one to open it beside the chat.";
+      return oneTile
+        ? "What the bots made in this task. Choose one to open it."
+        : "What the bots made in this task. Click one to open it beside the chat.";
     case "threads":
       return myThreads
         ? "Threads you follow."
@@ -722,6 +766,26 @@ function useFocusFollowsView(
       moreRegion.current;
     shown?.focus();
   }, [moreRegion, tabList, view]);
+}
+
+/**
+ * In the phone's drawer the row scrolls sideways and opens at its start, and
+ * only its tab names a view. A view chosen from outside the row (the panel
+ * opened on it, a reveal, the menu) could sit past the row's edge, named
+ * nowhere on screen, so the shown tab is brought into the row's view as the
+ * header's tab strip brings its active tab. The focus stays where it is.
+ */
+function useShownTabInView(
+  tabList: RefObject<HTMLDivElement | null>,
+  view: TaskPanelView,
+  inDrawer: boolean,
+): void {
+  useLayoutEffect(() => {
+    if (!inDrawer) return;
+    tabList.current
+      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [inDrawer, tabList, view]);
 }
 
 /**

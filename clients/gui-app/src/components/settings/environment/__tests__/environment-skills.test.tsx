@@ -4,6 +4,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -20,6 +21,7 @@ import type {
 } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { ProviderSkill } from "@traycer/protocol/host/provider-native-schemas";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import {
   EnvironmentProviderSkillsTab,
   EnvironmentSkillsPage,
@@ -803,7 +805,7 @@ describe("The Skills page", () => {
     expect(await screen.findByText("review")).toBeTruthy();
   });
 
-  it("falls back to the older view on a host that has not negotiated the list", async () => {
+  it("says the read failed with Retry when a host has not negotiated the room list", async () => {
     negotiateMethods({ "providers.nativeMutate": { major: 1, minor: 3 } });
     const harness = mountTeamPage(
       poolSource("editor"),
@@ -812,11 +814,25 @@ describe("The Skills page", () => {
         hostSkills: [hostSkill("legacy", "shared")],
       }),
     );
+    const viewingHost = renderHook(() => useTeamViewingHost(), {
+      wrapper: harness.Wrapper,
+    });
+    await waitFor(() => {
+      expect(viewingHost.result.current.viewingHost?.hostId).toBe(
+        reachableHost.hostId,
+      );
+      expect(viewingHost.result.current.client).not.toBeNull();
+    });
     render(<EnvironmentSkillsPage />, { wrapper: harness.Wrapper });
 
     expect(
-      await screen.findByRole("combobox", { name: "Provider for skills" }),
+      await screen.findByText("Couldn't read Acme's skills."),
     ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByText("legacy")).toBeNull();
+    expect(
+      screen.queryByRole("combobox", { name: "Provider for skills" }),
+    ).toBeNull();
     expect(
       harness.paramsOf("environment.configuration.skills.list"),
     ).toHaveLength(0);

@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { StrictMode, type ReactNode } from "react";
@@ -84,6 +85,7 @@ const REMOTE_HOST_ID = "terminal-registry-remote-host";
 
 function remoteTarget(publicKey: string): RemoteHostDirectoryEntry {
   return {
+    ...keylessDirectoryPq,
     hostId: REMOTE_HOST_ID,
     label: REMOTE_HOST_ID,
     kind: "remote",

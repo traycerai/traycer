@@ -46,6 +46,68 @@ describe("main projection memory account", () => {
     }
   });
 
+  it("matches retainedValueSize for escaped primitives and shared JSON-shaped graphs", () => {
+    const shared = {
+      text: 'ASCII, café, 漢字, 😀, quote: " slash: \\',
+      controls: "\u0000\u0001\b\f\n\r\t\u001f",
+      loneSurrogates: "\ud800 and \udfff",
+      numbers: [-0, -12, 0.125, 1e21, 1e-7, Number.NaN, Infinity],
+    };
+    const input = {
+      'key with quote " and slash \\': shared,
+      nested: [
+        shared,
+        { same: shared, empty: null, truth: true, falsity: false },
+      ],
+      undefinedObjectField: undefined,
+      undefinedArrayEntry: [undefined],
+    };
+    const expected = retainedValueSize(input);
+    const actual = createMainProjectionAccount().recordPatch({ input });
+
+    expect(actual).toEqual({
+      rawBytes: expected.rawBytes,
+      estimatedHeapBytes:
+        expected.estimatedHeapBytes + MAIN_PROJECTION_BOOKKEEPING_HEAP_BYTES,
+    });
+  });
+
+  it("recomputes a dynamic key size on each patch and preserves accounting", () => {
+    const account = createMainProjectionAccount();
+    const dynamicKey = "lane-two-dynamic-key-size";
+    const set = vi.spyOn(Map.prototype, "set");
+    try {
+      const firstRoot = { [dynamicKey]: "first" };
+      const firstSize = retainedValueSize(firstRoot);
+      expect(account.recordPatch({ slice: firstRoot })).toEqual({
+        rawBytes: firstSize.rawBytes,
+        estimatedHeapBytes:
+          firstSize.estimatedHeapBytes + MAIN_PROJECTION_BOOKKEEPING_HEAP_BYTES,
+      });
+      expect(
+        set.mock.calls.filter(
+          ([key, value]) => key === dynamicKey && typeof value === "number",
+        ),
+      ).toHaveLength(1);
+
+      set.mockClear();
+      const nextRoot = { [dynamicKey]: "second" };
+      const nextSize = retainedValueSize(nextRoot);
+      expect(account.recordPatch({ slice: nextRoot })).toEqual({
+        rawBytes: nextSize.rawBytes,
+        estimatedHeapBytes:
+          nextSize.estimatedHeapBytes + MAIN_PROJECTION_BOOKKEEPING_HEAP_BYTES,
+      });
+      expect(
+        set.mock.calls.filter(
+          ([key, value]) => key === dynamicKey && typeof value === "number",
+        ),
+      ).toHaveLength(1);
+    } finally {
+      set.mockRestore();
+    }
+  });
+
   it("does not re-encode an unchanged large row when one byId row changes", () => {
     const account = createMainProjectionAccount();
     const largeBody = "sibling-body/".repeat(80_000);

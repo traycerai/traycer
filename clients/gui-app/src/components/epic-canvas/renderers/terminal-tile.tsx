@@ -32,6 +32,7 @@ import {
   type TerminalCreatePayload,
 } from "@/hooks/agent/use-terminal-tile-bootstrap";
 import {
+  isListedHostOffline,
   useHostReachability,
   resolvedHostLabel,
 } from "@/hooks/agent/use-host-reachability";
@@ -112,6 +113,10 @@ export function TerminalTile(props: TerminalTileProps) {
   const sandboxStopped = sandboxEnd?.kind === "stopped";
   // A member destroyed it: the banner says so, and nothing is raised.
   const sandboxDestroyed = sandboxEnd?.kind === "destroyed";
+  // The account lists the computer and it is offline: the terminal is
+  // unavailable until the computer is back, not closed. A stopped or
+  // destroyed sandbox keeps its own end.
+  const hostOffline = sandboxEnd === null && isListedHostOffline(reachability);
   // Invariant 6: the pre-bootstrap wait is bounded and it says which host it
   // is waiting on. This tile used to render a wordless skeleton for both
   // `checking` and `host-starting` - indistinguishable from a
@@ -214,6 +219,8 @@ export function TerminalTile(props: TerminalTileProps) {
     // still running. Presentation falls; the death event needs directory
     // evidence.
     if (reachability.basis !== "directory") return;
+    // An offline computer is not proof the terminal is gone either.
+    if (hostOffline) return;
     if (epicId === null) return;
     if (sandboxDestroyed) return;
     emitTerminalClosedNotification({
@@ -234,6 +241,7 @@ export function TerminalTile(props: TerminalTileProps) {
     reachability.status,
     reachability.hostLabel,
     reachability.basis,
+    hostOffline,
     sandboxStopped,
     sandboxDestroyed,
     epicId,
@@ -246,7 +254,9 @@ export function TerminalTile(props: TerminalTileProps) {
   if (reachability.status === "unreachable") {
     return (
       <TerminalDeadTileBanner
-        reason={sandboxDeadTileReason(sandboxEnd)}
+        reason={
+          hostOffline ? "host-offline" : sandboxDeadTileReason(sandboxEnd)
+        }
         destroyedLine={
           sandboxEnd?.kind === "destroyed" ? sandboxEnd.line : null
         }
@@ -316,6 +326,20 @@ function ReachableTerminalTile(
         onRetry={() => {
           redialHostForRetry(supportedNode.hostId);
           controller.retryMigration();
+        }}
+      />
+    );
+  }
+  // A failed list read holds no collection, so nothing would ever start the
+  // terminal: say so, with Retry, rather than "Starting…" for good.
+  if (controller.listReadFailure !== null) {
+    return (
+      <TerminalStartError
+        tileId={props.tileId}
+        message={controller.listReadFailure.message}
+        onRetry={() => {
+          redialHostForRetry(supportedNode.hostId);
+          controller.retryListRead();
         }}
       />
     );

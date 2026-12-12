@@ -100,4 +100,24 @@ describe("hostStartOptionsFromCommand — mixed-version service invocations", ()
       adoptionNonce: "11111111-1111-4111-8111-111111111111",
     });
   });
+
+  it("passes the launcher's retry promise to a labelled start", () => {
+    expect(
+      hostStartOptionsFromCommand({
+        environment: "production",
+        cwd: null,
+        serviceLabel: "host",
+        adoptionNonce: null,
+        transitionId: null,
+        probeNonce: null,
+        launcherRetry: true,
+      }),
+    ).toEqual({
+      environment: "production",
+      cwd: null,
+      serviceLabel: "host",
+      adoptionNonce: null,
+      launcherRetry: true,
+    });
+  });
 });

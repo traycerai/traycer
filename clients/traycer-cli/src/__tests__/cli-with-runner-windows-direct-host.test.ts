@@ -182,7 +182,7 @@ describe("withRunner - a host's own dispatch on Windows", () => {
 
   describe("when no slot was observed the command runs locally, whatever the job", () => {
     // The scan cannot run (no process may be started), and the published host
-    // is absent or gone. A job that would refuse breakaway changes nothing.
+    // is absent or gone.
     const GONE: HostPidMetadata = {
       pid: 4_000_001,
       hostId: "host-1",
@@ -209,16 +209,12 @@ describe("withRunner - a host's own dispatch on Windows", () => {
           gone,
         );
         jobProbeSpy.mockResolvedValue({ inJob: true, startIdentity: "1" });
-        const refuses = vi
-          .spyOn(windowsJobModule, "windowsJobRefusesBreakaway")
-          .mockResolvedValue(true);
         const argv = ["host", "update", "--version", "1.2.3"];
 
         await run(argv);
 
         await expect(handoffSpy.mock.results[0]?.value).resolves.toBeNull();
         expect(jobProbeSpy).not.toHaveBeenCalled();
-        expect(refuses).not.toHaveBeenCalled();
         // Only the process-table scan was attempted; it started nothing.
         expect(
           runCommandSpy.mock.calls.filter(

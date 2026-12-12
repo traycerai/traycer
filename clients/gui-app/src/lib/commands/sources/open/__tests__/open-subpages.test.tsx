@@ -1,3 +1,4 @@
+import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -652,7 +653,11 @@ vi.mock("@/hooks/worktree/use-worktree-list-bindings-for-epic-query", () => ({
 // below); stub it so the hook does not require a <HostRuntimeProvider>.
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({
-    directory: { refresh: spies.refreshHostDirectory },
+    directory: {
+      refresh: spies.refreshHostDirectory,
+      onChange: () => ({ dispose() {} }),
+      getLocalHostId: () => null,
+    },
   }),
   useHostClient: () => ({
     request: () => new Promise(() => {}),
@@ -1247,6 +1252,7 @@ describe("Agents opener sub-page", () => {
 
   it("opens the creator's environment-owned cloud summary on its sleeping team sandbox with the owner key", () => {
     const owner: RemoteHostDirectoryEntry = {
+      ...keylessDirectoryPq,
       hostId: "team-sandbox",
       label: "Team sandbox",
       kind: "remote",

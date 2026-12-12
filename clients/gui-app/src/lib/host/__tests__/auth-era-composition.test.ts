@@ -17,6 +17,7 @@
  * while the request underneath it is wrong; that is precisely the bug.
  */
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AUTH_FETCH_MAX_ATTEMPTS,
@@ -59,7 +60,7 @@ const AUTHN_BASE_URL = "http://localhost:5005";
 // The identity route `validateAuthTokenIdentity*` calls FIRST (see
 // `auth-validation.ts`); every fixture in this file answers this one.
 const VALIDATION_URL = `${AUTHN_BASE_URL}/api/v3/user/negotiated`;
-const HOSTS_URL = `${AUTHN_BASE_URL}/api/v3/hosts?include=sandboxState%2Cowner`;
+const HOSTS_URL = `${AUTHN_BASE_URL}/api/v3/hosts?include=sandboxState%2Cowner%2CpqKey`;
 
 const TOKEN_A = "token-a";
 const TOKEN_A_ROTATED = "token-a2";
@@ -204,7 +205,7 @@ function hostsResponse(hostId: string): Response {
           displayName: hostId,
           platform: "Ubuntu",
           kind: "personal",
-          publicKey: `pk-${hostId}`,
+          publicKey: staticKeyHex(`pk-${hostId}`),
           createdAt: "2026-08-01T00:00:00.000Z",
           updatePolicy: "manual",
           status: {

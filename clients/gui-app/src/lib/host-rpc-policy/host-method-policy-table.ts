@@ -18,6 +18,7 @@ import type {
 import { chatPublicationDefinitiveReason } from "@/lib/chats/chat-publication-definitive";
 import { DRAFT_BLOB_PUT_RESPONSE_TIMEOUT_MS } from "@/lib/drafts/draft-blob-transport-budget";
 import { moveIsRunning } from "@/lib/environment/move-in-progress";
+import { ARTIFACT_IMAGE_PREPARE_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/artifact-image-prepare-response-timeout";
 import { CATALOG_LIST_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/catalog-list-response-timeout";
 import { CHAT_FILE_READ_RESPONSE_TIMEOUT_MS } from "@/lib/host-rpc-policy/chat-file-read-response-timeout";
 import { PROVIDER_PACK_DISCOVERY_CHECK_TIMEOUT_MS } from "@/lib/host-rpc-policy/provider-pack-discovery-check-timeout";
@@ -1281,6 +1282,18 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "epic.keptFiles.list": { ...LATEST_SCHEDULING, poll: null },
+  "epic.keptFiles.read": { ...LATEST_SCHEDULING, poll: null },
+  "epic.keptFiles.restore": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  "epic.keptFiles.remove": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   "epic.artifactVersionSettings.get": { ...LATEST_SCHEDULING, poll: null },
   "epic.artifactVersionSettings.setEnabled": {
     mode: "fifo",
@@ -1424,9 +1437,10 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  // The image itself travels in Prepare; see the budget's own module.
   "epic.prepareArtifactImage": {
     mode: "fifo",
-    joinResponseTimeoutMs: null,
+    joinResponseTimeoutMs: ARTIFACT_IMAGE_PREPARE_RESPONSE_TIMEOUT_MS,
     poll: null,
   },
   "epic.finishArtifactImage": {

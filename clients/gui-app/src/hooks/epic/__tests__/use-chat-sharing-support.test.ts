@@ -5,6 +5,7 @@ import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
@@ -19,7 +20,7 @@ import {
   SET_CHAT_SHARING_DEFAULT_METHOD,
   SET_CLOUD_CHAT_VISIBILITY_METHOD,
   useChatSharingDefaultSupported,
-  useCloudChatVisibilitySupported,
+  useCloudChatVisibilitySupport,
 } from "@/hooks/epic/use-chat-sharing-support";
 
 const SESSION_HOST_ID = "epic-session-host-sharing";
@@ -77,11 +78,11 @@ describe("chat sharing capability routing", () => {
       SET_CLOUD_CHAT_VISIBILITY_METHOD,
     ]);
 
-    const { result } = renderHook(() => useCloudChatVisibilitySupported(), {
+    const { result } = renderHook(() => useCloudChatVisibilitySupport(), {
       wrapper: SessionWrapper,
     });
 
-    expect(result.current).toBe(true);
+    expect(result.current).toBe("available");
   });
 
   it("hides the per-chat affordance when the session host does not advertise it", () => {
@@ -90,11 +91,35 @@ describe("chat sharing capability routing", () => {
     ]);
     recordNegotiatedHostMethods(SESSION_HOST_ID, []);
 
-    const { result } = renderHook(() => useCloudChatVisibilitySupported(), {
+    const { result } = renderHook(() => useCloudChatVisibilitySupport(), {
       wrapper: SessionWrapper,
     });
 
-    expect(result.current).toBe(false);
+    expect(result.current).toBe("hidden");
+  });
+
+  it("shows the per-chat affordance disabled while Traycer cloud serves and the session host does not advertise it", () => {
+    recordNegotiatedHostMethods(SESSION_HOST_ID, []);
+    mountWriteGateFleet({ servedBy: "cloud", computers: {} });
+
+    const { result } = renderHook(() => useCloudChatVisibilitySupport(), {
+      wrapper: SessionWrapper,
+    });
+
+    expect(result.current).toBe("disabled");
+  });
+
+  it("offers the per-chat affordance when the session host advertises it, whoever serves", () => {
+    recordNegotiatedHostMethods(SESSION_HOST_ID, [
+      SET_CLOUD_CHAT_VISIBILITY_METHOD,
+    ]);
+    mountWriteGateFleet({ servedBy: "cloud", computers: {} });
+
+    const { result } = renderHook(() => useCloudChatVisibilitySupport(), {
+      wrapper: SessionWrapper,
+    });
+
+    expect(result.current).toBe("available");
   });
 
   it("checks master-toggle support against the Epic session host", () => {
@@ -110,14 +135,14 @@ describe("chat sharing capability routing", () => {
   });
 
   it("fails closed until the session host negotiates", () => {
-    const visibility = renderHook(() => useCloudChatVisibilitySupported(), {
+    const visibility = renderHook(() => useCloudChatVisibilitySupport(), {
       wrapper: SessionWrapper,
     });
     const sharingDefault = renderHook(() => useChatSharingDefaultSupported(), {
       wrapper: SessionWrapper,
     });
 
-    expect(visibility.result.current).toBe(false);
+    expect(visibility.result.current).toBe("hidden");
     expect(sharingDefault.result.current).toBe(false);
   });
 });

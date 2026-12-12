@@ -55,6 +55,10 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 import { useProvidersChangedHost } from "@/hooks/providers/use-providers-changed-host";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import {
+  computerNeededError,
+  useComputerNeededFor,
+} from "@/hooks/host/use-computer-needed";
+import {
   readServingTierHostId,
   useAppServingDecision,
 } from "@/lib/host/app-serving-decision";
@@ -265,10 +269,12 @@ function useHostQueryEntry<
   readonly queryKey: QueryKey;
   readonly servingHostId: string | null;
   readonly canExecute: boolean;
+  readonly computerNeeded: boolean;
 } {
   const readiness = useReactiveHostReadiness(args.client);
   const effectiveHostId = useEffectiveHostId();
   const serving = useAppServingDecision();
+  const computerNeeded = useComputerNeededFor(readiness.hostId, args.method);
   return {
     ...hostQueryEntry<Registry, Method>({
       hostId: readiness.hostId,
@@ -279,6 +285,7 @@ function useHostQueryEntry<
       serving,
     }),
     canExecute: readiness.canExecute,
+    computerNeeded,
   };
 }
 
@@ -368,6 +375,44 @@ export function useHostQueryEntryHash<
 }
 
 /**
+ * A host read's result, and whether the read needs a computer this app cannot
+ * reach (`useComputerNeededFor`). When `computerNeeded` is true the read has
+ * settled, or is settling, on an `E_COMPUTER_NEEDED` refusal and nothing was
+ * sent: a surface draws its computer-needed state instead of waiting.
+ */
+export type HostQueryResult<TData> = UseQueryResult<TData, HostRpcError> & {
+  readonly computerNeeded: boolean;
+};
+
+function hasComputerNeeded<TResult extends object>(
+  result: TResult,
+): result is TResult & { readonly computerNeeded: boolean } {
+  return "computerNeeded" in result;
+}
+
+/**
+ * `result` with `computerNeeded` beside it. A view over the result rather
+ * than a copy: TanStack tracks which fields a render reads, and spreading the
+ * result would read, and so subscribe to, every one of them.
+ */
+export function withComputerNeeded<TResult extends object>(
+  result: TResult,
+  computerNeeded: boolean,
+): TResult & { readonly computerNeeded: boolean } {
+  const view = new Proxy(result, {
+    get: (target, key, receiver) =>
+      key === "computerNeeded"
+        ? computerNeeded
+        : Reflect.get(target, key, receiver),
+    has: (target, key) => key === "computerNeeded" || Reflect.has(target, key),
+  });
+  if (!hasComputerNeeded(view)) {
+    throw new Error("The computer-needed view lost its field");
+  }
+  return view;
+}
+
+/**
  * Thin typed wrapper over TanStack `useQuery`.
  *
  * Emits a request through the bound `HostClient` every time the active
@@ -382,7 +427,7 @@ export function useHostQuery<
   Method extends keyof Registry & keyof HostRpcRegistry & string,
 >(
   args: UseHostQueryOptions<Registry, Method>,
-): UseQueryResult<ResponseOfMethod<Registry, Method>, HostRpcError> {
+): HostQueryResult<ResponseOfMethod<Registry, Method>> {
   return useHostQueryWithResponseMap<
     Registry,
     Method,
@@ -411,20 +456,18 @@ export function useHostQueryWithResponseMap<
     TData,
     TRequestContext
   >,
-): UseQueryResult<TData, HostRpcError> {
+): HostQueryResult<TData> {
   const { client, method, params, mapResponse } = args;
   const queryClient = useQueryClient();
   const conditionPollCoordinator =
     getConditionPollEpisodeCoordinator(queryClient);
-  const { queryKey, servingHostId, canExecute } = useHostQueryEntry<
-    Registry,
-    Method
-  >({
-    client,
-    method,
-    params,
-    cacheKeyIdentity: args.cacheKeyIdentity,
-  });
+  const { queryKey, servingHostId, canExecute, computerNeeded } =
+    useHostQueryEntry<Registry, Method>({
+      client,
+      method,
+      params,
+      cacheKeyIdentity: args.cacheKeyIdentity,
+    });
   const checkAnswerer =
     readProcessHostRpcTierPlan().pool !== null &&
     (hostRpcRouteOf(method) === "account-wide" ||
@@ -456,6 +499,8 @@ export function useHostQueryWithResponseMap<
   const request = ({ signal }: QueryFunctionContext): Promise<TData> =>
     withHostQueryErrorBoundary(method, async () => {
       try {
+        // Refused here as dispatch would refuse it, so nothing is sent.
+        if (computerNeeded) throw computerNeededError(method);
         if (client === null) {
           throw hostClientUnavailableError(method);
         }
@@ -517,10 +562,12 @@ export function useHostQueryWithResponseMap<
       }
     });
 
-  return useQuery<TData, HostRpcError, TData>(
+  const result = useQuery<TData, HostRpcError, TData>(
     queryOptions<TData, HostRpcError, TData>({
       ...queryOptionsWithoutReservedFields,
       ...tablePollingOptions,
+      // The refusal is lasting until a computer serves, which moves the key.
+      ...(computerNeeded ? { retry: false } : {}),
       ...(method === "host.status"
         ? { structuralSharing: shareHostStatus }
         : {}),
@@ -546,7 +593,9 @@ export function useHostQueryWithResponseMap<
       // collapsed to a boolean up front - or a caller's dynamic condition is
       // silently replaced by "always true" the moment a client is bound.
       enabled: (query) => {
-        if (client === null || !canExecute) return false;
+        // A computer-needed read runs, to settle on its refusal at once,
+        // rather than waiting for a host that will not come.
+        if (!computerNeeded && (client === null || !canExecute)) return false;
         const callerEnabled = args.options?.enabled;
         return typeof callerEnabled === "function"
           ? callerEnabled(query)
@@ -554,6 +603,7 @@ export function useHostQueryWithResponseMap<
       },
     }),
   );
+  return withComputerNeeded(result, computerNeeded);
 }
 
 function shareHostStatus(previous: unknown, next: unknown): unknown {
