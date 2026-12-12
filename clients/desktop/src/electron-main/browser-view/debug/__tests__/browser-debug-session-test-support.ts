@@ -123,8 +123,17 @@ export class FakeDebugger implements BrowserViewDebugger {
       deferred.consumed = true;
       return deferred.promise;
     }
+    const expression = String(commandParams.expression ?? "");
+    const expressionResponse = [...this.responses.entries()].find(
+      ([responseKey]) =>
+        responseKey.startsWith(`${method}:`) &&
+        expression.includes(responseKey.slice(method.length + 1)),
+    )?.[1];
     return Promise.resolve(
-      this.responses.get(key) ?? this.responses.get(method) ?? {},
+      this.responses.get(key) ??
+        expressionResponse ??
+        this.responses.get(method) ??
+        {},
     );
   }
 

@@ -1,0 +1,521 @@
+import {
+  BROWSER_FIELD_READER_BINDING,
+  BROWSER_FIELD_READER_SOURCE,
+  BROWSER_FIELD_READER_READ,
+  BROWSER_FIELD_READER_START,
+  BROWSER_FIELD_READER_STOP,
+  BROWSER_FIELD_READER_WORLD,
+  browserFieldReaderSampleSchema,
+  type BrowserFieldReaderSample,
+} from "@traycer/protocol/host/browser/field-reader";
+import type {
+  BrowserDebugLease,
+  BrowserDebugSession,
+  BrowserFieldEditResult,
+} from "../debug/browser-debug-session";
+import type { BrowserCdpTextEditOperation } from "@traycer/protocol/host/browser/cdp-contracts";
+import { isRecord } from "../guards";
+
+interface FieldSubscriber {
+  enabled: boolean;
+  readonly sample: (sample: BrowserFieldReaderSample) => void;
+  readonly ready: (supported: boolean) => void;
+  readonly failed: () => void;
+  readySent: boolean;
+}
+
+export interface BrowserFieldSubscription {
+  setEnabled(enabled: boolean): void;
+  release(): void;
+}
+
+/** One isolated reader per guest, shared by all of its native captures. */
+export class BrowserFieldObserver {
+  private readonly subscribers = new Set<FieldSubscriber>();
+  private lease: BrowserDebugLease | null = null;
+  private unlistenBinding: (() => void) | null = null;
+  private unlistenRenewed: (() => void) | null = null;
+  private context: number | null = null;
+  private contextAttachment: number | null = null;
+  private generation = 0;
+  private controlGeneration = 0;
+  private readonly invalidated = new Set<() => void>();
+  private work: Promise<void> = Promise.resolve();
+  private installed = false;
+  private running = false;
+  private navigating = false;
+
+  constructor(private readonly session: BrowserDebugSession) {}
+
+  subscribe(
+    sample: (sample: BrowserFieldReaderSample) => void,
+    ready: (supported: boolean) => void,
+    failed: () => void,
+  ): BrowserFieldSubscription {
+    const subscriber: FieldSubscriber = {
+      enabled: false,
+      sample,
+      ready,
+      failed,
+      readySent: false,
+    };
+    this.subscribers.add(subscriber);
+    if (this.lease === null) {
+      try {
+        this.lease = this.session.acquire();
+      } catch (error) {
+        this.subscribers.delete(subscriber);
+        throw error;
+      }
+      this.unlistenBinding = this.session.onBindingCalled((params) =>
+        this.onBinding(params),
+      );
+      this.unlistenRenewed = this.session.onRenewed(() => this.reset());
+      this.reset();
+    } else if (this.installed) {
+      subscriber.readySent = true;
+      queueMicrotask(() => {
+        if (this.subscribers.has(subscriber)) subscriber.ready(true);
+      });
+    } else {
+      this.schedule();
+    }
+    return {
+      setEnabled: (enabled) => {
+        if (!this.subscribers.has(subscriber)) return;
+        if (subscriber.enabled === enabled) {
+          if (enabled) this.schedule();
+          return;
+        }
+        subscriber.enabled = enabled;
+        this.controlGeneration += 1;
+        this.signalInvalidated();
+        this.schedule();
+      },
+      release: () => {
+        if (!this.subscribers.delete(subscriber)) return;
+        if (subscriber.enabled) {
+          this.controlGeneration += 1;
+          this.signalInvalidated();
+        }
+        this.schedule();
+      },
+    };
+  }
+
+  navigationStarted(): void {
+    if (this.context !== null && this.running) {
+      // The old document can remain alive if navigation is cancelled. Stop
+      // its reader before dropping the context, even if every capture leaves.
+      void this.session
+        .sendCommand(
+          "Runtime.evaluate",
+          {
+            contextId: this.context,
+            expression: BROWSER_FIELD_READER_STOP,
+          },
+          undefined,
+        )
+        .catch(() => undefined);
+    }
+    this.navigating = true;
+    this.generation += 1;
+    this.signalInvalidated();
+    this.context = null;
+    this.contextAttachment = null;
+    this.running = false;
+  }
+
+  navigationSettled(): void {
+    this.navigating = false;
+    this.reset();
+  }
+
+  private reset(): void {
+    this.context = null;
+    this.contextAttachment = null;
+    this.installed = false;
+    this.running = false;
+    this.generation += 1;
+    this.signalInvalidated();
+    this.work = Promise.resolve();
+    this.schedule();
+  }
+
+  private schedule(): void {
+    const generation = this.generation;
+    this.work = this.work
+      .then(() => this.reconcile(generation))
+      .catch(() => {
+        if (generation !== this.generation) return;
+        for (const subscriber of this.subscribers) {
+          if (subscriber.readySent) {
+            subscriber.failed();
+            continue;
+          }
+          subscriber.readySent = true;
+          subscriber.ready(false);
+        }
+      });
+  }
+
+  private async reconcile(generation: number): Promise<void> {
+    const lease = this.lease;
+    if (lease === null || generation !== this.generation) return;
+    if (this.subscribers.size === 0) {
+      if (this.context !== null && this.running) {
+        try {
+          await this.session.sendCommand(
+            "Runtime.evaluate",
+            {
+              contextId: this.context,
+              expression: BROWSER_FIELD_READER_STOP,
+            },
+            undefined,
+          );
+        } catch {
+          // A detached guest no longer has a running reader.
+        }
+        if (generation === this.generation) this.running = false;
+      }
+      if (this.subscribers.size !== 0 || generation !== this.generation) return;
+      this.running = false;
+      this.unlistenBinding?.();
+      this.unlistenRenewed?.();
+      this.unlistenBinding = null;
+      this.unlistenRenewed = null;
+      this.lease = null;
+      lease.release();
+      return;
+    }
+    await lease.ready();
+    if (
+      generation !== this.generation ||
+      this.lease !== lease ||
+      this.navigating
+    )
+      return;
+    if (this.context === null) {
+      await this.session.sendCommand(
+        "Runtime.addBinding",
+        {
+          name: BROWSER_FIELD_READER_BINDING,
+          executionContextName: BROWSER_FIELD_READER_WORLD,
+        },
+        undefined,
+      );
+      const tree = await this.session.sendCommand(
+        "Page.getFrameTree",
+        {},
+        undefined,
+      );
+      if (
+        !isRecord(tree) ||
+        !isRecord(tree.frameTree) ||
+        !isRecord(tree.frameTree.frame) ||
+        typeof tree.frameTree.frame.id !== "string"
+      )
+        throw new Error("The top frame is unavailable");
+      const world = await this.session.sendCommand(
+        "Page.createIsolatedWorld",
+        {
+          frameId: tree.frameTree.frame.id,
+          worldName: BROWSER_FIELD_READER_WORLD,
+        },
+        undefined,
+      );
+      if (!isRecord(world) || typeof world.executionContextId !== "number")
+        throw new Error("The field reader world is unavailable");
+      const context = world.executionContextId;
+      const installed = await this.session.sendCommand(
+        "Runtime.evaluate",
+        {
+          contextId: context,
+          expression: BROWSER_FIELD_READER_SOURCE,
+        },
+        undefined,
+      );
+      if (isRecord(installed) && installed.exceptionDetails !== undefined)
+        throw new Error("The field reader could not be installed");
+      if (generation !== this.generation || this.lease !== lease) return;
+      this.context = context;
+      this.contextAttachment = this.session.attachment();
+      this.installed = true;
+      for (const subscriber of this.subscribers) {
+        if (subscriber.readySent) continue;
+        subscriber.readySent = true;
+        subscriber.ready(true);
+      }
+    }
+    const enabled = [...this.subscribers].some(
+      (subscriber) => subscriber.enabled,
+    );
+    if (this.context === null) return;
+    if (enabled && this.running) {
+      await this.publishCurrent(this.context, generation);
+      return;
+    }
+    if (enabled === this.running) return;
+    const transition = await this.session.sendCommand(
+      "Runtime.evaluate",
+      {
+        contextId: this.context,
+        expression: enabled
+          ? BROWSER_FIELD_READER_START
+          : BROWSER_FIELD_READER_STOP,
+      },
+      undefined,
+    );
+    if (isRecord(transition) && transition.exceptionDetails !== undefined)
+      throw new Error("The field reader could not change observation");
+    if (generation === this.generation) {
+      this.running = enabled;
+      if (enabled && this.hasEnabledSubscriber())
+        await this.publishCurrent(this.context, generation);
+    }
+  }
+
+  private async publishCurrent(
+    context: number,
+    generation: number,
+  ): Promise<void> {
+    const result = await this.session.sendCommand(
+      "Runtime.evaluate",
+      {
+        contextId: context,
+        expression: BROWSER_FIELD_READER_READ,
+        returnByValue: true,
+      },
+      undefined,
+    );
+    if (generation !== this.generation || this.context !== context) return;
+    if (!isRecord(result) || !isRecord(result.result))
+      throw new Error("The field reader returned an invalid sample");
+    const sample = browserFieldReaderSampleSchema.safeParse(
+      result.result.value,
+    );
+    if (!sample.success)
+      throw new Error("The field reader returned an invalid sample");
+    for (const subscriber of this.subscribers)
+      if (subscriber.enabled) subscriber.sample(sample.data);
+  }
+
+  async apply(
+    operation: BrowserCdpTextEditOperation,
+  ): Promise<BrowserFieldEditResult> {
+    const beforeGeneration = this.generation;
+    const beforeControl = this.controlGeneration;
+    let release!: () => void;
+    const invalidation = new Promise<void>((resolve) => {
+      release = resolve;
+      this.invalidated.add(resolve);
+    });
+    try {
+      await Promise.race([this.work, invalidation]);
+    } finally {
+      this.invalidated.delete(release);
+    }
+    if (
+      beforeGeneration !== this.generation ||
+      beforeControl !== this.controlGeneration
+    )
+      return { outcome: "target-changed", sample: null };
+    const context = this.context;
+    const attachment = this.contextAttachment;
+    const generation = this.generation;
+    const controlGeneration = this.controlGeneration;
+    const cancelling =
+      operation.kind === "edit" &&
+      operation.replaceComposing &&
+      operation.composing &&
+      operation.text === "" &&
+      operation.deleteBefore === 0 &&
+      operation.deleteAfter === 0;
+    if (
+      context === null ||
+      attachment === null ||
+      this.session.attachment() !== attachment ||
+      (!cancelling && !this.hasEnabledSubscriber())
+    )
+      return { outcome: "target-changed", sample: null };
+    const current = (): boolean =>
+      this.context === context &&
+      this.generation === generation &&
+      this.session.attachment() === attachment &&
+      this.controlGeneration === controlGeneration &&
+      (cancelling || this.hasEnabledSubscriber());
+    const identity = {
+      documentToken: operation.documentToken,
+      targetToken: operation.targetToken,
+    };
+    const matches = async (): Promise<boolean> => {
+      const match = await this.session.sendCommand(
+        "Runtime.evaluate",
+        {
+          contextId: context,
+          expression: `globalThis.traycerFieldReader?.matches(${JSON.stringify(identity)})`,
+          returnByValue: true,
+        },
+        undefined,
+      );
+      return (
+        current() &&
+        isRecord(match) &&
+        isRecord(match.result) &&
+        match.result.value === true
+      );
+    };
+    const result = async (
+      outcome: "applied" | "target-changed",
+    ): Promise<BrowserFieldEditResult> => {
+      if (!current()) return { outcome: "target-changed", sample: null };
+      if (!this.hasEnabledSubscriber()) return { outcome, sample: null };
+      const response = await this.session.sendCommand(
+        "Runtime.evaluate",
+        {
+          contextId: context,
+          expression: BROWSER_FIELD_READER_READ,
+          returnByValue: true,
+        },
+        undefined,
+      );
+      if (
+        !current() ||
+        !this.hasEnabledSubscriber() ||
+        !isRecord(response) ||
+        !isRecord(response.result)
+      )
+        return { outcome: "target-changed", sample: null };
+      const sample = browserFieldReaderSampleSchema.safeParse(
+        response.result.value,
+      );
+      if (!sample.success)
+        throw new Error("The field reader returned an invalid sample");
+      return { outcome, sample: sample.data };
+    };
+    if (cancelling) {
+      if (!(await matches())) return result("target-changed");
+      await this.session.sendCommand(
+        "Input.imeSetComposition",
+        {
+          text: "",
+          selectionStart: 0,
+          selectionEnd: 0,
+        },
+        undefined,
+      );
+      return result(current() ? "applied" : "target-changed");
+    }
+    if (operation.kind === "select") {
+      const selected = await this.session.sendCommand(
+        "Runtime.evaluate",
+        {
+          contextId: context,
+          expression: `globalThis.traycerFieldReader?.setSelection(${JSON.stringify(operation)})`,
+          returnByValue: true,
+        },
+        undefined,
+      );
+      return result(
+        current() &&
+          isRecord(selected) &&
+          isRecord(selected.result) &&
+          selected.result.value === true
+          ? "applied"
+          : "target-changed",
+      );
+    }
+    const selection = {
+      documentToken: operation.documentToken,
+      targetToken: operation.targetToken,
+      deleteBefore: operation.deleteBefore,
+      deleteAfter: operation.deleteAfter,
+      replaceComposing: operation.replaceComposing,
+    };
+    const prepared = await this.session.sendCommand(
+      "Runtime.evaluate",
+      {
+        contextId: context,
+        expression: `globalThis.traycerFieldReader?.prepareEdit(${JSON.stringify(selection)})`,
+        returnByValue: true,
+      },
+      undefined,
+    );
+    if (
+      !current() ||
+      !isRecord(prepared) ||
+      !isRecord(prepared.result) ||
+      !isRecord(prepared.result.value) ||
+      typeof prepared.result.value.deleteSelection !== "boolean"
+    )
+      return result("target-changed");
+    if (!(await matches())) return result("target-changed");
+    if (prepared.result.value.deleteSelection) {
+      const key = {
+        key: "Backspace",
+        code: "Backspace",
+        windowsVirtualKeyCode: 8,
+      };
+      await this.session.sendCommand(
+        "Input.dispatchKeyEvent",
+        { type: "keyDown", ...key },
+        undefined,
+      );
+      await this.session.sendCommand(
+        "Input.dispatchKeyEvent",
+        { type: "keyUp", ...key },
+        undefined,
+      );
+      if (!(await matches())) return result("target-changed");
+    }
+    if (!current()) return { outcome: "target-changed", sample: null };
+    if (operation.composing) {
+      await this.session.sendCommand(
+        "Input.imeSetComposition",
+        {
+          text: operation.text,
+          selectionStart: operation.text.length,
+          selectionEnd: operation.text.length,
+        },
+        undefined,
+      );
+    } else {
+      await this.session.sendCommand(
+        "Input.insertText",
+        { text: operation.text },
+        undefined,
+      );
+    }
+    return result(current() ? "applied" : "target-changed");
+  }
+
+  private hasEnabledSubscriber(): boolean {
+    return [...this.subscribers].some((subscriber) => subscriber.enabled);
+  }
+
+  private signalInvalidated(): void {
+    for (const resolve of this.invalidated) resolve();
+    this.invalidated.clear();
+  }
+
+  private onBinding(params: Record<string, unknown>): void {
+    if (
+      params.name !== BROWSER_FIELD_READER_BINDING ||
+      this.context === null ||
+      params.executionContextId !== this.context ||
+      typeof params.payload !== "string" ||
+      params.payload.length > 65536
+    )
+      return;
+    try {
+      const parsed = browserFieldReaderSampleSchema.safeParse(
+        JSON.parse(params.payload),
+      );
+      if (!parsed.success) return;
+      for (const subscriber of this.subscribers)
+        if (subscriber.enabled) subscriber.sample(parsed.data);
+    } catch {
+      // Invalid binding payloads do not become field observations.
+    }
+  }
+}

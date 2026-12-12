@@ -25,6 +25,7 @@ import {
   type NativeCaptureFocusObservation,
   type NativeCaptureServerFrame,
 } from "@traycer/protocol/host/browser/native-capture";
+import type { BrowserFieldReaderSample } from "@traycer/protocol/host/browser/field-reader";
 import type { NativeCaptureParams } from "@traycer/protocol/host/browser/contracts";
 import { openNativeCaptureStream } from "../native-capture-stream";
 import type {
@@ -172,16 +173,40 @@ const start: NativeCaptureStart = {
 function setup(versionMinor: number) {
   const client = new RecordingClient(versionMinor);
   const events: string[] = [];
+  const fieldObservationModes: boolean[] = [];
   const handlers: NativeCaptureStreamHandlers = {
     onOpened: () => events.push("opened"),
     onTextFocusEnabled: () => events.push("text-focus-enabled"),
+    onTextFieldEnabled: () => events.push("text-field-enabled"),
+    onTextFieldObservation: (enabled) => fieldObservationModes.push(enabled),
     onAck: (sequence) => events.push(`ack:${sequence}`),
     onConfigure: (value) => events.push(`configure:${value.quality}`),
     onEnded: (failed) => events.push(`ended:${failed}`),
   };
   const stream = openNativeCaptureStream(client, start, handlers);
-  return { client, events, stream };
+  return { client, events, stream, fieldObservationModes };
 }
+
+const fieldSample: BrowserFieldReaderSample = {
+  documentToken: "document-token",
+  sampleSeq: 0,
+  targetToken: "target-token",
+  mode: "mirrored",
+  inputType: "text",
+  inputMode: null,
+  enterKeyHint: null,
+  autocapitalize: null,
+  autocorrect: null,
+  spellcheck: null,
+  multiline: false,
+  text: "field value",
+  windowStart: 0,
+  selectionStart: 3,
+  selectionEnd: 3,
+  composingStart: null,
+  composingEnd: null,
+  rect: null,
+};
 
 function frameHeader() {
   return {
@@ -264,6 +289,57 @@ describe("openNativeCaptureStream", () => {
     h.stream.sendTextFocus?.(null);
 
     expect(h.events).toEqual(["opened"]);
+    expect(h.client.session.sent).toEqual([]);
+  });
+
+  it("gates field-reader readiness, samples, and observation control on nativeCapture 1.2", () => {
+    const h = setup(2);
+    h.client.session.status("open", null);
+    h.client.session.serverFrame({
+      kind: "setTextFieldObservation",
+      hasBinaryPayload: false,
+      enabled: true,
+    });
+    h.stream.sendTextFieldReady?.(true);
+    h.stream.sendTextField?.(fieldSample);
+
+    expect(h.events).toEqual([
+      "text-focus-enabled",
+      "text-field-enabled",
+      "opened",
+    ]);
+    expect(h.fieldObservationModes).toEqual([true]);
+    expect(
+      h.client.session.sent.map(({ envelope }) => envelope),
+    ).toContainEqual({
+      kind: "textFieldReady",
+      hasBinaryPayload: false,
+      captureGeneration: 2,
+      supported: true,
+    });
+    expect(
+      h.client.session.sent.map(({ envelope }) => envelope),
+    ).toContainEqual({
+      kind: "textField",
+      hasBinaryPayload: false,
+      captureGeneration: 2,
+      ...fieldSample,
+    });
+  });
+
+  it("leaves nativeCapture 1.1 on text focus without field observation or samples", () => {
+    const h = setup(1);
+    h.client.session.status("open", null);
+    h.client.session.serverFrame({
+      kind: "setTextFieldObservation",
+      hasBinaryPayload: false,
+      enabled: true,
+    });
+    h.stream.sendTextFieldReady?.(true);
+    h.stream.sendTextField?.(fieldSample);
+
+    expect(h.events).toEqual(["text-focus-enabled", "opened"]);
+    expect(h.fieldObservationModes).toEqual([]);
     expect(h.client.session.sent).toEqual([]);
   });
 
