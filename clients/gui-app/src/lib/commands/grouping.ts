@@ -22,7 +22,7 @@ const GROUP_LABELS: Readonly<Record<CommandGroupId, string>> = {
   navigation: "Navigation",
   epics: "Tasks",
   mainBots: "Main bots",
-  bots: "Tracy",
+  bots: "Bots",
   theme: "Theme",
   help: "Help",
   open: "Open into pane",
