@@ -1,4 +1,12 @@
-import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import {
+  use,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { RestoredComposerContext } from "@/components/chat/composer/restored-chat-composer-context";
 import { useStore } from "zustand";
 import { cn } from "@/lib/utils";
 import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
@@ -112,6 +120,10 @@ interface TaskDragProbe {
   readonly chipsOf: (chatId: string) => ReadonlyArray<ChipSummary>;
   /** The text of the editor a tab's record holds, live or restored: its chips' labels and what was typed. */
   readonly editorText: (tileInstanceId: string) => string;
+  /** Lets Build runner's pending restore settle as writable. */
+  readonly confirmRestore: () => void;
+  /** The tile the keyboard focus is in. */
+  readonly focusedTile: () => string | null;
   /** Brings a chat's tab to the front of the one pane that holds both. */
   readonly select: (chatId: string) => void;
   /** The canvas's panes, left to right, as the names of their tabs. */
@@ -459,8 +471,16 @@ const RUNNER_TILE_ID = "task-drag-tile-runner";
 // `task-drag-mention-restored.html` hosts the chats the way the app does: in the
 // stable surface host, with Build runner a chat restored at startup whose
 // saved conversation has not arrived (its restore is pending).
-const STABLE_HOST = document.documentElement.dataset.canvas === "stable-host";
+//
+// `task-drag-mention-restored-split.html` lays the same two chats side by side
+// instead: Build runner, restored and still pending, visible on the left, and
+// Release helper on the right with the focus.
+const LAYOUT = document.documentElement.dataset.canvas;
+const SPLIT = LAYOUT === "stable-host-split";
+const STABLE_HOST = LAYOUT === "stable-host" || SPLIT;
 const FIRST_FRONT_TILE_ID = STABLE_HOST ? RUNNER_TILE_ID : RELEASE_TILE_ID;
+const LEFT_PANE_ID = "task-drag-pane-left";
+const RIGHT_PANE_ID = "task-drag-pane-right";
 
 function frontTileId(): string | null {
   const root = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]?.root;
@@ -476,14 +496,60 @@ const RESTORED_TILE: StartupChatTile = {
   tileInstanceId: RUNNER_TILE_ID,
 };
 
-/** Build runner's restore: it may be edited while its tab is in front, and never settles. */
+/** The tile of the record the keyboard focus is in, as the window's focused chat tile. */
+function focusedTileInstanceId(): string | null {
+  const record = document.activeElement?.closest(
+    "[data-hosted-tile-instance-id]",
+  );
+  return record?.getAttribute("data-hosted-tile-instance-id") ?? null;
+}
+
+// The split's restore settles when the page asks (`confirmRestore`), as the
+// chat's saved conversation arriving would.
+let confirmRequested = false;
+const confirmListeners = new Set<() => void>();
+
+function subscribeToConfirm(listener: () => void): () => void {
+  confirmListeners.add(listener);
+  return () => confirmListeners.delete(listener);
+}
+
+function requestConfirm(): void {
+  confirmRequested = true;
+  confirmListeners.forEach((listener) => listener());
+  // The record re-reads who may edit and confirm on a store change.
+  useEpicCanvasStore.setState({});
+}
+
+/**
+ * Build runner's restore. Whole-page layout: it may be edited while its tab is
+ * in front, and never settles. Split layout: it may be edited while no other
+ * chat holds the focus, and may confirm once the page asks.
+ */
 const RESTORED_BINDING: BoundRestoredChatDraft = {
   tile: RESTORED_TILE,
   hostId: HOST_ID,
   canRetain: () => true,
-  mayConfirm: () => false,
-  mayEdit: () => frontTileId() === RUNNER_TILE_ID,
+  mayConfirm: () => SPLIT && confirmRequested,
+  mayEdit: () => {
+    if (!SPLIT) return frontTileId() === RUNNER_TILE_ID;
+    const focused = focusedTileInstanceId();
+    return focused === null || focused === RUNNER_TILE_ID;
+  },
 };
+
+/** The live body of the restored chat: it settles the restore as writable when asked. */
+function RestoreVerdictBody(): ReactNode {
+  const owner = use(RestoredComposerContext);
+  const requested = useSyncExternalStore(
+    subscribeToConfirm,
+    () => confirmRequested,
+  );
+  useLayoutEffect(() => {
+    if (requested) owner?.settle(true);
+  }, [owner, requested]);
+  return null;
+}
 
 function chatTile(
   id: string,
@@ -499,19 +565,36 @@ function seedCanvas(): void {
     chatTile(BOT_ID, RELEASE_TILE_ID, "Release helper"),
     chatTile(OTHER_BOT_ID, RUNNER_TILE_ID, OTHER_BOT_NAME),
   ];
+  const paneOf = (id: string, tileIds: ReadonlyArray<string>, front: string) =>
+    ({
+      kind: "pane",
+      id,
+      tabInstanceIds: tileIds,
+      activeTabId: front,
+      previewTabId: null,
+      activationHistory: [front],
+    }) as const;
+  const root: TileLayoutNode = SPLIT
+    ? {
+        kind: "group",
+        id: "task-drag-group",
+        direction: "horizontal",
+        children: [
+          paneOf(LEFT_PANE_ID, [RUNNER_TILE_ID], RUNNER_TILE_ID),
+          paneOf(RIGHT_PANE_ID, [RELEASE_TILE_ID], RELEASE_TILE_ID),
+        ],
+      }
+    : paneOf(
+        PANE_ID,
+        tiles.map((tile) => tile.instanceId),
+        FIRST_FRONT_TILE_ID,
+      );
   useEpicCanvasStore.setState((state) => ({
     canvasByTabId: {
       ...state.canvasByTabId,
       [VIEW_TAB_ID]: {
-        activePaneId: PANE_ID,
-        root: {
-          kind: "pane",
-          id: PANE_ID,
-          tabInstanceIds: tiles.map((tile) => tile.instanceId),
-          activeTabId: FIRST_FRONT_TILE_ID,
-          previewTabId: null,
-          activationHistory: [FIRST_FRONT_TILE_ID],
-        },
+        activePaneId: SPLIT ? RIGHT_PANE_ID : PANE_ID,
+        root,
         tilesByInstanceId: Object.fromEntries(
           tiles.map((tile) => [tile.instanceId, tile] as const),
         ),
@@ -1006,6 +1089,7 @@ function renderHostedChat(environment: ReadyTileSurfaceEnvironment): ReactNode {
                 value={environment.canvasActivity.tabSelected}
               >
                 <div className="flex h-full min-h-0 flex-col">
+                  <RestoreVerdictBody />
                   <ChatPane chatId={environment.identity.contentId} />
                 </div>
               </TabBodySelectedContext>
@@ -1088,7 +1172,7 @@ export function CanvasPanes(): ReactNode {
                   tile={tile}
                   paneId={pane.id}
                   selected={selected}
-                  restored={layer.chatId === OTHER_BOT_ID}
+                  restored={layer.chatId === OTHER_BOT_ID && !SPLIT}
                 />
               );
             })}
@@ -1124,6 +1208,8 @@ export function Column(): ReactNode {
       chips: () => draftChips(null),
       chipsOf: (chatId) => draftChips(chatId),
       editorText,
+      confirmRestore: requestConfirm,
+      focusedTile: focusedTileInstanceId,
       select: selectTab,
       panes: paneTabNames,
       dragging: () => useEpicDndStore.getState().activeSource !== null,

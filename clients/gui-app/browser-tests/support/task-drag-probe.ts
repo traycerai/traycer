@@ -18,6 +18,10 @@ export interface TaskDragProbe {
   readonly chipsOf: (chatId: string) => ReadonlyArray<ChipSummary>;
   /** The text of the editor a tab's record holds, live or restored. */
   readonly editorText: (tileInstanceId: string) => string;
+  /** Lets Build runner's pending restore settle as writable (the split page). */
+  readonly confirmRestore: () => void;
+  /** The tile the keyboard focus is in. */
+  readonly focusedTile: () => string | null;
   /** Brings a chat's tab to the front of the pane that holds both. */
   readonly select: (chatId: string) => void;
   /** The canvas's panes, left to right, as the names of their tabs. */
