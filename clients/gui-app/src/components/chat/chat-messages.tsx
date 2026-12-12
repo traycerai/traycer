@@ -591,6 +591,7 @@ type ChatEndNavigationCause =
   | "end-key"
   | "end-request"
   | "saved-anchor-gone"
+  | "saved-restore-failed"
   | "visibility-replay";
 
 function resolvePersistedChatTabScrollMode(
@@ -4628,6 +4629,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     visible,
   ]);
 
+  // Saved-position restore can continue after a slice re-seat or a failed jump.
+  const restorePersistedTimelineLocationRef = useRef<
+    (
+      messageId: string,
+      viewOffset: number,
+      policy: PersistedTimelineRestorePolicy,
+    ) => boolean
+  >(() => false);
+
   // Explicit navigation (find/minimap/deep-link/restoration) is programmatic,
   // not a gesture. It declares a free-scrolling destination before moving;
   // a landing at the strict bottom resumes follow through the latch's ordinary
@@ -4713,6 +4723,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         notifyCancelled();
       };
       const landedAtCurrentLocation = (): boolean => {
+        if (!isLaidOutScrollNode(scrollNode)) return false;
         const index = currentIndex();
         return (
           index !== undefined &&
@@ -4728,6 +4739,38 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
           )
         );
+      };
+      const resumeSupersededRestore = (): void => {
+        // Concealed tiles replay the saved position when shown.
+        if (
+          !restorePersistencePendingRef.current ||
+          pendingHydrationRestoreAnchorIdRef.current !== null ||
+          !wasSurfaceVisibleRef.current
+        ) {
+          return;
+        }
+        // A failed jump cannot publish its viewport in place of a saved
+        // coordinate. Replay that coordinate, or follow the latest if the
+        // saved position can no longer be placed.
+        const saved = restoreSourceSnapshotRef.current;
+        const followLatest = (): void =>
+          scrollToEnd(false, "saved-restore-failed");
+        if (
+          saved === null ||
+          saved.anchorMessageId === null ||
+          !restorePersistedTimelineLocationRef.current(
+            saved.anchorMessageId,
+            saved.offset,
+            {
+              reading: saved.readerAnchorReading ?? null,
+              isAborted: () => false,
+              onValidated: () => undefined,
+              onExhausted: followLatest,
+            },
+          )
+        ) {
+          followLatest();
+        }
       };
       const cancelSettle = settleChatTimelineNavigation({
         awaitSettle: (onSettle) =>
@@ -4796,6 +4839,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             // is queued. A stale landing cannot reveal or release restore.
             if (!landedAtCurrentLocation()) {
               cancelFreeNavigation();
+              resumeSupersededRestore();
               return;
             }
             finishExhausted();
@@ -4825,6 +4869,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       beginImperativeScrollOperation,
       claimNavigationSettle,
       finishImperativeScrollOperation,
+      scrollToEnd,
     ],
   );
 
@@ -4858,15 +4903,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
    * land it - only a validated success may resolve that one. `onValidated`
    * runs only after the shared success bookkeeping below.
    */
-  // The latest `restorePersistedTimelineLocation`, for a restore re-issued
-  // once the slice it re-seated is in place.
-  const restorePersistedTimelineLocationRef = useRef<
-    (
-      messageId: string,
-      viewOffset: number,
-      policy: PersistedTimelineRestorePolicy,
-    ) => boolean
-  >(() => false);
   const restorePersistedTimelineLocation = useCallback(
     (
       messageId: string,
