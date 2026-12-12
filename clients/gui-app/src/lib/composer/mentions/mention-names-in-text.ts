@@ -287,7 +287,7 @@ function scanLine(text: string, sink: LineSink): void {
       flushFree(at);
       const token = readToken(text, at);
       if (token === null) {
-        const end = atWordEnd(text, at);
+        const end = failedRecordEnd(text, at) ?? atWordEnd(text, at);
         sink.literal(at, end);
         at = end;
       } else {
@@ -334,6 +334,27 @@ function startsToken(text: string, at: number, freeStart: number): boolean {
   if (at === freeStart) return true;
   const before = text[at - 1];
   return before !== "\\" && !isAsciiLetter(before) && !isDigit(before);
+}
+
+/**
+ * Where a record token that fails its grammar ends (`@chat:`, `@chat:t/`): past
+ * the kind and the characters its parts may hold, so it stays as written and
+ * what follows it is read as text. `null` for any other `@` word.
+ */
+function failedRecordEnd(text: string, at: number): number | null {
+  const end = kindEnd(text, at + 1);
+  if (text[end] !== ":") return null;
+  if (!Object.hasOwn(RECORD_KINDS, text.slice(at + 1, end))) return null;
+  let partsEnd = end + 1;
+  while (
+    partsEnd < text.length &&
+    (isIdChar(text[partsEnd]) ||
+      isOtherScriptPartChar(text[partsEnd]) ||
+      text[partsEnd] === "/")
+  ) {
+    partsEnd += 1;
+  }
+  return partsEnd;
 }
 
 /** Where the whitespace-delimited word that `start` is in ends. */
@@ -512,12 +533,12 @@ function readGithubToken(text: string, at: number, body: number): Token | null {
 }
 
 /**
- * A record token: its task (when scoped) and its id. A part written in id
- * characters is read whole and must keep within the cap once the sentence's
- * punctuation after it is set aside; a part written in other characters
- * (`任务`, `你好`) is read to the next space, `@`, `/` or punctuation and
- * makes the token read as its kind's word. A scoped token with no `/` after
- * its task reads as its kind's word too.
+ * A record token: its task (when scoped), a `/`, and its id. Each part must be
+ * there: a part written in id characters is read whole and keeps within the
+ * cap once the sentence's punctuation after it is set aside; a part written
+ * in another script (`任务`, `你好`) makes the token read as its kind's word.
+ * A token missing a part or its `/` (`@chat:`, `@chat:t/`, `@chat:/b`) is
+ * `null`, so it stays as written with the text around it.
  */
 function readRecordToken(
   text: string,
@@ -530,24 +551,14 @@ function readRecordToken(
   let readable = true;
   if (record.scoped) {
     const scopePart = readRecordPart(text, body);
-    if (scopePart === null) return null;
-    if (text[scopePart.end] !== "/") {
-      return {
-        kind: "record",
-        start: at,
-        end: scopePart.end,
-        record,
-        scope: null,
-        id: null,
-      };
-    }
+    if (scopePart === null || text[scopePart.end] !== "/") return null;
     readable = scopePart.ascii;
     scope = scopePart.ascii ? text.slice(body, scopePart.end) : null;
     idStart = scopePart.end + 1;
   }
   const idPart = readRecordPart(text, idStart);
   if (idPart === null) return null;
-  const idReadable = readable && idPart.ascii && idPart.end > idStart;
+  const idReadable = readable && idPart.ascii;
   return {
     kind: "record",
     start: at,
@@ -559,9 +570,10 @@ function readRecordToken(
 }
 
 /**
- * A run of id characters from `start`, read whole, or a run of other
- * characters; `null` for an id run past the cap once its trailing `.` and
- * `_` are set aside.
+ * A record token's part from `start`: a run of id characters, read whole, or
+ * a run in another script, which may hold ASCII letters and digits but no
+ * other ASCII. `null` for no part, for an id run with nothing but `.` and `_`,
+ * and for a part past the cap once its trailing `.` and `_` are set aside.
  */
 function readRecordPart(
   text: string,
@@ -574,18 +586,27 @@ function readRecordPart(
     while (core > start && (text[core - 1] === "." || text[core - 1] === "_")) {
       core -= 1;
     }
-    return core - start > MAX_ID_CHARS ? null : { end, ascii: true };
+    const coreLength = core - start;
+    return coreLength === 0 || coreLength > MAX_ID_CHARS
+      ? null
+      : { end, ascii: true };
   }
-  while (
-    end < text.length &&
-    !isWhitespace(text[end]) &&
-    text[end] !== "@" &&
-    text[end] !== "/" &&
-    !CLOSING_PUNCTUATION.has(text[end])
-  ) {
-    end += 1;
-  }
-  return end - start > MAX_ID_CHARS ? null : { end, ascii: false };
+  while (end < text.length && isOtherScriptPartChar(text[end])) end += 1;
+  const length = end - start;
+  return length === 0 || length > MAX_ID_CHARS ? null : { end, ascii: false };
+}
+
+/**
+ * A character of a record part in another script: any character outside
+ * ASCII but a space or the sentence's punctuation, or an ASCII letter or digit.
+ */
+function isOtherScriptPartChar(char: string): boolean {
+  if (isAsciiLetter(char) || isDigit(char)) return true;
+  return (
+    char.charCodeAt(0) > 0x7f &&
+    !isWhitespace(char) &&
+    !CLOSING_PUNCTUATION.has(char)
+  );
 }
 
 /** The run of `_` that ends `run`, `""` for none. */
