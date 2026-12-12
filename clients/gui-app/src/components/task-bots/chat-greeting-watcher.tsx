@@ -4,6 +4,7 @@ import { useEpicStore } from "@/hooks/use-epic-store";
 import { openAskedNewBot } from "@/lib/bots-in-tasks/start-thread";
 import { useEpicChatRecordListAuthoritative } from "@/lib/epic-selectors";
 import {
+  markChatGreetingSettled,
   pruneChatGreetings,
   readChatGreeting,
 } from "@/stores/task-bots/chat-greeting-store";
@@ -26,6 +27,8 @@ export function ChatGreetingWatcher(props: {
   // once its record arrives.
   useEffect(() => {
     for (const chatId of chatIds) {
+      // Its create was made: no "+" sends it again.
+      markChatGreetingSettled(chatId);
       if (readChatGreeting(chatId)?.opensInTabId === tabId) {
         openAskedNewBot(epicId, chatId);
       }

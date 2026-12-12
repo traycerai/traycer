@@ -175,6 +175,7 @@ recordChatGreeting({
   chatId: CHAT_ID,
   taskId: EPIC_ID,
   script: "task",
+  mode: "fixed",
   at: Date.now() - 60_000,
   opensInTabId: null,
 });

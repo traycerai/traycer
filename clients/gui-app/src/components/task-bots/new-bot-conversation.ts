@@ -1,4 +1,4 @@
-import { use } from "react";
+import { createContext, use } from "react";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { CourierChatIdContext } from "@/components/courier/courier-thread-context";
 import { useCourierChatSkin } from "@/components/courier/use-courier-chat";
@@ -11,31 +11,64 @@ import {
   isSettledBot,
   taskArtifactIds,
 } from "@/lib/bots-in-tasks";
+import type { LiveGreetingState } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { isFreshBot } from "@/lib/bots-in-tasks/start-thread";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import type { IntroChoice } from "./intro-scripts";
 
-/** A new bot's greeting: the composer its choices answer through, and when it greeted. */
+/**
+ * A new bot's empty chat: `intro`, the fixed greeting and its choices, or
+ * `waiting`, the bot's mascot while its own turn (its live greeting, or a
+ * brief another bot sent it) has not reached the person yet. `composerKey` is
+ * the composer the choices answer through, and `at` when it greeted.
+ */
 export interface NewBotGreeting {
+  readonly kind: "intro" | "waiting";
   readonly composerKey: string;
   readonly at: number;
 }
 
+/** What the conversation knows of the chat's live greeting and its turn. */
+export interface LiveGreetingView {
+  readonly state: LiveGreetingState;
+  /** A turn of the chat is running. */
+  readonly working: boolean;
+}
+
+export const LiveGreetingContext = createContext<LiveGreetingView>({
+  state: "absent",
+  working: false,
+});
+
 /**
  * The empty chat below, when it greets: a task's top-level bot drawn as a
- * conversation. `null` for every other empty transcript.
+ * conversation. `null` for every other empty transcript. A bot whose turn is
+ * under way waits for it; a fixed greeting is never followed by a live one,
+ * because a live greeting's row is in the chat from its creation, and an
+ * ended greeting that reached the person with nothing leaves the chat empty,
+ * which shows the fixed greeting.
  */
 export function useNewBotGreeting(): NewBotGreeting | null {
   const skin = useCourierSkin();
   const chatId = use(CourierChatIdContext);
+  const live = use(LiveGreetingContext);
   const createdAt = useMaybeEpicStore(
     (state: OpenEpicState) => botCreatedAt(state, chatId),
     null,
   );
   if (!skin || chatId === null || createdAt === null) return null;
-  return { composerKey: chatId, at: createdAt };
+  // Once loaded, the transcript alone decides: a greeting row waits on its
+  // turn; without one, only a running turn (a brief another bot sent) is
+  // waited on, and an idle chat shows the fixed greeting.
+  const waiting =
+    live.state === "working" || (live.state === "absent" && live.working);
+  return {
+    kind: waiting ? "waiting" : "intro",
+    composerKey: chatId,
+    at: createdAt,
+  };
 }
 
 /**
@@ -54,7 +87,11 @@ export function useLoadingNewBotGreeting(
   const greeting = useChatGreeting(chatId);
   if (!skin || createdAt === null || greeting?.script !== "bot") return null;
   if (!isFreshBot(chatId)) return null;
-  return { composerKey: chatId, at: createdAt };
+  return {
+    kind: greeting.mode === "live" ? "waiting" : "intro",
+    composerKey: chatId,
+    at: createdAt,
+  };
 }
 
 /** What a chat's session holds of its conversation. */
