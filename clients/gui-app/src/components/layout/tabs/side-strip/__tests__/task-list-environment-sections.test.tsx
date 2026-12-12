@@ -97,7 +97,10 @@ vi.mock("@/hooks/host/use-host-lease", () => ({
 vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   navigateToTabIntent: () => {
-    useLandingDraftStore.getState().createDraft(null);
+    // It opens the draft already there, and makes one only when none is.
+    if (useLandingDraftStore.getState().drafts.length === 0) {
+      useLandingDraftStore.getState().createDraft(null);
+    }
   },
 }));
 
@@ -585,7 +588,7 @@ describe("the + of a section", () => {
     ]);
   });
 
-  it("moves an empty new-task draft into the section asked, and leaves one with text where it was started", async () => {
+  it("moves the empty new-task draft's row into the section asked", async () => {
     const draftId = useLandingDraftStore
       .getState()
       .createDraftWithId("draft-1", null);
