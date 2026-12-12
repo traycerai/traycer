@@ -1114,7 +1114,7 @@ describe("Agents opener sub-page", () => {
       items.find((item) => item.id === `open:chats:${id}`)?.label;
     expect(labelOf("u-bot")).toBe("New bot");
     expect(labelOf("u-thread")).toBe("New thread");
-    expect(labelOf("u-agent")).toBe("Untitled agent");
+    expect(labelOf("u-agent")).toBe("Untitled worker");
     expect(labelOf("titled")).toBe("Kickoff");
   });
 

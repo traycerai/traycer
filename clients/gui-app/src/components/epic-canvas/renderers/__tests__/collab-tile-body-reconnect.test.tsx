@@ -2956,13 +2956,19 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
           expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
 
           act(() => finish.resolve({ committed: true }));
-          await waitFor(() => {
-            expect(getOpenEpicRegistry().getUnsyncedExitSnapshot()).toEqual([]);
-            expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
-          });
+          await waitFor(() =>
+            expect(getOpenEpicRegistry().getUnsyncedExitSnapshot()).toEqual([]),
+          );
           await waitFor(() => expect(m.rig.outboundWrites).toHaveLength(1));
+          // The cut is held in the journal until the host takes its write, and
+          // a Quit does not go ahead while it is.
+          expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
+          expect(respondToQuitRequest).not.toHaveBeenCalled();
           await m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
           await waitFor(async () => expect(await journalKeys()).toEqual([]));
+          await waitFor(() =>
+            expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull(),
+          );
           expect(respondToQuitRequest).toHaveBeenCalledWith({
             requestId: "image-cut",
             decision: "proceed",

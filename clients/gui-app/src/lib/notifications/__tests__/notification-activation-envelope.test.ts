@@ -12,6 +12,7 @@ describe("notification activation envelope", () => {
       feed: { source: "host", id: "n-1" },
       chimeEventType: "needs_action",
       originHostId: "host-a",
+      sender: null,
     });
 
     expect(envelope).toEqual({
@@ -21,6 +22,7 @@ describe("notification activation envelope", () => {
       feed: { source: "host", id: "n-1" },
       chimeEventType: "needs_action",
       originHostId: "host-a",
+      sender: null,
     });
     expect(feedIdFromEnvelopeFeed(envelope.feed)).toBe("host:n-1");
     expect(parseNotificationActivationPayload(envelope)).toEqual({
@@ -41,10 +43,12 @@ describe("notification activation envelope", () => {
         epicId: "epic-3",
         sessionId: "session-1",
         tabId: "tab-1",
+        requestingChatId: undefined,
       },
       feed: { source: "host", id: "n-2" },
       chimeEventType: "needs_action",
       originHostId: "host-a",
+      sender: null,
     });
 
     expect(parseNotificationActivationPayload(envelope)).toEqual({
@@ -59,6 +63,7 @@ describe("notification activation envelope", () => {
       feed: { source: "app-local", id: "local-1" },
       chimeEventType: "failure",
       originHostId: null,
+      sender: null,
     });
 
     expect(parseNotificationActivationPayload(envelope)).toEqual({
@@ -66,6 +71,54 @@ describe("notification activation envelope", () => {
       envelope,
     });
     expect(feedIdFromEnvelopeFeed(envelope.feed)).toBe("app-local:local-1");
+  });
+
+  it("carries a sender through build and parse", () => {
+    const sender = {
+      chatKind: "thread",
+      hostId: "host-a",
+      bot: { chatId: "bot-1", title: "Docs bot", appearance: null },
+    } as const;
+    const envelope = buildNotificationActivationEnvelope({
+      route: { kind: "chat", epicId: "epic-1", chatId: "chat-1" },
+      feed: { source: "host", id: "n-1" },
+      chimeEventType: "needs_action",
+      originHostId: "host-a",
+      sender,
+    });
+
+    expect(envelope.sender).toEqual(sender);
+    expect(parseNotificationActivationPayload(envelope)).toEqual({
+      kind: "v1",
+      envelope,
+    });
+  });
+
+  it("reads an envelope from a build before senders as having none", () => {
+    const parsed = parseNotificationActivationPayload({
+      kind: "notificationActivation",
+      version: 1,
+      route: { kind: "epic", epicId: "epic-2" },
+      feed: { source: "host", id: "n-1" },
+      chimeEventType: "done",
+      originHostId: null,
+    });
+
+    expect(parsed).toMatchObject({ kind: "v1", envelope: { sender: null } });
+  });
+
+  it("reads a malformed sender as none and still parses the envelope", () => {
+    const parsed = parseNotificationActivationPayload({
+      kind: "notificationActivation",
+      version: 1,
+      route: { kind: "epic", epicId: "epic-2" },
+      feed: { source: "host", id: "n-1" },
+      chimeEventType: "done",
+      originHostId: null,
+      sender: { chatKind: "channel", bot: null },
+    });
+
+    expect(parsed).toMatchObject({ kind: "v1", envelope: { sender: null } });
   });
 
   it("migrates the former collaboration chime lane in an in-flight envelope", () => {
@@ -80,7 +133,7 @@ describe("notification activation envelope", () => {
 
     expect(parseNotificationActivationPayload(legacyEnvelope)).toEqual({
       kind: "v1",
-      envelope: { ...legacyEnvelope, chimeEventType: "info" },
+      envelope: { ...legacyEnvelope, chimeEventType: "info", sender: null },
     });
   });
 
@@ -90,6 +143,7 @@ describe("notification activation envelope", () => {
       feed: { source: "cloud", id: "notification/1" },
       chimeEventType: "done",
       originHostId: "host/a",
+      sender: null,
     });
 
     expect(feedIdFromEnvelopeFeed(envelope.feed)).toBe(

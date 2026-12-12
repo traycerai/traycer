@@ -1294,7 +1294,7 @@ describe("<EpicLeftPanelRail />", () => {
       expect(menuPanelNames()).toEqual([
         "Bots",
         "Artifacts",
-        "Agents",
+        "Workers",
         "Threads",
         "Skills",
         "Terminals",

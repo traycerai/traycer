@@ -236,7 +236,7 @@ describe("the region registry covers every region", () => {
   });
 
   it("names the rail panels after the sidebar's own titles", () => {
-    expect(regionFacts("railAgents").name).toBe("Agents");
+    expect(regionFacts("railAgents").name).toBe("Workers");
     expect(regionFacts("railPullRequests").name).toBe("Pull Requests");
     expect(regionFacts("railGitDiff").name).toBe("Git Diff");
   });

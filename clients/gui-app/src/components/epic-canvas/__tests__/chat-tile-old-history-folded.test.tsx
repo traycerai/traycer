@@ -20,6 +20,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act, render, screen, within } from "@testing-library/react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  installAnimationDouble,
+  type AnimationDoubles,
+} from "@/components/chat/__tests__/animation-double";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
   CHAT_ARTIFACT,
@@ -40,12 +44,17 @@ import {
   publishBot,
 } from "./chat-tile-old-history-harness";
 
+let animations: AnimationDoubles | null = null;
+
 beforeEach(() => {
+  animations = installAnimationDouble();
   resetQueueEditTileTest();
   hostState.turnRunning = false;
   setCourierDetailedView(CHAT_ARTIFACT.id, false);
 });
 afterEach(() => {
+  animations?.restore();
+  animations = null;
   cleanUpQueueEditTileTest();
 });
 
@@ -170,12 +179,16 @@ describe("her message sent while an old turn is still running", () => {
     const row = document.querySelector(`[data-message-id="${HER_MESSAGE_ID}"]`);
     if (row === null) throw new Error("expected her waiting row");
     expect(fold.contains(row)).toBe(false);
-    expect(within(row as HTMLElement).getByText("Sending…")).not.toBeNull();
+    expect(
+      within(row as HTMLElement)
+        .getAllByText(/^Sent · waiting for /u)
+        .filter((line) => line.getAttribute("role") !== "status"),
+    ).toHaveLength(1);
     expect(row.textContent).toContain("edited queue item");
     expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
   });
 
-  it("in the Detailed view waits as a queue row, with nothing folded and no Sending row", async () => {
+  it("in the Detailed view waits as a queue row, with nothing folded and no waiting row", async () => {
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
     hostState.turnRunning = true;
     await openTile({ version: 1, state: "unfolded" }, PLAIN);

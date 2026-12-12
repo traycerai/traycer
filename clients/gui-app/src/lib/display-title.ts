@@ -46,13 +46,14 @@ export type DisplayTitleKind =
 
 /**
  * Per-kind "Untitled <kind>" labels, and a bot's "New bot" and a thread's
- * "New thread".
+ * "New thread". A bot's worker (`agent`) is an "Untitled worker"; a chat of no
+ * settled kind (`chat`) keeps "Untitled agent".
  * A non-empty stored title is displayed as supplied.
  */
 const UNTITLED_LABELS: Readonly<Record<DisplayTitleKind, string>> = {
   epic: "Untitled task",
   phase: "Untitled phase",
-  agent: "Untitled agent",
+  agent: "Untitled worker",
   // A bot is made at the click and its first message names it, so until then
   // it is new rather than untitled.
   bot: "New bot",
@@ -70,12 +71,21 @@ const UNTITLED_LABELS: Readonly<Record<DisplayTitleKind, string>> = {
 };
 
 /**
- * What a sentence calls one chat by its kind: "bot", "thread" or "agent". A
- * chat whose kind is not settled (`chat`) keeps "agent", the word every other
- * chat surface uses. Lower case, for the middle of a sentence ("this bot").
+ * What a sentence calls one chat by its kind: "bot", "thread" or, for a bot's
+ * worker (kind `agent`), "worker". A chat whose kind is not settled (`chat`)
+ * keeps "agent", the word every other chat surface uses. Lower case, for the
+ * middle of a sentence ("this bot").
  */
 export function chatNoun(kind: "bot" | "thread" | "agent" | "chat"): string {
-  return kind === "chat" ? "agent" : kind;
+  switch (kind) {
+    case "agent":
+      return "worker";
+    case "chat":
+      return "agent";
+    case "bot":
+    case "thread":
+      return kind;
+  }
 }
 
 /** User-facing literal for an empty epic title. Single-sourced from the map. */

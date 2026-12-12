@@ -40,12 +40,26 @@ const DISPLAY_CONTEXT: RenderedMessagesDisplayContext = {
   contentBlocksPreview: () => "",
 };
 
-export function unacceptedLocalSend(input: {
+interface LocalSendInput {
   readonly messageId: string;
   readonly text: string;
   /** This device's clock when it was sent. */
   readonly timestamp: number;
-}): ChatMessage {
+}
+
+export function unacceptedLocalSend(input: LocalSendInput): ChatMessage {
+  return localSend(input, false);
+}
+
+/** The same send once the host has acknowledged it: waiting for the bot. */
+export function acceptedLocalSend(input: LocalSendInput): ChatMessage {
+  return localSend(input, true);
+}
+
+function localSend(
+  input: LocalSendInput,
+  hostAcknowledged: boolean,
+): ChatMessage {
   const content: JsonContent = {
     type: "doc",
     content: [
@@ -64,6 +78,7 @@ export function unacceptedLocalSend(input: {
     timestamp: input.timestamp,
     restore: { content, browserAnnotations: [] },
     restoreWorktreeIntent: null,
+    hostAcknowledged,
   };
   const value: RenderedMessagesInput = {
     messages: [],

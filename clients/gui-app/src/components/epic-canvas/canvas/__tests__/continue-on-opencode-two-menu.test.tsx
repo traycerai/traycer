@@ -492,7 +492,7 @@ describe("ContinueOnOpencodeTwoTabMenu names the chat by its kind when there is 
   it.each([
     ["a bot", { parentId: null }, "bot"],
     ["a thread", { parentId: null, chatKind: "thread" }, "thread"],
-    ["an agent", { parentId: "parent" }, "agent"],
+    ["a worker", { parentId: "parent" }, "worker"],
     ["a chat the task does not hold", null, "agent"],
   ] as const)("says it of %s as %s", async (_label, row, noun) => {
     await pickWithNoCheckpoint(taskWith(row));

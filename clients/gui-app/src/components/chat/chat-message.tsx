@@ -11,7 +11,10 @@ import { chatFindSegmentUnitId } from "./chat-find";
 import { ChatSenderOverline } from "./chat-message-timestamp";
 import { rowPaintsNothing, singleSpecialSegment } from "./chat-special-segment";
 import { UserMessageBody } from "./chat-message-user-body";
-import { userRowStatusLabel } from "./user-row-status-label";
+import {
+  userRowStatusLabel,
+  useStatusWaitingFor,
+} from "./user-row-status-label";
 import { ForkedChatLinkSegment } from "./segments/forked-chat-link-segment";
 import { ImportedChatMarkerSegment } from "./segments/imported-chat-marker-segment";
 import { AutoJudgeUnattendedDenialSegment } from "./segments/auto-judge-unattended-denial-segment";
@@ -19,6 +22,7 @@ import type { InterviewDeliveryRetryAction } from "./segments/interview-delivery
 import { SetupCardSegment } from "./segments/setup-card-segment";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { useCourierOtherPerson } from "@/components/courier/courier-other-person";
 import type { NextStepActionHandler } from "./segments/next-steps-action-group";
 import type { TranscriptRowPart } from "@/stores/chats/assistant-turn-parts";
 
@@ -257,6 +261,9 @@ function ChatMessageImpl(props: ChatMessageProps) {
   const { actions, message } = props;
   // A bot's conversation draws the person's messages with no sender line.
   const courierSkin = useCourierSkin();
+  const waitingFor = useStatusWaitingFor();
+  // Another person's message in a bot's group chat sits on the left.
+  const otherPerson = useCourierOtherPerson();
   // The list withholds these rows (`withholdUnpaintedRows`); this is the same
   // predicate for a model that reaches a `ChatMessage` some other way. It
   // returns before the role branches below, so the row's `system` role and
@@ -272,7 +279,7 @@ function ChatMessageImpl(props: ChatMessageProps) {
 
   const userActions = actions?.type === "user" ? actions : null;
   const senderLabel = message.senderLabel ?? ROLE_LABELS[message.role];
-  const status = userRowStatusLabel(message, userActions);
+  const status = userRowStatusLabel(message, userActions, waitingFor);
   const label = status === null ? senderLabel : `${senderLabel} - ${status}`;
   // A row the model does not have yet leads with its status instead of a
   // time: stamping it would read as a send time it does not have. The other
@@ -311,14 +318,15 @@ function ChatMessageImpl(props: ChatMessageProps) {
     <div
       className={cn(
         "group/message flex w-full flex-col gap-1.5",
-        messageAlignmentClass(message),
+        otherPerson ? "items-start" : messageAlignmentClass(message),
       )}
     >
       {message.agentSenderInfo === null && !courierSkin ? overline : null}
       <UserMessageBody message={message} actions={userActions} />
       {/* Mounted for the row's life, so a change of status - "Sending" to
-          "Setting up" - is announced; the visible status above is not a live
-          region, as its stamp would announce every tick. */}
+          "Sent · waiting for" the bot, or to "Setting up" - is announced; the
+          visible status above is not a live region, as its stamp would
+          announce every tick. */}
       <span className="sr-only" role="status">
         {status ?? ""}
       </span>

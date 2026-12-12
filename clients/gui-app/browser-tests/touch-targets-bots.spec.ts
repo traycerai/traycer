@@ -38,6 +38,7 @@ declare global {
       readonly ready: true;
       readonly setOldHistory: (state: "unfolded" | "folded") => void;
       readonly reopen: (state: "unfolded" | "folded") => void;
+      readonly setPaneVisible: (visible: boolean) => void;
     };
   }
 }
@@ -256,7 +257,9 @@ const SURFACES: readonly Surface[] = [
       await expect(page.getByTestId("old-history-fold")).toBeVisible();
     },
     target: (page) => page.getByTestId("old-history-fold").getByRole("button"),
-    desktop: { width: null, height: 28 },
+    // The divider label's natural height (`text-ui-xs`, like the Compacted
+    // marker); a coarse pointer still gets 44.
+    desktop: { width: null, height: 24 },
   },
 ];
 

@@ -10,12 +10,12 @@ import {
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
-// The task panel's Agents tab lists a task's agents under the bot each works
+// The task panel's Workers tab lists a task's agents under the bot each works
 // for, and a press on a row opens the agent's chat beside the bot, in the
 // task's side pane. The fixture is the real `TaskPanelAgentsTab` over a task
 // of two bots: one with two agents (the second with an agent of its own, drawn
 // one level in) and one with none, whose heading is left out; a removed bot's
-// agent is in a last group, "Agents". The task's canvas has no pane yet, as a
+// agent is in a last group, "Workers". The task's canvas has no pane yet, as a
 // task just opened. Hit testing and indentation are the claims, so the press
 // is real input by coordinates.
 //
@@ -89,9 +89,9 @@ test("the tab lists a bot's agents under its heading, an agent's own agent one l
   await expect(column.getByText("Deploy checker")).toHaveCount(0);
   // The removed bot has no heading of its own: its agent is in the last group.
   await expect(column.getByText("Retired helper")).toHaveCount(0);
-  await expect(column.getByText("Agents", { exact: true })).toBeVisible();
+  await expect(column.getByText("Workers", { exact: true })).toBeVisible();
   const lastGroup = await column
-    .getByText("Agents", { exact: true })
+    .getByText("Workers", { exact: true })
     .boundingBox();
   const orphan = await rowOf(page, "agents-agent-orphan").boundingBox();
   const lastOfFirst = await rowOf(page, "agents-agent-changelog").boundingBox();

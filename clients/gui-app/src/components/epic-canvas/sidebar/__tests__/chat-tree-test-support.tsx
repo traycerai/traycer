@@ -8,7 +8,7 @@
  */
 import { render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { DndContext } from "@dnd-kit/core";
+import { DndContext, type DragStartEvent } from "@dnd-kit/core";
 import * as Y from "yjs";
 import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
@@ -158,10 +158,18 @@ export function upsertChat(session: OpenedStoreForTest, chat: SeedChat): void {
 }
 
 export function renderChatTree(session: OpenedStoreForTest): void {
+  renderChatTreeObservingDrags(session, () => undefined);
+}
+
+/** The tree in a drag context that reports each drag the tree starts. */
+export function renderChatTreeObservingDrags(
+  session: OpenedStoreForTest,
+  onDragStart: (event: DragStartEvent) => void,
+): void {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <EpicSessionContext.Provider value={session}>
-        <DndContext>
+        <DndContext onDragStart={onDragStart}>
           <ChatTreePanelBody
             epicId={EPIC_ID}
             tabId={TAB_ID}

@@ -89,6 +89,7 @@ export function parkedSend(
       accountContext: useAccountContextStore.getState().accountContext,
       deliveryPolicy: input.deliveryPolicy,
       restoreWorktreeIntent: null,
+      hostAcknowledged: false,
     },
   };
 }

@@ -27,6 +27,7 @@ const SCOPE: CourierChatScope = {
   hostId: HOST_ID,
   botChatId: BOT_ID,
   botName: "Bot",
+  botTitle: null,
   canCreateThread: false,
 };
 
@@ -75,7 +76,7 @@ describe("a thread chip's newest-message preview", () => {
           scope={SCOPE}
           anchorId={ANCHOR_ID}
           anchorText="anchor"
-          side="bot"
+          align="start"
         />
       </EpicSessionContext>,
     );

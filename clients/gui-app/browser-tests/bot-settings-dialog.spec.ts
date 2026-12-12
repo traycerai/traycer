@@ -1,0 +1,82 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+// A bot has no memory, so its settings carry four fields and no Memory box:
+// Name, Mascot, Runs on and Slack, one under the other with the form's own
+// gap between them, in the dialog on a desktop and in the sheet on a phone.
+
+const BOT_ID = "bot-row-idle";
+const FIELD_GAP_PX = 16;
+
+async function openSettings(page: Page): Promise<Locator> {
+  await page.goto(`${fixture("task-panel-bot-row")}?settings-dialog`);
+  await page.waitForFunction("window.__botRowProbe?.ready === true");
+  await page
+    .locator(`[data-testid="task-panel-bot-row"][data-chat-id="${BOT_ID}"]`)
+    .getByRole("button", { name: "Bot settings", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await nextFrames(page, 3);
+  return dialog;
+}
+
+/** The box of a field's heading (its label, or the caption over its controls). */
+async function headingBox(dialog: Locator, name: string) {
+  const heading = dialog
+    .locator('label[data-slot="label"], span[id].font-medium')
+    .filter({ hasText: new RegExp(`^${name}$`) });
+  await expect(heading).toHaveCount(1);
+  const box = await heading.boundingBox();
+  if (box === null) throw new Error(`${name} has no layout box`);
+  return box;
+}
+
+for (const viewport of [
+  { width: 1200, height: 800, name: "the dialog" },
+  { width: 390, height: 844, name: "the phone's sheet" },
+]) {
+  test.describe(`${viewport.name} at ${String(viewport.width)} px`, () => {
+    test.use({ viewport: { width: viewport.width, height: viewport.height } });
+
+    test("holds Name, Mascot, Runs on and Slack in order, with no Memory", async ({
+      page,
+    }) => {
+      const dialog = await openSettings(page);
+
+      await expect(dialog.getByText(/memory/i)).toHaveCount(0);
+      const boxes = [];
+      for (const name of ["Name", "Mascot", "Runs on", "Slack"]) {
+        boxes.push(await headingBox(dialog, name));
+      }
+      for (let at = 1; at < boxes.length; at += 1) {
+        expect(boxes[at].y).toBeGreaterThan(boxes[at - 1].y);
+      }
+      await expect(dialog.getByRole("textbox")).toHaveCount(1);
+      await expect(dialog.getByRole("button", { name: "Save" })).toBeEnabled();
+    });
+
+    test("leaves no gap between two fields bigger than the form's own", async ({
+      page,
+    }) => {
+      const dialog = await openSettings(page);
+      const fields = dialog.locator(
+        "div.flex.flex-col.gap-1\\.5:has(> label[data-slot='label']), div.flex.flex-col.gap-1\\.5:has(> span[id].font-medium)",
+      );
+      await expect(fields).toHaveCount(4);
+
+      const boxes = [];
+      for (let at = 0; at < 4; at += 1) {
+        const box = await fields.nth(at).boundingBox();
+        if (box === null) throw new Error("a field has no layout box");
+        boxes.push(box);
+      }
+      for (let at = 1; at < boxes.length; at += 1) {
+        const gap = boxes[at].y - (boxes[at - 1].y + boxes[at - 1].height);
+        expect(gap).toBeGreaterThanOrEqual(0);
+        expect(gap).toBeLessThanOrEqual(FIELD_GAP_PX + 1);
+      }
+    });
+  });
+}

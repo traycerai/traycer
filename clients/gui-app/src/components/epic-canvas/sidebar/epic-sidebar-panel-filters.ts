@@ -40,12 +40,12 @@ import { CHATS_TREE_FILTER } from "@/components/epic-canvas/sidebar/epic-sidebar
  */
 export const FILTERED_EMPTY_TITLE = "No matches for the current filters.";
 
-/** What the Agents filter empty state says: ownership is its only facet. */
+/** What the Workers filter empty state says: ownership is its only facet. */
 export const CHAT_FILTER_EMPTY_DESCRIPTION =
-  "The Ownership filter is hiding the other agents.";
+  "The Ownership filter is hiding the other workers.";
 
 /**
- * What "No agents match your search." says underneath itself. Both clauses are
+ * What "No workers match your search." says underneath itself. Both clauses are
  * about where the search already looked and found nothing: the messages of this
  * task's agents, and - when a filter is on - rows that may never have been
  * offered to the query at all.

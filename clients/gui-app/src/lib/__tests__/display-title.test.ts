@@ -15,7 +15,7 @@ describe("displayTitle", () => {
   it("falls back to the per-kind label when empty", () => {
     expect(displayTitle("", "epic")).toBe("Untitled task");
     expect(displayTitle("", "chat")).toBe("Untitled agent");
-    expect(displayTitle("", "agent")).toBe("Untitled agent");
+    expect(displayTitle("", "agent")).toBe("Untitled worker");
   });
 
   it("exposes the single-sourced empty-epic literal", () => {
@@ -87,10 +87,10 @@ describe("chatDisplayTitle", () => {
 });
 
 describe("chatNoun", () => {
-  it("names a bot, a thread and an agent by their own word", () => {
+  it("names a bot, a thread and a worker by their own word", () => {
     expect(chatNoun("bot")).toBe("bot");
     expect(chatNoun("thread")).toBe("thread");
-    expect(chatNoun("agent")).toBe("agent");
+    expect(chatNoun("agent")).toBe("worker");
   });
 
   it("reads a chat of unsettled kind as an agent", () => {

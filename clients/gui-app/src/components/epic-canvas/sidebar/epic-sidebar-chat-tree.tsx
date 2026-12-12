@@ -274,6 +274,8 @@ import {
   INDENT_PX,
   SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
   chatRowClassName,
+  rowControlSize,
+  rowSecondControlClass,
   useNodeIconDisplay,
   useTreeRowMotion,
 } from "./epic-sidebar-tree-shared";
@@ -415,16 +417,16 @@ function archiveEmptyStateCopy(
 ): { readonly title: string; readonly description: string | null } {
   if (visibility === CHAT_ARCHIVE_VISIBILITY.Archived) {
     return {
-      title: "No archived agents match this view.",
+      title: "No archived workers match this view.",
       description: canArchive
-        ? 'Choose "Unarchived only" or "All agents" under Show.'
+        ? 'Choose "Unarchived only" or "All workers" under Show.'
         : null,
     };
   }
   return {
-    title: "Every agent here is archived.",
+    title: "Every worker here is archived.",
     description: canArchive
-      ? 'Choose "Archived only" or "All agents" under Show.'
+      ? 'Choose "Archived only" or "All workers" under Show.'
       : null,
   };
 }
@@ -1425,7 +1427,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     panelContent = (
       <SidebarPanelEmptyState
         icon={MessagesSquare}
-        title="No agents yet."
+        title="No workers yet."
         description="Add an agent to start a conversation."
         action={null}
         testId="epic-chat-sidebar-empty"
@@ -1435,8 +1437,8 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     panelContent = (
       <SidebarPanelEmptyState
         icon={MessagesSquare}
-        title="No agents on this device."
-        description="Agents on your other devices can't be checked until your sign-in is confirmed. Add an agent to start one here."
+        title="No workers on this device."
+        description="Workers on your other devices can't be checked until your sign-in is confirmed. Add an agent to start a conversation here."
         action={null}
         testId="epic-chat-sidebar-cloud-unchecked-empty"
       />
@@ -1447,13 +1449,13 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     // a query that matches nothing would send them to the wrong control.
     //
     // Unless the message hits below have something, or are still fetching it:
-    // the search DID match then, and "No agents match your search." is simply
+    // the search DID match then, and "No workers match your search." is simply
     // false. The section is the content in that case, so this renders nothing
     // rather than falling through to the filter's empty state.
     panelContent = messageHitsMatched ? null : (
       <SidebarPanelEmptyState
         icon={SearchX}
-        title="No agents match your search."
+        title="No workers match your search."
         description={chatSearchEmptyStateDescription(
           isChatFilterActive(chatFilter),
           messageHits.state === "empty",
@@ -3010,6 +3012,9 @@ function ChatRowButton(props: ChatRowButtonProps) {
     artifactType,
     offlineLock !== null,
   );
+  // A row whose move cannot be sent is still dragged onto a message box to
+  // mention it; it is only never moved.
+  const reparentBlocked = useSidebarReparentBlocked(nodeId, sessionHostId);
   const dragData = useMemo<EpicCanvasSidebarNodeDragData | null>(
     () =>
       sourceHostId === null
@@ -3020,11 +3025,11 @@ function ChatRowButton(props: ChatRowButtonProps) {
             viewTabId,
             hostId: sourceHostId,
             nodeId,
+            mentionOnly: reparentBlocked,
           },
-    [epicId, nodeId, sourceHostId, viewTabId],
+    [epicId, nodeId, reparentBlocked, sourceHostId, viewTabId],
   );
   const dragDisabled = useDragSourceDisabled();
-  const reparentBlocked = useSidebarReparentBlocked(nodeId, sessionHostId);
   const {
     attributes,
     listeners,
@@ -3032,8 +3037,7 @@ function ChatRowButton(props: ChatRowButtonProps) {
     isDragging,
   } = useDraggable({
     id: getPaneScopedDndId(viewTabId, getSidebarNodeDragId(nodeId)),
-    disabled:
-      dragDisabled || reparentBlocked || selectionMode || dragData === null,
+    disabled: dragDisabled || selectionMode || dragData === null,
     data: dragData ?? undefined,
   });
   const selectionChevronToggle = useCallback(
@@ -3134,6 +3138,10 @@ function ChatRowButton(props: ChatRowButtonProps) {
       ref={dragRef}
       {...attributes}
       {...listeners}
+      // dnd-kit marks a row whose drag is off (always, on touch) as
+      // aria-disabled, which a screen reader reads as the row's own state;
+      // the row still opens.
+      aria-disabled={undefined}
       type="button"
       // Explicit, so the row's accessible name is its title plus archive state
       // rather than a concatenation of every resource chip and timestamp.
@@ -3988,13 +3996,17 @@ function ChatRowArchiveButton(props: {
       <Button
         type="button"
         variant="ghost"
-        size="icon-xs"
+        size={rowControlSize(revealed)}
+        // Its own hit area, not the phone shell's 44px one, which would reach
+        // into the rows above and below.
+        data-own-hit-area={revealed ? "" : undefined}
         aria-label={label}
         disabled={props.pending}
         aria-busy={props.pending}
         data-testid={`epic-sidebar-archive-${props.nodeId}`}
         className={cn(
-          "absolute right-7 top-1/2 -translate-y-1/2 transition-opacity",
+          "absolute top-1/2 -translate-y-1/2 transition-opacity",
+          rowSecondControlClass(revealed),
           revealed || props.pending
             ? "opacity-100"
             : "opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100",
@@ -4029,6 +4041,7 @@ function ChatMoreMenu(props: {
     <SidebarRowMoreMenu
       nodeId={nodeId}
       label={`Agent actions for ${nodeName}`}
+      size={rowControlSize(revealed)}
       entries={entries}
       className={cn(
         "absolute right-1 top-1/2 -translate-y-1/2 transition-opacity",

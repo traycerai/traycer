@@ -1,0 +1,575 @@
+import { useCallback, useLayoutEffect, useState } from "react";
+import type { ReactNode } from "react";
+import { QueryClient } from "@tanstack/react-query";
+import * as Y from "yjs";
+import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import type { ChatSessionAnchor } from "@traycer/protocol/persistence/epic/schemas";
+import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { ChatMessages } from "@/components/chat/chat-messages";
+import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
+import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import {
+  TombstonedProfileContext,
+  type TombstonedProfileVerdict,
+} from "@/components/chat/use-tombstoned-profile-label";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
+import {
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { encodeBase64 } from "@/stores/epics/open-epic/runtime/dirty-watermark";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { WAITING_STATUS_LABEL } from "@/stores/composer/chat-store";
+import type {
+  ApprovalSegment,
+  ChatMessage,
+  InterviewSegment,
+  ToolSegment,
+} from "@/stores/composer/chat-store";
+import { FixtureProviders } from "./chat-tree-fixture-providers";
+import {
+  createFixtureMessengerFactory,
+  createFixtureRunnerHost,
+  mountFixturePage,
+  openFixtureSession,
+} from "./chat-tree-fixture-session";
+import { setInstanceLive } from "./chat-scroll-model-support";
+import "@/lib/theme-applier";
+import "@/index.css";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
+
+/**
+ * A BUBBLE'S ACTIONS FLOAT ON ITS EDGE WITHOUT COVERING ANYTHING, in real Chrome.
+ *
+ * The real `ChatMessages` list under the bubble view's skin, in a bot's
+ * conversation, over bubbles that end in each kind of content (one line, a
+ * list, code, a table, an image, a quote strip, a person's long message) and
+ * that are followed by each kind of item (an answered question or a decided
+ * approval of the same turn, the next bubble, the next row, a day label). The
+ * rows, by the opening words of their bubble: see `conversation()`.
+ */
+
+declare global {
+  interface Window {
+    __courierBubbleLineRoom?: {
+      readonly ready: true;
+      readonly setTheme: (mode: "light" | "dark") => void;
+      /** Adds a send to the running turn, as the agent's next message would. */
+      readonly appendSend: () => void;
+    };
+  }
+}
+
+const EPIC_ID = "courier-bubble-line-room-epic";
+const CHAT_ID = "courier-bubble-line-room-chat";
+const HOST_ID = "courier-bubble-line-room-host";
+const VIEW_TAB_ID = "courier-bubble-line-room-tab";
+const INSTANCE_ID = "courier-bubble-line-room-instance";
+const VIEWER_ID = "courier-bubble-line-room-viewer";
+const BOT_NAME = "Release helper";
+/**
+ * `?group=1`: a teammate also writes in the chat, so it is a group chat: the
+ * bot's rows and the teammate's stand beside a face column, and the
+ * teammate's first message under their name.
+ */
+const GROUP = new URLSearchParams(window.location.search).get("group") === "1";
+const TEAMMATE_ID = "courier-bubble-line-room-teammate";
+const TEAMMATE_NAME = "Dana Okafor";
+const MINUTE_MS = 60_000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
+/** Noon, so a few minutes either way stay on one local day. */
+const START = Date.UTC(2026, 5, 10, 12, 0, 0);
+
+function toolSegment(
+  id: string,
+  at: number,
+  extra: Partial<ToolSegment>,
+): ToolSegment {
+  return {
+    id,
+    kind: "tool",
+    toolName: "mcp__traycer_a2a__traycer_send_message",
+    inputSummary: null,
+    inputDetail: null,
+    taskTodoItems: null,
+    error: null,
+    agentMessageSend: null,
+    managedCommand: null,
+    agentMessageReceipt: null,
+    agentMessageDelivery: null,
+    botSendReceipt: null,
+    status: "completed",
+    isStreaming: false,
+    endState: null,
+    stopped: false,
+    progress: null,
+    backgroundOutput: null,
+    backgroundTask: false,
+    imageResults: [],
+    artifact: null,
+    mcpApp: null,
+    feedbackDraft: null,
+    startedAt: at,
+    durationMs: null,
+    parentId: null,
+    ...extra,
+  };
+}
+
+function bubble(id: string, at: number, message: string): ToolSegment {
+  return toolSegment(id, at, {
+    agentMessageSend: {
+      receiverAgentId: COURIER_PERSON_RECIPIENT,
+      message,
+      responseId: `${id}-response`,
+      expectReply: false,
+    },
+  });
+}
+
+const QUESTION_ANSWERED: InterviewSegment = {
+  id: "answered-question",
+  kind: "interview",
+  status: "completed",
+  toolName: null,
+  questions: [
+    {
+      questionId: "q1",
+      question: "Should I restart the host now?",
+      header: null,
+      options: [
+        { label: "Restart now", description: null, preview: null },
+        { label: "Wait", description: null, preview: null },
+      ],
+      multiSelect: false,
+      allowsCustomAnswer: null,
+    },
+  ],
+  answers: [
+    {
+      questionId: "q1",
+      question: "Should I restart the host now?",
+      values: ["Restart now"],
+      notes: null,
+      selection: {
+        questionIndex: 0,
+        optionIndices: [0],
+        optionLabels: ["Restart now"],
+        customText: null,
+      },
+    },
+  ],
+  draftAnswers: [],
+  outcome: "answered",
+  settlement: null,
+  error: null,
+  delivery: null,
+  forkedWithoutAnswer: false,
+};
+
+function decidedApproval(id: string, command: string): ApprovalSegment {
+  return {
+    id,
+    kind: "approval",
+    toolName: "bash",
+    description: command,
+    inputSummary: command,
+    inputDetail: deriveToolInputDetail("bash", { command }),
+    decision: { approved: true, reason: null },
+  };
+}
+
+/** The profile a person's message ran on, removed since: its footer shows. */
+const REMOVED_PROFILE_ID = "office-profile";
+const FOOTER_ANCHOR: ChatSessionAnchor = {
+  harnessId: "claude",
+  hostId: HOST_ID,
+  sessionId: "session-1",
+  sessionWorkspaceSnapshot: {
+    workspaceKind: "session-snapshot",
+    primaryWorkspace: "/repo",
+    secondaryWorkspaces: [],
+  },
+  claudeMessageUuid: "uuid-1",
+  turnTailUuid: null,
+  createdAt: 100,
+  coveredUntilMessageId: null,
+  profileId: REMOVED_PROFILE_ID,
+  labelSnapshot: "Office",
+  accountUuid: null,
+  accentColor: null,
+};
+
+function resolveRemovedProfile(
+  anchor: ChatSessionAnchor,
+): TombstonedProfileVerdict | null {
+  return anchor.profileId === REMOVED_PROFILE_ID
+    ? { label: "Office", removedOnThisHost: true }
+    : null;
+}
+
+/** A message long enough to wrap, led by its own name so a spec can find it. */
+function say(name: string): string {
+  return `${name}: that is everything on the release so far, the notes match the changelog and the checks passed on the second run.`;
+}
+
+function personRow(index: number, at: number, text: string): ChatMessage {
+  return { ...makeMessageAt(index, "user", at), content: text };
+}
+
+function botRow(
+  index: number,
+  at: number,
+  segments: ChatMessage["segments"],
+): ChatMessage {
+  return {
+    ...makeMessageAt(index, "assistant", at),
+    completedAt: at + 10,
+    persistentMessageId: `record-${String(index)}`,
+    segments,
+  };
+}
+
+/** The agent's turn still running: not completed, and its row ends on its last send. */
+const RUNNING_ROW_INDEX = 20;
+const WAITING_ROW_INDEX = 21;
+const TEAMMATE_ROW_INDEX = 22;
+/** Rows set between the "Later" row and the link row, by their ids. */
+const SHORT_BOT_ROW_INDEX = 24;
+const SHORT_PERSON_ROW_INDEX = 25;
+
+function runningRow(at: number, sends: number): ChatMessage {
+  return {
+    ...makeMessageAt(RUNNING_ROW_INDEX, "assistant", at),
+    completedAt: null,
+    runState: "running",
+    persistentMessageId: `record-${String(RUNNING_ROW_INDEX)}`,
+    segments: RUNNING_SENDS.slice(0, sends).map((send) =>
+      bubble(`running-${send.name}`, at, send.text),
+    ),
+  };
+}
+
+/** Short sends, whose time stands close under the text. */
+const RUNNING_SENDS = [
+  { name: "one", text: "OK" },
+  { name: "two", text: "Yes" },
+  { name: "three", text: "Hi" },
+  { name: "four", text: "Done" },
+] as const;
+
+const SVG =
+  "data:image/svg+xml;base64," +
+  btoa(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="90"><rect width="240" height="90" fill="#88a"/></svg>',
+  );
+const LONG = Array.from(
+  { length: 30 },
+  (_, i) => `Line ${String(i)} of a long message the person pasted in.`,
+).join("\n\n");
+
+function quoted(id: string, at: number, message: string): ToolSegment {
+  return toolSegment(id, at, {
+    agentMessageSend: {
+      receiverAgentId: COURIER_PERSON_RECIPIENT,
+      message,
+      responseId: `${id}-r`,
+      expectReply: false,
+    },
+    quotedPersonMessage: {
+      messageId: "message-0",
+      text: "Earlier: can you check the release notes?",
+      senderUserId: VIEWER_ID,
+    },
+  });
+}
+
+function conversation(): ChatMessage[] {
+  const at = (minutes: number): number => START + minutes * MINUTE_MS;
+  const later = START + 2 * DAY_MS;
+  return [
+    personRow(0, at(0), "Person one: can you check the release notes?"),
+    botRow(1, at(1), [
+      bubble("oneline", at(1), "Oneline: done."),
+      QUESTION_ANSWERED,
+    ]),
+    botRow(2, at(1), [
+      bubble("wrapped", at(1), say("Answered")),
+      decidedApproval("decided-approval", "bun run test"),
+    ]),
+    botRow(3, at(1), [
+      bubble("pair-first", at(1), say("Pair first")),
+      bubble("pair-second", at(1), say("Pair second")),
+    ]),
+    botRow(4, at(1), [bubble("next-bot", at(1), say("Next bot"))]),
+    botRow(5, at(1), [
+      bubble(
+        "code",
+        at(1),
+        "Code: run this\n\n```sh\nbun run test --filter courier\nbun run lint\n```",
+      ),
+    ]),
+    botRow(6, at(1), [
+      bubble(
+        "table",
+        at(1),
+        "Table: results\n\n| check | result |\n| --- | --- |\n| lint | passed |\n| tests | passed |",
+      ),
+    ]),
+    botRow(7, at(1), [
+      bubble("image", at(1), `Image: the chart\n\n![chart](${SVG})`),
+    ]),
+    botRow(8, at(1), [
+      quoted("quote", at(1), "Quote: yes, that one is checked."),
+    ]),
+    botRow(9, at(1), [
+      bubble(
+        "list",
+        at(1),
+        "List: what changed\n\n- the notes\n- the changelog",
+      ),
+    ]),
+    botRow(10, at(1), [bubble("last", at(1), say("Last bot"))]),
+    personRow(11, at(2), "Person short: ok."),
+    personRow(12, at(2), LONG),
+    personRow(
+      13,
+      at(2),
+      "Person wrapped: one more thing, is the changelog final, and did the second run of the checks pass on every platform?",
+    ),
+    botRow(14, at(3), [bubble("end", at(3), say("End"))]),
+    personRow(15, at(4), "Person before day: thanks."),
+    personRow(16, later, "Person after day: back again two days later."),
+    botRow(17, later + MINUTE_MS, [
+      bubble("later", later + MINUTE_MS, say("Later")),
+    ]),
+    // A short bot bubble and a short person bubble: their time stands right
+    // under the text, in a bubble the pill is wider than.
+    botRow(SHORT_BOT_ROW_INDEX, later + MINUTE_MS + 30_000, [
+      bubble("short-bot", later + MINUTE_MS + 30_000, "Okay."),
+    ]),
+    personRow(SHORT_PERSON_ROW_INDEX, later + MINUTE_MS + 40_000, "Sure."),
+    // A link in the bubble's last line, then a decided approval of the turn.
+    botRow(18, later + 2 * MINUTE_MS, [
+      bubble(
+        "link",
+        later + 2 * MINUTE_MS,
+        "Link: the full notes are at [the release notes](https://example.com/release-notes)",
+      ),
+      decidedApproval("decided-approval-link", "bun run lint"),
+    ]),
+    // The message of a profile since removed, which shows "Ran on" under it.
+    {
+      ...personRow(19, later + 3 * MINUTE_MS, "Person footer: run it again."),
+      sessionAnchor: FOOTER_ANCHOR,
+    },
+    // The agent still working: three sends so far.
+    runningRow(later + 4 * MINUTE_MS, 3),
+    // Sent, and waiting for the bot: its label stands in the bubble's corner.
+    {
+      ...personRow(
+        WAITING_ROW_INDEX,
+        later + 5 * MINUTE_MS,
+        "Person waiting: is it done yet?",
+      ),
+      statusLabel: WAITING_STATUS_LABEL,
+    },
+    ...(GROUP ? groupRows(later + 6 * MINUTE_MS) : []),
+  ];
+}
+
+/** A teammate's message and the bot's answer to it, which opens with its mascot. */
+function groupRows(at: number): ChatMessage[] {
+  return [
+    {
+      ...personRow(
+        TEAMMATE_ROW_INDEX,
+        at,
+        "Teammate one: can you also check that the changelog matches the release notes, and tell me which packages still need a follow-up?",
+      ),
+      senderUserId: TEAMMATE_ID,
+      senderLabel: TEAMMATE_NAME,
+    },
+    botRow(TEAMMATE_ROW_INDEX + 1, at + MINUTE_MS, [
+      bubble(
+        "group-reply",
+        at + MINUTE_MS,
+        "Reply to teammate: the changelog matches, and no package needs a follow-up.",
+      ),
+      decidedApproval("decided-approval-group", "bun run build"),
+    ]),
+  ];
+}
+
+function makeMeta(): SnapshotMetaEpic {
+  return {
+    schemaVersion: "1.0",
+    epicLight: {
+      id: EPIC_ID,
+      title: "Task",
+      initialUserPrompt: "",
+      ticketCount: 0,
+      specCount: 0,
+      storyCount: 0,
+      reviewCount: 0,
+      status: "open",
+      createdAt: 0,
+      updatedAt: 0,
+      createdBy: "u",
+      version: "1",
+    },
+    permissionRole: "editor",
+    repos: [],
+    workspaces: [],
+    repoMapping: [],
+    workspaceFolders: [],
+    unresolvedRepos: [],
+    hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
+  };
+}
+
+const SESSION = openFixtureSession({
+  epicId: EPIC_ID,
+  userId: null,
+  meta: makeMeta(),
+  seedDoc: Y.encodeStateAsUpdate(new Y.Doc()),
+});
+handleHostIds.set(SESSION, HOST_ID);
+SESSION.store.setState({
+  chats: {
+    allIds: [CHAT_ID],
+    byId: {
+      [CHAT_ID]: chatProjection(CHAT_ID, {
+        title: BOT_NAME,
+        hostId: HOST_ID,
+        userId: VIEWER_ID,
+        chatKind: "bot",
+        createdAt: 1,
+        updatedAt: 1,
+      }),
+    },
+  },
+});
+
+const queryClient = new QueryClient({
+  defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+});
+const runnerHost = createFixtureRunnerHost();
+const messengerFactory = createFixtureMessengerFactory({
+  requestIdPrefix: "courier-bubble-line-room",
+  extra: {},
+});
+
+function Conversation(): ReactNode {
+  const [messages, setMessages] = useState<ChatMessage[]>(conversation);
+  const subagentDrillIn = useSubagentDrillIn(true);
+  useLayoutEffect(() => {
+    setInstanceLive(INSTANCE_ID, true);
+  }, []);
+  useLayoutEffect(() => {
+    window.__courierBubbleLineRoom = {
+      ready: true,
+      setTheme: (mode) => {
+        useSettingsStore.getState().setTheme(mode);
+      },
+      appendSend: () => {
+        setMessages((before) =>
+          before.map((message) =>
+            message.runState === null
+              ? message
+              : runningRow(message.createdAt, message.segments.length + 1),
+          ),
+        );
+      },
+    };
+  }, []);
+  const noop = useCallback(() => undefined, []);
+  return (
+    <CourierSkinContext value>
+      <div
+        className="flex min-h-0 flex-1 flex-col"
+        data-chat-keyboard-scroll-scope=""
+        data-active="true"
+      >
+        <TileMinimapScope tileInstanceId={INSTANCE_ID}>
+          <CourierConversationScope
+            taskId={EPIC_ID}
+            chatId={CHAT_ID}
+            sessionHostId={HOST_ID}
+            messageInput
+            loaded
+            messages={messages}
+            transcriptWindow={null}
+          >
+            <ChatMessages
+              taskTitle={BOT_NAME}
+              taskId={CHAT_ID}
+              epicId={EPIC_ID}
+              hostId={null}
+              payerHostId={null}
+              messages={messages}
+              transcriptWindow={null}
+              onVisibleOrdinalRangeChange={noop}
+              onFindReadOrdinalChange={noop}
+              baselineEpoch={0}
+              hydrationSequence={0}
+              coldRewrittenMessageIds={new Set()}
+              backgroundItems={undefined}
+              getMessageActions={() => null}
+              nextStepActions={null}
+              instanceId={INSTANCE_ID}
+              visible
+              systemOverlayActive={false}
+              scrollRequest={null}
+              onScrollRequestSettled={null}
+              onReaderMoved={null}
+              layoutHandleRef={null}
+              composerOverlayHeight={0}
+              subagentDrillIn={subagentDrillIn}
+            />
+          </CourierConversationScope>
+        </TileMinimapScope>
+      </div>
+    </CourierSkinContext>
+  );
+}
+
+useAuthStore.setState({
+  status: "signed-in",
+  profile: {
+    userId: VIEWER_ID,
+    userName: "Vera Viewer",
+    email: "viewer@example.com",
+  },
+});
+
+export function CourierBubbleLineRoomFixture(): ReactNode {
+  return (
+    <FixtureProviders
+      queryClient={queryClient}
+      runnerHost={runnerHost}
+      messengerFactory={messengerFactory}
+    >
+      <EpicSessionContext value={SESSION}>
+        <EpicViewTabContext value={VIEW_TAB_ID}>
+          <TabHostContext value={HOST_ID}>
+            <TombstonedProfileContext value={resolveRemovedProfile}>
+              <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
+                <Conversation />
+              </div>
+            </TombstonedProfileContext>
+          </TabHostContext>
+        </EpicViewTabContext>
+      </EpicSessionContext>
+    </FixtureProviders>
+  );
+}
+
+mountFixturePage(() => <CourierBubbleLineRoomFixture />);

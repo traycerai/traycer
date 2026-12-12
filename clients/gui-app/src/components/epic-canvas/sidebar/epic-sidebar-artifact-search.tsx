@@ -82,6 +82,7 @@ import { SidebarContent } from "@/components/ui/sidebar";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useArtifactTreeSurface } from "./artifact-tree-surface";
 
 /** The panel whose header this search takes over while it is active. */
 const ARTIFACTS_PANEL_ID = "artifacts";
@@ -260,6 +261,7 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
   // ── Opening a hit (authoritative selection route) ─────────────────────────
   const handle = useOpenEpicHandle();
   const { openTile } = useEpicTileNavigation();
+  const surface = useArtifactTreeSurface();
   const [staleArtifactId, setStaleArtifactId] = useState<string | null>(null);
 
   const openHit = useCallback(
@@ -278,8 +280,11 @@ export function ArtifactSearchBox(props: ArtifactSearchBoxProps) {
       }
       setStaleArtifactId(null);
       openTile(tileIntent(ref, { tabId }, gesture, "direct_ui"), "user");
+      // As a row's tap: the surface gets out of the way, the hit already in
+      // front included.
+      surface?.onRowActivated();
     },
-    [handle, activeHostId, openTile, tabId],
+    [handle, activeHostId, openTile, surface, tabId],
   );
 
   // ── Combobox keyboard navigation ──────────────────────────────────────────

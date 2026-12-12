@@ -498,6 +498,12 @@ export interface ReplyQuoteIndex {
     readonly message: string;
     readonly startedAt: number;
   }>;
+  /**
+   * Who wrote each person's message the rows hold, by its row id: another
+   * person's name, `""` for one the chat cannot name, or `null` for the
+   * viewer's own.
+   */
+  readonly personAuthors: ReadonlyMap<string, string | null>;
 }
 
 /**
@@ -513,6 +519,18 @@ function replyQuoteRowsComplete(
   );
 }
 
+/**
+ * Who wrote a person's row: `null` for the viewer's own, which names no
+ * sender, else the sender's label, `""` where that label is only the member
+ * id the chat could not put a name to.
+ */
+function personAuthorOf(message: ChatMessageModel): string | null {
+  const userId = message.senderUserId;
+  if (userId === undefined) return null;
+  const label = message.senderLabel?.trim() ?? "";
+  return label === userId ? "" : label;
+}
+
 export function buildReplyQuoteIndex(
   messages: ReadonlyArray<ChatMessageModel>,
   transcriptWindow: TranscriptWindow | null,
@@ -520,6 +538,7 @@ export function buildReplyQuoteIndex(
   const blockIds = new Set<string>();
   const messageIds = new Set<string>();
   const sends: Array<ReplyQuoteIndex["sends"][number]> = [];
+  const personAuthors = new Map<string, string | null>();
   const visit = (node: SegmentBlockNode): void => {
     blockIds.add(node.id);
     // Only a send that reached its receiver is a message there: a refused
@@ -544,6 +563,9 @@ export function buildReplyQuoteIndex(
   };
   for (const message of messages) {
     messageIds.add(message.id);
+    if (message.role === "user" && message.agentSenderInfo === null) {
+      personAuthors.set(message.id, personAuthorOf(message));
+    }
     if (message.persistentMessageId !== null) {
       messageIds.add(message.persistentMessageId);
     }
@@ -558,6 +580,7 @@ export function buildReplyQuoteIndex(
     blockIds,
     messageIds,
     sends,
+    personAuthors,
   };
 }
 

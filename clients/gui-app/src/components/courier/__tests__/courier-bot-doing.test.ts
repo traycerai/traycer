@@ -8,6 +8,7 @@ import {
   courierWorkingLineText,
   type CourierBotDoing,
 } from "@/components/courier/courier-bot-doing";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import type {
   ChatMessage,
   CommandSegment,
@@ -17,6 +18,9 @@ import type {
   SubagentSegment,
   ToolSegment,
 } from "@/stores/composer/chat-store";
+
+/** The receiver of a send in a case that is not about who receives it. */
+const receiverIsAWorker = (): ChatTitleKind => "agent";
 
 function row(
   segments: ReadonlyArray<MessageSegment>,
@@ -230,7 +234,6 @@ describe("courierBotDoing: the step in flight", () => {
       "working",
     ],
     ["a send to the person", [streamingSend("person")], "writingToYou"],
-    ["a send to a worker", [streamingSend("agent-7")], "messagingWorker"],
     ["Read", [tool("Read", {})], "reading"],
     ["Glob", [tool("Glob", {})], "reading"],
     ["Grep", [tool("Grep", {})], "searching"],
@@ -246,7 +249,24 @@ describe("courierBotDoing: the step in flight", () => {
   ];
 
   it.each(cases)("%s", (_name, segments, expected) => {
-    expect(courierBotDoing([running(segments)], null)).toBe(expected);
+    expect(courierBotDoing([running(segments)], null, receiverIsAWorker)).toBe(
+      expected,
+    );
+  });
+});
+
+describe("courierBotDoing: who a send goes to", () => {
+  it.each([
+    ["agent", "messagingWorker"],
+    ["bot", "messagingBot"],
+    ["thread", "messagingThread"],
+    ["chat", "sendingMessage"],
+  ] as const)("names a send to a %s chat as %s", (kind, expected) => {
+    expect(
+      courierBotDoing([running([streamingSend("agent-7")])], null, (chatId) =>
+        chatId === "agent-7" ? kind : "chat",
+      ),
+    ).toBe(expected);
   });
 });
 
@@ -256,6 +276,7 @@ describe("courierBotDoing: which segment and which row", () => {
       courierBotDoing(
         [running([streaming("reasoning", true), tool("Grep", {})])],
         null,
+        receiverIsAWorker,
       ),
     ).toBe("searching");
   });
@@ -270,6 +291,7 @@ describe("courierBotDoing: which segment and which row", () => {
           ]),
         ],
         null,
+        receiverIsAWorker,
       ),
     ).toBe("thinking");
   });
@@ -284,18 +306,25 @@ describe("courierBotDoing: which segment and which row", () => {
           ]),
         ],
         null,
+        receiverIsAWorker,
       ),
     ).toBe("working");
   });
 
   it("is working before the row has any segment", () => {
-    expect(courierBotDoing([running([])], null)).toBe("working");
+    expect(courierBotDoing([running([])], null, receiverIsAWorker)).toBe(
+      "working",
+    );
   });
 
   it("is stopping while the row is stopping, whatever is in flight", () => {
-    expect(courierBotDoing([row([tool("Bash", {})], "stopping")], null)).toBe(
-      "stopping",
-    );
+    expect(
+      courierBotDoing(
+        [row([tool("Bash", {})], "stopping")],
+        null,
+        receiverIsAWorker,
+      ),
+    ).toBe("stopping");
   });
 
   it("is working when no assistant row is running", () => {
@@ -303,6 +332,7 @@ describe("courierBotDoing: which segment and which row", () => {
       courierBotDoing(
         [makeMessage(0, "user"), row([tool("Bash", {})], null)],
         null,
+        receiverIsAWorker,
       ),
     ).toBe("working");
   });
@@ -315,6 +345,7 @@ describe("courierBotDoing: which segment and which row", () => {
           { ...running([tool("Grep", {})]), id: "message-2" },
         ],
         null,
+        receiverIsAWorker,
       ),
     ).toBe("searching");
   });
@@ -323,7 +354,11 @@ describe("courierBotDoing: which segment and which row", () => {
 describe("courierBotDoing: an edit in the rendered shape", () => {
   it("reads Editing files for a streaming file change, even with an older command still running", () => {
     expect(
-      courierBotDoing([running([command(true), fileChange(true)])], null),
+      courierBotDoing(
+        [running([command(true), fileChange(true)])],
+        null,
+        receiverIsAWorker,
+      ),
     ).toBe("editing");
   });
 });
@@ -353,7 +388,9 @@ describe("courierBotDoing: a steered turn split over several rows", () => {
       slice(TURN, 1, [], "running"),
     ];
 
-    expect(courierBotDoing(messages, TURN)).toBe("runningCommand");
+    expect(courierBotDoing(messages, TURN, receiverIsAWorker)).toBe(
+      "runningCommand",
+    );
   });
 
   it("does not match the earlier slice without the active turn id", () => {
@@ -363,7 +400,7 @@ describe("courierBotDoing: a steered turn split over several rows", () => {
       slice(TURN, 1, [], "running"),
     ];
 
-    expect(courierBotDoing(messages, null)).toBe("working");
+    expect(courierBotDoing(messages, null, receiverIsAWorker)).toBe("working");
   });
 
   it("lets the latest step in the running row win over the earlier slice's", () => {
@@ -373,7 +410,7 @@ describe("courierBotDoing: a steered turn split over several rows", () => {
       slice(TURN, 1, [tool("Read", {})], "running"),
     ];
 
-    expect(courierBotDoing(messages, TURN)).toBe("reading");
+    expect(courierBotDoing(messages, TURN, receiverIsAWorker)).toBe("reading");
   });
 
   it("ignores a streaming step in an earlier turn's row", () => {
@@ -383,7 +420,7 @@ describe("courierBotDoing: a steered turn split over several rows", () => {
       slice(TURN, 0, [], "running"),
     ];
 
-    expect(courierBotDoing(messages, TURN)).toBe("working");
+    expect(courierBotDoing(messages, TURN, receiverIsAWorker)).toBe("working");
   });
 
   it("is stopping when the running row is stopping, whatever an earlier slice has", () => {
@@ -393,7 +430,7 @@ describe("courierBotDoing: a steered turn split over several rows", () => {
       slice(TURN, 1, [], "stopping"),
     ];
 
-    expect(courierBotDoing(messages, TURN)).toBe("stopping");
+    expect(courierBotDoing(messages, TURN, receiverIsAWorker)).toBe("stopping");
   });
 });
 
@@ -422,6 +459,9 @@ describe("the working line's state and wording", () => {
     [{ kind: "waiting", workers: 1 } as const, "Waiting on 1 worker…"],
     [{ kind: "bot", doing: "writingToYou" } as const, "Writing to you…"],
     [{ kind: "bot", doing: "messagingWorker" } as const, "Messaging a worker…"],
+    [{ kind: "bot", doing: "messagingBot" } as const, "Messaging a bot…"],
+    [{ kind: "bot", doing: "messagingThread" } as const, "Messaging a thread…"],
+    [{ kind: "bot", doing: "sendingMessage" } as const, "Sending a message…"],
     [{ kind: "bot", doing: "runningSubagent" } as const, "Running a subagent…"],
     [{ kind: "bot", doing: "working" } as const, "Working…"],
   ])("words %j as %s", (state, text) => {

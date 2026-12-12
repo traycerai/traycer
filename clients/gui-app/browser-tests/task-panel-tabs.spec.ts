@@ -13,7 +13,12 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 declare global {
   interface Window {
-    __taskPanelProbe?: { readonly showView: (view: string) => void };
+    __taskPanelProbe?: {
+      readonly showView: (view: string) => void;
+      readonly closeCount: () => number;
+      readonly reopenDrawer: () => void;
+      readonly openedTiles: () => ReadonlyArray<string>;
+    };
   }
 }
 
@@ -21,7 +26,7 @@ const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
 const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
 const TABS = [
   ["bots", "Bots"],
-  ["agents", "Agents"],
+  ["agents", "Workers"],
   ["artifacts", "Artifacts"],
   ["skills", "Skills"],
   ["threads", "Threads"],

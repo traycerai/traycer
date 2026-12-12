@@ -987,7 +987,7 @@ function buildChatMentionEntry(
     epicId,
     epicTitle,
     // An untitled record falls back to its kind's name ("New bot", "New
-    // thread", "Untitled agent"). A record whose stored title literally reads
+    // thread", "Untitled worker"). A record whose stored title literally reads
     // "Untitled chat" keeps that text - it is data, not a fallback, and is
     // indistinguishable from a title the user chose.
     label: displayTitle(chat.title, chatTitleKind(chat, census)),
@@ -1295,6 +1295,23 @@ function matchesMentionQuery(label: string, normalizedQuery: string): boolean {
   return (
     normalizedLabel.includes(normalizedQuery) ||
     isSubsequence(normalizedQuery, normalizedLabel)
+  );
+}
+
+/**
+ * The @-menu's row for one artifact of the open task, as its search lists
+ * it, for an artifact dragged onto a message box.
+ */
+export function currentEpicArtifactMentionEntry(
+  artifact: ArtifactProjection,
+  currentEpicId: string,
+  rawEpicTitle: string,
+): EpicMentionArtifactSuggestion {
+  return localArtifactSuggestion(
+    artifact,
+    currentEpicId,
+    taskMentionTitle(rawEpicTitle),
+    displayTitle(artifact.title, artifact.kind),
   );
 }
 

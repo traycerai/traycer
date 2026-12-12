@@ -602,6 +602,7 @@ export const WORDS: UnsyncedEditsSnapshotEntry = {
   title: "Words no server has confirmed",
   queueSize: 3,
   isDirty: true,
+  workRevision: "words-1",
   unsyncable: false,
 };
 

@@ -8,6 +8,10 @@ import {
   Reply,
 } from "lucide-react";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
+import {
+  useCourierActionSize,
+  useCourierTouchLine,
+} from "@/components/courier/use-courier-touch-line";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -17,7 +21,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicStore } from "@/hooks/use-epic-store";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   createBotThread,
   viewersThreadAt,
@@ -35,53 +38,72 @@ const OPEN_ON_POINT =
   "pointer-events-none opacity-0 transition-opacity group-hover/courier-bubble:pointer-events-auto group-hover/courier-bubble:opacity-100 group-focus-within/courier-bubble:pointer-events-auto group-focus-within/courier-bubble:opacity-100 has-data-[state=open]:pointer-events-auto has-data-[state=open]:opacity-100";
 
 /**
- * A phone's line: no room while its bubble holds no focus and none of its
+ * The touch line: no room while its bubble holds no focus and none of its
  * menus is open, and a finger's height while either is. Its buttons stay in
- * the tab order, so tabbing into one opens it.
+ * the tab order, so tabbing into one opens it. It gives its room back 300ms
+ * after the bubble lets go of focus, not at once: a tap on what is drawn under
+ * it takes focus as the finger lands, and the item must not move up from under
+ * the finger before the tap ends there.
  */
 const OPEN_ON_TAP =
-  "h-0 overflow-hidden group-focus-within/courier-bubble:mt-0.5 group-focus-within/courier-bubble:h-8 group-focus-within/courier-bubble:overflow-visible has-data-[state=open]:mt-0.5 has-data-[state=open]:h-8 has-data-[state=open]:overflow-visible";
+  "h-0 overflow-hidden transition-[height,margin-top] delay-300 duration-0 group-focus-within/courier-bubble:mt-0.5 group-focus-within/courier-bubble:h-8 group-focus-within/courier-bubble:overflow-visible group-focus-within/courier-bubble:delay-0 has-data-[state=open]:mt-0.5 has-data-[state=open]:h-8 has-data-[state=open]:overflow-visible has-data-[state=open]:delay-0";
 
 const LINE =
   "flex max-w-full min-w-0 shrink-0 items-center gap-2 px-1 text-ui-xs text-muted-foreground";
 
 /**
- * The line under a bubble, inside the `group/courier-bubble` element that
- * holds both: the bubble's actions, on the bubble's side, shown while the
- * bubble is hovered or holds focus or one of its menus is open. The bubble's
- * time is inside the bubble, so the line shows nothing at rest and takes no
- * room under it.
+ * Where the 20px pill sits on its bubble's bottom edge: 12px over the
+ * bubble's 13px border and bottom inset, so clear of its last line and its
+ * time, and 8px below it, within the gap every item after a bubble leaves and
+ * inside a row that ends 8px under its bubble.
+ */
+const ON_THE_EDGE = "-bottom-2";
+
+/**
+ * The line under a bubble: the bubble's actions, shown while the bubble is
+ * hovered or holds focus or one of its menus is open, inside the
+ * `group/courier-bubble` element that holds them both. The bubble's time is
+ * inside the bubble, so the line shows nothing at rest.
  *
- * Off a phone it opens over the gap below the bubble, on a band of the chat's
- * own ground as wide as the column that hides whatever the next item puts
- * there, so nothing moves on hover and nothing covers the message; the row
- * that ends on it keeps that gap as tall as the line. On a phone it opens on a
- * tap instead, in place, growing its row while it is open.
+ * Driven by a mouse it is a pill on the bubble's bottom edge, by the corner on
+ * the bubble's side, drawn at the `edge`: inside the box that holds just the
+ * bubble, which places it. It takes no room, so nothing moves when it shows.
+ * On the touch line
+ * ({@link useCourierTouchLine}) it is drawn `below` the bubble and its thread
+ * instead, and opens on a tap, in place, growing its row while it is open. A
+ * bubble draws both places; each draws only its own.
  */
 export function CourierBubbleLine(props: {
-  readonly side: "bot" | "person";
+  readonly place: "edge" | "below";
+  readonly align: "start" | "end";
   readonly actions: ReactNode;
 }): ReactNode {
-  const phone = useIsMobileViewport();
+  const touch = useCourierTouchLine();
   if (props.actions === null) return null;
-  const person = props.side === "person";
+  if (touch !== (props.place === "below")) return null;
+  const end = props.align === "end";
   const actions = (
     <div
       data-testid="courier-bubble-actions"
-      className={cn("flex items-center gap-0.5", OPEN_ON_POINT)}
+      className={cn(
+        "flex items-center",
+        // The pill's 20px buttons stand 24px apart, centre to centre.
+        touch ? "gap-0.5" : "gap-1",
+        OPEN_ON_POINT,
+      )}
     >
       {props.actions}
     </div>
   );
-  if (phone) {
+  if (touch) {
     return (
       <div
         data-testid="courier-bubble-line"
-        // On touch its 32px actions get a finger-sized hit area.
+        // On touch its actions get a finger-sized hit area.
         data-mobile-shell-touch-scope=""
         className={cn(
           LINE,
-          person ? "flex-row-reverse self-end" : "self-start",
+          end ? "flex-row-reverse self-end" : "self-start",
           OPEN_ON_TAP,
         )}
       >
@@ -90,22 +112,18 @@ export function CourierBubbleLine(props: {
     );
   }
   return (
-    <div className="relative h-0 w-full">
-      <div
-        data-testid="courier-bubble-line"
-        // On touch its 32px actions get a finger-sized hit area.
-        data-mobile-shell-touch-scope=""
-        className={cn(
-          LINE,
-          // A little taller than the gap the row keeps for it, over the
-          // descenders of a line of text below it.
-          "absolute inset-x-0 top-0 z-10 h-7.5 bg-background py-1",
-          person && "flex-row-reverse",
-          OPEN_ON_POINT,
-        )}
-      >
-        {actions}
-      </div>
+    <div
+      data-testid="courier-bubble-line"
+      className={cn(
+        // Its outline drawn inside, so the pill is as tall as its buttons.
+        "absolute z-10 flex items-center rounded-full bg-background px-0.5 shadow-xs ring-1 ring-input ring-inset",
+        // Clear of the bubble's rounded corner, on its straight edge.
+        end ? "right-5" : "left-5",
+        ON_THE_EDGE,
+        OPEN_ON_POINT,
+      )}
+    >
+      {actions}
     </div>
   );
 }
@@ -137,7 +155,7 @@ export function CourierBubbleActions(props: {
   readonly more: ReadonlyArray<CourierBubbleMoreEntry>;
 }): ReactNode {
   const { scope, anchor } = props;
-  const size = useIsMobileViewport() ? "icon" : "icon-xs";
+  const size = useCourierActionSize();
   const hasThread = useEpicStore(
     (s) =>
       viewersThreadAt(s.chats.byId, scope.botChatId, anchor.messageId) !== null,
@@ -191,7 +209,7 @@ export function CourierBubbleActions(props: {
 export function CourierBubbleMore(props: {
   readonly entries: ReadonlyArray<CourierBubbleMoreEntry>;
 }): ReactNode {
-  const size = useIsMobileViewport() ? "icon" : "icon-xs";
+  const size = useCourierActionSize();
   if (props.entries.length === 0) return null;
   const alone =
     props.entries.length === 1 ? soleEntryButton(props.entries[0], size) : null;
@@ -230,7 +248,7 @@ function MoreMenuItem(props: {
 /** The button an entry is drawn as when it is More's only one. */
 function soleEntryButton(
   entry: CourierBubbleMoreEntry,
-  size: "icon" | "icon-xs",
+  size: "icon" | "icon-2xs",
 ): ReactNode {
   return <CopyTextButton entry={entry} size={size} />;
 }
@@ -241,7 +259,7 @@ function soleEntryButton(
  */
 function CopyTextButton(props: {
   readonly entry: CourierBubbleMoreEntry;
-  readonly size: "icon" | "icon-xs";
+  readonly size: "icon" | "icon-2xs";
 }): ReactNode {
   return (
     <>
@@ -265,7 +283,7 @@ function CopyTextButton(props: {
 
 export function BubbleActionButton(props: {
   readonly label: string;
-  readonly size: "icon" | "icon-xs";
+  readonly size: "icon" | "icon-2xs";
   readonly onClick: () => void;
   readonly children: ReactNode;
 }): ReactNode {

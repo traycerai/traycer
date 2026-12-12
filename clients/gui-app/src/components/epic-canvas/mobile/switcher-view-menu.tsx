@@ -138,7 +138,7 @@ export function SwitcherAgentsViewMenu(props: { readonly epicId: string }) {
   return (
     <SwitcherViewMenuShell
       label={viewTriggerLabel({
-        base: "Filter agents",
+        base: "Filter workers",
         filterCount,
         sort,
         visibilityLabel:

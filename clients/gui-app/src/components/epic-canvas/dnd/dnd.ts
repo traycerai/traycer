@@ -102,6 +102,11 @@ export interface EpicCanvasSidebarNodeDragData {
   readonly viewTabId: string;
   readonly hostId: string;
   readonly nodeId: string;
+  /**
+   * The row can only be mentioned: its move cannot be sent to the chat's
+   * owner (offline, or too old), so its only drop is a message box.
+   */
+  readonly mentionOnly: boolean;
 }
 
 export interface EpicCanvasTerminalTileDragData {
@@ -278,6 +283,11 @@ export interface ComposerAttachmentDropTargetData {
   readonly kind: typeof COMPOSER_ATTACHMENT_DROP_TARGET_TYPE;
   readonly viewTabId: string;
   readonly accepts: (source: EpicCanvasDragSourceData) => boolean;
+  /**
+   * A drop the box takes without acting on it and without showing that it
+   * accepts: it lands nowhere else, so nothing moves.
+   */
+  readonly swallows: (source: EpicCanvasDragSourceData) => boolean;
   readonly attach: (source: EpicCanvasDragSourceData) => void;
 }
 
@@ -664,6 +674,7 @@ function readSidebarNodeSource(
     ...scope,
     hostId: value.hostId,
     nodeId: value.nodeId,
+    mentionOnly: value.mentionOnly === true,
   };
 }
 
@@ -889,6 +900,7 @@ function isComposerAttachmentDropTargetData(
     value.kind === COMPOSER_ATTACHMENT_DROP_TARGET_TYPE &&
     isNonEmptyString(value.viewTabId) &&
     typeof value.accepts === "function" &&
+    typeof value.swallows === "function" &&
     typeof value.attach === "function"
   );
 }

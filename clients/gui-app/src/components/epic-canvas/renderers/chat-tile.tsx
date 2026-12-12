@@ -293,6 +293,7 @@ import {
   mergeWorktreeIntentsForDisplay,
   projectQueueWithPendingCancellations,
   seededWorktreeIntentForDisplay,
+  unansweredActionIds,
   unconfirmedSendActionIdsOf,
   withdrawnMessageDeliveryId,
   type ChatSessionState,
@@ -589,6 +590,7 @@ import { chatTileCatalogActivity } from "./chat-tile-surface-activity";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { chatNoun } from "@/lib/display-title";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
+import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 
@@ -2207,9 +2209,11 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const courierDoing = useMemo(
     () =>
       courierSkin
-        ? courierBotDoing(view.messages, view.activeTurnId)
+        ? courierBotDoing(view.messages, view.activeTurnId, (chatId) =>
+            chatTitleKindForTask(view.currentEpicId, chatId),
+          )
         : "working",
-    [courierSkin, view.messages, view.activeTurnId],
+    [courierSkin, view.messages, view.activeTurnId, view.currentEpicId],
   );
   const hostId = useTabHostId();
   // The BUILD, not just the id: a host can be upgraded in place under the same
@@ -3863,6 +3867,7 @@ function useChatTileSessionViewModel(
       pendingBackgroundSessionStop: s.pendingBackgroundSessionStop,
       restore: s.restore,
       pendingActions: s.pendingActions,
+      hashOnlyRecoveries: s.hashOnlyRecoveries,
       unconfirmedSendActionIds: s.unconfirmedSendActionIds,
       acceptedActions: s.acceptedActions,
       pendingUserMessages: s.pendingUserMessages,
@@ -3927,6 +3932,10 @@ function useChatTileSessionViewModel(
   const queuedPromptIds = useMemo(
     () => queuedPromptMessageIds(state.queue.items),
     [state.queue],
+  );
+  const unansweredSendIds = useMemo(
+    () => unansweredActionIds(state.pendingActions, state.hashOnlyRecoveries),
+    [state.pendingActions, state.hashOnlyRecoveries],
   );
   const chatWorktreeStagingKeyId = useMemo(
     () =>
@@ -4239,6 +4248,7 @@ function useChatTileSessionViewModel(
       pendingTurn: state.pendingTurn,
       turnObservedAt: state.turnObservedAt,
       queuedPromptMessageIds: queuedPromptIds,
+      unansweredSendIds,
       waitingPersonSends: queueSplit.waiting,
       withdrawnMessageId: withdrawnMessageDeliveryId(state.messageDelivery),
       liveAssistantMessage: transcript.liveAssistantMessage,

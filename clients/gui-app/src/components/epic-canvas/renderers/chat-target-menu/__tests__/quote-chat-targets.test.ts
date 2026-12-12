@@ -222,7 +222,7 @@ describe("resolveQuoteChatTargets", () => {
     expect(targets.map((target) => target.title)).toEqual([
       "New bot",
       "New thread",
-      "Untitled agent",
+      "Untitled worker",
       "Kickoff",
     ]);
   });

@@ -31,7 +31,7 @@ function mount(state: CloudChatTranscriptState, chatKind: ChatTitleKind) {
 const NOUNS = [
   ["bot", "bot"],
   ["thread", "thread"],
-  ["agent", "agent"],
+  ["agent", "worker"],
   ["chat", "agent"],
 ] as const;
 

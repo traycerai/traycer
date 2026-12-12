@@ -226,6 +226,7 @@ function recordSuccessfulCloudClick(entryId: string): void {
         feed: { source: "cloud", id: entryId },
         chimeEventType: "done",
         originHostId: "host-a",
+        sender: null,
       }),
     );
   });
@@ -308,6 +309,7 @@ function exactEnvelope(
     feed: { source: "cloud", id: `exact-${route.kind}` },
     chimeEventType: "needs_action",
     originHostId,
+    sender: null,
   });
 }
 
@@ -391,6 +393,7 @@ describe("NotificationFocusBridge", () => {
           feed: { source: "cloud", id: "removed-row" },
           chimeEventType: "done",
           originHostId: "host-a",
+          sender: null,
         }),
       );
     });
@@ -748,6 +751,7 @@ describe("NotificationFocusBridge", () => {
       epicId: "epic-1",
       sessionId: "session-9",
       tabId: "browser-tab-3",
+      requestingChatId: undefined,
     };
     const view = renderBridge();
 
@@ -826,6 +830,7 @@ describe("NotificationFocusBridge", () => {
       epicId: "epic-1",
       sessionId: "session-9",
       tabId: "browser-tab-3",
+      requestingChatId: undefined,
     };
 
     act(() => {
@@ -862,6 +867,7 @@ describe("NotificationFocusBridge", () => {
       epicId: "epic-1",
       sessionId: "session-9",
       tabId: "browser-tab-3",
+      requestingChatId: undefined,
     };
 
     act(() => {
@@ -910,6 +916,7 @@ describe("NotificationFocusBridge", () => {
       epicId: "epic-1",
       sessionId: "session-9",
       tabId: "browser-tab-3",
+      requestingChatId: undefined,
     };
 
     act(() => {
@@ -948,6 +955,7 @@ describe("NotificationFocusBridge", () => {
       epicId: "epic-1",
       sessionId: "session-9",
       tabId: "browser-tab-3",
+      requestingChatId: undefined,
     };
 
     act(() => {
@@ -984,6 +992,7 @@ describe("NotificationFocusBridge", () => {
           feed: { source: "cloud", id: "remount-exact-click" },
           chimeEventType: "done",
           originHostId: null,
+          sender: null,
         }),
       );
     });
@@ -1000,6 +1009,7 @@ describe("NotificationFocusBridge", () => {
       epicId: "epic-1",
       sessionId: "session-9",
       tabId: "browser-tab-3",
+      requestingChatId: undefined,
     };
     renderBridge();
 
@@ -1231,6 +1241,7 @@ describe("NotificationFocusBridge", () => {
       feed: { source: "host", id: "n-9" },
       chimeEventType: "done",
       originHostId: mockLocalHostEntry.hostId,
+      sender: null,
     });
 
     act(() => {
@@ -1263,6 +1274,7 @@ describe("NotificationFocusBridge", () => {
       feed: { source: "host", id: "n-1" },
       chimeEventType: "needs_action",
       originHostId: mockLocalHostEntry.hostId,
+      sender: null,
     });
 
     act(() => {
@@ -1301,6 +1313,7 @@ describe("NotificationFocusBridge", () => {
       feed: { source: "host", id: "n-cross" },
       chimeEventType: "needs_action",
       originHostId: "other-host",
+      sender: null,
     });
 
     act(() => {
@@ -1325,6 +1338,7 @@ describe("NotificationFocusBridge", () => {
       feed: { source: "host", id: "n-session" },
       chimeEventType: "done",
       originHostId: mockLocalHostEntry.hostId,
+      sender: null,
     });
 
     act(() => {
@@ -1346,6 +1360,7 @@ describe("NotificationFocusBridge", () => {
       feed: { source: "app-local", id: "local-1" },
       chimeEventType: "failure",
       originHostId: null,
+      sender: null,
     });
 
     act(() => {
@@ -1394,6 +1409,7 @@ describe("NotificationFocusBridge", () => {
         feed: { source: "host", id: "n-cross" },
         chimeEventType: "needs_action",
         originHostId: "other-host",
+        sender: null,
       });
 
       act(() => {
@@ -1424,6 +1440,7 @@ describe("NotificationFocusBridge", () => {
         feed: { source: "host", id: "n-9" },
         chimeEventType: "done",
         originHostId: mockLocalHostEntry.hostId,
+        sender: null,
       });
 
       act(() => {

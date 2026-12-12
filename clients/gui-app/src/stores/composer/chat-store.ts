@@ -818,6 +818,14 @@ export interface FoldedBackgroundEvent {
   readonly ending: BackgroundEventEnding;
 }
 
+/**
+ * The `statusLabel` of a person's message the host has and no turn has taken
+ * yet: in the host's queue, waiting for a safe point in a running turn or for
+ * the next one, or a send of this device's the host has acknowledged. A copy
+ * the host has not acknowledged yet says "Sending".
+ */
+export const WAITING_STATUS_LABEL = "Sent";
+
 export interface ChatMessage {
   readonly workingVerbSeed?: string;
   id: string;
@@ -1045,6 +1053,16 @@ export interface ChatMessage {
   runState: ChatMessageRunState | null;
   sessionAnchor: ChatSessionAnchor | null;
   steerBadge: ChatMessageSteerBadge | null;
+}
+
+/**
+ * Whether this row is a person's send the host has stored no message for
+ * yet: a local copy, or a message the host holds for a turn to take - the
+ * user rows with a label of their own, "Sending" or `WAITING_STATUS_LABEL`.
+ * Its time is not a stored message's.
+ */
+export function isUnstoredLocalSend(message: ChatMessage): boolean {
+  return message.role === "user" && message.statusLabel !== null;
 }
 
 export interface ChatMessageInput {

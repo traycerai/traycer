@@ -19,6 +19,8 @@ import {
   epicCreateChatUpgradeV14ToV15,
   epicCreateChatV16,
   epicCreateChatUpgradeV15ToV16,
+  epicCreateChatV17,
+  epicCreateChatUpgradeV16ToV17,
   epicUpdateChatRunSettingsV12,
   epicUpdateChatRunSettingsV13,
   epicUpdateChatRunSettingsUpgradeV11ToV12,
@@ -790,6 +792,7 @@ import {
   chatReadAccumulatedFileChangeV10,
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
+  hostSandboxResourcesV10,
   hostSandboxUsageSummaryV10,
   hostUsageSummaryDowngradeV20ToV10,
   hostUsageSummaryDowngradeV30ToV10,
@@ -7118,71 +7121,6 @@ export const workspaceBrowseFoldersUpgradeV10ToV11 = defineUpgradePath<
 });
 
 const HOST_RPC_REGISTRY_BASE_DEFINITION = {
-  "organization.read": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: { contract: organizationReadV10, upgradeFromPreviousVersion: null },
-        1: {
-          contract: organizationReadV11,
-          upgradeFromPreviousVersion: organizationReadUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "organization.refresh": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: organizationRefreshV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: organizationRefreshV11,
-          upgradeFromPreviousVersion: organizationRefreshUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "organization.command": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: organizationCommandV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "organization.history": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 2,
-      versions: {
-        0: {
-          contract: organizationHistoryV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: organizationHistoryV11,
-          upgradeFromPreviousVersion: organizationHistoryUpgradeV10ToV11,
-        },
-        2: {
-          contract: organizationHistoryV12,
-          upgradeFromPreviousVersion: organizationHistoryUpgradeV11ToV12,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "browser.catalog.read": {
     degrade: { kind: "unsupported" },
     1: {
@@ -8306,6 +8244,19 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
       versions: {
         0: {
           contract: hostServiceDeregisterV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "host.usage.sandboxResources": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: hostSandboxResourcesV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -10106,7 +10057,7 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "epic.createChat": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: epicCreateChatV10,
@@ -10155,6 +10106,13 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
         6: {
           contract: epicCreateChatV16,
           upgradeFromPreviousVersion: epicCreateChatUpgradeV15ToV16,
+        },
+        // v1.7: `greeting`, which asks the host to start a new bot's greeting
+        // turn, and `greetingStarted` in the answer. A `@1.6` host strips the
+        // key and starts nothing; the app then shows its fixed greeting.
+        7: {
+          contract: epicCreateChatV17,
+          upgradeFromPreviousVersion: epicCreateChatUpgradeV16ToV17,
         },
       },
       downgradePathsFromLatest: {},
@@ -10220,6 +10178,71 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
 // `_NoOverlappingHostRpcMethods` assertion below is what keeps a method from
 // silently existing in more than one of them.
 const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
+  "organization.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 1,
+      versions: {
+        0: { contract: organizationReadV10, upgradeFromPreviousVersion: null },
+        1: {
+          contract: organizationReadV11,
+          upgradeFromPreviousVersion: organizationReadUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "organization.refresh": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 1,
+      versions: {
+        0: {
+          contract: organizationRefreshV10,
+          upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: organizationRefreshV11,
+          upgradeFromPreviousVersion: organizationRefreshUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "organization.command": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: organizationCommandV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "organization.history": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 2,
+      versions: {
+        0: {
+          contract: organizationHistoryV10,
+          upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: organizationHistoryV11,
+          upgradeFromPreviousVersion: organizationHistoryUpgradeV10ToV11,
+        },
+        2: {
+          contract: organizationHistoryV12,
+          upgradeFromPreviousVersion: organizationHistoryUpgradeV11ToV12,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   // The signed-in user's environments, personal first then each team,
   // proxied from the cloud. An optional capability, never a floor method -
   // see `environment/contracts.ts`.

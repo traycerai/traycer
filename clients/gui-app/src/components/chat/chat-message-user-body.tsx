@@ -17,11 +17,16 @@ import { useSampledNow } from "@/lib/relative-time";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
 import {
   COURIER_PERSON_REPLY_AUTHOR,
+  courierPersonName,
+  courierReplyQuoteAuthor,
   courierReplyQuoteOf,
   replyQuoteTargetOf,
   type CourierReplyQuote,
 } from "@/components/courier/courier-reply-quote";
-import { useChatQuoteJump } from "@/components/chat/chat-quote-jump";
+import {
+  useChatQuoteJump,
+  useReplyQuotePersonAuthor,
+} from "@/components/chat/chat-quote-jump";
 import {
   use,
   useCallback,
@@ -78,6 +83,7 @@ import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { useCourierOtherPerson } from "@/components/courier/courier-other-person";
 import {
   BubbleActionButton,
   CourierBubbleActions,
@@ -85,6 +91,10 @@ import {
   CourierBubbleMore,
   type CourierBubbleMoreEntry,
 } from "@/components/courier/courier-bubble-actions";
+import {
+  useCourierActionSize,
+  useCourierTouchLine,
+} from "@/components/courier/use-courier-touch-line";
 import {
   CourierStampedBubble,
   type CourierBubbleMark,
@@ -124,9 +134,12 @@ import type {
   ChatMessageUserActions,
 } from "./chat-message";
 import { ChatMessageTimestamp } from "./chat-message-timestamp";
+import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
 import {
-  isUnstoredLocalSend,
+  userRowStatus,
   userRowStatusLabel,
+  useStatusWaitingFor,
+  type UserRowStatus,
 } from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
@@ -310,7 +323,7 @@ export function UserMessageBody({
           agentMessage={message.agentMessage}
           agentSenderInfo={message.agentSenderInfo}
           sentAt={message.sentAt ?? message.createdAt}
-          status={userRowStatusLabel(message, actions)}
+          status={userRowStatusLabel(message, actions, null)}
         />
       </>
     );
@@ -332,11 +345,18 @@ function RequestAnswerBubble(props: {
 }): ReactNode {
   const recorded = useRecordedRequest(props.requestId);
   const courierSkin = useCourierSkin();
+  const otherPerson = useCourierOtherPerson();
+  // In a chat more than one person writes in, an answer not yet tied to its
+  // request may be anyone's.
+  const group = useCourierThreadMarks()?.group === true;
   const jump = useRequestJump();
   const now = useSampledNow();
   return (
     <div
-      className="flex w-full min-w-0 flex-col items-end"
+      className={cn(
+        "flex w-full min-w-0 flex-col",
+        otherPerson ? "items-start" : "items-end",
+      )}
       data-user-message-display=""
       data-request-answer=""
     >
@@ -345,11 +365,13 @@ function RequestAnswerBubble(props: {
           <UserMessageStamp
             messageId={props.messageId}
             status={null}
-            sending={false}
+            statusLabel={null}
           >
             {recorded === null ? (
               <p className="m-0 text-ui-xs text-muted-foreground">
-                Your answer to an earlier request
+                {group
+                  ? "An answer to an earlier request"
+                  : "Your answer to an earlier request"}
               </p>
             ) : (
               <>
@@ -706,11 +728,19 @@ function UserMessageReplyQuote(props: {
     () => (quote === null ? null : replyQuoteTargetOf(quote, repliedAt)),
     [quote, repliedAt],
   );
+  const quotedAuthor = useReplyQuotePersonAuthor(
+    useChatQuoteJump(),
+    quote?.quoted?.kind === "message" ? quote.quoted.messageId : null,
+  );
   if (quote === null) return null;
   return (
     <CourierQuoteStrip
       side="person"
-      author={quote.author}
+      author={courierReplyQuoteAuthor(
+        quote,
+        quotedAuthor,
+        message.senderUserId === undefined,
+      )}
       text={quote.lines.find((line) => line.trim().length > 0) ?? ""}
       target={target}
     />
@@ -747,14 +777,17 @@ function UserMessageDisplayView({
   const [isOverflowing, setIsOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const courierSkin = useCourierSkin();
+  const otherPerson = useCourierOtherPerson();
   const quoteColor = useCourierBubbleQuoteColor();
+  const waitingFor = useStatusWaitingFor();
 
   // The room a bot's conversation keeps for the corner is part of the text's
   // height, and its coming or going changes no box the observer sees once the
   // text is clamped: measured again whenever it can change, with the setting
   // or, while times are hidden, as the status goes.
   const timesShown = useTimestampsShown();
-  const waiting = userRowStatusLabel(message, actions) !== null;
+  const status = userRowStatus(message, actions);
+  const waiting = status !== null;
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -803,16 +836,25 @@ function UserMessageDisplayView({
   const resolveImageBytes = useSentImageBytesResolver();
   const [imageBytes] = useState(createSentImageBytes);
   useSentMessageSelection(contentRef, resolveImageBytes, imageBytes);
-  // The host has not accepted the message yet: drawn fainter in a bot's
-  // conversation, and it offers only to copy its text.
-  const sending = isUnstoredLocalSend(message);
+  // The host has stored no message for it yet: in a bot's conversation it
+  // offers only to copy its text.
+  const unstored = isUnstoredLocalSend(message);
+  // The line under the bubble in a bot's conversation, which draws on the
+  // bubble's edge or below it.
+  const courierLine: Omit<UserMessageCourierInput, "place"> = {
+    messageId: message.id,
+    at: message.sentAt ?? message.createdAt,
+    unstored,
+    steered: message.steerBadge?.status === "steered",
+    copyText,
+    structuredContent: message.structuredContent,
+    onEdit: courierEditAction(actions),
+    author: courierBubbleAuthor(message),
+  };
 
   return (
     <div
-      className={cn(
-        "group/user-message flex min-w-0 w-full flex-col items-end",
-        courierSkin && "group/courier-bubble",
-      )}
+      className={userMessageColumnClass(courierSkin, otherPerson)}
       data-user-message-display=""
     >
       <UserMessageSteerBadgeRow badge={visibleSteerBadge} />
@@ -830,8 +872,8 @@ function UserMessageDisplayView({
         <UserMessageBubble>
           <UserMessageStamp
             messageId={message.id}
-            status={userRowStatusLabel(message, actions)}
-            sending={sending}
+            status={status}
+            statusLabel={userRowStatusLabel(message, actions, waitingFor)}
           >
             <UserMessageAttachmentGallery
               attachments={message.attachments}
@@ -881,16 +923,9 @@ function UserMessageDisplayView({
           copyText={copyText}
           structuredContent={message.structuredContent}
         />
+        <UserMessageCourierLine place="edge" {...courierLine} />
       </div>
-      <UserMessageCourierLine
-        messageId={message.id}
-        at={message.sentAt ?? message.createdAt}
-        sending={sending}
-        steered={message.steerBadge?.status === "steered"}
-        copyText={copyText}
-        structuredContent={message.structuredContent}
-        onEdit={courierEditAction(actions)}
-      />
+      <UserMessageCourierLine place="below" {...courierLine} />
       <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
     </div>
   );
@@ -926,6 +961,22 @@ function UserMessageTombstonedProfileSlot(props: {
       label={profileProvenance.label}
       removed={profileProvenance.removedOnThisHost}
     />
+  );
+}
+
+/**
+ * The column a person's message stands in: at the end, or at the start for
+ * another person's in a bot's conversation, where a bubble is its own hover
+ * group.
+ */
+function userMessageColumnClass(
+  courierSkin: boolean,
+  otherPerson: boolean,
+): string {
+  return cn(
+    "group/user-message flex min-w-0 w-full flex-col",
+    otherPerson ? "items-start" : "items-end",
+    courierSkin && "group/courier-bubble",
   );
 }
 
@@ -971,14 +1022,15 @@ function UserMessageCornerActions(props: UserMessageActionsInput): ReactNode {
  * In a bot's conversation, the bubble's content with its time in the corner,
  * or, until the model has the message, its one status in the time's place, as
  * the transcript's sender line has it; the content alone anywhere else. Until
- * the host accepts the message its content is drawn fainter there, and the
+ * the host has the message its content is drawn fainter there, and the
  * status, which is what the person reads then, is not.
  */
 function UserMessageStamp(props: {
   readonly messageId: string;
   /** Its one status until the model has it, or `null` once it is a message. */
-  readonly status: string | null;
-  readonly sending: boolean;
+  readonly status: UserRowStatus | null;
+  /** What that status reads, `null` with it. */
+  readonly statusLabel: string | null;
   readonly children: ReactNode;
 }): ReactNode {
   const courierSkin = useCourierSkin();
@@ -987,42 +1039,63 @@ function UserMessageStamp(props: {
   return (
     <CourierStampedBubble
       side="person"
-      mark={userMessageMark(props.status, time ?? null)}
-      faded={props.sending}
+      mark={userMessageMark(props.status, props.statusLabel, time ?? null)}
+      faded={props.status === "sending"}
     >
       {props.children}
     </CourierStampedBubble>
   );
 }
 
+/**
+ * The corner's mark: a status under way trails off in the clock's room; a
+ * message waiting for the bot is sent, and says for whom in room of its own.
+ */
 function userMessageMark(
-  status: string | null,
+  status: UserRowStatus | null,
+  label: string | null,
   time: CourierBubbleTime | null,
 ): CourierBubbleMark | null {
-  if (status !== null) return { kind: "status", label: `${status}…` };
+  if (status !== null && label !== null) {
+    return status === "waiting"
+      ? { kind: "waiting", label }
+      : { kind: "status", label: `${label}…` };
+  }
   return time === null ? null : { kind: "time", time };
 }
 
 /** What the line under the person's bubble in a bot's conversation reads. */
 interface UserMessageCourierInput {
+  /** On the bubble's edge, inside its frame, or below it and its thread. */
+  readonly place: "edge" | "below";
   readonly messageId: string;
   readonly at: number;
-  readonly sending: boolean;
+  /** The host has stored no message for it yet: it offers only copying. */
+  readonly unstored: boolean;
   /** Whether it was steered into the bot's running turn. */
   readonly steered: boolean;
   readonly copyText: string;
   readonly structuredContent: JsonContent | null;
   /** Opens the editor in place of the bubble, or `null` for no Edit. */
   readonly onEdit: (() => void) | null;
+  /** Who a reply to it names: "You" for the viewer's own, else the writer. */
+  readonly author: string;
+}
+
+/** Who a reply to a person's message names, as the viewer sees it. */
+function courierBubbleAuthor(message: ChatMessageModel): string {
+  if (message.senderUserId === undefined) return COURIER_PERSON_REPLY_AUTHOR;
+  return courierPersonName(message.senderLabel, message.senderUserId);
 }
 
 /**
  * In a bot's conversation, what follows the person's bubble: the thread opened
- * from it, then the line with the same actions a bot's bubble has, the last of
+ * from it, then the line with the same actions a bot's bubble has (on the
+ * bubble's edge off a phone, `place`), the last of
  * which copies the message's text, and Edit where the message offers it.
  * Deleting a message stays in the Detailed view, so a delete waiting there for
- * its confirm shows no Edit here, and one the host has not accepted yet offers
- * only to copy its text.
+ * its confirm shows no Edit here, and one the host has stored no message for
+ * yet offers only to copy its text.
  */
 function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
   const courierSkin = useCourierSkin();
@@ -1032,32 +1105,61 @@ function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
 
 function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
   const scope = useCourierChatScope();
-  const { copied, onCopy } = useUserMessageCopy(
-    props.copyText,
-    props.structuredContent,
-  );
-  // With no text to copy, More would hold nothing: the bubble draws none.
-  const more: ReadonlyArray<CourierBubbleMoreEntry> =
-    props.copyText.trim().length > 0
-      ? [{ kind: "copy-text", copied, onCopy }]
-      : [];
+  const otherPerson = useCourierOtherPerson();
+  const touch = useCourierTouchLine();
+  // Each place draws the line only in its own case, so only that one builds
+  // its actions.
+  const drawsLine = touch === (props.place === "below");
   return (
     <>
-      {scope === null ? null : (
-        <div className="mt-2 flex max-w-[86%] min-w-0 self-end empty:hidden">
+      {scope === null || props.place === "edge" ? null : (
+        <div
+          className={cn(
+            "mt-2 flex max-w-[86%] min-w-0 empty:hidden",
+            otherPerson ? "self-start" : "self-end",
+          )}
+        >
           <CourierThreadChip
             scope={scope}
             anchorId={props.messageId}
             anchorText={props.copyText}
-            side="person"
+            align={otherPerson ? "start" : "end"}
           />
         </div>
       )}
-      <CourierBubbleLine
-        side="person"
-        actions={userMessageCourierLineActions(scope, props, more)}
-      />
+      {drawsLine ? (
+        <CourierUserMessageActionsLine
+          scope={scope}
+          input={props}
+          align={otherPerson ? "start" : "end"}
+        />
+      ) : null}
     </>
+  );
+}
+
+function CourierUserMessageActionsLine(props: {
+  readonly scope: CourierChatScope | null;
+  readonly input: UserMessageCourierInput;
+  /** The side the bubble stands on: the end for the viewer's own. */
+  readonly align: "start" | "end";
+}): ReactNode {
+  const { input } = props;
+  const { copied, onCopy } = useUserMessageCopy(
+    input.copyText,
+    input.structuredContent,
+  );
+  // With no text to copy, More would hold nothing: the bubble draws none.
+  const more: ReadonlyArray<CourierBubbleMoreEntry> =
+    input.copyText.trim().length > 0
+      ? [{ kind: "copy-text", copied, onCopy }]
+      : [];
+  return (
+    <CourierBubbleLine
+      place={input.place}
+      align={props.align}
+      actions={userMessageCourierLineActions(props.scope, input, more)}
+    />
   );
 }
 
@@ -1067,13 +1169,13 @@ function userMessageCourierLineActions(
   more: ReadonlyArray<CourierBubbleMoreEntry>,
 ): ReactNode {
   if (scope === null) return null;
-  if (props.sending) {
+  if (props.unstored) {
     return more.length > 0 ? <CourierBubbleMore entries={more} /> : null;
   }
   const actions = (
     <CourierBubbleActions
       scope={scope}
-      author={COURIER_PERSON_REPLY_AUTHOR}
+      author={props.author}
       anchor={{
         messageId: props.messageId,
         at: props.at,
@@ -1222,8 +1324,18 @@ function UserMessageTombstonedProfileFooter({
   readonly label: string;
   readonly removed: boolean;
 }): ReactNode {
+  const courierSkin = useCourierSkin();
+  const touch = useCourierTouchLine();
   return (
-    <span className="mt-1 flex items-center gap-1.5 text-ui-xs text-muted-foreground">
+    <span
+      className={cn(
+        "flex items-center gap-1.5 text-ui-xs text-muted-foreground",
+        // Under the actions pill, which hangs 8px below the bubble, it
+        // stands lower by as much as it gives back below, so its row keeps
+        // its height.
+        courierSkin && !touch ? "mt-2 -mb-1" : "mt-1",
+      )}
+    >
       <HarnessIcon harnessId={harnessId} />
       <AccentDot
         profileId={profileId}
@@ -1322,7 +1434,7 @@ function courierEditAction(
 function CourierUserMessageEditButton(props: {
   readonly onEdit: () => void;
 }): ReactNode {
-  const size = useIsMobileViewport() ? "icon" : "icon-xs";
+  const size = useCourierActionSize();
   return (
     <BubbleActionButton label="Edit" size={size} onClick={props.onEdit}>
       <Pencil className="size-3.5" aria-hidden />

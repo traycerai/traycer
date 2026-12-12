@@ -92,7 +92,7 @@ export function botStateParts(
 }
 
 export function agentCountWords(count: number): string {
-  return `${String(count)} ${count === 1 ? "agent" : "agents"}`;
+  return `${String(count)} ${count === 1 ? "worker" : "workers"}`;
 }
 
 /** The hover card's word for a bot. */

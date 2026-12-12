@@ -13,6 +13,8 @@ import {
   queuedPromptMessageIds,
   splitWaitingPersonSends,
 } from "@/components/chat/chat-queue-utils";
+import type { PendingUserMessage } from "@/stores/chats/chat-session-store";
+import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
 import {
   useRenderedMessages,
   type RenderedMessagesDisplayContext,
@@ -22,7 +24,9 @@ import {
 /**
  * In a bot's or a thread's chat the person's messages sent while a turn ran
  * and not delivered yet are drawn as sent rows at the end of the transcript,
- * with "Sending" under them, where the queue panel used to list them.
+ * with "Sent" under them (the row model's label for "waiting for the bot"),
+ * where the queue panel used to list them; "Sending" only until the host has
+ * the message.
  */
 
 const BINDING = {
@@ -185,7 +189,7 @@ function render(initial: RenderedMessagesInput) {
 }
 
 describe("a person's waiting message, in a bot's or a thread's chat", () => {
-  it("is drawn as a sent user row with the status Sending and the message's id", () => {
+  it("is drawn as a sent user row with the status Sent and the message's id", () => {
     const { result } = render(
       inputWith({
         waitingPersonSends: [
@@ -198,7 +202,7 @@ describe("a person's waiting message, in a bot's or a thread's chat", () => {
       (message) => message.id === "message-waiting",
     );
     expect(row?.role).toBe("user");
-    expect(row?.statusLabel).toBe("Sending");
+    expect(row?.statusLabel).toBe("Sent");
     expect(row?.content).toBe("and add a test");
   });
 
@@ -225,7 +229,7 @@ describe("a person's waiting message, in a bot's or a thread's chat", () => {
     ]);
   });
 
-  it("is one row once the host's stored message with the same id arrives, and that row no longer says Sending", () => {
+  it("is one row once the host's stored message with the same id arrives, and that row has no status", () => {
     const item = waiting("message-waiting", "and add a test", 3000, {});
     const view = render(inputWith({ waitingPersonSends: [item] }));
     expect(
@@ -266,7 +270,7 @@ describe("a person's waiting message, in a bot's or a thread's chat", () => {
     ).toBe(false);
   });
 
-  it("says exactly Sending for a message the host downgraded to run next, and says the reason nowhere", () => {
+  it("says exactly Sent for a message the host downgraded to run next, and says the reason nowhere", () => {
     const reason = "this agent cannot take a message mid-turn";
     const { result } = render(
       inputWith({
@@ -283,7 +287,7 @@ describe("a person's waiting message, in a bot's or a thread's chat", () => {
     const row = result.current.find(
       (message) => message.id === "message-fallback",
     );
-    expect(row?.statusLabel).toBe("Sending");
+    expect(row?.statusLabel).toBe("Sent");
     expect(JSON.stringify(result.current)).not.toContain(reason);
   });
 
@@ -324,6 +328,138 @@ describe("a person's waiting message, in a bot's or a thread's chat", () => {
   });
 });
 
+function pendingSend(
+  clientActionId: string,
+  messageId: string,
+  text: string,
+  hostAcknowledged: boolean,
+) {
+  const pending: PendingUserMessage = {
+    clientActionId,
+    messageId,
+    content: content(text),
+    attachments: [],
+    sender: { type: "user", userId: "owner-1" },
+    settings: SETTINGS,
+    accountContext: { type: "PERSONAL" },
+    deliveryPolicy: null,
+    timestamp: 3000,
+    restore: { content: content(text), browserAnnotations: [] },
+    restoreWorktreeIntent: null,
+    hostAcknowledged,
+  };
+  return pending;
+}
+
+function statusOf(
+  rows: ReadonlyArray<{
+    readonly id: string;
+    readonly statusLabel: string | null;
+  }>,
+  id: string,
+): string | null {
+  const row = rows.find((message) => message.id === id);
+  expect(row).toBeDefined();
+  return row?.statusLabel ?? null;
+}
+
+describe("a person's own send, from this device to the host to the bot", () => {
+  const ECHO = waiting("message-waiting", "and add a test", 3000, {
+    queueItemId: optimisticQueuedItemId("action-1"),
+  });
+
+  it("reads Sending as this device's queue echo while its action is unanswered, then Sent", () => {
+    const view = render(
+      inputWith({
+        waitingPersonSends: [ECHO],
+        unansweredSendIds: new Set(["action-1"]),
+      }),
+    );
+    expect(statusOf(view.result.current, "message-waiting")).toBe("Sending");
+
+    view.rerender({
+      current: inputWith({
+        waitingPersonSends: [ECHO],
+        unansweredSendIds: new Set(),
+      }),
+    });
+    expect(statusOf(view.result.current, "message-waiting")).toBe("Sent");
+  });
+
+  it("reads Sent for the host's own queue item whether or not an acknowledgement is known", () => {
+    const view = render(
+      inputWith({
+        waitingPersonSends: [
+          waiting("message-waiting", "and add a test", 3000, {}),
+        ],
+      }),
+    );
+    expect(statusOf(view.result.current, "message-waiting")).toBe("Sent");
+  });
+
+  it("reads Sending as the local copy until the host has acknowledged it, then Sent", () => {
+    const pending = pendingSend(
+      "action-1",
+      "message-pending",
+      "on its way",
+      false,
+    );
+    const view = render(inputWith({ pendingUserMessages: [pending] }));
+    expect(statusOf(view.result.current, "message-pending")).toBe("Sending");
+
+    view.rerender({
+      current: inputWith({
+        pendingUserMessages: [{ ...pending, hostAcknowledged: true }],
+      }),
+    });
+    expect(statusOf(view.result.current, "message-pending")).toBe("Sent");
+  });
+
+  it("never goes back to Sending between the host's queue letting the message go and its transcript storing it", () => {
+    const pending = pendingSend(
+      "action-1",
+      "message-pending",
+      "on its way",
+      true,
+    );
+    const queued = waiting("message-pending", "on its way", 3000, {});
+    const view = render(
+      inputWith({
+        pendingUserMessages: [pending],
+        waitingPersonSends: [queued],
+        queuedPromptMessageIds: new Set(["message-pending"]),
+      }),
+    );
+    const rowsOf = () =>
+      view.result.current.filter((message) => message.id === "message-pending");
+    expect(rowsOf()).toHaveLength(1);
+    expect(statusOf(view.result.current, "message-pending")).toBe("Sent");
+
+    // The queue item is gone; the transcript has no message yet.
+    view.rerender({
+      current: inputWith({
+        pendingUserMessages: [pending],
+      }),
+    });
+    expect(rowsOf()).toHaveLength(1);
+    expect(statusOf(view.result.current, "message-pending")).toBe("Sent");
+
+    // The transcript stores it: the one row is the stored message.
+    view.rerender({
+      current: inputWith({
+        messages: [
+          userMessage("message-first", "Start the migration", 1000),
+          runningTurn(2000),
+          userMessage("message-pending", "on its way", 3000),
+        ],
+        pendingUserMessages: [pending],
+      }),
+    });
+    expect(rowsOf()).toHaveLength(1);
+    expect(rowsOf()[0]?.statusLabel ?? null).toBeNull();
+  });
+});
+
 describe("the same waiting message as the view of its chat switches", () => {
   const ITEM = waiting("message-waiting", "and add a test", 3000, {});
   const QUEUE = { status: "idle" as const, items: [ITEM] };
@@ -349,7 +485,7 @@ describe("the same waiting message as the view of its chat switches", () => {
     };
   }
 
-  it("is one Sending row in the conversation view and one queue row in the Detailed view, never both and never neither", () => {
+  it("is one waiting row in the conversation view and one queue row in the Detailed view, never both and never neither", () => {
     expect(drawn(true)).toEqual({ transcript: 1, panel: 0 });
     expect(drawn(false)).toEqual({ transcript: 0, panel: 1 });
     expect(drawn(true)).toEqual({ transcript: 1, panel: 0 });

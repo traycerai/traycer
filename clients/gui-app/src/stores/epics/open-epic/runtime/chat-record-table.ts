@@ -254,16 +254,48 @@ function isSameRevisionCreatorOwnershipChange(
   );
 }
 
-/** External facts may only join an unanchored thread with the same parent. */
+/** Carry only across the same record identity and a consistent thread parent. */
 function canCarryExternal(
   target: HeldChatRecordRow,
   source: HeldChatRecordRow,
 ): boolean {
   return (
+    sourceOffersExternalThread(source) &&
+    sameRecordIdentity(target, source) &&
+    targetAcceptsThreadCarry(target, source)
+  );
+}
+
+/** The source holds an external origin and names a non-empty thread parent. */
+function sourceOffersExternalThread(source: HeldChatRecordRow): boolean {
+  return (
     source.external !== null &&
     source.external !== undefined &&
     source.threadOf !== undefined &&
-    source.threadOf.length > 0 &&
+    source.threadOf.length > 0
+  );
+}
+
+/** Both rows are the same chat record, and the source's thread parent agrees. */
+function sameRecordIdentity(
+  target: HeldChatRecordRow,
+  source: HeldChatRecordRow,
+): boolean {
+  return (
+    target.chatId === source.chatId &&
+    target.ownerUserId === source.ownerUserId &&
+    target.originHostId === source.originHostId &&
+    target.parentChatId === source.parentChatId &&
+    source.parentChatId === source.threadOf
+  );
+}
+
+/** Neither row is anchored, and both read as the same unanchored thread. */
+function targetAcceptsThreadCarry(
+  target: HeldChatRecordRow,
+  source: HeldChatRecordRow,
+): boolean {
+  return (
     (source.chatKind === undefined || source.chatKind === "thread") &&
     source.anchorMessageId === undefined &&
     source.anchorAt === undefined &&

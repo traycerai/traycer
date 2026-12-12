@@ -32,7 +32,7 @@ export function agentSubtreeDeleteTargets(
     return [
       {
         id,
-        name: displayTitle(node.title, "agent"),
+        name: displayTitle(node.title, "chat"),
         hostId: ownerHostId ?? sessionHostId,
       },
     ];

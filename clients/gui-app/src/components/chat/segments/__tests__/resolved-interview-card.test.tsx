@@ -45,7 +45,7 @@ describe("<ResolvedInterviewCard /> a question carried into a fork", () => {
   it.each([
     ["bot", "bot"],
     ["thread", "thread"],
-    ["agent", "agent"],
+    ["agent", "worker"],
     ["chat", "agent"],
   ] as const)(
     "says it was not answered in this %s tile's chat as %s, and names no original's kind",

@@ -58,10 +58,10 @@ describe("hostRunsOlderTraycer", () => {
 describe("olderComputerNotice", () => {
   it("names the computer, and says another computer when it has no name", () => {
     expect(olderComputerNotice("Studio Mac", "agent")).toBe(
-      "This agent is on Studio Mac, which runs an older Traycer. Update Traycer there to use it from here.",
+      "This worker is on Studio Mac, which runs an older Traycer. Update Traycer there to use it from here.",
     );
     expect(olderComputerNotice(null, "agent")).toBe(
-      "This agent is on another computer, which runs an older Traycer. Update Traycer there to use it from here.",
+      "This worker is on another computer, which runs an older Traycer. Update Traycer there to use it from here.",
     );
   });
 
@@ -73,7 +73,7 @@ describe("olderComputerNotice", () => {
       "This thread is on another computer, which runs an older Traycer. Update Traycer there to use it from here.",
     );
     expect(olderComputerNotice("Studio Mac", "chat")).toBe(
-      olderComputerNotice("Studio Mac", "agent"),
+      "This agent is on Studio Mac, which runs an older Traycer. Update Traycer there to use it from here.",
     );
   });
 });

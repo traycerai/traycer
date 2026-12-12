@@ -1,16 +1,22 @@
 import { useCallback, useSyncExternalStore, type ReactNode } from "react";
 import type { TaskChatMarkState } from "@/components/task-bots/task-chat-mark";
-import {
-  chatMarkKindIn,
-  type NotificationChat,
-} from "@/components/notifications/notification-chat";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
+import { WorkerMark } from "@/components/task-bots/worker-mark";
+import type { HostNotificationChatSender } from "@traycer/protocol/host/notifications/payloads";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import {
+  chatMarkKindIn,
+  senderMarkOf,
+  type NotificationChat,
+  type SenderMark,
+} from "@/components/notifications/notification-chat";
 
 /**
  * The live session of task `epicId`, or `null`. The session itself is the
@@ -48,9 +54,10 @@ export function NotificationMarkBadge(props: {
 /**
  * A notification's leading mark: its chat's bot mascot, thread mark or
  * worker mark, with `badge` (the notification's own glyph, small) on its
- * corner, so what happened stays beside who it happened to. `fallback`, the
- * notification's own glyph at full size, for a notification about no chat and
- * for a chat whose task is not open in this window.
+ * corner, so what happened stays beside who it happened to. The chat's live
+ * record decides where this window holds it, else the row's sender.
+ * `fallback`, the notification's own glyph at full size, for a notification
+ * about no chat and for a chat neither decides.
  */
 export function NotificationChatMark(props: {
   readonly chat: NotificationChat | null;
@@ -59,7 +66,16 @@ export function NotificationChatMark(props: {
   readonly fallback: ReactNode;
 }): ReactNode {
   const handle = useOpenTaskHandle(props.chat?.epicId ?? null);
-  if (props.chat === null || handle === null) return props.fallback;
+  if (props.chat === null) return props.fallback;
+  const fromSender = (
+    <SenderChatMark
+      sender={props.chat.sender}
+      className={props.className}
+      badge={props.badge}
+      fallback={props.fallback}
+    />
+  );
+  if (handle === null) return fromSender;
   return (
     <EpicSessionContext.Provider value={handle}>
       <OpenTaskChatMark
@@ -67,28 +83,75 @@ export function NotificationChatMark(props: {
         className={props.className}
         badge={props.badge}
         fallback={props.fallback}
+        unmarked={fromSender}
       />
     </EpicSessionContext.Provider>
   );
 }
 
-/** {@link NotificationChatMark} inside the session of the chat's task. */
+/**
+ * The mark a row's sender draws, with no live record to read the chat from;
+ * `fallback` for a sender that draws none.
+ */
+function SenderChatMark(props: {
+  readonly sender: HostNotificationChatSender | null;
+  readonly className: string;
+  readonly badge: ReactNode;
+  readonly fallback: ReactNode;
+}): ReactNode {
+  const mark = senderMarkOf(props.sender);
+  if (mark === null) return props.fallback;
+  return (
+    <span
+      className="relative inline-flex shrink-0"
+      data-testid="notification-chat-mark"
+      data-chat-mark={mark.kind}
+    >
+      <SenderMarkIcon mark={mark} className={props.className} />
+      {props.badge}
+    </span>
+  );
+}
+
+function SenderMarkIcon(props: {
+  readonly mark: SenderMark;
+  readonly className: string;
+}): ReactNode {
+  switch (props.mark.kind) {
+    case "bot":
+      return (
+        <BotMascot
+          chatId={props.mark.botChatId}
+          appearance={props.mark.appearance}
+        />
+      );
+    case "thread":
+      return <ThreadMark className={props.className} />;
+    case "agent":
+      return <WorkerMark className={props.className} />;
+  }
+}
+
+/**
+ * {@link NotificationChatMark} inside the session of the chat's task;
+ * `unmarked` where the task's records give the chat no mark.
+ */
 function OpenTaskChatMark(props: {
   readonly chat: NotificationChat;
   readonly className: string;
   readonly badge: ReactNode;
   readonly fallback: ReactNode;
+  readonly unmarked: ReactNode;
 }): ReactNode {
-  const { epicId, chatId, hostId } = props.chat;
+  const { chatId, hostId } = props.chat;
   const kind = useMaybeEpicStore(
     useCallback(
-      (state: TaskChatMarkState) =>
-        chatMarkKindIn(state, { epicId, chatId, hostId }),
-      [epicId, chatId, hostId],
+      (state: TaskChatMarkState) => chatMarkKindIn(state, { chatId, hostId }),
+      [chatId, hostId],
     ),
     null,
   );
-  if (kind === null) return props.fallback;
+  if (kind === null) return props.unmarked;
   return (
     <span
       className="relative inline-flex shrink-0"

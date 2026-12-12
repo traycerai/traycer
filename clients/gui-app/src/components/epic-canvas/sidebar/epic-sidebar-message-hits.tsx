@@ -29,6 +29,7 @@ import type {
 import type { EpicSidebarMessageHitsState } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits-state";
 import type { ChatSearchMessageHitsStatus } from "@/hooks/chats/use-chat-search-message-hits";
 import { useOpenTaskChatSearchHit } from "@/hooks/chats/use-open-task-chat-search-hit";
+import { useChatTreeSurface } from "@/components/epic-canvas/sidebar/chat-tree-surface";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
 import { useBindingForAction } from "@/stores/settings/keybinding-store";
@@ -46,7 +47,17 @@ export function EpicSidebarMessageHits(props: {
   const openWith = useChatSearchStore((state) => state.openWith);
   const chord = useBindingForAction("app.chat-search.open");
 
-  const openTarget = useOpenTaskChatSearchHit(hostId);
+  const openHit = useOpenTaskChatSearchHit(hostId);
+  const surface = useChatTreeSurface();
+  // As a row's tap: the surface gets out of the way, the chat already in
+  // front included.
+  const openTarget = useCallback(
+    (target: ChatSearchOpenTarget) => {
+      openHit(target);
+      surface?.onRowActivated();
+    },
+    [openHit, surface],
+  );
   // The request the rows were ranked under, so an expanded group asks the same
   // question with `scope: chat` rather than one rebuilt from the raw query.
   const expansionBase = status.kind === "ready" ? status.expansionBase : null;
@@ -161,7 +172,7 @@ function MessageHitsBody(props: {
   );
 }
 
-/** A hit is one AGENT, however many of its messages matched. */
+/** A hit is one WORKER row, however many of its messages matched. */
 function agentCountLabel(count: number): string {
-  return count === 1 ? "1 agent" : `${count} agents`;
+  return count === 1 ? "1 worker" : `${count} workers`;
 }

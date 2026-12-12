@@ -16,6 +16,7 @@ import type {
   ChatSearchMessageHit,
   ChatSearchMessageMatch,
 } from "@traycer/protocol/host/chat-search/schemas";
+import { ChatTreeSurfaceContext } from "@/components/epic-canvas/sidebar/chat-tree-surface";
 import { EpicSidebarMessageHits } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits";
 import {
   messageHitsTreeState,
@@ -323,7 +324,7 @@ describe("messageHitsTreeState: what the tree is told", () => {
 });
 
 describe("EpicSidebarMessageHits", () => {
-  it("heads the section with how many agents matched", () => {
+  it("heads the section with how many workers matched", () => {
     render(
       <EpicSidebarMessageHits
         state={sectionState(
@@ -333,7 +334,7 @@ describe("EpicSidebarMessageHits", () => {
     );
 
     expect(screen.getByLabelText("In messages")).not.toBeNull();
-    expect(screen.getByText("· 2 agents", { exact: false })).not.toBeNull();
+    expect(screen.getByText("· 2 workers", { exact: false })).not.toBeNull();
   });
 
   it("opens a hit on the session host, with the effective host as context", async () => {
@@ -359,6 +360,36 @@ describe("EpicSidebarMessageHits", () => {
       hostId: SESSION_HOST_ID,
     });
     expect(context.effectiveHostId).toBe(EFFECTIVE_HOST_ID);
+  });
+
+  it("hands a mounting surface the tap of a hit, after opening it", async () => {
+    const user = userEvent.setup();
+    const onRowActivated = vi.fn();
+    render(
+      <ChatTreeSurfaceContext.Provider
+        value={{
+          onRowActivated,
+          revealRowControls: true,
+          searchQuery: null,
+          startNewChat: () => undefined,
+          newChatUnavailable: false,
+          addBot: null,
+        }}
+      >
+        <EpicSidebarMessageHits
+          state={sectionState(readyStatus([messageMatch("c1", 1)], null))}
+        />
+      </ChatTreeSurfaceContext.Provider>,
+    );
+
+    await user.click(
+      screen.getByRole("button", {
+        name: "Open agent title-c1 at its best match",
+      }),
+    );
+
+    expect(openResultMock).toHaveBeenCalledOnce();
+    expect(onRowActivated).toHaveBeenCalledOnce();
   });
 
   it("hands the trimmed query to the dialog, scoped to every task", async () => {

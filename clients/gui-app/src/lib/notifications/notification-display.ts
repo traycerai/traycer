@@ -29,6 +29,7 @@ import {
 } from "@/stores/notifications/merged-notifications";
 import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 import type {
+  HostNotificationChatSender,
   HostNotificationCloudEntryV210,
   HostNotificationsCloudFeedRowV110,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -164,17 +165,32 @@ export function displayForwardedForegroundNotification(
         ),
       )
     : eligible.title;
-  // A relay without occurrences says it is a batch only by its key.
-  const single =
-    eligible.feedOccurrences === undefined
-      ? eligible.replaceKey !== NOTIFICATION_BATCH_REPLACE_KEY
-      : eligible.feedOccurrences.length === 1;
   toast(title, {
     description: actionable ? undefined : eligible.body,
     id: eligible.replaceKey ?? undefined,
-    icon: single ? chatToastIcon(activationRoute(parsed)) : undefined,
+    icon: relayedToastIcon(eligible, parsed),
   });
   target.playChime(chimeEventType);
+}
+
+/**
+ * A relayed toast's icon: its chat's mark, from the route and the sender its
+ * envelope carries, for a toast about one notification; none for a batch.
+ */
+function relayedToastIcon(
+  display: NotificationForegroundDisplay,
+  parsed: ParsedNotificationActivationPayload | null,
+): ReactNode {
+  // A relay without occurrences says it is a batch only by its key.
+  const single =
+    display.feedOccurrences === undefined
+      ? display.replaceKey !== NOTIFICATION_BATCH_REPLACE_KEY
+      : display.feedOccurrences.length === 1;
+  if (!single) return undefined;
+  return chatToastIcon(
+    activationRoute(parsed),
+    parsed?.kind === "v1" ? parsed.envelope.sender : null,
+  );
 }
 
 function eligibleForegroundDisplay(
@@ -242,7 +258,7 @@ function feedOccurrenceIsFocused(
  * Only app-local displays are excluded, and they are identified POSITIVELY -
  * by `foregroundAppLocal`, which their path always sets, or by an app-local
  * envelope. Everything else counts as a feed row, deliberately including a
- * display whose activation payload is `null`: `payloadFromHostEntry` degrades
+ * display whose activation payload is `null`: the row's payload parse degrades
  * an unrecognized payload (a newer host's shape, a cross-kind row) to null
  * while the row's durable `epicId`/`chatId` stay authoritative. Treating
  * those as unattributable would hand precisely the rows the entity gate
@@ -363,6 +379,7 @@ async function displayNotificationRowsAwaitNative(
           feed: { source: content.row.source, id: content.row.sourceId },
           chimeEventType: content.chimeEventType,
           originHostId: options.originHostId,
+          sender: toastChatSender(content),
         });
   let nativeDisplay: Promise<NotificationShowOutcome>;
   try {
@@ -403,14 +420,24 @@ async function displayNotificationRowsAwaitNative(
   }
 }
 
+/** The sender a toast about one chat carries; a batch names no one chat. */
+function toastChatSender(
+  content: NotificationToastContent,
+): HostNotificationChatSender | null {
+  return content.single ? (content.row.chatSender ?? null) : null;
+}
+
 /**
  * A toast's icon for a notification about one chat whose mark is known: the
  * bot's mascot, the thread mark or the worker mark. `undefined` keeps the
- * toast as it was, with no icon: a chat whose task is not open in this
- * window, and a notification about anything else.
+ * toast as it was, with no icon: a chat neither its live record nor its
+ * row's sender gives a mark, and a notification about anything else.
  */
-function chatToastIcon(payload: NotificationPayload | null): ReactNode {
-  const chat = notificationChatOf(payload);
+function chatToastIcon(
+  payload: NotificationPayload | null,
+  sender: HostNotificationChatSender | null,
+): ReactNode {
+  const chat = notificationChatOf(payload, sender);
   if (chat === null || notificationChatMarkKind(chat) === null) {
     return undefined;
   }
@@ -457,7 +484,9 @@ function renderNotificationToast(
   toast(toastTitle, {
     description: isActionable ? undefined : content.body,
     id: content.replaceKey,
-    icon: content.single ? chatToastIcon(content.payload) : undefined,
+    icon: content.single
+      ? chatToastIcon(content.payload, toastChatSender(content))
+      : undefined,
   });
   // Only the CHIME is focus-gated, never the toast. The main process treats a
   // focused sender as already-delivered and relays nothing back to it, so a
@@ -682,6 +711,7 @@ function feedOccurrenceDisplay({
             feed: { source: row.source, id: row.sourceId },
             chimeEventType: content.chimeEventType,
             originHostId,
+            sender: toastChatSender(content),
           }),
     feedSource,
     originHostId,

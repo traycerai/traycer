@@ -206,7 +206,7 @@ export function useChatsOpenerItems(ctx: CommandContext): ChatsOpenerItems {
           instanceId: uuidv4(),
           type: "chat",
           // Read surface: an untitled chat is named by its kind ("New bot",
-          // "New thread", "Untitled agent"), NOT the creation-tier default.
+          // "New thread", "Untitled worker"), NOT the creation-tier default.
           name: displayTitle(chat.title, chatTitleKind(chat, census)),
           hostId: chat.hostId ?? defaultHostId,
           ...(sandboxOwner === undefined ? {} : { ownerUserId: sandboxOwner }),

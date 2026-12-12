@@ -928,7 +928,7 @@ describe("sidebar row first-use overlays", () => {
     expect(screen.getByTestId(`epic-sidebar-item-${ROW_A}`)).toBe(row);
   });
 
-  it("opens the context menu on a never-touched chat row after a 700ms touch long-press", async () => {
+  it("opens the row's own … menu on a never-touched chat row after a 700ms touch long-press", async () => {
     vi.useFakeTimers();
     const row = renderTree();
     expectNoOverlayRoots();
@@ -937,7 +937,15 @@ describe("sidebar row first-use overlays", () => {
       vi.advanceTimersByTime(700);
     });
     vi.useRealTimers();
-    await expectContextMenuVisible(ROW_A, ROW_B);
+    await screen.findByRole("menu");
+    expect(
+      screen
+        .getByTestId(`epic-sidebar-more-${ROW_A}`)
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      screen.queryByTestId(`epic-sidebar-context-rename-${ROW_A}`),
+    ).toBeNull();
     // Close before the test ends: a Radix menu opened under fake timers and
     // then abandoned open at `cleanup()` corrupts Radix's own dismissable-
     // layer stack for whichever LATER test opens the next real menu - that
@@ -945,6 +953,11 @@ describe("sidebar row first-use overlays", () => {
     await userEvent.setup().keyboard("{Escape}");
     await waitFor(() => {
       expect(screen.queryByRole("menu")).toBeNull();
+      expect(
+        screen
+          .getByTestId(`epic-sidebar-more-${ROW_A}`)
+          .getAttribute("aria-expanded"),
+      ).toBe("false");
     });
   });
 
@@ -1327,8 +1340,9 @@ describe("sidebar row first-use overlays", () => {
     await user.pointer([{ keys: "[/MouseLeft]", target: row }]);
   });
 
-  it("allows a registry-agent drag from the pool while its team computer is up but not dialled, and blocks it once that computer's lease is dead", async () => {
+  it("moves a registry-agent row from the pool while its team computer is up but not dialled, and, once that computer's lease is dead, lets it drag as a mention only", async () => {
     const started: string[] = [];
+    const mentionOnly: unknown[] = [];
     const handle = createSession();
     opened.push(handle);
     handle.store
@@ -1350,6 +1364,7 @@ describe("sidebar row first-use overlays", () => {
           <DndContext
             onDragStart={(event) => {
               started.push(String(event.active.id));
+              mentionOnly.push(event.active.data.current?.mentionOnly);
             }}
           >
             <ChatTreePanelBody
@@ -1372,9 +1387,11 @@ describe("sidebar row first-use overlays", () => {
       { coords: { x: 40, y: 12 } },
     ]);
     expect(started).toContain(dragId);
+    expect(mentionOnly).toEqual([false]);
     await user.pointer([{ keys: "[/MouseLeft]", target: row }]);
 
     started.length = 0;
+    mentionOnly.length = 0;
     act(() => {
       authority.goCold("host-agent");
     });
@@ -1382,7 +1399,9 @@ describe("sidebar row first-use overlays", () => {
       { keys: "[MouseLeft>]", target: row, coords: { x: 10, y: 10 } },
       { coords: { x: 40, y: 12 } },
     ]);
-    expect(started).not.toContain(dragId);
+    // The row still drags, so it can be mentioned; its move is what is blocked.
+    expect(started).toContain(dragId);
+    expect(mentionOnly).toEqual([true]);
     await user.pointer([{ keys: "[/MouseLeft]", target: row }]);
   });
 

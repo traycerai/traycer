@@ -50,13 +50,14 @@ import {
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 
 /** What the tab says while the task has no agent, in the Threads tab's place. */
-const NO_AGENTS_TEXT = "No agents yet. Bots start agents when they need help.";
+const NO_AGENTS_TEXT =
+  "No workers yet. Bots start workers when they need help.";
 
 /** What the tab says when "Working" leaves nothing to show. */
-const NO_WORKING_AGENTS_TEXT = "No agents are working.";
+const NO_WORKING_AGENTS_TEXT = "No workers are working.";
 
 /** The last group's heading, for agents under no listed bot. */
-const OTHER_AGENTS_LABEL = "Agents";
+const OTHER_AGENTS_LABEL = "Workers";
 
 /**
  * The task's agents, each group under the bot it works for: every agent chat

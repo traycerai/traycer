@@ -94,7 +94,7 @@ describe("useRevealChatInTab", () => {
   it.each([
     ["bot-chat", "New bot"],
     ["thread-chat", "New thread"],
-    ["agent-chat", "Untitled agent"],
+    ["agent-chat", "Untitled worker"],
   ])("opens untitled %s under the name %s", (chatId, expected) => {
     const reveal = revealerFor([
       chat("bot-chat", {}),

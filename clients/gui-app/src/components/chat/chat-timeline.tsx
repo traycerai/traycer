@@ -44,6 +44,7 @@ import { ChatEmptyState } from "@/components/chat/chat-empty-state";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierPullRequestCard } from "@/components/courier/courier-cards";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
+import { CourierRowAuthor } from "@/components/courier/courier-row-author";
 import {
   CourierSkinContext,
   useCourierSkin,
@@ -178,7 +179,10 @@ interface ChatTimelineItemSizeOscillationInfo {
 export interface ChatTimelineOldHistory {
   readonly isOldRow: (row: TranscriptListRow) => boolean;
   readonly onToggleFold: () => void;
-  /** Whether the fold has just arrived, and eases in if it mounts now. */
+  /**
+   * Whether the fold has just arrived: its divider, if the list draws it in
+   * that frame, draws itself in.
+   */
   readonly foldEasingIn: boolean;
 }
 
@@ -595,6 +599,28 @@ export const ChatTimeline = memo(function ChatTimeline({
     [rowHeightMemory, setupRows],
   );
 
+  // The fold's arrival is offered to its divider for one frame: a divider the
+  // list draws in that frame is the one the reader sees arrive, and draws
+  // itself in; one drawn later was scrolled to, and is simply there.
+  const foldArrivalOfferedRef = useRef(false);
+  const foldEasingIn = oldHistory?.foldEasingIn === true;
+  useLayoutEffect(() => {
+    if (!foldEasingIn) return;
+    foldArrivalOfferedRef.current = true;
+    const withdraw = requestAnimationFrame(() => {
+      foldArrivalOfferedRef.current = false;
+    });
+    return () => {
+      cancelAnimationFrame(withdraw);
+      foldArrivalOfferedRef.current = false;
+    };
+  }, [foldEasingIn]);
+  const takeFoldArrival = useCallback((): boolean => {
+    const offered = foldArrivalOfferedRef.current;
+    foldArrivalOfferedRef.current = false;
+    return offered;
+  }, []);
+
   const renderItem = useCallback(
     ({ item, index }: { item: TranscriptListRow; index: number }) => {
       const leading = index === 0 ? <ChatTimelineLeadingHeader /> : null;
@@ -606,7 +632,8 @@ export const ChatTimeline = memo(function ChatTimeline({
               <OldHistoryFoldRow
                 open={item.open}
                 onToggle={oldHistory.onToggleFold}
-                easeIn={oldHistory.foldEasingIn}
+                messageCount={item.messageCount}
+                takeArrival={takeFoldArrival}
               />
             )}
           </>
@@ -623,7 +650,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       }
       return renderTranscriptRow(item, leading);
     },
-    [oldHistory, renderTranscriptRow],
+    [oldHistory, renderTranscriptRow, takeFoldArrival],
   );
   // An old row and a bubble draw the same message differently, so they never
   // share a measured height.
@@ -1428,13 +1455,15 @@ function CourierTimelineRow({
         <CourierPullRequestCardList cards={cards.above} className="pb-4.5" />
       )}
       {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
-      <ChatMessage
-        message={message}
-        actions={actions}
-        backgroundToolBlockIds={share.backgroundToolBlockIds}
-        nextStepActions={share.nextStepActions}
-        part={part}
-      />
+      <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
+        <ChatMessage
+          message={message}
+          actions={actions}
+          backgroundToolBlockIds={share.backgroundToolBlockIds}
+          nextStepActions={share.nextStepActions}
+          part={part}
+        />
+      </CourierRowAuthor>
       {cards.below === null ? null : (
         <CourierPullRequestCardList cards={cards.below} className="pt-2" />
       )}

@@ -38,7 +38,8 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * The real conversation list in the courier skin, wrapped in the real
  * `ChatGreetingHeader` as the chat tile wraps it, with a greeting recorded in
  * the real greeting store for the chat. The transcript is a person's message
- * and a bot message long enough to reach its bubble's width cap.
+ * and a bot message long enough to reach its bubble's width cap; `?group=1`
+ * adds a teammate's message after them.
  */
 const EPIC_ID = "courier-greeting-align-epic";
 const CHAT_ID = "courier-greeting-align-chat";
@@ -47,6 +48,8 @@ const VIEW_TAB_ID = "courier-greeting-align-tab";
 const INSTANCE_ID = "courier-greeting-align-instance";
 const VIEWER_ID = "courier-greeting-align-viewer";
 const BOT_NAME = "Release helper";
+/** `?group=1` adds a teammate's message, which makes the chat a group chat. */
+const GROUP = new URLSearchParams(window.location.search).get("group") === "1";
 const SENTENCE =
   "The notes for that package are consistent with the changelog, and nothing in them needs a follow-up from you. ";
 const LONG_BOT_TEXT = SENTENCE.repeat(8).trim();
@@ -89,11 +92,20 @@ function botSend(): ToolSegment {
 
 function conversation(): ChatMessage[] {
   const at = Date.now();
+  const teammate: ChatMessage[] = GROUP
+    ? [
+        {
+          ...makeMessageAt(2, "user", at + 30),
+          content: "Please include the export button.",
+          senderUserId: "courier-greeting-align-teammate",
+          senderLabel: "Dana Okafor",
+        },
+      ]
+    : [];
   return [
     {
       ...makeMessageAt(0, "user", at),
       content: "Can you check the release notes?",
-      senderUserId: VIEWER_ID,
     },
     {
       ...makeMessageAt(1, "assistant", at + 10),
@@ -101,6 +113,7 @@ function conversation(): ChatMessage[] {
       persistentMessageId: "record-1",
       segments: [botSend()],
     },
+    ...teammate,
   ];
 }
 

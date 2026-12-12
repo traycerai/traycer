@@ -142,6 +142,17 @@ function placeHostCaretAtEnd(editor: Editor): void {
   editor.view.dispatch(transaction);
 }
 
+/**
+ * Moves focus into the editor at once, before an edit the person makes by
+ * dropping something into a box they had not focused. Tiptap's own focus
+ * waits a frame, and until focus lands the edit belongs to whichever chat was
+ * focused before: a restored draft that only takes its own chat's edits
+ * would refuse it, and the edit would be lost.
+ */
+function focusBeforeDroppedEdit(editor: Editor): void {
+  if (!editor.view.hasFocus()) editor.view.focus();
+}
+
 function focusComposerAtEnd(
   editor: Editor,
   scroll: "reveal-caret" | "hold-view",
@@ -1121,6 +1132,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
         );
         return;
       }
+      focusBeforeDroppedEdit(editor);
       authorComposerCommand(editor, () =>
         insertImageAttachmentsCommand(
           editor,
@@ -1135,6 +1147,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const insertMentionAttachment = useCallback(
     (mention: MentionAttachment): boolean => {
       if (editor === null || editor.isDestroyed) return false;
+      focusBeforeDroppedEdit(editor);
       return authorComposerCommand(editor, () =>
         insertMentionAttachmentCommand(editor, mention),
       );
@@ -1164,6 +1177,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
       unsubscribeFromTransactions();
       if (editor.isDestroyed) return false;
       if (paths.length > 0) {
+        focusBeforeDroppedEdit(editor);
         authorComposerCommand(editor, () =>
           insertPathSpansCommand(editor, { paths, position }),
         );
@@ -1186,6 +1200,7 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
   const insertFileAttachment = useCallback(
     (attrs: ComposerFileAttachmentAttrs): boolean => {
       if (editor === null || editor.isDestroyed) return false;
+      focusBeforeDroppedEdit(editor);
       return authorComposerCommand(editor, () =>
         editor.chain().focus().insertFileAttachment(attrs).run(),
       );

@@ -1,4 +1,8 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  installAnimationDouble,
+  type AnimationDoubles,
+} from "./animation-double";
 import { QueryClient } from "@tanstack/react-query";
 import { createElement, type ReactElement } from "react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
@@ -236,6 +240,7 @@ export function scene(
     transcriptWindow: null,
     heightCap: null,
     courierSkin: true,
+    getMessageActions: null,
   };
 }
 
@@ -275,6 +280,7 @@ export function newReplyPillShown(): boolean {
 
 /** Before each case: the list's test clock and viewport, the stores a list reads, and the host's thread creation. */
 export function installOldHistoryEnvironment(): void {
+  animations = installAnimationDouble();
   installLegendListTestClock();
   installLegendListViewportMetrics();
   useKeybindingStore.setState({ bindings: getDefaultBindings() });
@@ -285,8 +291,16 @@ export function installOldHistoryEnvironment(): void {
   });
 }
 
+/**
+ * jsdom has no Web Animations, which the divider's arrival calls: the case
+ * has a double for them, put back after.
+ */
+let animations: AnimationDoubles | null = null;
+
 /** After each case. */
 export function cleanUpOldHistoryEnvironment(): void {
+  animations?.restore();
+  animations = null;
   coolAllEpics();
   resetNegotiatedManifests();
   // A saved reading position outlives its mount: the next case starts clean.

@@ -79,8 +79,6 @@ import {
   type TaskPanelTab,
   type TaskPanelView,
 } from "@/stores/task-bots/task-panel-store";
-import { TaskPanelAgentsTab } from "./task-panel-agents-tab";
-import { TaskPanelArtifactsTab } from "./task-panel-artifacts-tab";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
 import {
   useTaskPanelDrawerClose,
@@ -97,6 +95,10 @@ import {
 import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
 import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
 import {
+  TaskPanelAgentsTreeTab,
+  TaskPanelArtifactsTreeTab,
+} from "./task-panel-tree-tabs";
+import {
   TeammateTaskBotsContext,
   useTeammateTaskBots,
 } from "./use-teammate-task-bots";
@@ -111,7 +113,7 @@ import {
 
 const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
   bots: "Bots",
-  agents: "Agents",
+  agents: "Workers",
   artifacts: "Artifacts",
   skills: "Skills",
   threads: "Threads",
@@ -303,23 +305,14 @@ function TaskPanelBody(props: {
               />
             </TeammateTaskBotsContext>
           </ScrollContent>
-          <ScrollContent value="agents">
-            <TeammateTaskBotsContext value={teammateBots}>
-              <TaskPanelAgentsTab
-                epicId={epicId}
-                tabId={tabId}
-                sessionHostId={handle.hostId}
-                bots={bots}
-              />
-            </TeammateTaskBotsContext>
-          </ScrollContent>
-          <ScrollContent value="artifacts">
-            <TaskPanelArtifactsTab
-              epicId={epicId}
-              sessionHostId={handle.hostId}
-              bots={bots}
-            />
-          </ScrollContent>
+          {/* The desktop column's own Agents and Artifacts panels, trees
+              and all; each scrolls its own body under its header. */}
+          <SectionContent value="agents">
+            <TaskPanelAgentsTreeTab epicId={epicId} tabId={tabId} />
+          </SectionContent>
+          <SectionContent value="artifacts">
+            <TaskPanelArtifactsTreeTab epicId={epicId} tabId={tabId} />
+          </SectionContent>
           <ScrollContent value="skills">
             <TaskPanelSkillsTab
               epicId={epicId}
@@ -792,6 +785,11 @@ function useFocusFollowsView(
  * opened on it, a reveal, the menu) could sit past the row's edge, named
  * nowhere on screen, so the shown tab is brought into the row's view as the
  * header's tab strip brings its active tab. The focus stays where it is.
+ *
+ * The row or its tabs can change width after the first layout (the web font
+ * arriving widens every label), which would leave a tab brought to the row's
+ * end partly cut off again, so the shown tab is brought back whenever one of
+ * them is resized.
  */
 function useShownTabInView(
   tabList: RefObject<HTMLDivElement | null>,
@@ -799,10 +797,22 @@ function useShownTabInView(
   inDrawer: boolean,
 ): void {
   useLayoutEffect(() => {
-    if (!inDrawer) return;
-    tabList.current
-      ?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const list = tabList.current;
+    if (!inDrawer || list === null) return;
+    const reveal = () => {
+      list
+        .querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')
+        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    for (const tab of list.querySelectorAll('[role="tab"]')) {
+      observer.observe(tab);
+    }
+    return () => {
+      observer.disconnect();
+    };
   }, [inDrawer, tabList, view]);
 }
 

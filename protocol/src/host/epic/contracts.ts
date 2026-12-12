@@ -2,6 +2,8 @@ import {
   createChatRequestSchemaV14,
   createChatRequestSchemaV15,
   createChatRequestSchemaV16,
+  createChatRequestSchemaV17,
+  createChatResponseSchemaV17,
   createEpicRequestSchemaV14,
   createEpicRequestSchemaV15,
   updateChatRunSettingsRequestSchemaV12,
@@ -2869,6 +2871,28 @@ export const epicCreateChatUpgradeV15ToV16 = defineUpgradePath<
   from: epicCreateChatV15.schemaVersion,
   to: epicCreateChatV16.schemaVersion,
   upgradeRequest: (request) => createChatRequestSchemaV16.parse(request),
+  upgradeResponse: (response) => response,
+});
+
+/**
+ * `@1.7`: `greeting` asks the host to start a new bot's greeting turn, and the
+ * response says whether it did (`greetingStarted`). A `@1.6` caller never
+ * sends the key, so it gets no turn; a `@1.6` host strips it and answers
+ * without `greetingStarted`, which the app reads as no turn.
+ */
+export const epicCreateChatV17 = defineRpcContract({
+  method: "epic.createChat",
+  schemaVersion: { major: 1, minor: 7 } as const,
+  requestSchema: createChatRequestSchemaV17,
+  responseSchema: createChatResponseSchemaV17,
+});
+export const epicCreateChatUpgradeV16ToV17 = defineUpgradePath<
+  typeof epicCreateChatV16,
+  typeof epicCreateChatV17
+>({
+  from: epicCreateChatV16.schemaVersion,
+  to: epicCreateChatV17.schemaVersion,
+  upgradeRequest: (request) => createChatRequestSchemaV17.parse(request),
   upgradeResponse: (response) => response,
 });
 export const epicUpdateChatRunSettingsV12 = defineRpcContract({

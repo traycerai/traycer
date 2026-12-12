@@ -80,7 +80,10 @@ import { resetLandingImageBudgetReservationsForTesting } from "@/lib/composer/la
 import { formatFullTimestamp, formatMessageTime } from "@/lib/relative-time";
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
-import { unacceptedLocalSend } from "@/stores/chats/__tests__/unaccepted-local-send";
+import {
+  acceptedLocalSend,
+  unacceptedLocalSend,
+} from "@/stores/chats/__tests__/unaccepted-local-send";
 import { PaneFocusProbeContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   focusRegisteredActiveComposer,
@@ -2853,6 +2856,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     hostId: TAB_HOST_ID,
     botChatId: "bot-1",
     botName: "Deploy bot",
+    botTitle: "Deploy bot",
     canCreateThread: false,
   };
 
@@ -2935,6 +2939,9 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       ]),
       runEnd: new Set(),
       cardRunTime: new Map(),
+      group: false,
+      authorStart: new Set(),
+      otherPersonRows: new Map(),
       unreadFrom: null,
     };
 
@@ -3068,6 +3075,77 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       );
     });
 
+    // A message waiting for the bot names it in the corner, in room of its
+    // own (its label), and the room goes back to the clock's when the bot
+    // takes the message.
+    it("keeps a waiting message's room as its own label, and the clock's room once the bot takes it", () => {
+      const roomOf = (message: ChatMessageModel, hidden: boolean) => {
+        const { container } = render(
+          <Stamped bubbles hidden={hidden} message={message} />,
+        );
+        const frame = container.querySelector<HTMLElement>(
+          "[data-courier-stamp-frame]",
+        );
+        const room = frame?.style.getPropertyValue("--courier-stamp");
+        cleanup();
+        return room;
+      };
+      const text = plainUserMessage("Investigate this failure.");
+      const sending = roomOf({ ...text, statusLabel: "Sending" }, false);
+      const waiting = roomOf({ ...text, statusLabel: "Sent" }, false);
+      const taken = roomOf(text, false);
+
+      expect(waiting).toBe(JSON.stringify("Sent · waiting for Deploy bot"));
+      expect(taken).toBe(sending);
+      expect(waiting).not.toBe(taken);
+    });
+
+    it("keeps the waiting label with times hidden, and no corner once the bot takes the message", () => {
+      const text = plainUserMessage("Investigate this failure.");
+      const view = render(
+        <Stamped bubbles hidden message={{ ...text, statusLabel: "Sent" }} />,
+      );
+      expect(screen.getByTestId("courier-bubble-stamp").textContent).toBe(
+        "Sent · waiting for Deploy bot",
+      );
+
+      view.rerender(<Stamped bubbles hidden message={text} />);
+      expect(screen.queryByTestId("courier-bubble-stamp")).toBeNull();
+      expect(
+        view.container.querySelector("[data-courier-stamp-frame]"),
+      ).toBeNull();
+    });
+
+    it("reads a waiting message in the stamp, in full strength, and a send not yet acknowledged faded", () => {
+      const text = plainUserMessage("Investigate this failure.");
+      const view = render(
+        <Stamped
+          bubbles
+          hidden={false}
+          message={{ ...text, statusLabel: "Sent" }}
+        />,
+      );
+      const stamp = screen.getByTestId("courier-bubble-stamp");
+      expect(stamp.textContent).toBe("Sent · waiting for Deploy bot");
+      expect(stamp.querySelector("time")).toBeNull();
+      expect(
+        view.container.querySelector("[data-courier-stamp-body].opacity-55"),
+      ).toBeNull();
+
+      view.rerender(
+        <Stamped
+          bubbles
+          hidden={false}
+          message={{ ...text, statusLabel: "Sending" }}
+        />,
+      );
+      expect(screen.getByTestId("courier-bubble-stamp")).toBe(stamp);
+      expect(stamp.textContent).toBe("Sending…");
+      expect(
+        view.container.querySelector("[data-courier-stamp-body].opacity-55"),
+      ).not.toBeNull();
+    });
+
     it("is drawn in no stamp in the Detailed view", () => {
       render(
         <Stamped
@@ -3194,7 +3272,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     screen.getByRole("button", { name: "Reply" });
   });
 
-  it("draws a stored message the host has not started as Sending…, not fainter, and keeps Reply", () => {
+  it("draws a stored message the host has not started as Sent · waiting for the bot, not fainter, and keeps Reply", () => {
     render(
       <Conversation bubbles>
         <UserMessageBody
@@ -3204,9 +3282,134 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       </Conversation>,
     );
 
-    screen.getByText("Sending…");
+    screen.getByText("Sent · waiting for Deploy bot");
+    expect(screen.queryByText(/Sending/u)).toBeNull();
     expect(document.querySelector(".opacity-55")).toBeNull();
     screen.getByRole("button", { name: "Reply" });
+  });
+
+  it("draws a send the host has acknowledged as Sent · waiting for the bot, with no ellipsis, not fainter, and Copy only", () => {
+    const send = acceptedLocalSend({
+      messageId: "message-sent",
+      text: "Investigate this failure.",
+      timestamp: 1,
+    });
+
+    render(
+      <Conversation bubbles>
+        <UserMessageBody actions={null} message={send} />
+      </Conversation>,
+    );
+
+    screen.getByText("Sent · waiting for Deploy bot");
+    expect(screen.queryByText(/…/u)).toBeNull();
+    expect(document.querySelector(".opacity-55")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
+    expectCopyTextButtonOnly();
+  });
+
+  it("names the bot as the bot when the conversation has no scope", () => {
+    const send = acceptedLocalSend({
+      messageId: "message-sent",
+      text: "Investigate this failure.",
+      timestamp: 1,
+    });
+
+    render(
+      <CourierSkinContext value>
+        <UserMessageBody actions={null} message={send} />
+      </CourierSkinContext>,
+    );
+
+    screen.getByText("Sent · waiting for the bot");
+  });
+
+  it("draws a Setting up delivery phase as Setting up…, and a pending one as waiting for the bot", () => {
+    const view = render(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={deliveryUserActions("preparing")}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+    screen.getByText("Setting up…");
+
+    view.rerender(
+      <Conversation bubbles>
+        <UserMessageBody
+          actions={deliveryUserActions("pending")}
+          message={plainUserMessage("Investigate this failure.")}
+        />
+      </Conversation>,
+    );
+    screen.getByText("Sent · waiting for Deploy bot");
+    expect(screen.queryByText("Setting up…")).toBeNull();
+  });
+
+  it("keeps Sending in a chat drawn without bubbles, for a send the host has acknowledged and for a pending phase", () => {
+    const send = acceptedLocalSend({
+      messageId: "message-sent",
+      text: "Investigate this failure.",
+      timestamp: 1,
+    });
+    const view = render(
+      <Conversation bubbles={false}>
+        <ChatMessage
+          message={send}
+          actions={null}
+          backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+          nextStepActions={null}
+        />
+      </Conversation>,
+    );
+    screen.getByText("You - Sending");
+    expect(screen.queryByText(/waiting for/u)).toBeNull();
+
+    view.rerender(
+      <Conversation bubbles={false}>
+        <ChatMessage
+          message={plainUserMessage("Investigate this failure.")}
+          actions={deliveryUserActions("pending")}
+          backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+          nextStepActions={null}
+        />
+      </Conversation>,
+    );
+    screen.getByText("You - Sending");
+    expect(screen.queryByText(/waiting for/u)).toBeNull();
+  });
+
+  it("announces a send's status once per change from the one live region: Sending, Sent · waiting for the bot, then none", () => {
+    const input = {
+      messageId: "message-sent",
+      text: "Investigate this failure.",
+      timestamp: 1,
+    };
+    const mount = (message: ChatMessageModel) => (
+      <Conversation bubbles>
+        <ChatMessage
+          message={message}
+          actions={null}
+          backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
+          nextStepActions={null}
+        />
+      </Conversation>
+    );
+    const view = render(mount(unacceptedLocalSend(input)));
+    // The row's own region: its direct child, not a nested one.
+    const rowRegion = (): Element | null =>
+      view.container.querySelector('.group\\/message > [role="status"]');
+    const region = rowRegion();
+    expect(region?.textContent).toBe("Sending");
+
+    view.rerender(mount(acceptedLocalSend(input)));
+    expect(rowRegion()).toBe(region);
+    expect(region?.textContent).toBe("Sent · waiting for Deploy bot");
+
+    view.rerender(mount(plainUserMessage(input.text)));
+    expect(rowRegion()).toBe(region);
+    expect(region?.textContent).toBe("");
   });
 
   it("draws an ordinary message with no status mark and not fainter", () => {

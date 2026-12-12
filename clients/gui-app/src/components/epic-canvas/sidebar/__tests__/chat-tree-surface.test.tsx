@@ -20,6 +20,7 @@ function surface(revealRowControls: boolean): ChatTreeSurface {
     searchQuery: null,
     startNewChat: () => undefined,
     newChatUnavailable: false,
+    addBot: null,
   };
 }
 
@@ -56,11 +57,11 @@ describe("nodePadRightClass", () => {
     // the row would sit at `pr-2` with the controls already painted over its
     // trailing content.
     const revealed = nodePadRightClass(true, false, true);
-    expect(revealed).toBe("pr-8");
+    expect(revealed).toBe("pr-9");
     expect(revealed).not.toContain("group-hover");
 
     const wide = nodePadRightClass(true, true, true);
-    expect(wide).toBe("pr-14");
+    expect(wide).toBe("pr-18");
     expect(wide).not.toContain("group-hover");
   });
 

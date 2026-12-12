@@ -9,6 +9,7 @@ import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { TaskPanel, TaskPanelMoreMenu } from "../task-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -349,6 +350,9 @@ async function liveSession(controlled: ControlledStreams): Promise<void> {
   await screen.findAllByTestId("tile-canvas-stub");
 }
 
+/** What the epic shell around the panel provides, which the Agents and Artifacts trees read. */
+const SNAPSHOT_LOADED = { snapshotLoaded: true, snapshotFetchError: null };
+
 beforeEach(() => {
   window.localStorage.clear();
   __getOpenEpicRegistryForTests().disposeAll();
@@ -383,7 +387,9 @@ describe("the task panel's More menu, Usage", () => {
         <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
         <EpicSessionGate fallback={null}>
           <EpicViewTabContext.Provider value={TAB_ID}>
-            <TaskPanel epicId={EPIC_ID} tabId={TAB_ID} />
+            <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
+              <TaskPanel epicId={EPIC_ID} tabId={TAB_ID} />
+            </SnapshotLoadingProvider>
           </EpicViewTabContext.Provider>
         </EpicSessionGate>
       </>,
@@ -439,7 +445,9 @@ describe("the task panel's More menu, Show archived bots on the desktop", () => 
         <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
         <EpicSessionGate fallback={null}>
           <EpicViewTabContext.Provider value={TAB_ID}>
-            <TaskPanel epicId={EPIC_ID} tabId={TAB_ID} />
+            <SnapshotLoadingProvider value={SNAPSHOT_LOADED}>
+              <TaskPanel epicId={EPIC_ID} tabId={TAB_ID} />
+            </SnapshotLoadingProvider>
           </EpicViewTabContext.Provider>
         </EpicSessionGate>
       </>,

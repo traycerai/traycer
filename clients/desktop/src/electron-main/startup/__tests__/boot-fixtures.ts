@@ -205,7 +205,7 @@ export class FakeRenderer {
    * A renderer that takes part in the exit fence: it says so with every
    * fresh-snapshot answer and, asked to seal, answers with the fence it holds.
    */
-  fenceCapable = false;
+  fenceCapable = true;
   /** Fences this renderer holds, until main releases them. */
   readonly heldFences = new Set<string>();
   /**

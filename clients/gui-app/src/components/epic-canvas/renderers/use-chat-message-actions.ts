@@ -16,6 +16,7 @@ import type {
   ChatMessageDeliveryPhase,
   ChatMessageUserActions,
 } from "@/components/chat/chat-message";
+import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   buildAbForkWorkspaceSeed,
@@ -42,6 +43,7 @@ import {
   revertPromptArtifactCount,
   type RevertScope,
 } from "@/lib/chat/file-edits-below-message";
+import { withCourierReplyTarget } from "@/components/courier/courier-reply-quote";
 import {
   editClearsLaterMessages,
   editClearsQuotedMessage,
@@ -165,8 +167,9 @@ const PREPARING_WAIT_SHOWN_ACTIONS = deliveringUserMessageActions(null);
 
 /**
  * The actions of a row the host has accepted and not started. `pending` always
- * reads "Sending": the model does not have the prompt yet, and nothing else on
- * screen says so.
+ * shows its status - "Sent · waiting for" the bot in a bot's conversation,
+ * "Sending" elsewhere (`userRowStatusLabel`): the model does not have the
+ * prompt yet, and nothing else on screen says so.
  *
  * `preparing` reads "Setting up" only when nothing else on screen shows the
  * wait, and a status here would repeat it. Two things can: the setup card,
@@ -694,11 +697,17 @@ export function useChatMessageActions(
       if (!canModifyMessages) return;
       const sender = userMessageSenderForProfile(profile);
       if (sender === null) return;
+      const committed = committedInlineEditRef.current;
       const sent = chatActions.editUserMessage({
         targetMessageId: edit.targetMessageId,
-        content: buildSubmittedChatJSONContent(
-          inlineHashOnlyImageBytes(edit.content, draftImageBase64ByHash),
-          slashCatalog,
+        content: withCourierReplyTarget(
+          committed?.sessionId === edit.sessionId
+            ? committed.originalMessage.structuredContent
+            : null,
+          buildSubmittedChatJSONContent(
+            inlineHashOnlyImageBytes(edit.content, draftImageBase64ByHash),
+            slashCatalog,
+          ),
         ),
         sender,
         settings: editSettings,
@@ -1210,7 +1219,7 @@ export function useChatMessageActions(
           interviewDeliveryRetry,
         };
       }
-      if (message.statusLabel === "Sending")
+      if (isUnstoredLocalSend(message))
         return DELIVERING_USER_MESSAGE_ACTIONS.pending;
       const persistentMessageId = editablePersistentMessageId(message);
       if (persistentMessageId === null) return null;

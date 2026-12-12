@@ -33,7 +33,7 @@ function treeTitles(rows: readonly ChatProjection[]) {
 }
 
 describe("projectTreeSlice names an untitled chat by its kind", () => {
-  it("reads New bot, New thread and Untitled agent", () => {
+  it("reads New bot, New thread and Untitled worker", () => {
     const titleOf = treeTitles([
       chat("bot", {}),
       chat("thread", { chatKind: "thread" }),
@@ -43,8 +43,8 @@ describe("projectTreeSlice names an untitled chat by its kind", () => {
 
     expect(titleOf("bot")).toBe("New bot");
     expect(titleOf("thread")).toBe("New thread");
-    expect(titleOf("child")).toBe("Untitled agent");
-    expect(titleOf("stated-agent")).toBe("Untitled agent");
+    expect(titleOf("child")).toBe("Untitled worker");
+    expect(titleOf("stated-agent")).toBe("Untitled worker");
   });
 
   it("keeps Untitled agent for a chat whose parent the task does not hold", () => {

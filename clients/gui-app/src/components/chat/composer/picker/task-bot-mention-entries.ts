@@ -11,6 +11,8 @@ import {
   taskArtifactIds,
   type TaskChatCensus,
 } from "@/lib/bots-in-tasks";
+import { chatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { threadDisplayTitle } from "@/lib/bots-in-tasks/start-thread";
 import type { EpicChatMentionEntry } from "@/lib/composer/types";
 import { displayTitle } from "@/lib/display-title";
@@ -108,6 +110,58 @@ export function taskBotMentionEntries(input: {
       ),
   );
   return { bots, threads };
+}
+
+/**
+ * One chat of the open task as the @-menu's row for it, for a chat dragged
+ * onto a message box: a bot named as the Bots category names it, a thread as
+ * the Threads category does, any other chat as the Agents category does.
+ * `null` where the menu of `currentChatId`'s box offers no such bot or
+ * thread: the chat itself, and the box's own bot.
+ */
+export function taskChatMentionEntry(input: {
+  readonly state: TaskChatsState;
+  readonly epicId: string;
+  readonly epicTitle: string;
+  readonly chatId: string;
+  readonly currentChatId: string | null;
+}): EpicChatMentionEntry | null {
+  const { state, epicId, epicTitle, chatId, currentChatId } = input;
+  if (chatId === currentChatId) return null;
+  const chat = chatRow(state.chats.byId, chatId);
+  if (chat === null) return null;
+  const census = taskChatCensus(state);
+  const kind = chatTitleKind(chat, census);
+  if (kind === "bot") {
+    if (
+      currentChatId !== null &&
+      owningBotId(state.chats.byId, currentChatId, census) === chatId
+    ) {
+      return null;
+    }
+    return chatMentionEntry(chat, {
+      epicId,
+      epicTitle,
+      label: displayTitle(chat.title, "bot"),
+      description: epicTitle,
+    });
+  }
+  const botId = threadParentId(chat);
+  const bot = botId === null ? null : chatRow(state.chats.byId, botId);
+  if (kind === "thread" && bot !== null) {
+    return chatMentionEntry(chat, {
+      epicId,
+      epicTitle,
+      label: threadDisplayTitle(chat.title, null),
+      description: displayTitle(bot.title, "bot"),
+    });
+  }
+  return chatMentionEntry(chat, {
+    epicId,
+    epicTitle,
+    label: displayTitle(chat.title, kind),
+    description: epicTitle,
+  });
 }
 
 /**

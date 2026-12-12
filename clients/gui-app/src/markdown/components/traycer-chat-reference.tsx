@@ -116,5 +116,5 @@ function LookedUpChatReferenceLabel(props: {
   if (chat === undefined || chat === null) {
     return labelAsWritten(props.children);
   }
-  return titleOrUntitled(chat.title, "agent");
+  return titleOrUntitled(chat.title, "chat");
 }

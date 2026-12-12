@@ -96,6 +96,7 @@ import { getCurrentNestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { EMPTY_CANVAS } from "@/stores/epics/canvas/canvas-state";
 import { LeftPanelSectionHeader } from "@/components/epic-canvas/sidebar/epic-sidebar-header";
 import { ChatTreePanelBody } from "@/components/epic-canvas/sidebar/epic-sidebar-chat-tree";
+import { useChatTreeSurface } from "@/components/epic-canvas/sidebar/chat-tree-surface";
 import { EpicSidebarMessageHits } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits";
 import {
   messageHitsTreeState,
@@ -301,7 +302,10 @@ import {
   SimulatorsPanelBody,
 } from "@/components/epic-canvas/sidebar/epic-simulators-panel";
 import { useSimulatorPanelAvailability } from "@/components/epic-canvas/sidebar/use-simulator-panel-availability";
-import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import {
+  useColumnOverlayPlacement,
+  useHeaderMenuPlacement,
+} from "@/components/layout/column-edge-context";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 const CHATS_PANEL_SKELETON = <ChatsPanelSkeleton />;
 const ARTIFACTS_PANEL_SKELETON = <ArtifactsPanelSkeleton />;
@@ -925,6 +929,30 @@ export function EpicLeftPanelLoadingHost(props: EpicLeftPanelHostProps) {
     >
       <LeftPanelBody epicId={epicId} tabId={tabId} panels={displayed.panels} />
     </Sidebar>
+  );
+}
+
+/**
+ * One rail panel on its own, its header over its body, exactly as the desktop
+ * column draws a panel the rail does not stack. The phone's task drawer shows
+ * Agents and Artifacts through it, so they read as they do on desktop.
+ */
+export function EpicLeftPanelLoneSection(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly panelId: LeftPanelId;
+}): ReactNode {
+  return (
+    <LeftPanelSection
+      epicId={props.epicId}
+      tabId={props.tabId}
+      panel={getLeftPanelDefinition(
+        EPIC_LEFT_PANEL_DEFINITIONS_BY_ID,
+        props.panelId,
+      )}
+      collapsible={false}
+      collapsed={false}
+    />
   );
 }
 
@@ -1606,7 +1634,7 @@ function SharingPanelBody(props: LeftPanelBodyProps) {
 }
 
 // Display title for a projection: artifacts carry a `kind`; a chat falls back
-// to its kind's untitled name ("New bot", "New thread", "Untitled agent") when
+// to its kind's untitled name ("New bot", "New thread", "Untitled worker") when
 // its stored title is empty.
 function epicArtifactRecordDisplayTitle(
   record: EpicArtifactProjection | EpicChatProjection,
@@ -1972,8 +2000,9 @@ function sidebarBulkDeleteCopy(
 ): OwnerHostBatchWriteCopy {
   const hasArtifacts = targets.some((target) => target.kind === "artifact");
   const hasAgents = targets.some((target) => target.kind !== "artifact");
-  let noun = "agents";
-  let single = "Couldn't delete agent.";
+  // The Workers panel's own noun, as its confirmation counts the selection.
+  let noun = panelRowNoun("chats", 2);
+  let single = `Couldn't delete ${panelRowNoun("chats", 1)}.`;
   if (hasArtifacts && hasAgents) {
     noun = "items";
     single = "Couldn't delete item.";
@@ -2195,14 +2224,13 @@ function describeSidebarBulkDeleteTitle(
  * Deliberately NOT the panel `id`: the id is an internal identifier on the
  * compatibility boundary (`"chats"`), and interpolating it directly produced
  * "Delete 3 selected chats" - copy that silently drifts from the panel's own
- * title. A mixed Chat/Terminal selection summarizes as **agents**, because
- * Agent is the durable entity being deleted and the interface is incidental.
+ * title, so the Workers panel's rows are **workers**.
  *
  * `count` selects number: the delete button is enabled from one row, so a
- * plural-only noun produced "Delete 1 selected agents".
+ * plural-only noun produced "Delete 1 selected workers".
  */
 function panelRowNoun(panelId: LeftPanelId, count: number): string {
-  if (panelId === "chats") return count === 1 ? "agent" : "agents";
+  if (panelId === "chats") return count === 1 ? "worker" : "workers";
   return count === 1 ? "artifact" : "artifacts";
 }
 
@@ -2513,10 +2541,11 @@ function ChatsPanelActions(props: LeftPanelHeaderSlotProps) {
   const selection = useSidebarBulkSelection();
   const canArchive = useChatArchiveSupported();
   const collapseAll = useCollapseAllPanelAction(props.tabId, "chats");
+  const surface = useChatTreeSurface();
   if (selection.selectionMode) return <SidebarBulkSelectionActions />;
   return (
     <div className="flex items-center gap-0.5">
-      {props.mode === "search" ? null : (
+      {props.mode === "search" || surface !== null ? null : (
         <TreePanelActions
           epicId={props.epicId}
           tabId={props.tabId}
@@ -2527,6 +2556,11 @@ function ChatsPanelActions(props: LeftPanelHeaderSlotProps) {
           itemTestId={(type) => `epic-sidebar-add-chat-root-${type}`}
           excludeTypes={CHAT_PANEL_EXCLUDED_TYPES}
         />
+      )}
+      {props.mode === "search" ||
+      surface === null ||
+      surface.addBot === null ? null : (
+        <SurfaceAddBotButton addBot={surface.addBot} />
       )}
       <ChatHeaderMoreMenu
         epicId={props.epicId}
@@ -2540,6 +2574,26 @@ function ChatsPanelActions(props: LeftPanelHeaderSlotProps) {
         canArchive={canArchive}
       />
     </div>
+  );
+}
+
+/**
+ * The panel's "+" on a surface that mounts the panel with its header (the
+ * phone's task drawer): the Bots tab's "Add a bot", in place of the New
+ * Conversation dialog the desktop opens.
+ */
+function SurfaceAddBotButton(props: { readonly addBot: () => void }) {
+  return (
+    <Button
+      type="button"
+      variant="muted"
+      size="icon-sm"
+      aria-label="Add a bot"
+      data-testid="epic-sidebar-add-chat-root"
+      onClick={props.addBot}
+    >
+      <Plus className="size-4" />
+    </Button>
   );
 }
 
@@ -2609,19 +2663,19 @@ function ChatHeaderMoreMenu(props: {
   const connectionStatus = useEpicConnectionStatus();
   const menu = useHeaderMenu(props.tabId, "chats");
   const selectionEnabled = selection.canSelect && connectionStatus !== "closed";
-  const placement = useColumnOverlayPlacement("row");
+  const placement = useHeaderMenuPlacement();
 
   return (
     <DropdownMenu open={menu.open} onOpenChange={menu.handleOpenChange}>
       <PanelHeaderMoreMenuTrigger
-        label="More agent actions"
+        label="More worker actions"
         testId="epic-sidebar-more-chats"
       />
       <DropdownMenuContent
-        side={placement?.side ?? "right"}
-        align={placement?.align ?? "start"}
+        side={placement.side}
+        align={placement.align}
         sideOffset={8}
-        avoidCollisions={false}
+        avoidCollisions={placement.avoidCollisions}
         className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-56"
       >
         {props.searching ? null : (
@@ -2630,7 +2684,7 @@ function ChatHeaderMoreMenu(props: {
             data-testid="epic-sidebar-more-search-chats"
           >
             <Search className="size-4" />
-            Search agents
+            Search workers
           </DropdownMenuItem>
         )}
         <CommGraphOpenMenuItem epicId={props.epicId} disabled={false} />
@@ -2644,7 +2698,7 @@ function ChatHeaderMoreMenu(props: {
             onSelect={selection.enterSelectionMode}
           >
             <ListChecks className="size-4" />
-            Select agents
+            Select workers
           </DropdownMenuItem>
         ) : null}
       </DropdownMenuContent>
@@ -2661,7 +2715,7 @@ function ArtifactHeaderMoreMenu(props: {
   const selection = useSidebarBulkSelection();
   const searchAvailable = useArtifactSearchAvailable();
   const menu = useHeaderMenu(props.tabId, "artifacts");
-  const placement = useColumnOverlayPlacement("row");
+  const placement = useHeaderMenuPlacement();
 
   return (
     <DropdownMenu open={menu.open} onOpenChange={menu.handleOpenChange}>
@@ -2670,10 +2724,10 @@ function ArtifactHeaderMoreMenu(props: {
         testId="epic-sidebar-more-artifacts"
       />
       <DropdownMenuContent
-        side={placement?.side ?? "right"}
-        align={placement?.align ?? "start"}
+        side={placement.side}
+        align={placement.align}
         sideOffset={8}
-        avoidCollisions={false}
+        avoidCollisions={placement.avoidCollisions}
         className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-52"
       >
         {/* Hidden when the Epic has NO artifacts or is open read-only - see
@@ -2756,13 +2810,13 @@ function SidebarSelectedChatArchiveButton(props: {
   const label =
     props.selectedCount > 0
       ? `Archive ${props.selectedCount} selected ${panelRowNoun("chats", props.selectedCount)}`
-      : "Archive selected agents";
+      : "Archive selected workers";
   return (
     <TooltipWrapper
       label={
         props.action.selectedHasActiveAgent
-          ? "Wait for selected agents to finish"
-          : "Archive selected agents"
+          ? "Wait for selected workers to finish"
+          : "Archive selected workers"
       }
       side="top"
       sideOffset={undefined}

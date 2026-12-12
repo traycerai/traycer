@@ -458,3 +458,15 @@ test.describe("the phone strip's open tabs", () => {
     expect((await faded(detailText)).overflow).toBe("clip");
   });
 });
+
+test("an empty Factories group on the desktop list is its card, with the link that explains, and no ? in its heading", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("side-tab-strip")}?edge=left`);
+  await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
+  await nextFrames(page, 4);
+  await expect(page.getByText("No factories yet.")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "What is a factory?" }),
+  ).toHaveCount(1);
+});

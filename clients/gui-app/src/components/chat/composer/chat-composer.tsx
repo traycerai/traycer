@@ -1569,6 +1569,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
               <ComposerAttachmentDropZone
                 viewTabId={viewTabId}
                 hostId={tabHostId}
+                chatId={taskId}
                 editorRef={editorRef}
               >
                 <ComposerShell

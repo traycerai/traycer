@@ -13,6 +13,7 @@ import type {
   SearchArtifactHit,
   SearchArtifactsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { ArtifactTreeSurfaceContext } from "@/components/epic-canvas/sidebar/artifact-tree-surface";
 import type { UseEpicSearchArtifactsArgs } from "@/hooks/epic/use-epic-search-artifacts-query";
 
 interface QueryResultStub {
@@ -553,6 +554,55 @@ describe("ArtifactSearchBox", () => {
       openTileIntent("tab-1", { id: "a1", type: "ticket" }, "single"),
       "user",
     );
+  });
+
+  it("hands a mounting surface the tap of a live hit, after opening it", () => {
+    harness.epicNodeRef = { id: "a1", type: "ticket" };
+    harness.result = successResult(
+      ready([hit({ artifactId: "a1", title: "Live" })], false),
+    );
+    const onRowActivated = vi.fn();
+    render(
+      <ArtifactTreeSurfaceContext.Provider
+        value={{ onRowActivated, revealRowControls: true }}
+      >
+        <BoxHarness
+          tabId={DEFAULT_TAB_ID}
+          searchQuery="auth"
+          debouncedQuery="auth"
+          epicId="epic-1"
+        />
+      </ArtifactTreeSurfaceContext.Provider>,
+    );
+
+    fireEvent.click(screen.getByTestId("epic-artifact-search-result-a1"));
+
+    expect(harness.openMock).toHaveBeenCalledOnce();
+    expect(onRowActivated).toHaveBeenCalledOnce();
+  });
+
+  it("leaves a mounting surface alone for a stale hit, which opens nothing", () => {
+    harness.epicNodeRef = null;
+    harness.result = successResult(
+      ready([hit({ artifactId: "a1", title: "Deleted" })], false),
+    );
+    const onRowActivated = vi.fn();
+    render(
+      <ArtifactTreeSurfaceContext.Provider
+        value={{ onRowActivated, revealRowControls: true }}
+      >
+        <BoxHarness
+          tabId={DEFAULT_TAB_ID}
+          searchQuery="auth"
+          debouncedQuery="auth"
+          epicId="epic-1"
+        />
+      </ArtifactTreeSurfaceContext.Provider>,
+    );
+
+    fireEvent.click(screen.getByTestId("epic-artifact-search-result-a1"));
+
+    expect(onRowActivated).not.toHaveBeenCalled();
   });
 
   it("distinguishes mirror-unavailable from a zero-match result", () => {

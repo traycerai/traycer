@@ -285,7 +285,7 @@ test("Enter and Space on a working bot's state link open its agents, and never d
     .locator(
       `[data-testid="task-panel-bot-row"][data-chat-id="${WORKING_BOT_ID}"]`,
     )
-    .getByRole("button", { name: /show these agents$/ });
+    .getByRole("button", { name: /show these workers$/ });
   const agentsOpen = (): Promise<boolean> =>
     page.evaluate(
       (id) => window.__panelDragProbe?.agentsOpenFor(id) ?? false,

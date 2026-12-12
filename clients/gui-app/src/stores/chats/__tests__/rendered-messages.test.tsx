@@ -3912,6 +3912,7 @@ describe("useRenderedMessages", () => {
           timestamp: 3000,
           restore: { content: CONTENT, browserAnnotations: [] },
           restoreWorktreeIntent: null,
+          hostAcknowledged: false,
         },
       ],
       activeTurn,
@@ -4410,6 +4411,7 @@ function withdrawnPendingMessage(
     timestamp,
     restore: { content: CONTENT, browserAnnotations: [] },
     restoreWorktreeIntent: null,
+    hostAcknowledged: false,
   };
 }
 
@@ -4990,6 +4992,7 @@ describe("useRenderedMessages setup card integration", () => {
           timestamp: 1010,
           restore: { content: CONTENT, browserAnnotations: [] },
           restoreWorktreeIntent: null,
+          hostAcknowledged: false,
         },
       ],
     });
@@ -5018,6 +5021,7 @@ describe("useRenderedMessages setup card integration", () => {
           timestamp: 3000,
           restore: { content: CONTENT, browserAnnotations: [] },
           restoreWorktreeIntent: null,
+          hostAcknowledged: false,
         },
       ],
     });
@@ -5045,6 +5049,7 @@ describe("useRenderedMessages setup card integration", () => {
           timestamp: 1010,
           restore: { content: CONTENT, browserAnnotations: [] },
           restoreWorktreeIntent: null,
+          hostAcknowledged: false,
         },
       ],
       queuedPromptMessageIds: new Set(["echo-msg"]),

@@ -51,7 +51,10 @@ export function NeedsYouItem(props: {
     >
       <span className="mt-0.5 flex shrink-0">
         <NotificationChatMark
-          chat={notificationChatOf(item.row.payload)}
+          chat={notificationChatOf(
+            item.row.payload,
+            item.row.chatSender ?? null,
+          )}
           className="size-4"
           badge={
             <NotificationMarkBadge>

@@ -502,7 +502,7 @@ describe("a chat whose stated kind is agent", () => {
   afterEach(cleanup);
 
   const AGENT_NOTICE =
-    "Agents take their work from their bot. Message the bot instead.";
+    "Workers take their work from their bot. Message the bot instead.";
 
   function agentProps(isViewer: boolean): ChatLowerInteractionSurfacesProps {
     const base = dockWorthyProps(null);

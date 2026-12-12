@@ -61,6 +61,7 @@ const SCOPE: CourierChatScope = {
   hostId: HOST,
   botChatId: BOT,
   botName: "Deploy bot",
+  botTitle: "Deploy bot",
   canCreateThread: false,
 };
 
@@ -195,7 +196,8 @@ describe("on a phone", () => {
     mobile.phone = true;
     renderIn(
       <CourierBubbleLine
-        side="person"
+        place="below"
+        align="end"
         actions={
           <CourierBubbleActions
             scope={SCOPE}
@@ -234,9 +236,9 @@ describe("on a phone", () => {
       screen
         .getByRole("button", { name: "Copy text" })
         .getAttribute("data-size"),
-    ).toBe("icon-xs");
+    ).toBe("icon-2xs");
     expect(
       screen.getByRole("button", { name: "Reply" }).getAttribute("data-size"),
-    ).toBe("icon-xs");
+    ).toBe("icon-2xs");
   });
 });

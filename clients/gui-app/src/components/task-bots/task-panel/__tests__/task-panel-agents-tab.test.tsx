@@ -1,5 +1,5 @@
 /**
- * The task panel's Agents tab, in the real panel over a real open-epic
+ * The task panel's Workers tab, in the real panel over a real open-epic
  * session: the tab sits right after Bots, lists each bot's agents under the
  * bot's heading with their count, says each agent's state as a bot's row says
  * it, marks a read-only or set-aside agent as the Bots tab does, offers no way
@@ -62,9 +62,20 @@ import {
   useTaskPanelStore,
 } from "@/stores/task-bots/task-panel-store";
 import { TaskPanel } from "../task-panel";
+import { TaskPanelAgentsTab } from "../task-panel-agents-tab";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  TeammateTaskBotsContext,
+  useTeammateTaskBots,
+} from "../use-teammate-task-bots";
+import { TaskChatIndicatorScope } from "../task-chat-indicator-scope";
+import {
+  TaskPanelCanvasScreenProvider,
+  useOpenTaskBots,
+  useOpenTaskChatRows,
+} from "../use-task-bots";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
-import { revealChatInTaskPanel } from "../task-panel-reveal";
 
 /** Each host's answer to the indicator query, by host id. */
 const answers = vi.hoisted(() => ({
@@ -361,11 +372,34 @@ function guideCount(holder: HTMLElement): number {
   return within(holder).queryAllByTestId("task-panel-agent-guide").length;
 }
 
+/**
+ * The flat Agents tab on its own, with what the panel hands it. The panel's
+ * Agents view now draws the desktop's tree, so the flat tab is no longer
+ * mounted by it.
+ */
+function FlatAgentsTab(): ReactNode {
+  const handle = useOpenEpicHandle();
+  const bots = useOpenTaskBots(EPIC_ID);
+  const teammateBots = useTeammateTaskBots(EPIC_ID);
+  const chats = useOpenTaskChatRows();
+  return (
+    <TaskChatIndicatorScope epicId={EPIC_ID} chats={chats}>
+      <TaskPanelCanvasScreenProvider>
+        <TeammateTaskBotsContext value={teammateBots}>
+          <TaskPanelAgentsTab
+            epicId={EPIC_ID}
+            tabId={tabId}
+            sessionHostId={handle.hostId}
+            bots={bots}
+          />
+        </TeammateTaskBotsContext>
+      </TaskPanelCanvasScreenProvider>
+    </TaskChatIndicatorScope>
+  );
+}
+
 function showAgentsTab(): void {
-  render(<TaskPanel epicId={EPIC_ID} tabId={tabId} />, { wrapper: Providers });
-  act(() => {
-    useTaskPanelStore.getState().showView(tabId, "agents");
-  });
+  render(<FlatAgentsTab />, { wrapper: Providers });
 }
 
 function setResult(result: Partial<ChatMigrationResult>): void {
@@ -435,7 +469,7 @@ afterEach(() => {
 });
 
 describe("the panel's tabs", () => {
-  it("lists Agents right after Bots", () => {
+  it("lists Workers right after Bots", () => {
     warm(twoBotsOneWithAgents());
     render(<TaskPanel epicId={EPIC_ID} tabId={tabId} />, {
       wrapper: Providers,
@@ -444,30 +478,41 @@ describe("the panel's tabs", () => {
     const labels = screen
       .getAllByRole("tab")
       .map((tab) => tab.getAttribute("aria-label"));
-    expect(labels.slice(0, 3)).toEqual(["Bots", "Agents", "Artifacts"]);
+    expect(labels.slice(0, 3)).toEqual(["Bots", "Workers", "Artifacts"]);
     expect(TASK_PANEL_TABS.slice(0, 2)).toEqual(["bots", "agents"]);
     expect(screen.getByTestId("task-panel-tab-agents")).not.toBeNull();
   });
 
-  it("shows the Agents body when its tab is pressed, and the Bots body again when Bots is", () => {
+  it("selects the Workers tab when it is pressed, and the Bots tab again when Bots is", () => {
     warm(twoBotsOneWithAgents());
-    render(<TaskPanel epicId={EPIC_ID} tabId={tabId} />, {
-      wrapper: Providers,
-    });
-    expect(screen.queryByTestId("task-panel-agents")).toBeNull();
+    render(
+      <SnapshotLoadingProvider
+        value={{ snapshotLoaded: true, snapshotFetchError: null }}
+      >
+        <TaskPanel epicId={EPIC_ID} tabId={tabId} />
+      </SnapshotLoadingProvider>,
+      { wrapper: Providers },
+    );
+    expect(
+      screen.getByTestId("task-panel-tab-bots").getAttribute("aria-selected"),
+    ).toBe("true");
 
     fireEvent.mouseDown(screen.getByTestId("task-panel-tab-agents"), {
       button: 0,
     });
 
-    expect(screen.getByTestId("task-panel-agents")).not.toBeNull();
+    expect(
+      screen.getByTestId("task-panel-tab-agents").getAttribute("aria-selected"),
+    ).toBe("true");
     expect(screen.queryAllByTestId("task-panel-bot-row")).toHaveLength(0);
 
     fireEvent.mouseDown(screen.getByTestId("task-panel-tab-bots"), {
       button: 0,
     });
 
-    expect(screen.queryByTestId("task-panel-agents")).toBeNull();
+    expect(
+      screen.getByTestId("task-panel-tab-bots").getAttribute("aria-selected"),
+    ).toBe("true");
     expect(screen.getAllByTestId("task-panel-bot-row").length).toBeGreaterThan(
       0,
     );
@@ -505,7 +550,7 @@ describe("the panel's tab icons and the shown view's name", () => {
     ["the phone's drawer", true],
     ["the desktop column", false],
   ])(
-    "draws Agents and Threads with different icons in %s",
+    "draws Workers and Threads with different icons in %s",
     (_where, drawer) => {
       renderPanel(drawer);
 
@@ -542,7 +587,7 @@ describe("the panel's tab icons and the shown view's name", () => {
   });
 });
 
-describe("the Agents tab's list", () => {
+describe("the Workers tab's list", () => {
   it("shows each bot's agents under the bot's heading with their count, indented by depth, and skips a bot with none", () => {
     warm(twoBotsOneWithAgents());
     showAgentsTab();
@@ -561,7 +606,7 @@ describe("the Agents tab's list", () => {
     expect(guideCount(marked("agent-two"))).toBe(0);
   });
 
-  it("says No agents yet, and what makes them, when the task has none", () => {
+  it("says No workers yet, and what makes them, when the task has none", () => {
     warm([
       chatOf("bot-alpha", { title: "Alpha bot", chatKind: "bot" }),
       chatOf("bot-beta", { title: "Beta bot", chatKind: "bot" }),
@@ -571,7 +616,7 @@ describe("the Agents tab's list", () => {
     const body = screen.getByTestId("task-panel-agents");
     expect(rowIds()).toEqual([]);
     expect(body.textContent).toBe(
-      "No agents yet. Bots start agents when they need help.",
+      "No workers yet. Bots start workers when they need help.",
     );
   });
 
@@ -768,7 +813,7 @@ describe("the agents only the cloud lists, and the ones under no listed bot", ()
     parentChatId: "not-held",
   });
 
-  it("lists the person's bots' groups first, then a teammate's bot's, then one last group Agents, each with its count", () => {
+  it("lists the person's bots' groups first, then a teammate's bot's, then one last group Workers, each with its count", () => {
     warmWithOutsideAgents();
     setCloudRows([THEIR_AGENT, THEIR_BOT, MY_CLOUD_AGENT, LOOSE_AGENT]);
     showAgentsTab();
@@ -776,7 +821,7 @@ describe("the agents only the cloud lists, and the ones under no listed bot", ()
     expect(groupHeadings()).toEqual([
       ["Alpha bot", "2"],
       ["Title of their-bot", "1"],
-      ["Agents", "2"],
+      ["Workers", "2"],
     ]);
     expect(
       screen
@@ -805,7 +850,7 @@ describe("the agents only the cloud lists, and the ones under no listed bot", ()
     warm(twoBotsOneWithAgents());
     setCloudRows([]);
     showAgentsTab();
-    expect(groupHeadings().map(([label]) => label)).not.toContain("Agents");
+    expect(groupHeadings().map(([label]) => label)).not.toContain("Workers");
   });
 
   it("marks a teammate's agent with the Bots tab's words for a teammate's bot, and the person's own cloud agent with none", () => {
@@ -877,7 +922,7 @@ describe("the agents only the cloud lists, and the ones under no listed bot", ()
     expect(screen.queryAllByTestId("task-panel-cloud-agent-row")).toEqual([]);
     expect(groupHeadings()).toEqual([
       ["Alpha bot", "1"],
-      ["Agents", "1"],
+      ["Workers", "1"],
     ]);
   });
 
@@ -909,44 +954,6 @@ describe("the agents only the cloud lists, and the ones under no listed bot", ()
         (id) => canvas.tilesByInstanceId[id]?.name,
       ),
     ).toEqual(["Title of their-agent"]);
-  });
-});
-
-// TaskPanel is the phone drawer's panel, so the reveal that reaches it is the
-// phone's: it shows the Agents view. The desktop column's routing is pinned in
-// `task-panel-reveal-agent.test.ts`.
-describe("Reveal in sidebar on an agent's tile", () => {
-  beforeEach(() => {
-    viewport.mobile = true;
-  });
-
-  afterEach(() => {
-    viewport.mobile = false;
-  });
-
-  it("shows the Agents tab and has the row of that agent served, which carries its chat id as its node id", () => {
-    warm(twoBotsOneWithAgents());
-    showAgentsTab();
-    act(() => {
-      useTaskPanelStore.getState().showView(tabId, "bots");
-    });
-    expect(screen.queryByTestId("task-panel-agents")).toBeNull();
-    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
-    if (handle === null) throw new Error("not warm");
-
-    act(() => {
-      revealChatInTaskPanel(handle, tabId, "agent-two");
-    });
-
-    expect(screen.getByTestId("task-panel-agents")).not.toBeNull();
-    expect(
-      screen
-        .getByTestId("task-panel-agents")
-        .querySelector('[data-sidebar-node-id="agent-two"]'),
-    ).not.toBeNull();
-    expect(
-      useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId],
-    ).toBeUndefined();
   });
 });
 
@@ -997,7 +1004,7 @@ function headingOf(label: string): HTMLElement {
   return heading;
 }
 
-describe("narrowing the Agents tab", () => {
+describe("narrowing the Workers tab", () => {
   it("lists every bot's count in the picker, and a picked bot narrows the list to its group", () => {
     warmTwoBotsWithAWorkingAgent();
     showAgentsTab();
@@ -1079,7 +1086,7 @@ describe("narrowing the Agents tab", () => {
     ).toEqual(["All bots· 4", "Alpha bot· 3", "Beta bot· 1"]);
   });
 
-  it("says No agents are working when none works, with the filter still there to turn it off", () => {
+  it("says No workers are working when none works, with the filter still there to turn it off", () => {
     warm(twoBotsOneWithAgents());
     showAgentsTab();
 
@@ -1087,13 +1094,13 @@ describe("narrowing the Agents tab", () => {
 
     const body = screen.getByTestId("task-panel-agents");
     expect(rowIds()).toEqual([]);
-    expect(within(body).getByText("No agents are working.")).not.toBeNull();
+    expect(within(body).getByText("No workers are working.")).not.toBeNull();
     expect(screen.queryAllByTestId("task-panel-agents-group-heading")).toEqual(
       [],
     );
     pressWorking();
     expect(rowIds()).toHaveLength(3);
-    expect(within(body).queryByText("No agents are working.")).toBeNull();
+    expect(within(body).queryByText("No workers are working.")).toBeNull();
   });
 
   it("folds a group on a press of its heading and unfolds it on the next, keeping the count", () => {

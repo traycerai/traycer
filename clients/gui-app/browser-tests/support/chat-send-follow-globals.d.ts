@@ -38,6 +38,7 @@ interface ChatFollowDriver {
   readonly park: (text: string) => void;
   readonly host: {
     readonly accept: (messageId: string) => void;
+    readonly acceptNow: (messageId: string) => void;
     readonly turnStarted: (messageId: string) => void;
     readonly queueAdded: (messageId: string) => void;
     readonly agentQueueAdded: (messageId: string) => void;

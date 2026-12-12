@@ -362,7 +362,7 @@ function SampleAgentsBody(): ReactNode {
   // monitor's Metrics drive these exactly as they drive the user's.
   const resourceMetrics = useNavigatorResourceMetrics();
   return (
-    <SamplePanelList label="Sample agents">
+    <SamplePanelList label="Sample workers">
       {SAMPLE_SIDEBAR_AGENTS.map((agent) => (
         <SampleTreeItem key={agent.id} nodeId={agent.id} panelId="chats">
           <div
@@ -443,6 +443,7 @@ function SampleArtifactsBody(): ReactNode {
               hasChildren={false}
               expanded={false}
               onToggle={sampleNoop}
+              fingerChevron={false}
               selection={null}
               Icon={EPIC_NODE_ICONS.spec}
               artifactIconColorMode={artifactIconColorMode}

@@ -58,7 +58,7 @@ test("expanded: the rail row, the task's header, and a Close that collapses", as
   // A stack shows as its top member's icon, named for all its members.
   for (const name of [
     /^Bots/,
-    /^Agents$/,
+    /^Workers$/,
     /^Threads$/,
     /^Skills$/,
     /^Terminals/,
@@ -308,11 +308,11 @@ test("Artifacts: a nested artifact sits inside its parent's group, one level dow
   expect(childBox.x).toBeGreaterThan(planBox.x);
 });
 
-test("Agents: a child agent is a level-2 row under its parent", async ({
+test("Workers: a child worker is a level-2 row under its parent", async ({
   page,
 }) => {
   await openColumn(page);
-  // Agents is the panel a task opens on, and its icon is the one that is lit:
+  // Workers is the panel a task opens on, and its icon is the one that is lit:
   // pressing a lit icon would collapse the column.
   await expect(panel(page)).toHaveAttribute("data-left-panel-id", "chats");
 
@@ -329,6 +329,48 @@ test("Agents: a child agent is a level-2 row under its parent", async ({
   if (parentBox === null || childBox === null) throw new Error("no layout");
   expect(childBox.y).toBeGreaterThan(parentBox.y);
 });
+
+test("the Workers header's menus open to the right of their buttons", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await expect(panel(page)).toHaveAttribute("data-left-panel-id", "chats");
+
+  await expectHeaderMenusBeside(page, [
+    "More worker actions",
+    "Filter workers",
+  ]);
+});
+
+test("the Artifacts header's menus open to the right of their buttons", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.getByTestId("epic-rail-bots").click();
+
+  await expectHeaderMenusBeside(page, [
+    "More artifact actions",
+    "Filter artifacts",
+    "Add artifact",
+  ]);
+});
+
+/** Each named header button opens a menu to the right of the button, as in a left column. */
+async function expectHeaderMenusBeside(
+  page: Page,
+  names: ReadonlyArray<string>,
+): Promise<void> {
+  for (const name of names) {
+    const button = page.getByRole("button", { name, exact: true });
+    const trigger = await button.boundingBox();
+    await button.click();
+    const menu = await page.getByRole("menu").boundingBox();
+    if (trigger === null || menu === null) throw new Error(`${name}: no box`);
+    expect(menu.x).toBeGreaterThanOrEqual(trigger.x + trigger.width - 1);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  }
+}
 
 test("a terminal row's actions wait for hover", async ({ page }) => {
   await openColumn(page);

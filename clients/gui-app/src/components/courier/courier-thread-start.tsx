@@ -60,7 +60,7 @@ export function CourierThreadStart(props: {
           New thread with {facts.botName}
         </b>
         <p className="m-0 max-w-100 text-ui-sm text-muted-foreground">
-          The same bot, with what it has learned. It starts without the messages
+          The same bot, in a side conversation. It starts without the messages
           from your other threads.
         </p>
       </div>

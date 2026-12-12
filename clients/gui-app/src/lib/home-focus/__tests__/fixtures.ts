@@ -76,7 +76,13 @@ export function makeBrowserSessionPayload(
   sessionId: string,
   tabId: string,
 ): BrowserSessionNotificationPayload {
-  return { kind: "browserSession", epicId, sessionId, tabId };
+  return {
+    kind: "browserSession",
+    epicId,
+    sessionId,
+    tabId,
+    requestingChatId: undefined,
+  };
 }
 
 export function makeEpicAgentActivity(

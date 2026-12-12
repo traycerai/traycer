@@ -130,7 +130,7 @@ export function ArchiveBotDialog(props: {
         const agentFailures = await archiveStep(agents);
         if (agentFailures > 0) {
           return failed(
-            `Couldn't archive ${String(agentFailures)} of its agents.`,
+            `Couldn't archive ${String(agentFailures)} of its workers.`,
             botName,
           );
         }
@@ -232,7 +232,7 @@ function GroupCounts(props: {
     <ul className="flex list-disc flex-col gap-1 pl-5 text-foreground">
       {props.threads > 0 ? <li>{countOf(props.threads, "thread")}</li> : null}
       {props.agents > 0 ? (
-        <li>{`${countOf(props.agents, "agent")} it started`}</li>
+        <li>{`${countOf(props.agents, "worker")} it started`}</li>
       ) : null}
     </ul>
   );
@@ -244,7 +244,7 @@ function AlsoArchived(props: {
 }): ReactNode {
   const parts = [
     ...(props.threads > 0 ? [countOf(props.threads, "thread")] : []),
-    ...(props.agents > 0 ? [countOf(props.agents, "more agent")] : []),
+    ...(props.agents > 0 ? [countOf(props.agents, "more worker")] : []),
   ];
   if (parts.length === 0) return null;
   return <p>{`Also archived with it: ${parts.join(", ")}.`}</p>;
@@ -259,11 +259,11 @@ function groupSentence(
   if (n === 0) {
     return members > 0
       ? "Everything that belongs to it is archived with it:"
-      : "It has no threads or agents.";
+      : "It has no threads or workers.";
   }
   const verb = n === 1 ? "is" : "are";
   const subject = busy.every((entry) => entry.isAgent)
-    ? `${String(n)} of its agents ${verb}`
+    ? `${String(n)} of its workers ${verb}`
     : `${String(n)} ${verb}`;
   return `${subject} still working. Archiving stops ${n === 1 ? "it" : "them"}.`;
 }

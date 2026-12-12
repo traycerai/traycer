@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 /**
  * A stack on the rail, drawn as ONE view group (G3, L-181), the way VS Code
  * draws a view container: the icon of the stack's top panel stands for every
- * member, its name lists them ("Agents · Artifacts · Terminals"), and clicking
+ * member, its name lists them ("Workers · Artifacts · Terminals"), and clicking
  * it opens the body they share. Which icon shows is the user's choice of
  * order: the panel on top of the stack is the one the rail draws.
  *

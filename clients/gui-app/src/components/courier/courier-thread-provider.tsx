@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, type ReactNode } from "react";
 import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
 import {
   CourierChatIdContext,
@@ -14,6 +14,13 @@ import { useCourierUnseenOnShow } from "@/components/courier/use-courier-chat";
 import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import { useOwnerPrItems } from "@/hooks/pr/use-owner-pr-references";
 import { useSampledNow } from "@/lib/relative-time";
+import { chatRow } from "@/components/task-bots/chat-rows";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  useCourierGroupChat,
+  useCourierGroupChatStore,
+} from "@/stores/courier/courier-group-chat-store";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
 import { useChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
@@ -83,6 +90,13 @@ export function CourierThreadProvider(props: {
     [sourceRows, rows, pullRequests, isOldMessage],
   );
   const greetedAt = useChatGreeting(chatId)?.at ?? null;
+  const shownGroup = useCourierGroupChat(chatId);
+  const viewerUserId = useAuthStore((s) => s.profile?.userId ?? null);
+  // Read where a task is open; a conversation drawn outside one names no owner.
+  const ownerUserId = useMaybeEpicStore(
+    (s) => chatRow(s.chats.byId, chatId)?.userId ?? null,
+    null,
+  );
   const marks = useMemo(
     () =>
       courierThreadMarks(rows, {
@@ -90,9 +104,25 @@ export function CourierThreadProvider(props: {
         unseen,
         endCards: new Set(placement.byMessageId.keys()),
         greetedAt,
+        group: shownGroup,
+        viewerUserId,
+        ownerUserId,
       }),
-    [rows, today, unseen, placement, greetedAt],
+    [
+      rows,
+      today,
+      unseen,
+      placement,
+      greetedAt,
+      shownGroup,
+      viewerUserId,
+      ownerUserId,
+    ],
   );
+  const markGroup = useCourierGroupChatStore((s) => s.markGroup);
+  useEffect(() => {
+    if (marks.group) markGroup(chatId);
+  }, [chatId, markGroup, marks.group]);
   const cards = useMemo<CourierPullRequestCards>(
     () => ({ ...placement, open }),
     [placement, open],

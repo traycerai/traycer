@@ -1,0 +1,395 @@
+import { act, renderHook } from "@testing-library/react";
+import { useStore } from "zustand";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type {
+  ChatActiveTurn,
+  ChatQueuedPromptItem,
+  ChatRunSettings,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
+import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import {
+  queuedPromptMessageIds,
+  splitWaitingPersonSends,
+} from "@/components/chat/chat-queue-utils";
+import {
+  createChatSessionStore,
+  projectQueueWithPendingCancellations,
+  unansweredActionIds,
+  type ChatSessionState,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
+import { queueWithDrainingPrompts } from "@/stores/chats/chat-send-state";
+import {
+  composerTurnStatus,
+  resolvedTurnStatus,
+} from "@/stores/chats/chat-run-activity";
+import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { useRenderedMessages } from "@/stores/chats/rendered-messages";
+import type { ChatMessage } from "@/stores/composer/chat-store";
+
+/**
+ * A person's send into a bot's chat, end to end: the real session store fed
+ * the host's frames, and the rows the tile would draw for the bot's
+ * conversation (`useRenderedMessages` over the store's own state, the queue
+ * split as the tile splits it). Nothing here decides what a row reads; the
+ * harness plays the host and reads.
+ */
+
+export const EPIC_ID = "epic-waiting";
+export const CHAT_ID = "chat-waiting";
+export const OWNER_ID = "owner-waiting";
+export const HOST_ID = "host-waiting";
+
+const SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "claude",
+  model: "claude-sonnet-4-5",
+  permissionMode: "supervised",
+  reasoningEffort: null,
+  serviceTier: null,
+  agentMode: "regular",
+  profileId: null,
+};
+
+export function plainContent(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function runningTurn(): ChatActiveTurn {
+  return {
+    agentMode: "regular",
+    sameTurnSteeringSupported: false,
+    turnId: "turn-earlier",
+    status: "running",
+    harnessId: "claude",
+    model: "claude-sonnet-4-5",
+    profileId: null,
+    userMessageId: "message-earlier",
+    startedAt: 100,
+    updatedAt: 100,
+    reasoningEffort: null,
+    serviceTier: null,
+  };
+}
+
+function chatRecord(): Chat {
+  return {
+    id: CHAT_ID,
+    parentId: null,
+    userId: OWNER_ID,
+    hostId: HOST_ID,
+    title: "Chat",
+    createdAt: 1,
+    updatedAt: 1,
+    isTitleEditedByUser: false,
+    settings: null,
+    activeSessionChain: null,
+    claudePendingWakes: [],
+    messages: [
+      {
+        role: "user",
+        messageId: "message-earlier",
+        sender: { type: "user", userId: OWNER_ID },
+        message: {
+          kind: "user",
+          content: plainContent("An earlier prompt"),
+          browserAnnotations: [],
+        },
+        timestamp: 50,
+        sessionAnchor: null,
+      },
+    ],
+    events: [],
+    archivedAt: null,
+    pinnedUserProviderHandle: null,
+    lastDeliveredRolesDigest: null,
+  };
+}
+
+export interface SentMessage {
+  readonly messageId: string;
+  readonly clientActionId: string;
+}
+
+export interface WaitingSendHarness {
+  readonly store: ChatSessionStoreHandle["store"];
+  /** The chat is open, with a turn running or idle. */
+  open: (running: boolean) => void;
+  /** The opening message, sent with the ids the handoff minted. */
+  sendSeeded: (text: string, ids: SentMessage) => void;
+  /** The person sends `text`, as the composer does. */
+  send: (text: string) => SentMessage;
+  /** The host's answer to the send's action. */
+  ack: (clientActionId: string, status: "accepted" | "rejected") => void;
+  /** The host lists the message as waiting in its queue, at `createdAt`. */
+  queueAdd: (messageId: string, createdAt: number) => void;
+  /** The host's queue lets go of the message. */
+  queueRemove: (messageId: string) => void;
+  /** The host stores the message, at `timestamp`. */
+  accept: (messageId: string, timestamp: number) => void;
+  /** The rows the bot's conversation draws now. */
+  rows: () => ReadonlyArray<ChatMessage>;
+  /** The row for `messageId`: its status label, or `undefined` without one. */
+  statusOf: (messageId: string) => string | null | undefined;
+  readonly state: () => ChatSessionState;
+}
+
+export function createWaitingSendHarness(): WaitingSendHarness {
+  let callbacks: ChatStreamCallbacks | null = null;
+  const texts = new Map<string, string>();
+  let queued: ChatQueuedPromptItem[] = [];
+  const handle = createChatSessionStore({
+    environment: CHAT_STORE_TEST_ENVIRONMENT,
+    hostId: HOST_ID,
+    epicId: EPIC_ID,
+    chatId: CHAT_ID,
+    userId: OWNER_ID,
+    onAuthError: null,
+    onProviderAuthError: null,
+    wakeTransport: null,
+    streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+    streamClientFactory: (_epicId, _chatId, next) => {
+      callbacks = next;
+      return {
+        sendAction: () => undefined,
+        sameTurnSteeringProtocolSupported: () => true,
+        draftBlobBridgeSupported: () => false,
+        requestTranscriptRange: () => undefined,
+        requestResnapshot: () => undefined,
+        close: () => undefined,
+      };
+    },
+  });
+  const live = (): ChatStreamCallbacks => {
+    if (callbacks === null) throw new Error("the store has no stream yet");
+    return callbacks;
+  };
+
+  const view = renderHook(() => {
+    const state = useStore(handle.store);
+    const turnStatus = composerTurnStatus(state.runStatus);
+    const workingRowStatus = resolvedTurnStatus(
+      { ...state, queueTurnContinuity: false },
+      turnStatus,
+    );
+    // As the tile does in a bot's chat: the person's waiting messages are sent
+    // messages in the transcript, not queue rows.
+    const queueSplit = splitWaitingPersonSends(
+      projectQueueWithPendingCancellations(
+        queueWithDrainingPrompts(state),
+        state.pendingActions,
+        state.acceptedActions,
+      ),
+      true,
+    );
+    return useRenderedMessages(
+      {
+        messages: state.messages,
+        events: state.events,
+        rowContext: state.transcriptRowContext,
+        setupCardWindows: state.transcriptDerived?.setupCardWindows ?? [],
+        pendingUserMessages: state.pendingUserMessages,
+        pendingTurn: state.pendingTurn,
+        turnObservedAt: state.turnObservedAt,
+        queuedPromptMessageIds: queuedPromptMessageIds(state.queue.items),
+        unansweredSendIds: unansweredActionIds(
+          state.pendingActions,
+          state.hashOnlyRecoveries,
+        ),
+        waitingPersonSends: queueSplit.waiting,
+        withdrawnMessageId: null,
+        liveAssistantMessage: state.liveAssistantMessage,
+        activeTurn: state.activeTurn,
+        pendingApprovals: state.pendingApprovals,
+        pendingFileEditApprovals: state.pendingFileEditApprovals,
+        pendingInterviews: state.pendingInterviews,
+        runStatus: workingRowStatus ?? "idle",
+        chatWorking: state.runStatus !== "idle",
+        epicId: EPIC_ID,
+        ownerId: CHAT_ID,
+        ownerKind: "chat",
+        viewTabId: "view-tab",
+      },
+      {
+        resolveUserSenderLabel: () => "You",
+        resolveUserSenderAvatarUrl: () => null,
+        resolveAgentSenderDisplay: () => ({
+          senderLabel: "Claude",
+          providerLabel: "Claude Code",
+          modelLabel: null,
+        }),
+        resolveAgentReasoningLabel: () => null,
+        resolveAgentServiceTierLabel: () => null,
+        contentBlocksPreview: () => "",
+      },
+    );
+  });
+
+  const emitQueue = (): void => {
+    act(() => {
+      live().onQueueChanged({
+        kind: "queueChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        queue: {
+          status: queued.length > 0 ? "running" : "idle",
+          items: queued,
+        },
+      });
+    });
+  };
+
+  const rows = (): ReadonlyArray<ChatMessage> => view.result.current;
+
+  return {
+    store: handle.store,
+    state: () => handle.store.getState(),
+    open: (running) => {
+      act(() => {
+        const cb = live();
+        cb.onConnectionStatus("open", null, null, null);
+        cb.onSnapshot({
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          snapshot: {
+            chat: chatRecord(),
+            access: { role: "owner", ownerUserId: OWNER_ID, canAct: true },
+            queue: { status: "idle", items: [] },
+            runStatus: running ? "running" : "idle",
+            turnInProgress: running,
+            sendWouldQueue: running,
+            activeTurn: running ? runningTurn() : null,
+            pendingApprovals: [],
+            pendingInterviews: [],
+            pendingRequests: [],
+            worktreeBinding: null,
+            missingWorktreePaths: [],
+            pendingFileEditApprovals: [],
+            accumulatedFileChanges: [],
+            managedCommands: [],
+            heldUpdates: [],
+            portForwards: [],
+          },
+        });
+      });
+    },
+    send: (text) => {
+      const sent: { result: SentMessage | null } = { result: null };
+      act(() => {
+        const action = handle.store.getState().sendMessage({
+          content: plainContent(text),
+          sender: { type: "user", userId: OWNER_ID },
+          settings: SETTINGS,
+          attachments: [],
+          deliveryPolicy: "auto",
+          restore: { content: plainContent(text), browserAnnotations: [] },
+        });
+        if (action !== null) {
+          sent.result = {
+            messageId: action.messageId,
+            clientActionId: action.clientActionId,
+          };
+        }
+      });
+      const done = sent.result;
+      if (done === null) throw new Error("the send was refused");
+      texts.set(done.messageId, text);
+      return done;
+    },
+    sendSeeded: (text, ids) => {
+      texts.set(ids.messageId, text);
+      act(() => {
+        const action = handle.store.getState().sendSeededUserMessage({
+          messageId: ids.messageId,
+          clientActionId: ids.clientActionId,
+          content: plainContent(text),
+          sender: { type: "user", userId: OWNER_ID },
+          settings: SETTINGS,
+          worktreeIntent: null,
+        });
+        if (action === null) throw new Error("the seeded send was refused");
+      });
+    },
+    ack: (clientActionId, status) => {
+      act(() => {
+        live().onActionAck({
+          kind: "actionAck",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          clientActionId,
+          action: "send",
+          status,
+          reason: status === "rejected" ? "refused" : null,
+          code: null,
+          backgroundStopTaskIds: [],
+          token: null,
+        });
+      });
+    },
+    queueAdd: (messageId, createdAt) => {
+      queued = [
+        ...queued,
+        {
+          kind: "prompt",
+          queueItemId: `queue-${messageId}`,
+          messageId,
+          message: {
+            kind: "user",
+            content: plainContent(texts.get(messageId) ?? ""),
+            browserAnnotations: [],
+          },
+          sender: { type: "user", userId: OWNER_ID },
+          settings: SETTINGS,
+          accountContext: { type: "PERSONAL" },
+          sentFromHostId: null,
+          delivery: "next_turn",
+          status: "pending",
+          targetTurnId: null,
+          steerRequest: null,
+          fallbackReason: null,
+          createdAt,
+          updatedAt: createdAt,
+        },
+      ];
+      emitQueue();
+    },
+    queueRemove: (messageId) => {
+      queued = queued.filter((item) => item.messageId !== messageId);
+      emitQueue();
+    },
+    accept: (messageId, timestamp) => {
+      act(() => {
+        live().onMessageAccepted({
+          kind: "messageAccepted",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ID,
+          message: {
+            role: "user",
+            messageId,
+            sender: { type: "user", userId: OWNER_ID },
+            message: {
+              kind: "user",
+              content: plainContent(texts.get(messageId) ?? ""),
+              browserAnnotations: [],
+            },
+            timestamp,
+            sessionAnchor: null,
+          },
+        });
+      });
+    },
+    rows,
+    statusOf: (messageId) =>
+      rows().find((row) => row.id === messageId)?.statusLabel,
+  };
+}

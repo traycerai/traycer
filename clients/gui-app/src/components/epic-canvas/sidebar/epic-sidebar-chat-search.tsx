@@ -77,10 +77,10 @@ export function ChatSearchHeaderInput(props: ChatSearchHeaderInputProps) {
       onKeyDown={handleInputKeyDown}
       ref={inputRef}
       combobox={null}
-      placeholder="Search agents…"
-      label="Search agents"
-      clearLabel="Clear agent search"
-      closeLabel="Close agent search"
+      placeholder="Search workers…"
+      label="Search workers"
+      clearLabel="Clear worker search"
+      closeLabel="Close worker search"
       testIdPrefix="epic-chat-search"
       className="h-7"
     />
@@ -101,6 +101,6 @@ export function ChatSearchHeaderInput(props: ChatSearchHeaderInputProps) {
 
 function chatSearchStatusMessage(query: string, resultCount: number): string {
   if (query.trim().length === 0) return "";
-  if (resultCount === 0) return "No agents match your search.";
-  return `${resultCount} agent ${resultCount === 1 ? "result" : "results"}.`;
+  if (resultCount === 0) return "No workers match your search.";
+  return `${resultCount} worker ${resultCount === 1 ? "result" : "results"}.`;
 }

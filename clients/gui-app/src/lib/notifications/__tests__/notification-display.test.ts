@@ -117,6 +117,7 @@ describe("notification display", () => {
         feed: { source: "host", id: "n-1" },
         chimeEventType: "done",
         originHostId: "origin-host-1",
+        sender: null,
       }),
       replaceKey: 'host:chat:["epic-1","chat-1"]',
       deliveryKey: JSON.stringify([JSON.stringify(["host:n-1", 10, null])]),
@@ -164,6 +165,7 @@ describe("notification display", () => {
           feed: { source: "app-local", id: entry.id },
           chimeEventType: "failure",
           originHostId: "host-b",
+          sender: null,
         }),
       }),
     );
@@ -389,6 +391,7 @@ describe("notification display", () => {
         feed: { source: "host", id: "n-1" },
         chimeEventType: "done",
         originHostId: "origin-host-1",
+        sender: null,
       }),
       replaceKey: "notification-batch",
       deliveryKey: JSON.stringify([
@@ -1225,6 +1228,7 @@ describe("forwarded foreground display gate", () => {
         feed: { source: "cloud", id: "entry-1" },
         chimeEventType: "done",
         originHostId: "origin-host-1",
+        sender: null,
       }),
       replaceKey: "host:chat:chat-1",
       deliveryKey,
@@ -1364,6 +1368,7 @@ describe("forwarded foreground display gate", () => {
         feed: { source: "host", id: "n-1" },
         chimeEventType: "done",
         originHostId: "origin-host-1",
+        sender: null,
       }),
     };
   }
@@ -1498,6 +1503,7 @@ describe("forwarded foreground display gate", () => {
           feed: { source: "app-local", id: "terminal.closed:t-1" },
           chimeEventType: "failure",
           originHostId: null,
+          sender: null,
         }),
         replaceKey: "terminal.closed:t-1",
         deliveryKey: null,

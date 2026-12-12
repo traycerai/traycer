@@ -29,6 +29,8 @@ import {
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
+import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   OlderComputerCloneAction,
   type NoticeChat,
@@ -276,7 +278,7 @@ export interface ChatLowerAccessState {
 
 /** What stands where an agent's message box would be. */
 export const AGENT_CHAT_NOTICE =
-  "Agents take their work from their bot. Message the bot instead.";
+  "Workers take their work from their bot. Message the bot instead.";
 
 /**
  * Why the composer's send is blocked, for the send button's tooltip. `canAct`
@@ -692,18 +694,19 @@ export const ChatLowerInteractionSurfaces = memo(
     const keyboardFocusLayout = useKeyboardFocusLayoutWithin(lowerSurfaces);
     const focusLayout = useComposerRestsOnOneRow(keyboardFocusLayout);
     const dockShown = dockDrawn(props.subagentView, keyboardFocusLayout);
+    const courierWorkers = useCourierWorkers(activeAgents);
     const courierWorkingLine = useCourierWorkingLine({
       epicId: props.epicId,
       snapshotLoaded: props.runtime.snapshotLoaded,
       selfAgent: stopControls.self,
-      agents: activeAgents,
+      agents: courierWorkers,
       approvals: props.approvals,
       interview: props.interview,
     });
     const courierWorkingAnnouncer = useCourierWorkingAnnouncer({
       snapshotLoaded: props.runtime.snapshotLoaded,
       selfAgent: stopControls.self,
-      workers: activeAgents.length,
+      workers: courierWorkers.length,
     });
     const chrome = useChatDockChrome({
       snapshotLoaded: props.runtime.snapshotLoaded,
@@ -1125,7 +1128,30 @@ function dockListsActiveAgents(
 }
 
 /**
- * A bot chat's working line, while its turn runs or agents it started work,
+ * The bot's workers among the chats working below it, for its working line and
+ * what a screen reader is told: a thread of the bot is not one, but a worker
+ * that thread started is. The Active agents panel and Stop all keep every chat
+ * below.
+ */
+function useCourierWorkers(
+  agents: ReadonlyArray<AgentRow>,
+): ReadonlyArray<AgentRow> {
+  const workerIds = useMaybeEpicStore(
+    (state) =>
+      agents
+        .filter((agent) => chatTitleKindIn(state, agent.id) === "agent")
+        .map((agent) => agent.id)
+        .join("\n"),
+    "",
+  );
+  return useMemo(() => {
+    const ids = new Set(workerIds.split("\n"));
+    return agents.filter((agent) => ids.has(agent.id));
+  }, [agents, workerIds]);
+}
+
+/**
+ * A bot chat's working line, while its turn runs or workers it started work,
  * and it is not waiting on the person: then the card they answer is what
  * stands above the message box. `null` when there is none.
  */

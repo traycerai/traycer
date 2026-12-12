@@ -1,0 +1,458 @@
+import {
+  cleanup,
+  fireEvent,
+  renderHook,
+  screen,
+  within,
+} from "@testing-library/react";
+import type { ReactNode } from "react";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import {
+  useChatMessageActions,
+  type ChatMessageActionsInput,
+} from "@/components/epic-canvas/renderers/use-chat-message-actions";
+import { fakeChatActions } from "@/components/epic-canvas/renderers/__tests__/use-chat-message-actions-fixtures";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  BOT,
+  HOST,
+  bubbleRow,
+  cleanUpOldHistoryEnvironment,
+  installOldHistoryEnvironment,
+  mount,
+  scene,
+  settle,
+  userRow,
+} from "@/components/chat/__tests__/chat-messages-old-history-helpers";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { requestAnswerMessageId } from "@/components/chat/segments/use-request-session";
+import {
+  settlement,
+  stampOf,
+} from "@/stores/chats/__tests__/request-test-support";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useCourierGroupChatStore } from "@/stores/courier/courier-group-chat-store";
+import {
+  readCourierReply,
+  clearCourierReply,
+} from "@/stores/courier/courier-reply-store";
+import type { ChatMessage } from "@/stores/composer/chat-store";
+
+vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
+  useOwnerPrItems: () => [],
+}));
+
+// The message actions' hook reads the tab's host client, which these chats do
+// not have.
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+}));
+
+/**
+ * A bot's chat in the bubbles view, through the real list: who each row
+ * shows, and what replying to another person's bubble names.
+ */
+
+const VIEWER_ID = "user-viewer";
+
+function teammateRow(index: number, content: string, at: number): ChatMessage {
+  return {
+    ...userRow(index, content, at),
+    senderUserId: "user-dana",
+    senderLabel: "Dana Okafor",
+  };
+}
+
+/** The viewer, the bot, a teammate, then the bot again. */
+const GROUP_ROWS: ReadonlyArray<ChatMessage> = [
+  userRow(0, "Is the deploy green?", 100),
+  bubbleRow(1, "Yes, it is green.", 110, false),
+  bubbleRow(2, "Rollback is ready.", 120, false),
+  teammateRow(3, "Can you also check staging?", 130),
+  bubbleRow(4, "Staging is green too.", 140, false),
+];
+
+const MASCOT = `[data-testid="bot-mascot-${BOT}"]`;
+
+beforeEach(() => {
+  installOldHistoryEnvironment();
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: {
+      userId: VIEWER_ID,
+      userName: "Vera Viewer",
+      email: "vera@example.com",
+    },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  cleanUpOldHistoryEnvironment();
+  useAuthStore.setState({ status: "signed-out", profile: null });
+  useCourierGroupChatStore.setState({ chatIds: {} });
+  clearCourierReply({ hostId: HOST, chatId: BOT });
+});
+
+function rowOfMessage(id: string): HTMLElement {
+  const row = document.querySelector<HTMLElement>(
+    `[data-message-id="${id}"][data-row-key]`,
+  );
+  if (row === null) throw new Error(`row ${id} is not drawn`);
+  return row;
+}
+
+describe("a bot's chat bubbles when another person writes in it", () => {
+  it("draws the mascot once per bot run, the teammate's avatar and name, and no face on the viewer's rows", async () => {
+    mount(scene(null, GROUP_ROWS));
+    await settle();
+
+    // Two bot runs, each opened with one mascot, though the first holds two rows.
+    expect(document.querySelectorAll(MASCOT)).toHaveLength(2);
+    expect(rowOfMessage("message-1").querySelector(MASCOT)).not.toBeNull();
+    expect(rowOfMessage("message-2").querySelector(MASCOT)).toBeNull();
+    expect(rowOfMessage("message-4").querySelector(MASCOT)).not.toBeNull();
+
+    const teammate = rowOfMessage("message-3");
+    expect(within(teammate).getByText("Dana Okafor")).toBeTruthy();
+    expect(within(teammate).getAllByTestId("person-avatar")).toHaveLength(1);
+    expect(
+      teammate.querySelector('[data-courier-author="person"]'),
+    ).not.toBeNull();
+
+    const mine = rowOfMessage("message-0");
+    expect(mine.querySelector("[data-courier-author]")).toBeNull();
+    expect(within(mine).queryByTestId("person-avatar")).toBeNull();
+  });
+
+  it("shows no mascot or avatar in a chat only the viewer writes in", async () => {
+    mount(
+      scene(null, [
+        userRow(0, "Is the deploy green?", 100),
+        bubbleRow(1, "Yes, it is green.", 110, false),
+      ]),
+    );
+    await settle();
+
+    expect(document.querySelector("[data-courier-author]")).toBeNull();
+    expect(document.querySelector(MASCOT)).toBeNull();
+    expect(screen.queryByTestId("person-avatar")).toBeNull();
+  });
+
+  it("stays a group chat after the teammate's rows are gone from the list", async () => {
+    const mounted = mount(scene(null, GROUP_ROWS));
+    await settle();
+    expect(useCourierGroupChatStore.getState().chatIds).toHaveProperty(BOT);
+
+    mounted.update({
+      messages: GROUP_ROWS.filter((row) => row.senderUserId === undefined),
+    });
+    await settle();
+
+    expect(screen.queryByTestId("person-avatar")).toBeNull();
+    expect(document.querySelectorAll(MASCOT).length).toBeGreaterThan(0);
+  });
+
+  it("names the teammate as the author when the viewer replies to their bubble", async () => {
+    mount(scene(null, GROUP_ROWS));
+    await settle();
+
+    const reply = within(rowOfMessage("message-3")).getByRole("button", {
+      name: "Reply",
+    });
+    fireEvent.click(reply);
+
+    expect(readCourierReply({ hostId: HOST, chatId: BOT })).toMatchObject({
+      author: "Dana Okafor",
+      text: "Can you also check staging?",
+      quoted: { kind: "message", messageId: "message-3" },
+    });
+  });
+
+  it("names the viewer as the author when they reply to their own bubble", async () => {
+    mount(scene(null, GROUP_ROWS));
+    await settle();
+
+    fireEvent.click(
+      within(rowOfMessage("message-0")).getByRole("button", { name: "Reply" }),
+    );
+
+    expect(readCourierReply({ hostId: HOST, chatId: BOT })?.author).toBe("You");
+  });
+});
+
+const SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "codex",
+  model: "gpt-5-codex",
+  permissionMode: "supervised",
+  reasoningEffort: null,
+  serviceTier: null,
+  agentMode: "epic",
+  profileId: null,
+};
+
+const CONTENT: JsonContent = {
+  type: "doc",
+  content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
+};
+
+function sentBy(userId: string, messageId: string, at: number): OpenMessage {
+  return {
+    role: "user",
+    messageId,
+    sender: { type: "user", userId },
+    message: { kind: "user", content: CONTENT, browserAnnotations: [] },
+    timestamp: at,
+    sessionAnchor: null,
+  };
+}
+
+/** The viewer's message, a teammate's, then the viewer's again. */
+const TRANSCRIPT: ReadonlyArray<OpenMessage> = [
+  sentBy(VIEWER_ID, "mine-before", 1),
+  sentBy("user-dana", "theirs", 2),
+  sentBy(VIEWER_ID, "mine-after", 3),
+];
+
+/** The rows as the list holds them: each carries the content its edit would open. */
+const ACTION_ROWS: ReadonlyArray<ChatMessage> = [
+  {
+    ...userRow(0, "Before the teammate", 100),
+    persistentMessageId: "mine-before",
+    structuredContent: CONTENT,
+  },
+  {
+    ...teammateRow(1, "The teammate's message", 110),
+    persistentMessageId: "theirs",
+    structuredContent: CONTENT,
+  },
+  {
+    ...userRow(2, "After the teammate", 120),
+    persistentMessageId: "mine-after",
+    structuredContent: CONTENT,
+  },
+];
+
+function wrapper({ children }: { children: ReactNode }): ReactNode {
+  return <TabHostProvider hostId={HOST}>{children}</TabHostProvider>;
+}
+
+/** The chat's real message actions, as the chat tile hands them to the list. */
+function realMessageActions() {
+  const input: ChatMessageActionsInput = {
+    dispatchUi: () => undefined,
+    activeInlineEdit: null,
+    canModifyMessages: true,
+    canAct: true,
+    messageDelivery: null,
+    setupCardShown: false,
+    workingRowShown: false,
+    interviewDeliveryRetryProtocolSupported: false,
+    currentComposerSettings: SETTINGS,
+    editSettings: SETTINGS,
+    slashCatalog: null,
+    mentionRoots: [],
+    fallbackToGlobalMentionRoots: false,
+    isActive: true,
+    currentEpicId: "epic-1",
+    node: { id: BOT, instanceId: "tile-1", name: "Chat" },
+    chatTitle: null,
+    chatParentId: null,
+    messages: TRANSCRIPT,
+    events: [],
+    transcriptWindow: null,
+    profile: {
+      userId: VIEWER_ID,
+      userName: "Vera Viewer",
+      email: "vera@example.com",
+    },
+    chatActions: fakeChatActions(() => null),
+    pendingActions: {},
+    acceptedActions: {},
+    confirmingDeleteMessageId: null,
+    setForkTarget: () => undefined,
+    worktreeBinding: null,
+    revertOnEditOpen: false,
+    revertOnEditRevertArtifacts: true,
+    messageInput: true,
+    queuedCount: 0,
+    getDraftBlobBridgeSupported: () => false,
+  };
+  return renderHook(() => useChatMessageActions(input), { wrapper }).result
+    .current.messageActionsFor;
+}
+
+describe("what each person's bubble offers in a group chat, with the chat's real message actions", () => {
+  async function mountWithActions(): Promise<void> {
+    mount({
+      ...scene(null, ACTION_ROWS),
+      getMessageActions: realMessageActions(),
+    });
+    await settle();
+  }
+
+  function buttonNames(row: HTMLElement): string[] {
+    return within(row)
+      .queryAllByRole("button")
+      .map((button) => button.getAttribute("aria-label") ?? "");
+  }
+
+  it("gives a teammate's bubble Reply, Create thread, Message details and Copy text, and no Edit", async () => {
+    await mountWithActions();
+
+    const names = buttonNames(rowOfMessage("message-1"));
+
+    // More holds one entry, Copy text, so it is drawn as that button.
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "Reply",
+        "Create thread",
+        "Message details",
+        "Copy text",
+      ]),
+    );
+    expect(names).not.toContain("Edit");
+  });
+
+  it("gives the viewer's message after the teammate's an Edit, and the one above it none", async () => {
+    await mountWithActions();
+
+    expect(buttonNames(rowOfMessage("message-2"))).toContain("Edit");
+    expect(buttonNames(rowOfMessage("message-0"))).not.toContain("Edit");
+  });
+});
+
+describe("a bot's chat becoming a group chat", () => {
+  it("keeps the rows it held, with what they hold, and shows the mascot", async () => {
+    const before: ReadonlyArray<ChatMessage> = [
+      userRow(0, "Is the deploy green?", 100),
+      bubbleRow(1, "Yes, it is green.", 110, false),
+    ];
+    const mounted = mount(scene(null, before));
+    await settle();
+    const botBubble = rowOfMessage("message-1").querySelector(
+      "[data-courier-bubble]",
+    );
+    const viewerColumn = rowOfMessage("message-0").querySelector(
+      "[data-user-message-display]",
+    );
+    if (botBubble === null || viewerColumn === null) {
+      throw new Error("the rows are not drawn");
+    }
+    // A field a row holds, placed beside the bubble where React keeps no
+    // record of it: it survives only if the bubble's parent does.
+    const field = document.createElement("input");
+    botBubble.parentElement?.append(field);
+    field.focus();
+    field.value = "half a sentence";
+    expect(document.querySelector(MASCOT)).toBeNull();
+
+    mounted.update({
+      messages: [...before, teammateRow(2, "Can you also check staging?", 120)],
+    });
+    await settle();
+
+    expect(document.querySelector(MASCOT)).not.toBeNull();
+    expect(
+      rowOfMessage("message-1").querySelector("[data-courier-bubble]"),
+    ).toBe(botBubble);
+    expect(
+      rowOfMessage("message-0").querySelector("[data-user-message-display]"),
+    ).toBe(viewerColumn);
+    expect(document.body.contains(field)).toBe(true);
+    expect(field.value).toBe("half a sentence");
+    expect(document.activeElement).toBe(field);
+  });
+});
+
+describe("a group chat's faces, for a screen reader", () => {
+  it("names the bot before each of its runs and hides a teammate's picture, which their name labels", async () => {
+    mount(scene(null, GROUP_ROWS));
+    await settle();
+
+    // "Old bot" is the bot's title in the scene.
+    expect(within(rowOfMessage("message-1")).getByText("Old bot")).toBeTruthy();
+    expect(within(rowOfMessage("message-2")).queryByText("Old bot")).toBeNull();
+    expect(within(rowOfMessage("message-4")).getByText("Old bot")).toBeTruthy();
+    const avatar = within(rowOfMessage("message-3")).getByTestId(
+      "person-avatar",
+    );
+    expect(avatar.closest('[aria-hidden="true"]')).not.toBeNull();
+  });
+});
+
+describe("a teammate the chat cannot name", () => {
+  const UNNAMED: ReadonlyArray<ChatMessage> = [
+    userRow(0, "Is the deploy green?", 100),
+    {
+      ...userRow(1, "Can you also check staging?", 110),
+      senderUserId: "user-dana",
+      senderLabel: "user-dana",
+    },
+  ];
+
+  it("shows as Teammate and is named so when the viewer replies to them", async () => {
+    mount(scene(null, UNNAMED));
+    await settle();
+
+    const row = rowOfMessage("message-1");
+    expect(within(row).getByText("Teammate")).toBeTruthy();
+    expect(within(row).queryByText("user-dana")).toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: "Reply" }));
+
+    expect(readCourierReply({ hostId: HOST, chatId: BOT })?.author).toBe(
+      "Teammate",
+    );
+  });
+});
+
+describe("an answer to the bot's request, in a chat the viewer does not own", () => {
+  it("sits on the left as another person's when the owner gave it", async () => {
+    const approval = {
+      id: "approval",
+      kind: "approval" as const,
+      toolName: "bash",
+      description: null,
+      inputSummary: "ls",
+      inputDetail: null,
+      decision: { approved: true, reason: null },
+      request: stampOf("r1", null, settlement({ by: "owner" })),
+    };
+    const rows: ReadonlyArray<ChatMessage> = [
+      userRow(0, "Is the deploy green?", 100),
+      {
+        ...bubbleRow(1, "May I run it?", 110, false),
+        segments: [approval],
+      },
+      // Another bubble between, so the answer is drawn apart from its card.
+      bubbleRow(2, "Working on it.", 115, false),
+      {
+        ...userRow(3, "", 120),
+        id: requestAnswerMessageId("r1"),
+        agentSenderInfo: {
+          agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
+          senderTitle: null,
+          expectReply: false,
+          responseId: null,
+        },
+      },
+    ];
+    mount(scene(null, rows));
+    await settle();
+
+    const answer = rowOfMessage(requestAnswerMessageId("r1"));
+    expect(
+      answer.querySelector('[data-courier-author="person"]'),
+    ).not.toBeNull();
+    // The chat's owner is not a name this scene can resolve.
+    expect(within(answer).getByText("Teammate")).toBeTruthy();
+    expect(answer.textContent).toContain("An answer to an earlier request");
+    expect(
+      rowOfMessage("message-0").querySelector("[data-courier-author]"),
+    ).toBeNull();
+  });
+});

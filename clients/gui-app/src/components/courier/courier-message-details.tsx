@@ -1,6 +1,7 @@
 import { useRef, type ReactNode } from "react";
 import { Info } from "lucide-react";
 import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
+import { useCourierActionSize } from "@/components/courier/use-courier-touch-line";
 import { Button } from "@/components/ui/button";
 import {
   Popover,
@@ -9,7 +10,6 @@ import {
 } from "@/components/ui/popover";
 import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   formatFullTimestamp,
   hasRenderableMessageTime,
@@ -59,7 +59,7 @@ export interface CourierMessageDetails {
 export function CourierMessageDetailsButton(props: {
   readonly details: CourierMessageDetails;
 }): ReactNode {
-  const size = useIsMobileViewport() ? "icon" : "icon-xs";
+  const size = useCourierActionSize();
   const buttonRef = useRef<HTMLButtonElement>(null);
   // A person's bubble sits at the right edge and a phone is narrow, so the
   // card is shifted to fit: it keeps a gutter there rather than touching it.

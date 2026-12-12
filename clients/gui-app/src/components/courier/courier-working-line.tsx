@@ -273,7 +273,7 @@ function CourierAgentRow(props: {
         />
       </span>
       <TooltipWrapper
-        label="Open this agent"
+        label="Open this worker"
         side="top"
         sideOffset={undefined}
         align="start"

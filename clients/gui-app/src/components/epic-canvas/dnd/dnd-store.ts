@@ -18,6 +18,7 @@ import type { StripGroupPlacement } from "@/components/epic-canvas/dnd/strip-gro
 import {
   EPIC_CANVAS_DND_SOURCE_TYPES,
   LEFT_PANEL_RAIL_ITEM_DND_TYPE,
+  SIDEBAR_NODE_DND_TYPE,
   isRecord,
   type EpicCanvasDragSourceData,
   type EpicCanvasDropPreview,
@@ -564,6 +565,8 @@ export function useEpicDndInteractionLocked(): boolean {
 function isCanvasOpenableSource(
   source: EpicCanvasDragSourceData | null,
 ): boolean {
+  if (source?.kind === SIDEBAR_NODE_DND_TYPE && source.mentionOnly)
+    return false;
   return source !== null && EPIC_CANVAS_DND_SOURCE_TYPES.includes(source.kind);
 }
 

@@ -43,9 +43,20 @@ vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
   useStreamMethodSchemaVersion: () => null,
 }));
 
-vi.mock("@/components/chat/chat-lower-dock", () => ({
-  ChatLowerDock: () => null,
+// Stopping a worker is the host's call; the working line's rows only draw it.
+vi.mock("@/components/chat/agent-stop-button", () => ({
+  AgentStopButton: () => null,
 }));
+
+// The dock itself is stood in; it draws the row's lead, the working line.
+vi.mock("@/components/chat/chat-lower-dock", async () => {
+  const { useContext } = await import("react");
+  const { ChatDockRowLeadContext } =
+    await import("@/components/chat/chat-dock-compact-context");
+  return {
+    ChatLowerDock: () => <>{useContext(ChatDockRowLeadContext)}</>,
+  };
+});
 
 vi.mock("@/hooks/drafts/use-tab-draft-mirror", () => ({
   TabDraftMirrorMount: () => null,
@@ -192,6 +203,11 @@ import {
 } from "@/stores/managed-commands/test-support/managed-command-chat-session";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  CourierSkinContext,
+  CourierWorkingContext,
+} from "@/components/courier/courier-skin-context";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";
 import { ChatDockCompactStrip } from "@/components/chat/chat-dock-compact-strip";
@@ -1059,5 +1075,91 @@ describe("cascade stop confirmation stays scoped to the captured turn", () => {
       expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
     });
     expect(screen.queryByTestId("stop-children-dialog")).toBeNull();
+  });
+});
+
+/**
+ * A bot's working line counts and lists the workers it started, from the
+ * task's own record of each chat's kind: a thread of the bot is not one, a
+ * worker under that thread is. Everything below the line still gets every
+ * descendant.
+ */
+describe("a bot's working line counts its workers, not its threads", () => {
+  function seedTask(): void {
+    const chats = [
+      chatProjection(CHAT_ID, { chatKind: "bot", hostId: TAB_HOST.hostId }),
+      chatProjection("thread-1", {
+        chatKind: "thread",
+        threadOf: CHAT_ID,
+        hostId: TAB_HOST.hostId,
+        title: "Release thread",
+      }),
+      chatProjection("worker-1", {
+        chatKind: "agent",
+        parentId: "thread-1",
+        hostId: TAB_HOST.hostId,
+        title: "Build worker",
+      }),
+    ];
+    epicHandle.store.setState({
+      chats: {
+        allIds: chats.map((chat) => chat.id),
+        byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+      },
+    });
+  }
+
+  function renderLine(working: boolean): void {
+    render(
+      <CourierSkinContext value>
+        <CourierWorkingContext value={working}>
+          {tile(
+            surfacesProps(() => null),
+            new QueryClient(),
+          )}
+        </CourierWorkingContext>
+      </CourierSkinContext>,
+    );
+  }
+
+  beforeEach(() => {
+    seedTask();
+  });
+
+  it("draws no workers chip, and no wait once its turn ends, for a bot whose only active chat is a thread", () => {
+    agentStopControlsMock = {
+      self: agentRow(CHAT_ID, "This chat"),
+      descendants: [agentRow("thread-1", "Release thread")],
+    };
+    renderLine(true);
+
+    expect(screen.getByTestId("courier-working-line")).not.toBeNull();
+    expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
+    cleanup();
+
+    renderLine(false);
+
+    expect(screen.queryByTestId("courier-working-line")).toBeNull();
+  });
+
+  it("counts and lists only the worker under an active thread, and waits on it once the bot's turn has ended", () => {
+    agentStopControlsMock = {
+      self: agentRow(CHAT_ID, "This chat"),
+      descendants: [
+        agentRow("thread-1", "Release thread"),
+        agentRow("worker-1", "Build worker"),
+      ],
+    };
+    renderLine(false);
+
+    const chip = screen.getByRole("button", { name: "1 worker" });
+    expect(chip.textContent).toBe("1");
+    expect(screen.getByTestId("courier-working-status").textContent).toBe(
+      "Waiting on 1 worker…",
+    );
+    fireEvent.click(chip);
+    const list = screen.getByRole("group", { name: "Workers working" });
+    expect(within(list).getByText("Build worker")).not.toBeNull();
+    expect(within(list).queryByText("Release thread")).toBeNull();
   });
 });

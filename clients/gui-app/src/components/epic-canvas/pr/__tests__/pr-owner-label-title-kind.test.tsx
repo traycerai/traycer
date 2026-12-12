@@ -85,7 +85,7 @@ afterEach(() => {
   handles.length = 0;
 });
 
-// A bot, a thread and an agent (a child of the bot), all untitled.
+// A bot, a thread and a worker (a child of the bot), all untitled.
 const UNTITLED_TASK = [
   chat("bot-chat", {}),
   chat("thread-chat", { chatKind: "thread" }),
@@ -95,7 +95,7 @@ const UNTITLED_TASK = [
 const CASES: ReadonlyArray<readonly [string, string]> = [
   ["bot-chat", "New bot"],
   ["thread-chat", "New thread"],
-  ["agent-chat", "Untitled agent"],
+  ["agent-chat", "Untitled worker"],
 ];
 
 describe("PrOwnerLabel names an untitled owner by its kind", () => {

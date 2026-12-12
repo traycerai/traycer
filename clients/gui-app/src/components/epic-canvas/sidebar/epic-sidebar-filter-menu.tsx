@@ -12,7 +12,10 @@ import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import { EPIC_NODE_LABELS } from "@/lib/artifacts/node-display";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import {
+  useColumnOverlayPlacement,
+  useHeaderMenuPlacement,
+} from "@/components/layout/column-edge-context";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -251,10 +254,7 @@ export function ChatFilterMenu(props: {
   const active =
     filterActive || archiveVisibilityChanged || isSortModeActive(sort);
   const menu = useViewMenuState<ChatViewDetail>(props.tabId, "chats");
-  const placement = useColumnOverlayPlacement("row") ?? {
-    side: "right" as const,
-    align: "start" as const,
-  };
+  const placement = useHeaderMenuPlacement();
 
   const detailProps = {
     filterOwnership: filter.ownership,
@@ -271,7 +271,7 @@ export function ChatFilterMenu(props: {
     CHAT_OWNERSHIP_OPTIONS.find((option) => option.value === filter.ownership)
       ?.label ?? "All";
   const triggerLabel = viewTriggerLabel({
-    base: "Filter agents",
+    base: "Filter workers",
     filterCount,
     sort,
     // Gated on `canArchive` alongside the Show detail itself: a stored
@@ -294,7 +294,7 @@ export function ChatFilterMenu(props: {
         side={placement.side}
         align={placement.align}
         sideOffset={8}
-        avoidCollisions={false}
+        avoidCollisions={placement.avoidCollisions}
         className={VIEW_MENU_CONTENT_CLASS}
         style={{ maxHeight: VIEW_MENU_MAX_HEIGHT }}
         data-testid="epic-sidebar-agent-view-menu"
@@ -389,10 +389,7 @@ export function ArtifactFilterMenu(props: {
   const filterCount = artifactFilterCount(filter);
   const active = filterActive || isSortModeActive(sort);
   const menu = useViewMenuState<ArtifactViewDetail>(props.tabId, "artifacts");
-  const placement = useColumnOverlayPlacement("row") ?? {
-    side: "right" as const,
-    align: "start" as const,
-  };
+  const placement = useHeaderMenuPlacement();
 
   const detailProps = {
     filterStatuses: filter.statuses,
@@ -434,7 +431,7 @@ export function ArtifactFilterMenu(props: {
         side={placement.side}
         align={placement.align}
         sideOffset={8}
-        avoidCollisions={false}
+        avoidCollisions={placement.avoidCollisions}
         className={VIEW_MENU_CONTENT_CLASS}
         style={{ maxHeight: VIEW_MENU_MAX_HEIGHT }}
         data-testid="epic-sidebar-artifact-view-menu"
