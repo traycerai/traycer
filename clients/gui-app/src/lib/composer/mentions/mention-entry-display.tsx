@@ -197,7 +197,7 @@ export function iconForSuggestion(entry: MentionSuggestionEntry): ReactElement {
     case "epic-chat":
       return (
         <TaskChatMark
-          chatId={entry.chatId}
+          chat={{ chatId: entry.chatId, ownerUserId: null }}
           className={NODE_ROW_ICON_CLASS}
           fallback={
             <StaticEpicNodeIcon type="chat" className={NODE_ROW_ICON_CLASS} />

@@ -50,7 +50,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { isTaskBotOrThread } from "@/components/task-bots/chat-rows";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
@@ -67,7 +66,6 @@ import {
 import { createTaskBot } from "@/lib/bots-in-tasks/start-thread";
 import { revealedPanelRowOf } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { useThreadTabTitle } from "./use-thread-tab-title";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
@@ -606,28 +604,18 @@ function shortenedTitleClass(
 }
 
 /**
- * A tab's icon in the canvas strip. A chat tab wears what
- * {@link TaskChatTabIcon} decides: an agent the worker mark over its status
- * wherever it sits, and a bot or thread its face in a task pane or in a tile
- * of its own; anything else the tab kind's icon.
+ * A tab's icon in the canvas strip and wherever a tile is listed by its tab's
+ * icon. A chat tab wears what {@link TaskChatTabIcon} decides: a bot its
+ * mascot, a thread the thread mark, an agent the worker mark over its status;
+ * anything else the tab kind's icon.
  */
 export function TabItemIcon(props: {
-  readonly taskPane: boolean;
   readonly epicId: string;
   readonly tab: EpicCanvasTileRef;
   readonly titleGenerationPending: boolean;
   readonly browserPresentation: BrowserTabPresentation | null;
 }): ReactNode {
-  // A bot's or thread's published copy is still that chat: it carries its
-  // read-only mark in the body, not in place of the bot's face.
   const chat = tileChatIdentity(props.tab);
-  const chatId = chat === null ? null : chat.chatId;
-  // A bot or thread moved into a tile of its own keeps its face there.
-  const botOrThread = useMaybeEpicStore(
-    (state: OpenEpicState) =>
-      !props.taskPane && chatId !== null && isTaskBotOrThread(state, chatId),
-    false,
-  );
   const icon = (
     <TabIcon
       epicId={props.epicId}
@@ -640,7 +628,6 @@ export function TabItemIcon(props: {
   return (
     <TaskChatTabIcon
       tab={chat}
-      lineage={props.taskPane || botOrThread}
       worker={
         <WorkerTabIcon
           epicId={props.epicId}
@@ -1282,7 +1269,6 @@ function TabItemBody(
               />
             ) : null}
             <TabItemIcon
-              taskPane={taskPane}
               epicId={epicId}
               tab={tab}
               titleGenerationPending={titleGenerationPending}

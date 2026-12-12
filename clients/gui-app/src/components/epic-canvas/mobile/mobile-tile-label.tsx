@@ -5,7 +5,6 @@ import {
   WorkerTabIcon,
 } from "@/components/epic-canvas/canvas/tab-strip";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
-import { useIsCourierChat } from "@/components/courier/use-courier-chat";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
 import {
@@ -249,20 +248,15 @@ function MobileTileIcon(props: {
   );
 }
 
-/**
- * A chat tile's icon. A bot's or a thread's conversation gets its face from its
- * role when its row states no kind; an agent always wears the worker mark.
- */
+/** A chat tile's icon: the mark {@link TaskChatTabIcon} decides. */
 function MobileChatTileIcon(props: {
   readonly chat: TaskChatTabIdentity;
   readonly icon: ReactNode;
   readonly worker: ReactNode;
 }): ReactNode {
-  const courier = useIsCourierChat(props.chat.chatId);
   return (
     <TaskChatTabIcon
       tab={props.chat}
-      lineage={courier}
       worker={props.worker}
       fallback={props.icon}
     />

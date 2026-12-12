@@ -133,7 +133,7 @@ function ChatTargetItem(props: {
       onSelect={() => props.onSelect(props.target.chatId)}
     >
       <TaskChatMark
-        chatId={props.target.chatId}
+        chat={{ chatId: props.target.chatId, ownerUserId: null }}
         className="size-4"
         fallback={<StaticEpicNodeIcon type="chat" className="size-4" />}
       />

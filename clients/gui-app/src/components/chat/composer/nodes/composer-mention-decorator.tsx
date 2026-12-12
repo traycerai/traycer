@@ -77,7 +77,7 @@ function DecoratorIcon({
   if (mention.contextType === "chat" && mention.chatId !== null) {
     return (
       <TaskChatMark
-        chatId={mention.chatId}
+        chat={{ chatId: mention.chatId, ownerUserId: null }}
         className={className}
         fallback={<StaticEpicNodeIcon type="chat" className={className} />}
       />

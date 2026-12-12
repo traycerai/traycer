@@ -19,10 +19,10 @@ import {
   GitPullRequest,
   Globe,
   Lock,
-  MessagesSquare,
   Smartphone,
   Trash2,
 } from "lucide-react";
+import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { LeftPanelRailIcon } from "@/components/epic-canvas/sidebar/left-panel-rail-icon";
 import { LEFT_PANEL_RAIL_TILE_CLASS } from "@/components/epic-canvas/sidebar/left-panel-rail-tile";
 import { EpicNodeTabIcon } from "@/components/epic-canvas/epic-node-tab-icon";
@@ -239,10 +239,7 @@ function TaskPanelChatDragOverlay(props: {
       data-row-kind={source.rowKind}
     >
       {source.rowKind === "thread" ? (
-        <MessagesSquare
-          className="size-3.5 shrink-0 text-muted-foreground"
-          aria-hidden
-        />
+        <ThreadMark className="size-3.5" />
       ) : (
         <BotMascot
           chatId={source.chatId}
@@ -523,7 +520,7 @@ function ChatTabDragMark(props: {
   return (
     <EpicSessionContext value={handle}>
       <TaskChatMark
-        chatId={props.chatId}
+        chat={{ chatId: props.chatId, ownerUserId: null }}
         className="size-3.5"
         fallback={props.fallback}
       />
