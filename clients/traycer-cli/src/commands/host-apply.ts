@@ -361,8 +361,10 @@ async function runHostApply(
   };
   const apply = async (
     capability: UpdateMutationCapability,
+    cooperativeResume: boolean,
   ): Promise<ApplyHostOutcome> => {
-    // Finding 3: the authoritative hold check for an IMPLICIT apply, made
+    progress.resumedWithoutService = cooperativeResume && args.noService;
+    // The authoritative hold check for an IMPLICIT apply, made
     // HERE under the CLI mutation lock rather than trusting the desktop's
     // earlier preflight. A terminal downgrade that set the hold while the
     // launch apply was still staging is serialized behind this same lock,
@@ -423,6 +425,9 @@ async function runHostApply(
         ...(args.respectHold && !args.force && !args.noService
           ? { shutdown: { shutdownMode: "require-cooperative" } }
           : {}),
+        ...(cooperativeResume && !args.noService
+          ? { requireCooperativeResume: true }
+          : {}),
         // A late refusal must never park a stage the swap already consumed.
         ...((args.respectHold || desktopTarget !== undefined) &&
         !args.force &&
@@ -449,11 +454,8 @@ async function runHostApply(
       : {
           targetVersion: desktopTarget,
           stageFingerprint: fingerprint,
-          onResumeWithoutService: args.noService
-            ? () => {
-                progress.resumedWithoutService = true;
-              }
-            : null,
+          noService: args.noService,
+          force: args.force,
           respectHold: args.respectHold,
           acceptStoreFormatLoss: args.acceptStoreFormatLoss,
         };

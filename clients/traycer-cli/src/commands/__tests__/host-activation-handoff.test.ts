@@ -206,6 +206,7 @@ import {
 } from "../../manifest/host-install";
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
+  readHostStagedRecord,
   writeHostStagedRecordAt,
 } from "../../manifest/host-staged";
 import {
@@ -1115,6 +1116,84 @@ describe("host activation-handoff command", () => {
       ).not.toHaveBeenCalled();
     },
   );
+
+  it("keeps a matching waiting-for-work park when a compatible Mac host refuses the strict stop", async () => {
+    await prepareMacStage("2.0.0");
+    fixture.serviceController.status.mockResolvedValue({
+      state: "running",
+      version: "2.0.0",
+      listenUrl: null,
+      pid: process.pid,
+    });
+    await expect(
+      buildHostApplyCommand({
+        ...desktopApplyArgs,
+        noService: false,
+        respectHold: true,
+      })(commandContext()),
+    ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+    const home = hostHomeDir(ENVIRONMENT);
+    const parked = await readUpdateAttemptRecord(home);
+    expect(parked).toMatchObject({
+      kind: "valid",
+      value: {
+        phase: "waiting-for-work",
+        execution: "parked",
+        continuation: "resume-apply",
+        claim: {
+          installedVersion: INSTALLED_VERSION,
+          installGeneration: encodeInstallGeneration(installRecord()),
+          stageFingerprint: STAGE_FINGERPRINT,
+        },
+      },
+    });
+    const installed = await readHostInstallRecord(ENVIRONMENT);
+    const staged = await readHostStagedRecord(ENVIRONMENT);
+    if (installed === null || staged === null)
+      throw new Error("missing staged fixture");
+    const stagedPath = join(hostStagedDir(ENVIRONMENT), staged.executablePath);
+    const installedBytes = await readFile(installed.executablePath);
+    const stagedBytes = await readFile(stagedPath);
+    fixture.activityBusy.mockReset().mockResolvedValue(false);
+    fixture.serviceController.stopForRestart.mockRejectedValueOnce(
+      cliError({
+        code: CLI_ERROR_CODES.HOST_BUSY,
+        message: "the cooperative stop was not acknowledged",
+        details: null,
+        exitCode: 1,
+      }),
+    );
+
+    await expect(
+      buildHostApplyCommand({
+        ...desktopApplyArgs,
+        noService: false,
+        respectHold: false,
+      })(commandContext()),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      details: { phase: "waiting-for-work" },
+    });
+    expect(fixture.activityBusy).toHaveBeenCalledWith(
+      "ws://127.0.0.1:5150/rpc",
+    );
+    expect(fixture.serviceController.stopForRestart).toHaveBeenCalledOnce();
+    expect(fixture.serviceController.stopForRestart).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        force: false,
+        shutdownMode: "require-cooperative",
+      }),
+    );
+    expect(
+      fixture.serviceController.relaunchAfterRestart,
+    ).not.toHaveBeenCalled();
+    expect(await readHostInstallRecord(ENVIRONMENT)).toEqual(installed);
+    expect(await readHostStagedRecord(ENVIRONMENT)).toEqual(staged);
+    expect(await readFile(installed.executablePath)).toEqual(installedBytes);
+    expect(await readFile(stagedPath)).toEqual(stagedBytes);
+    expect(await readUpdateAttemptRecord(home)).toEqual(parked);
+  });
 
   it("hands off a committed CLI-owned Mac apply after a late strict relaunch refusal", async () => {
     const identity = await prepareMacStage("1.0.0");

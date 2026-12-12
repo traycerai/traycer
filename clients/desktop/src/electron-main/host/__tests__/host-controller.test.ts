@@ -469,7 +469,10 @@ import {
   setLocalHostStillUnresponsiveCheck,
 } from "../local-host-unresponsive";
 import { unresponsiveHostRestartIntent } from "../../ipc/host-ipc";
-import { runLaunchHostConvergeReconcile } from "../../startup/host-launch-converge";
+import {
+  deriveHostUpdateMenuVersion,
+  runLaunchHostConvergeReconcile,
+} from "../../startup/host-launch-converge";
 import { probeHostActivityBusy } from "@traycer-clients/shared/host-client/host-activity-probe";
 import { ownProcessStartIdentity } from "@traycer-clients/shared/host-lock/process-identity";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
@@ -843,6 +846,8 @@ function writeActivationPark(fields: {
   readonly attemptId: string;
   readonly generation: number;
   readonly sequence: number;
+  readonly installedVersion?: string;
+  readonly installGeneration?: string;
 }): void {
   const layout = getHostFsLayout("production");
   mkdirSync(layout.rootDir, { recursive: true });
@@ -854,7 +859,7 @@ function writeActivationPark(fields: {
       generation: fields.generation,
       sequence: fields.sequence,
       trigger: "manual",
-      targetVersion: "1.7.0",
+      targetVersion: fields.installedVersion ?? "1.7.0",
       phase: "waiting-to-activate",
       execution: "parked",
       continuation: "activate",
@@ -864,8 +869,9 @@ function writeActivationPark(fields: {
       completedAt: null,
       error: null,
       claim: {
-        installedVersion: "1.7.0",
-        installGeneration: activationInstallGeneration,
+        installedVersion: fields.installedVersion ?? "1.7.0",
+        installGeneration:
+          fields.installGeneration ?? activationInstallGeneration,
         stageFingerprint: null,
         allowDowngrade: false,
         acceptStoreFormatLoss: false,
@@ -4722,6 +4728,13 @@ describe("platform matrix", () => {
         readonly desktopActivationHandoffDetails?: { readonly phase: string };
       };
 
+  const appliedMacInstall = {
+    installId: "mac-update",
+    version: "1.8.0",
+    installedAt: "2026-02-01T00:00:00.000Z",
+    archiveSha256: "b".repeat(64),
+  };
+
   function stagePackagedMacApply(
     trigger: "launch" | "manual",
     handoff: ApplyHandoff,
@@ -4753,7 +4766,7 @@ describe("platform matrix", () => {
         ]),
       );
       writeInstallRecord("production", {
-        version: "1.8.0",
+        ...appliedMacInstall,
         runtimeVersion,
       });
       if (handoff.desktopActivationHandoff === "activated") {
@@ -4767,7 +4780,7 @@ describe("platform matrix", () => {
           outcome: "applied",
           record: { version: "1.8.0", runtimeVersion },
           runningActivated: false,
-          installGeneration: "installed-generation-1.8.0",
+          installGeneration: encodeInstallGeneration(appliedMacInstall),
           ...handoff,
         },
       };
@@ -5188,7 +5201,7 @@ describe("platform matrix", () => {
       attemptId: "attempt-1",
       generation: 1,
       sequence: 1,
-      installGeneration: "installed-generation-1.8.0",
+      installGeneration: encodeInstallGeneration(appliedMacInstall),
     };
     stagePackagedMacApply(
       "manual",
@@ -5210,6 +5223,94 @@ describe("platform matrix", () => {
     expect(registerHostLoginItem).not.toHaveBeenCalled();
     expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
     expect(waitForHostReady).not.toHaveBeenCalled();
+  });
+
+  it("clears the update menu after an idle handoff restarts a host with no runtime stamp", async () => {
+    const target = {
+      kind: "host" as const,
+      attemptId: "activation-after-apply",
+      generation: 4,
+      sequence: 9,
+      installGeneration: encodeInstallGeneration(appliedMacInstall),
+    };
+    stagePackagedMacApply(
+      "manual",
+      { desktopActivationHandoff: "armed", desktopActivationTarget: target },
+      null,
+    );
+    const origin = { pid: process.pid + 1, startIdentity: "linux:boot-a 4242" };
+    writePidMetadata("production", {
+      pid: origin.pid,
+      version: "1.7.0",
+      processStartIdentity: origin.startIdentity,
+    });
+    const controller = newController("production");
+    const listener = vi.fn();
+    controller.onIdleActivationHandoff(listener);
+    expect(await controller.applyStaged("manual", false)).toMatchObject({
+      kind: "deferred",
+      message: HOST_UPDATE_NOTICES.restartWhenIdle,
+    });
+    expect(listener).toHaveBeenCalledExactlyOnceWith(target);
+    expect(waitForHostReady).not.toHaveBeenCalled();
+
+    writeActivationPark({
+      ...target,
+      installedVersion: appliedMacInstall.version,
+    });
+    const startedAt = "2026-02-01T00:00:01.000Z";
+    vi.mocked(waitForHostReady).mockResolvedValue({
+      ready: true,
+      version: appliedMacInstall.version,
+      pid: process.pid,
+      startedAt,
+      reason: "ready",
+    });
+    vi.mocked(streamBundledTraycerCliJson).mockImplementationOnce(async () => {
+      writePidMetadata("production", {
+        version: appliedMacInstall.version,
+        pid: process.pid,
+        startedAt,
+      });
+      return { data: { serviceLifecycle: { postSwapAction: "restart" } } };
+    });
+    vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
+      if (!args.includes("stamp-runtime"))
+        return availableSnapshotFixture("1.8.0", ["1.8.0"]);
+      writeInstallRecord("production", {
+        ...appliedMacInstall,
+        runtimeVersion: "1.8.0",
+      });
+      return { outcome: "stamped" };
+    });
+
+    expect(
+      await controller.activateIdleHandoffWhenIdle(target, origin),
+    ).toEqual({ kind: "ok", value: { activated: true } });
+    expect(waitForHostReady).toHaveBeenCalledExactlyOnceWith(
+      expect.any(Number),
+      expect.any(String),
+      expect.any(Number),
+      origin.pid,
+    );
+    expect(runBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        "host",
+        "stamp-runtime",
+        "--expected-install-generation",
+        target.installGeneration,
+        "--observed-pid",
+        String(process.pid),
+        "--observed-started-at",
+        startedAt,
+        "--observed-runtime-version",
+        "1.8.0",
+      ]),
+    );
+    const status = await controller.getStatus();
+    expect(status.activation).toBe("activated");
+    expect(deriveHostUpdateMenuVersion(status)).toBeNull();
+    expect(registerHostLoginItem).not.toHaveBeenCalled();
   });
 
   it("accepts the activation completed by the capable launch apply without another cycle", async () => {
@@ -5280,7 +5381,7 @@ describe("platform matrix", () => {
         "host",
         "stamp-runtime",
         "--expected-install-generation",
-        "installed-generation-1.8.0",
+        encodeInstallGeneration(appliedMacInstall),
         "--observed-pid",
         String(freshPid),
         "--observed-started-at",

@@ -104,6 +104,7 @@ import {
   runDesktopStagedApply,
   runLocalAttemptExecutorSegment,
   type DesktopStagedApply,
+  type RunStagedHostApply,
   type RunHostInstallInAttempt,
   type AdvanceExecutorSegment,
   NO_UPDATE_EXECUTOR_FAULTS,
@@ -136,10 +137,10 @@ import { currentInstallPlatform } from "../installer/install";
 export function runStagedHostApplyWithAttempt(
   options: WithCliUpdateContenderOptions,
   desktopStaged: DesktopStagedApply | null,
-  apply: (capability: UpdateMutationCapability) => Promise<ApplyHostOutcome>,
+  apply: RunStagedHostApply,
 ): Promise<ApplyHostOutcome> {
   return desktopStaged === null
-    ? withCliUpdateContender(options, apply)
+    ? withCliUpdateContender(options, (capability) => apply(capability, false))
     : runDesktopStagedApply(options, desktopStaged, apply);
 }
 

@@ -81,6 +81,7 @@ export interface ApplyHostOptions {
   // on this one gate.
   readonly force: boolean;
   readonly shutdown?: UpdateShutdownOptions;
+  readonly requireCooperativeResume?: true;
   readonly reportPostSwapDeferralInResult?: true;
   // Internal/hidden (desktop-owned packaged-macOS path): skips the busy
   // check AND the service stop/start lifecycle entirely (a non-disruptive
@@ -418,15 +419,16 @@ export async function applyHost(
     await opts.onWillCommitStaged(staged.version);
   }
 
-  // `bootstrap: null` - apply is strictly an update over an existing,
-  // already-registered install (guaranteed by the `HOST_NOT_INSTALLED`
-  // check above), never a first registration; mirrors `host update`'s
-  // existing lifecycle construction.
-  const shutdown =
-    opts.shutdown ??
-    (opts.noService || opts.force
-      ? undefined
-      : await releasedHostUpdateShutdown(opts.environment));
+  // Work can arrive after the idle probe. A resume needs an acknowledged
+  // stop even for a compatible host. Keep the process binding for older hosts.
+  let shutdown = opts.shutdown;
+  if (shutdown === undefined && !opts.noService && !opts.force) {
+    shutdown = await releasedHostUpdateShutdown(opts.environment);
+    if (opts.requireCooperativeResume === true) {
+      shutdown ??= { shutdownMode: "require-cooperative" };
+    }
+  }
+  // Apply updates an existing install and never bootstraps a registration.
   const lifecycleHandle = opts.noService
     ? null
     : createServiceInstallLifecycle({

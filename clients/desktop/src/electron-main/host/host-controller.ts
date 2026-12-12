@@ -6380,14 +6380,34 @@ export class HostController {
           const lifecycle = isPlainObject(result)
             ? result.serviceLifecycle
             : null;
-          return {
-            kind: "ok",
-            value: {
-              activated:
-                isPlainObject(lifecycle) &&
-                lifecycle.postSwapAction === "restart",
-            },
-          };
+          const activated =
+            isPlainObject(lifecycle) && lifecycle.postSwapAction === "restart";
+          if (activated && origin !== null) {
+            const installed = await readDesktopHostInstallRecord(this.layout);
+            if (
+              installed === null ||
+              installed.version !== read.value.targetVersion ||
+              attestedInstallGenerationFromDisk(installed) !==
+                target.installGeneration
+            ) {
+              return { kind: "ok", value: { activated: false } };
+            }
+            // The CLI can verify the catalog version even when the archive
+            // omitted its runtime. Only the replacement can supply that stamp.
+            if (installed.runtimeVersion === null) {
+              try {
+                await this.completeServiceStart(
+                  origin.pid,
+                  target.installGeneration,
+                  installed.version,
+                  false,
+                );
+              } catch (err) {
+                return this.failedAfterServiceCycle<ActivateInstalledOk>(err);
+              }
+            }
+          }
+          return { kind: "ok", value: { activated } };
         } catch (err) {
           if (
             origin !== null &&

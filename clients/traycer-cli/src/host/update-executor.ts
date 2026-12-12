@@ -232,10 +232,16 @@ async function commitCliExecutorRecoveryMutation(
 export interface DesktopStagedApply {
   readonly targetVersion: string;
   readonly stageFingerprint: string;
-  readonly onResumeWithoutService: (() => void) | null;
+  readonly noService: boolean;
+  readonly force: boolean;
   readonly respectHold: boolean;
   readonly acceptStoreFormatLoss: boolean;
 }
+
+export type RunStagedHostApply = (
+  capability: UpdateMutationCapability,
+  cooperativeResume: boolean,
+) => Promise<ApplyHostOutcome>;
 
 /**
  * The staged actuator keeps its committed-swap result. Open a canonical
@@ -245,7 +251,7 @@ export interface DesktopStagedApply {
 export function runDesktopStagedApply(
   options: WithCliAttemptExecutorOptions,
   staged: DesktopStagedApply,
-  apply: (capability: UpdateMutationCapability) => Promise<ApplyHostOutcome>,
+  apply: RunStagedHostApply,
 ): Promise<ApplyHostOutcome> {
   const { environment } = options;
   return withCliAttemptExecutor(options, (capability, context) =>
@@ -277,22 +283,24 @@ export function runDesktopStagedApply(
             exitCode: 75,
           });
         }
+        const cooperativeResume =
+          previous !== null && process.platform === "darwin" && !staged.force;
         let outcome: ApplyHostOutcome;
         try {
           // The bytes-only actuator skips both checks. A terminal can take
           // ownership after Desktop's preflight, before we hold these locks.
-          if (previous !== null && staged.onResumeWithoutService !== null) {
+          if (cooperativeResume && staged.noService) {
             await refuseForegroundHostRun("host apply", environment, "desktop");
             await assertHostNotBusy(environment);
           }
-          outcome = await apply(capability);
+          outcome = await apply(capability, cooperativeResume);
         } catch (err) {
           if (
             !(err instanceof CliError) ||
             err.code !== CLI_ERROR_CODES.HOST_BUSY
           )
             throw err;
-          if (previous !== null && staged.onResumeWithoutService !== null) {
+          if (cooperativeResume) {
             throw nonterminalCliAttemptError(options.reason, "yield", previous);
           }
           if (
@@ -324,7 +332,6 @@ export function runDesktopStagedApply(
           }).catch(() => undefined);
           // On a storage failure, stock continue still checks the replaced
           // install generation before acting. Return the committed outcome.
-          staged.onResumeWithoutService?.();
         }
         return outcome;
       },
