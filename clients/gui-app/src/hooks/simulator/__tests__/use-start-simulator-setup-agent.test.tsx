@@ -6,7 +6,10 @@ import { useStartSimulatorSetupAgent } from "@/hooks/simulator/use-start-simulat
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { setMobileApp } from "@/lib/mobile-app";
 import { simulatorSetupPromptContent } from "@/lib/simulator-view/simulator-setup-agent";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  isOpenLandingDraft,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import {
   composerSurfaceKey,
@@ -117,6 +120,36 @@ describe("useStartSimulatorSetupAgent", () => {
       expect(navigation.activate).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("opens the new row as the one open draft when a prior draft was last in front and none is active, as in Settings", () => {
+    attach([ready(HOST)]);
+    const prior = useLandingDraftStore
+      .getState()
+      .createDraftWithId("prior-draft", null);
+    useLandingDraftStore.getState().setDraftContent(
+      prior,
+      simulatorSetupPromptContent({
+        hostId: "other",
+        hostName: "Other",
+        status: STATUS,
+      }),
+      null,
+    );
+    useLandingDraftStore.getState().clearActiveDraft();
+
+    const { result } = renderHook(() => useStartSimulatorSetupAgent(HOST));
+    act(() => result.current.start(INPUT));
+
+    const drafts = useLandingDraftStore.getState().drafts;
+    const created = drafts.find((draft) => draft.id !== prior);
+    expect(drafts.filter(isOpenLandingDraft).map(({ id }) => id)).toEqual([
+      created?.id,
+    ]);
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(created?.id);
+    expect(drafts.find((draft) => draft.id === prior)).toMatchObject({
+      closedOnThisDevice: true,
+    });
+  });
 
   it("keeps each draft on the host it was opened for when a second setup starts for another host", () => {
     attach([ready(HOST), ready("host-2")]);

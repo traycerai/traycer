@@ -53,6 +53,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { WindowsBridgeContext } from "@/providers/windows-bridge-context";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -238,6 +239,10 @@ interface NewDraftShortcutApi {
   /** Closes the active draft, which keeps its text, so the next New task opens a fresh one. */
   readonly closeActiveDraft: () => void;
   readonly editorText: (surface: string) => string | null;
+  /** What the stored draft behind `surface` holds, drawn or not. */
+  readonly storedText: (surface: string) => string | null;
+  /** Whether the stored draft behind `surface` is closed on this device. */
+  readonly closedHere: (surface: string) => boolean;
   /** Ownership reads in flight (`?ownership=held`). */
   readonly heldOwnershipReads: () => number;
   /** Answers every read in flight: the person owns it, or authn is unreachable. */
@@ -278,6 +283,19 @@ window.__newDraftShortcut = {
     );
     return editor?.textContent ?? null;
   },
+  storedText: (surface) => {
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find((candidate) => `draft:${candidate.id}` === surface);
+    return draft === undefined
+      ? null
+      : extractPlainTextFromComposerJSONContent(draft.content);
+  },
+  closedHere: (surface) =>
+    useLandingDraftStore
+      .getState()
+      .drafts.find((candidate) => `draft:${candidate.id}` === surface)
+      ?.closedOnThisDevice === true,
   heldOwnershipReads: () => heldOwnershipReads.length,
   settleOwnershipReads: (outcome) => {
     const userId = useAuthStore.getState().contextMetadata?.userId ?? null;

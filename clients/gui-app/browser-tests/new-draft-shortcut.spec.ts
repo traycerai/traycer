@@ -19,6 +19,8 @@ declare global {
       readonly activeDraftIntro: () => string | null;
       readonly closeActiveDraft: () => void;
       readonly editorText: (surface: string) => string | null;
+      readonly storedText: (surface: string) => string | null;
+      readonly closedHere: (surface: string) => boolean;
       readonly heldOwnershipReads: () => number;
       readonly settleOwnershipReads: (
         outcome: "personal" | "network-error",
@@ -224,7 +226,20 @@ test("a warm window: the shortcut and 12 keys queued at once all reach the new S
 
   const surface = await newSurface(page, first);
   await expect.poll(() => textOf(page, surface)).toBe(TWELVE_KEYS);
-  expect(await textOf(page, first)).toBe("seed");
+  // The first Start Page is closed on this device only: its tab is gone, and
+  // its text stays in the stored draft, untouched by the keys.
+  expect(
+    await page.evaluate(
+      (ref) => window.__newDraftShortcut?.closedHere(ref) ?? false,
+      first,
+    ),
+  ).toBe(true);
+  expect(
+    await page.evaluate(
+      (ref) => window.__newDraftShortcut?.storedText(ref) ?? null,
+      first,
+    ),
+  ).toBe("seed");
 });
 
 test("an ownership read in flight with no cached answer: every queued key arrives, the editor is focused", async ({

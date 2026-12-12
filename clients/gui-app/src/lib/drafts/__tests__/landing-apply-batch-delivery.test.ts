@@ -216,7 +216,9 @@ it("writes a landing turn once and preserves sequential order and last-write win
 
   const actual = useLandingDraftStore.getState();
   expect(actual.drafts.map((draft) => draft.id)).toEqual(expected.ids);
-  expect(notifications).toBe(1);
+  // The batch is one write, and the three drafts it leaves open make the
+  // one-draft-tab rule add a single write of its own: not one per document.
+  expect(notifications).toBe(2);
   expect({
     ids: actual.drafts.map((draft) => draft.id),
     revisions: actual.drafts.map((draft) => draft.hostRevision),

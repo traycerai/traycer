@@ -10,6 +10,7 @@ import { newChatBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
 import type { DraftState } from "@/stores/composer/composer-draft-store";
 import type { NewConversationModalDraftPatch } from "@/stores/epics/new-conversation-modal-store";
 import {
+  landingDraftOpenHere,
   landingDraftShownNow,
   landingRowIsForeign,
   type LandingDraftTab,
@@ -171,7 +172,7 @@ function landingRows(
         draft.lastTouchedAt,
         LANDING_DRAFT_TITLE_FALLBACK,
       ),
-      open: !draft.closed,
+      open: landingDraftOpenHere(draft),
       foreign: landingRowIsForeign(draft),
       ownerHostId: draft.ownerHostId,
     });

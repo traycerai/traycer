@@ -77,6 +77,7 @@ import { useLandingComposerPaste } from "@/hooks/composer/use-landing-composer-p
 import { useStagedTypedPathsReach } from "@/hooks/composer/use-typed-paths-reach";
 import {
   composerAttachmentsHoldSend,
+  isAttachmentIngestPending,
   useComposerFileRoute,
 } from "@/hooks/composer/use-composer-paste";
 import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
@@ -210,10 +211,7 @@ import {
 import { toggleActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 import { useComposerHostNotice } from "@/hooks/composer/use-composer-host-notice";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
-import {
-  ComposerDraftsControl,
-  type ComposerDraftsControlProps,
-} from "@/components/composer/drafts/composer-drafts-control";
+import { ComposerDraftsControl } from "@/components/composer/drafts/composer-drafts-control";
 import { forkLandingDraftInPlace } from "@/lib/drafts/landing-draft-fork";
 import { useDraftAuthorityControl } from "@/hooks/drafts/use-draft-authority";
 
@@ -1271,10 +1269,28 @@ function ComputerLandingComposer(
       },
     );
   }, [composerFollowsEffective, draftId, hostLabelFromDirectory]);
-  const { dictationControl, dictationPreparing } = useComposerDictation({
-    editorRef,
-    isActive: activityEnabled,
-  });
+  const { dictationControl, dictationPreparing, dictationSessionOpen } =
+    useComposerDictation({
+      editorRef,
+      isActive: activityEnabled,
+    });
+  // Work that will land in this draft but is not in it yet - an image or
+  // file still being read, stored or uploaded, a dropped path resolving, a
+  // dictation whose session can still deliver a transcript - keeps the draft
+  // open on this device: a close here would unmount the editor and cut the
+  // work short. A dictation's idle look is not its end: a late final can
+  // land after the button settles, so the session itself decides.
+  const attachmentWork = isAttachmentIngestPending(paste);
+  const dictationState = dictationControl?.state ?? "idle";
+  const dictating =
+    dictationSessionOpen ||
+    dictationState === "requesting" ||
+    dictationState === "recording" ||
+    dictationState === "transcribing";
+  useLayoutEffect(() => {
+    if (runtime === null || !(attachmentWork || dictating)) return undefined;
+    return runtime.beginWork();
+  }, [attachmentWork, dictating, runtime]);
 
   /**
    * The id of this start page's draft, minting it when the page is still
@@ -1839,8 +1855,7 @@ function ComputerLandingComposer(
           </>
         }
         draftsControl={
-          <LandingDraftsControl
-            greeting={greeting}
+          <ComposerDraftsControl
             scope={{ surface: "landing", activeDraftId: draftId }}
             hostId={resolvedHostId}
             pickerStore={pickerStore}
@@ -2049,17 +2064,6 @@ export function LandingComposerAttachmentStrip(props: {
       sessionObjectUrl={sessionObjectUrl}
     />
   );
-}
-
-/**
- * The drafts rail, except under a greeting: a new task or factory is nothing
- * until its first message, and closing it discards it, so it keeps no drafts.
- */
-function LandingDraftsControl(
-  props: ComposerDraftsControlProps & { readonly greeting: boolean },
-): ReactNode {
-  const { greeting, ...control } = props;
-  return greeting ? null : <ComposerDraftsControl {...control} />;
 }
 
 /** `intro`, as an optional field: absent for a draft with no marker. */

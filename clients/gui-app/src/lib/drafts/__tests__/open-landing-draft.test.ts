@@ -52,4 +52,33 @@ describe("openLandingDraft", () => {
       undefined,
     );
   });
+
+  it("clears the flag of a draft closed on this device, shows it, and flags the draft that was open", () => {
+    const store = useLandingDraftStore.getState();
+    const first = store.createDraft(null);
+    store.setDraftContent(first, textContent("first idea"), null);
+    const second = useLandingDraftStore.getState().createDraft(null);
+    useLandingDraftStore
+      .getState()
+      .setDraftContent(second, textContent("second idea"), null);
+    const rowOf = (id: string) =>
+      useLandingDraftStore.getState().drafts.find((draft) => draft.id === id);
+    expect(rowOf(first)).toMatchObject({
+      closed: false,
+      closedOnThisDevice: true,
+    });
+    expect(tabSourceRefs().map((ref) => ref.id)).toEqual([second]);
+
+    openLandingDraft(vi.fn() as UseNavigateResult<string>, first);
+
+    expect(rowOf(first)?.closedOnThisDevice).toBeUndefined();
+    expect(rowOf(first)?.closed).toBe(false);
+    expect(rowOf(second)).toMatchObject({
+      closed: false,
+      closedOnThisDevice: true,
+      content: textContent("second idea"),
+    });
+    expect(useLandingDraftStore.getState().activeDraftId).toBe(first);
+    expect(tabSourceRefs().map((ref) => ref.id)).toEqual([first]);
+  });
 });

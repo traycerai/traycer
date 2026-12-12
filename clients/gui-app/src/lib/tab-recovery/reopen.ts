@@ -2,7 +2,10 @@ import { prepareSavedDraft } from "./saved-draft";
 import { toast } from "sonner";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import {
+  landingDraftOpenHere,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
 import {
@@ -105,7 +108,9 @@ function headerIsOpen(item: ClosedHeaderTab): boolean {
   if (item.kind === "draft")
     return useLandingDraftStore
       .getState()
-      .drafts.some((draft) => draft.id === item.draftId && !draft.closed);
+      .drafts.some(
+        (draft) => draft.id === item.draftId && landingDraftOpenHere(draft),
+      );
   const state = useEpicCanvasStore.getState();
   const existing = state.tabsById[item.tab.tabId];
   return (

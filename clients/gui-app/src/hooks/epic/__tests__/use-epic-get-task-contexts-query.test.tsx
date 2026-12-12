@@ -865,6 +865,7 @@ describe("a task the list reads by id", () => {
       facts: new Map(),
       localHostById: new Map(),
       introDrafts: [],
+      activeItemId: null,
       environments: taskListEnvironments([], []),
       tickedIds: new Set(),
       viewerId: USER_ID,
