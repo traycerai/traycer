@@ -25,8 +25,8 @@ import { FeedbackDraftSendControl } from "@/components/notifications/feedback-dr
 import {
   NotificationChatMark,
   NotificationMarkBadge,
-  notificationChatOf,
 } from "@/components/notifications/notification-chat-mark";
+import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { SecretGrantRequestCard } from "@/components/notifications/secret-grant-request-card";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -271,7 +271,7 @@ export function NotificationRow(props: NotificationRowProps): ReactNode {
         className="flex size-6 shrink-0 items-center justify-center"
       >
         <NotificationChatMark
-          chat={notificationChatOf(row.payload)}
+          chat={notificationChatOf(row.payload, row.chatSender ?? null)}
           className="size-4"
           badge={
             <NotificationMarkBadge>

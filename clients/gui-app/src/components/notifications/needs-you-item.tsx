@@ -2,8 +2,8 @@ import type { ReactNode } from "react";
 import {
   NotificationChatMark,
   NotificationMarkBadge,
-  notificationChatOf,
 } from "@/components/notifications/notification-chat-mark";
+import { notificationChatOf } from "@/components/notifications/notification-chat";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
 import {
   APPROVAL_TONE,
@@ -51,7 +51,10 @@ export function NeedsYouItem(props: {
     >
       <span className="mt-0.5 flex shrink-0">
         <NotificationChatMark
-          chat={notificationChatOf(item.row.payload)}
+          chat={notificationChatOf(
+            item.row.payload,
+            item.row.chatSender ?? null,
+          )}
           className="size-4"
           badge={
             <NotificationMarkBadge>

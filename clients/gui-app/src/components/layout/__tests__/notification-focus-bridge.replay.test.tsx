@@ -308,6 +308,7 @@ describe("NotificationFocusBridge native-click replay guard (P0-2)", () => {
       feed: { source: "host", id: feedId },
       chimeEventType: "done",
       originHostId: mockLocalHostEntry.hostId,
+      sender: null,
     });
   }
 

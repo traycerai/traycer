@@ -1,15 +1,13 @@
 import { useMemo } from "react";
 import {
-  parseKnownHostNotificationPayloadForKind,
-  type HostNotificationCloudEntryV210,
-  type HostNotificationsCloudFeedRowV110,
+  hostNotificationSenderContext,
+  type HostNotificationChatSender,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   useRegisteredEpicLiveAgents,
   useRegisteredEpicTitles,
 } from "@/lib/epic-selectors";
-import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
-import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
+import { notificationChatOf } from "@/components/notifications/notification-chat";
 import {
   useMergedNotificationRows,
   type MergedNotificationRow,
@@ -124,35 +122,6 @@ export function groupNeedsYouByEpic(
   return byEpic;
 }
 
-/** The chat title a prompt entry carries, for the item's "task · agent" line. */
-function agentTitleOfEntry(
-  entry: HostNotificationCloudEntryV210,
-): string | null {
-  const known = parseKnownHostNotificationPayloadForKind(
-    entry.kind,
-    entry.payload,
-  );
-  if (known === null) return null;
-  if (
-    known.kind !== "approval" &&
-    known.kind !== "interview" &&
-    known.kind !== "agent_request"
-  ) {
-    return null;
-  }
-  return known.chatTitle.length > 0 ? known.chatTitle : null;
-}
-
-function cloudAgentTitle(
-  row: HostNotificationsCloudFeedRowV110 | undefined,
-): string | null {
-  if (row === undefined) return null;
-  const title = row.presentation.chatTitle;
-  return title !== null && title.length > 0
-    ? title
-    : agentTitleOfEntry(row.entry);
-}
-
 export function selectNeedsYouItems(
   rows: ReadonlyArray<MergedNotificationRow>,
   agentTitleOf: (row: MergedNotificationRow) => string | null,
@@ -180,20 +149,49 @@ export function selectNeedsYouItems(
  * with the titles of that moment, so a chat titled after it asked (the usual
  * case: titles are generated from the first prompt) would otherwise stay
  * "Untitled agent". An agent's name that only repeats its task's is dropped:
- * the task already says it.
+ * the task already says it. A row that says who it is from names its chat as
+ * the row's body does: the bot, the thread with its bot, or the worker, with
+ * "Bot", "Thread" or "Worker" for one with no name of its own.
  */
 export function withLiveTitles(
   item: NeedsYouItem,
   liveTask: string | null,
-  liveAgent: { readonly title: string | null } | null,
+  liveAgent: {
+    readonly title: string | null;
+    readonly hostId: string | null;
+  } | null,
 ): NeedsYouItem {
   const taskTitle = liveTask ?? item.taskTitle;
-  const name = liveAgent === null ? item.agentTitle : liveAgent.title;
-  // The line sits right under its task's title: it never repeats the task.
-  const agentTitle = name === taskTitle ? null : name;
+  const chat = notificationChatOf(
+    item.row.payload,
+    item.row.chatSender ?? null,
+  );
+  // A same-id chat on another host than the one the row names is another
+  // chat: its name is not this one's, as its mark is not.
+  const live =
+    liveAgent !== null &&
+    (chat?.hostId ?? null) !== null &&
+    liveAgent.hostId !== null &&
+    liveAgent.hostId !== chat?.hostId
+      ? null
+      : liveAgent;
+  const name = live === null ? item.agentTitle : live.title;
+  const agentTitle = itemChatName(chat?.sender ?? null, name, taskTitle);
   return taskTitle === item.taskTitle && agentTitle === item.agentTitle
     ? item
     : { ...item, taskTitle, agentTitle };
+}
+
+function itemChatName(
+  sender: HostNotificationChatSender | null,
+  name: string | null,
+  taskTitle: string,
+): string | null {
+  if (sender !== null) {
+    return hostNotificationSenderContext(sender, name, taskTitle);
+  }
+  // The line sits right under its task's title: it never repeats the task.
+  return name === taskTitle ? null : name;
 }
 
 /**
@@ -202,20 +200,9 @@ export function withLiveTitles(
  */
 export function useNeedsYouItems(): ReadonlyArray<NeedsYouItem> {
   const rows = useMergedNotificationRows();
-  const hostById = useHostNotificationsStore((state) => state.byId);
-  const cloudRows = useCloudNotificationsStore((state) => state.rows);
   const filed = useMemo(
-    () =>
-      selectNeedsYouItems(rows, (row) => {
-        // The cloud store keys its rows by feed id, not the bare entry id.
-        if (row.source === "cloud")
-          return cloudAgentTitle(cloudRows[row.feedId]);
-        // A merged row can outlive its store entry for one render.
-        return Object.hasOwn(hostById, row.sourceId)
-          ? agentTitleOfEntry(hostById[row.sourceId])
-          : null;
-      }),
-    [rows, hostById, cloudRows],
+    () => selectNeedsYouItems(rows, (row) => row.filedChatTitle ?? null),
+    [rows],
   );
   const refs = useMemo(
     () =>
