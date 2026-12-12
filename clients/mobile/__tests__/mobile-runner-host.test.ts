@@ -1368,15 +1368,24 @@ describe("MobileRunnerHost", () => {
 
     function pushBinding(): PushBindingPluginSlice {
       return {
-        boot: vi.fn(async () => ({ bootId: "boot-1" })),
+        boot: vi.fn(async () => ({
+          bootId: "boot-1",
+          mode: "native" as const,
+        })),
+        addListener: vi.fn(async () => ({ remove: async () => {} })),
         stageCleanup: vi.fn(async () => {}),
-        transition: vi.fn(async () => ({ applied: false, incarnation: null })),
+        transition: vi.fn(async () => ({ applied: true, incarnation: 1 })),
         providerToken: vi.fn(async () => ({ generation: 1 })),
         mutedSet: vi.fn(async () => ({ set: [] })),
         importMutedSet: vi.fn(async () => {}),
         edit: vi.fn(async () => {}),
-        stampRegister: vi.fn(async () => ({ request: null })),
-        ack: vi.fn(async () => ({ reopen: false, incarnation: null })),
+        register: vi.fn(async () => ({
+          request: null,
+          result: null,
+          confirmed: false,
+          reopen: false,
+          incarnation: null,
+        })),
       };
     }
 

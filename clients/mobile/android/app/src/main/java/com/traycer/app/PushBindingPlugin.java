@@ -6,6 +6,8 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -17,6 +19,13 @@ import org.json.JSONObject;
  */
 @CapacitorPlugin(name = "PushBinding")
 public class PushBindingPlugin extends Plugin {
+
+    private final ExecutorService registrations = Executors.newSingleThreadExecutor();
+
+    @Override
+    public void load() {
+        store().setRegistrationRequired(() -> bridge.execute(() -> notifyListeners("registrationRequired", new JSObject())));
+    }
 
     private PushBindingStore store() {
         return PushBindingStore.get(getContext());
@@ -34,6 +43,7 @@ public class PushBindingPlugin extends Plugin {
         try {
             JSObject result = new JSObject();
             result.put("bootId", store().boot(origin, platform, environment));
+            result.put("mode", store().mode());
             call.resolve(result);
         } catch (PushBindingStore.BindingException error) {
             call.reject(error.getMessage());
@@ -150,40 +160,28 @@ public class PushBindingPlugin extends Plugin {
     }
 
     @PluginMethod
-    public void stampRegister(PluginCall call) {
+    public void register(PluginCall call) {
         Double incarnation = call.getDouble("incarnation");
         Double generation = call.getDouble("generation");
-        if (incarnation == null || generation == null) {
-            call.reject("incarnation and generation are required");
+        String bearer = call.getString("bearer");
+        if (incarnation == null || generation == null || bearer == null || bearer.isEmpty()) {
+            call.reject("incarnation, generation and bearer are required");
             return;
         }
-        try {
-            JSONObject request = store().stampRegister(incarnation.longValue(), generation.longValue());
-            JSObject result = new JSObject();
-            result.put("request", request == null ? JSONObject.NULL : request);
-            call.resolve(result);
-        } catch (PushBindingStore.BindingException error) {
-            call.reject(error.getMessage());
-        }
-    }
-
-    @PluginMethod
-    public void ack(PluginCall call) {
-        String requestId = call.getString("requestId");
-        Double status = call.getDouble("status");
-        if (requestId == null || status == null) {
-            call.reject("requestId and status are required");
-            return;
-        }
-        try {
-            Object[] acked = store().ack(requestId, status.intValue(), PushBindingStore.Answer.of(call.getObject("answer", null)));
-            JSObject result = new JSObject();
-            result.put("reopen", acked[0]);
-            result.put("incarnation", acked[1] == null ? JSONObject.NULL : acked[1]);
-            call.resolve(result);
-        } catch (PushBindingStore.BindingException error) {
-            call.reject(error.getMessage());
-        }
+        registrations.execute(() -> {
+            try {
+                JSONObject response = store().register(incarnation.longValue(), generation.longValue(), bearer);
+                JSObject result = new JSObject();
+                result.put("request", response.opt("request"));
+                result.put("result", response.opt("result"));
+                result.put("confirmed", response.optBoolean("confirmed"));
+                result.put("reopen", response.optBoolean("reopen"));
+                result.put("incarnation", response.opt("incarnation"));
+                call.resolve(result);
+            } catch (PushBindingStore.BindingException error) {
+                call.reject(error.getMessage());
+            }
+        });
     }
 
     @Override

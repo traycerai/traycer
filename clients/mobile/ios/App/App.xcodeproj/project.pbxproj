@@ -32,6 +32,8 @@
 		5E7C0A032F80000100C0FFEE /* Sentry in Frameworks */ = {isa = PBXBuildFile; productRef = 5E7C0A042F80000100C0FFEE /* Sentry */; };
 		5E7C0A062F80000100C0FFEE /* EmailMask.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0A072F80000100C0FFEE /* EmailMask.swift */; };
 		5E7C0A082F80000100C0FFEE /* CrashContextPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E7C0A092F80000100C0FFEE /* CrashContextPlugin.swift */; };
+		A6D39A6C1000000100000001 /* PushBindingStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6D39A6C1000000100000002 /* PushBindingStoreTests.swift */; };
+		A6D39A6C1000000100000003 /* XCTest.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A6D39A6C1000000100000004 /* XCTest.framework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -63,6 +65,9 @@
 		5E7C0A022F80000100C0FFEE /* CrashReporting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashReporting.swift; sourceTree = "<group>"; };
 		5E7C0A072F80000100C0FFEE /* EmailMask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmailMask.swift; sourceTree = "<group>"; };
 		5E7C0A092F80000100C0FFEE /* CrashContextPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CrashContextPlugin.swift; sourceTree = "<group>"; };
+		A6D39A6C1000000100000002 /* PushBindingStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushBindingStoreTests.swift; sourceTree = "<group>"; };
+		A6D39A6C1000000100000005 /* AppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A6D39A6C1000000100000004 /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = Developer/Library/Frameworks/XCTest.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -75,6 +80,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A6D39A6C1000000100000007 /* AppTests Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A6D39A6C1000000100000003 /* XCTest.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -83,6 +96,7 @@
 			children = (
 				958DCC722DB07C7200EA8C5F /* debug.xcconfig */,
 				504EC3061FED79650016851F /* App */,
+				A6D39A6C1000000100000006 /* AppTests */,
 				504EC3051FED79650016851F /* Products */,
 			);
 			sourceTree = "<group>";
@@ -91,8 +105,17 @@
 			isa = PBXGroup;
 			children = (
 				504EC3041FED79650016851F /* App.app */,
+				A6D39A6C1000000100000005 /* AppTests.xctest */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		A6D39A6C1000000100000006 /* AppTests */ = {
+			isa = PBXGroup;
+			children = (
+				A6D39A6C1000000100000002 /* PushBindingStoreTests.swift */,
+			);
+			path = AppTests;
 			sourceTree = "<group>";
 		};
 		504EC3061FED79650016851F /* App */ = {
@@ -152,7 +175,42 @@
 			productReference = 504EC3041FED79650016851F /* App.app */;
 			productType = "com.apple.product-type.application";
 		};
+		A6D39A6C100000010000000B /* AppTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A6D39A6C100000010000000C /* Build configuration list for PBXNativeTarget "AppTests" */;
+			buildPhases = (
+				A6D39A6C1000000100000008 /* AppTests Sources */,
+				A6D39A6C1000000100000007 /* AppTests Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A6D39A6C100000010000000A /* PBXTargetDependency */,
+			);
+			name = AppTests;
+			productName = AppTests;
+			productReference = A6D39A6C1000000100000005 /* AppTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
+
+/* Begin PBXContainerItemProxy section */
+		A6D39A6C1000000100000009 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 504EC3031FED79650016851F;
+			remoteInfo = App;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+		A6D39A6C100000010000000A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 504EC3031FED79650016851F /* App */;
+			targetProxy = A6D39A6C1000000100000009 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXProject section */
 		504EC2FC1FED79650016851F /* Project object */ = {
@@ -165,6 +223,11 @@
 						CreatedOnToolsVersion = 9.2;
 						LastSwiftMigration = 1100;
 						ProvisioningStyle = Automatic;
+					};
+					A6D39A6C100000010000000B = {
+						CreatedOnToolsVersion = 16.4;
+						ProvisioningStyle = Automatic;
+						TestTargetID = 504EC3031FED79650016851F;
 					};
 				};
 			};
@@ -186,6 +249,7 @@
 			projectRoot = "";
 			targets = (
 				504EC3031FED79650016851F /* App */,
+				A6D39A6C100000010000000B /* AppTests */,
 			);
 		};
 /* End PBXProject section */
@@ -228,6 +292,14 @@
 				50A5E7CF2E7100010016851F /* HostPageProxy.swift in Sources */,
 				50A5E7D12E7100010016851F /* HostPageViewPlugin.swift in Sources */,
 				7C1A5E132F0B000100A1B2C3 /* PushBindingPlugin.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A6D39A6C1000000100000008 /* AppTests Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A6D39A6C1000000100000001 /* PushBindingStoreTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -410,6 +482,33 @@
 			};
 			name = Release;
 		};
+		A6D39A6C100000010000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.traycer.app.ios.AppTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/App.app/App";
+			};
+			name = Debug;
+		};
+		A6D39A6C100000010000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = ai.traycer.app.ios.AppTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/App.app/App";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -427,6 +526,15 @@
 			buildConfigurations = (
 				504EC3171FED79650016851F /* Debug */,
 				504EC3181FED79650016851F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A6D39A6C100000010000000C /* Build configuration list for PBXNativeTarget "AppTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A6D39A6C100000010000000D /* Debug */,
+				A6D39A6C100000010000000E /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
