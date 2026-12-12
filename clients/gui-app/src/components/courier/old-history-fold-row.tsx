@@ -5,7 +5,7 @@ import { useReadingWidthStyle } from "@/lib/layout-overrides";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { cn } from "@/lib/utils";
 
-/** How long the fold takes to ease in: the `duration-300` below. */
+/** How long the fold takes to arrive: the divider drawing itself in. */
 export const OLD_HISTORY_FOLD_EASE_MS = 300;
 
 /**
@@ -16,16 +16,15 @@ export const OLD_HISTORY_FOLD_EASE_MS = 300;
  * closes back over them.
  *
  * It stands at its full height from its first frame, so the list never holds
- * a height it is about to give up. When it arrives while the chat is open
- * (`easeIn`) it fades in, and when it is drawn as part of that arrival
- * (`takeArrival`) it draws itself in: its rules grow out from the label as the
- * label settles. Only its own parts move, inside its own box. Mounted at any
- * other time, or opened and closed, it is simply there.
+ * a height it is about to give up. When it is drawn as part of the fold's
+ * arrival while the chat is open (`takeArrival`) it draws itself in: its rules
+ * grow out from the label as the label fades and settles. Only its own parts
+ * move, inside its own box. Mounted at any other time, or opened and closed,
+ * it is simply there.
  */
 export function OldHistoryFoldRow(props: {
   readonly open: boolean;
   readonly onToggle: () => void;
-  readonly easeIn: boolean;
   readonly messageCount: number | null;
   readonly takeArrival: () => boolean;
 }): ReactNode {
@@ -61,9 +60,6 @@ export function OldHistoryFoldRow(props: {
       className={cn(
         "mx-auto box-content w-[calc(100%-2rem)] px-4 pt-3 pb-1",
         readingWidth.className,
-        motionEnabled &&
-          props.easeIn &&
-          "transition-opacity duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] starting:opacity-0 motion-reduce:transition-none",
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >

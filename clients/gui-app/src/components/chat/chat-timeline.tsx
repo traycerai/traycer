@@ -179,7 +179,10 @@ interface ChatTimelineItemSizeOscillationInfo {
 export interface ChatTimelineOldHistory {
   readonly isOldRow: (row: TranscriptListRow) => boolean;
   readonly onToggleFold: () => void;
-  /** Whether the fold has just arrived, and eases in if it mounts now. */
+  /**
+   * Whether the fold has just arrived: its divider, if the list draws it in
+   * that frame, draws itself in.
+   */
   readonly foldEasingIn: boolean;
 }
 
@@ -629,7 +632,6 @@ export const ChatTimeline = memo(function ChatTimeline({
               <OldHistoryFoldRow
                 open={item.open}
                 onToggle={oldHistory.onToggleFold}
-                easeIn={oldHistory.foldEasingIn}
                 messageCount={item.messageCount}
                 takeArrival={takeFoldArrival}
               />
