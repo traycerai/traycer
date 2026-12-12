@@ -1913,6 +1913,66 @@ describe("<UserMessageBody /> agent messages", () => {
     }
   });
 
+  it("separates adjacent unavailable files when the whole message is copied", async () => {
+    const clipboard = installRichClipboardMock();
+    const content: JsonContent = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "See " },
+            unavailableAttachment("missing-a", "report.pdf"),
+            unavailableAttachment("missing-b", "notes.txt"),
+            { type: "text", text: " now" },
+          ],
+        },
+      ],
+    };
+
+    try {
+      render(
+        <TooltipProvider>
+          <UserMessageBody
+            actions={null}
+            message={{
+              ...plainUserMessage("merged fallback"),
+              structuredContent: content,
+            }}
+          />
+        </TooltipProvider>,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Copy message" }));
+      await waitFor(() => {
+        expect(clipboard.write).toHaveBeenCalledTimes(1);
+      });
+      const payload = clipboard.payloads[0];
+      expect(payload).toBeDefined();
+      expect(await payload["text/plain"].text()).toBe(
+        "See report.pdf notes.txt now",
+      );
+      const html = await payload["text/html"].text();
+      expect(parseComposerClipboardHtml(html)).toEqual({
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "See " },
+              { type: "text", text: "report.pdf" },
+              { type: "text", text: " " },
+              { type: "text", text: "notes.txt" },
+              { type: "text", text: " now" },
+            ],
+          },
+        ],
+      });
+    } finally {
+      clipboard.restore();
+    }
+  });
+
   // The copy path resolves bytes through the CHAT attachment reader
   // (`useChatAttachmentByteReader`), not through a synchronous doc-map presence
   // pre-check: chat image bytes live on the chat plane now, so presence is not
@@ -2197,6 +2257,19 @@ const CHIP_COPY_EXAMPLE: JsonContent = {
     },
   ],
 };
+
+function unavailableAttachment(id: string, fileName: string): JsonContent {
+  return {
+    type: "externalUnavailableAttachment",
+    attrs: {
+      id,
+      fileName,
+      mediaType: "application/pdf",
+      size: 4096,
+      availability: "unavailable",
+    },
+  };
+}
 
 function plainUserMessage(content: string): ChatMessageModel {
   return {

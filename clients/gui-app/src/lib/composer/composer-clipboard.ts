@@ -222,7 +222,33 @@ function clipboardCompatibleContent(node: JsonContent): JsonContent {
     return { type: "text", text: unavailableAttachmentFileName(node) };
   }
   if (node.content === undefined) return node;
-  return { ...node, content: node.content.map(clipboardCompatibleContent) };
+  return {
+    ...node,
+    content: clipboardCompatibleChildren(node.content),
+  };
+}
+
+/**
+ * A space between adjacent unavailable files, the same break the old-client
+ * stream projection inserts, so a paste does not glue the names together.
+ */
+function clipboardCompatibleChildren(
+  nodes: ReadonlyArray<JsonContent>,
+): JsonContent[] {
+  const content: JsonContent[] = [];
+  let previous: JsonContent | null = null;
+  for (const child of nodes) {
+    if (
+      previous !== null &&
+      previous.type === "externalUnavailableAttachment" &&
+      child.type === "externalUnavailableAttachment"
+    ) {
+      content.push({ type: "text", text: " " });
+    }
+    content.push(clipboardCompatibleContent(child));
+    previous = child;
+  }
+  return content;
 }
 
 export function parseComposerClipboardHtml(html: string): JsonContent | null {
@@ -250,10 +276,35 @@ function composerClipboardPlainTextFromNodes(
   ctx: ClipboardTextContext,
   separator: string,
 ): string {
-  return nodes
-    .map((node) => composerClipboardPlainTextFromNode(node, ctx))
-    .filter((text) => text.length > 0)
-    .join(separator);
+  const parts: string[] = [];
+  let previous: JsonContent | null = null;
+  for (const node of nodes) {
+    const text = composerClipboardPlainTextFromNode(node, ctx);
+    if (text.length > 0) {
+      if (parts.length > 0) {
+        parts.push(clipboardInlineSeparator(previous, node, separator));
+      }
+      parts.push(text);
+    }
+    previous = node;
+  }
+  return parts.join("");
+}
+
+function clipboardInlineSeparator(
+  previous: JsonContent | null,
+  node: JsonContent,
+  separator: string,
+): string {
+  if (
+    separator.length === 0 &&
+    previous !== null &&
+    previous.type === "externalUnavailableAttachment" &&
+    node.type === "externalUnavailableAttachment"
+  ) {
+    return " ";
+  }
+  return separator;
 }
 
 function composerClipboardPlainTextFromNode(

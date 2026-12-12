@@ -11,6 +11,7 @@ import {
 import { courierClockLabel } from "@/components/courier/courier-time-label";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import { courierThreadSummary } from "@/components/courier/courier-thread-summary";
+import { threadTitleFromText } from "@/lib/bots-in-tasks";
 import {
   useRenderedMessages,
   type RenderedMessagesDisplayContext,
@@ -50,13 +51,103 @@ function externalMessage(input: {
   readonly late: boolean;
   readonly displayName: string;
 }): UserRow {
+  return externalRow({
+    messageId: input.messageId,
+    timestamp: input.timestamp,
+    occurredAt: input.occurredAt,
+    late: input.late,
+    displayName: input.displayName,
+    content: CONTENT,
+  });
+}
+
+function externalFilesMessage(input: {
+  readonly messageId: string;
+  readonly timestamp: number;
+  readonly occurredAt: number;
+  readonly displayName: string;
+  readonly files: ReadonlyArray<{
+    readonly id: string;
+    readonly fileName: string;
+  }>;
+}): UserRow {
+  return externalRow({
+    messageId: input.messageId,
+    timestamp: input.timestamp,
+    occurredAt: input.occurredAt,
+    late: true,
+    displayName: input.displayName,
+    content: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: input.files.map((file) => ({
+            type: "externalUnavailableAttachment",
+            attrs: {
+              id: file.id,
+              fileName: file.fileName,
+              mediaType: "application/octet-stream",
+              size: null,
+              availability: "unavailable",
+            },
+          })),
+        },
+      ],
+    },
+  });
+}
+
+function externalHeldFileMessage(input: {
+  readonly messageId: string;
+  readonly timestamp: number;
+  readonly occurredAt: number;
+  readonly displayName: string;
+}): UserRow {
+  return externalRow({
+    messageId: input.messageId,
+    timestamp: input.timestamp,
+    occurredAt: input.occurredAt,
+    late: false,
+    displayName: input.displayName,
+    content: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "fileAttachment",
+              attrs: {
+                id: "held-file",
+                hash: "ab".repeat(32),
+                fileName: "kept.pdf",
+                mediaType: "application/pdf",
+                size: 12,
+              },
+            },
+          ],
+        },
+      ],
+    },
+  });
+}
+
+function externalRow(input: {
+  readonly messageId: string;
+  readonly timestamp: number;
+  readonly occurredAt: number | undefined;
+  readonly late: boolean;
+  readonly displayName: string;
+  readonly content: JsonContent;
+}): UserRow {
   return {
     role: "user",
     messageId: input.messageId,
     sender: { type: "user", userId: "owner-1" },
     message: {
       kind: "external",
-      content: CONTENT,
+      content: input.content,
       sender: { displayName: input.displayName, provider: "slack" },
       replyable: true,
       late: input.late,
@@ -427,6 +518,51 @@ describe("rendered external messages", () => {
       text: "hello",
       at: admittedAt,
     });
+  });
+
+  it("previews an attachment-only external message by filename at admission time", () => {
+    const admittedAt = 8_000;
+    const filesOnly = externalFilesMessage({
+      messageId: "external-files",
+      timestamp: admittedAt,
+      occurredAt: 1_000,
+      displayName: "Ada",
+      files: [
+        { id: "missing-a", fileName: "report.pdf" },
+        { id: "missing-b", fileName: "notes.txt" },
+      ],
+    });
+    const heldFile = externalHeldFileMessage({
+      messageId: "external-held-file",
+      timestamp: admittedAt,
+      occurredAt: 1_000,
+      displayName: "Ada",
+    });
+
+    const rendered = renderMessages([filesOnly]);
+    const user = rendered.find((message) => message.role === "user");
+    expect(user?.content).toBe("report.pdf notes.txt");
+    expect(user?.sentAt).toBeUndefined();
+    expect(user?.createdAt).toBe(admittedAt);
+    expect(user?.externalMessage?.occurredAt).toBe(1_000);
+    const summary = courierThreadSummary(rendered, new Set(), true).newest;
+    expect(summary).toEqual({
+      author: "external",
+      sender: { userId: "", name: "Ada", avatarUrl: null },
+      text: "report.pdf notes.txt",
+      at: admittedAt,
+    });
+    if (summary === null) throw new Error("expected a thread summary");
+    expect(threadTitleFromText(summary.text)).toBe("report.pdf notes.txt");
+
+    const held = renderMessages([heldFile]).find(
+      (message) => message.role === "user",
+    );
+    expect(held?.content).toBe("");
+    expect(
+      courierThreadSummary(renderMessages([heldFile]), new Set(), true).newest
+        ?.text,
+    ).toBe("");
   });
 });
 
