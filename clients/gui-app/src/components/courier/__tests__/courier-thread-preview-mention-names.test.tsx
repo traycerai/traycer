@@ -1,0 +1,87 @@
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
+import { CourierThreadChip } from "@/components/courier/courier-thread-chips";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { publishCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
+
+const EPIC_ID = "epic-thread-preview";
+const HOST_ID = "host-1";
+const BOT_ID = "bot-1";
+const ANCHOR_ID = "anchor-1";
+const THREAD_ID = "thread-1";
+const HELPER_ID = "helper-1";
+
+const SCOPE: CourierChatScope = {
+  taskId: EPIC_ID,
+  chatId: BOT_ID,
+  hostId: HOST_ID,
+  botChatId: BOT_ID,
+  botName: "Bot",
+  canCreateThread: false,
+};
+
+afterEach(() => {
+  cleanup();
+  coolAllEpics();
+});
+
+describe("a thread chip's newest-message preview", () => {
+  it("keeps the underscore in the name of a mentioned agent and still drops marks around it", () => {
+    warmEpic(EPIC_ID, [
+      chatProjection(BOT_ID, {
+        title: "Bot",
+        hostId: HOST_ID,
+        chatKind: "bot",
+      }),
+      chatProjection(THREAD_ID, {
+        title: "Thread",
+        hostId: HOST_ID,
+        chatKind: "thread",
+        threadOf: BOT_ID,
+        anchorMessageId: ANCHOR_ID,
+      }),
+      chatProjection(HELPER_ID, { title: "release_helper", hostId: HOST_ID }),
+    ]);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    handleHostIds.set(handle, HOST_ID);
+    publishCourierThreadSummary(
+      { hostId: HOST_ID, chatId: THREAD_ID },
+      {
+        count: 1,
+        hasHistory: true,
+        newest: {
+          author: "bot",
+          sender: null,
+          text: `**ask** @chat:${EPIC_ID}/${HELPER_ID}, please`,
+          at: null,
+        },
+      },
+    );
+
+    render(
+      <EpicSessionContext value={handle}>
+        <CourierThreadChip
+          scope={SCOPE}
+          anchorId={ANCHOR_ID}
+          anchorText="anchor"
+          side="bot"
+        />
+      </EpicSessionContext>,
+    );
+
+    expect(screen.getByTestId("courier-thread-chip").textContent).toContain(
+      "ask @release_helper, please",
+    );
+  });
+});
