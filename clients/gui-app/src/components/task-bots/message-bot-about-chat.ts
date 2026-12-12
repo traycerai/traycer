@@ -7,7 +7,11 @@ import {
   taskChatRowOf,
   type TaskChatRow,
 } from "@/components/task-bots/task-panel/task-bots-model";
-import { botsForPane, classifiableChat } from "@/lib/bots-in-tasks";
+import {
+  botsForPane,
+  classifiableChat,
+  isSettledBot,
+} from "@/lib/bots-in-tasks";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 import { mentionAttachmentFromSuggestion } from "@/lib/composer/mentions/attachments";
 import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-mention-helpers";
@@ -49,6 +53,24 @@ export function messageBotTargets(
     primary,
     others: bots.filter((bot) => bot.id !== primary.id),
   };
+}
+
+/**
+ * The task's bot `botId` as it is now, while it is a live bot of the task
+ * and not on its way to another computer; `null` otherwise, an archived one
+ * included. The one row a press reads again, rather than the whole list.
+ */
+export function currentTaskBot(
+  state: TaskChatsState,
+  botId: string,
+): TaskChatRow | null {
+  const chat = chatRow(state.chats.byId, botId);
+  if (chat === null || chat.archivedAt !== null || chat.pendingMove) {
+    return null;
+  }
+  return isSettledBot(classifiableChat(chat), taskChatCensus(state))
+    ? taskChatRowOf(chat)
+    : null;
 }
 
 /** The task's live bots, as rows, in the order they were added. */

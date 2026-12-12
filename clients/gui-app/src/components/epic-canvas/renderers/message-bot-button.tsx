@@ -2,14 +2,17 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useReducer,
   useRef,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { ChevronDown } from "lucide-react";
+import { subscribeHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import {
+  currentTaskBot,
   messageBotTargets,
   taskChatMention,
   type MessageBotTargets,
@@ -27,10 +30,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { requestComposerMention } from "@/lib/composer/composer-mention-request";
-import { taskChatTileRef } from "@/lib/bots-in-tasks/open-task-pane";
+import { taskChatOpensPublishedCopy } from "@/lib/bots-in-tasks/open-task-pane";
+import { subscribeHostOlderThanDataRefusal } from "@/lib/chats/host-older-than-data-refusals";
 import { displayTitle } from "@/lib/display-title";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import { isPublishedChatTileRef } from "@/stores/epics/canvas/types";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type {
   OpenEpicState,
   OpenEpicStoreHandle,
@@ -51,7 +55,12 @@ export function MessageBotButton(props: {
   const { epicId, chatId } = props;
   const handle = useMaybeOpenEpicHandle();
   const sessionHostId = useEpicSessionHostId();
-  const targets = useMessageBotTargets(handle, epicId, chatId, sessionHostId);
+  const { targets, refresh } = useMessageBotTargets(
+    handle,
+    epicId,
+    chatId,
+    sessionHostId,
+  );
   // The menu's pick, run once the menu is gone: while it is open the rest of
   // the page is hidden from focus, so the bot's message box could not take
   // the caret. Until the menu's own close has run, a pick also keeps that
@@ -97,19 +106,21 @@ export function MessageBotButton(props: {
     (botId: string): void => {
       if (handle === null || sessionHostId === null) return;
       const state = handle.store.getState();
-      const now = messageBotTargets(state, chatId, (bot) =>
-        botUsable(epicId, bot, sessionHostId),
-      );
-      const bot =
-        now === null
-          ? undefined
-          : [now.primary, ...now.others].find((row) => row.id === botId);
+      const bot = currentTaskBot(state, botId);
       const mention = taskChatMention(state, epicId, chatId);
-      if (bot === undefined || mention === null) return;
+      if (
+        bot === null ||
+        mention === null ||
+        !botUsable(epicId, bot, sessionHostId)
+      ) {
+        // The bot is no longer one to message: show what is offered now.
+        refresh();
+        return;
+      }
       requestComposerMention({ epicId, chatId: bot.id }, mention);
       openBotTab(epicId, bot, sessionHostId);
     },
-    [chatId, epicId, handle, sessionHostId],
+    [chatId, epicId, handle, refresh, sessionHostId],
   );
   useEffect(() => {
     runPickRef.current = message;
@@ -201,24 +212,24 @@ export function MessageBotButton(props: {
 
 /**
  * A bot "Message <bot>" offers: the person's own, and not one the task opens
- * only as its read-only published copy (the same open decision its tab
- * makes), which has no message box to take the chip.
+ * only as its read-only published copy (the decision its tab's opener makes),
+ * which has no message box to take the chip.
  */
 function botUsable(
   taskId: string,
   bot: TaskChatRow,
   sessionHostId: string,
 ): boolean {
-  if (!bot.ownedByViewer) return false;
-  const ref = taskChatTileRef({
-    taskId,
-    chatId: bot.id,
-    name: displayTitle(bot.title, "bot"),
-    ownerHostId: bot.hostId,
-    ownerUserId: bot.userId,
-    sessionHostId,
-  });
-  return !isPublishedChatTileRef(ref);
+  return (
+    bot.ownedByViewer &&
+    !taskChatOpensPublishedCopy({
+      taskId,
+      chatId: bot.id,
+      ownerHostId: bot.hostId,
+      ownerUserId: bot.userId,
+      sessionHostId,
+    })
+  );
 }
 
 function messageLabel(bot: TaskChatRow): string {
@@ -228,18 +239,55 @@ function messageLabel(bot: TaskChatRow): string {
 /**
  * {@link messageBotTargets} for the open task, as it changes, over the bots
  * {@link botUsable} admits; `null` also while the task holds no record of
- * `chatId`, whose chip could not be built, or no session host is known.
+ * `chatId`, whose chip could not be built, or no session host is known. Read
+ * again when the task's chats change, when a bot's computer is found to
+ * refuse the task's store or no longer does, when the task's tabs change,
+ * and on `refresh`.
  */
 function useMessageBotTargets(
   handle: OpenEpicStoreHandle | null,
   taskId: string,
   chatId: string,
   sessionHostId: string | null,
-): MessageBotTargets | null {
+): {
+  readonly targets: MessageBotTargets | null;
+  readonly refresh: () => void;
+} {
   const chats = useTaskSlice(handle, selectChats);
   const artifacts = useTaskSlice(handle, selectArtifacts);
   const deletedArtifacts = useTaskSlice(handle, selectDeletedArtifacts);
-  return useMemo(() => {
+  const [version, refresh] = useReducer((count: number) => count + 1, 0);
+  const hostKey = useMemo(() => {
+    if (chats === null || sessionHostId === null) return "";
+    const hostIds = new Set(
+      chats.allIds.flatMap((id) => {
+        const chat = chatRow(chats.byId, id);
+        return chat === null ? [] : [chat.hostId ?? sessionHostId];
+      }),
+    );
+    return [...hostIds].sort().join("\n");
+  }, [chats, sessionHostId]);
+  useEffect(() => {
+    const hostIds = hostKey.length === 0 ? [] : hostKey.split("\n");
+    const unwatch = hostIds.flatMap((hostId) => [
+      subscribeHostOlderThanDataRefusal(hostId, taskId, refresh),
+      subscribeHostRowChanged(hostId, refresh),
+    ]);
+    let tiles = taskTiles(taskId);
+    unwatch.push(
+      useEpicCanvasStore.subscribe(() => {
+        const next = taskTiles(taskId);
+        if (next === tiles) return;
+        tiles = next;
+        refresh();
+      }),
+    );
+    return () => {
+      for (const stop of unwatch) stop();
+    };
+  }, [hostKey, taskId]);
+  const targets = useMemo(() => {
+    void version;
     if (
       chats === null ||
       artifacts === null ||
@@ -254,7 +302,24 @@ function useMessageBotTargets(
       chatId,
       (bot) => botUsable(taskId, bot, sessionHostId),
     );
-  }, [artifacts, chatId, chats, deletedArtifacts, sessionHostId, taskId]);
+  }, [
+    artifacts,
+    chatId,
+    chats,
+    deletedArtifacts,
+    sessionHostId,
+    taskId,
+    version,
+  ]);
+  return { targets, refresh };
+}
+
+/** The tabs of the task's header, by identity: where an open published copy is read. */
+function taskTiles(taskId: string): object | null {
+  const canvasStore = useEpicCanvasStore.getState();
+  const tabId = canvasStore.resolveTabIdForEpic(taskId);
+  if (tabId === null) return null;
+  return canvasStore.canvasByTabId[tabId]?.tilesByInstanceId ?? null;
 }
 
 const selectChats = (state: OpenEpicState): OpenEpicState["chats"] =>
