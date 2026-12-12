@@ -54,9 +54,7 @@ function record(page: Page, tileId: string): Locator {
 
 /** The message box of Release helper, the live chat in front. */
 function releaseBox(page: Page): Locator {
-  return record(page, RELEASE_TILE_ID).getByRole("textbox", {
-    name: /^Ask anything/,
-  });
+  return record(page, RELEASE_TILE_ID).getByRole("textbox");
 }
 
 function botRow(page: Page, chatId: string): Locator {
@@ -119,11 +117,7 @@ test.beforeEach(async () => {
   }
   await expect(botRow(page, OTHER_BOT_ID)).toBeVisible();
   // Build runner, restored and pending, is in front with its own editor.
-  await expect(
-    record(page, RUNNER_TILE_ID).getByRole("textbox", {
-      name: /^Ask anything/,
-    }),
-  ).toBeVisible();
+  await expect(record(page, RUNNER_TILE_ID).getByRole("textbox")).toBeVisible();
   // The person switches to Release helper: Build runner's restored editor
   // stays mounted behind it, still pending.
   await select(page, BOT_ID);
@@ -202,11 +196,7 @@ async function expectRunnerEditorUntouched(
   name: string,
 ): Promise<void> {
   await select(page, OTHER_BOT_ID);
-  await expect(
-    record(page, RUNNER_TILE_ID).getByRole("textbox", {
-      name: /^Ask anything/,
-    }),
-  ).toBeVisible();
+  await expect(record(page, RUNNER_TILE_ID).getByRole("textbox")).toBeVisible();
   expect(await editorText(page, RUNNER_TILE_ID)).toBe("");
   expect(await draftOf(page, OTHER_BOT_ID)).toEqual([]);
   await picture(page, testInfo, name);

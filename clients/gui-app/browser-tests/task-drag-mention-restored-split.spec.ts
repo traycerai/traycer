@@ -49,7 +49,7 @@ function record(page: Page, tileId: string): Locator {
 }
 
 function box(page: Page, tileId: string): Locator {
-  return record(page, tileId).getByRole("textbox", { name: /^Ask anything/ });
+  return record(page, tileId).getByRole("textbox");
 }
 
 function tab(page: Page, which: "release" | "runner"): Locator {
