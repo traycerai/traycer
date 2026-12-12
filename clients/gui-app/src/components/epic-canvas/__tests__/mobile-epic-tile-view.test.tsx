@@ -8,6 +8,8 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
 import {
   SURFACE_SYNC_RANK,
@@ -313,13 +315,21 @@ vi.mock("@/components/epic-canvas/renderers/tile-render", async () => {
 const epicHandleMock = vi.hoisted(() => {
   // An empty task store: a tab's name and a chat's sentences read the chat's
   // kind from it, and this suite holds no chat there.
-  const state = {
+  const state: {
+    chats: {
+      allIds: ReadonlyArray<string>;
+      byId: Record<string, ChatProjection>;
+    };
+    artifacts: { allIds: never[]; byId: Record<string, never> };
+    deletedArtifacts: { allIds: never[]; byId: Record<string, never> };
+  } = {
     chats: { allIds: [], byId: {} },
     artifacts: { allIds: [], byId: {} },
     deletedArtifacts: { allIds: [], byId: {} },
   };
   return {
     hostId: "host-A",
+    state,
     wakeTransport: vi.fn(),
     store: {
       getState: () => state,
@@ -516,6 +526,7 @@ describe("<MobileEpicTileView />", () => {
     epicSession.value = { transportStatus: "open", snapshotLoaded: true };
     useSurfaceSyncStore.setState({ entries: {} });
     epicHandleMock.wakeTransport.mockClear();
+    epicHandleMock.state.chats = { allIds: [], byId: {} };
   });
 
   describe("stream-syncing report", () => {
@@ -916,6 +927,56 @@ describe("<MobileEpicTileView />", () => {
       expect(within(primaryPane()).queryByTestId("tile-spec-3")).not.toBeNull();
       expect(within(secondPane()).queryByTestId("tile-spec-1")).not.toBeNull();
     });
+
+    it.each([
+      ["agent-1", '[data-testid="worker-mark"]'],
+      ["bot-1", '[data-testid="bot-mascot-bot-1"]'],
+    ])(
+      "marks the last open row of the chat %s by its kind",
+      (chatId, selector) => {
+        const chats = [
+          chatProjection("bot-1", { chatKind: "bot" }),
+          chatProjection("agent-1", { chatKind: "agent", parentId: "bot-1" }),
+        ];
+        epicHandleMock.state.chats = {
+          allIds: chats.map((entry) => entry.id),
+          byId: Object.fromEntries(chats.map((entry) => [entry.id, entry])),
+        };
+        const lastChat: EpicCanvasTileRef = {
+          id: chatId,
+          instanceId: `${chatId}-inst`,
+          type: "chat",
+          name: chatId,
+          hostId: "host-A",
+        };
+        seed({
+          root: {
+            kind: "group",
+            id: "root-group",
+            direction: "horizontal",
+            children: [
+              makePane("pane-A", [spec(1)], "inst-1"),
+              makePane("pane-B", [lastChat], lastChat.instanceId),
+            ],
+          },
+          activePaneId: "pane-A",
+          tilesByInstanceId: {
+            "inst-1": spec(1),
+            [lastChat.instanceId]: lastChat,
+          },
+          sizesByGroupId: { "root-group": [0.5, 0.5] },
+        });
+        showSecond(lastChat.instanceId, false);
+        shell.set({ width: SHELL_WIDTH_COLUMN_256, portrait: false });
+        renderView();
+        fireEvent.click(screen.getByTestId("switch-spec-1"));
+        const row = within(screen.getByTestId("switcher-last-tile"));
+        expect(row.getByText("Last open")).toBeTruthy();
+        expect(
+          screen.getByTestId("switcher-last-tile").querySelector(selector),
+        ).not.toBeNull();
+      },
+    );
 
     function pick(node: EpicCanvasTileRef, from: HTMLElement): void {
       pendingOpen.value = {

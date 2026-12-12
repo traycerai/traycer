@@ -28,7 +28,7 @@ test("the bots pane's tabs wear a mascot, the thread mark and the worker mark by
   await expect(bot.getByTestId("worker-mark")).toHaveCount(0);
 
   const thread = tab("Review thread");
-  await expect(thread.getByTestId("thread-tab-mark")).toHaveCount(1);
+  await expect(thread.getByTestId("thread-mark")).toHaveCount(1);
   await expect(thread.locator('[data-testid^="bot-mascot-"]')).toHaveCount(0);
 
   const idle = tab("Idle agent");

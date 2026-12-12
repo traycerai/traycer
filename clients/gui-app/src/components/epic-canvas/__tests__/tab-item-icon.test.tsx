@@ -41,22 +41,30 @@ const TASK_CHATS: ReadonlyArray<ChatProjection> = [
     threadOf: "bot-x",
     userId: VIEWER_ID,
   }),
+  chatProjection("bot-archived", {
+    userId: VIEWER_ID,
+    archivedAt: 9,
+  }),
+  chatProjection("agent-stated", {
+    chatKind: "agent",
+    parentId: "bot-x",
+    userId: VIEWER_ID,
+  }),
+  chatProjection("agent-child", { parentId: "bot-x", userId: VIEWER_ID }),
+  chatProjection("agent-archived", {
+    chatKind: "agent",
+    parentId: "bot-x",
+    userId: VIEWER_ID,
+    archivedAt: 9,
+  }),
 ];
-
-const TASK_PANE = { chats: TASK_CHATS, taskPane: true };
 
 function chatTile(id: string): EpicCanvasTileRef {
   return { id, instanceId: id, type: "chat", name: "Chat", hostId: "host-a" };
 }
 
-function renderIcon(
-  tab: EpicCanvasTileRef,
-  options: {
-    readonly chats: ReadonlyArray<ChatProjection>;
-    readonly taskPane: boolean;
-  },
-): HTMLElement {
-  warmEpic(EPIC_ID, options.chats);
+function renderIcon(tab: EpicCanvasTileRef): HTMLElement {
+  warmEpic(EPIC_ID, TASK_CHATS);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   const queryClient = new QueryClient({
@@ -73,7 +81,6 @@ function renderIcon(
   }
   const { container } = render(
     <TabItemIcon
-      taskPane={options.taskPane}
       epicId={EPIC_ID}
       tab={tab}
       titleGenerationPending={false}
@@ -95,79 +102,43 @@ function publishedCopy(ownerUserId: string): EpicCanvasTileRef {
   });
 }
 
-describe("TabItemIcon in a task pane", () => {
-  it("draws the thread mark, never its bot's mascot, for a collaborator's published tab that shares the id of the viewer's own thread", () => {
-    // Not the viewer's row, so its stated kind does not decide. The viewer's
-    // row under the same id names a bot it is a thread of: the strip drew the
-    // thread mark for it, never that bot's mascot.
-    const icon = renderIcon(publishedCopy("collaborator"), TASK_PANE);
-    expect(
-      icon.querySelector('[data-testid="thread-tab-mark"]'),
-    ).not.toBeNull();
+describe("TabItemIcon for a chat tab", () => {
+  it("draws no mark for a collaborator's published tab that shares the id of the viewer's own thread", () => {
+    // The row under that id is the viewer's, so it is another chat's record.
+    const icon = renderIcon(publishedCopy("collaborator"));
+    expect(icon.querySelector('[data-testid="thread-mark"]')).toBeNull();
+    expect(icon.querySelector('[data-testid="worker-mark"]')).toBeNull();
     expect(icon.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
   });
 
   it("draws the stated thread's mark for the viewer's own published thread", () => {
-    const icon = renderIcon(publishedCopy(VIEWER_ID), TASK_PANE);
-    expect(
-      icon.querySelector('[data-testid="thread-tab-mark"]'),
-    ).not.toBeNull();
+    const icon = renderIcon(publishedCopy(VIEWER_ID));
+    expect(icon.querySelector('[data-testid="thread-mark"]')).not.toBeNull();
   });
 
-  it("draws a stated bot's own mascot for its live tab", () => {
-    const icon = renderIcon(
-      {
-        id: "bot-x",
-        instanceId: "bot-x",
-        type: "chat",
-        name: "Bot",
-        hostId: "host-a",
-      },
-      TASK_PANE,
-    );
-    expect(
-      icon.querySelector('[data-testid="bot-mascot-bot-x"]'),
-    ).not.toBeNull();
-  });
+  it.each(["bot-x", "bot-archived"])(
+    "draws %s's own mascot for its live tab",
+    (id) => {
+      const icon = renderIcon(chatTile(id));
+      expect(
+        icon.querySelector(`[data-testid="bot-mascot-${id}"]`),
+      ).not.toBeNull();
+    },
+  );
 });
-
-const AGENT_CHATS: ReadonlyArray<ChatProjection> = [
-  ...TASK_CHATS,
-  chatProjection("agent-stated", {
-    chatKind: "agent",
-    parentId: "bot-x",
-    userId: VIEWER_ID,
-  }),
-  chatProjection("agent-child", { parentId: "bot-x", userId: VIEWER_ID }),
-  chatProjection("agent-archived", {
-    chatKind: "agent",
-    parentId: "bot-x",
-    userId: VIEWER_ID,
-    archivedAt: 9,
-  }),
-];
-
-const AGENTS_IN_PANE = { chats: AGENT_CHATS, taskPane: true };
-const AGENTS_IN_TILE = { chats: AGENT_CHATS, taskPane: false };
 
 describe("TabItemIcon for an agent", () => {
   it.each(["agent-stated", "agent-child"])(
-    "draws the worker mark, no mascot, for %s in the bots pane",
+    "draws the worker mark, no mascot, for %s",
     (id) => {
-      const icon = renderIcon(chatTile(id), AGENTS_IN_PANE);
+      const icon = renderIcon(chatTile(id));
       expect(icon.querySelector('[data-testid="worker-mark"]')).not.toBeNull();
       expect(icon.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
     },
   );
 
-  it("draws the worker mark for the same agent in a tile", () => {
-    const icon = renderIcon(chatTile("agent-stated"), AGENTS_IN_TILE);
-    expect(icon.querySelector('[data-testid="worker-mark"]')).not.toBeNull();
-    expect(icon.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
-  });
-
   it("dims an archived agent's worker mark", () => {
-    const icon = renderIcon(chatTile("agent-archived"), AGENTS_IN_PANE);
+    const icon = renderIcon(chatTile("agent-archived"));
     expect(
       icon.querySelector(
         '[data-testid="archived-tab-icon"] [data-testid="worker-mark"]',
@@ -181,7 +152,7 @@ describe("TabItemIcon for an agent", () => {
       "local",
       "connected",
     );
-    const icon = renderIcon(chatTile("agent-stated"), AGENTS_IN_PANE);
+    const icon = renderIcon(chatTile("agent-stated"));
     expect(
       icon.querySelector(
         '[data-testid="chat-tab-spinner-activity-agent-stated"]',

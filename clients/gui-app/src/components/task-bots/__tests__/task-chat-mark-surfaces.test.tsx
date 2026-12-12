@@ -41,6 +41,7 @@ const CHATS: ReadonlyArray<ChatProjection> = [
     parentId: "bot-1",
     title: "Runner",
   }),
+  chatProjection("bot-archived", { title: "Old bot", archivedAt: 9 }),
 ];
 
 afterEach(() => {
@@ -145,6 +146,12 @@ describe("the @-menu's chat row icon", () => {
     expect(marks(renderIn(true, entryIcon("thread-1")))).toEqual(THREAD);
     cleanup();
     expect(marks(renderIn(true, entryIcon("agent-1")))).toEqual(WORKER);
+  });
+
+  it("wears its own mascot for an archived bot that states no kind", () => {
+    expect(marks(renderIn(true, entryIcon("bot-archived")))).toEqual(
+      MASCOT("bot-archived"),
+    );
   });
 
   it("keeps the chat glyph with no open task or for a chat it does not hold", () => {
