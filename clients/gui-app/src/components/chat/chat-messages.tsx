@@ -500,6 +500,7 @@ interface PersistedTimelineRestorePolicy {
   readonly onExhausted: () => void;
   readonly onBlocked?: () => void;
   readonly onSliceCancelled?: () => void;
+  readonly acceptEdgeClamp?: true;
   /** Where in the row the reader was reading (`readingViewOffset`); null
    *  places the row by its offset alone. */
   readonly reading: SavedChatReaderAnchorReading | null;
@@ -507,6 +508,8 @@ interface PersistedTimelineRestorePolicy {
 
 interface NavigationRestoreRecovery {
   readonly blockingPins: readonly string[] | null;
+  /** An issued request retains the coordinate until it accepts a landing or drains. */
+  readonly ownedByRequest?: true;
 }
 
 function selectCompletedWindowRestoreNeighbor(
@@ -4709,6 +4712,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return false;
     }
 
+    if (navigationRestoreRecoveryRef.current?.ownedByRequest === true) {
+      return true;
+    }
+
     if (afterRowSliceCommitRef.current !== null) {
       // A newer continuation owns the slice. Retry after it has a chance
       // to take over the restore; its target can disappear before issue.
@@ -4781,6 +4788,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           onExhausted: followLatest,
           onBlocked: deferForPins,
           onSliceCancelled: retryCancelledPlacement,
+          acceptEdgeClamp: true,
         },
       )
     ) {
@@ -5090,15 +5098,34 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const landedAtSavedLocation = (): boolean => {
         const index = targetIndex();
         if (index === null) return false;
-        return chatTimelineNavigationLandedAtLocation(
-          {
-            positionAtIndex: (positionIndex) =>
-              list.getState().positionAtIndex(positionIndex),
-            scroll: scrollNode.scrollTop,
-            topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
-          },
-          { index, viewOffset: targetViewOffset() },
-          CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
+        if (
+          policy.acceptEdgeClamp === true &&
+          !isLaidOutScrollNode(scrollNode)
+        ) {
+          return false;
+        }
+        const geometry = {
+          positionAtIndex: (positionIndex: number) =>
+            list.getState().positionAtIndex(positionIndex),
+          scroll: scrollNode.scrollTop,
+          topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
+        };
+        const location = { index, viewOffset: targetViewOffset() };
+        const epsilon = CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX;
+        if (
+          chatTimelineNavigationLandedAtLocation(geometry, location, epsilon)
+        ) {
+          return true;
+        }
+        return (
+          policy.acceptEdgeClamp === true &&
+          queryMountedChatRowRoot(scrollNode, messageId) !== null &&
+          chatTimelineNavigationSettledAtLocation(
+            geometry,
+            Math.max(0, scrollNode.scrollHeight - scrollNode.clientHeight),
+            location,
+            epsilon,
+          )
         );
       };
       // By row, not by a precomputed offset: the list then renders the saved
@@ -5349,7 +5376,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       reissuingScrollRequestIdRef.current = requestId;
       activeNavigationSettleCleanupRef.current?.cancel();
       reissuingScrollRequestIdRef.current = null;
-      navigationRestoreRecoveryRef.current = null;
+      const inheritedRestore: NavigationRestoreRecovery | null =
+        restorePersistencePendingRef.current &&
+        pendingHydrationRestoreAnchorIdRef.current === null
+          ? { blockingPins: null, ownedByRequest: true }
+          : null;
+      navigationRestoreRecoveryRef.current = inheritedRestore;
       const generationAtIssue = anchorUserScrollGenerationRef.current;
       followLatchRef.current?.beginOwnedFreeNavigation();
       const imperativeScrollGeneration = beginImperativeScrollOperation(false);
@@ -5403,12 +5435,37 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // Idempotent: the cleanup below runs `finish` again after a landing
       // that already settled, and ownership must be released exactly once.
       let landingFinished = false;
-      const finish = (): void => {
-        if (landingFinished) return;
+      const finish = (reconcileFollow: boolean): boolean => {
+        if (landingFinished) return false;
         landingFinished = true;
         releaseSettle();
         finishImperativeScrollOperation(imperativeScrollGeneration);
-        followLatchRef.current?.completeOwnedFreeNavigation();
+        if (reconcileFollow)
+          followLatchRef.current?.completeOwnedFreeNavigation();
+        else followLatchRef.current?.cancelOwnedFreeNavigation();
+        return true;
+      };
+      const acceptLanding = (): void => {
+        finish(true);
+        if (navigationRestoreRecoveryRef.current === inheritedRestore) {
+          navigationRestoreRecoveryRef.current = null;
+        }
+      };
+      const cancelLanding = (
+        reportCancellation: boolean,
+        reconcileFollow: boolean,
+      ): void => {
+        if (!finish(reconcileFollow)) return;
+        if (reportCancellation) settleScrollRequest(requestId, "cancelled");
+        if (inheritedRestore === null) return;
+        // The wait may abort before the actual list command settles.
+        const handBack = (): void => {
+          if (navigationRestoreRecoveryRef.current !== inheritedRestore) return;
+          const recovery = { blockingPins: null };
+          navigationRestoreRecoveryRef.current = recovery;
+          resumeRestoreAfterCancellation(recovery);
+        };
+        void pendingScrollPromise.then(handBack, handBack);
       };
       let lastSettleTimedOut = false;
       const cancelLandingLoop = settleChatTimelineNavigation({
@@ -5421,17 +5478,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             },
             CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
           ),
-        isAborted: () => {
-          if (anchorUserScrollGenerationRef.current === generationAtIssue) {
-            return false;
-          }
-          // A reader gesture (or a newer navigation, which bumps the same
-          // generation first) took the viewport. The settle helper calls
-          // neither settled callback on abort, so this is the only place the
-          // owner can learn the request is over.
-          settleScrollRequest(requestId, "cancelled");
-          return true;
-        },
+        isAborted: () =>
+          anchorUserScrollGenerationRef.current !== generationAtIssue,
         shouldYieldToReader: () => false,
         isStillSettling: () => false,
         validate: () => !lastSettleTimedOut && landedOnHydratedRow(),
@@ -5440,7 +5488,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           if (index !== null) pendingScrollPromise = issue(index);
         },
         onSettledValid: () => {
-          finish();
+          acceptLanding();
           restorePersistencePendingRef.current = false;
           // Re-arm from the real landing so the 3s is measured from when the
           // reader can actually see the target; an already-in-view row
@@ -5456,7 +5504,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           settleScrollRequest(requestId, "landed");
         },
         onSettledInvalid: () => {
-          finish();
+          acceptLanding();
           acceptExhaustedPersistedRestoreFallback(
             restorePersistencePendingRef,
             pendingMeasuredFreeRestoreRef,
@@ -5475,7 +5523,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           }
           settleScrollRequest(requestId, "exhausted");
         },
-        onAborted: releaseSettle,
+        onAborted: () => cancelLanding(true, false),
         maxRetries: CHAT_TIMELINE_NAVIGATION_MAX_RETRIES,
       });
       // Another navigation (`scrollToEnd`, find, a restore, unmount) tears
@@ -5488,10 +5536,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         owner: "request",
         cancel: (): void => {
           cancelLandingLoop();
-          finish();
-          if (reissuingScrollRequestIdRef.current !== requestId) {
-            settleScrollRequest(requestId, "cancelled");
-          }
+          // An explicit teardown reconciles against the viewport it owns,
+          // including the zeroed position of a collapsed hide.
+          cancelLanding(
+            reissuingScrollRequestIdRef.current !== requestId,
+            true,
+          );
         },
       };
       return true;
@@ -5501,6 +5551,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       blockReveal,
       claimNavigationSettle,
       finishImperativeScrollOperation,
+      resumeRestoreAfterCancellation,
       revealRowInSlice,
       settleScrollRequest,
       showNavigationHighlight,

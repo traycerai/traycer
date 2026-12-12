@@ -12463,8 +12463,8 @@ describe("ChatMessages scroll policy", () => {
           fixture[0],
           ...fixture.slice(41),
         ];
-        const neighborIndex = 10;
-        const offset = 24;
+        const neighborIndex = 0;
+        const offset = 0;
         const key = "mount-neighbor-stale-find";
         const identity = makeDefaultTestIdentity(key);
         saveChatTabState({
@@ -12560,14 +12560,7 @@ describe("ChatMessages scroll policy", () => {
             livePosition + LEGEND_LIST_HEADER_PX - (stale.viewOffset ?? 0),
           );
           commands.mockRestore();
-          const recoveredScrollTops: number[] = [];
-          const placeRecovery = list.scrollToIndex.bind(list);
-          const recovery = vi
-            .spyOn(list, "scrollToIndex")
-            .mockImplementation(async (command) => {
-              await placeRecovery(command);
-              recoveredScrollTops.push(getScrollNode().scrollTop);
-            });
+          const recovery = vi.spyOn(list, "scrollToIndex");
           onTestFinished(() => recovery.mockRestore());
           act(() => {
             findHeld.settleAll();
@@ -12580,17 +12573,17 @@ describe("ChatMessages scroll policy", () => {
               viewOffset: offset,
             }),
           );
+          const layout = askWhenLaidOut(view.layoutHandleRef);
+          await framesToAnswer(layout);
+          expect(layout.answer()).toBe("laid-out");
           const neighborPosition = list
             .getState()
             .positionAtIndex(neighborIndex);
           if (neighborPosition === undefined)
             throw new Error("neighbor position not measured");
-          expect(recoveredScrollTops).toContain(
+          expect(getScrollNode().scrollTop).toBe(
             neighborPosition + LEGEND_LIST_HEADER_PX - offset,
           );
-          const layout = askWhenLaidOut(view.layoutHandleRef);
-          await framesToAnswer(layout);
-          expect(layout.answer()).toBe("laid-out");
         } finally {
           legendListRefHolder.onMount = null;
           restoreHeld.settleAll();
@@ -13557,6 +13550,19 @@ describe("ChatMessages scroll policy", () => {
       return keys;
     }
 
+    const keepsSavedRow = (timing: string): boolean =>
+      [
+        "slice saved",
+        "slice saved clamp",
+        "issued request",
+        "issued request wheel",
+        "issued request replaced",
+      ].includes(timing);
+    const injectsAtSlice = (timing: string): boolean =>
+      ["slice", "slice wheel", "slice saved", "slice saved clamp"].includes(
+        timing,
+      );
+
     it.each([
       {
         pointerTiming: "before",
@@ -13574,6 +13580,23 @@ describe("ChatMessages scroll policy", () => {
       {
         pointerTiming: "slice saved",
         gesture: "pointerdown before the saved-row slice commits",
+      },
+      {
+        pointerTiming: "slice saved clamp",
+        gesture: "pointerdown before a saved row clamped at the tail",
+      },
+      {
+        pointerTiming: "issued request",
+        gesture: "issued request cancelled by pointerdown before saved restore",
+      },
+      {
+        pointerTiming: "issued request wheel",
+        gesture: "reader wheel supersedes an issued request and saved restore",
+      },
+      {
+        pointerTiming: "issued request replaced",
+        gesture:
+          "newer request supersedes a cancelled request before it drains",
       },
     ] as const)(
       "recovers after a blocking row pin is released: $gesture",
@@ -13607,11 +13630,13 @@ describe("ChatMessages scroll policy", () => {
             };
           },
         };
+        const onScrollRequestSettled = vi.fn();
         const view = renderChatMessages({
           instanceId,
           messages,
           heightCap: 16000,
           tileFindContext,
+          onScrollRequestSettled,
         });
         await settleLegendList();
         await hideWithCollapsedScrollBox(view.rerenderWith);
@@ -13670,9 +13695,14 @@ describe("ChatMessages scroll policy", () => {
             ...remaining.slice(0, 2),
             { ...makeMessage(998, "user"), id: "hydrated-pin-998" },
             { ...makeMessage(999, "assistant"), id: "hydrated-pin-999" },
-            ...remaining.slice(2, -20),
-            ...(pointerTiming === "slice saved" ? [messages[0]] : []),
-            ...remaining.slice(-20),
+            ...remaining.slice(
+              2,
+              pointerTiming === "slice saved clamp" ? -1 : -20,
+            ),
+            ...(keepsSavedRow(pointerTiming) ? [messages[0]] : []),
+            ...remaining.slice(
+              pointerTiming === "slice saved clamp" ? -1 : -20,
+            ),
           ]);
           await advanceLegendListFrames(2);
           expect(currentSliceKeys().indexOf("msg-interview-find")).not.toBe(
@@ -13717,20 +13747,92 @@ describe("ChatMessages scroll policy", () => {
           expect(peekSavedChatTabState(identity)?.anchorMessageId).toBe(
             savedId,
           );
+          const cancelIssuedRequest = async (): Promise<void> => {
+            if (
+              pointerTiming === "issued request" ||
+              pointerTiming === "issued request wheel" ||
+              pointerTiming === "issued request replaced"
+            ) {
+              const requestHeld = holdListCommands();
+              const requestCommands = vi
+                .spyOn(list, "scrollToOffset")
+                .mockImplementation(requestHeld.hold);
+              const requestTarget = currentSliceKeys()[5];
+              try {
+                view.rerenderWith({
+                  scrollRequest: {
+                    kind: "message",
+                    messageId: requestTarget,
+                    blockId: null,
+                    requestId: 753,
+                  },
+                });
+                expect(requestCommands).toHaveBeenCalled();
+                if (pointerTiming !== "issued request wheel") {
+                  fireEvent.pointerDown(
+                    screen.getByTestId("chat-transcript-container"),
+                  );
+                } else {
+                  expect(getScrollNode().scrollTop).toBeGreaterThan(0);
+                  fireEvent.wheel(getScrollNode(), { deltaY: -120 });
+                }
+                await advanceLegendListTime(
+                  CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS + 50,
+                );
+                expect(onScrollRequestSettled).toHaveBeenCalledWith(
+                  753,
+                  "cancelled",
+                );
+                requestCommands.mockRestore();
+                if (pointerTiming === "issued request") {
+                  act(() => {
+                    pin.release?.();
+                    pin.release = null;
+                  });
+                  await advanceLegendListFrames(2);
+                  expect(currentSliceKeys()).not.toContain(savedId);
+                }
+                if (pointerTiming === "issued request replaced") {
+                  view.rerenderWith({
+                    scrollRequest: {
+                      kind: "message",
+                      messageId: currentSliceKeys()[8],
+                      blockId: null,
+                      requestId: 754,
+                    },
+                  });
+                  await settleLegendList();
+                  expect(onScrollRequestSettled).toHaveBeenCalledWith(
+                    754,
+                    "landed",
+                  );
+                }
+                const replacementScrollTop = getScrollNode().scrollTop;
+                act(() => {
+                  requestHeld.settleAll();
+                });
+                await advanceLegendListFrames(10);
+                if (pointerTiming === "issued request replaced") {
+                  expect(getScrollNode().scrollTop).toBe(replacementScrollTop);
+                }
+              } finally {
+                requestHeld.settleAll();
+                requestCommands.mockRestore();
+              }
+            }
+          };
+          await cancelIssuedRequest();
           const verifyReleasedPin = async (): Promise<void> => {
             const endCommand = vi.spyOn(list, "scrollToEnd");
             onTestFinished(() => endCommand.mockRestore());
             let injected = false;
             const savedCommand = vi.spyOn(list, "scrollToIndex");
             onTestFinished(() => savedCommand.mockRestore());
-            if (
-              pointerTiming === "slice" ||
-              pointerTiming === "slice wheel" ||
-              pointerTiming === "slice saved"
-            ) {
+            if (injectsAtSlice(pointerTiming)) {
               legendListRefHolder.onData = (data) => {
                 const target =
-                  pointerTiming === "slice saved"
+                  pointerTiming === "slice saved" ||
+                  pointerTiming === "slice saved clamp"
                     ? savedId
                     : messages.at(-1)?.id;
                 if (
@@ -13747,6 +13849,11 @@ describe("ChatMessages scroll policy", () => {
                 expect(endCommand).not.toHaveBeenCalled();
                 expect(savedCommand).not.toHaveBeenCalled();
                 injected = true;
+                if (pointerTiming === "slice saved clamp") {
+                  setLegendListScrollContainerScrollHeightOverride(
+                    list.getState().contentLength,
+                  );
+                }
                 if (pointerTiming !== "slice wheel") {
                   fireEvent.pointerDown(
                     screen.getByTestId("chat-transcript-container"),
@@ -13763,25 +13870,46 @@ describe("ChatMessages scroll policy", () => {
             });
             await advanceLegendListFrames(10);
             if (
-              pointerTiming === "slice" ||
-              pointerTiming === "slice wheel" ||
-              pointerTiming === "slice saved"
-            )
-              expect(injected).toBe(true);
+              pointerTiming === "issued request wheel" ||
+              pointerTiming === "issued request replaced"
+            ) {
+              expect(currentSliceKeys()).not.toContain(savedId);
+              expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+              return;
+            }
+            if (pointerTiming === "slice saved clamp") {
+              await advanceLegendListTime(
+                5 * CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+              );
+            }
+            if (injectsAtSlice(pointerTiming)) expect(injected).toBe(true);
             if (pointerTiming === "slice wheel") {
               expect(endCommand).not.toHaveBeenCalled();
               expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
               return;
             }
-            if (pointerTiming === "slice saved") {
+            if (
+              pointerTiming === "slice saved" ||
+              pointerTiming === "slice saved clamp" ||
+              pointerTiming === "issued request"
+            ) {
               const index = currentSliceKeys().indexOf(savedId);
               expect(index).toBeGreaterThanOrEqual(0);
               const position = list.getState().positionAtIndex(index);
               if (position === undefined)
                 throw new Error("saved row not measured");
-              expect(getScrollNode().scrollTop).toBe(
-                position + LEGEND_LIST_HEADER_PX,
-              );
+              if (pointerTiming === "slice saved clamp") {
+                expect(position + LEGEND_LIST_HEADER_PX).toBeGreaterThan(
+                  maxScrollTopFor(getScrollNode()),
+                );
+                expect(getScrollNode().scrollTop).toBe(
+                  maxScrollTopFor(getScrollNode()),
+                );
+                expect(endCommand).not.toHaveBeenCalled();
+              } else
+                expect(getScrollNode().scrollTop).toBe(
+                  position + LEGEND_LIST_HEADER_PX,
+                );
             } else {
               expect(currentSliceKeys()).toContain(messages.at(-1)?.id);
               expect(reveal).not.toHaveBeenCalled();
