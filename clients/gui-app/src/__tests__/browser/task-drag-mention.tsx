@@ -598,20 +598,7 @@ function RestoreVerdictBody(): ReactNode {
   useEffect(() => {
     if (requested) owner?.settle(true);
   }, [owner, requested]);
-  return (
-    <span
-      hidden
-      data-testid="restore-verdict"
-      data-owned={owner === null ? "false" : "true"}
-      data-pending={owner?.pending === undefined ? "" : String(owner.pending)}
-      data-accepts-live={
-        owner?.acceptsLiveSlot === undefined
-          ? ""
-          : String(owner.acceptsLiveSlot)
-      }
-      data-refused={owner?.refused === undefined ? "" : String(owner.refused)}
-    />
-  );
+  return null;
 }
 
 function chatTile(
