@@ -6,6 +6,8 @@ import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   appendMentionToDraftContent,
   draftEndSelection,
+} from "@/lib/composer/composer-mention-request";
+import {
   messageBotTargets,
   taskChatMentionNode,
 } from "../message-bot-about-chat";

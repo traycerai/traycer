@@ -29,7 +29,7 @@ declare global {
       readonly chips: (botId: string) => ReadonlyArray<string>;
       readonly draftText: (botId: string) => string;
       readonly front: () => string | null;
-      readonly reset: (botId: string, retained: boolean) => void;
+      readonly reset: (botId: string | null, retained: boolean) => void;
       readonly hold: (botId: string) => void;
       readonly release: (botId: string) => void;
       readonly caret: (botId: string) => { from: number; to: number } | null;
@@ -40,19 +40,24 @@ declare global {
 
 async function open(
   page: Page,
-  front: string,
+  front: string | null,
   options: { readonly retained: boolean; readonly query: string },
 ): Promise<void> {
   await page.goto(`${fixture("worker-message-bot")}${options.query}`);
   await page.waitForFunction(() => window.__workerBot?.ready === true);
   await page.evaluate(
     ([botId, retained]) => {
-      window.__workerBot?.reset(String(botId), retained === true);
+      window.__workerBot?.reset(
+        botId === null ? null : String(botId),
+        retained === true,
+      );
     },
     [front, options.retained],
   );
   await expect(page.getByTestId("message-bot-primary")).toBeVisible();
 }
+
+const PHONE_APP = "?mobile=1&single=1";
 
 async function pictures(
   page: Page,
@@ -212,17 +217,12 @@ test("a bot picked from the menu with the keyboard takes the focus, the chip and
   expect(await draftText(page, RELEASE_ID)).toBe("");
 });
 
-test("a message box opened cold on the phone app starts with its caret after the chip", async ({
+test("a message box opened cold on the phone app starts with its caret after the chip, focused", async ({
   page,
 }) => {
-  // The phone app does not focus a box that becomes the active one, and here
-  // nothing else does either (the button's own ask for focus is dropped): the
-  // caret can only come from the draft the button wrote. Release helper's
-  // editor is mounted by the press, after the draft is in.
-  await open(page, BUILD_ID, {
-    retained: false,
-    query: "?mobile=1&nofocus=1",
-  });
+  // The phone app does not focus a box that becomes the active one: the box
+  // takes the chip, the caret and the focus when it mounts holding one.
+  await open(page, BUILD_ID, { retained: false, query: "?mobile=1" });
   await page.getByTestId("message-bot-primary").click();
   await expect.poll(() => front(page)).toBe(RELEASE_ID);
 
@@ -232,9 +232,73 @@ test("a message box opened cold on the phone app starts with its caret after the
       page.evaluate((id) => window.__workerBot?.caret(id), RELEASE_ID),
     )
     .toEqual({ from: 3, to: 3 });
-  expect(
-    await page.evaluate(() => window.__workerBot?.focusedBot()),
-  ).toBeNull();
+  await expect
+    .poll(() => page.evaluate(() => window.__workerBot?.focusedBot()))
+    .toBe(RELEASE_ID);
+});
+
+test("at 1280 px the bot opens beside the worker, which keeps its bar, and takes the chip", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, null, { retained: false, query: "" });
+  await page.getByTestId("message-bot-primary").click();
+
+  await expect.poll(() => front(page)).toBe(RELEASE_ID);
+  await expect.poll(() => chips(page, RELEASE_ID)).toEqual([WORKER_ID]);
+  await expect(page.getByTestId("worker-tile")).toBeVisible();
+  await expect(page.getByTestId("bots-pane")).toBeVisible();
+  const worker = await page.getByTestId("worker-tile").boundingBox();
+  const bots = await page.getByTestId("bots-pane").boundingBox();
+  expect((worker?.x ?? 0) + (worker?.width ?? 0)).toBeLessThanOrEqual(
+    (bots?.x ?? 0) + 1,
+  );
+});
+
+// The phone's one-tile screen: the bot's tile replaces the worker's as it
+// opens, so the worker's bar, and the button in it, is gone before the bot's
+// message box exists. The chip still arrives.
+test("at 390 px the worker's bar goes as the bot opens, and the chip still arrives in the bot's box", async ({
+  page,
+}) => {
+  await page.setViewportSize(PHONE);
+  await open(page, null, { retained: false, query: PHONE_APP });
+
+  await page.getByTestId("message-bot-primary").click();
+
+  await expect(page.getByTestId("message-bot-button")).toHaveCount(0);
+  await expect.poll(() => front(page)).toBe(RELEASE_ID);
+  await expect.poll(() => chips(page, RELEASE_ID)).toEqual([WORKER_ID]);
+});
+
+// The chip arrives, but with the pressed button gone the box is not focused
+// (the fixture ends with focus on the page body): to settle with the product.
+test.fixme("at 390 px the bot's box takes the focus after its chip arrives, as the worker's bar goes", async ({
+  page,
+}) => {
+  await page.setViewportSize(PHONE);
+  await open(page, null, { retained: false, query: PHONE_APP });
+
+  await page.getByTestId("message-bot-primary").click();
+
+  await expect
+    .poll(() => page.evaluate(() => window.__workerBot?.focusedBot()))
+    .toBe(RELEASE_ID);
+});
+
+test("at 390 px a bot picked from the menu gets the chip the same way", async ({
+  page,
+}) => {
+  await page.setViewportSize(PHONE);
+  await open(page, null, { retained: false, query: PHONE_APP });
+
+  await page.getByTestId("message-bot-more").click();
+  await page.getByRole("menuitem", { name: "Build runner" }).click();
+
+  await expect(page.getByTestId("message-bot-button")).toHaveCount(0);
+  await expect.poll(() => front(page)).toBe(BUILD_ID);
+  await expect.poll(() => chips(page, BUILD_ID)).toEqual([WORKER_ID]);
+  expect(await chips(page, RELEASE_ID)).toEqual([]);
 });
 
 // A bot's message box that is not there yet when "Message <bot>" is pressed

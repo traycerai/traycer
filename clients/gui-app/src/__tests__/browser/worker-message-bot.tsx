@@ -42,16 +42,6 @@ import { Editor } from "@tiptap/core";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { setMobileApp } from "@/lib/mobile-app";
-import {
-  __setChatStreamClientFactoryForTests,
-  useChatSessionHandle,
-} from "@/lib/registries/chat-session-registry";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  settleChatComposerFocusRequest,
-  subscribeChatComposerFocusRequests,
-} from "@/lib/composer/chat-composer-focus-request";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -78,8 +68,8 @@ interface WorkerBotProbe {
   readonly draftText: (botId: string) => string;
   /** The id of the bots pane's front tab. */
   readonly front: () => string | null;
-  /** Puts `botId` alone in the bots pane, as its front tab, with no drafts. */
-  readonly reset: (botId: string, retained: boolean) => void;
+  /** Puts `botId` alone in the bots pane (none: the pane is empty), as its front tab, with no drafts. */
+  readonly reset: (botId: string | null, retained: boolean) => void;
   /** Takes a bot's message box off the page, as a tab whose box is not mounted yet. */
   readonly hold: (botId: string) => void;
   /** Brings a held bot's message box back. */
@@ -97,7 +87,7 @@ declare global {
 }
 
 const EPIC_ID = "worker-bot-epic";
-const HOST_ID = mockLocalHostEntry.hostId;
+const HOST_ID = "worker-bot-host";
 const OWNER_ID = "worker-bot-owner";
 const RELEASE_ID = "worker-bot-release";
 const BUILD_ID = "worker-bot-build";
@@ -107,20 +97,12 @@ const NAMES: Readonly<Record<string, string>> = {
   [BUILD_ID]: "Build runner",
 };
 // `?mobile=1` is the installed phone app, where a box that becomes the active
-// one does not take focus itself. `?nofocus=1` drops the button's own ask for
-// focus the moment it is made, so the only thing that can place a caret is
-// the draft the button wrote.
+// one does not take focus itself. `?single=1` is the phone's one-tile screen:
+// the worker's tile is replaced by the bot's as it opens, so its bar goes.
 const PARAMS = new URLSearchParams(window.location.search);
 if (PARAMS.get("mobile") === "1") setMobileApp(true);
-if (PARAMS.get("nofocus") === "1") {
-  for (const chatId of [RELEASE_ID, BUILD_ID]) {
-    const address = { epicId: EPIC_ID, chatId };
-    subscribeChatComposerFocusRequests(address, () => {
-      settleChatComposerFocusRequest(address);
-    });
-  }
-}
 
+const SINGLE_TILE = PARAMS.get("single") === "1";
 const NOW = Date.now();
 
 const SETTINGS: ChatRunSettings = {
@@ -138,25 +120,7 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
 const runnerHost = createFixtureRunnerHost();
-// The bots' computer is listed, and the person is signed in, so a tab's chat
-// binding is allowed to take its session; its stream goes nowhere.
-runnerHost.setHosts([mockLocalHostEntry]);
-useAuthStore.setState({
-  status: "signed-in",
-  profile: {
-    userId: "worker-bot-owner",
-    userName: "worker-bot-owner",
-    email: "owner@example.com",
-  },
-});
-__setChatStreamClientFactoryForTests(() => ({
-  sendAction: () => undefined,
-  sameTurnSteeringProtocolSupported: () => true,
-  draftBlobBridgeSupported: () => false,
-  requestTranscriptRange: () => undefined,
-  requestResnapshot: () => undefined,
-  close: () => undefined,
-}));
+
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "worker-message-bot",
   extra: {},
@@ -252,9 +216,17 @@ function tileOf(botId: string): EpicCanvasTileRef {
  * The task's canvas: one bots pane with `botId`'s tab in front, alone, or (when
  * `retained`) beside the other bot's, whose box stays mounted and hidden.
  */
-function seedBotsPane(botId: string, retained: boolean): void {
-  const tile = tileOf(botId);
-  const tiles = retained ? [RELEASE_ID, BUILD_ID].map(tileOf) : [tile];
+function botTiles(
+  botId: string | null,
+  retained: boolean,
+): ReadonlyArray<EpicCanvasTileRef> {
+  if (botId === null) return [];
+  return retained ? [RELEASE_ID, BUILD_ID].map(tileOf) : [tileOf(botId)];
+}
+
+function seedBotsPane(botId: string | null, retained: boolean): void {
+  const tiles = botTiles(botId, retained);
+  const front = botId === null ? null : tileOf(botId).instanceId;
   useEpicCanvasStore.setState((state) => ({
     canvasByTabId: {
       ...state.canvasByTabId,
@@ -265,9 +237,9 @@ function seedBotsPane(botId: string, retained: boolean): void {
           id: PANE_ID,
           role: "bots",
           tabInstanceIds: tiles.map((entry) => entry.instanceId),
-          activeTabId: tile.instanceId,
+          activeTabId: front,
           previewTabId: null,
-          activationHistory: [tile.instanceId],
+          activationHistory: front === null ? [] : [front],
         },
         tilesByInstanceId: Object.fromEntries(
           tiles.map((entry) => [entry.instanceId, entry] as const),
@@ -465,6 +437,7 @@ export function BotsPane(): ReactNode {
   const pane =
     canvas === undefined ? null : findPaneByRole(canvas.root, "bots");
   if (canvas === undefined || pane === null) return null;
+  if (SINGLE_TILE && pane.activeTabId === null) return null;
   const front =
     pane.activeTabId === null
       ? null
@@ -548,42 +521,15 @@ export function BotsPane(): ReactNode {
   );
 }
 
-/**
- * What a chat tab wires first: its own binding to the chat's session, which
- * records the session its message box writes through. "Message <bot>" waits
- * for that record before it writes, so each bot tab on the canvas has one.
- */
-function TileBinding(props: {
-  readonly chatId: string;
-  readonly instanceId: string;
-}): null {
-  useChatSessionHandle(props.chatId, HOST_ID, {
-    enabled: true,
-    instanceId: props.instanceId,
-    ownerUserId: undefined,
-  });
-  return null;
-}
-
-function TileBindings(): ReactNode {
-  const canvas = useEpicCanvasStore(
-    (state) => state.canvasByTabId[VIEW_TAB_ID],
-  );
-  return Object.entries(canvas?.tilesByInstanceId ?? {}).flatMap(
-    ([instanceId, tile]) =>
-      tile?.type === "chat"
-        ? [
-            <TileBinding
-              key={instanceId}
-              chatId={tile.id}
-              instanceId={instanceId}
-            />,
-          ]
-        : [],
-  );
-}
-
 export function Page(): ReactNode {
+  // The phone shows one tile: the bot's replaces the worker's, bar and all.
+  const botInFront = useEpicCanvasStore((state) => {
+    const canvas = state.canvasByTabId[VIEW_TAB_ID];
+    const pane =
+      canvas === undefined ? null : findPaneByRole(canvas.root, "bots");
+    return pane !== null && pane.activeTabId !== null;
+  });
+  const showWorker = !(SINGLE_TILE && botInFront);
   return (
     <FixtureProviders
       queryClient={queryClient}
@@ -595,8 +541,7 @@ export function Page(): ReactNode {
           <EpicViewTabContext value={VIEW_TAB_ID}>
             <TabHostContext value={HOST_ID}>
               <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground max-md:flex-col">
-                <TileBindings />
-                <WorkerTile />
+                {showWorker ? <WorkerTile /> : null}
                 <BotsPane />
               </div>
             </TabHostContext>
