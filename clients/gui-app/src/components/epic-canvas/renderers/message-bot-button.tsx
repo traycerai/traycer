@@ -57,11 +57,29 @@ export function MessageBotButton(props: {
   const targets = useMessageBotTargets(handle, epicId, chatId, sessionHostId);
   // A bot that stopped taking messages since the last render is read again.
   const [, reread] = useReducer((count: number) => count + 1, 0);
-  // The menu's pick, run once the menu has closed: while it is open the rest
-  // of the page is hidden from focus, so the bot's message box could not take
-  // the caret.
-  const pickedRef = useRef<TaskChatRow | null>(null);
+  // The menu's pick, run once the menu is gone: while it is open the rest of
+  // the page is hidden from focus, so the bot's message box could not take
+  // the caret. Until the menu's own close has run, a pick also keeps that
+  // close from handing focus back to the caret, whichever of the two comes
+  // first (the menu's exit animation can hold its close back).
+  const pickedRef = useRef<(() => boolean) | null>(null);
+  const keepFocusOnCloseRef = useRef(false);
   const caretRef = useRef<HTMLButtonElement | null>(null);
+  const runPick = useCallback((): void => {
+    const pick = pickedRef.current;
+    if (pick === null) return;
+    pickedRef.current = null;
+    if (!pick()) caretRef.current?.focus();
+  }, []);
+  // Stable, so it hears the menu leave the page and not each re-render.
+  const onMenuContent = useCallback(
+    (content: HTMLDivElement | null) => {
+      // Gone from the page: a pick runs, also where the menu's own close is
+      // skipped (its pane lost focus).
+      if (content === null) window.setTimeout(runPick, 0);
+    },
+    [runPick],
+  );
   if (handle === null || sessionHostId === null || targets === null) {
     return null;
   }
@@ -76,13 +94,6 @@ export function MessageBotButton(props: {
       openBotWithMention(epicId, bot, sessionHostId, mention);
     if (!opened) reread();
     return opened;
-  };
-  const runPick = (): boolean => {
-    const bot = pickedRef.current;
-    if (bot === null) return false;
-    pickedRef.current = null;
-    if (!message(bot)) caretRef.current?.focus();
-    return true;
   };
   return (
     // On a phone the sentence keeps the bar's width and the button takes a
@@ -110,12 +121,9 @@ export function MessageBotButton(props: {
         {targets.others.length === 0 ? null : (
           <DropdownMenu
             onOpenChange={(open) => {
-              if (open || pickedRef.current === null) return;
-              // Where the menu's own close does not hand focus back (its pane
-              // lost focus), the pick still runs, after the menu is gone.
-              window.setTimeout(() => {
-                window.setTimeout(runPick, 0);
-              }, 0);
+              if (!open) return;
+              pickedRef.current = null;
+              keepFocusOnCloseRef.current = false;
             }}
           >
             <DropdownMenuTrigger asChild>
@@ -134,10 +142,12 @@ export function MessageBotButton(props: {
               align="end"
               className="w-[min(90vw,16rem)]"
               data-testid="message-bot-menu"
+              ref={onMenuContent}
               onCloseAutoFocus={(event) => {
                 // A pick takes the caret to the bot's message box; Escape
                 // and a click away return it to the caret.
-                if (pickedRef.current !== null) event.preventDefault();
+                if (keepFocusOnCloseRef.current) event.preventDefault();
+                keepFocusOnCloseRef.current = false;
                 runPick();
               }}
             >
@@ -148,7 +158,8 @@ export function MessageBotButton(props: {
                   data-testid="message-bot-menu-item"
                   data-chat-id={bot.id}
                   onSelect={() => {
-                    pickedRef.current = bot;
+                    pickedRef.current = () => message(bot);
+                    keepFocusOnCloseRef.current = true;
                   }}
                 >
                   <BotMascot
