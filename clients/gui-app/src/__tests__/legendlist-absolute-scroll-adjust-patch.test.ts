@@ -424,7 +424,8 @@ function loadPrepareEdgePass(source: string): {
     .map((name) => sliceFunction(source, name))
     .join("\n");
   const factory: unknown = runInNewContext(`(function (adjustments) {
-    const resolveAnchorLock = () => undefined;
+    const resolveAnchorLock = (state) => state.mvcpAnchorLock;
+    const getStartOffsetAdjustment = () => 0;
     const commandHoldingScroller = () => undefined;
     const getContentSize = () => 10000;
     const updateAnchorLock = () => {};
@@ -2097,6 +2098,68 @@ recheckReaderAnchor(ctx);`,
 
     it.each([
       {
+        name: "a verified width within tolerance",
+        reports: [600.4],
+        retained: true,
+      },
+      {
+        name: "an unverified report followed by verification",
+        reports: [undefined, 600],
+        retained: true,
+      },
+      {
+        name: "a materially different verified width",
+        reports: [601],
+        retained: false,
+      },
+    ])(
+      `${file} handles pending width reflow after $name`,
+      ({ reports, retained }) => {
+        const { apply } = loadApplyItemSize(
+          readFileSync(join(packageDir, file), "utf8"),
+        );
+        const pending = {
+          key: "edge",
+          prior: { extent: 100, cross: 900 },
+          position: 0,
+          cross: 600,
+        };
+        const lock = {
+          pendingWidthReflow: pending as typeof pending | undefined,
+        };
+        const edgeAnchor = {
+          key: "edge",
+          measuredExtent: 200,
+          measuredCross: 600,
+          measuredCrossUnverified: false,
+        };
+        const ctx = {
+          state: {
+            mvcpAnchorLock: lock,
+            edgeAnchor,
+            sizesKnown: new Map([["edge", 200]]),
+            indexByKey: new Map([["edge", 0]]),
+            props: { data: [{}], horizontal: false },
+            didContainersLayout: true,
+            startBuffered: 0,
+            endBuffered: 0,
+          },
+        };
+        for (const width of reports) {
+          apply(ctx, "edge", 200, width);
+          if (width === undefined) {
+            expect(lock.pendingWidthReflow).toBe(pending);
+            expect(edgeAnchor.measuredCrossUnverified).toBe(true);
+          }
+        }
+        expect(lock.pendingWidthReflow).toBe(retained ? pending : undefined);
+        if (reports.length > 1)
+          expect(edgeAnchor.measuredCrossUnverified).toBe(false);
+      },
+    );
+
+    it.each([
+      {
         change: "detached element",
         detached: true,
         adjustment: 30,
@@ -2224,6 +2287,88 @@ recheckReaderAnchor(ctx);`,
       },
     );
 
+    it.each([
+      {
+        name: "saved row crosses the edge",
+        liveTop: -300,
+        positions: [600, 840],
+        saved: 700,
+        locked: 1080,
+        adjustment: -100,
+      },
+      {
+        name: "only the live row crosses the edge",
+        liveTop: -200,
+        positions: [700, 940],
+        saved: 500,
+        locked: 1180,
+        adjustment: -240,
+      },
+    ])(
+      `${file} uses saved reader geometry after a position-only commit: $name`,
+      ({ liveTop, positions, saved, locked, adjustment }) => {
+        const { prepare, adjustments } = loadPrepareEdgePass(
+          readFileSync(join(packageDir, file), "utf8"),
+        );
+        const row = document.createElement("div");
+        const oldNode = document.createElement("span");
+        const scroller = document.createElement("div");
+        row.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: liveTop, height: 240 });
+        scroller.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: 100, height: 400, width: 600 });
+        const state = {
+          idsInView: ["next"],
+          positions,
+          props: {
+            data: ["edge", "next"],
+            maintainVisibleContentPosition: { data: true, size: true },
+          },
+          indexByKey: new Map([
+            ["edge", 0],
+            ["next", 1],
+          ]),
+          containerItemKeys: new Map([["edge", 1]]),
+          refScroller: { current: { getScrollableNode: () => scroller } },
+          remeasuredKeys: undefined,
+          itemTypeChangedInBatch: new Set<string>(),
+          sizesKnown: new Map([["edge", 240]]),
+          startBuffered: 0,
+          endBuffered: 1,
+          edgeAnchor: {
+            key: "edge",
+            node: oldNode,
+            head: "old",
+            rowSize: 380,
+            offset: 0,
+            cross: 900,
+            measuredCross: 600,
+            measuredExtent: 240,
+          },
+          mvcpAnchorLock: {
+            id: "next",
+            position: locked,
+            pendingWidthReflow: {
+              key: "edge",
+              prior: { extent: 380, cross: 900 },
+              position: saved,
+              cross: 600,
+            },
+          },
+          didContainersLayout: true,
+          scroll: 1000,
+          scrollLength: 400,
+        };
+        const pass = prepare({
+          state,
+          viewRefs: new Map([[1, { current: row }]]),
+        });
+        expect(pass).toBeDefined();
+        pass?.();
+        expect(adjustments).toEqual([adjustment]);
+      },
+    );
+
     it(`${file} retires only prior extents applied by an unanchored layout`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const update = loadUpdateItemPositions(source);
@@ -2295,7 +2440,9 @@ recheckReaderAnchor(ctx);`,
         indexByKey: new Map([["edge", 0]]),
         containerItemKeys: new Map([["edge", 1]]),
         refScroller: { current: { getScrollableNode: () => scroller } },
-        mvcpAnchorLock: undefined as { expiresAt: number } | undefined,
+        mvcpAnchorLock: undefined as
+          | { expiresAt: number; pendingWidthReflow?: object }
+          | undefined,
         mvcpDeferredSizePassRunning: false,
         scrollingTo: undefined as
           | { animated: boolean; targetOffset: number }
@@ -2407,7 +2554,13 @@ recheckReaderAnchor(ctx);`,
       state.edgeAnchorRetake = undefined;
       request(ctx, beforeReset);
       expect(state.edgeAnchorRetake).toBeDefined();
+      const resetLock = {
+        expiresAt: 300,
+        pendingWidthReflow: { key: "edge" } as object | undefined,
+      };
+      state.mvcpAnchorLock = resetLock;
       reset(ctx);
+      expect(resetLock.pendingWidthReflow).toBeUndefined();
       runRetakeFrame();
       expect(timers.size).toBe(0);
       const resetResult = {
