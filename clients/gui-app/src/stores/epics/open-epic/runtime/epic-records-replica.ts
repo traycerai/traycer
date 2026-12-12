@@ -1,3 +1,4 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import type { ConfirmedChatMutation } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 /**
@@ -192,7 +193,7 @@ export interface EpicRecordsReplicaSources {
    * declared. It is one class's answer (renderer-local divergence), not a blend
    * of classes.
    */
-  readonly hasRoomDivergence: () => boolean;
+  readonly divergentRoomIds: () => readonly string[] | null;
   readonly isDisposed: () => boolean;
   readonly commandIdFactory: CommandIdFactory;
   readonly onCommandReconciled: (
@@ -426,7 +427,7 @@ export function createEpicRecordsReplica(
     getCurrentUserId,
     getDocArm,
     send,
-    hasRoomDivergence,
+    divergentRoomIds,
     isDisposed,
     commandIdFactory,
     onCommandReconciled,
@@ -554,14 +555,17 @@ export function createEpicRecordsReplica(
   function resolvePublicDirtyState(
     dirtyWatermarkStateVectorBase64: string | null,
     latestHostStateVectorBase64: string | null,
-  ): DivergenceState {
+  ): DivergenceState & Pick<EpicRecordsProjection, "locallyDivergentRoomIds"> {
     const rootDirtyState = resolveDirtyState(
       dirtyWatermarkStateVectorBase64,
       latestHostStateVectorBase64,
     );
+    const ids = divergentRoomIds();
+    const previous = sink.read().locallyDivergentRoomIds;
     return {
       ...rootDirtyState,
-      isDirty: rootDirtyState.isDirty || hasRoomDivergence(),
+      locallyDivergentRoomIds: replaceEqualDeep(previous, ids),
+      isDirty: rootDirtyState.isDirty || ids?.length !== 0,
     };
   }
 
@@ -573,6 +577,7 @@ export function createEpicRecordsReplica(
     );
     if (
       state.isDirty === next.isDirty &&
+      state.locallyDivergentRoomIds === next.locallyDivergentRoomIds &&
       state.dirtyWatermarkStateVectorBase64 ===
         next.dirtyWatermarkStateVectorBase64 &&
       state.latestHostStateVectorBase64 === next.latestHostStateVectorBase64
@@ -1868,6 +1873,7 @@ export function createEpicRecordsReplica(
         snapshotLoaded: false,
         unsyncedQueueSize: 0,
         ...knownCleanDirtyState(),
+        locallyDivergentRoomIds: [],
       });
     },
 
@@ -1892,7 +1898,11 @@ export function createEpicRecordsReplica(
       // anything for it, so coverage goes and divergence is asserted clean
       // rather than recomputed against a doc nothing will reconcile.
       coverage.replace(null);
-      publish({ unsyncedQueueSize: 0, ...knownCleanDirtyState() });
+      publish({
+        unsyncedQueueSize: 0,
+        ...knownCleanDirtyState(),
+        locallyDivergentRoomIds: [],
+      });
     },
 
     replaceReplica(): void {

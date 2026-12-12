@@ -236,17 +236,19 @@ interface ChatForkDialogProps {
 }
 
 /**
- * Mounted for the life of the chat tile, closed nearly all of it: memoized so
- * a tile render with the same props (every stream frame) skips the body.
+ * Create the dialog on its first open. Keep it mounted after that so its close
+ * transition and any pending fork finish in the same instance.
  */
 export const ChatForkDialog = memo(function ChatForkDialog(
   props: ChatForkDialogProps,
 ) {
   const presentedOpen = useFocusedPaneModalOpen(props.open);
-  // The dialog stays mounted per chat tile; gate the toolbar store's catalog
-  // queries on `presentedOpen` - open AND pane-focused - so a closed dialog,
-  // or one belonging to a background split pane, holds no harness/model
-  // subscription (the same semantics the old `activityEnabled` flag carried).
+  const [hasOpened, setHasOpened] = useState(props.open);
+  if (!hasOpened && props.open) setHasOpened(true);
+  if (!hasOpened && !props.open) return null;
+
+  // Catalog subscriptions follow the dialog's presentation, including when
+  // its split pane loses focus.
   return (
     <SurfaceActivityProvider active={presentedOpen}>
       <ChatForkDialogBody {...props} />
@@ -315,7 +317,8 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
   const olderHostIds = useOlderTraycerHostIds(directoryHostIds);
   const windowHostId = useEffectiveHostId();
   const [dialogState, setDialogState] = useState(() => ({
-    open,
+    // A lazily mounted dialog still takes the same opening transition.
+    open: false,
     title: "",
     hostId: tabHostId,
   }));
@@ -1269,8 +1272,8 @@ function ChatForkDialogBody(props: ChatForkDialogProps) {
 
   // The retry prompt belongs to the REQUEST that was refused, not to the dialog.
   //
-  // `ChatForkDialogBody` stays mounted for the life of the chat tile and the
-  // mutation key is constant, so `error` and `variables` outlive every
+  // After the first open, `ChatForkDialogBody` stays mounted until the tile
+  // closes. The mutation key is constant, so `error` and `variables` outlive every
   // transition that is now variable: retargeting to another host, and
   // reopening the dialog on a different assistant message. Scoping by host
   // alone fixed the first and left the second — turn M1's refusal rendering as

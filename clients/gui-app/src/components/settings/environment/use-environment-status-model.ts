@@ -10,6 +10,10 @@ import {
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useRegisteredHostEnvironmentStatuses } from "@/hooks/environment/use-registered-host-environment-statuses";
 import { useHostNegotiatedMethodVersions } from "@/hooks/host/use-host-negotiated-method-version";
+import { useHostsRunningPersonal } from "@/components/settings/environment/use-hosts-running-configuration";
+import type { HostsRunningConfiguration } from "@/components/settings/environment/hosts-running-configuration-model";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
+import { useHostLeases } from "@/hooks/host/use-host-lease";
 
 /**
  * The Environment dropdown's model and the `environment.status` of each
@@ -43,6 +47,13 @@ export function useEnvironmentStatusModel(scope: HostScope): {
   // A listed sandbox has no own-settings row; an unlisted host is still unknown.
   const windowHostId =
     windowHost !== undefined && windowHost.sandbox !== null ? null : pageHostId;
+  // Re-derived every render; the model and the default it publishes change
+  // only when the list's state or members do.
+  const running = useStableValue(
+    useHostsRunningPersonal(true),
+    sameRunningMembers,
+  );
+  const leases = useHostLeases();
   const picker = useMemo(
     () =>
       environmentPickerModel({
@@ -50,8 +61,22 @@ export function useEnvironmentStatusModel(scope: HostScope): {
         statuses,
         versions,
         windowHostId,
+        running,
+        accountHosts: scope.hosts,
+        leases,
       }),
-    [computers, statuses, versions, windowHostId],
+    [computers, statuses, versions, windowHostId, running, scope.hosts, leases],
   );
   return { picker, statuses };
+}
+
+function sameRunningMembers(
+  held: HostsRunningConfiguration,
+  next: HostsRunningConfiguration,
+): boolean {
+  return (
+    held.state === next.state &&
+    held.hosts.length === next.hosts.length &&
+    held.hosts.every((host, index) => host.hostId === next.hosts[index]?.hostId)
+  );
 }

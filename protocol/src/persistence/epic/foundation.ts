@@ -243,6 +243,25 @@ export const permissionModeSchema = lazySchema(() =>
 export type PermissionMode = z.infer<typeof permissionModeSchema>;
 
 /**
+ * The modes a person can pick. `supervised` and `auto_accept_edits` were
+ * removed from the product but stay in the enum, because released lines and
+ * stored records still spell them; the reader converts them with
+ * `toSelectablePermissionMode` where a mode takes effect. The conversion is
+ * not in the schema: a `z.preprocess` makes every released wire line's key
+ * optional, and a `.transform` changes the frozen persistence surfaces. The
+ * host still uses `supervised` internally as its fail-closed value.
+ */
+export const SELECTABLE_PERMISSION_MODES = ["auto", "full_access"] as const;
+export type SelectablePermissionMode =
+  (typeof SELECTABLE_PERMISSION_MODES)[number];
+
+export function toSelectablePermissionMode(
+  mode: PermissionMode,
+): SelectablePermissionMode {
+  return mode === "full_access" ? "full_access" : "auto";
+}
+
+/**
  * Frozen copy of the permission-mode enum as every line before `auto` shipped
  * it.
  *
@@ -302,12 +321,10 @@ export const CHAT_ROUTING_VALUES = ["policy", "hold"] as const;
 export const chatRoutingSchema = lazySchema(() => z.enum(CHAT_ROUTING_VALUES));
 export type ChatRouting = z.infer<typeof chatRoutingSchema>;
 
-// Canonical full set of permission modes, ordered most-restrictive to
-// most-permissive. Single source of truth shared by:
-//   - the host-RPC schema default for protocol skew (unary-schemas.ts)
-//   - adapter declarations that honor every mode (claude, codex, opencode)
-//   - the renderer's safest-fallback clamp (normalizePermissionMode)
-// Adding a mode here propagates to every consumer; never duplicate this list.
+// Every permission mode the wire can spell, ordered most-restrictive to
+// most-permissive: the host-RPC schema default for protocol skew
+// (unary-schemas.ts) and the narrowing of an untyped value to a mode. What a
+// person can pick is `SELECTABLE_PERMISSION_MODES`; never duplicate this list.
 export const ALL_PERMISSION_MODES: readonly PermissionMode[] =
   PERMISSION_MODE_VALUES;
 

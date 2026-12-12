@@ -13,6 +13,8 @@ import {
 import { documentAssetKindOf } from "@/lib/assets/image-extension-allowlist";
 import { buildSnapshotUnifiedPatch } from "@/lib/diff/snapshot-diff-patch";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useChatComputerOutOfReach } from "@/hooks/chats/use-chat-computer-out-of-reach";
+import { SnapshotOnComputerLine } from "./snapshot-on-computer-line";
 
 /**
  * Inline merged diff rendered straight from a pair of snapshot hashes, reusing
@@ -28,12 +30,19 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
  * "open full diff" control pinned. The full-diff affordance lives in that header
  * (`OpenFullDiffControl`), not here.
  */
-export function SnapshotHashInlineDiff(props: {
+export function SnapshotHashInlineDiff(props: SnapshotHashInlineDiffProps) {
+  if (useChatComputerOutOfReach()) return <SnapshotOnComputerLine />;
+  return <SnapshotHashInlineDiffContent {...props} />;
+}
+
+interface SnapshotHashInlineDiffProps {
   readonly filePath: string;
   readonly beforeHash: string | null;
   readonly afterHash: string | null;
   readonly cacheScope: string;
-}) {
+}
+
+function SnapshotHashInlineDiffContent(props: SnapshotHashInlineDiffProps) {
   // A document row always renders the copy line below - keep the blob
   // download from ever starting, not just its result from rendering.
   const documentKind = documentAssetKindOf(props.filePath);

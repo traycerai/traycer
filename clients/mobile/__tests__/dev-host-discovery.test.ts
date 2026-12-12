@@ -1,3 +1,4 @@
+import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
@@ -159,6 +160,51 @@ describe("buildDevHostDiscovery", () => {
     expect(sandbox).toEqual(
       hostListItemToDirectoryEntry(SANDBOX_ROW, RELAY_BASE_URL),
     );
+  });
+
+  it("carries a registry row's K onto its directory entry, so the dial has it", async () => {
+    const key = pqKeyWire("dev-discovery");
+    const { registry } = registryHarness(
+      "bearer-1",
+      okResult([{ ...SANDBOX_ROW, pqPublicKey: key }]),
+    );
+    const outcome = await buildDevHostDiscovery(
+      () => Promise.resolve(DEV_OUTCOME),
+      registry,
+    )(SIGNED_IN_ERA);
+
+    const sandbox = hostEntriesOf(outcome).find(
+      (entry) => entry.hostId === SANDBOX_HOST_ID,
+    );
+    expect(sandbox).toMatchObject({ pqPublicKey: key });
+  });
+
+  it("answers not-asked, listing no registry row, when the account changed while the registry was read", async () => {
+    const row = {
+      ...SANDBOX_ROW,
+      pqPublicKey: pqKeyWire("dev-discovery-switch"),
+    };
+    let account = "account-a";
+    const switching: DevHostRegistrySource = {
+      signIn: () =>
+        Promise.resolve({
+          bearerToken: `bearer-${account}`,
+          accountId: account,
+        }),
+      listRegisteredHosts: () => {
+        account = "account-b";
+        return Promise.resolve(okResult([row]));
+      },
+      relayBaseUrl: RELAY_BASE_URL,
+      memory: { last: null },
+    };
+
+    const outcome = await buildDevHostDiscovery(
+      () => Promise.resolve(DEV_OUTCOME),
+      switching,
+    )(SIGNED_IN_ERA);
+
+    expect(outcome.kind).toBe("not-asked");
   });
 
   it("drops the registry row that is the dev host itself, keeping the loopback entry", async () => {
@@ -341,6 +387,7 @@ describe("fleetRowsOf", () => {
       },
       {
         hostId: SANDBOX_HOST_ID,
+        hostKey: { publicKey: SANDBOX_ROW.publicKey, pqPublicKey: null },
         sandbox: true,
         teamOwned: false,
         route: "relay",

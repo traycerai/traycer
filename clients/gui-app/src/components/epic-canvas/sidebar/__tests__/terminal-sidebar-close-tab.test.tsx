@@ -175,6 +175,7 @@ vi.mock("@/hooks/terminal/use-plain-terminal-authority", () => ({
           }
         : { status: durableAuthority.capability },
     canMutate: durableAuthority.canMutate,
+    query: stubHostQueryResult(undefined),
     collection: {
       terminalsByIdentity: durableAuthority.collectionIncludesSession
         ? {
@@ -270,6 +271,7 @@ import {
   requestSidebarNodeReveal,
   useSidebarNodeRevealStore,
 } from "@/stores/epics/sidebar-node-reveal-store";
+import { stubHostQueryResult } from "@/lib/host/test-support/stub-host-query-result";
 
 function createTestQueryClient(): QueryClient {
   return new QueryClient({

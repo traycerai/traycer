@@ -4,6 +4,7 @@ import {
   layoutEditorSessionChangeSummary,
   layoutModified,
   providerChanged,
+  regionChangedKeys,
   resetLayout,
   resetWouldChange,
   revertLayoutChange,
@@ -327,5 +328,32 @@ describe("an override key that names no value", () => {
     };
 
     expect(layoutChanges(snapshot).styles).toEqual([]);
+  });
+});
+
+describe("the context usage style against Default's gauge", () => {
+  function withStyle(style: "text" | "ring" | "ring-only"): LayoutSnapshot {
+    return {
+      ...DEFAULT_LAYOUT_SNAPSHOT,
+      basePreset: "default",
+      overrides: { contextUsage: { style } },
+    };
+  }
+
+  it.each(["text", "ring"] as const)(
+    "counts a stored %s style as a change",
+    (style) => {
+      const snapshot = withStyle(style);
+
+      expect(layoutModified(snapshot)).toBe(true);
+      expect(regionChangedKeys(snapshot, "contextUsage")).toContain("style");
+    },
+  );
+
+  it("does not count a stored ring-only style, which is Default's own", () => {
+    const snapshot = withStyle("ring-only");
+
+    expect(layoutModified(snapshot)).toBe(false);
+    expect(regionChangedKeys(snapshot, "contextUsage")).not.toContain("style");
   });
 });

@@ -1,9 +1,6 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { useContext, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-
-const ChatComposerBannerPortalContext = createContext<HTMLDivElement | null>(
-  null,
-);
+import { ChatComposerBannerPortalContext } from "./chat-composer-banner-portal-context";
 
 export function ChatComposerBannerPortalProvider({
   hidden,

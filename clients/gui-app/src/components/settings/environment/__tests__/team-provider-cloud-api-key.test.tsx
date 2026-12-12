@@ -190,7 +190,7 @@ function registeredHostsRequest(
   if (
     request.url.origin !== AUTHN_BASE ||
     request.url.pathname !== "/api/v3/hosts" ||
-    request.url.search !== "?include=sandboxState%2Cowner" ||
+    request.url.search !== "?include=sandboxState%2Cowner%2CpqKey" ||
     request.method !== "GET"
   ) {
     return undefined;

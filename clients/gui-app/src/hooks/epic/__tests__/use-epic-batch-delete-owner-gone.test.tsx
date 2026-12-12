@@ -45,6 +45,8 @@ interface SentRequest {
   readonly hostId: string;
   readonly method: string;
   readonly params: { readonly ids: readonly string[] };
+  /** The retry key the delete carried. */
+  readonly idempotencyKey: string | null;
 }
 
 const hosts = vi.hoisted(() => {
@@ -66,11 +68,19 @@ const hosts = vi.hoisted(() => {
   const clientFor = (hostId: string) => ({
     getActiveHostId: (): string => hostId,
     getRequestContextUserId: (): string => "user-1",
-    request: (
+    // A Task delete always carries a retry key, so it goes out through the
+    // keyed entry point.
+    requestWithOptions: (
       method: string,
       params: { readonly ids: readonly string[] },
+      options: { readonly idempotencyKey: string | null },
     ): Promise<BatchDeleteResponse> => {
-      state.sent.push({ hostId, method, params });
+      state.sent.push({
+        hostId,
+        method,
+        params,
+        idempotencyKey: options.idempotencyKey,
+      });
       if (state.failWith !== null) return Promise.reject(state.failWith);
       return Promise.resolve({
         results: params.ids.map((taskId) =>
@@ -229,6 +239,7 @@ describe("Task delete while the active host is down", () => {
         hostId: "this-machine",
         method: "epic.batchDelete",
         params: { ids: ["cloud-a", "cloud-c"] },
+        idempotencyKey: expect.any(String) as string,
       },
     ]);
     // The outcome counts the person's whole selection: the refused Task is
@@ -338,6 +349,7 @@ describe("Task delete while the active host is down", () => {
         hostId: "this-machine",
         method: "epic.batchDelete",
         params: { ids: ["cloud-a"] },
+        idempotencyKey: expect.any(String) as string,
       },
     ]);
     expect(mocks.reportableErrorToast).toHaveBeenCalledTimes(1);
@@ -600,6 +612,7 @@ describe("unchanged paths", () => {
         hostId: "active",
         method: "epic.batchDelete",
         params: { ids: ["cloud-a", "local-b"] },
+        idempotencyKey: expect.any(String) as string,
       },
     ]);
     expect(mocks.reportableWarningToast).not.toHaveBeenCalled();

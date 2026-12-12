@@ -3,8 +3,8 @@ import { concatBytes, decodeUint64BE, encodeUint64BE } from "./bytes";
 import {
   DEFAULT_REPLAY_WINDOW_SIZE,
   MAX_NONCE,
-  NOISE_SUITE_V1,
   TRANSPORT_HEADER_LEN,
+  type NoiseSuite,
 } from "./constants";
 import type { CipherState } from "./cipher-state";
 import { NoiseDecryptError, NoiseNonceError, NoiseReplayError } from "./errors";
@@ -23,7 +23,8 @@ import { ReplayWindow } from "./replay-window";
  * and reuse a (key, nonce) pair.
  *
  * Frame wire format:  `[v:1][counter:8 big-endian][AES-GCM ciphertext‖tag]`
- *  - `v` (envelope suite version) enables suite agility.
+ *  - `v` is the suite the session's handshake ran (1: NK, 2: hybrid). A
+ *    session sends only its own and refuses any other before opening.
  *  - `counter` doubles as the AEAD nonce input; it is authenticated (it is part
  *    of the AEAD associated data), so it cannot be tampered with.
  *
@@ -47,16 +48,26 @@ export class NoiseSession {
   private readonly receiveCipher: CipherState;
   private readonly replayWindow: ReplayWindow;
   private readonly receiveLock = new Mutex();
+  /**
+   * Measurement probes, one per `decrypt` that asked, in call order. The
+   * receive lock is FIFO, so the head of this queue is the call that is about
+   * to run. Empty for every decrypt that did not arm one. A probe only
+   * observes; it does not touch the replay window or the plaintext.
+   */
+  private readonly receiveLockProbes: Array<() => void> = [];
   private sendCounter = 0n;
   private lastReservedSendCounter: bigint | null = null;
   readonly handshakeHash: Uint8Array;
+  readonly suite: NoiseSuite;
 
   constructor(
+    suite: NoiseSuite,
     sendCipher: CipherState,
     receiveCipher: CipherState,
     handshakeHash: Uint8Array,
     replayWindowSize: number,
   ) {
+    this.suite = suite;
     this.sendCipher = sendCipher;
     this.receiveCipher = receiveCipher;
     this.handshakeHash = handshakeHash;
@@ -69,12 +80,19 @@ export class NoiseSession {
     replayWindowSize: number,
   ): NoiseSession {
     const { send, receive } = handshake.getTransportCiphers();
-    return new NoiseSession(
-      send,
-      receive,
-      handshake.getHandshakeHash(),
-      replayWindowSize,
-    );
+    try {
+      return new NoiseSession(
+        handshake.suite,
+        send,
+        receive,
+        handshake.getHandshakeHash(),
+        replayWindowSize,
+      );
+    } catch (error) {
+      send.wipe();
+      receive.wipe();
+      throw error;
+    }
   }
 
   /** The next counter this session will emit (for assertions/tests). */
@@ -93,7 +111,7 @@ export class NoiseSession {
     associatedData: Uint8Array,
   ): Promise<Uint8Array> {
     const counter = this.reserveSendCounter();
-    const header = buildHeader(counter);
+    const header = buildHeader(this.suite, counter);
     const ciphertext = await this.sendCipher.sealWithNonce(
       counter,
       concatBytes([header, associatedData]),
@@ -116,7 +134,7 @@ export class NoiseSession {
       throw new NoiseDecryptError("transport frame is too short");
     }
     const version = frame[0];
-    if (version !== NOISE_SUITE_V1) {
+    if (version !== this.suite) {
       throw new NoiseDecryptError(`unsupported suite version: ${version}`);
     }
     const counter = decodeUint64BE(frame, 1);
@@ -124,6 +142,9 @@ export class NoiseSession {
     const ciphertext = frame.slice(TRANSPORT_HEADER_LEN);
 
     return this.receiveLock.runExclusive(async () => {
+      // After the lock is held, before the AEAD open. Shifted here so a
+      // decrypt that fails header checks never consumes another call's probe.
+      this.receiveLockProbes.shift()?.();
       if (!this.replayWindow.check(counter)) {
         throw new NoiseReplayError(
           `replayed or stale frame counter: ${counter}`,
@@ -137,6 +158,25 @@ export class NoiseSession {
       this.replayWindow.commit(counter);
       return plaintext;
     });
+  }
+
+  /**
+   * Registers a probe to run once this session's receive lock is held for the
+   * matching `decrypt`, before the frame is opened. The returned function
+   * removes it if that decrypt never reached the lock. Measurement only.
+   */
+  armReceiveLockProbe(probe: () => void): () => void {
+    let consumed = false;
+    const wrapped = (): void => {
+      consumed = true;
+      probe();
+    };
+    this.receiveLockProbes.push(wrapped);
+    return () => {
+      if (consumed) return;
+      const index = this.receiveLockProbes.indexOf(wrapped);
+      if (index >= 0) this.receiveLockProbes.splice(index, 1);
+    };
   }
 
   /** Reserve and advance the send counter synchronously (no await inside). */
@@ -168,9 +208,9 @@ export class NoiseSession {
 }
 
 /** Serialize the `[v:1][counter:8]` frame header. */
-function buildHeader(counter: bigint): Uint8Array {
+function buildHeader(suite: NoiseSuite, counter: bigint): Uint8Array {
   const header = new Uint8Array(TRANSPORT_HEADER_LEN);
-  header[0] = NOISE_SUITE_V1;
+  header[0] = suite;
   header.set(encodeUint64BE(counter), 1);
   return header;
 }

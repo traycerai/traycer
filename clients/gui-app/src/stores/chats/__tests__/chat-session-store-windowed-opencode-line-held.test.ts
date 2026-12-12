@@ -62,6 +62,47 @@ const WINDOWED_DERIVED: ChatTranscriptDerived = {
   setupCardWindows: [],
 };
 
+describe("retirement hold", () => {
+  it("reads the snapshot, clears on a turn state, and clears on an older host snapshot", () => {
+    const harness = createWindowedHarness();
+    try {
+      const callbacks = harness.callbacks();
+      const frame = windowedSnapshot(undefined);
+      callbacks.onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          retirementHold: { kind: "previous_run" },
+        },
+      });
+      expect(harness.handle.store.getState().retirementHold).toEqual({
+        kind: "previous_run",
+      });
+      callbacks.onTurnStateChanged({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: EPIC_ID,
+        chatId: CHAT_ID,
+        runStatus: "running",
+        activeTurn: null,
+        retirementHold: null,
+      });
+      expect(harness.handle.store.getState().retirementHold).toBeNull();
+      callbacks.onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          retirementHold: { kind: "previous_run" },
+        },
+      });
+      callbacks.onWindowedSnapshot(frame);
+      expect(harness.handle.store.getState().retirementHold).toBeNull();
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+});
+
 function windowedChat() {
   return {
     id: CHAT_ID,
@@ -98,6 +139,7 @@ function windowedSnapshot(
       opencodeLineHeld: held,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
@@ -170,6 +212,7 @@ describe("chat-session-store opencodeLineHeld through the windowed snapshot adap
           activeTurn: null,
           pendingApprovals: [],
           pendingInterviews: [],
+          pendingRequests: [],
           worktreeBinding: null,
           missingWorktreePaths: [],
           pendingFileEditApprovals: [],

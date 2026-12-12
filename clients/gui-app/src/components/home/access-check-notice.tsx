@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
 import { Clock } from "lucide-react";
-import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { useDerivedEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 
 export function AccessCheckNotice(): ReactNode {
-  const doorState = useHostDoorState(useEffectiveHostId());
+  const doorState = useHostDoorState(useDerivedEffectiveHostId());
   if (doorState?.kind !== "access-check-delayed") return null;
   return (
     <div

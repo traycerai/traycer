@@ -258,8 +258,6 @@ export async function createTaskSandbox(
         details: null,
         exitCode: 1,
       });
-    case "unavailable":
-      throw sandboxError("sandboxes aren't available in this build.");
     case "unauthorized":
       throw sandboxError(
         "couldn't create the sandbox with this sign-in. Sign in and retry.",

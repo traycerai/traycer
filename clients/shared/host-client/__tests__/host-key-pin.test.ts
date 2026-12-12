@@ -1,4 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  MALFORMED_PQ_KEYS,
+  pqKeyWire,
+} from "../../test-fixtures/pq-public-keys";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
   applyHostKeyPins,
@@ -6,13 +10,27 @@ import {
   HostKeyPinMismatchError,
   installHostKeyPinStore,
   type HostKeyPinStore,
+  acceptHostPqKeyForDial,
+  acceptHostPqKeyForPendingDial,
+  applyHostKeyPinsGuarded,
+  firstHostPqRead,
+  applyHostPqKeySignal,
+  heldHostPqKey,
+  observeHostPqKeySignals,
+  snapshotHostPqKeySignals,
+  type HostPqKeySignal,
 } from "../host-key-pin";
 import { fetchRegisteredHostsViaHttp } from "../remote-fetcher";
 
 const PIN_LOCATION = "/tmp/host-key-pins.json";
 
-function item(hostId: string, publicKey: string): HostListItem {
+function item(
+  hostId: string,
+  publicKey: string,
+  pqPublicKey: string | null | undefined,
+): HostListItem {
   return {
+    ...(pqPublicKey === undefined ? {} : { pqPublicKey }),
     hostId,
     displayName: null,
     platform: "Ubuntu",
@@ -31,14 +49,41 @@ function item(hostId: string, publicKey: string): HostListItem {
   };
 }
 
-function memoryStore(seed: Record<string, string>): {
+function memoryStore(
+  seed: Record<string, string>,
+  pqSeed: Record<string, string>,
+): {
   readonly store: HostKeyPinStore;
   readonly pins: Record<string, string>;
+  readonly pqPins: Record<string, string>;
+  readonly pqBoundTo: Record<string, string>;
 } {
   const pins: Record<string, string> = { ...seed };
+  const pqPins: Record<string, string> = { ...pqSeed };
+  // The S each remembered K was learned under; a seeded K is bound to the
+  // host's seeded S.
+  const pqBoundTo: Record<string, string> = Object.fromEntries(
+    Object.keys(pqSeed).map((hostId) => [hostId, seed[hostId] ?? ""]),
+  );
   return {
     pins,
+    pqPins,
+    pqBoundTo,
     store: {
+      readPq: (hostId, publicKey) =>
+        Promise.resolve(
+          pqBoundTo[hostId] === publicKey ? (pqPins[hostId] ?? null) : null,
+        ),
+      pinPq: (hostId, publicKey, pqPublicKey) => {
+        // A K under another S is ignored: the first sight under this S replaces it.
+        const incumbent = pqPins[hostId];
+        if (incumbent !== undefined && pqBoundTo[hostId] === publicKey) {
+          return Promise.resolve(incumbent);
+        }
+        pqPins[hostId] = pqPublicKey;
+        pqBoundTo[hostId] = publicKey;
+        return Promise.resolve(pqPublicKey);
+      },
       read: (hostId) => Promise.resolve(pins[hostId] ?? null),
       pin: (hostId, publicKey) => {
         // First sight only, and answers with whoever holds the pin now - the
@@ -61,38 +106,7 @@ afterEach(() => {
 describe("host Noise static key TOFU pin", () => {
   it("pins on first sight and admits the host", async () => {
     const mismatches: HostKeyPinMismatchError[] = [];
-    const { store, pins } = memoryStore({});
-    installHostKeyPinStore({
-      store,
-      onMismatch: (error) => mismatches.push(error),
-      onPinWriteFailed: () => undefined,
-    });
-
-    const admitted = await applyHostKeyPins([item("host-1", "pk-1")]);
-
-    expect(admitted.map((host) => host.hostId)).toEqual(["host-1"]);
-    expect(pins).toEqual({ "host-1": "pk-1" });
-    expect(mismatches).toEqual([]);
-  });
-
-  it("admits the same key again without re-pinning", async () => {
-    const { store } = memoryStore({ "host-1": "pk-1" });
-    const pin = vi.fn(store.pin);
-    installHostKeyPinStore({
-      store: { ...store, pin },
-      onMismatch: () => undefined,
-      onPinWriteFailed: () => undefined,
-    });
-
-    const admitted = await applyHostKeyPins([item("host-1", "pk-1")]);
-
-    expect(admitted).toHaveLength(1);
-    expect(pin).not.toHaveBeenCalled();
-  });
-
-  it("refuses a changed key, names the host, and never silently re-pins", async () => {
-    const mismatches: HostKeyPinMismatchError[] = [];
-    const { store, pins } = memoryStore({ "host-1": "pk-1" });
+    const { store, pins } = memoryStore({}, {});
     installHostKeyPinStore({
       store,
       onMismatch: (error) => mismatches.push(error),
@@ -100,8 +114,43 @@ describe("host Noise static key TOFU pin", () => {
     });
 
     const admitted = await applyHostKeyPins([
-      item("host-1", "pk-IMPOSTER"),
-      item("host-2", "pk-2"),
+      item("host-1", "pk-1", undefined),
+    ]);
+
+    expect(admitted.map((host) => host.hostId)).toEqual(["host-1"]);
+    expect(pins).toEqual({ "host-1": "pk-1" });
+    expect(mismatches).toEqual([]);
+  });
+
+  it("admits the same key again without re-pinning", async () => {
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
+    const pin = vi.fn(store.pin);
+    installHostKeyPinStore({
+      store: { ...store, pin },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", undefined),
+    ]);
+
+    expect(admitted).toHaveLength(1);
+    expect(pin).not.toHaveBeenCalled();
+  });
+
+  it("refuses a changed key, names the host, and never silently re-pins", async () => {
+    const mismatches: HostKeyPinMismatchError[] = [];
+    const { store, pins } = memoryStore({ "host-1": "pk-1" }, {});
+    installHostKeyPinStore({
+      store,
+      onMismatch: (error) => mismatches.push(error),
+      onPinWriteFailed: () => undefined,
+    });
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-IMPOSTER", undefined),
+      item("host-2", "pk-2", undefined),
     ]);
 
     // The impostor is GONE from the list, so nothing downstream can dial it;
@@ -121,7 +170,9 @@ describe("host Noise static key TOFU pin", () => {
   });
 
   it("is a pass-through for a shell with nowhere durable to pin", async () => {
-    const admitted = await applyHostKeyPins([item("host-1", "pk-1")]);
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", undefined),
+    ]);
     expect(admitted).toHaveLength(1);
   });
 
@@ -139,6 +190,8 @@ describe("host Noise static key TOFU pin", () => {
     const rejection = new Error("read-only userData");
     const store: HostKeyPinStore = {
       read: () => Promise.resolve(null),
+      readPq: () => Promise.resolve(null),
+      pinPq: () => Promise.reject(rejection),
       pin: () => Promise.reject(rejection),
       describeLocation: () => PIN_LOCATION,
     };
@@ -149,7 +202,9 @@ describe("host Noise static key TOFU pin", () => {
         writeFailures.push({ hostId, cause }),
     });
 
-    const admitted = await applyHostKeyPins([item("host-1", "pk-1")]);
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", undefined),
+    ]);
 
     expect(admitted.map((host) => host.hostId)).toEqual(["host-1"]);
     expect(writeFailures).toEqual([{ hostId: "host-1", cause: rejection }]);
@@ -164,7 +219,7 @@ describe("host Noise static key TOFU pin", () => {
     // pinned, so nothing disagrees, and the host is admitted).
     const mismatches: HostKeyPinMismatchError[] = [];
     const writeFailures: string[] = [];
-    const { store, pins } = memoryStore({});
+    const { store, pins } = memoryStore({}, {});
     installHostKeyPinStore({
       store,
       onMismatch: (error) => mismatches.push(error),
@@ -172,8 +227,8 @@ describe("host Noise static key TOFU pin", () => {
     });
 
     const [first, second] = await Promise.all([
-      applyHostKeyPins([item("host-1", "pk-REAL")]),
-      applyHostKeyPins([item("host-1", "pk-IMPOSTER")]),
+      applyHostKeyPins([item("host-1", "pk-REAL", undefined)]),
+      applyHostKeyPins([item("host-1", "pk-IMPOSTER", undefined)]),
     ]);
 
     const admitted = [...first, ...second];
@@ -190,7 +245,7 @@ describe("host Noise static key TOFU pin", () => {
   });
 
   it("drops a key-changed host from the registry read itself", async () => {
-    const { store } = memoryStore({ "host-1": "pk-1" });
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
     installHostKeyPinStore({
       store,
       onMismatch: () => undefined,
@@ -199,7 +254,7 @@ describe("host Noise static key TOFU pin", () => {
     vi.stubGlobal("fetch", () =>
       Promise.resolve(
         new Response(
-          JSON.stringify({ hosts: [item("host-1", "pk-ROTATED")] }),
+          JSON.stringify({ hosts: [item("host-1", "pk-ROTATED", undefined)] }),
           {
             status: 200,
             headers: { "content-type": "application/json" },
@@ -216,5 +271,1079 @@ describe("host Noise static key TOFU pin", () => {
     expect(result.kind).toBe("ok");
     if (result.kind !== "ok") throw new Error("expected an ok result");
     expect(result.response.hosts).toEqual([]);
+  });
+});
+
+describe("host post-quantum identity key pin", () => {
+  function install(store: HostKeyPinStore): HostKeyPinMismatchError[] {
+    const mismatches: HostKeyPinMismatchError[] = [];
+    installHostKeyPinStore({
+      store,
+      onMismatch: (error) => mismatches.push(error),
+      onPinWriteFailed: () => undefined,
+    });
+    return mismatches;
+  }
+
+  it("pins K on first sight and admits the host", async () => {
+    const { store, pqPins } = memoryStore({}, {});
+    const mismatches = install(store);
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", pqKeyWire("pq-1")),
+    ]);
+
+    expect(admitted.map((host) => host.hostId)).toEqual(["host-1"]);
+    expect(pqPins).toEqual({ "host-1": pqKeyWire("pq-1") });
+    expect(mismatches).toEqual([]);
+  });
+
+  it("admits a host whose K matches the pin", async () => {
+    const { store } = memoryStore(
+      { "host-1": "pk-1" },
+      { "host-1": pqKeyWire("pq-1") },
+    );
+    const mismatches = install(store);
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", pqKeyWire("pq-1")),
+    ]);
+
+    expect(admitted).toHaveLength(1);
+    expect(mismatches).toEqual([]);
+  });
+
+  it("refuses a different K through the existing changed-key path and keeps the pin", async () => {
+    const { store, pqPins } = memoryStore(
+      { "host-1": "pk-1" },
+      { "host-1": pqKeyWire("pq-1") },
+    );
+    const mismatches = install(store);
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", pqKeyWire("pq-IMPOSTER")),
+      item("host-2", "pk-2", pqKeyWire("pq-2")),
+    ]);
+
+    expect(admitted.map((host) => host.hostId)).toEqual(["host-2"]);
+    expect(pqPins["host-1"]).toBe(pqKeyWire("pq-1"));
+    expect(mismatches).toHaveLength(1);
+    expect(mismatches[0]).toBeInstanceOf(HostKeyPinMismatchError);
+    expect(mismatches[0]?.hostId).toBe("host-1");
+  });
+
+  it.each([
+    ["omits the field", undefined],
+    ["answers null", null],
+  ])(
+    "refuses and reports a previously keyed row that %s",
+    async (_name, pq) => {
+      const { store, pqPins } = memoryStore(
+        { "host-1": "pk-1" },
+        { "host-1": pqKeyWire("pq-1") },
+      );
+      const mismatches = install(store);
+
+      const admitted = await applyHostKeyPins([item("host-1", "pk-1", pq)]);
+
+      expect(admitted).toEqual([]);
+      expect(pqPins["host-1"]).toBe(pqKeyWire("pq-1"));
+      expect(mismatches.map((error) => error.hostId)).toEqual(["host-1"]);
+    },
+  );
+
+  it.each([
+    ["omits the field", undefined],
+    ["answers null", null],
+  ])(
+    "admits a never-keyed host whose row %s, pinning nothing",
+    async (_name, pq) => {
+      const { store, pqPins } = memoryStore({ "host-1": "pk-1" }, {});
+      const mismatches = install(store);
+
+      const admitted = await applyHostKeyPins([item("host-1", "pk-1", pq)]);
+
+      expect(admitted).toHaveLength(1);
+      expect(pqPins).toEqual({});
+      expect(mismatches).toEqual([]);
+    },
+  );
+
+  it("pins K the first time a host that was pinned without one gains it", async () => {
+    const { store, pqPins } = memoryStore({ "host-1": "pk-1" }, {});
+    const mismatches = install(store);
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", pqKeyWire("pq-1")),
+    ]);
+
+    expect(admitted).toHaveLength(1);
+    expect(pqPins).toEqual({ "host-1": pqKeyWire("pq-1") });
+    expect(mismatches).toEqual([]);
+  });
+
+  it("after a re-enrolment the person's one removal of the host's pin lets the new S and K pin together in a single read, with no second changed-key refusal", async () => {
+    const { store, pins, pqPins } = memoryStore(
+      { "host-1": "pk-OLD" },
+      { "host-1": pqKeyWire("pq-OLD") },
+    );
+    const mismatches = install(store);
+
+    // The remedy the refusal names: remove the host's record. Both halves.
+    delete pins["host-1"];
+    delete pqPins["host-1"];
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-NEW", pqKeyWire("pq-NEW")),
+    ]);
+
+    expect(admitted.map((host) => host.hostId)).toEqual(["host-1"]);
+    expect(pins).toEqual({ "host-1": "pk-NEW" });
+    expect(pqPins).toEqual({ "host-1": pqKeyWire("pq-NEW") });
+    expect(mismatches).toEqual([]);
+  });
+
+  it("ignores a K learned under another S: once the new S is remembered the new K pins on first sight with no refusal", async () => {
+    const { store, pqPins, pqBoundTo } = memoryStore(
+      { "host-1": "pk-S2" },
+      { "host-1": pqKeyWire("pq-UNDER-S1") },
+    );
+    pqBoundTo["host-1"] = "pk-S1";
+    const mismatches = install(store);
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-S2", pqKeyWire("pq-UNDER-S2")),
+    ]);
+
+    expect(admitted.map((host) => host.hostId)).toEqual(["host-1"]);
+    expect(mismatches).toEqual([]);
+    expect(pqPins["host-1"]).toBe(pqKeyWire("pq-UNDER-S2"));
+    expect(pqBoundTo["host-1"]).toBe("pk-S2");
+  });
+
+  it("a K under another S is not held for a missing-K row: it is admitted without that K", async () => {
+    const { store, pqBoundTo } = memoryStore(
+      { "host-1": "pk-S2" },
+      { "host-1": pqKeyWire("pq-UNDER-S1") },
+    );
+    pqBoundTo["host-1"] = "pk-S1";
+    const mismatches = install(store);
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-S2", undefined),
+    ]);
+
+    expect(admitted).toHaveLength(1);
+    expect(mismatches).toEqual([]);
+  });
+
+  it("refuses the loser of two concurrent first-sight K pins", async () => {
+    const { store, pqPins } = memoryStore({}, {});
+    const mismatches = install(store);
+
+    const [first, second] = await Promise.all([
+      applyHostKeyPins([item("host-1", "pk-1", pqKeyWire("pq-REAL"))]),
+      applyHostKeyPins([item("host-1", "pk-1", pqKeyWire("pq-IMPOSTER"))]),
+    ]);
+
+    const admitted = [...first, ...second];
+    expect(admitted).toHaveLength(1);
+    expect(pqPins["host-1"]).toBe(admitted[0]?.pqPublicKey);
+    expect(mismatches).toHaveLength(1);
+  });
+
+  it("through the direct fetch a previously keyed row without K is refused beside an unrelated host", async () => {
+    const { store } = memoryStore(
+      { "host-1": "pk-1" },
+      { "host-1": pqKeyWire("pq-1") },
+    );
+    const mismatches = install(store);
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(
+          JSON.stringify({
+            hosts: [
+              item("host-1", "pk-1", undefined),
+              item("host-2", "pk-2", undefined),
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    );
+
+    const result = await fetchRegisteredHostsViaHttp(
+      "https://authn.example.test",
+      "bearer",
+    );
+
+    if (result.kind !== "ok") throw new Error("expected an ok result");
+    const byId = new Map(
+      result.response.hosts.map((host) => [host.hostId, host.pqPublicKey]),
+    );
+    expect(byId.has("host-1")).toBe(false);
+    expect(byId.has("host-2")).toBe(true);
+    expect(byId.get("host-2") ?? null).toBeNull();
+    expect(mismatches.map((error) => error.hostId)).toEqual(["host-1"]);
+  });
+
+  it("a first-write loser is refused as a different K and leaves the winner pinned", async () => {
+    const { store, pqPins } = memoryStore({ "host-1": "pk-1" }, {});
+    const mismatches = install(store);
+    await applyHostKeyPins([item("host-1", "pk-1", pqKeyWire("pq-WINNER"))]);
+
+    const admitted = await applyHostKeyPins([
+      item("host-1", "pk-1", pqKeyWire("pq-LOSER")),
+    ]);
+
+    expect(admitted).toEqual([]);
+    expect(mismatches).toHaveLength(1);
+    expect(pqPins["host-1"]).toBe(pqKeyWire("pq-WINNER"));
+  });
+
+  it.each(MALFORMED_PQ_KEYS.map((key) => [key.length, key] as const))(
+    "never pins, remembers or passes on a malformed K (length %i), and raises no changed-key report",
+    async (_length, malformed) => {
+      const { store, pqPins } = memoryStore({ "host-1": "pk-1" }, {});
+      const pinPq = vi.fn(store.pinPq);
+      const mismatches: HostKeyPinMismatchError[] = [];
+      installHostKeyPinStore({
+        store: { ...store, pinPq },
+        onMismatch: (error) => mismatches.push(error),
+        onPinWriteFailed: () => undefined,
+      });
+
+      const admitted = await applyHostKeyPins([
+        item("host-1", "pk-1", malformed),
+      ]);
+
+      expect(pinPq).not.toHaveBeenCalled();
+      expect(pqPins).toEqual({});
+      expect(mismatches).toEqual([]);
+      // Visible but unusable: the row stays, and no dial may use its K.
+      expect(admitted.map((host) => host.pqPublicKey)).toEqual([malformed]);
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", malformed)).toBe(false);
+    },
+  );
+
+  it("a malformed K does not replace a remembered K, and the valid K stays in force afterwards", async () => {
+    const { store, pqPins } = memoryStore(
+      { "host-1": "pk-1" },
+      { "host-1": pqKeyWire("pq-1") },
+    );
+    const mismatches = install(store);
+
+    await applyHostKeyPins([item("host-1", "pk-1", "not-base64!!")]);
+    const later = await applyHostKeyPins([item("host-1", "pk-1", undefined)]);
+
+    expect(pqPins["host-1"]).toBe(pqKeyWire("pq-1"));
+    expect(later).toEqual([]);
+    expect(mismatches.map((error) => error.hostId)).toEqual([
+      "host-1",
+      "host-1",
+    ]);
+  });
+
+  it("keeps hybrid available after a failed write and retries the pin", async () => {
+    vi.useFakeTimers();
+    const { store, pqPins } = memoryStore({ "host-1": "pk-1" }, {});
+    const failed = Promise.withResolvers<void>();
+    const persisted = Promise.withResolvers<void>();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let writes = 0;
+    const mismatches = install({
+      ...store,
+      pinPq: async (hostId, publicKey, pqPublicKey) => {
+        writes += 1;
+        if (writes === 1) {
+          failed.resolve();
+          throw new Error("read-only userData");
+        }
+        const result = await store.pinPq(hostId, publicKey, pqPublicKey);
+        persisted.resolve();
+        return result;
+      },
+    });
+    try {
+      const key = pqKeyWire("pq-1");
+      expect(
+        await applyHostKeyPins([item("host-1", "pk-1", key)]),
+      ).toHaveLength(1);
+      await failed.promise;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", key)).toBe(true);
+      expect(
+        await applyHostKeyPins([item("host-1", "pk-1", undefined)]),
+      ).toEqual([]);
+      expect(
+        await applyHostKeyPins([item("host-1", "pk-1", pqKeyWire("pq-2"))]),
+      ).toEqual([]);
+      expect(mismatches.map((error) => error.hostId)).toEqual([
+        "host-1",
+        "host-1",
+      ]);
+      expect(warn).toHaveBeenCalledWith(
+        "[host-key-pin] unable to persist a post-quantum pin; retrying",
+      );
+      await vi.advanceTimersByTimeAsync(1000);
+      await persisted.promise;
+      expect(pqPins["host-1"]).toBe(key);
+    } finally {
+      clearHostKeyPinStore();
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+
+  it("dials a newly learned key while its durable pin is pending", async () => {
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const persisted = Promise.withResolvers<void>();
+    install({
+      ...store,
+      pinPq: async (hostId, publicKey, pqPublicKey) => {
+        entered.resolve();
+        await release.promise;
+        const result = await store.pinPq(hostId, publicKey, pqPublicKey);
+        persisted.resolve();
+        return result;
+      },
+    });
+    const key = pqKeyWire("pending-pin");
+    const admitted = await applyHostKeyPins([item("host-1", "pk-1", key)]);
+    await entered.promise;
+    expect(admitted).toHaveLength(1);
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", key)).toBe(true);
+    release.resolve();
+    await persisted.promise;
+  });
+
+  it("reports and fences later dials when a concurrent stored pin wins", async () => {
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
+    const result = Promise.withResolvers<string>();
+    const reported = Promise.withResolvers<HostKeyPinMismatchError>();
+    installHostKeyPinStore({
+      store: { ...store, pinPq: () => result.promise },
+      onMismatch: (error) => reported.resolve(error),
+      onPinWriteFailed: () => undefined,
+    });
+    const key = pqKeyWire("racing-offer");
+    expect(await applyHostKeyPins([item("host-1", "pk-1", key)])).toHaveLength(
+      1,
+    );
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", key)).toBe(true);
+    result.resolve(pqKeyWire("stored-winner"));
+    expect((await reported.promise).hostId).toBe("host-1");
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", key)).toBe(false);
+  });
+
+  it.each(["different", "empty"])(
+    "retries an unreadable K store and handles %s on recovery",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const key = pqKeyWire("unreadable-store");
+      const stored = pqKeyWire("stored-different");
+      const { store, pqPins } = memoryStore(
+        { "host-1": "pk-1" },
+        outcome === "different" ? { "host-1": stored } : {},
+      );
+      let readable = false;
+      const pinPq = vi.fn(store.pinPq);
+      const warn = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
+      const mismatches = install({
+        ...store,
+        pinPq,
+        readPq: (hostId, publicKey) =>
+          readable
+            ? store.readPq(hostId, publicKey)
+            : Promise.reject(new Error("unreadable")),
+      });
+      try {
+        expect(
+          await applyHostKeyPins([item("host-1", "pk-1", key)]),
+        ).toHaveLength(1);
+        expect(acceptHostPqKeyForDial("host-1", "pk-1", key)).toBe(true);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(pinPq).not.toHaveBeenCalled();
+        expect(
+          await applyHostKeyPins([item("host-1", "pk-1", undefined)]),
+        ).toEqual([]);
+        readable = true;
+        await vi.advanceTimersByTimeAsync(2000);
+        if (outcome === "different") {
+          expect(mismatches).toHaveLength(2);
+          expect(acceptHostPqKeyForDial("host-1", "pk-1", key)).toBe(false);
+          expect(pinPq).not.toHaveBeenCalled();
+        } else {
+          expect(pqPins["host-1"]).toBe(key);
+          expect(acceptHostPqKeyForDial("host-1", "pk-1", key)).toBe(true);
+        }
+      } finally {
+        clearHostKeyPinStore();
+        vi.useRealTimers();
+        warn.mockRestore();
+      }
+    },
+  );
+
+  it("admits a never-keyed host when its K store cannot be read", async () => {
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const pinPq = vi.fn(store.pinPq);
+    install({
+      ...store,
+      pinPq,
+      readPq: () => Promise.reject(new Error("unreadable")),
+    });
+    expect(
+      await applyHostKeyPins([item("host-1", "pk-1", undefined)]),
+    ).toHaveLength(1);
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", null)).toBe(true);
+    expect(pinPq).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("does not dial an offered K until the first stored-key comparison finishes", async () => {
+    const stored = pqKeyWire("stored");
+    const offered = pqKeyWire("offered");
+    const { store } = memoryStore({ "host-1": "pk-1" }, { "host-1": stored });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const mismatches = install({
+      ...store,
+      readPq: async (hostId, publicKey) => {
+        entered.resolve();
+        await release.promise;
+        return store.readPq(hostId, publicKey);
+      },
+    });
+    const pending = applyHostKeyPins([item("host-1", "pk-1", offered)]);
+    await entered.promise;
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", offered)).toBe(false);
+    release.resolve();
+    expect(await pending).toEqual([]);
+    expect(mismatches).toHaveLength(1);
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", offered)).toBe(false);
+    expect(
+      await applyHostKeyPins([item("host-1", "pk-1", stored)]),
+    ).toHaveLength(1);
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", stored)).toBe(true);
+  });
+
+  it("accepts equivalent encodings of a static key with the same stored K", async () => {
+    const hex = "ab".repeat(32);
+    const base64 = btoa(String.fromCharCode(...new Uint8Array(32).fill(0xab)));
+    const key = pqKeyWire("same-static-key");
+    const { store } = memoryStore({ "host-1": hex }, {});
+    install({ ...store, readPq: async () => key });
+    expect(await applyHostKeyPins([item("host-1", base64, key)])).toHaveLength(
+      1,
+    );
+    expect(acceptHostPqKeyForDial("host-1", base64, key)).toBe(true);
+  });
+
+  it("fences a pending dial when the classical pin read finds a mismatch", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<string | null>();
+    const { store } = memoryStore({}, {});
+    install({
+      ...store,
+      read: () => {
+        entered.resolve();
+        return release.promise;
+      },
+    });
+    const key = pqKeyWire("pending-static-mismatch");
+    const admission = applyHostKeyPins([item("host-1", "offered-static", key)]);
+    await entered.promise;
+    expect(acceptHostPqKeyForPendingDial("host-1", "offered-static", key)).toBe(
+      true,
+    );
+    release.resolve("different-static");
+    expect(await admission).toEqual([]);
+    expect(acceptHostPqKeyForDial("host-1", "offered-static", key)).toBe(false);
+  });
+
+  it("drops a K-changed host from the registry read itself", async () => {
+    const { store } = memoryStore(
+      { "host-1": "pk-1" },
+      { "host-1": pqKeyWire("pq-1") },
+    );
+    install(store);
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            hosts: [item("host-1", "pk-1", pqKeyWire("pq-ROTATED"))],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    );
+
+    const result = await fetchRegisteredHostsViaHttp(
+      "https://authn.example.test",
+      "bearer",
+    );
+
+    expect(result.kind).toBe("ok");
+    if (result.kind !== "ok") throw new Error("expected an ok result");
+    expect(result.response.hosts).toEqual([]);
+  });
+});
+
+describe("post-quantum key signals between processes", () => {
+  it("signals a stored K that a recovered read finds behind a keyless row, and a process that applies it stops dialing that row keyless", async () => {
+    vi.useFakeTimers();
+    const stored = pqKeyWire("recovered-behind-keyless");
+    const { store } = memoryStore({ "host-1": "pk-1" }, { "host-1": stored });
+    let readable = false;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    installHostKeyPinStore({
+      store: {
+        ...store,
+        readPq: (hostId, publicKey) =>
+          readable
+            ? store.readPq(hostId, publicKey)
+            : Promise.reject(new Error("unreadable")),
+      },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    const signals: HostPqKeySignal[] = [];
+    const stopObserving = observeHostPqKeySignals((signal) =>
+      signals.push(signal),
+    );
+    try {
+      expect(
+        await applyHostKeyPins([item("host-1", "pk-1", undefined)]),
+      ).toHaveLength(1);
+      readable = true;
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(signals).toEqual([
+        {
+          kind: "held",
+          hostId: "host-1",
+          publicKey: "pk-1",
+          pqPublicKey: stored,
+        },
+      ]);
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", null)).toBe(false);
+
+      // Another process of the app, with no store, that admitted the same
+      // keyless row before the signal reached it.
+      vi.resetModules();
+      const other = await import("../host-key-pin");
+      expect(
+        await other.applyHostKeyPins([item("host-1", "pk-1", undefined)]),
+      ).toHaveLength(1);
+      expect(other.acceptHostPqKeyForDial("host-1", "pk-1", null)).toBe(true);
+      other.applyHostPqKeySignal(signals[0]);
+      expect(other.acceptHostPqKeyForDial("host-1", "pk-1", null)).toBe(false);
+      expect(other.acceptHostPqKeyForDial("host-1", "pk-1", stored)).toBe(true);
+      expect(
+        await other.applyHostKeyPins([item("host-1", "pk-1", undefined)]),
+      ).toEqual([]);
+    } finally {
+      stopObserving();
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+
+  it("fences the host when a signal holds a K other than the one this process holds", () => {
+    const signals: HostPqKeySignal[] = [];
+    const stopObserving = observeHostPqKeySignals((signal) =>
+      signals.push(signal),
+    );
+    const own = pqKeyWire("held-here");
+    const elsewhere = pqKeyWire("held-elsewhere");
+    try {
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", own)).toBe(true);
+      applyHostPqKeySignal({
+        kind: "held",
+        hostId: "host-1",
+        publicKey: "pk-1",
+        pqPublicKey: elsewhere,
+      });
+
+      expect(signals.map((signal) => signal.kind)).toEqual([
+        "held",
+        "conflict",
+      ]);
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", own)).toBe(false);
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", elsewhere)).toBe(false);
+    } finally {
+      stopObserving();
+    }
+  });
+
+  it("a snapshot applied in a fresh process admits and refuses exactly as this one does", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const held = pqKeyWire("snapshot-held");
+    const fenced = pqKeyWire("snapshot-fenced");
+    const rows = [
+      item("host-1", "pk-1", undefined),
+      item("host-1", "pk-1", held),
+      item("host-3", "pk-3", undefined),
+    ];
+    const admissionsOf = async (
+      apply: (hosts: readonly HostListItem[]) => Promise<HostListItem[]>,
+      accept: (
+        hostId: string,
+        publicKey: string,
+        pqPublicKey: string | null,
+      ) => boolean,
+    ) => ({
+      rows: (await apply(rows)).map((row) => [
+        row.hostId,
+        row.pqPublicKey ?? null,
+      ]),
+      dials: [
+        accept("host-1", "pk-1", null),
+        accept("host-1", "pk-1", held),
+        accept("host-2", "pk-2", fenced),
+        accept("host-2", "pk-2", null),
+      ],
+    });
+    try {
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", held)).toBe(true);
+      expect(acceptHostPqKeyForDial("host-2", "pk-2", fenced)).toBe(true);
+      applyHostPqKeySignal({
+        kind: "held",
+        hostId: "host-2",
+        publicKey: "pk-2",
+        pqPublicKey: pqKeyWire("held-elsewhere"),
+      });
+
+      const snapshot = snapshotHostPqKeySignals();
+      expect(snapshot).toEqual([
+        {
+          kind: "held",
+          hostId: "host-1",
+          publicKey: "pk-1",
+          pqPublicKey: held,
+        },
+        {
+          kind: "held",
+          hostId: "host-2",
+          publicKey: "pk-2",
+          pqPublicKey: fenced,
+        },
+        { kind: "conflict", hostId: "host-2", publicKey: "pk-2" },
+      ]);
+      const here = await admissionsOf(applyHostKeyPins, acceptHostPqKeyForDial);
+      expect(here).toEqual({
+        rows: [
+          ["host-1", held],
+          ["host-3", null],
+        ],
+        dials: [false, true, false, false],
+      });
+
+      vi.resetModules();
+      const fresh = await import("../host-key-pin");
+      for (const signal of snapshot) fresh.applyHostPqKeySignal(signal);
+      expect(
+        await admissionsOf(
+          fresh.applyHostKeyPins,
+          fresh.acceptHostPqKeyForDial,
+        ),
+      ).toEqual(here);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("reads the K held under an S in either encoding, and null where none is held", () => {
+    const hex = "ab".repeat(32);
+    const base64 = btoa(String.fromCharCode(...new Uint8Array(32).fill(0xab)));
+    const key = pqKeyWire("held-key-read");
+
+    expect(heldHostPqKey("host-1", base64)).toBeNull();
+    expect(acceptHostPqKeyForDial("host-1", hex, key)).toBe(true);
+    expect(heldHostPqKey("host-1", base64)).toBe(key);
+  });
+});
+
+describe("a host fenced by a conflict signal", () => {
+  it("is refused its matching row, announces no held K and writes no pin", async () => {
+    const key = pqKeyWire("fenced-before-first-sight");
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
+    const pinPq = vi.fn(store.pinPq);
+    installHostKeyPinStore({
+      store: { ...store, pinPq },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    applyHostPqKeySignal({
+      kind: "conflict",
+      hostId: "host-1",
+      publicKey: "pk-1",
+    });
+    const signals: HostPqKeySignal[] = [];
+    const stopObserving = observeHostPqKeySignals((signal) =>
+      signals.push(signal),
+    );
+    try {
+      await expect(
+        applyHostKeyPins([item("host-1", "pk-1", key)]),
+      ).resolves.toEqual([]);
+
+      expect(signals).toEqual([]);
+      expect(pinPq).not.toHaveBeenCalled();
+    } finally {
+      stopObserving();
+    }
+  });
+
+  it("stops the pin write it was still retrying", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
+    const failed = Promise.withResolvers<void>();
+    const readPq = vi.fn(store.readPq);
+    const pinPq = vi.fn(() => {
+      failed.resolve();
+      return Promise.reject(new Error("read-only userData"));
+    });
+    installHostKeyPinStore({
+      store: { ...store, readPq, pinPq },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    try {
+      await applyHostKeyPins([
+        item("host-1", "pk-1", pqKeyWire("retry-then-fence")),
+      ]);
+      await failed.promise;
+      await vi.advanceTimersByTimeAsync(0);
+      const attempts = [readPq.mock.calls.length, pinPq.mock.calls.length];
+
+      applyHostPqKeySignal({
+        kind: "conflict",
+        hostId: "host-1",
+        publicKey: "pk-1",
+      });
+      // Longer than the retry delay's ceiling.
+      await vi.advanceTimersByTimeAsync(120_000);
+
+      expect([readPq.mock.calls.length, pinPq.mock.calls.length]).toEqual(
+        attempts,
+      );
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("a conflict signal that lands during a registry read's store awaits", () => {
+  it("drops a row admitted earlier in the same read", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { store } = memoryStore({ "host-a": "pk-a", "host-b": "pk-b" }, {});
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<string | null>();
+    installHostKeyPinStore({
+      store: {
+        ...store,
+        readPq: (hostId, publicKey) => {
+          if (hostId !== "host-b") return store.readPq(hostId, publicKey);
+          reading.resolve();
+          return release.promise;
+        },
+      },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    try {
+      const read = applyHostKeyPins([
+        item("host-a", "pk-a", pqKeyWire("fenced-mid-read-a")),
+        item("host-b", "pk-b", pqKeyWire("fenced-mid-read-b")),
+      ]);
+      await reading.promise;
+      applyHostPqKeySignal({
+        kind: "conflict",
+        hostId: "host-a",
+        publicKey: "pk-a",
+      });
+      release.resolve(null);
+
+      expect((await read).map((host) => host.hostId)).toEqual(["host-b"]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("writes no static pin when it lands during the static read", async () => {
+    const { store, pins } = memoryStore({}, {});
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<string | null>();
+    installHostKeyPinStore({
+      store: {
+        ...store,
+        read: () => {
+          reading.resolve();
+          return release.promise;
+        },
+      },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    const read = applyHostKeyPins([
+      item("host-1", "pk-1", pqKeyWire("fenced-mid-static-read")),
+    ]);
+    await reading.promise;
+    applyHostPqKeySignal({
+      kind: "conflict",
+      hostId: "host-1",
+      publicKey: "pk-1",
+    });
+    release.resolve(null);
+
+    await expect(read).resolves.toEqual([]);
+    expect(pins).toEqual({});
+  });
+});
+
+describe("a first hold fenced by its own listener", () => {
+  it("refuses the dial that held the K", () => {
+    const stopObserving = observeHostPqKeySignals((signal) => {
+      if (signal.kind !== "held") return;
+      applyHostPqKeySignal({
+        kind: "conflict",
+        hostId: signal.hostId,
+        publicKey: signal.publicKey,
+      });
+    });
+    try {
+      expect(
+        acceptHostPqKeyForDial(
+          "host-1",
+          "pk-1",
+          pqKeyWire("fenced-on-first-hold"),
+        ),
+      ).toBe(false);
+    } finally {
+      stopObserving();
+    }
+  });
+});
+
+describe("a refresh that goes stale during the static read", () => {
+  function heldRead(): {
+    readonly reading: PromiseWithResolvers<void>;
+    readonly release: PromiseWithResolvers<string | null>;
+  } {
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<string | null>();
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
+    installHostKeyPinStore({
+      store: {
+        ...store,
+        read: () => {
+          reading.resolve();
+          return release.promise;
+        },
+      },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    return { reading, release };
+  }
+
+  it("records no rejection when the read then fails, and releases its waiters", async () => {
+    const { reading, release } = heldRead();
+    const key = pqKeyWire("stale-failed-read");
+    const row = item("host-1", "pk-1", key);
+    let current = true;
+    const refresh = applyHostKeyPinsGuarded([row], () => current);
+    await reading.promise;
+    // What a dial that arrived during the read waits on.
+    const waiting = firstHostPqRead("host-1", "pk-1");
+    if (waiting === null) throw new Error("expected a pending first read");
+    let released = false;
+    void waiting.then(() => {
+      released = true;
+    });
+    current = false;
+    release.reject(new Error("unreadable"));
+
+    expect((await refresh).hosts).toEqual([row]);
+    await vi.waitFor(() => {
+      expect(released).toBe(true);
+    });
+    expect(firstHostPqRead("host-1", "pk-1")).toBeNull();
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", key)).toBe(true);
+  });
+
+  it("clears no existing rejection when the read then agrees", async () => {
+    const key = pqKeyWire("stale-agreeing-read");
+    const row = item("host-1", "pk-1", key);
+    const first = heldRead();
+    const refused = applyHostKeyPins([row]);
+    await first.reading.promise;
+    first.release.resolve("pk-other");
+    await expect(refused).resolves.toEqual([]);
+
+    const second = heldRead();
+    let current = true;
+    const refresh = applyHostKeyPinsGuarded([row], () => current);
+    await second.reading.promise;
+    current = false;
+    second.release.resolve("pk-1");
+    await refresh;
+
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", key)).toBe(false);
+  });
+});
+
+describe("a K fenced by a listener while its row is admitted", () => {
+  it("is never persisted, and the row is not returned", async () => {
+    vi.useFakeTimers();
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
+    const pinPq = vi.fn(store.pinPq);
+    installHostKeyPinStore({
+      store: { ...store, pinPq },
+      onMismatch: () => undefined,
+      onPinWriteFailed: () => undefined,
+    });
+    const stopObserving = observeHostPqKeySignals((signal) => {
+      if (signal.kind !== "held") return;
+      applyHostPqKeySignal({
+        kind: "conflict",
+        hostId: signal.hostId,
+        publicKey: signal.publicKey,
+      });
+    });
+    try {
+      const rows = await applyHostKeyPins([
+        item("host-1", "pk-1", pqKeyWire("fenced-while-admitted")),
+      ]);
+      await vi.advanceTimersByTimeAsync(120_000);
+
+      expect(rows).toEqual([]);
+      expect(pinPq).not.toHaveBeenCalled();
+    } finally {
+      stopObserving();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("a stored K read by a refresh that goes stale", () => {
+  function staleRead(row: HostListItem, mismatches: HostKeyPinMismatchError[]) {
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<string | null>();
+    const { store } = memoryStore({ "host-1": "pk-1" }, {});
+    installHostKeyPinStore({
+      store: {
+        ...store,
+        readPq: () => {
+          reading.resolve();
+          return release.promise;
+        },
+      },
+      onMismatch: (error) => mismatches.push(error),
+      onPinWriteFailed: () => undefined,
+    });
+    let current = true;
+    const refresh = applyHostKeyPinsGuarded([row], () => current);
+    return {
+      refresh,
+      reading,
+      release,
+      stale: () => {
+        current = false;
+      },
+    };
+  }
+
+  it("is still held, so a keyless cached row is refused", async () => {
+    const stored = pqKeyWire("stale-read-stored");
+    const signals: HostPqKeySignal[] = [];
+    const stopObserving = observeHostPqKeySignals((signal) =>
+      signals.push(signal),
+    );
+    try {
+      const read = staleRead(item("host-1", "pk-1", undefined), []);
+      await read.reading.promise;
+      read.stale();
+      read.release.resolve(stored);
+      await read.refresh;
+
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", null)).toBe(false);
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", stored)).toBe(true);
+      expect(signals).toEqual([
+        {
+          kind: "held",
+          hostId: "host-1",
+          publicKey: "pk-1",
+          pqPublicKey: stored,
+        },
+      ]);
+    } finally {
+      stopObserving();
+    }
+  });
+
+  it("is not held, and announced as held, once a conflict fenced the host while the read awaited", async () => {
+    const stored = pqKeyWire("stale-read-fenced-meanwhile");
+    const signals: HostPqKeySignal[] = [];
+    const stopObserving = observeHostPqKeySignals((signal) =>
+      signals.push(signal),
+    );
+    try {
+      const read = staleRead(item("host-1", "pk-1", undefined), []);
+      await read.reading.promise;
+      read.stale();
+      applyHostPqKeySignal({
+        kind: "conflict",
+        hostId: "host-1",
+        publicKey: "pk-1",
+      });
+      read.release.resolve(stored);
+      await read.refresh;
+
+      expect(signals).toEqual([
+        { kind: "conflict", hostId: "host-1", publicKey: "pk-1" },
+      ]);
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", stored)).toBe(false);
+      expect(acceptHostPqKeyForDial("host-1", "pk-1", null)).toBe(false);
+    } finally {
+      stopObserving();
+    }
+  });
+
+  it("does not overwrite a different K already held, which the next current refresh fences", async () => {
+    const held = pqKeyWire("stale-read-already-held");
+    const stored = pqKeyWire("stale-read-other-stored");
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", held)).toBe(true);
+    const mismatches: HostKeyPinMismatchError[] = [];
+    const read = staleRead(item("host-1", "pk-1", held), mismatches);
+    await read.reading.promise;
+    read.stale();
+    read.release.resolve(stored);
+    await read.refresh;
+
+    // The stale path raises no alert and fences nothing.
+    expect(mismatches).toEqual([]);
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", held)).toBe(true);
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", stored)).toBe(false);
+
+    const { store } = memoryStore({ "host-1": "pk-1" }, { "host-1": stored });
+    installHostKeyPinStore({
+      store,
+      onMismatch: (error) => mismatches.push(error),
+      onPinWriteFailed: () => undefined,
+    });
+    await expect(
+      applyHostKeyPins([item("host-1", "pk-1", held)]),
+    ).resolves.toEqual([]);
+    expect(mismatches.map((error) => error.hostId)).toEqual(["host-1"]);
+    expect(acceptHostPqKeyForDial("host-1", "pk-1", held)).toBe(false);
   });
 });

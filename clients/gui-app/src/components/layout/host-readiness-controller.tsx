@@ -53,7 +53,7 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
 import { useHostBinding } from "@/lib/host";
 import { resolveAppWideHostClient } from "@/lib/host/binding-host-client";
-import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
+import { useDerivedEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostDiscoveryConcluded } from "@/hooks/host/use-host-discovery-concluded";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
@@ -108,6 +108,7 @@ export function HostReadinessControllerProvider(props: {
    * (`useStartPageShown`): this controller sits above the router.
    */
   readonly startPageShown: boolean;
+  readonly restoredChatShown?: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const binding = useHostBinding();
@@ -119,7 +120,7 @@ export function HostReadinessControllerProvider(props: {
   // is the AUTHORITY's derived effective host (redesign P1.2) - the directory
   // no longer holds one - and it changes the instant Activate re-derives,
   // which re-renders this controller.
-  const effectiveHostId = useEffectiveHostId();
+  const effectiveHostId = useDerivedEffectiveHostId();
   // The authority's own verdicts, for the default-host readiness arm below.
   const leases = useHostLeases();
   const authorityAttached = useSelectionAuthorityAttached();
@@ -253,6 +254,7 @@ export function HostReadinessControllerProvider(props: {
           targetKind={targetKind}
           localBootIntent={localBootIntent}
           startPageShown={props.startPageShown}
+          restoredChatShown={props.restoredChatShown === true}
           shellAdmitted={shellAdmission.admitted}
           targetsThisMachine={targetsThisMachine}
           localHostId={localHostId}
@@ -289,6 +291,7 @@ function HostReadinessControllerContents(props: {
   readonly targetKind: HostTargetKind;
   readonly localBootIntent: boolean;
   readonly startPageShown: boolean;
+  readonly restoredChatShown: boolean;
   /** `useShellLocalPlaneAdmission`, the gate's own admission. */
   readonly shellAdmitted: boolean;
   /** `authorityAimsAtThisMachine`. */
@@ -473,14 +476,18 @@ function HostReadinessControllerContents(props: {
           // removal is never read: provisioning, and the read with it, is
           // armed only while the host is down. On a relaunch the host is up
           // before the page opens and still has to finish connecting.
-          removalChecked:
-            props.lifecycle.provisioning.removalChecked ||
-            props.lifecycle.localHostState === "ready",
+          removalChecked: bootRemovalChecked(props.lifecycle),
           readiness: computerReadiness,
         }));
   if (nextStartPageAwaitingHost !== startPageAwaitingHost) {
     setStartPageAwaitingHost(nextStartPageAwaitingHost);
   }
+  // This route supplies a claimed local placement. Hold its admission until
+  // the ordinary ready latch takes over, even if the host never answers.
+  const restoredEditorAwaitingHost = useRestoredEditorWait(
+    props.restoredChatShown,
+    hasBeenDefaultHostReady,
+  );
 
   const controller = useMemo<HostReadinessController>(
     () => ({
@@ -488,12 +495,14 @@ function HostReadinessControllerContents(props: {
       defaultHostPresentation,
       hasBeenDefaultHostReady,
       startPageAwaitingHost,
+      restoredEditorAwaitingHost,
     }),
     [
       resolveFor,
       defaultHostPresentation,
       hasBeenDefaultHostReady,
       startPageAwaitingHost,
+      restoredEditorAwaitingHost,
     ],
   );
 
@@ -504,6 +513,20 @@ function HostReadinessControllerContents(props: {
   );
 }
 
+/** Keep the app mounted across selection and startup failures for this account. */
+function useRestoredEditorWait(admitted: boolean, waitEnded: boolean): boolean {
+  const account = useAuthStore((state) =>
+    admitsLocalPlane(state.status) ? (state.profile?.userId ?? null) : null,
+  );
+  const [waitingAccount, setWaitingAccount] = useState<string | null>(null);
+  const nextWaitingAccount =
+    !waitEnded && (admitted || waitingAccount === account) ? account : null;
+  if (waitingAccount !== nextWaitingAccount) {
+    setWaitingAccount(nextWaitingAccount);
+  }
+  return nextWaitingAccount !== null;
+}
+
 /**
  * Classifies the entry the default-host surface is pointed at. `undefined` -
  * no selection bound and no directory row for the active id - is `unknown`,
@@ -511,6 +534,13 @@ function HostReadinessControllerContents(props: {
  * every purpose here, matching the pre-tri-state `kind !== "remote"` reading
  * for every entry that actually resolves.
  */
+function bootRemovalChecked(lifecycle: HostProvisioningLifecycle): boolean {
+  return (
+    lifecycle.provisioning.removalChecked ||
+    lifecycle.localHostState === "ready"
+  );
+}
+
 function resolveHostTargetKind(
   entry: HostDirectoryEntry | undefined,
 ): HostTargetKind {
@@ -877,7 +907,7 @@ function AttachPendingCard(props: {
   readonly presentation: DefaultHostReadinessPresentation;
 }): ReactNode {
   const attached = useSelectionAuthorityAttached();
-  const effectiveHostId = useEffectiveHostId();
+  const effectiveHostId = useDerivedEffectiveHostId();
   // The NULL-TOLERANT read, for the same reason `useWindowNarration` gives:
   // outside a provider there is no local host to expect, which is also the
   // correct answer.

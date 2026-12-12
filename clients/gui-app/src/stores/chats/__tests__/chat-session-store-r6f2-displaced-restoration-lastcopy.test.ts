@@ -191,6 +191,7 @@ function emitOwnerSnapshot(callbacks: ChatStreamCallbacks): void {
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding: null,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],

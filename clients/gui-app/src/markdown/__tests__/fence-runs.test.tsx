@@ -1,9 +1,9 @@
 import { isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { HighlighterCore } from "shiki/core";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   getOrCreateHighlighter,
+  type CuratedHighlighter,
   resolveActiveShikiTheme,
 } from "@/markdown/shiki-highlighter";
 import { drawShikiTree } from "@/markdown/test-support/draw-shiki-tree";
@@ -13,7 +13,7 @@ import { createCodeBlockHighlighter } from "@/markdown/traycer-streaming-highlig
 /** The highlighter cuts a fence into runs of this many lines. */
 const RUN_LINES = 100;
 
-let core: HighlighterCore;
+let core: CuratedHighlighter;
 
 beforeAll(async () => {
   core = await getOrCreateHighlighter();
@@ -74,6 +74,7 @@ afterEach(() => {
 });
 
 function wholeFence(code: string, lang: string): string {
+  expect(core.ensureLanguage(lang), `oracle grammar ${lang}`).toBe(true);
   const tree = core.codeToHast(code, {
     lang,
     theme: resolveActiveShikiTheme(),

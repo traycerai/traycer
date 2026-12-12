@@ -22,6 +22,7 @@ import type {
   AgentMessageReceipt,
   AgentMessageSend,
   BotSendReceipt,
+  ChatRequestStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import { cloudChatIdOf } from "@traycer/protocol/persistence/chat-sync/cloud-chat-id";
 import type {
@@ -106,6 +107,7 @@ import type {
   ArtifactChangeRow,
   ChatMessageSteerBadge,
   FileChangeSegment,
+  FileEditRequest,
   MessageSegment,
   SegmentEndState,
   SegmentTodoItem,
@@ -376,9 +378,22 @@ function blockContentVersion(block: OpenContentBlock): number {
       return planBlockContentVersion(block);
     case "tool_call":
       return toolCallBlockContentVersion(block);
+    case "approval":
+    case "file_change":
+      return requestStampVersion(block);
     default:
       return 0;
   }
+}
+
+/** A request stamp lands, and settles, without a status change. */
+function requestStampVersion(
+  block: Extract<OpenContentBlock, { type: "approval" | "file_change" }>,
+): number {
+  // A record from before the stamp may hold no key at all.
+  const stamp: unknown = block.request;
+  if (stamp === undefined || block.request === null) return 0;
+  return block.request.settlement === null ? 1 : 2;
 }
 
 /**
@@ -3151,7 +3166,7 @@ function appendLiveAssistantBlocks(
   // The live record carries a monotonic version, so the streaming turn
   // re-signs in O(1) per delta instead of re-hashing its whole block list.
   acc.signatureParts.push(
-    `live:${liveAssistant.blocksVersion}:images:${liveAssistant.imageResolutionsVersion}`,
+    `live:${liveAssistant.blocksVersion}:${blocksIdentityToken(liveAssistant.blocks)}:images:${liveAssistant.imageResolutionsVersion}`,
   );
   addLiveAssistantImageProjection(acc, liveAssistant);
 }
@@ -4310,7 +4325,7 @@ function renderLiveAssistant(
     blocks: [...liveAssistant.blocks],
     blocksOwned: true,
     signatureParts: [
-      `live:${liveAssistant.blocksVersion}:images:${liveAssistant.imageResolutionsVersion}`,
+      `live:${liveAssistant.blocksVersion}:${blocksIdentityToken(liveAssistant.blocks)}:images:${liveAssistant.imageResolutionsVersion}`,
     ],
     profileLabel:
       input.profileLabelsByTurnKey.get(liveAssistant.turnId) ?? null,
@@ -4661,7 +4676,8 @@ function buildAssistantSegments(
       );
     }
   }
-  const nested = suppressRedundantResumeMarkers(nestSubagentChildren(flat));
+  const { rows, folded } = dedupeAndFoldRequestRows(flat);
+  const nested = suppressRedundantResumeMarkers(nestSubagentChildren(rows));
   // Auth errors (`code: "auth"`) deliberately render as normal error segments:
   // suppressing them made a headless (A2A-triggered) auth failure completely
   // invisible after the transient re-auth banner cleared. Like rate-limit
@@ -4670,7 +4686,7 @@ function buildAssistantSegments(
   // The card's merged change rides on the `artifact_operation` block itself
   // (set at emit from the turn's checkpoint builder), so no manifest enrichment
   // is needed for the card - it's available the moment the edit completes.
-  return groupFileChangeRuns(visible, checkpointView, turnComplete);
+  return groupFileChangeRuns(visible, folded, checkpointView, turnComplete);
 }
 
 // Artifact rows for a turn's "Changes" group, from the manifest's tagged
@@ -5187,10 +5203,13 @@ function isParsedCheckpointManifest(
 
 function groupFileChangeRuns(
   flat: ReadonlyArray<MessageSegment>,
+  folded: ReadonlyMap<string, ReadonlyArray<FileChangeSegment>>,
   checkpointView: CheckpointManifestView | null,
   turnComplete: boolean,
 ): ReadonlyArray<MessageSegment> {
-  const files = flat.flatMap(fileChangesFromSegment);
+  const files = flat
+    .flatMap(fileChangesFromSegment)
+    .flatMap((file) => [file, ...(folded.get(file.id) ?? [])]);
   // Artifact rows come from the manifest's tagged entries (no inline
   // file_change segments exist for artifacts), so a turn that only touched
   // artifacts still gets a "Changes" group.
@@ -5453,6 +5472,136 @@ function toolCallFeedbackDraftStamp(
   return feedbackDraft === undefined ? null : block.feedbackDraft;
 }
 
+/**
+ * A tool call's question or secret stamp as a segment field: absent for a
+ * call that asked for neither, and for a record from before the stamp.
+ */
+function toolCallRequestField(
+  block: Extract<OpenContentBlock, { type: "tool_call" }>,
+): { readonly request?: ChatRequestStamp } {
+  const request: unknown = block.request;
+  return request === undefined ||
+    block.request === null ||
+    (block.request.input === null && block.request.secret === null)
+    ? {}
+    : { request: block.request };
+}
+
+/** An approval's permission stamp as a segment field, absent like the tool's. */
+function approvalRequestField(
+  block: Extract<OpenContentBlock, { type: "approval" }>,
+): { readonly request?: ChatRequestStamp } {
+  const request: unknown = block.request;
+  return request === undefined || block.request === null
+    ? {}
+    : { request: block.request };
+}
+
+/** A file edit's permission stamp as a segment field, absent like the tool's. */
+function fileChangeRequestField(
+  block: Extract<OpenContentBlock, { type: "file_change" }>,
+): { readonly request?: FileEditRequest } {
+  const request: unknown = block.request;
+  return request === undefined || block.request === null
+    ? {}
+    : { request: { stamp: block.request, paths: [block.filePath] } };
+}
+
+const FILE_EDIT_BLOCK_MARKER = ":file-change:";
+
+/** `${approvalId}:file-change:` for a file edit's row, else `null`. */
+function fileEditApprovalPrefix(blockId: string): string | null {
+  const at = blockId.lastIndexOf(FILE_EDIT_BLOCK_MARKER);
+  return at < 0 ? null : blockId.slice(0, at + FILE_EDIT_BLOCK_MARKER.length);
+}
+
+/**
+ * Draws each tool, approval and file-change row once, as its stamped copy
+ * when it has one (see the first loop). A file-edit approval that became a
+ * request stamps only its first path's row; its other paths' rows share the
+ * row id's `${approvalId}:file-change:` prefix. They fold into the stamped
+ * row, whose card names every path, for as long as the stamp is there, open
+ * or settled. The folded rows are returned apart, by the stamped row's id:
+ * each is still an edit the turn's Changes group counts.
+ */
+function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
+  readonly rows: ReadonlyArray<MessageSegment>;
+  readonly folded: ReadonlyMap<string, ReadonlyArray<FileChangeSegment>>;
+} {
+  // A block a request can stamp can reach the list from the saved record and
+  // the live turn at once while the turn runs, with the stamp on one copy only;
+  // it draws once, as its stamped copy, else as its later (live) one.
+  // Keyed by kind too: a Codex approval can share its command's id.
+  const chosen = new Map<string, MessageSegment>();
+  const keyOf = (segment: MessageSegment): string | null =>
+    segment.kind === "file_change" ||
+    segment.kind === "approval" ||
+    segment.kind === "tool"
+      ? `${segment.kind}:${segment.id}`
+      : null;
+  const isStamped = (segment: MessageSegment): boolean =>
+    (segment.kind === "file_change" ||
+      segment.kind === "approval" ||
+      segment.kind === "tool") &&
+    segment.request !== undefined;
+  for (const segment of rows) {
+    const key = keyOf(segment);
+    if (key === null) continue;
+    const earlier = chosen.get(key);
+    if (earlier === undefined || !isStamped(earlier) || isStamped(segment)) {
+      chosen.set(key, segment);
+    }
+  }
+  const flat = rows.filter((segment) => {
+    const key = keyOf(segment);
+    return key === null || chosen.get(key) === segment;
+  });
+  // The rows folded into each stamped row, by its approval's prefix and, for
+  // the Changes group, by the stamped row's id.
+  const byPrefix = new Map<string, FileChangeSegment[]>();
+  const folded = new Map<string, ReadonlyArray<FileChangeSegment>>();
+  for (const segment of flat) {
+    if (segment.kind !== "file_change" || segment.request === undefined) {
+      continue;
+    }
+    const prefix = fileEditApprovalPrefix(segment.id);
+    if (prefix === null) continue;
+    const into: FileChangeSegment[] = [];
+    byPrefix.set(prefix, into);
+    folded.set(segment.id, into);
+  }
+  if (byPrefix.size === 0) return { rows: flat, folded };
+  const kept = flat.filter((segment) => {
+    if (segment.kind !== "file_change" || segment.request !== undefined) {
+      return true;
+    }
+    const prefix = fileEditApprovalPrefix(segment.id);
+    const into = prefix === null ? undefined : byPrefix.get(prefix);
+    if (into === undefined) return true;
+    into.push(segment);
+    return false;
+  });
+  const shown = kept.map((segment) => {
+    if (segment.kind !== "file_change" || segment.request === undefined) {
+      return segment;
+    }
+    const rest = folded.get(segment.id) ?? [];
+    return rest.length === 0
+      ? segment
+      : {
+          ...segment,
+          request: {
+            ...segment.request,
+            paths: [
+              ...segment.request.paths,
+              ...rest.map((row) => row.filePath),
+            ],
+          },
+        };
+  });
+  return { rows: shown, folded };
+}
+
 /** The sandbox of the host's block for one, as the segment carries it; nothing for any other call or an older record that omits the field. */
 function toolCallSandboxField(
   block: Extract<OpenContentBlock, { type: "tool_call" }>,
@@ -5541,6 +5690,7 @@ const BLOCK_HANDLERS: {
     artifact: toolCallArtifactStamp(block),
     mcpApp: toolCallMcpAppStamp(block),
     feedbackDraft: toolCallFeedbackDraftStamp(block),
+    ...toolCallRequestField(block),
     ...(block.sandboxSetupProposal === undefined
       ? {}
       : { sandboxSetupProposal: block.sandboxSetupProposal }),
@@ -5563,6 +5713,7 @@ const BLOCK_HANDLERS: {
     isStreaming: block.status === "streaming",
     endState: segmentEndState(block.status),
     parentId: block.parentBlockId ?? null,
+    ...fileChangeRequestField(block),
   }),
   command: (block) => ({
     kind: "command",
@@ -5616,6 +5767,7 @@ const BLOCK_HANDLERS: {
     inputSummary: block.inputSummary,
     inputDetail: block.inputDetail,
     decision: block.decision,
+    ...approvalRequestField(block),
   }),
   steer: () => null,
   todo: (block) => ({

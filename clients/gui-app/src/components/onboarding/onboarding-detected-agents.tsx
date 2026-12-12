@@ -73,6 +73,8 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import "./onboarding-agents.css";
 import { useOptionalHostClient } from "@/lib/host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { useServedByCloud } from "@/lib/host/serving-decision";
+import { ComputerNeededActions } from "@/components/host/computer-needed-actions";
 type InstallState = "detected" | "missing" | "pending";
 
 function installStateFor(state: ProviderCliState | undefined): InstallState {
@@ -1319,6 +1321,33 @@ function ProviderPhoneDescription(props: {
 }
 
 /**
+ * The act's status: what was found, or, while Traycer cloud serves and no
+ * computer can read the providers, "Start a sandbox" and "Connect a computer".
+ */
+function ProviderDiscoveryStatus(props: {
+  readonly computerNeeded: boolean;
+  readonly anyEnabled: boolean;
+  readonly line: string;
+}) {
+  if (props.computerNeeded) return <ComputerNeededActions placement={null} />;
+  return (
+    <p
+      role="status"
+      className="flex min-w-0 items-center gap-2 text-ui-xs tabular-nums text-muted-foreground"
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          "size-1.5 shrink-0 rounded-full",
+          props.anyEnabled ? "bg-success" : "bg-foreground/30",
+        )}
+      />
+      <span className="min-w-0 truncate">{props.line}</span>
+    </p>
+  );
+}
+
+/**
  * The agents act's provider panel. Once past sign-in the host's
  * `providers.list` returns real state, so each row shows the CLI, its
  * one-liner, install + account status, and an enable/disable toggle. When no
@@ -1332,6 +1361,7 @@ export function OnboardingDetectedAgents() {
   // The list is read through this surface's host client, the computer its
   // Try again asks to redial.
   const providersHostClient = useOptionalHostClient();
+  const servedByCloud = useServedByCloud();
   // Read from the shared host list every picker in the app reads, not
   // Settings' scoped `useHostScope`.
   const { hosts } = useHostOptions();
@@ -1483,6 +1513,7 @@ export function OnboardingDetectedAgents() {
         provider.providerId === "traycer" ||
         installStateFor(provider) === "detected",
     ).length ?? 0;
+  const computerNeeded = servedByCloud && hostUnavailable;
   let discoveryStatus = "Finding your providers…";
   if (hostUnavailable)
     discoveryStatus = "Connect a device to check your accounts";
@@ -1492,19 +1523,11 @@ export function OnboardingDetectedAgents() {
   return (
     <div className="onboarding-provider-agents flex min-h-0 flex-1 flex-col">
       <div className="onboarding-provider-status flex shrink-0 items-center justify-end gap-3">
-        <p
-          role="status"
-          className="flex min-w-0 items-center gap-2 text-ui-xs tabular-nums text-muted-foreground"
-        >
-          <span
-            aria-hidden="true"
-            className={cn(
-              "size-1.5 shrink-0 rounded-full",
-              enabledProviderCount > 0 ? "bg-success" : "bg-foreground/30",
-            )}
-          />
-          <span className="min-w-0 truncate">{discoveryStatus}</span>
-        </p>
+        <ProviderDiscoveryStatus
+          computerNeeded={computerNeeded}
+          anyEnabled={enabledProviderCount > 0}
+          line={discoveryStatus}
+        />
         {providersQuery.isError ? (
           <button
             type="button"

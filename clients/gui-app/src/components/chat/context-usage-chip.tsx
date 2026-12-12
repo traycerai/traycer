@@ -9,7 +9,7 @@ import {
 import { LayoutRegionContextMenu } from "@/components/layout-editor/region-quick-verbs";
 import { useLayoutRegion } from "@/components/layout-editor/use-layout-region";
 import { useComposerTileId } from "@/components/home/composer/composer-tile-hooks";
-import { FoldVertical, Pin, PinOff } from "lucide-react";
+import { Pin, PinOff } from "lucide-react";
 import type { TokenUsage } from "@traycer/protocol/persistence/epic/foundation";
 import { Button } from "@/components/ui/button";
 import {
@@ -48,16 +48,6 @@ interface ContextUsageChipProps {
    * percent isn't a finite number.
    */
   readonly usage: TokenUsage | null;
-  /**
-   * Runs the harness's own compaction. `null` when this session can't be
-   * compacted on demand - either the harness has no compaction at all
-   * (amp, droid, cursor) or it only ever compacts automatically (copilot,
-   * which exposes no manual command). The affordance is then absent rather
-   * than disabled: a greyed-out control reads as "temporarily unavailable"
-   * when the truth is "this harness can't do this", the same fail-closed rule
-   * the chip itself follows when a harness reports no context window.
-   */
-  readonly onCompact: (() => void) | null;
 }
 
 type ContextUsageMeterStyle = CSSProperties & {
@@ -128,7 +118,6 @@ export function ContextUsageChip(props: ContextUsageChipProps) {
 
 export function ContextUsageChipView({
   usage,
-  onCompact,
   ref: contextHotspotRef,
   contextEditing,
 }: ContextUsageChipProps & {
@@ -211,7 +200,6 @@ export function ContextUsageChipView({
           rows={rows}
           effective={effective}
           onUnpin={unpinFromPinnedStrip}
-          onCompact={onCompact}
           actionRef={pinnedUnpinActionRef}
         />
       </span>
@@ -285,9 +273,6 @@ export function ContextUsageChipView({
       ref={contextHotspotRef}
       className="flex min-w-0 items-center gap-0.5 justify-self-end"
     >
-      {onCompact === null || readOnly ? null : (
-        <CompactAction onCompact={onCompact} />
-      )}
       <Popover>
         <PopoverTrigger asChild>
           {indicatorStyle === "ring-only" ? (
@@ -429,49 +414,6 @@ function ContextUsageRing({ percent, style }: ContextUsageRingProps) {
   );
 }
 
-interface CompactActionProps {
-  readonly onCompact: () => void;
-}
-
-/**
- * Triggers the harness's own compaction from the context surface - the one
- * place that already reports how much window is left, so the remedy sits with
- * the reading that motivates it. Never starts a turn mid-flight: while one is
- * running this queues `/compact` ahead of the rest of the queue, and only runs
- * it outright when there is nothing to wait for. `self-center` because the
- * pinned strip lays its usage figures out on a shared text baseline, which a
- * button box would otherwise be dragged onto.
- *
- * Layout ▸ Composer can remove it. The gate is HERE rather than at the chip's
- * two call sites so the inline chip and the pinned strip can never disagree,
- * and it removes only this shortcut: the command palette and `/compact` reach
- * the same compaction.
- */
-function CompactAction({ onCompact }: CompactActionProps) {
-  const compactButton = useRegionValue("contextUsage", "compactButton");
-  if (compactButton === "hidden") return null;
-  return (
-    <TooltipWrapper
-      label="Compact conversation"
-      side="top"
-      sideOffset={6}
-      align={undefined}
-    >
-      <Button
-        type="button"
-        variant="muted"
-        size="icon-xs"
-        aria-label="Compact conversation"
-        data-testid="context-usage-compact-action"
-        className="shrink-0 self-center"
-        onClick={onCompact}
-      >
-        <FoldVertical className="size-3.5" aria-hidden />
-      </Button>
-    </TooltipWrapper>
-  );
-}
-
 interface ContextUsageBreakdownProps {
   readonly readOnly: boolean;
   readonly rows: readonly ContextUsageRow[];
@@ -540,7 +482,6 @@ interface ContextUsagePinnedStripProps {
   readonly rows: readonly ContextUsageRow[];
   readonly effective: EffectiveContextUsage;
   readonly onUnpin: (restoreFocus: boolean) => void;
-  readonly onCompact: (() => void) | null;
   readonly actionRef: Ref<HTMLButtonElement>;
 }
 
@@ -548,7 +489,6 @@ function ContextUsagePinnedStrip({
   rows,
   effective,
   onUnpin,
-  onCompact,
   actionRef,
 }: ContextUsagePinnedStripProps) {
   const fields = useRegionValue("contextUsage", "pinnedFields");
@@ -595,7 +535,6 @@ function ContextUsagePinnedStrip({
               <PinnedUsageRow key={row.key} row={row} />
             ))}
           </div>
-          {onCompact === null ? null : <CompactAction onCompact={onCompact} />}
         </div>
         <TooltipWrapper
           label="Unpin context usage breakdown"

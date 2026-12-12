@@ -19,6 +19,8 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import type {
   CreateCommentThreadRequest,
@@ -107,6 +109,7 @@ const noopEpicStreamClientFactory: EpicStreamClientFactory = () => ({
 let queryClient: QueryClient;
 let epicHandle: OpenEpicStoreHandle;
 let hostClient: HostClient<HostRpcRegistry>;
+let messenger: MockHostMessenger<HostRpcRegistry>;
 let artifactEditor: Editor;
 let bodyDoc: Y.Doc;
 let artifactElement: HTMLElement;
@@ -128,32 +131,33 @@ beforeEach(() => {
     );
   queryClient = createAppQueryClient();
   let requestCount = 0;
+  messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => `req-${String((requestCount += 1))}`,
+    handlers: {
+      "epic.createCommentThread": (request) => {
+        const answer = createDeferred<CreateCommentThreadResponse>();
+        creates.push({ request, answer });
+        return answer.promise;
+      },
+      "epic.listCommentThreads": () => ({ threads: [] }),
+      "epic.listCollaborators": () => ({
+        collaborators: [
+          collaboratorEntry("user-2", {
+            displayName: "Grace Hopper",
+            avatarUrl: "https://example.com/grace.png",
+          }),
+        ],
+        collaboratorsAvailable: true,
+      }),
+    },
+  });
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),
     findHostById: (hostId) =>
       hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
-    messenger: new MockHostMessenger<HostRpcRegistry>({
-      registry: hostRpcRegistry,
-      requestId: () => `req-${String((requestCount += 1))}`,
-      handlers: {
-        "epic.createCommentThread": (request) => {
-          const answer = createDeferred<CreateCommentThreadResponse>();
-          creates.push({ request, answer });
-          return answer.promise;
-        },
-        "epic.listCommentThreads": () => ({ threads: [] }),
-        "epic.listCollaborators": () => ({
-          collaborators: [
-            collaboratorEntry("user-2", {
-              displayName: "Grace Hopper",
-              avatarUrl: "https://example.com/grace.png",
-            }),
-          ],
-          collaboratorsAvailable: true,
-        }),
-      },
-    }),
+    messenger,
   });
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
@@ -334,6 +338,19 @@ function createAt(index: number): RecordedCreate {
     throw new Error(`no createCommentThread request at index ${String(index)}`);
   }
   return recorded;
+}
+
+function unknownCreateOutcome(): HostRpcError {
+  const error = HostRpcError.fromWireEnvelope(
+    {
+      code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN",
+      message: "The authoritative write outcome could not be confirmed.",
+    },
+    "floating-comment-unknown",
+    "epic.createCommentThread",
+  );
+  markTargetAnswer(error);
+  return error;
 }
 
 describe("<FloatingDraftPopover /> positioning lifecycle", () => {
@@ -712,6 +729,44 @@ describe("<FloatingDraftPopover /> duplicate submit", () => {
       { threadId: "thread-retry", text: "commentable" },
     ]);
   });
+
+  it.each([
+    { action: "retrying the retained draft", edited: false },
+    { action: "editing and restoring its text", edited: true },
+  ])(
+    "preserves submission identity only for an unchanged draft after an unknown outcome: $action",
+    async ({ edited }) => {
+      await renderPopover(true);
+      const editor = composerEditorAt(0);
+      typeIntoEditor(editor, "retry this comment");
+      fireEvent.click(submitButton());
+      await waitFor(() => expect(creates).toHaveLength(1));
+      createAt(0).answer.reject(unknownCreateOutcome());
+      await waitFor(() =>
+        expect(submitButton().hasAttribute("disabled")).toBe(false),
+      );
+      expect(editor.getText()).toBe("retry this comment");
+      if (edited) {
+        act(() => {
+          editor.commands.clearContent();
+        });
+        typeIntoEditor(editor, "retry this comment");
+      }
+      fireEvent.click(submitButton());
+      await waitFor(() => expect(creates).toHaveLength(2));
+      expect(createAt(1).request).toEqual(createAt(0).request);
+      const keys = messenger.calls
+        .filter((call) => call.method === "epic.createCommentThread")
+        .map((call) => call.idempotencyKey);
+      expect(keys).toEqual([expect.any(String), expect.any(String)]);
+      if (edited) expect(keys[1]).not.toBe(keys[0]);
+      else expect(keys[1]).toBe(keys[0]);
+      createAt(1).answer.resolve({ threadId: "thread-retry" });
+      await waitFor(() =>
+        expect(onCreated).toHaveBeenCalledWith("thread-retry"),
+      );
+    },
+  );
 
   it("keeps the anchor on the quoted text when text is inserted before it while the create is pending", async () => {
     await renderPopover(true);

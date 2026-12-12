@@ -32,6 +32,43 @@ const REFUSAL = {
   reason: "This chat is read-only until its update finishes.",
 };
 
+it("delivers a 1.55 retirement hold and its clear to turn-state consumers", () => {
+  const { wsStreamClient, session } = stubClientAtVersion({
+    major: 1,
+    minor: 55,
+  });
+  const calls: Array<{ name: string; frame: unknown }> = [];
+  const client = new ChatStreamClient({
+    wsStreamClient,
+    epicId: "epic-1",
+    chatId: "chat-1",
+    expected: null,
+    expectationChecked: false,
+    onExpectationChecked: () => undefined,
+    callbacks: recordedCallbacks(calls),
+  });
+  for (const retirementHold of [{ kind: "previous_run" }, null]) {
+    session.deliver({
+      kind: "turnStateChanged",
+      hasBinaryPayload: false,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      runStatus: "running",
+      activeTurn: null,
+      retirementHold,
+    });
+  }
+  expect(calls.map((call) => call.name)).toEqual([
+    "onTurnStateChanged",
+    "onTurnStateChanged",
+  ]);
+  expect(calls[0]?.frame).toMatchObject({
+    retirementHold: { kind: "previous_run" },
+  });
+  expect(calls[1]?.frame).toMatchObject({ retirementHold: null });
+  client.close();
+});
+
 /** Every callback records its own name; `readSkeletonResume` is a read, not a frame. */
 function recordedCallbacks(calls: Array<{ name: string; frame: unknown }>) {
   const base = noopCallbacks({});

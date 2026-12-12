@@ -254,6 +254,7 @@ function emitSnapshotBoundTo(
       activeTurn: null,
       pendingApprovals: [],
       pendingInterviews: [],
+      pendingRequests: [],
       worktreeBinding,
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],

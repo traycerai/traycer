@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   SELECTION_AUTHORITY_CONTRACT_VERSION,
   type AuthorityIdentitySource,
@@ -12,6 +12,7 @@ import {
   type SelectionDialEvidence,
   type SelectionEvidenceReport,
   type SelectionIncompatibility,
+  type ServingPeer,
   parseSelectionEvidenceReport,
 } from "../selection-authority-contract";
 import {
@@ -34,9 +35,12 @@ import {
   type PreferredHostSaveResult,
   type PreferredHostStore,
 } from "../selection-authority-engine";
+import { SelectionEvidenceKernel } from "../selection-evidence-kernel";
 import {
+  InMemoryAuthorityIdentitySource,
   InMemoryHostFleetSource,
   InMemoryPreferredHostStore,
+  createInProcessSelectionAuthorityClient,
   inertLocalHostOutageSignal,
   unavailableLocalHostEnsurePort,
 } from "../in-process-selection-authority";
@@ -52,6 +56,7 @@ import {
   type RecordedAuthorityLog,
   type RecordedEngineEvent,
   type RecordingAuthorityLog,
+  type TestAuthority,
 } from "./selection-authority-harness";
 
 // ---------------------------------------------------------------- builders
@@ -239,6 +244,45 @@ function readyLocalHostEnsurePort(): LocalHostEnsurePort {
  */
 function neverResolvingLocalHostEnsurePort(): LocalHostEnsurePort {
   return { ensureReady: () => new Promise(() => undefined) };
+}
+
+/** The serving peers after `from`, each repeat collapsed. */
+function servingTrace(
+  events: readonly RecordedEngineEvent[],
+  from: number,
+): string[] {
+  const trace: string[] = [];
+  for (const event of events.slice(from)) {
+    if (event.kind !== "selection") continue;
+    const peer = event.change.servingPeer;
+    const label =
+      peer === null ? "none" : peer.kind === "pool" ? "pool" : peer.hostId;
+    if (trace[trace.length - 1] !== label) trace.push(label);
+  }
+  return trace;
+}
+
+function establish(
+  authority: Pick<TestAuthority, "engine" | "clock">,
+  incarnation: string,
+  hostId: string,
+  sessionId: string,
+): void {
+  authority.engine.ingestEvidence("window", incarnation, {
+    ...sessionEvidence(hostId, sessionId, "established", authority.clock.now()),
+    hostInstanceId: sessionId,
+  });
+}
+
+function poolOpen(
+  authority: Pick<TestAuthority, "engine" | "clock">,
+  incarnation: string,
+): void {
+  authority.engine.ingestEvidence(
+    "window",
+    incarnation,
+    sessionEvidence("pool", "pool", "established", authority.clock.now()),
+  );
 }
 
 // -------------------------------------------------------------------- tests
@@ -5359,6 +5403,215 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     }
   });
 
+  describe("return watch", () => {
+    function poolServingWithDeadRemote() {
+      const clock = createFakeAuthorityClock(0);
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: null,
+          hosts: [fleetHost("remote", "remote")],
+        },
+        initialIdentityKey: "account",
+        clock,
+        poolConfigured: true,
+      });
+      const { engine } = authority;
+      const window = attachReporter(engine, "window");
+      engine.ingestEvidence(
+        "window",
+        window,
+        sessionEvidence("pool", "pool", "established", clock.now()),
+      );
+      for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i += 1) {
+        engine.ingestEvidence(
+          "window",
+          window,
+          hostAbsentRefusal("remote", `absent-${i}`, "park", clock.now()),
+        );
+      }
+      return { authority, clock, engine, window };
+    }
+
+    it("names a computer that never served while the pool serves", () => {
+      const { authority, engine } = poolServingWithDeadRemote();
+      try {
+        expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+        expect(engine.snapshot().returnWatchHostIds).toEqual(["remote"]);
+      } finally {
+        authority.dispose();
+      }
+    });
+
+    it("drops a computer once it serves", () => {
+      const { authority, clock, engine, window } = poolServingWithDeadRemote();
+      try {
+        expect(engine.snapshot().returnWatchHostIds).toEqual(["remote"]);
+        engine.ingestEvidence("window", window, {
+          ...sessionEvidence("remote", "first", "established", clock.now()),
+          hostInstanceId: "first",
+        });
+        clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+        expect(engine.snapshot().servingPeer).toEqual({
+          kind: "computer",
+          hostId: "remote",
+        });
+        expect(engine.snapshot().returnWatchHostIds).toBeUndefined();
+      } finally {
+        authority.dispose();
+      }
+    });
+
+    describe("a preferred host and who owns it", () => {
+      const owned = (hostId: string, teamOwned: boolean): HostFleetEntry => ({
+        hostId,
+        kind: "remote",
+        teamOwned,
+        route: "relay",
+      });
+
+      /**
+       * The pool serves while every listed computer is refused as absent, and
+       * the registry (complete) lists them all, whoever owns them.
+       */
+      function poolServingWithDeadHosts(
+        hosts: readonly HostFleetEntry[],
+        preferred: string,
+      ) {
+        const clock = createFakeAuthorityClock(0);
+        const fleet = new InMemoryHostFleetSource({
+          revision: 0,
+          identityGeneration: 0,
+          localHostId: null,
+          hosts,
+          registryComplete: true,
+          registryHostIds: hosts.map((host) => host.hostId),
+        });
+        const preferredStore = new InMemoryPreferredHostStore();
+        preferredStore.save("account", preferred);
+        const engine = new SelectionAuthorityEngineImpl({
+          fleet,
+          identity: new InMemoryAuthorityIdentitySource("account"),
+          localHostEnsure: unavailableLocalHostEnsurePort,
+          localOutage: inertLocalHostOutageSignal,
+          clock,
+          newIncarnationId: createIncrementingIncarnationIds(),
+          preferredStore,
+          log: silentAuthorityLog,
+          poolConfigured: true,
+        });
+        const window = attachReporter(engine, "window");
+        engine.ingestEvidence(
+          "window",
+          window,
+          sessionEvidence("pool", "pool", "established", clock.now()),
+        );
+        for (const { hostId } of hosts) {
+          for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i += 1) {
+            engine.ingestEvidence(
+              "window",
+              window,
+              hostAbsentRefusal(hostId, `absent-${hostId}-${i}`, "park", 0),
+            );
+          }
+        }
+        return {
+          authority: { dispose: () => engine.dispose() },
+          engine,
+          fleet,
+        };
+      }
+
+      it("watches a personal preferred host for its return", () => {
+        const { authority, engine } = poolServingWithDeadHosts(
+          [owned("P", false), owned("Q", false)],
+          "P",
+        );
+        try {
+          expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+          expect(engine.snapshot().returnWatchHostIds).toEqual(["P", "Q"]);
+        } finally {
+          authority.dispose();
+        }
+      });
+
+      it("never watches a retained team-owned preferred host, only the computers that can be served", () => {
+        const { authority, engine } = poolServingWithDeadHosts(
+          [owned("P", true), owned("Q", false)],
+          "P",
+        );
+        try {
+          expect(engine.snapshot().preferredHostId).toBe("P");
+          expect(engine.snapshot().returnWatchHostIds).toEqual(["Q"]);
+        } finally {
+          authority.dispose();
+        }
+      });
+
+      it("stops watching a preferred host once a live change gives it to a team, and keeps the choice", () => {
+        const { authority, engine, fleet } = poolServingWithDeadHosts(
+          [owned("P", false), owned("Q", false)],
+          "P",
+        );
+        try {
+          expect(engine.snapshot().returnWatchHostIds).toEqual(["P", "Q"]);
+
+          // Still in the registry, now a team's.
+          fleet.publishRegistry(
+            0,
+            null,
+            [owned("P", true), owned("Q", false)],
+            ["P", "Q"],
+          );
+
+          expect(engine.snapshot().preferredHostId).toBe("P");
+          expect(engine.snapshot().returnWatchHostIds).toEqual(["Q"]);
+        } finally {
+          authority.dispose();
+        }
+      });
+
+      it("still serves this machine's own team-owned host when it is the preferred one", () => {
+        const clock = createFakeAuthorityClock(0);
+        const authority = createTestAuthority({
+          initialFleet: {
+            identityGeneration: 0,
+            localHostId: "L",
+            hosts: [
+              { hostId: "L", kind: "local", teamOwned: true, route: "direct" },
+              owned("Q", false),
+            ],
+          },
+          initialIdentityKey: "account",
+          clock,
+          seedPreferred: "L",
+        });
+        try {
+          attachReporter(authority.engine, "window");
+          expect(authority.engine.snapshot().preferredHostId).toBe("L");
+          expect(authority.engine.snapshot().effectiveHostId).toBe("L");
+        } finally {
+          authority.dispose();
+        }
+      });
+    });
+
+    it("drops a computer once it is incompatible", () => {
+      const { authority, engine, window } = poolServingWithDeadRemote();
+      try {
+        expect(engine.snapshot().returnWatchHostIds).toEqual(["remote"]);
+        engine.ingestEvidence(
+          "window",
+          window,
+          compatIncompatible("remote", null, INCOMPAT_DETAIL),
+        );
+        expect(engine.snapshot().returnWatchHostIds).toBeUndefined();
+      } finally {
+        authority.dispose();
+      }
+    });
+  });
+
   it("keeps a ready implicit local computer when a departed remote has become stable", () => {
     const clock = createFakeAuthorityClock(0);
     const remote = fleetHost("remote", "remote");
@@ -6287,7 +6540,7 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     authority.dispose();
   });
 
-  it("does not fail over to the pool before a local ensure expires, and ignores its late completion", async () => {
+  it("serves an open pool while a local ensure is in flight, and moves to the local computer when it answers", () => {
     const clock = createFakeAuthorityClock(0);
     const ensure = createDeferredEnsure();
     const authority = createTestAuthority({
@@ -6303,32 +6556,25 @@ describe("SelectionAuthorityEngineImpl - pool serving election", () => {
     });
     const { engine } = authority;
     const incarnation = attachReporter(engine, "window");
-    engine.ingestEvidence(
-      "window",
-      incarnation,
-      sessionEvidence("pool", "pool", "established", clock.now()),
-    );
     expect(ensure.calls.count).toBe(1);
     expect(engine.snapshot().servingPeer).toEqual({
       kind: "computer",
       hostId: "local-1",
     });
+    const from = authority.events.length;
 
-    clock.advance(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS - 1);
+    poolOpen(authority, incarnation);
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    clock.advance(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS);
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    expect(ensure.calls.count).toBe(1);
+
+    establish(authority, incarnation, "local-1", "local-1-session");
     expect(engine.snapshot().servingPeer).toEqual({
       kind: "computer",
       hostId: "local-1",
     });
-    clock.advance(1);
-    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-    expect(ensure.calls.count).toBe(1);
-
-    await ensure.resolve(true);
-    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-    expect(ensure.calls.count).toBe(1);
-    clock.advance(LOCAL_ENSURE_RETRY_COOLDOWN_MS - 1);
-    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
-    expect(ensure.calls.count).toBe(1);
+    expect(servingTrace(authority.events, from)).toEqual(["pool", "local-1"]);
     authority.dispose();
   });
 
@@ -7444,7 +7690,7 @@ describe("SelectionAuthorityEngineImpl - cold-start hold: a restarting LOCAL tar
     authority.dispose();
   });
 
-  it("keeps an open pool behind a cold-start local restart hold", () => {
+  it("serves an open pool during a cold-start local restart hold, and moves to the local computer when it answers", () => {
     const clock = createFakeAuthorityClock(0);
     const authority = coldBootAuthorityWithOutageSignal(
       clock,
@@ -7459,20 +7705,27 @@ describe("SelectionAuthorityEngineImpl - cold-start hold: a restarting LOCAL tar
       incarnation,
       sessionEvidence("pool", "pool", "established", clock.now()),
     );
+    const from = authority.events.length;
     fleet.publish(0, "L", [fleetHost("L", "local"), fleetHost("R", "remote")]);
 
     expect(findLease(engine.snapshot().leases, "L")?.status).toBe(
       "restarting-expected",
     );
-    expect(engine.snapshot().effectiveHostId).toBeNull();
-    expect(engine.snapshot().servingPeer).toBeNull();
-    expect(engine.snapshot().noPeerPresentation).toBeNull();
-    clock.advance(COLD_START_LOCAL_RESTART_HOLD_CEILING_MS - 1);
-    expect(engine.snapshot().servingPeer).toBeNull();
-
-    clock.advance(1);
-    expect(engine.snapshot().effectiveHostId).toBe("R");
     expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    expect(engine.snapshot().noPeerPresentation).toBeNull();
+    clock.advance(COLD_START_LOCAL_RESTART_HOLD_CEILING_MS);
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+
+    authority.setOutage(false);
+    engine.ingestEvidence("A", incarnation, {
+      ...sessionEvidence("L", "l-1", "established", clock.now()),
+      hostInstanceId: "l-1",
+    });
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "L",
+    });
+    expect(servingTrace(authority.events, from)).toEqual(["pool", "L"]);
     authority.dispose();
   });
 
@@ -7550,7 +7803,7 @@ describe("SelectionAuthorityEngineImpl - cold-start hold: a restarting LOCAL tar
     authority.dispose();
   });
 
-  it("keeps a proven local incumbent serving through its expected outage while the pool is open", async () => {
+  it("a local computer that has served this process and restarts serves the open pool while its expected-outage lane runs, and serves again once ready", async () => {
     const clock = createFakeAuthorityClock(0);
     const authority = coldBootAuthorityWithOutageSignal(
       clock,
@@ -7568,25 +7821,42 @@ describe("SelectionAuthorityEngineImpl - cold-start hold: a restarting LOCAL tar
     fleet.publish(0, "L", [fleetHost("L", "local"), fleetHost("R", "remote")]);
     await Promise.resolve();
     await Promise.resolve();
-    expect(engine.snapshot().effectiveHostId).toBe("L");
+    const from = authority.events.length;
+    engine.ingestEvidence("A", incarnation, {
+      ...sessionEvidence("L", "l-1", "established", clock.now()),
+      hostInstanceId: "l-1",
+    });
     expect(engine.snapshot().servingPeer).toEqual({
       kind: "computer",
       hostId: "L",
     });
 
     authority.setOutage(true);
+    engine.ingestEvidence(
+      "A",
+      incarnation,
+      sessionEvidence("L", "l-1", "lost", clock.now()),
+    );
     expect(findLease(engine.snapshot().leases, "L")?.status).toBe(
       "restarting-expected",
     );
-    expect(engine.snapshot().servingPeer).toEqual({
-      kind: "computer",
-      hostId: "L",
-    });
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
     clock.advance(LOCAL_EXPECTED_OUTAGE_CEILING_MS + 1);
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+
+    authority.setOutage(false);
+    engine.ingestEvidence("A", incarnation, {
+      ...sessionEvidence("L", "l-2", "established", clock.now()),
+      hostInstanceId: "l-2",
+    });
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    clock.advance(1);
     expect(engine.snapshot().servingPeer).toEqual({
       kind: "computer",
       hostId: "L",
     });
+    expect(servingTrace(authority.events, from)).toEqual(["L", "pool", "L"]);
     authority.dispose();
   });
 
@@ -9117,5 +9387,1213 @@ describe("SelectionAuthorityEngineImpl - a host the relay says is absent leaves 
         authority.dispose();
       },
     );
+  });
+});
+
+describe("SelectionAuthorityEngineImpl - a wake settles once, through the evidence kernel", () => {
+  // Two clocks run here: the authority's fake clock, which the engine and the
+  // kernel's `now()` read, and vitest's fake timers, which drive the kernel's
+  // settle timer (a global setTimeout). `Wake.advance` moves both by the same
+  // amount, then lets the in-process client deliver what the kernel reported.
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  interface Wake {
+    readonly authority: TestAuthority;
+    readonly kernel: SelectionEvidenceKernel;
+    readonly peers: () => string;
+    advance(ms: number): Promise<void>;
+    flush(): Promise<void>;
+    dispose(): void;
+  }
+
+  async function windowOnPool(): Promise<Wake> {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("R", "remote")],
+      },
+      initialIdentityKey: "acct-wake",
+      clock,
+      poolConfigured: true,
+    });
+    const client = createInProcessSelectionAuthorityClient(
+      authority.engine,
+      silentAuthorityLog,
+    );
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => clock.now(),
+      log: silentAuthorityLog,
+    });
+    const flush = async (): Promise<void> => {
+      for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+    };
+    await kernel.start();
+    await flush();
+    return {
+      authority,
+      kernel,
+      peers: () => JSON.stringify(authority.engine.snapshot().servingPeer),
+      advance: async (ms) => {
+        clock.advance(ms);
+        vi.advanceTimersByTime(ms);
+        await flush();
+      },
+      flush,
+      dispose: () => {
+        kernel.dispose();
+        client.dispose();
+        authority.dispose();
+      },
+    };
+  }
+
+  const ROUTE_R = JSON.stringify({ kind: "computer", hostId: "R" });
+
+  it("returns to a computer that came back after a wake at the same time whichever connection reopens first", async () => {
+    const returnTimes: number[] = [];
+    for (const order of ["computer first", "pool first"] as const) {
+      const wake = await windowOnPool();
+      try {
+        const { kernel } = wake;
+        // Before the sleep: the pool is open and computer R has departed.
+        kernel.sessionEstablished("pool", "pool-1", "remote-relay", undefined);
+        kernel.sessionEstablished("R", "r-1", "remote-relay", undefined);
+        kernel.sessionLost("R", "r-1", "remote-relay");
+        for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK; i += 1) {
+          kernel.reportDialRefusal("R", `r-refused-${i}`, "remote-relay");
+        }
+        await wake.flush();
+        expect(wake.peers()).toBe(JSON.stringify({ kind: "pool" }));
+
+        kernel.noteSuspended();
+        await wake.advance(60_000);
+        kernel.noteResumed();
+        let computerReopenedAt = 0;
+
+        // After the wake: the pool's socket is gone and redials, and R is back.
+        const reopenR = (): void => {
+          computerReopenedAt = wake.authority.clock.now();
+          kernel.sessionEstablished("R", "r-2", "remote-relay", undefined);
+        };
+        const reopenPool = (): void => {
+          kernel.sessionLost("pool", "pool-1", "remote-relay");
+          kernel.sessionEstablished(
+            "pool",
+            "pool-2",
+            "remote-relay",
+            undefined,
+          );
+        };
+        if (order === "computer first") {
+          reopenR();
+          await wake.advance(2_000);
+          reopenPool();
+        } else {
+          reopenPool();
+          await wake.advance(2_000);
+          reopenR();
+        }
+        await wake.flush();
+
+        let returnedAt: number | null = null;
+        for (let step = 0; step < 60 && returnedAt === null; step += 1) {
+          if (wake.peers() === ROUTE_R) returnedAt = wake.authority.clock.now();
+          else await wake.advance(1_000);
+        }
+        if (returnedAt === null) throw new Error("never returned to R");
+        returnTimes.push(returnedAt - computerReopenedAt);
+      } finally {
+        wake.dispose();
+      }
+    }
+    // Measured from when R's session opened.
+    expect(returnTimes).toEqual([
+      RETURN_TO_TARGET_STABILITY_MS,
+      RETURN_TO_TARGET_STABILITY_MS,
+    ]);
+  });
+
+  it("keeps serving from computer R while R answers absent for 7 s after a wake and attaches at 12 s", async () => {
+    const wake = await windowOnPool();
+    try {
+      const { kernel } = wake;
+      kernel.sessionEstablished("pool", "pool-1", "remote-relay", undefined);
+      kernel.sessionEstablished("R", "r-1", "remote-relay", undefined);
+      await wake.flush();
+      expect(wake.peers()).toBe(ROUTE_R);
+
+      kernel.noteSuspended();
+      // Both sockets die in the sleep; the pool redials after the wake.
+      kernel.sessionLost("R", "r-1", "remote-relay");
+      kernel.sessionLost("pool", "pool-1", "remote-relay");
+      await wake.advance(120_000);
+      kernel.noteResumed();
+      kernel.sessionEstablished("pool", "pool-2", "remote-relay", undefined);
+      await wake.flush();
+
+      const seen: string[] = [wake.peers()];
+      const absentAt = [1_000, 3_000, 7_000];
+      let elapsed = 0;
+      for (const [index, at] of absentAt.entries()) {
+        await wake.advance(at - elapsed);
+        elapsed = at;
+        kernel.reportDialHostAbsent(
+          "R",
+          `absent-${index}`,
+          `park-${index}`,
+          "remote-relay",
+        );
+        await wake.flush();
+        seen.push(wake.peers());
+      }
+      await wake.advance(12_000 - elapsed);
+      kernel.sessionEstablished("R", "r-2", "remote-relay", undefined);
+      await wake.flush();
+      seen.push(wake.peers());
+      for (let step = 0; step < 40; step += 1) {
+        await wake.advance(1_000);
+        seen.push(wake.peers());
+      }
+
+      expect(new Set(seen)).toEqual(new Set([ROUTE_R]));
+    } finally {
+      wake.dispose();
+    }
+  });
+});
+
+describe("SelectionAuthorityEngineImpl - a ready computer serves", () => {
+  const sandboxHost = (hostId: string): HostFleetEntry => ({
+    hostId,
+    kind: "sandbox",
+    teamOwned: false,
+    route: "relay",
+  });
+
+  it("moves from the own computer straight to a pick that turns ready, never through the cloud", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "L",
+        hosts: [fleetHost("L", "local"), fleetHost("Q", "remote")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const window = attachReporter(engine, "window");
+    poolOpen(authority, window);
+    establish(authority, window, "L", "l-1");
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "L",
+    });
+    const from = authority.events.length;
+
+    expect(await engine.activate("window", window, "Q")).toEqual({ ok: true });
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "L",
+    });
+    establish(authority, window, "Q", "q-1");
+
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "Q",
+    });
+    expect(servingTrace(authority.events, from)).toEqual(["L", "Q"]);
+    authority.dispose();
+  });
+
+  it("serves the own computer while a remote pick has no evidence and the cloud is open", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "L",
+        hosts: [fleetHost("L", "local"), fleetHost("remote", "remote")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      seedPreferred: "remote",
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const window = attachReporter(engine, "window");
+    poolOpen(authority, window);
+    establish(authority, window, "L", "l-1");
+
+    expect(engine.snapshot()).toMatchObject({
+      preferredHostId: "remote",
+      servingPeer: { kind: "computer", hostId: "L" },
+    });
+    authority.dispose();
+  });
+
+  it("serves a second ready computer while the off pick comes back, then moves to the pick after 5 s of ready", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("P", "remote"), fleetHost("Q", "remote")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      seedPreferred: "P",
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const window = attachReporter(engine, "window");
+    poolOpen(authority, window);
+    const from = authority.events.length;
+
+    establish(authority, window, "Q", "q-1");
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "Q",
+    });
+
+    establish(authority, window, "P", "p-1");
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "Q",
+    });
+    clock.advance(1);
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "P",
+    });
+    expect(servingTrace(authority.events, from)).toEqual(["Q", "P"]);
+    authority.dispose();
+  });
+
+  it("restarts the pick's 5 s clock when its session breaks before the window ends", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("P", "remote"), fleetHost("Q", "remote")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      seedPreferred: "P",
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const window = attachReporter(engine, "window");
+    poolOpen(authority, window);
+    establish(authority, window, "Q", "q-1");
+
+    establish(authority, window, "P", "p-1");
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1000);
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("P", "p-1", "lost", clock.now()),
+    );
+    clock.advance(500);
+    establish(authority, window, "P", "p-2");
+
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "Q",
+    });
+    clock.advance(1);
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "P",
+    });
+    authority.dispose();
+  });
+
+  it("serves the own computer after an account switch to an account whose pick is off", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "L",
+        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock,
+      poolConfigured: true,
+    });
+    const { engine, identity } = authority;
+    let window = attachReporter(engine, "window");
+    establish(authority, window, "L", "l-1");
+    expect(await engine.activate("window", window, "P")).toEqual({ ok: true });
+    establish(authority, window, "P", "p-1");
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("P", "p-1", "lost", clock.now()),
+    );
+    killHostWithRefusals(engine, "window", window, "P");
+    clock.advance(0);
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "L",
+    });
+
+    const hosts = [fleetHost("L", "local"), fleetHost("P", "remote")];
+    authority.preferredStore.save("acct-2", "P");
+    identity.set("acct-2");
+    authority.fleet.publish(1, "L", hosts);
+    window = attachReporter(engine, "window");
+    poolOpen(authority, window);
+    establish(authority, window, "L", "l-2");
+
+    expect(engine.snapshot()).toMatchObject({
+      preferredHostId: "P",
+      servingPeer: { kind: "computer", hostId: "L" },
+    });
+    authority.dispose();
+  });
+
+  it("serves the own computer, then the remote pick once ready, when the full fleet lands after a local-only start", () => {
+    const clock = createFakeAuthorityClock(0);
+    // The desktop publishes the local host alone while the registry read is
+    // still staged: the remembered pick is not yet outside the fleet.
+    const fleet = new InMemoryHostFleetSource({
+      revision: 0,
+      identityGeneration: 0,
+      localHostId: "L",
+      hosts: [fleetHost("L", "local")],
+      registryComplete: false,
+    });
+    const preferredStore = new InMemoryPreferredHostStore();
+    preferredStore.save("account", "P");
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet,
+      identity: new InMemoryAuthorityIdentitySource("account"),
+      localHostEnsure: unavailableLocalHostEnsurePort,
+      localOutage: inertLocalHostOutageSignal,
+      clock,
+      newIncarnationId: createIncrementingIncarnationIds(),
+      preferredStore,
+      log: silentAuthorityLog,
+      poolConfigured: true,
+    });
+    const { events } = recordEngineEvents(engine);
+    const authority = {
+      engine,
+      events,
+      clock,
+      dispose: () => engine.dispose(),
+    };
+    const window = attachReporter(engine, "window");
+    poolOpen(authority, window);
+    establish(authority, window, "L", "l-1");
+    const from = authority.events.length;
+
+    fleet.publish(0, "L", [fleetHost("L", "local"), fleetHost("P", "remote")]);
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "L",
+    });
+    establish(authority, window, "P", "p-1");
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "L",
+    });
+    clock.advance(1);
+
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "P",
+    });
+    expect(servingTrace(authority.events, from)).toEqual(["L", "P"]);
+    authority.dispose();
+  });
+
+  it("keeps a preferred host that became a team's but never makes it the app-wide host", () => {
+    const clock = createFakeAuthorityClock(0);
+    const fleet = new InMemoryHostFleetSource({
+      revision: 0,
+      identityGeneration: 0,
+      localHostId: "L",
+      hosts: [
+        fleetHost("L", "local"),
+        { hostId: "P", kind: "remote", teamOwned: true, route: "relay" },
+        fleetHost("Q", "remote"),
+      ],
+      registryComplete: true,
+      registryHostIds: ["L", "P", "Q"],
+    });
+    const preferredStore = new InMemoryPreferredHostStore();
+    preferredStore.save("account", "P");
+    const engine = new SelectionAuthorityEngineImpl({
+      fleet,
+      identity: new InMemoryAuthorityIdentitySource("account"),
+      localHostEnsure: unavailableLocalHostEnsurePort,
+      localOutage: inertLocalHostOutageSignal,
+      clock,
+      newIncarnationId: createIncrementingIncarnationIds(),
+      preferredStore,
+      log: silentAuthorityLog,
+      poolConfigured: false,
+    });
+    attachReporter(engine, "window");
+
+    // The registry still lists it, so the choice is kept for if it returns.
+    expect(preferredStore.load("account")).toBe("P");
+    expect(engine.snapshot().effectiveHostId).not.toBe("P");
+    engine.dispose();
+  });
+
+  it("stops using a ready preferred computer when it becomes team-owned", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "L",
+        hosts: [fleetHost("L", "local"), fleetHost("P", "remote")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      seedPreferred: "P",
+      poolConfigured: false,
+    });
+    const window = attachReporter(authority.engine, "window");
+    establish(authority, window, "P", "p-1");
+    expect(authority.engine.snapshot().effectiveHostId).toBe("P");
+    expect(authority.engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "P",
+    });
+
+    authority.fleet.publishRegistry(
+      0,
+      "L",
+      [
+        fleetHost("L", "local"),
+        { hostId: "P", kind: "remote", teamOwned: true, route: "relay" },
+      ],
+      ["L", "P"],
+    );
+
+    expect(authority.preferredStore.load("account")).toBe("P");
+    expect(authority.engine.snapshot().effectiveHostId).not.toBe("P");
+    expect(authority.engine.snapshot().servingPeer).not.toEqual({
+      kind: "computer",
+      hostId: "P",
+    });
+    authority.dispose();
+  });
+
+  it("serves the cloud when no computer is ready and the cloud is open", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("P", "remote"), fleetHost("Q", "remote")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      seedPreferred: "P",
+      poolConfigured: true,
+    });
+    const window = attachReporter(authority.engine, "window");
+    poolOpen(authority, window);
+
+    expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    authority.dispose();
+  });
+
+  it("holds the serving computer while it reconnects, until three refusals", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("R", "remote")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const window = attachReporter(engine, "window");
+    poolOpen(authority, window);
+    establish(authority, window, "R", "r-1");
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("R", "r-1", "lost", clock.now()),
+    );
+    for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK - 1; i += 1) {
+      engine.ingestEvidence(
+        "window",
+        window,
+        dialRefusal("R", `R-refusal-${i}`, clock.now()),
+      );
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "R",
+      });
+    }
+    engine.ingestEvidence(
+      "window",
+      window,
+      dialRefusal("R", "R-refusal-last", clock.now()),
+    );
+
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    authority.dispose();
+  });
+
+  it("serves the own computer while a resting sandbox pick has no evidence, then the sandbox after 5 s of ready", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "L",
+        hosts: [fleetHost("L", "local"), sandboxHost("S")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      seedPreferred: "S",
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const window = attachReporter(engine, "window");
+    poolOpen(authority, window);
+    const from = authority.events.length;
+    establish(authority, window, "L", "l-1");
+
+    expect(engine.snapshot()).toMatchObject({
+      preferredHostId: "S",
+      servingPeer: { kind: "computer", hostId: "L" },
+    });
+    establish(authority, window, "S", "s-1");
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "L",
+    });
+    clock.advance(1);
+
+    expect(engine.snapshot()).toMatchObject({
+      preferredHostId: "S",
+      servingPeer: { kind: "computer", hostId: "S" },
+    });
+    expect(servingTrace(authority.events, from)).not.toContain("pool");
+    authority.dispose();
+  });
+
+  it("serves the cloud, not an awake sandbox, when the pick is off and no computer is ready", () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("P", "remote"), sandboxHost("Q")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      seedPreferred: "P",
+      poolConfigured: true,
+    });
+    const window = attachReporter(authority.engine, "window");
+    poolOpen(authority, window);
+    establish(authority, window, "Q", "q-1");
+
+    expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    authority.dispose();
+  });
+
+  it("serves a dead pick that came back the moment derivation returns to it, counting its ready time from its attach", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("P", "remote"), fleetHost("Q", "remote")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const window = attachReporter(engine, "window");
+    poolOpen(authority, window);
+    expect(await engine.activate("window", window, "P")).toEqual({ ok: true });
+    killHostWithRefusals(engine, "window", window, "P");
+    establish(authority, window, "Q", "q-1");
+    expect(engine.snapshot()).toMatchObject({
+      effectiveHostId: "Q",
+      servingPeer: { kind: "computer", hostId: "Q" },
+    });
+
+    establish(authority, window, "P", "p-1");
+    clock.advance(RETURN_TO_TARGET_STABILITY_MS);
+
+    expect(engine.snapshot()).toMatchObject({
+      effectiveHostId: "P",
+      servingPeer: { kind: "computer", hostId: "P" },
+    });
+    authority.dispose();
+  });
+
+  it("stops serving a sandbox the person picked away from once the new pick is dead, and the cloud serves", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [sandboxHost("S"), fleetHost("P", "remote")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      seedPreferred: "S",
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const window = attachReporter(engine, "window");
+    poolOpen(authority, window);
+    establish(authority, window, "S", "s-1");
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "S",
+    });
+    const from = authority.events.length;
+
+    expect(await engine.activate("window", window, "P")).toEqual({ ok: true });
+    killHostWithRefusals(engine, "window", window, "P");
+
+    expect(engine.snapshot()).toMatchObject({
+      preferredHostId: "P",
+      servingPeer: { kind: "pool" },
+    });
+    expect(servingTrace(authority.events, from).at(-1)).toBe("pool");
+    authority.dispose();
+  });
+
+  it("serves a ready own computer, not the sandbox the person picked away from, while the new pick connects", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "L",
+        hosts: [
+          fleetHost("L", "local"),
+          sandboxHost("S"),
+          fleetHost("P", "remote"),
+        ],
+      },
+      initialIdentityKey: "account",
+      clock,
+      seedPreferred: "S",
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const window = attachReporter(engine, "window");
+    poolOpen(authority, window);
+    establish(authority, window, "S", "s-1");
+    establish(authority, window, "L", "l-1");
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "S",
+    });
+    const from = authority.events.length;
+
+    expect(await engine.activate("window", window, "P")).toEqual({ ok: true });
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "L",
+    });
+    establish(authority, window, "P", "p-1");
+
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "P",
+    });
+    expect(servingTrace(authority.events, from)).toEqual(["L", "P"]);
+    authority.dispose();
+  });
+
+  it.each(["timeout", "indeterminate"] as const)(
+    "ends a picked-away sandbox's window at the new pick's first failed dial (%s), though the pick still reads connecting",
+    async (outcome) => {
+      const clock = createFakeAuthorityClock(0);
+      const authority = createTestAuthority({
+        initialFleet: {
+          identityGeneration: 0,
+          localHostId: null,
+          hosts: [sandboxHost("S"), fleetHost("P", "remote")],
+        },
+        initialIdentityKey: "account",
+        clock,
+        seedPreferred: "S",
+        poolConfigured: true,
+      });
+      const { engine } = authority;
+      const window = attachReporter(engine, "window");
+      poolOpen(authority, window);
+      establish(authority, window, "S", "s-1");
+      expect(await engine.activate("window", window, "P")).toEqual({
+        ok: true,
+      });
+      expect(engine.snapshot().servingPeer).toEqual({
+        kind: "computer",
+        hostId: "S",
+      });
+
+      engine.ingestEvidence(
+        "window",
+        window,
+        dialOutcome("P", "p-dial-1", outcome, clock.now()),
+      );
+
+      expect(findLease(engine.snapshot().leases, "P")?.status).toBe(
+        "connecting",
+      );
+      expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+      authority.dispose();
+    },
+  );
+
+  /** S, the picked sandbox, serves; the person then activates P, still off. */
+  async function sandboxPickedAwayFrom(
+    localHostId: string | null,
+  ): Promise<{ authority: TestAuthority; window: string }> {
+    const clock = createFakeAuthorityClock(0);
+    const hosts = [sandboxHost("S"), fleetHost("P", "remote")];
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId,
+        hosts:
+          localHostId === null
+            ? hosts
+            : [fleetHost(localHostId, "local"), ...hosts],
+      },
+      initialIdentityKey: "account",
+      clock,
+      seedPreferred: "S",
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const window = attachReporter(engine, "window");
+    poolOpen(authority, window);
+    establish(authority, window, "S", "s-1");
+    expect(await engine.activate("window", window, "P")).toEqual({ ok: true });
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "S",
+    });
+    return { authority, window };
+  }
+
+  it("does not hold a picked-away sandbox whose session dropped in place of an own computer that turns ready", async () => {
+    const { authority, window } = await sandboxPickedAwayFrom("L");
+    const { engine, clock } = authority;
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("S", "s-1", "lost", clock.now()),
+    );
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "S",
+    });
+
+    establish(authority, window, "L", "l-1");
+
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "L",
+    });
+    authority.dispose();
+  });
+
+  it("holds a picked-away sandbox whose session dropped only while the window lasts, then the cloud serves", async () => {
+    const { authority, window } = await sandboxPickedAwayFrom(null);
+    const { engine, clock } = authority;
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("S", "s-1", "lost", clock.now()),
+    );
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "S",
+    });
+
+    engine.ingestEvidence(
+      "window",
+      window,
+      hostAbsentRefusal("P", "p-dial-1", "park-1", clock.now()),
+    );
+
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    authority.dispose();
+  });
+
+  it("ends a picked-away sandbox's window at the relay's first host-absent answer for the pick, not its third", async () => {
+    const { authority, window } = await sandboxPickedAwayFrom(null);
+    const { engine, clock } = authority;
+
+    engine.ingestEvidence(
+      "window",
+      window,
+      hostAbsentRefusal("P", "p-dial-1", "park-1", clock.now()),
+    );
+
+    expect(findLease(engine.snapshot().leases, "P")?.status).not.toBe("dead");
+    expect(engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    authority.dispose();
+  });
+
+  it("ends a picked-away sandbox's window when the pick leaves the fleet", async () => {
+    const { authority } = await sandboxPickedAwayFrom(null);
+
+    authority.fleet.publish(0, null, [sandboxHost("S")]);
+
+    expect(authority.engine.snapshot().preferredHostId).toBeNull();
+    expect(authority.engine.snapshot().servingPeer).toEqual({ kind: "pool" });
+    authority.dispose();
+  });
+
+  it("keeps a sandbox the person picked away from serving while the new pick connects and no other computer is ready, then moves once", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [sandboxHost("S"), fleetHost("P", "remote")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      seedPreferred: "S",
+      poolConfigured: true,
+    });
+    const { engine } = authority;
+    const window = attachReporter(engine, "window");
+    poolOpen(authority, window);
+    establish(authority, window, "S", "s-1");
+    const from = authority.events.length;
+
+    expect(await engine.activate("window", window, "P")).toEqual({ ok: true });
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "S",
+    });
+    establish(authority, window, "P", "p-1");
+
+    expect(engine.snapshot().servingPeer).toEqual({
+      kind: "computer",
+      hostId: "P",
+    });
+    expect(servingTrace(authority.events, from)).toEqual(["S", "P"]);
+    authority.dispose();
+  });
+});
+
+describe("SelectionAuthorityEngineImpl - Traycer cloud at once while the own computer starts or restarts", () => {
+  function controllableOutage(): {
+    readonly signal: LocalHostOutageSignal;
+    set(inExpectedOutage: boolean): void;
+  } {
+    let state = false;
+    const listeners = new Set<(inExpectedOutage: boolean) => void>();
+    return {
+      signal: {
+        inExpectedOutage: () => state,
+        onChanged: (listener) => {
+          listeners.add(listener);
+          return { dispose: () => listeners.delete(listener) };
+        },
+      },
+      set: (inExpectedOutage) => {
+        state = inExpectedOutage;
+        for (const listener of Array.from(listeners)) listener(state);
+      },
+    };
+  }
+
+  async function ownComputerAuthority(input: {
+    readonly poolConfigured: boolean;
+    readonly remotes: readonly string[];
+    readonly localHostEnsure?: LocalHostEnsurePort;
+  }) {
+    const clock = createFakeAuthorityClock(0);
+    const outage = controllableOutage();
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "L",
+        hosts: [
+          fleetHost("L", "local"),
+          ...input.remotes.map((hostId) => fleetHost(hostId, "remote")),
+        ],
+      },
+      initialIdentityKey: "account",
+      clock,
+      localHostEnsure: input.localHostEnsure ?? readyLocalHostEnsurePort(),
+      localHostOutage: outage.signal,
+      poolConfigured: input.poolConfigured,
+    });
+    const window = attachReporter(authority.engine, "window");
+    await Promise.resolve();
+    await Promise.resolve();
+    return { authority, clock, outage, window };
+  }
+
+  function serving(
+    authority: Pick<TestAuthority, "engine">,
+  ): ServingPeer | null {
+    return authority.engine.snapshot().servingPeer;
+  }
+
+  const OWN: ServingPeer = { kind: "computer", hostId: "L" };
+
+  it("holds the local computer while a local ensure is in flight and the pool session is not open", () => {
+    const clock = createFakeAuthorityClock(0);
+    const ensure = createDeferredEnsure();
+    const authority = createTestAuthority({
+      initialFleet: EMPTY_FLEET_SEED,
+      initialIdentityKey: "account",
+      clock,
+      localHostEnsure: ensure.port,
+      poolConfigured: true,
+    });
+    attachReporter(authority.engine, "window");
+    const from = authority.events.length;
+    authority.fleet.publish(0, "L", [fleetHost("L", "local")]);
+
+    expect(serving(authority)).toEqual(OWN);
+    clock.advance(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS - 1);
+    expect(serving(authority)).toEqual(OWN);
+    expect(servingTrace(authority.events, from)).toEqual(["L"]);
+    authority.dispose();
+  });
+
+  it("serves the other ready computer, never the cloud, while the own computer restarts, and returns after 5 s of ready", async () => {
+    const { authority, clock, outage, window } = await ownComputerAuthority({
+      poolConfigured: true,
+      remotes: ["Q"],
+    });
+    poolOpen(authority, window);
+    const from = authority.events.length;
+    establish(authority, window, "L", "l-1");
+    establish(authority, window, "Q", "q-1");
+    expect(serving(authority)).toEqual(OWN);
+
+    outage.set(true);
+    authority.engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "l-1", "lost", clock.now()),
+    );
+    expect(serving(authority)).toEqual({ kind: "computer", hostId: "Q" });
+    outage.set(false);
+    establish(authority, window, "L", "l-2");
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
+    expect(serving(authority)).toEqual({ kind: "computer", hostId: "Q" });
+    clock.advance(1);
+
+    expect(serving(authority)).toEqual(OWN);
+    expect(servingTrace(authority.events, from)).toEqual(["L", "Q", "L"]);
+    authority.dispose();
+  });
+
+  it.each([
+    { remotes: ["Q"], away: { kind: "computer", hostId: "Q" } as const },
+    { remotes: [], away: { kind: "pool" } as const },
+  ])(
+    "keeps serving $away.kind when the own computer's session is back before its lane ends, and returns 5 s after the lane",
+    async ({ remotes, away }) => {
+      const { authority, clock, outage, window } = await ownComputerAuthority({
+        poolConfigured: true,
+        remotes,
+      });
+      poolOpen(authority, window);
+      const from = authority.events.length;
+      establish(authority, window, "L", "l-1");
+      for (const hostId of remotes) establish(authority, window, hostId, "q-1");
+      expect(serving(authority)).toEqual(OWN);
+
+      outage.set(true);
+      authority.engine.ingestEvidence(
+        "window",
+        window,
+        sessionEvidence("L", "l-1", "lost", clock.now()),
+      );
+      expect(serving(authority)).toEqual(away);
+
+      // The new process answers while the lane is still converging.
+      establish(authority, window, "L", "l-2");
+      expect(serving(authority)).toEqual(away);
+      clock.advance(1_000);
+      expect(serving(authority)).toEqual(away);
+
+      outage.set(false);
+      clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
+      expect(serving(authority)).toEqual(away);
+      clock.advance(1);
+
+      expect(serving(authority)).toEqual(OWN);
+      expect(servingTrace(authority.events, from)).toEqual([
+        "L",
+        away.kind === "pool" ? "pool" : away.hostId,
+        "L",
+      ]);
+      authority.dispose();
+    },
+  );
+
+  it("returns to the own computer only after 5 s of ready without a break, and a reconnect still holds it", async () => {
+    const { authority, clock, outage, window } = await ownComputerAuthority({
+      poolConfigured: true,
+      remotes: [],
+    });
+    const { engine } = authority;
+    poolOpen(authority, window);
+    const from = authority.events.length;
+    establish(authority, window, "L", "l-1");
+    outage.set(true);
+    authority.engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "l-1", "lost", clock.now()),
+    );
+    expect(serving(authority)).toEqual({ kind: "pool" });
+    outage.set(false);
+
+    establish(authority, window, "L", "l-2");
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1000);
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "l-2", "lost", clock.now()),
+    );
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS);
+    expect(serving(authority)).toEqual({ kind: "pool" });
+
+    establish(authority, window, "L", "l-3");
+    clock.advance(FAILOVER_CANDIDATE_STABILITY_MS - 1);
+    expect(serving(authority)).toEqual({ kind: "pool" });
+    clock.advance(1);
+    expect(serving(authority)).toEqual(OWN);
+    expect(servingTrace(authority.events, from)).toEqual(["L", "pool", "L"]);
+
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "l-3", "lost", clock.now()),
+    );
+    for (let i = 0; i < CONFIRMED_DEATH_REFUSAL_STREAK - 1; i += 1) {
+      engine.ingestEvidence(
+        "window",
+        window,
+        dialRefusal("L", `L-refusal-${i}`, clock.now()),
+      );
+      expect(serving(authority)).toEqual(OWN);
+    }
+    expect(servingTrace(authority.events, from)).toEqual(["L", "pool", "L"]);
+    authority.dispose();
+  });
+
+  it("keeps the own computer serving while a lane job runs with its session up, and serves the cloud once the session drops", async () => {
+    const { authority, clock, outage, window } = await ownComputerAuthority({
+      poolConfigured: true,
+      remotes: [],
+    });
+    const { engine } = authority;
+    poolOpen(authority, window);
+    establish(authority, window, "L", "l-1");
+    expect(serving(authority)).toEqual(OWN);
+
+    // A HostController job that restarts nothing, such as a lifecycle mode
+    // change: the outage lane runs while the host stays up.
+    outage.set(true);
+    expect(findLease(engine.snapshot().leases, "L")?.status).toBe(
+      "restarting-expected",
+    );
+    expect(serving(authority)).toEqual(OWN);
+
+    engine.ingestEvidence(
+      "window",
+      window,
+      sessionEvidence("L", "l-1", "lost", clock.now()),
+    );
+    expect(serving(authority)).toEqual({ kind: "pool" });
+    authority.dispose();
+  });
+
+  it("keeps a remote computer's announced restart held for its episode while the cloud is open", async () => {
+    const { authority, clock, window } = await ownComputerAuthority({
+      poolConfigured: true,
+      remotes: ["R"],
+    });
+    const { engine } = authority;
+    authority.fleet.publish(0, null, [fleetHost("R", "remote")]);
+    poolOpen(authority, window);
+    establish(authority, window, "R", "r-1");
+    const from = authority.events.length;
+
+    engine.ingestEvidence(
+      "window",
+      window,
+      restartIntent("R", "r-restart", null, clock.now()),
+    );
+    clock.advance(RESTART_INTENT_EPISODE_MS - 1);
+
+    expect(serving(authority)).toEqual({ kind: "computer", hostId: "R" });
+    expect(servingTrace(authority.events, from)).toEqual([]);
+    authority.dispose();
+  });
+
+  it("keeps the own computer held through its restart while the pool session is not open", async () => {
+    const { authority, clock, outage, window } = await ownComputerAuthority({
+      poolConfigured: true,
+      remotes: [],
+    });
+    establish(authority, window, "L", "l-1");
+    const from = authority.events.length;
+
+    outage.set(true);
+    clock.advance(LOCAL_EXPECTED_OUTAGE_CEILING_MS - 1);
+
+    expect(serving(authority)).toEqual(OWN);
+    expect(servingTrace(authority.events, from)).toEqual([]);
+    authority.dispose();
+  });
+
+  it("with no pool configured, holds the own computer through its launch and its restart", async () => {
+    const launch = createDeferredEnsure();
+    const { authority, clock, outage, window } = await ownComputerAuthority({
+      poolConfigured: false,
+      remotes: [],
+      localHostEnsure: launch.port,
+    });
+    const from = authority.events.length;
+    expect(serving(authority)).toEqual(OWN);
+    clock.advance(LOCAL_ENSURE_IN_FLIGHT_CEILING_MS - 1);
+    expect(serving(authority)).toEqual(OWN);
+
+    establish(authority, window, "L", "l-1");
+    outage.set(true);
+    clock.advance(LOCAL_EXPECTED_OUTAGE_CEILING_MS - 1);
+    expect(serving(authority)).toEqual(OWN);
+    expect(servingTrace(authority.events, from)).toEqual([]);
+    authority.dispose();
   });
 });

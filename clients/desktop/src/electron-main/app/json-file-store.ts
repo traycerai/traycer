@@ -25,7 +25,9 @@ export interface JsonFileStore<T> {
  * write. `save` remains best-effort for existing consumers.
  */
 export interface StrictJsonFileStore<T> extends JsonFileStore<T> {
+  loadStrict(): Promise<T>;
   saveStrict(value: T): Promise<void>;
+  syncPendingStrict(): Promise<void>;
 }
 
 export function savedJsonEquals(saved: string | null, next: string): boolean {
@@ -83,8 +85,8 @@ export function createJsonFileStore<T>(
     renamedText = null;
   }
 
-  function queueSave(value: T): Promise<void> {
-    const next = writeChain.then(() => persist(value));
+  function queueWrite(action: () => Promise<void>): Promise<void> {
+    const next = writeChain.then(action);
     writeChain = next.then(
       () => {
         if (writeFailures > 0) {
@@ -109,7 +111,21 @@ export function createJsonFileStore<T>(
     return next;
   }
 
+  function queueSave(value: T): Promise<void> {
+    return queueWrite(() => persist(value));
+  }
+
   return {
+    async loadStrict() {
+      let raw: string;
+      try {
+        raw = await readFile(filePath, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return fallback;
+        throw error;
+      }
+      return parse(JSON.parse(raw));
+    },
     async load() {
       try {
         const raw = await readFile(filePath, "utf8");
@@ -126,6 +142,14 @@ export function createJsonFileStore<T>(
       await writeChain;
     },
     saveStrict: queueSave,
+    syncPendingStrict() {
+      return queueWrite(async () => {
+        if (renamedText === null) return;
+        await syncDirectory(dirname(filePath));
+        durableText = renamedText;
+        renamedText = null;
+      });
+    },
     flush() {
       return writeChain.then(() => undefined);
     },

@@ -81,6 +81,7 @@ vi.mock("@/stores/notifications/merged-notifications", async (importActual) => {
 // hook - so that is the seam this fixture drives.
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => activeHostIdRef.value,
+  useDerivedEffectiveHostId: () => activeHostIdRef.value,
 }));
 
 // The notification centre reads its host from `useNotificationResolveHost` (the local
@@ -138,7 +139,7 @@ import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type {
   HostNotificationEntry,
-  HostNotificationsCloudFeedRowV19,
+  HostNotificationsCloudFeedRowV110,
 } from "@traycer/protocol/host/notifications/contracts";
 import type { NotificationPayload } from "@/lib/notifications/payload";
 
@@ -194,7 +195,7 @@ function hostDoneEntry(id: string): HostNotificationEntry {
 function cloudDoneRow(
   id: string,
   readAt: number | null,
-): HostNotificationsCloudFeedRowV19 {
+): HostNotificationsCloudFeedRowV110 {
   const entry = { ...hostDoneEntry(id), readAt };
   return {
     entryId: id,
@@ -235,7 +236,7 @@ function recordSuccessfulCloudClick(entryId: string): void {
 
 function serveCloudLane(
   accountId: string,
-  rows: ReadonlyArray<HostNotificationsCloudFeedRowV19> | undefined,
+  rows: ReadonlyArray<HostNotificationsCloudFeedRowV110> | undefined,
 ): void {
   const currentRows = rows ?? [];
   act(() => {

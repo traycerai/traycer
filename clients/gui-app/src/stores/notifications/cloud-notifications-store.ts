@@ -6,8 +6,8 @@ import type {
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import {
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV19,
-  type HostNotificationsCloudFeedRowV19,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV110,
+  type HostNotificationsCloudFeedRowV110,
   type HostNotificationsCloudFeedSummary,
   type HostNotificationsEntityRef,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -89,9 +89,9 @@ export interface CloudEntryReadOverlay {
 
 export interface CloudNotificationsRawSnapshot {
   readonly rows: Readonly<
-    Partial<Record<string, HostNotificationsCloudFeedRowV19>>
+    Partial<Record<string, HostNotificationsCloudFeedRowV110>>
   >;
-  readonly rowList: ReadonlyArray<HostNotificationsCloudFeedRowV19>;
+  readonly rowList: ReadonlyArray<HostNotificationsCloudFeedRowV110>;
   readonly summary: HostNotificationsCloudFeedSummary;
   readonly version: number;
 }
@@ -154,7 +154,7 @@ export interface CloudNotificationsState {
    * activation still asks for it.
    */
   readonly rows: Readonly<
-    Partial<Record<string, HostNotificationsCloudFeedRowV19>>
+    Partial<Record<string, HostNotificationsCloudFeedRowV110>>
   >;
   readonly summary: HostNotificationsCloudFeedSummary | null;
   /** Last accepted unprojected server snapshot (kept rows + kept summary), kept
@@ -262,10 +262,10 @@ export interface CloudNotificationsState {
   }): void;
   dropOccurrenceReads(entryIds: ReadonlyArray<string>): void;
   applySnapshot(input: {
-    readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV19>;
+    readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV110>;
     readonly summary: HostNotificationsCloudFeedSummary;
     readonly version: number;
-  }): ReadonlyArray<HostNotificationsCloudFeedRowV19> | null;
+  }): ReadonlyArray<HostNotificationsCloudFeedRowV110> | null;
   /**
    * Paints the replica tier's copy of the feed before this session's first
    * snapshot. A no-op once a snapshot landed. It leaves `hasSnapshot` false
@@ -276,7 +276,7 @@ export interface CloudNotificationsState {
    */
   seedFromReplica(input: {
     readonly accountId: string;
-    readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV19>;
+    readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV110>;
     readonly summary: HostNotificationsCloudFeedSummary;
     readonly sourceGeneration: number | null;
   }): void;
@@ -486,7 +486,7 @@ export function cloudNotificationFeedId(entryId: string): string {
 }
 
 function rowKey(
-  row: Pick<HostNotificationsCloudFeedRowV19, "entryId">,
+  row: Pick<HostNotificationsCloudFeedRowV110, "entryId">,
 ): string {
   return cloudNotificationFeedId(row.entryId);
 }
@@ -496,7 +496,7 @@ function rowKey(
  * predicates (the seam's `needsAttention`), and nothing for a bot row, which
  * the kept summary already leaves out.
  */
-function countedOnRead(row: HostNotificationsCloudFeedRowV19): {
+function countedOnRead(row: HostNotificationsCloudFeedRowV110): {
   readonly unread: number;
   readonly attention: number;
 } {
@@ -504,7 +504,7 @@ function countedOnRead(row: HostNotificationsCloudFeedRowV19): {
   return notificationSummaryContribution(row.entry, EVERY_SEVERITY_COUNTED);
 }
 
-function isDroppedCloudRow(row: HostNotificationsCloudFeedRowV19): boolean {
+function isDroppedCloudRow(row: HostNotificationsCloudFeedRowV110): boolean {
   return isDroppedNotification(row.entry, row.entryId);
 }
 
@@ -512,13 +512,13 @@ function isDroppedCloudRow(row: HostNotificationsCloudFeedRowV19): boolean {
  * counted, so the bell never counts a row the center will not show, and less
  * what the kept bot rows counted, which the center lists uncounted. */
 function keptCloudFeed(input: {
-  readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV19>;
+  readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV110>;
   readonly summary: HostNotificationsCloudFeedSummary;
 }): {
-  readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV19>;
+  readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV110>;
   readonly summary: HostNotificationsCloudFeedSummary;
 } {
-  const rows: HostNotificationsCloudFeedRowV19[] = [];
+  const rows: HostNotificationsCloudFeedRowV110[] = [];
   let { totalCount, unreadCount, attentionCount } = input.summary;
   for (const row of input.rows) {
     const dropped = isDroppedCloudRow(row);
@@ -553,7 +553,7 @@ function emptyMutationOverlay(accountId: string | null): CloudMutationOverlay {
 }
 
 function visibleSummaryCounts(
-  rows: Iterable<HostNotificationsCloudFeedRowV19 | undefined>,
+  rows: Iterable<HostNotificationsCloudFeedRowV110 | undefined>,
 ): {
   readonly total: number;
   readonly unread: number;
@@ -636,9 +636,9 @@ function stripPendingEntryReadToken(
 }
 
 function rowsRecordFromList(
-  rowList: ReadonlyArray<HostNotificationsCloudFeedRowV19>,
-): Partial<Record<string, HostNotificationsCloudFeedRowV19>> {
-  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV19>> = {};
+  rowList: ReadonlyArray<HostNotificationsCloudFeedRowV110>,
+): Partial<Record<string, HostNotificationsCloudFeedRowV110>> {
+  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV110>> = {};
   for (const row of rowList) {
     rows[rowKey(row)] = row;
   }
@@ -826,10 +826,10 @@ function applyBulkClearWithoutRawSnapshot(
   currentSummary: HostNotificationsCloudFeedSummary | null,
   scope: CloudBulkClearScope,
 ): {
-  readonly rows: Partial<Record<string, HostNotificationsCloudFeedRowV19>>;
+  readonly rows: Partial<Record<string, HostNotificationsCloudFeedRowV110>>;
   readonly summary: HostNotificationsCloudFeedSummary | null;
 } {
-  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV19>> = {};
+  const rows: Partial<Record<string, HostNotificationsCloudFeedRowV110>> = {};
   let removedTotal = 0;
   let removedUnread = 0;
   let removedAttention = 0;
@@ -1105,17 +1105,17 @@ function resolveOverlayReadAt(
 }
 
 function projectSnapshotWithOverlay(
-  keptRows: ReadonlyArray<HostNotificationsCloudFeedRowV19>,
+  keptRows: ReadonlyArray<HostNotificationsCloudFeedRowV110>,
   keptSummary: HostNotificationsCloudFeedSummary,
   overlay: CloudMutationOverlay,
 ): {
-  readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV19>;
+  readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV110>;
   readonly summary: HostNotificationsCloudFeedSummary;
 } {
   if (isOverlayEmpty(overlay)) {
     return { rows: keptRows, summary: keptSummary };
   }
-  const projectedRows: HostNotificationsCloudFeedRowV19[] = [];
+  const projectedRows: HostNotificationsCloudFeedRowV110[] = [];
   let totalCount = keptSummary.totalCount;
   let unreadCount = keptSummary.unreadCount;
   let attentionCount = keptSummary.attentionCount;
@@ -1316,7 +1316,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
       // uses accepted snapshots to drive cross-plane completion reconciliation.
       if (currentVersion !== null && input.version < currentVersion)
         return null;
-      const arrivals: HostNotificationsCloudFeedRowV19[] = [];
+      const arrivals: HostNotificationsCloudFeedRowV110[] = [];
       const kept = keptCloudFeed(input);
       const now = Date.now();
       set((state) => {
@@ -1337,7 +1337,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           activeOverlay,
         );
         const previousRawRows = state.rawSnapshot?.rows;
-        const rows: Partial<Record<string, HostNotificationsCloudFeedRowV19>> =
+        const rows: Partial<Record<string, HostNotificationsCloudFeedRowV110>> =
           {};
         for (const row of projected.rows) {
           const key = rowKey(row);
@@ -1373,7 +1373,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         )
           return state;
         const kept = keptCloudFeed(input);
-        const rows: Partial<Record<string, HostNotificationsCloudFeedRowV19>> =
+        const rows: Partial<Record<string, HostNotificationsCloudFeedRowV110>> =
           {};
         for (const row of kept.rows) rows[rowKey(row)] = row;
         return {
@@ -2035,8 +2035,8 @@ export function openCloudNotificationsStream(
   onAuthError: (() => void) | null,
   onSnapshot:
     | ((input: {
-        readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV19>;
-        readonly arrivals: ReadonlyArray<HostNotificationsCloudFeedRowV19>;
+        readonly rows: ReadonlyArray<HostNotificationsCloudFeedRowV110>;
+        readonly arrivals: ReadonlyArray<HostNotificationsCloudFeedRowV110>;
       }) => void)
     | null,
 ): () => void {
@@ -2085,7 +2085,7 @@ export function openCloudNotificationsStream(
         return;
       }
       const parsed =
-        hostNotificationsCloudFeedSubscribeServerFrameSchemaV19.safeParse(
+        hostNotificationsCloudFeedSubscribeServerFrameSchemaV110.safeParse(
           envelope,
         );
       if (!parsed.success) {
@@ -2110,7 +2110,7 @@ export function openCloudNotificationsStream(
             acceptedState.rawSnapshot !== null
               ? acceptedState.rawSnapshot.rowList
               : Object.values(acceptedState.rows).filter(
-                  (row): row is HostNotificationsCloudFeedRowV19 =>
+                  (row): row is HostNotificationsCloudFeedRowV110 =>
                     row !== undefined,
                 );
           onSnapshot?.({ rows: acceptedRows, arrivals });

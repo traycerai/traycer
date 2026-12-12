@@ -17,7 +17,7 @@ import {
 import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV17,
-  HostNotificationsCloudFeedRowV19,
+  HostNotificationsCloudFeedRowV110,
   HostNotificationsCloudFeedSummary,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -1699,7 +1699,7 @@ describe("cloud notifications store", () => {
       });
     });
 
-    const collabInviteRow = (): HostNotificationsCloudFeedRowV19 => ({
+    const collabInviteRow = (): HostNotificationsCloudFeedRowV110 => ({
       entryId: "entry-invite",
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "collab:access:epic-1",

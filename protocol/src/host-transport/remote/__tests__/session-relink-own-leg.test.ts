@@ -81,6 +81,7 @@ import {
   ATTACH_ACK_TIMEOUT_MS,
   CLIENT_REAUTH_INTERVAL_MS,
   CLIENT_REAUTH_JITTER_MS,
+  NOISE_HANDSHAKE_TIMEOUT_MS,
   RELAY_DIAL_TIMEOUT_MS,
   RESUME_HOLD_MS,
   RESUME_MASK_MS,
@@ -936,6 +937,7 @@ interface FixtureConfig {
   readonly issueKeys: boolean;
   /** The credential revalidation an UNAUTHORIZED session fatal runs, or none. */
   readonly revalidate: (() => Promise<RemoteSessionAuthRecoveryOutcome>) | null;
+  readonly identityAdmitted: () => boolean;
 }
 
 async function readyFixture(config: FixtureConfig): Promise<Fixture> {
@@ -955,6 +957,8 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
     showsNobodySignedIn: false,
     attachBaseUrl: ATTACH_URL,
     hostStaticPublicKey: relay.publicKey,
+    hostStaticPqPublicKey: null,
+    identityAdmitted: config.identityAdmitted,
     grantProvider: grants,
     auth: hostAuth(config.revalidate, () => openBearer),
     clock: null,
@@ -1010,7 +1014,11 @@ async function readyFixture(config: FixtureConfig): Promise<Fixture> {
   };
 }
 
-const LIVE: FixtureConfig = { issueKeys: true, revalidate: null };
+const LIVE: FixtureConfig = {
+  issueKeys: true,
+  revalidate: null,
+  identityAdmitted: () => true,
+};
 
 function callStatus(session: Session): Promise<unknown> {
   return session.sendUnary(
@@ -1485,10 +1493,7 @@ describe("RemoteSession relink on an own-leg loss", () => {
 
   describe("a redial request during an attach grant mint", () => {
     it("does not remember a wake for the failure that is still in flight", async () => {
-      const fixture = await readyFixture({
-        issueKeys: false,
-        revalidate: null,
-      });
+      const fixture = await readyFixture({ ...LIVE, issueKeys: false });
       const { relay, session, grants } = fixture;
       const pendingGrant: {
         resolve: ((provision: AttachGrantProvision) => void) | null;
@@ -1913,6 +1918,98 @@ describe("RemoteSession relink on an own-leg loss", () => {
       expect(relay.handshakes).toBe(1);
       expect(vi.getTimerCount()).toBe(0);
     });
+
+    // The two ways the identity goes while the rebuild's channel is begun:
+    // the cache withdraws a superseded session at once, and a registry refusal
+    // closes nothing, so only the check before the leg is installed meets it.
+    it.each([
+      { how: "its session is superseded", withdrawn: true },
+      { how: "the identity is refused", withdrawn: false },
+    ])(
+      "ends the adopted leg withheld when $how during the begin",
+      async ({ withdrawn }) => {
+        let admitted = true;
+        const fixture = await readyFixture({
+          ...LIVE,
+          identityAdmitted: () => admitted,
+        });
+        const { relay, session, spies } = fixture;
+        relay.expireRows = true;
+        const begun = deferred<void>();
+        const release = deferred<void>();
+        const begin = NoiseChannel.begin.bind(NoiseChannel);
+        vi.spyOn(NoiseChannel, "begin").mockImplementationOnce(async (s, k) => {
+          const channel = await begin(s, k);
+          begun.resolve();
+          await release.promise;
+          return channel;
+        });
+
+        relay.dropLeg(1006, "net");
+        await advanceUntil(() => relay.legs.length === 2, 30_000);
+        await begun.promise;
+        const adopted = relay.legs[1];
+        // Queued behind the rebuild, to be replayed once the leg is installed.
+        adopted?.deliverControl("host_detached");
+        admitted = false;
+        if (withdrawn) {
+          session.withdrawUnadmittedLeg();
+          expect(adopted?.closes).toHaveLength(1);
+        }
+        release.resolve();
+        // Past one park report interval.
+        await step(NOISE_HANDSHAKE_TIMEOUT_MS + 1_000);
+
+        expect(adopted?.closes).toHaveLength(1);
+        expect(adopted?.binarySends).toBe(0);
+        expect(relay.handshakes).toBe(1);
+        expect(relay.openPayloads).toHaveLength(1);
+        expect(spies.reportDialHostAbsent).not.toHaveBeenCalled();
+        expect(relay.legs).toHaveLength(2);
+      },
+    );
+
+    it("wipes the channel begun for an adoption the session closed under", async () => {
+      const fixture = await readyFixture(LIVE);
+      const { relay, session } = fixture;
+      relay.expireRows = true;
+      const begin = NoiseChannel.begin.bind(NoiseChannel);
+      const begun: NoiseChannel[] = [];
+      vi.spyOn(NoiseChannel, "begin").mockImplementationOnce(async (s, k) => {
+        const channel = await begin(s, k);
+        begun.push(channel);
+        session.close();
+        return channel;
+      });
+      const wipe = vi.spyOn(NoiseChannel.prototype, "wipe");
+
+      relay.dropLeg(1006, "net");
+      await advanceUntil(() => relay.legs[1]?.closed === true, 30_000);
+      await until(() => wipe.mock.contexts.includes(begun[0]));
+
+      expect(relay.handshakes).toBe(1);
+    });
+  });
+
+  it("resumes a same-sid claim whose identity stops being admitted after its socket opens", async () => {
+    let legs = (): number => 0;
+    const fixture = await readyFixture({
+      ...LIVE,
+      // Admitted until the claim leg exists, and never after.
+      identityAdmitted: () => legs() < 2,
+    });
+    const { relay, session, statuses } = fixture;
+    legs = () => relay.legs.length;
+
+    relay.dropLeg(1006, "net");
+    await untilResumed(fixture, 1);
+
+    // Resumed inside the mask: nothing is announced to the stream.
+    expect(session.isReady()).toBe(true);
+    expect(statuses).toEqual([]);
+    expect(relay.legs).toHaveLength(2);
+    expect(relay.legs[1]?.closes).toEqual([]);
+    expect(relay.handshakes).toBe(1);
   });
 
   describe("a claim that is never answered", () => {
@@ -2843,6 +2940,67 @@ describe("RemoteSession relink on an own-leg loss", () => {
       await step(1_000);
 
       expect(relay.legs[1]?.textSends).toEqual([]);
+    });
+  });
+
+  describe("a held session superseded between its grant and the wire", () => {
+    /** Every dial outcome the session has recorded. */
+    function dialOutcomes(spies: EvidenceSpies): number[] {
+      return [
+        spies.reportDialSuccess.mock.calls.length,
+        spies.reportDialRefusal.mock.calls.length,
+        spies.reportDialHostAbsent.mock.calls.length,
+        spies.reportDialIndeterminate.mock.calls.length,
+      ];
+    }
+
+    /** The next mint succeeds, and the identity is withdrawn as it returns. */
+    function supersededOnNextMint(): {
+      readonly config: FixtureConfig;
+      readonly mint: () => Promise<AttachGrantProvision>;
+    } {
+      let admitted = true;
+      return {
+        config: { ...LIVE, identityAdmitted: () => admitted },
+        mint: () => {
+          admitted = false;
+          return Promise.resolve(OK_GRANT);
+        },
+      };
+    }
+
+    it("opens no claim leg and records no dial outcome", async () => {
+      const superseded = supersededOnNextMint();
+      const { relay, spies, grants } = await readyFixture(superseded.config);
+      // Taken as the claim asks for its grant: the drop has its own outcome.
+      let outcomes: number[] | null = null;
+      grants.mockImplementationOnce(() => {
+        outcomes = dialOutcomes(spies);
+        return superseded.mint();
+      });
+
+      relay.dropLeg(1006, "server-drop");
+      await step(RECONNECT_MAX_BACKOFF_MS);
+
+      expect(grants.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(relay.legs).toHaveLength(1);
+      expect(dialOutcomes(spies)).toEqual(outcomes);
+    });
+
+    it("sends no re-auth grant on its leg and records no dial outcome", async () => {
+      const superseded = supersededOnNextMint();
+      const { relay, spies, grants } = await readyFixture(superseded.config);
+      const outcomes = dialOutcomes(spies);
+      grants.mockImplementationOnce(superseded.mint);
+
+      await advanceFeedingHost(
+        relay,
+        CLIENT_REAUTH_INTERVAL_MS + CLIENT_REAUTH_JITTER_MS,
+      );
+
+      expect(grants).toHaveBeenCalledTimes(2);
+      expect(relay.currentLeg().textSends).toEqual([]);
+      expect(dialOutcomes(spies)).toEqual(outcomes);
     });
   });
 

@@ -831,9 +831,19 @@ The Environment default stays unresolved until the window's own computer is
 listed and its status has answered. The picker shows a spinner, and every
 Environment page waits without mounting its editors. Failed host lists reuse
 `HostScopeGate`; failed status reads show the existing settings read error and
-Retry. An answered host keeps its Local or Personal default, and a window with
-no host keeps Personal. A listed sandbox defaults to Personal without a Local
-status read. The stored default belongs to the window host it was derived for;
+Retry. An answered host keeps its Local or Personal default. A window with no
+host (Traycer cloud serves, or the desktop's own computer is off) waits until
+Personal's host list has answered, so it never opens on Personal and then
+moves. Any host on Personal, computer or sandbox, keeps Personal. When none
+is, the account's computers still run their own settings, so it opens on the
+first computer row in the dropdown's order (status rows, then computers away
+since the app opened), by the window computer's own rule: a row too old to
+show, or one already partly moved, is not opened on. An account that has never
+used Personal (authn creates it on first use) has an answered, empty list.
+While Personal's host list cannot be read, that window's default waits, and
+the dropdown shows "Couldn't load your hosts" with Try again where the computer
+rows go. A listed sandbox defaults to Personal while it runs Personal, without
+a Local status read. The stored default belongs to the window host it was derived for;
 a host change makes readers unresolved immediately, before upkeep runs.
 An explicit choice still takes precedence.
 A pending Settings host entry waits for a reachable computer's failed status
@@ -1340,7 +1350,11 @@ that defaults to all of them - so it does not vary by host, which is the rule
 the groups encode. Under the sidebar's picker it would have put two competing
 host scopes on one screen, with the outer one unable to describe the number
 the inner one produced. It still reads through a host CLIENT, as every RPC
-does; that is a transport fact, not a scope one.
+does; that is a transport fact, not a scope one. The client is the peer that
+serves the app: the app-wide computer while one serves, Traycer cloud while the
+cloud does (`host.usage.summary` is `addressed-peer`), so the page shows the
+account's usage with no computer. "No host connected" is drawn only when
+nothing serves the app at all.
 
 Application, Account and Environment lead because none of them depends on
 a selection; the host group goes last because it is the only one whose contents
@@ -1568,6 +1582,30 @@ for an explicit pick through `useScopedHostBinding` - the same
 `status === "ready"` guard Providers uses, so no hook beneath them can resolve
 to the ambient host.
 
+**No computer on Traycer cloud.** While Traycer cloud serves the app
+(`useServedByCloud`), a page that needs a computer shows the message box's two
+buttons, "Start a sandbox" and "Connect a computer"
+(`ComputerNeededActions`, `components/host/computer-needed-actions.tsx`):
+
+- the gate's empty notice is the two buttons alone, with "Try again" beside
+  them while a status read can be retried. A team pick keeps "No hosts to
+  show": only that team's own computer or sandbox fills its pages;
+- its unreachable notice keeps its line, with the two buttons under it, and
+  so does Host ▸ Overview's own offline notice, for a computer only. A
+  sandbox comes back by its own Resume, and a second one would be billed;
+- a Personal card that needs a computer (`TeamContentNeedsHost`) shows them
+  in place of its line when nothing listed can be reached and no sandbox is
+  listed;
+- the tour's "Choose your agents" shows them in place of its status line.
+
+Here "Start a sandbox" has no chevron: it starts a Personal sandbox and makes
+it the active computer (owner: "Personal only in Settings"). A team's sandbox
+is started only from a message box, the one surface it can be placed on.
+"Back to {name}" is drawn only while there is an active computer. With none,
+`returnToActive` lands on the first listed computer, which is the card
+already shown. The status bar's, the usage popover's and the resource
+monitor's "Show the active host" follow the same rule.
+
 **Permissions is the one host page with an application-scoped region.** Three
 of its five tabs are per machine - the judge is stored on the host, the
 account's rules are read through it, and the decision log is the host's own -
@@ -1754,11 +1792,13 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     - **Archive idle agents automatically** (`ChatAutoArchiveSettingsRow` in
       `panels/chat-auto-archive-settings-row.tsx`, definition
       `chatAutoArchive`): the ACCOUNT-wide chat auto-archive setting, read and
-      written through the app-wide host (`chatAutoArchive.get` / `.set`,
-      hooks under `hooks/chat-auto-archive/`), which proxies one cloud row
-      every host the user runs applies. Rendered only when that host
+      written through the peer that answers the account-wide pair
+      (`chatAutoArchive.get` / `.set`, hooks under `hooks/chat-auto-archive/`):
+      the computer serving the app when it negotiated them, Traycer cloud
+      otherwise, so it works with no computer. Both keep one cloud row every
+      computer the user runs applies. Rendered only when that peer
       advertises BOTH methods (two `useHostMethodSupport` calls); otherwise
-      absent. Gated on the selected host, so it has no search entry of its
+      absent. Gated on that peer, so it has no search entry of its
       own: its label and keywords (archive, idle, inactive, auto, cleanup,
       timer) contribute to the Agents group. Controls: the main switch
       (`enabled`), alone in the control slot. Its options sit in the row's
@@ -1785,7 +1825,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       A new message brings a chat back." A never-saved account shows 3600
       clamped into `bounds`, which is also what the switches write. Every
       write sends all three fields. A failed read adds "Couldn't read the
-      auto-archive setting from this host." under the description. Controls
+      auto-archive setting from this host." under the description, naming the
+      computer it could not reach only when a computer answers. Controls
       stay disabled with no error until the viewer id resolves and the read
       lands. While a save is pending they stay LIVE, unlike the usual
       disabled-while-pending rule, with `AgentSpinningDots` beside the main
@@ -2290,7 +2331,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     `under` names the row it sits under, which nests it one level and places it right after that row.
     The order is the DECLARED order and nothing else, so a row never moves under the pointer when a value changes; the dependent that is live at the shipped default is declared first.
     `availability` is a pure rule over ONE context (`{ values, arrangement, shell, facts }`, built by `inspector/use-layout-form-context.ts`) answering a closed union.
-    `live` may carry a NOTE for a runtime fact the form cannot know (effort levels, a harness that can compact), and never disables for one.
+    `live` may carry a NOTE for a runtime fact the form cannot know (how many effort levels a model has), and never disables for one.
     `disabled` carries a REASON that names the controller and the value to pick ("Set Placement to Left or Right to use this.") and an optional link that lands on the controller where it is out of sight.
     `absent` means nothing on this device can ever make the row apply.
     For a region's own row that is never its rule's answer (`RegionRule` cannot say it): the region declares a `shellGate`, and the form's lists and settings search both read that one predicate, so the Microphone and the Minimap leave both together.
@@ -2396,7 +2437,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     No strip draws Home, so its row says "When no task is open": Shown decides where closing the last task lands, whether the Home command opens Home, and what shows with no task open.
   - **Composer, Chat and Sidebar details.**
     The phone layout's toolbar lists are what it draws, unordered: Attach on the left, Model (Reasoning control; Style applies on wider windows) and the Microphone on the right; a list with no member is not drawn.
-    Model's Style and Reasoning control say they matter only for models with several effort levels; the Compact conversation button says it shows only for harnesses that can compact.
+    Model's Style and Reasoning control say they matter only for models with several effort levels.
     While General > Voice input is off, the Microphone row is dimmed and disabled with "Turn on Voice input in General settings to use this." (C4).
     Context usage opens with Pin breakdown, then under it Chip style (disabled while pinned) and Breakdown rows (disabled while not pinned); its state word is "Pinned" while pinned (C1).
     In the phone layout the Minimap row says "Shows on wider windows with a mouse.", once: its Side row adds nothing of its own. The installed app has no Minimap row.
@@ -2554,7 +2595,10 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     viewBox while the root font size IS the `uiFontSize` setting. The arc is
     floored at 5% so 0% left still draws a tick, and the trigger's resting
     `opacity-70` is dropped at the destructive threshold, so the chip is
-    loudest when the window is nearly gone.
+    loudest when the window is nearly gone. Default and Compact draw
+    `ring-only`; Detailed pins the breakdown, and its chip once unpinned is
+    `text`. A Chip style a person picked is kept whatever Default draws: the
+    delta is what they picked, not what differs (L-133).
   - **Two option sets, and they are not interchangeable.** `Row / Chip` for
     anything that carries a verb with no other home - the four dock rows own
     Stop all / Review all / Undo all, and the Access pill reports the
@@ -2586,9 +2630,9 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     what its row's own header prints - Files changed reads `3  +12 −4`
     (`DiffLineDeltas`, shared with the panel).
     `Shown / Hidden` only for a control whose job has a second route: paste and
-    drag-drop attach images, the dictation chord starts voice input (`Hidden`
-    here is NOT `voiceInputEnabled` off), and the palette and `/compact`
-    compact a conversation.
+    drag-drop attach images, and the dictation chord starts voice input
+    (`Hidden` here is NOT `voiceInputEnabled` off). There is no compact
+    button: a conversation is compacted with `/compact` in the composer.
   - **Which pill is open is per CHAT, and is never written back.** `Chip` says
     how a chat OPENS; one glance at a folded row must not redefine that for
     every chat, so what the user opened is a glance rather than a preference.
@@ -2664,12 +2708,13 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       is just the two-member case.
       The rail draws a stack as ONE view group the way VS Code draws a view
       container (G3, `left-panel-rail-stack.tsx`): the top member's icon,
-      named and tooltipped for every member ("Agents · Artifacts"), lit while
+      named and tooltipped for every member ("Bots · Artifacts"), lit while
       any member is showing, with no card or separator, and a member count
       only while the editor customizes the rail. Clicking it opens the stack
       on its top panel (or puts back a collapsed member section), and clicking
       it while the stack shows collapses the column.
-      The shipped rail carries exactly one, Agents with Artifacts.
+      The shipped rail carries three: Bots with Artifacts, Terminals with
+      Browsers and Simulators, and Git Diff with Pull Requests.
       `normalizeRail` keeps each stack as the runs of its members that still
       stand side by side, in any order and re-minted for that order: members
       trading places keeps the stack, a member taken away leaves it (a pair
@@ -4579,10 +4624,16 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
       includes the status in its tooltip and accessible name. The mode card
       adds: "Auto mode is experimental. We’re still improving its reliability
       and speed."
-    - Desktop and mobile pickers show **Supervised**, **Auto-accept edits**,
-      **Full access**, then **Auto**, using `PERMISSION_PICKER_OPTIONS`. The
-      safety order in `PERMISSION_OPTIONS` stays separate and unchanged, as do
-      compatibility fallbacks. The Auto row has the same label-and-description
+    - Desktop and mobile pickers show **Full access**, then **Auto**, using
+      `PERMISSION_PICKER_OPTIONS`; Supervised and Auto-accept edits were
+      removed. A saved default that names one rehydrates as Auto and sets
+      `defaultPermissionWasRemoved`, which shows a one-time notice above the
+      mode cards and in a composer's picker until dismissed (the
+      `permission-modes-removed` announcement). Only a host from before Auto
+      still shows a removed mode, as the mode it runs. The safety order in
+      `PERMISSION_OPTIONS` stays separate, as do compatibility fallbacks.
+      Auto stays selectable mid-turn whichever judge reviews: the host binds
+      Traycer's judge for the rest of a running turn. The Auto row has the same label-and-description
       shape as its peers; reviewer/model/billing metadata is shown in Judge
       settings, not the picker. For a provider judge whose effective choice is
       listed as Max Mode only, the Auto row adds only `· Max Mode`, on desktop
@@ -4593,8 +4644,8 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
     command in Auto mode on this machine, over `autoJudge.get` /
     `autoJudge.set` (`~/.traycer/host/config/auto-judge.json`,
     `selection: null` = Automatic). The heading carries an **Experimental**
-    badge. Two readers share one cache entry with the composer's mid-turn
-    availability check, and the harness catalog invalidates it when the
+    badge. Two readers share one cache entry with the composer's Auto row,
+    and the harness catalog invalidates it when the
     Traycer row's enabled / available / auth facts change (see
     `auto-judge-billing.ts`). The save invalidates it too, after writing its
     echo.
@@ -5105,9 +5156,9 @@ window`, recorded in the type as `coverage.browsersAreMountedOnly` -
   - **What the card says when the judge does not decide** is the other end of
     this page, and lives in the chat rather than in Settings
     (`chat/segments/approval-card-disclosure.ts`, rendered by
-    `composer-slot-approval-queue.tsx`). The host's `auto: …` reason is printed
-    verbatim and in mono - a screenshot of one is a diagnosis - with a human
-    sentence BESIDE it, never in its place. There are three sentences, because
+    `composer-slot-approval-queue.tsx`). The host's `auto: …` reason is not
+    printed; the card says it in a human sentence instead. There are three
+    sentences, because
     the constants describe three situations and one sentence is false for two
     of them:
     - **did not run** (`auto: no judge configured`, `auto: judge unavailable
@@ -6811,6 +6862,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
        session to dial again, and a press is what ends that wait. A press
        joins the read rather than starting a second one. The button stands alone
        in the strip while a restart withholds the notice.
+       While Traycer cloud serves, "Start a sandbox" and "Connect a computer"
+       sit under the notice (`ComputerNeededActions`).
     2. **The update card** (`HostOverviewOperationCard`), the host's own
        report: progress with measured bytes, the restart phases, a wait on
        work, failure, success. Info while it runs, warning while it waits on

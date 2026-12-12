@@ -1,4 +1,7 @@
-import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
+import {
+  NO_TRANSPORT_EVIDENCE,
+  type TransportEvidenceReporter,
+} from "@traycer-clients/shared/host-selection/transport-evidence";
 import {
   afterEach,
   beforeEach,
@@ -17,11 +20,17 @@ import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   createResponderHandshake,
+  createResponderHandshakeV2,
   DEFAULT_REPLAY_WINDOW_SIZE,
   generateStaticKeyPair,
+  NOISE_V2_MESSAGE0_BYTES,
   NoiseSession,
   type NoiseKeyPair,
 } from "@traycer/protocol/crypto/noise";
+import {
+  generateXWingKeyPair,
+  xwingDecapsulate,
+} from "@traycer/protocol/crypto/pq";
 import {
   ChunkReassembler,
   OutboundChunkSource,
@@ -51,6 +60,12 @@ import {
 import { remoteOpenAuthFor } from "../open-auth";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { hostListItemToDirectoryEntry } from "../../../host-client/remote-fetcher";
+import {
+  acceptHostPqKeyForDial,
+  applyHostKeyPins,
+  clearHostKeyPinStore,
+  installHostKeyPinStore,
+} from "../../../host-client/host-key-pin";
 import { retireAllRemoteSessions } from "../active-remote-sessions";
 import { subscribeTeamMemberRemovedClose } from "../../team-member-removed-close";
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "../../../host-client/host-connection-reconnect-engine";
@@ -58,6 +73,10 @@ import { credentialUpdateOf, FakeRelayHost } from "./fake-relay-host";
 import { advanceFeedingHost } from "./reauth-test-support";
 import { RECONNECT_MAX_BACKOFF_MS } from "@traycer/protocol/host-transport/remote/config";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import {
+  MALFORMED_PQ_KEYS,
+  pqKeyWire,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import {
   countWebCrypto,
   settleNoise,
@@ -80,6 +99,7 @@ const emptyStreamRegistry: VersionedStreamRpcRegistry =
 // 32 bytes of hex - a well-formed host static key, so the bearer gate under
 // test is what decides the outcome, not key parsing.
 const VALID_PUBLIC_KEY = "ab".repeat(32);
+const VALID_PQ_KEY = pqKeyWire("create-remote-transport");
 
 interface Deferred<T> {
   readonly promise: Promise<T>;
@@ -122,6 +142,7 @@ function transportFor(bearerSource: OpenFrameBearerSource | null) {
     relayAttachUrl: "wss://relay.invalid/attach",
     authnBaseUrl: "https://authn.invalid",
     hostPublicKey: VALID_PUBLIC_KEY,
+    hostPqPublicKey: VALID_PQ_KEY,
     bearer: () => bearerSource,
     ...doorOptions(),
     // This suite is about the BUILD-TIME bearer gate, which runs before any
@@ -187,6 +208,75 @@ describe("createRemoteHostTransport bearer gate", () => {
     expect(built).not.toBeNull();
     built?.session.close();
   });
+});
+
+describe("createRemoteHostTransport unusable host key K", () => {
+  afterEach(() => {
+    retireAllRemoteSessions();
+    clearHostKeyPinStore();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ...MALFORMED_PQ_KEYS.map((key, index) => ({ key, index, held: null })),
+    { key: null, index: 100, held: VALID_PQ_KEY },
+    { key: pqKeyWire("changed-key"), index: 101, held: VALID_PQ_KEY },
+  ])(
+    "refuses an unusable, missing or changed K (case $index) before bearer, grant or socket",
+    ({ key, index, held }) => {
+      const hostId = `host-unusable-k-${index}`;
+      if (held !== null)
+        expect(acceptHostPqKeyForDial(hostId, VALID_PUBLIC_KEY, held)).toBe(
+          true,
+        );
+      const fetchMock = vi.fn<typeof fetch>();
+      vi.stubGlobal("fetch", fetchMock);
+      const socketsCreated: string[] = [];
+      const bearerReads: number[] = [];
+      const built = createRemoteHostTransport<
+        VersionedRpcRegistry,
+        VersionedStreamRpcRegistry
+      >({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        opensReleasedWay: () => false,
+        confirmRowBeforeSignIn: null,
+        hostId,
+        userId: "user-unusable-k",
+        relayAttachUrl: "wss://relay.invalid/attach",
+        authnBaseUrl: "https://authn.invalid",
+        hostPublicKey: VALID_PUBLIC_KEY,
+        hostPqPublicKey: key,
+        bearer: () => {
+          bearerReads.push(1);
+          return {
+            getBearerToken: () => "bearer-token",
+            identity: { userId: "user-unusable-k" },
+          };
+        },
+        ...doorOptions(),
+        cloudAuthorized: () => true,
+        auth: null,
+        clock: null,
+        rpcRegistry: emptyRpcRegistry,
+        streamRegistry: emptyStreamRegistry,
+        webSocketFactory: {
+          create: (url) => {
+            socketsCreated.push(url);
+            return new InertFakeSocket();
+          },
+        },
+        requestId: () => "req-unusable-k",
+        proactiveWakeEligible: true,
+        evidence: NO_TRANSPORT_EVIDENCE,
+      });
+
+      expect(built).toBeNull();
+      expect(bearerReads).toEqual([]);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(socketsCreated).toEqual([]);
+    },
+  );
 });
 
 // ── Option D: `cloudAuthorized` gates ONLY the attach-grant mint closure ──
@@ -291,6 +381,7 @@ describe("createRemoteHostTransport cloudAuthorized gate (Option D — mint-only
         relayAttachUrl: "wss://relay.invalid/attach",
         authnBaseUrl: "https://authn.invalid",
         hostPublicKey: VALID_PUBLIC_KEY,
+        hostPqPublicKey: VALID_PQ_KEY,
         bearer: () => bearerSource,
         ...doorOptions(),
         cloudAuthorized,
@@ -408,6 +499,7 @@ describe("createRemoteHostTransport cloudAuthorized gate (Option D — mint-only
         relayAttachUrl: "wss://relay.invalid/attach",
         authnBaseUrl: "https://authn.invalid",
         hostPublicKey: VALID_PUBLIC_KEY,
+        hostPqPublicKey: VALID_PQ_KEY,
         bearer: () => bearerSource,
         ...doorOptions(),
         cloudAuthorized,
@@ -598,11 +690,15 @@ class E17RelaySocket implements StreamWebSocketLike {
  */
 class E17RemovalRelayHost {
   readonly hostKeys: NoiseKeyPair = generateStaticKeyPair();
+  readonly hostPqKeys = generateXWingKeyPair();
   /** Unexpected harness-side failures; asserted empty by the tests. */
   readonly errors: unknown[] = [];
+  readonly firstMessageLengths: number[] = [];
   openFramesSeen = 0;
 
   private readonly fatal: FatalErrorDetails;
+  /** Every frame received, handled in order, its crypto included. */
+  private work: Promise<void> = Promise.resolve();
 
   constructor(fatal: FatalErrorDetails) {
     this.fatal = fatal;
@@ -612,24 +708,53 @@ class E17RemovalRelayHost {
     return e17Hex(this.hostKeys.publicKey);
   }
 
+  /**
+   * Settles once every frame received so far has been handled, so a case can
+   * end with none of its crypto still running.
+   */
+  async drained(): Promise<void> {
+    for (;;) {
+      const tail = this.work;
+      await tail;
+      if (tail === this.work) return;
+    }
+  }
+
+  get hostPqPublicKeyWire(): string {
+    return btoa(String.fromCharCode(...this.hostPqKeys.publicKey));
+  }
+
   readonly factory: IStreamWebSocketFactory = {
     create: (): StreamWebSocketLike => {
       let noise: NoiseSession | null = null;
       let nextSeq = 0;
-      let queue: Promise<void> = Promise.resolve();
       const reassembler = new ChunkReassembler(undefined);
       const socket = new E17RelaySocket((data) => {
         if (typeof data === "string") {
           // Keepalive pings and reauth control frames need no answer here.
           return;
         }
-        queue = queue
+        this.work = this.work
           .then(async () => {
             if (noise === null) {
-              const handshake = await createResponderHandshake(
-                this.hostKeys,
-                NOISE_PROLOGUE,
-              );
+              this.firstMessageLengths.push(data.byteLength);
+              const handshake =
+                data.byteLength === NOISE_V2_MESSAGE0_BYTES
+                  ? await createResponderHandshakeV2(
+                      this.hostKeys,
+                      {
+                        publicKey: this.hostPqKeys.publicKey,
+                        decapsulate: (ciphertext) =>
+                          Promise.resolve(
+                            xwingDecapsulate(this.hostPqKeys.seed, ciphertext),
+                          ),
+                      },
+                      NOISE_PROLOGUE,
+                    )
+                  : await createResponderHandshake(
+                      this.hostKeys,
+                      NOISE_PROLOGUE,
+                    );
               await handshake.readMessage(data);
               const msg1 = await handshake.writeMessage(new Uint8Array(0));
               noise = NoiseSession.fromHandshake(
@@ -719,8 +844,11 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
   afterEach(() => {
     // Every case closes its sessions in `finally`; this is the backstop that
     // keeps the process-wide session cache from leaking a keep-warm entry (and
-    // its listeners) into the next case or suite.
+    // its listeners) into the next case or suite. The process-wide pin state
+    // is reset here too, never from a case, whose late `finally` could reach
+    // into the case after it.
     retireAllRemoteSessions();
+    clearHostKeyPinStore();
     unsubscribe?.();
     unsubscribe = null;
     vi.unstubAllGlobals();
@@ -744,6 +872,7 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: relay.hostPublicKeyHex,
+      hostPqPublicKey: relay.hostPqPublicKeyWire,
       bearer: () => bearerSource,
       ...doorOptions(),
       cloudAuthorized: () => true,
@@ -766,6 +895,90 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
   }
 
   it(
+    "waits for the first stored-key read before minting a grant and dials afterwards",
+    async () => {
+      const relay = new E17RemovalRelayHost(
+        e17FatalDetails(TEAM_MEMBER_REMOVED_FATAL_CODE),
+      );
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<string | null>();
+      const classicalRead = Promise.withResolvers<void>();
+      const classicalEntered = Promise.withResolvers<void>();
+      const readPq = vi.fn(() => {
+        entered.resolve();
+        return release.promise;
+      });
+      installHostKeyPinStore({
+        store: {
+          read: async () => {
+            classicalEntered.resolve();
+            await classicalRead.promise;
+            return relay.hostPublicKeyHex;
+          },
+          pin: async () => relay.hostPublicKeyHex,
+          readPq,
+          pinPq: async (_hostId, _publicKey, key) => key,
+          describeLocation: () => "test",
+        },
+        onMismatch: () => undefined,
+        onPinWriteFailed: () => undefined,
+      });
+      const hostId = "host-first-read-race";
+      const row: HostListItem = {
+        hostId,
+        publicKey: relay.hostPublicKeyHex,
+        pqPublicKey: relay.hostPqPublicKeyWire,
+        displayName: null,
+        platform: null,
+        kind: "personal",
+        createdAt: "2026-01-01T00:00:00Z",
+        updatePolicy: "manual",
+        status: {
+          connectivity: "connectable",
+          viewerReachability: "unknown",
+          clientCloud: "ok",
+          updateState: "current",
+          appVersion: "2.0.0",
+          lastSeenAt: null,
+        },
+      };
+      const admission = applyHostKeyPins([row]);
+      await classicalEntered.promise;
+      const bearer = bearerFor("user-first-read-race");
+      const first = transportOnRelay(relay, hostId, bearer);
+      const second = transportOnRelay(relay, hostId, bearer);
+      expect(first).not.toBeNull();
+      expect(second).not.toBeNull();
+      const closed = Promise.withResolvers<void>();
+      first?.session.onClosed(() => closed.resolve());
+      try {
+        first?.session.start();
+        second?.session.start();
+        await Promise.resolve();
+        expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+        expect(relay.firstMessageLengths).toEqual([]);
+        classicalRead.resolve();
+        await entered.promise;
+        expect(readPq).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+        release.resolve(relay.hostPqPublicKeyWire);
+        expect(await admission).toHaveLength(1);
+        // The dial ends at the host's FATAL, after its whole handshake.
+        await closed.promise;
+        await relay.drained();
+        expect(relay.firstMessageLengths).toEqual([NOISE_V2_MESSAGE0_BYTES]);
+        expect(relay.errors).toEqual([]);
+      } finally {
+        first?.session.close();
+        second?.session.close();
+        // No crypto of this case may run on into the next.
+        await relay.drained();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
     "reports the host exactly once when its session closes on a TEAM_MEMBER_REMOVED fatal, however many consumers share the session",
     async () => {
       const relay = new E17RemovalRelayHost(
@@ -779,11 +992,12 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
       if (first === null || second === null) {
         throw new Error("expected both transports to build");
       }
+      const closed = Promise.withResolvers<void>();
+      first.session.onClosed(() => closed.resolve());
       try {
         first.session.start();
-        await vi.waitFor(() => {
-          expect(first.session.isClosed()).toBe(true);
-        }, WAIT);
+        await closed.promise;
+        await relay.drained();
 
         // Positive controls: it was a TERMINAL close, with the removal code,
         // of the one session both consumers share - so the report below is
@@ -793,6 +1007,7 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
         );
         expect(second.session.isClosed()).toBe(true);
         expect(relay.openFramesSeen).toBe(1);
+        expect(relay.firstMessageLengths).toEqual([NOISE_V2_MESSAGE0_BYTES]);
         expect(relay.errors).toEqual([]);
 
         expect(reported.mock.calls).toEqual([["host-e17-removed"]]);
@@ -821,11 +1036,12 @@ describe("createRemoteHostTransport reports a TEAM_MEMBER_REMOVED session close"
       if (built === null) {
         throw new Error("expected a built transport");
       }
+      const closed = Promise.withResolvers<void>();
+      built.session.onClosed(() => closed.resolve());
       try {
         built.session.start();
-        await vi.waitFor(() => {
-          expect(built.session.isClosed()).toBe(true);
-        }, WAIT);
+        await closed.promise;
+        await relay.drained();
 
         // Positive control: the same wire, the same terminal close - only the
         // code differs - so the empty report list is the code's doing.
@@ -914,6 +1130,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: VALID_PUBLIC_KEY,
+      hostPqPublicKey: VALID_PQ_KEY,
       bearer: () => ({
         getBearerToken: () => currentToken,
         identity: { userId },
@@ -1280,6 +1497,8 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey:
         relay === null ? VALID_PUBLIC_KEY : e17Hex(relay.hostStaticPublicKey),
+      hostPqPublicKey:
+        relay === null ? VALID_PQ_KEY : relay.hostPqPublicKeyWire,
       bearer: () => bearerSource,
       hostTokens: tokens,
       ...(tokenSource.mintSignal === undefined
@@ -1514,6 +1733,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: VALID_PUBLIC_KEY,
+      hostPqPublicKey: VALID_PQ_KEY,
       bearer: () => bearerSource,
       hostTokens: tokens,
       door: null,
@@ -2464,6 +2684,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       relayAttachUrl: "wss://relay.invalid/attach",
       authnBaseUrl: "https://authn.invalid",
       hostPublicKey: VALID_PUBLIC_KEY,
+      hostPqPublicKey: VALID_PQ_KEY,
       bearer: () => bearerSource,
       hostTokens: tokens,
       door: null,
@@ -2502,6 +2723,118 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
     } finally {
       closeAndRetire(built.session);
       warnSpy.mockRestore();
+    }
+  });
+});
+
+describe("createRemoteHostTransport session superseded while held", () => {
+  afterEach(() => {
+    retireAllRemoteSessions();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("ends a held session whose attach is withheld once another relay route supersedes it, and the route that replaced it dials", async () => {
+    const hostId = "host-superseded-while-held";
+    const userId = `user-${hostId}`;
+    const fetchMock = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            grant: "jws-successor",
+            role: "client",
+            expires_in: 120,
+            session_grant: "host-token-successor",
+            session_grant_expires_in: 120,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+    const dialed: string[] = [];
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const outcomes: string[] = [];
+    const evidence: TransportEvidenceReporter = {
+      ...NO_TRANSPORT_EVIDENCE,
+      reportDialSuccess: () => outcomes.push("success"),
+      reportDialRefusal: () => outcomes.push("refusal"),
+      reportDialHostAbsent: () => outcomes.push("host-absent"),
+      reportDialTimeout: () => outcomes.push("timeout"),
+      reportDialIndeterminate: () => outcomes.push("indeterminate"),
+    };
+    const source: OpenFrameBearerSource = {
+      getBearerToken: () => "sign-in",
+      identity: { userId },
+    };
+    const door = doorOptions();
+    const preflightStarted = deferred<void>();
+    const preflight = deferred<boolean>();
+    const build = (relayAttachUrl: string) =>
+      createRemoteHostTransport<
+        VersionedRpcRegistry,
+        VersionedStreamRpcRegistry
+      >({
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        opensReleasedWay: () => false,
+        confirmRowBeforeSignIn: null,
+        hostId,
+        userId,
+        relayAttachUrl,
+        authnBaseUrl: "https://authn.invalid",
+        hostPublicKey: VALID_PUBLIC_KEY,
+        hostPqPublicKey: VALID_PQ_KEY,
+        bearer: () => source,
+        ...door,
+        beforeGrant: () => {
+          preflightStarted.resolve();
+          return preflight.promise;
+        },
+        cloudAuthorized: () => true,
+        auth: null,
+        clock: null,
+        rpcRegistry: emptyRpcRegistry,
+        streamRegistry: emptyStreamRegistry,
+        webSocketFactory: {
+          create: (url) => {
+            dialed.push(url);
+            return new InertFakeSocket();
+          },
+        },
+        requestId: () => `req-${hostId}`,
+        proactiveWakeEligible: true,
+        evidence,
+      });
+    const held = build("wss://relay-a.invalid/attach");
+    if (held === null) throw new Error("expected a built remote transport");
+    const closed = Promise.withResolvers<void>();
+    held.session.onClosed(() => closed.resolve());
+    let successor: RemoteHostTransport<
+      VersionedRpcRegistry,
+      VersionedStreamRpcRegistry
+    > | null = null;
+    try {
+      held.session.start();
+      await preflightStarted.promise;
+      successor = build("wss://relay-b.invalid/attach");
+      expect(successor).not.toBeNull();
+      preflight.resolve(true);
+
+      await closed.promise;
+      expect(held.session.terminalFatal()).toBeNull();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(outcomes).toEqual([]);
+
+      successor?.session.start();
+      await vi.waitFor(() => expect(dialed).toHaveLength(1), WAIT);
+      // The successor's own grant was minted and used for its own route.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(dialed[0]).toContain("wss://relay-b.invalid/attach");
+      expect(dialed[0]).toContain("jws-successor");
+      expect(outcomes).toEqual([]);
+    } finally {
+      closeAndRetire(held.session);
+      if (successor !== null) closeAndRetire(successor.session);
     }
   });
 });

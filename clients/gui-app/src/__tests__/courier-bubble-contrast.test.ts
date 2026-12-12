@@ -65,9 +65,9 @@ const TAP = matchSource(
   "COURIER_TAP_RING ending in ring-<token>/<alpha>",
 );
 const QUOTE = matchSource(
-  "components/courier/courier-bubble-quote.tsx",
-  /bg-([a-z-]+)\/(\d+) px-2\.5/,
-  "the quote's bg-<token>/<alpha> before px-2.5",
+  "components/courier/courier-quote-strip.tsx",
+  /const GROUND = \{\s*bot: "bg-([a-z-]+)\/(\d+)",/,
+  "the bot quote's ground, GROUND.bot, as bg-<token>/<alpha>",
 );
 const CODE = matchSource(
   "index.css",

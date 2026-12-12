@@ -45,11 +45,12 @@ import {
   type RemoteHostTransport,
 } from "../create-remote-transport";
 
-const FLOOR_RPC_MANIFEST = splitConnectionManifest(
+const SPLIT_RPC_MANIFEST = splitConnectionManifest(
   hostRpcRegistry,
   RELEASED_FLOOR_METHOD_NAMES,
   SERVES_EVERY_INSTALLED_MAJOR,
-).manifest;
+);
+const FLOOR_RPC_MANIFEST = SPLIT_RPC_MANIFEST.manifest;
 
 type PoolTransport = RemoteHostTransport<
   typeof hostRpcRegistry,
@@ -123,6 +124,7 @@ class ReadyPoolSocket implements StreamWebSocketLike {
 
 export class ReadyPoolPeer {
   private manifest: ConnectionManifest;
+  private optionalRpc: ConnectionManifest = {};
   private readonly autoAcknowledge: boolean;
   private readonly sockets: ReadyPoolSocket[] = [];
   readonly opens: number[] = [];
@@ -149,6 +151,19 @@ export class ReadyPoolPeer {
 
   setChatSubscribeVersion(version: SchemaVersion | null): void {
     this.manifest = streamManifest(version);
+  }
+
+  /** Lists these non-floor unary methods in the next OPEN_ACK's optional channel. */
+  setOptionalRpcMethods(methods: readonly string[]): void {
+    this.optionalRpc = Object.fromEntries(
+      methods.map((method) => {
+        const entry = SPLIT_RPC_MANIFEST.optionalManifest[method];
+        if (entry === undefined) {
+          throw new Error(`${method} is not a non-floor unary method`);
+        }
+        return [method, entry];
+      }),
+    );
   }
 
   acknowledgeOpen(): void {
@@ -208,7 +223,7 @@ export class ReadyPoolPeer {
       json: {
         manifest: {
           rpc: FLOOR_RPC_MANIFEST,
-          optionalRpc: {},
+          optionalRpc: this.optionalRpc,
           stream: this.manifest,
         },
         capabilities: [],
@@ -286,6 +301,7 @@ export function mountPoolSessionFixture(
       requestId: () => `ready-pool-fixture-${(nextRequestId += 1)}`,
       clientIdentity: TEST_CLIENT_IDENTITY,
       proactiveWakeEligible: true,
+      readsTaskUnavailable: true,
     });
     if (transport === null) throw new Error("pool transport must build");
     acquiredTransports.push(transport);

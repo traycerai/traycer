@@ -1,5 +1,5 @@
 import type {
-  HostNotificationCloudEntryV29,
+  HostNotificationCloudEntryV210,
   HostNotificationsEntityRef,
   HostNotificationsPresenceEntity,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -30,7 +30,7 @@ export function listedNotificationEntryChatId(
  * addresses it by its cloud id.
  */
 export function notificationEntityFromHostEntry(
-  entry: HostNotificationCloudEntryV29,
+  entry: HostNotificationCloudEntryV210,
 ): HostNotificationsEntityRef | null {
   if (entry.epicId === null) return null;
   const chatId = listedNotificationEntryChatId(entry.chatId);

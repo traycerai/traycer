@@ -94,9 +94,15 @@ function canonicalNotificationEntryIds(entryIds: readonly string[]): string[] {
   return [...canonical];
 }
 
+/**
+ * `proxyToken` is the IAP id-token a staging phone mints, sent as
+ * `Proxy-Authorization` ahead of the user's `Authorization`; a build not
+ * behind IAP passes `null`.
+ */
 export async function fetchNotificationEntryStatesViaHttp(
   serverBaseUrl: string,
   bearerToken: string,
+  proxyToken: string | null,
   entryIds: readonly string[],
 ): Promise<NotificationEntryStatesFetchResult> {
   const ids = canonicalNotificationEntryIds(entryIds);
@@ -111,7 +117,7 @@ export async function fetchNotificationEntryStatesViaHttp(
     offset += NOTIFICATION_ENTRY_STATES_MAX_IDS
   ) {
     const chunk = ids.slice(offset, offset + NOTIFICATION_ENTRY_STATES_MAX_IDS);
-    const result = await fetchChunk(url, bearerToken, chunk);
+    const result = await fetchChunk(url, bearerToken, proxyToken, chunk);
     if (result.kind !== "ok") return result;
     entries.push(...result.entries);
   }
@@ -121,6 +127,7 @@ export async function fetchNotificationEntryStatesViaHttp(
 async function fetchChunk(
   url: string,
   bearerToken: string,
+  proxyToken: string | null,
   chunk: readonly string[],
 ): Promise<ChunkResult> {
   const abort = composeRequestAbort(null, ENTRY_STATES_FETCH_TIMEOUT_MS);
@@ -131,6 +138,9 @@ async function fetchChunk(
       fetch(url, {
         method: "POST",
         headers: {
+          ...(proxyToken === null
+            ? {}
+            : { "Proxy-Authorization": `Bearer ${proxyToken}` }),
           Authorization: `Bearer ${bearerToken}`,
           Accept: "application/json",
           "Content-Type": "application/json",

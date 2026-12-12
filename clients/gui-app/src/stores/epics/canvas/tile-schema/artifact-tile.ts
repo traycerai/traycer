@@ -227,6 +227,34 @@ function parsePinnedVersions(
   return {};
 }
 
+function parseChatTileOwners(
+  value: Record<string, unknown>,
+): Pick<EpicArtifactRef, "ownerUserId" | "localDraftOwnerUserId"> {
+  if (value.type !== "chat") return {};
+  return {
+    ...(typeof value.ownerUserId === "string"
+      ? { ownerUserId: value.ownerUserId }
+      : {}),
+    ...(typeof value.localDraftOwnerUserId === "string"
+      ? { localDraftOwnerUserId: value.localDraftOwnerUserId }
+      : {}),
+  };
+}
+
+function serializeChatTileOwners(
+  node: EpicArtifactRef,
+): Record<string, string> {
+  if (node.type !== "chat") return {};
+  return {
+    ...(node.ownerUserId === undefined
+      ? {}
+      : { ownerUserId: node.ownerUserId }),
+    ...(node.localDraftOwnerUserId === undefined
+      ? {}
+      : { localDraftOwnerUserId: node.localDraftOwnerUserId }),
+  };
+}
+
 export function parseEpicNodeRef(value: unknown): EpicNodeRef | null {
   if (!isRecord(value)) return null;
   if (typeof value.id !== "string" || typeof value.name !== "string") {
@@ -277,9 +305,7 @@ export function parseEpicNodeRef(value: unknown): EpicNodeRef | null {
     name: value.name,
     hostId: value.hostId,
     ...pinned,
-    ...(value.type === "chat" && typeof value.ownerUserId === "string"
-      ? { ownerUserId: value.ownerUserId }
-      : {}),
+    ...parseChatTileOwners(value),
   };
 }
 
@@ -365,9 +391,7 @@ function serializeEpicNodeRef(node: EpicNodeRef): DesktopJsonValue {
     ...(node.type === "html" && node.htmlVersion !== undefined
       ? { htmlVersion: node.htmlVersion }
       : {}),
-    ...(node.type === "chat" && node.ownerUserId !== undefined
-      ? { ownerUserId: node.ownerUserId }
-      : {}),
+    ...serializeChatTileOwners(node),
     ...(node.type === "file" && node.fileVersion !== undefined
       ? { fileVersion: node.fileVersion }
       : {}),

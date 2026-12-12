@@ -33,6 +33,8 @@ export function registerRecordingBodyEditorHandoff(
   const inputListeners = new Set<() => void>();
   const handoff: BodyEditorHandoff = {
     drain,
+    // Input this rig's drain holds back is a composition still open.
+    composing: () => !drain(),
     onInputSettled: (listener) => {
       inputListeners.add(listener);
       return () => inputListeners.delete(listener);

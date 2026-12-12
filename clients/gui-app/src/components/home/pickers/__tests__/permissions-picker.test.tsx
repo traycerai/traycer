@@ -8,10 +8,9 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PermissionsPicker } from "@/components/home/pickers/permissions-picker";
-import {
-  AUTO_MID_TURN_UNRESOLVED_LOCK,
-  type AutoJudgeBilling,
-} from "@/lib/auto-mode/auto-judge-billing";
+import type { AutoJudgeBilling } from "@/lib/auto-mode/auto-judge-billing";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import { useFeatureAnnouncementsStore } from "@/stores/settings/feature-announcements-store";
 import {
   AUTO_JUDGE_UNAVAILABLE_DESCRIPTION,
   type PermissionMode,
@@ -205,28 +204,48 @@ describe("<PermissionsPicker /> - empty supportedPermissionModes means unconstra
   });
 });
 
-describe("<PermissionsPicker /> - the four labels and one-line descriptions", () => {
-  it("shows every mode's label and description, in the picker's presentation order (Experimental Auto last)", () => {
+describe("<PermissionsPicker /> - the two modes a person can pick", () => {
+  it("offers Full access and Auto only, in the picker's presentation order (Experimental Auto last)", () => {
     renderPicker({});
     openMenu();
 
     const items = screen.getAllByRole("menuitemradio");
     expect(
       items.map((item) => item.querySelector(".font-medium")?.textContent),
-    ).toEqual(["Supervised", "Auto-accept edits", "Full access", "Auto"]);
-
-    expect(
-      screen.getByText("Asks before every command and file change."),
-    ).toBeTruthy();
-    expect(
-      screen.getByText("Edits go through. Commands still ask."),
-    ).toBeTruthy();
+    ).toEqual(["Full access", "Auto"]);
     expect(
       screen.getByText(
         "A judge approves routine commands and asks you about risky ones.",
       ),
     ).toBeTruthy();
     expect(screen.getByText("Runs everything. Nothing asks.")).toBeTruthy();
+  });
+
+  it("shows a removed mode as the Auto it runs as on a current host", () => {
+    renderPicker({
+      value: "supervised",
+      supportedPermissionModes: ["auto", "full_access"],
+    });
+
+    expect(screen.getByRole("button").getAttribute("aria-label")).toBe(
+      "Auto — Experimental",
+    );
+  });
+
+  it("still names a removed mode a host from before Auto runs", () => {
+    renderPicker({
+      value: "supervised",
+      supportedPermissionModes: [
+        "supervised",
+        "auto_accept_edits",
+        "full_access",
+      ],
+      hostKnowsAutoMode: false,
+    });
+
+    expect(screen.getByRole("button").getAttribute("aria-label")).toBe(
+      "Supervised",
+    );
   });
 });
 
@@ -246,12 +265,6 @@ describe("<PermissionsPicker /> - Auto's Experimental badge and label", () => {
     openMenu();
 
     expect(within(menuItemFor("Auto")).getByText("Experimental")).toBeTruthy();
-    expect(
-      within(menuItemFor("Supervised")).queryByText("Experimental"),
-    ).toBeNull();
-    expect(
-      within(menuItemFor("Auto-accept edits")).queryByText("Experimental"),
-    ).toBeNull();
     expect(
       within(menuItemFor("Full access")).queryByText("Experimental"),
     ).toBeNull();
@@ -298,33 +311,15 @@ describe("<PermissionsPicker /> - Auto's Experimental badge and label", () => {
 });
 
 describe("<PermissionsPicker /> - mid-turn notice", () => {
-  // Settled billing throughout: with a turn active, an unsettled (`null`)
-  // billing locks the Auto row instead of showing the notice - see the
-  // mid-turn lock block below.
-  const SETTLED_BILLING: AutoJudgeBilling = {
-    kind: "traycer",
-    modelLabel: "Sonnet 5",
-    effortLabel: null,
-  };
-
   it("shows the notice when a turn is active and the current value is not auto", () => {
     renderPicker({
       turnActive: true,
       value: "full_access",
-      judgeBilling: SETTLED_BILLING,
-    });
-    openMenu();
-
-    expect(
-      screen.getByTestId("permission-option-mid-turn-notice").textContent,
-    ).toBe("Switches now. Anything already waiting still asks you.");
-  });
-
-  it("shows the notice when a turn is active and the current value is supervised", () => {
-    renderPicker({
-      turnActive: true,
-      value: "supervised",
-      judgeBilling: SETTLED_BILLING,
+      judgeBilling: {
+        kind: "traycer",
+        modelLabel: "Sonnet 5",
+        effortLabel: null,
+      },
     });
     openMenu();
 
@@ -352,13 +347,7 @@ describe("<PermissionsPicker /> - mid-turn notice", () => {
   });
 });
 
-describe("<PermissionsPicker /> - mid-turn lock", () => {
-  const PROVIDER_NATIVE_BILLING: AutoJudgeBilling = {
-    kind: "provider-native",
-    harnessId: "claude",
-    harnessLabel: "Claude Code",
-  };
-
+describe("<PermissionsPicker /> - Auto mid-turn", () => {
   function autoMenuItem(): HTMLElement {
     const item = screen
       .getAllByRole("menuitemradio")
@@ -370,69 +359,40 @@ describe("<PermissionsPicker /> - mid-turn lock", () => {
     return item;
   }
 
-  it("disables the Auto item and shows the lock sentence, with no mid-turn notice, when billing is provider-native and a turn is active on a non-auto value", () => {
-    renderPicker({
-      judgeBilling: PROVIDER_NATIVE_BILLING,
-      turnActive: true,
-      value: "supervised",
-    });
-    openMenu();
+  // The host binds Traycer's judge for the rest of the turn whichever judge
+  // the person picked, so Auto is the way to tighten a running turn.
+  it.each<[string, AutoJudgeBilling | null]>([
+    [
+      "provider-native",
+      { kind: "provider-native", harnessId: "claude", harnessLabel: "Claude" },
+    ],
+    ["unsettled", null],
+  ])(
+    "offers Auto with the mid-turn notice for %s billing",
+    (_name, judgeBilling) => {
+      const onChange = vi.fn();
+      renderPicker({
+        judgeBilling,
+        turnActive: true,
+        value: "full_access",
+        onChange,
+      });
+      openMenu();
 
-    const item = autoMenuItem();
-    expect(item.hasAttribute("data-disabled")).toBe(true);
-    expect(item.textContent).toContain(
-      "Claude Code's built-in classifier starts with your next turn. To switch now, pick Traycer's judge in Providers ▸ Claude Code ▸ Permissions.",
-    );
-    expect(
-      screen.queryByTestId("permission-option-mid-turn-notice"),
-    ).toBeNull();
-  });
+      expect(autoMenuItem().hasAttribute("data-disabled")).toBe(false);
+      expect(
+        screen.getByTestId("permission-option-mid-turn-notice").textContent,
+      ).toBe("Switches now. Anything already waiting still asks you.");
+      fireEvent.click(autoMenuItem());
+      expect(onChange).toHaveBeenCalledWith("auto");
+    },
+  );
 
-  it("does not call onChange when the locked Auto item is selected", () => {
-    const onChange = vi.fn();
-    renderPicker({
-      judgeBilling: PROVIDER_NATIVE_BILLING,
-      turnActive: true,
-      value: "supervised",
-      onChange,
-    });
-    openMenu();
-
-    fireEvent.click(autoMenuItem());
-
-    expect(onChange).not.toHaveBeenCalled();
-  });
-
-  it("does not lock Auto when the current value is already auto", () => {
-    renderPicker({
-      judgeBilling: PROVIDER_NATIVE_BILLING,
-      turnActive: true,
-      value: "auto",
-    });
-    openMenu();
-
-    expect(autoMenuItem().hasAttribute("data-disabled")).toBe(false);
-  });
-
-  it("does not lock Auto when no turn is active, and shows its ordinary description", () => {
-    renderPicker({
-      judgeBilling: PROVIDER_NATIVE_BILLING,
-      turnActive: false,
-      value: "supervised",
-    });
-    openMenu();
-
-    expect(autoMenuItem().hasAttribute("data-disabled")).toBe(false);
-    expect(autoMenuItem().textContent).toContain(
-      "A judge approves routine commands and asks you about risky ones.",
-    );
-  });
-
-  it("shows the no-judge description in place of the ordinary one when billing is blocked, with no lock", () => {
+  it("shows the no-judge description in place of the ordinary one when billing is blocked", () => {
     renderPicker({
       judgeBilling: { kind: "blocked" },
       turnActive: false,
-      value: "supervised",
+      value: "full_access",
     });
     openMenu();
 
@@ -445,14 +405,11 @@ describe("<PermissionsPicker /> - mid-turn lock", () => {
     renderPicker({
       judgeBilling: { kind: "blocked" },
       turnActive: true,
-      value: "supervised",
+      value: "full_access",
     });
     openMenu();
 
     const item = autoMenuItem();
-    // Blocked billing never locks the row (only `null` or provider-native
-    // billing does - see `autoModeMidTurnLock`), so both the substituted
-    // description and the notice below it are shown.
     expect(item.hasAttribute("data-disabled")).toBe(false);
     expect(item.textContent).toContain(AUTO_JUDGE_UNAVAILABLE_DESCRIPTION);
     expect(
@@ -473,51 +430,6 @@ describe("<PermissionsPicker /> - mid-turn lock", () => {
     expect(item.hasAttribute("data-disabled")).toBe(true);
     expect(item.textContent).not.toContain(AUTO_JUDGE_UNAVAILABLE_DESCRIPTION);
     expect(item.textContent).toContain("Needs a newer Traycer on this host.");
-  });
-
-  it("does not lock Auto for traycer billing, and keeps the mid-turn notice", () => {
-    renderPicker({
-      judgeBilling: {
-        kind: "traycer",
-        modelLabel: "Sonnet 5",
-        effortLabel: null,
-      },
-      turnActive: true,
-      value: "supervised",
-    });
-    openMenu();
-
-    expect(autoMenuItem().hasAttribute("data-disabled")).toBe(false);
-    expect(
-      screen.getByTestId("permission-option-mid-turn-notice").textContent,
-    ).toBe("Switches now. Anything already waiting still asks you.");
-  });
-
-  it("disables the Auto item with the unresolved sentence, and no notice, while billing has not settled during a turn", () => {
-    renderPicker({
-      judgeBilling: null,
-      turnActive: true,
-      value: "supervised",
-    });
-    openMenu();
-
-    const item = autoMenuItem();
-    expect(item.hasAttribute("data-disabled")).toBe(true);
-    expect(item.textContent).toContain(AUTO_MID_TURN_UNRESOLVED_LOCK);
-    expect(
-      screen.queryByTestId("permission-option-mid-turn-notice"),
-    ).toBeNull();
-  });
-
-  it("does not lock Auto on unsettled billing when no turn is active", () => {
-    renderPicker({
-      judgeBilling: null,
-      turnActive: false,
-      value: "supervised",
-    });
-    openMenu();
-
-    expect(autoMenuItem().hasAttribute("data-disabled")).toBe(false);
   });
 });
 
@@ -572,7 +484,7 @@ describe("<PermissionsPicker /> - Max Mode judge suffix", () => {
 
     expect(within(autoMenuItem()).getByText(/·\s*Max Mode/)).toBeTruthy();
     expect(
-      within(menuItemFor("Supervised")).queryByText(/Max Mode/),
+      within(menuItemFor("Full access")).queryByText(/Max Mode/),
     ).toBeNull();
   });
 
@@ -592,6 +504,38 @@ describe("<PermissionsPicker /> - Max Mode judge suffix", () => {
     openMenu();
 
     expect(within(autoMenuItem()).queryByText(/Max Mode/)).toBeNull();
+  });
+});
+
+describe("<PermissionsPicker /> - removed modes notice", () => {
+  afterEach(() => {
+    useSettingsStore.setState({ defaultPermissionWasRemoved: false });
+    useFeatureAnnouncementsStore.setState({ consumed: {} });
+  });
+
+  it("tells a person whose saved default was removed, once, until they dismiss it", () => {
+    useSettingsStore.setState({ defaultPermissionWasRemoved: true });
+    renderPicker({ value: "auto" });
+    openMenu();
+
+    expect(
+      screen.getByTestId("removed-permission-modes-notice").textContent,
+    ).toBe(
+      "Supervised and Auto-accept edits were removed. Use Auto instead: a judge approves routine commands and asks you about risky ones.",
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "Got it" }));
+    cleanup();
+
+    renderPicker({ value: "auto" });
+    openMenu();
+    expect(screen.queryByTestId("removed-permission-modes-notice")).toBeNull();
+  });
+
+  it("says nothing to a person who never used a removed mode", () => {
+    renderPicker({ value: "full_access" });
+    openMenu();
+
+    expect(screen.queryByTestId("removed-permission-modes-notice")).toBeNull();
   });
 });
 

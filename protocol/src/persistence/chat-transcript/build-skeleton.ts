@@ -27,6 +27,7 @@ import {
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { TranscriptRowContext } from "@traycer/protocol/persistence/chat-transcript/row-context";
+import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import {
   compareTranscriptRowOrder,
   type TranscriptFoldUnit,
@@ -833,6 +834,10 @@ function skeletonEntryOf(
     memo,
   );
   const usage = rowUsage(source, lookup, isLastOfTurn);
+  const reaction =
+    human.message !== undefined &&
+    !human.sentByAgent &&
+    personReactionOfContent(userContent(human.message)) !== null;
   return {
     rowId: row.rowId,
     createdAt: row.createdAt,
@@ -841,6 +846,7 @@ function skeletonEntryOf(
     bodyDigest: body.bodyDigest,
     ...(preview === undefined ? {} : { preview }),
     ...(human.sentByAgent ? { sentByAgent: true } : {}),
+    ...(reaction ? { personReaction: true } : {}),
     ...(usage === undefined ? {} : { usage }),
   };
 }

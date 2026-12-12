@@ -21,6 +21,9 @@ interface SteerSettingsConflictDialogProps {
   // Human-readable labels of the settings that differ from the running turn,
   // e.g. ["model", "reasoning effort"]. Names the settings reason when known.
   readonly changed: ReadonlyArray<string>;
+  // A person's own send: its host runs it after the running turn rather than
+  // ending that turn, so the dialog says that. Absent: the turn ends.
+  readonly runsNext?: boolean;
 }
 
 function reasonSentence(
@@ -44,6 +47,40 @@ function reasonSentence(
   }
 }
 
+interface ConflictCopy {
+  readonly title: string;
+  readonly description: string;
+  readonly confirm: string;
+}
+
+/** Sending ends the running turn: a queued message's Steer now. */
+function endsTurnCopy(input: {
+  readonly settingsOnly: boolean;
+  readonly changeList: string;
+  readonly reasons: ReadonlyArray<ChatQueueSteerRestartReason>;
+  readonly changed: ReadonlyArray<string>;
+  readonly noun: string;
+}): ConflictCopy {
+  return {
+    title: input.settingsOnly
+      ? "End the current turn to send with new settings?"
+      : "End the current turn to send this now?",
+    description: input.settingsOnly
+      ? `The current turn is running with different ${input.changeList}. Sending this message now will end the current turn and re-send it under the new settings.`
+      : `${input.reasons.map((reason) => reasonSentence(reason, input.changed, input.noun)).join(" ")} Sending it now will end the current turn and start a new one with this message.`,
+    confirm: "End turn & send",
+  };
+}
+
+/** A person's own send under other settings: it runs after the turn. */
+function runsNextCopy(changeList: string): ConflictCopy {
+  return {
+    title: "Send this after the current turn?",
+    description: `The current turn is running with different ${changeList}, so this message can't join it. It will run next, under the new settings.`,
+    confirm: "Send",
+  };
+}
+
 /**
  * Shown when the owner steers a queued prompt that the running turn can't
  * take: a turn-start-baked setting differs (model / reasoning / service tier /
@@ -62,6 +99,10 @@ export function SteerSettingsConflictDialog(
   const noun = chatNoun(useTileChatTitleKind());
   const changeList = changed.length > 0 ? changed.join(", ") : "settings";
   const settingsOnly = reasons.length === 1 && reasons[0] === "settings";
+  const copy =
+    props.runsNext === true
+      ? runsNextCopy(changeList)
+      : endsTurnCopy({ settingsOnly, changeList, reasons, changed, noun });
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -85,18 +126,10 @@ export function SteerSettingsConflictDialog(
         }}
       >
         <DialogHeader className="space-y-1">
-          <DialogTitle>
-            {settingsOnly
-              ? "End the current turn to send with new settings?"
-              : "End the current turn to send this now?"}
-          </DialogTitle>
+          <DialogTitle>{copy.title}</DialogTitle>
         </DialogHeader>
         <div className="min-h-0 overflow-y-auto px-5 py-4">
-          <DialogDescription>
-            {settingsOnly
-              ? `The current turn is running with different ${changeList}. Sending this message now will end the current turn and re-send it under the new settings.`
-              : `${reasons.map((reason) => reasonSentence(reason, changed, noun)).join(" ")} Sending it now will end the current turn and start a new one with this message.`}
-          </DialogDescription>
+          <DialogDescription>{copy.description}</DialogDescription>
         </div>
 
         <DialogFooter className="mt-2">
@@ -116,7 +149,7 @@ export function SteerSettingsConflictDialog(
             onClick={onRestart}
             data-testid="steer-settings-conflict-confirm"
           >
-            End turn &amp; send{" "}
+            {copy.confirm}{" "}
             <span className="text-primary-foreground/70">(enter)</span>
           </Button>
         </DialogFooter>

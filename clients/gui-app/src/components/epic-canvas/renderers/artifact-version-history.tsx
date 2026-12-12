@@ -57,7 +57,7 @@ import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostScopedMutationForClient } from "@/hooks/host/use-host-scoped-mutation";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
-import { useArtifactVersionHistoryAvailable } from "@/hooks/epic/use-artifact-version-history-available";
+import { useArtifactVersionHistoryAvailability } from "@/hooks/epic/use-artifact-version-history-available";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
@@ -332,15 +332,15 @@ function ArtifactVersionHistoryEntryPointContent(props: {
   const presentation = use(EpicSessionPresentationContext);
   const readOnly =
     presentation?.kind === "establishing" || presentation?.kind === "failed";
-  const available = useArtifactVersionHistoryAvailable();
+  const availability = useArtifactVersionHistoryAvailability();
   const openEpicHandle = useMaybeOpenEpicHandle();
   const hostId = useTabHostId();
   const client = useTabHostClient();
   const [open, setOpen] = useState(false);
 
-  if (!available || openEpicHandle === null) return null;
+  if (availability === "hidden" || openEpicHandle === null) return null;
 
-  if (!open) {
+  if (!open || availability === "disabled") {
     return (
       <div
         inert={readOnly}
@@ -358,6 +358,7 @@ function ArtifactVersionHistoryEntryPointContent(props: {
               size="icon-sm"
               aria-label="Version history"
               data-testid="artifact-version-history-entry"
+              disabled={availability === "disabled"}
               onClick={() => setOpen(true)}
             >
               <HistoryIcon className="size-3.5" />

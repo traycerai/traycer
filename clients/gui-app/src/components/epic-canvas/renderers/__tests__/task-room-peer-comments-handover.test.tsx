@@ -48,6 +48,7 @@ import {
   EpicSessionContext,
   EpicSessionHostClientContext,
   EpicSessionPresentationContext,
+  getEpicSessionHandleHostId,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
 import { useWaitRigHooks } from "@/lib/registries/test-support/epic-session-wait-rig";
@@ -64,13 +65,12 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 import { CollabTileBody } from "../collab-tile-body";
 
-const tab = vi.hoisted(() => ({
-  client: null as HostClient<HostRpcRegistry> | null,
-}));
-
-vi.mock("@/hooks/host/use-tab-host-client", () => ({
-  useTabHostClient: () => tab.client,
-}));
+vi.mock("@/hooks/host/use-tab-host-client", async () => {
+  const { use } = await import("react");
+  const { EpicSessionHostClientContext: sessionClient } =
+    await import("@/lib/registries/epic-session-registry");
+  return { useTabHostClient: () => use(sessionClient) };
+});
 vi.mock("../use-artifact-link-opener", () => ({
   useArtifactLinkOpener: () => ({ openLink: () => undefined }),
 }));
@@ -100,45 +100,43 @@ const HANDOVERS = [
 ];
 const noop = (): void => undefined;
 
-function commentPeer(hostId: string, serving: boolean) {
+function commentPeer(hostId: string) {
   const entry = { ...mockLocalHostEntry, hostId };
   const threadId = `thread-${hostId}`;
   const threads: CommentThreadWire[] = [];
   const messenger = new MockHostMessenger<HostRpcRegistry>({
     registry: hostRpcRegistry,
     requestId: () => `request-${hostId}`,
-    handlers: serving
-      ? {
-          "epic.listCommentThreads": () => ({ threads: [...threads] }),
-          "epic.createCommentThread": ({ content, quotedText }) => {
-            threads.push({
-              threadId,
-              resolved: false,
+    handlers: {
+      "epic.listCommentThreads": () => ({ threads: [...threads] }),
+      "epic.createCommentThread": ({ content, quotedText }) => {
+        threads.push({
+          threadId,
+          resolved: false,
+          createdAt: 1,
+          comments: [
+            {
+              commentId: "first-comment",
+              content,
               createdAt: 1,
-              comments: [
-                {
-                  commentId: "first-comment",
-                  content,
-                  createdAt: 1,
-                  updatedAt: null,
-                  author: { userId: "synthetic-user", fallbackHandle: null },
-                },
-              ],
-              data: { createdByUserId: "synthetic-user", quotedText },
-            });
-            return { threadId };
-          },
-          "epic.listCollaborators": () => ({
-            collaborators: [],
-            collaboratorsAvailable: true,
-          }),
-          "epic.fetchArtifactAttachment": () => ({
-            ok: true,
-            bytesBase64: "AQID",
-            mediaType: "image/png",
-          }),
-        }
-      : {},
+              updatedAt: null,
+              author: { userId: "synthetic-user", fallbackHandle: null },
+            },
+          ],
+          data: { createdByUserId: "synthetic-user", quotedText },
+        });
+        return { threadId };
+      },
+      "epic.listCollaborators": () => ({
+        collaborators: [],
+        collaboratorsAvailable: true,
+      }),
+      "epic.fetchArtifactAttachment": () => ({
+        ok: true,
+        bytesBase64: "AQID",
+        mediaType: "image/png",
+      }),
+    },
   });
   const client = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
@@ -177,7 +175,9 @@ function CommentTile({ boundHostId }: { readonly boundHostId: string }) {
             openOnOriginalHost: noop,
           }}
         >
-          <TabHostContext.Provider value={boundHostId}>
+          <TabHostContext.Provider
+            value={getEpicSessionHandleHostId(snapshot.handle) ?? boundHostId}
+          >
             <CollabTileBody
               node={{
                 id: ARTIFACT_ID,
@@ -272,10 +272,8 @@ async function clickWithMismatchedAttachment(handle: OpenEpicStoreHandle) {
 }
 
 async function openHandover(from: string, to: string) {
-  const outgoing = commentPeer(from, true);
-  const successor = commentPeer(to, true);
-  const staleTile = commentPeer(from, false);
-  tab.client = staleTile.client;
+  const outgoing = commentPeer(from);
+  const successor = commentPeer(to);
   const clients = new Map([
     [from, outgoing.client],
     [to, successor.client],
@@ -353,6 +351,9 @@ async function openHandover(from: string, to: string) {
     if (tile === "closed") view.unmount();
     const seed = bodyDoc(ARTIFACT_ID, [TEXT], 6020);
     appendImage(seed.getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID)));
+    seed
+      .getXmlFragment(artifactBodyFragmentName(ARTIFACT_ID))
+      .push([new Y.XmlElement("paragraph")]);
     const server = await scenario.moveToNext({ seed, seedPosition: 3 });
     if (tile === "mounted") {
       await waitFor(() => {
@@ -419,7 +420,7 @@ async function openHandover(from: string, to: string) {
   }
 
   const creates = () =>
-    [outgoing, successor, staleTile].flatMap(({ messenger }) =>
+    [outgoing, successor].flatMap(({ messenger }) =>
       messenger.calls
         .filter((call) => call.method === "epic.createCommentThread")
         .map((call) => ({
@@ -473,7 +474,6 @@ describe("task-room comment peer after a handover", () => {
   });
 
   afterEach(() => {
-    tab.client = null;
     imageBlobCache.clear();
     useCommentThreadsStore.setState(useCommentThreadsStore.getInitialState());
     resetNegotiatedManifests();

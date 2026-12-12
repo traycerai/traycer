@@ -8,7 +8,10 @@ import { Button } from "@/components/ui/button";
 import { PreviousAccountRemoval } from "@/components/host/previous-account";
 import { HostBootCard } from "@/components/centered-card";
 import { BELOW_APP_HEADER_TOP_CLASS } from "@/components/layout/header/app-header-height";
-import { ClientUpdateRequiredAction } from "@/components/host/client-update-required-action";
+import {
+  ClientUpdateAction,
+  ClientUpdateRequiredAction,
+} from "@/components/host/client-update-required-action";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { getClientAppVersion } from "@/lib/app-version";
 import { cn } from "@/lib/utils";
@@ -134,12 +137,14 @@ export function WindowHostModal(props: WindowHostModalProps): ReactNode {
       >
         {copy.title}
       </DialogPrimitive.Title>
-      <p
-        className="text-ui-sm text-muted-foreground"
-        data-testid="window-host-modal-description"
-      >
-        {copy.description}
-      </p>
+      {copy.description === null ? null : (
+        <p
+          className="text-ui-sm text-muted-foreground"
+          data-testid="window-host-modal-description"
+        >
+          {copy.description}
+        </p>
+      )}
       <WindowHostModalBody {...props} />
       <NarrationActions {...props} copy={copy} align="end" />
     </>
@@ -272,7 +277,7 @@ export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
             >
               {offlineColdStart ? "Traycer Host didn't start" : copy.title}
             </h2>
-            {offlineColdStart ? null : (
+            {offlineColdStart || copy.description === null ? null : (
               <p
                 className="text-ui-sm text-muted-foreground"
                 data-testid="window-host-startup-card-description"
@@ -338,6 +343,10 @@ function NarrationActions(
           `Update host` beside it - see `ClientUpdateRequiredAction`. */}
       {props.variant.kind === "update-client" ? (
         <ClientUpdateRequiredAction requirement={props.variant.requirement} />
+      ) : null}
+      {/* Traycer cloud names no generation, so any newer build is the remedy. */}
+      {props.variant.kind === "update-client-for-pool" ? (
+        <ClientUpdateAction />
       ) : null}
       {props.variant.kind === "update-host" ? (
         <HostUpdateRequiredAction
@@ -572,7 +581,8 @@ function ClientCompatibilityDetail(props: {
 
 interface WindowHostModalCopy {
   readonly title: string;
-  readonly description: string;
+  /** `null` where the title and the action already say everything. */
+  readonly description: string | null;
   readonly report: {
     readonly title: string;
     readonly message: string;
@@ -623,6 +633,13 @@ function modalCopy(
           "The host refused this app at its client-compatibility epoch gate.",
         code: "CLIENT_INCOMPATIBLE",
       },
+    };
+  }
+  if (variant.kind === "update-client-for-pool") {
+    return {
+      title: "Update Traycer to continue",
+      description: null,
+      report: null,
     };
   }
   if (variant.kind === "update-host") {

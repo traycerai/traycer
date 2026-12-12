@@ -4,6 +4,7 @@ import type {
   BrowserOpenedTab,
   BrowserSessionInfo,
 } from "@traycer/protocol/host/browser/contracts";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { browserSessionsRefusal } from "@traycer-clients/shared/platform/browser-view";
 import {
   useMaybeBrowserOpenSessionsSnapshot,
@@ -107,11 +108,7 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
         sessions.lifecycle !== "live" ||
         hostId === null
       ) {
-        failed(
-          sessions?.lifecycle === "unsupported"
-            ? browserSessionsRefusal(sessions)
-            : "Browsers aren't connected on this host yet.",
-        );
+        failed(browserLinkRefusal(sessions));
         return;
       }
 
@@ -205,6 +202,19 @@ function openTabOnce(
   // the cleanup does not float a second unhandled copy of the caller's error.
   void request.then(forget, forget);
   return request;
+}
+
+/**
+ * Why a link could not open in a browser tile. Traycer cloud's sessions are
+ * refused before they open: browsers run on a computer, so the way on is one.
+ */
+function browserLinkRefusal(sessions: BrowserSessionsState | null): string {
+  if (sessions?.hostId === POOL_HOST_ID) {
+    return "Connect a computer to open links in Traycer's browser.";
+  }
+  return sessions?.lifecycle === "unsupported"
+    ? browserSessionsRefusal(sessions)
+    : "Browsers aren't connected on this host yet.";
 }
 
 /**

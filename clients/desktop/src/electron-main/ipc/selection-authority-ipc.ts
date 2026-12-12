@@ -34,7 +34,7 @@ import {
   systemAuthorityClock,
   type AuthorityLog,
 } from "@traycer-clients/shared/host-selection/selection-authority-engine";
-import { fetchRegisteredHostsViaHttp } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { config } from "../../config";
 import { log } from "../app/logger";
 import {
@@ -103,7 +103,7 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
     identity,
     authSession: bridge.authSession,
     host: bridge.options.host,
-    listRegisteredHosts: fetchRegisteredHostsViaHttp,
+    listRegisteredHosts: fetchRegisteredHostsUnpinned,
     // Every window hears the rows this port just fetched, so the app makes ONE
     // registry request per tick instead of one per window (P4.1/F22).
     publishRegistryResponse: createRegisteredHostsPublisher(bridge),
@@ -210,6 +210,10 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
     };
   };
   let inventoryBearer: MutableBearerLease | null = null;
+  let legacyInventoryRefresh: {
+    readonly generation: number;
+    readonly request: Promise<unknown>;
+  } | null = null;
   const localInventory = startLocalHostInventorySubscription({
     localHost: localHostEndpoint,
     // The SAME identity source the authority and the fleet port read, so the
@@ -263,6 +267,19 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
     }),
     onRows: (read) => {
       void fleet.acceptPushedRows(read);
+    },
+    onLegacySnapshot: (generation) => {
+      if (
+        generation !== identity.current().generation ||
+        legacyInventoryRefresh?.generation === generation
+      )
+        return;
+      const refresh = fleet.refresh();
+      legacyInventoryRefresh = { generation, request: refresh };
+      void refresh.finally(() => {
+        if (legacyInventoryRefresh?.request === refresh)
+          legacyInventoryRefresh = null;
+      });
     },
     // A diagnostic of the push's health: the bearer read owns a scope no push
     // carries, so the cadence runs whatever the push is doing.

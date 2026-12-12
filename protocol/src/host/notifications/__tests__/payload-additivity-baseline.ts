@@ -1118,6 +1118,27 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
     },
     required: ["kind", "epicId", "chatId", "chatTitle", "taskTitle", "blockId"],
   },
+  agent_request: {
+    type: "object",
+    properties: {
+      kind: { type: "string", const: "agent_request" },
+      epicId: { type: "string", minLength: 1 },
+      chatId: { type: "string", minLength: 1 },
+      chatTitle: { type: "string" },
+      taskTitle: { type: "string" },
+      requestId: { type: "string", minLength: 1 },
+      requestKind: { type: "string", enum: ["input", "permission", "secret"] },
+    },
+    required: [
+      "kind",
+      "epicId",
+      "chatId",
+      "chatTitle",
+      "taskTitle",
+      "requestId",
+      "requestKind",
+    ],
+  },
   readonly_access_retired: {
     type: "anyOf",
     variants: [

@@ -84,7 +84,7 @@ export function createDevHostRegistryMemory(): DevHostRegistryMemory {
 export interface DevHostRegistrySource {
   /** The stored sign-in, or `null` while signed out. */
   readonly signIn: () => Promise<DevHostSignIn | null>;
-  /** `GET /api/v3/hosts?include=sandboxState,owner` under that bearer. */
+  /** Reads the registry under that bearer. */
   readonly listRegisteredHosts: (
     bearerToken: string,
   ) => Promise<HostListFetchResult>;
@@ -131,6 +131,13 @@ export async function readDevHostDiscovery(
   if (signIn === null) return dev;
   const devEntries = dev.kind === "hosts" ? dev.entries : [];
   const listed = await registry.listRegisteredHosts(signIn.bearerToken);
+  const current = await registry.signIn();
+  if (
+    current === null ||
+    current.accountId !== signIn.accountId ||
+    current.bearerToken !== signIn.bearerToken
+  )
+    return { kind: "not-asked" };
   if (listed.kind !== "ok") {
     const last = registry.memory.last;
     const retained =
@@ -156,6 +163,14 @@ export function fleetRowsOf(
   return outcome.kind === "hosts"
     ? outcome.entries.map((entry) => ({
         hostId: entry.hostId,
+        ...(isRemoteHostDirectoryEntry(entry)
+          ? {
+              hostKey: {
+                publicKey: entry.publicKey,
+                pqPublicKey: entry.pqPublicKey,
+              },
+            }
+          : {}),
         sandbox: isRemoteHostDirectoryEntry(entry) && entry.sandbox !== null,
         teamOwned:
           isRemoteHostDirectoryEntry(entry) &&

@@ -23,6 +23,7 @@ import { queryKeys } from "@/lib/query-keys";
 import { appLogger } from "@/lib/logger";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 const PUBLICATION_TARGETS_METHOD = "epic.listChatPublicationTargets" as const;
 
@@ -148,7 +149,7 @@ function useLogUnsupportedDegrade(
 ): void {
   const loggedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (error === null || error.code !== "E_HOST_UNSUPPORTED") return;
+    if (error === null || !isUnservedMethodCode(error.code)) return;
     if (loggedFor.current === epicId) return;
     loggedFor.current = epicId;
     appLogger.info(
@@ -214,7 +215,7 @@ function shouldRecoverPublicationTargets(
   if (state.status === "error") {
     const unsupported =
       state.error instanceof HostRpcError &&
-      state.error.code === "E_HOST_UNSUPPORTED";
+      isUnservedMethodCode(state.error.code);
     return (
       !unsupported &&
       (state.data !== undefined || current.noDataFailure) &&
@@ -338,7 +339,7 @@ function useChatPublicationTargetsQuery(
       enabled: canReadPublicationTargets(args, viewerUserId),
       staleTime: publicationTargetsStaleTime(args),
       retry: (failureCount, error) =>
-        error.code !== "E_HOST_UNSUPPORTED" && failureCount < 2,
+        !isUnservedMethodCode(error.code) && failureCount < 2,
     },
   });
   const { data, isEnabled, isFetching, refetch } = query;

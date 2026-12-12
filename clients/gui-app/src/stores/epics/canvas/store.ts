@@ -2151,13 +2151,23 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             { kind: "epic", id: tabId },
             epicIndex,
           );
-          if (closing !== undefined && epicIndex >= 0)
+          if (closing !== undefined && epicIndex >= 0) {
+            const canvas = prior.canvasByTabId[tabId] ?? EMPTY_CANVAS;
+            const anchored = useAnchoredDraftStore.getState();
+            const draft = anchored.byEpicId[closing.epicId];
+            // Recovery reuses the tile IDs, but a closed tab retires its draft.
+            if (
+              draft !== undefined &&
+              canvas.tilesByInstanceId[draft.tileId] !== undefined
+            )
+              anchored.clearDraft(closing.epicId, draft.draftId);
             recordClosedHeaderTab({
               kind: "epic",
               tab: closing,
-              canvas: prior.canvasByTabId[tabId] ?? EMPTY_CANVAS,
+              canvas,
               ...location,
             });
+          }
           set((state) => {
             const tab = state.tabsById[tabId];
             if (tab === undefined) return state;
@@ -4247,6 +4257,42 @@ export function tagMatchedChatTile(input: {
       }),
     undefined,
     () => (isCurrent() ? { address, token, instanceId, isCurrent } : null),
+  );
+}
+
+/** Persist the local draft's owner on the exact tab instance that proved it. */
+export function recordLocalChatDraftOwner(input: {
+  readonly tabId: string;
+  readonly epicId: string;
+  readonly instanceId: string;
+  readonly chatId: string;
+  readonly hostId: string;
+  readonly ownerUserId: string;
+}): void {
+  const { tabId, epicId, instanceId, chatId, hostId, ownerUserId } = input;
+  setGuardedCanvasState(
+    (state) =>
+      state.tabsById[tabId]?.epicId !== epicId
+        ? state
+        : updateTabCanvas(state, tabId, (canvas) => {
+            const tile = canvas.tilesByInstanceId[instanceId];
+            if (
+              tile?.type !== "chat" ||
+              tile.id !== chatId ||
+              tile.hostId !== hostId ||
+              tile.localDraftOwnerUserId === ownerUserId
+            )
+              return canvas;
+            return {
+              ...canvas,
+              tilesByInstanceId: {
+                ...canvas.tilesByInstanceId,
+                [instanceId]: { ...tile, localDraftOwnerUserId: ownerUserId },
+              },
+            };
+          }),
+    undefined,
+    undefined,
   );
 }
 

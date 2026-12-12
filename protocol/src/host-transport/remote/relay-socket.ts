@@ -200,6 +200,8 @@ export class RelaySocket {
   private socket: StreamWebSocketLike | null;
   private opened = false;
   private closed = false;
+  /** Dequeued by {@link cancelQueuedDial} before it ever dialed. */
+  private dequeued = false;
   private dialTimer: TimerHandle | null = null;
   private pingTimer: IntervalHandle | null = null;
   /**
@@ -290,6 +292,22 @@ export class RelaySocket {
         }
       }, RELAY_DIAL_TIMEOUT_MS);
     });
+  }
+
+  /**
+   * Dequeues this leg if its socket is still waiting for a dial slot, then
+   * closes it with no event, and answers whether it did - and goes on
+   * answering so. Decided by the gate's own ticket at this instant, so a leg
+   * that holds a slot, or has just been granted one, is never touched: its
+   * close would free the slot for the next queued socket.
+   */
+  cancelQueuedDial(): boolean {
+    if (this.dequeued) return true;
+    const socket = this.socket;
+    if (socket === null || socket.cancelDial?.() !== true) return false;
+    this.dequeued = true;
+    this.close(1000, "withdrawn-before-dialing");
+    return true;
   }
 
   /** Sends an opaque DATA frame (client leg: raw `[ciphertext]`, no sid). */

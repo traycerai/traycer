@@ -24,6 +24,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createElement,
+  useEffect,
   useLayoutEffect,
   useSyncExternalStore,
   type ReactNode,
@@ -34,13 +35,7 @@ import {
   type Query,
   type QueryClient,
 } from "@tanstack/react-query";
-import {
-  act,
-  cleanup,
-  render,
-  renderHook,
-  waitFor,
-} from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
 import * as Y from "yjs";
 import type {
   RecordListRecencyPatch,
@@ -466,6 +461,47 @@ function chatCalls(
 }
 
 let fixture: Fixture;
+const targetRenderListeners = new Set<() => void>();
+
+/** Await a request or a projection update while retaining the caller's assertions. */
+async function waitForRecordEvent(assertion: () => void): Promise<void> {
+  await waitForRecordEventOn(assertion, fixture.handle);
+}
+
+async function waitForRecordEventOn(
+  assertion: () => void,
+  handle: OpenedStoreForTest,
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    let lastError = new Error("no record event satisfied the assertion");
+    const check = (): void => {
+      try {
+        assertion();
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
+        return;
+      }
+      clearTimeout(timeout);
+      stopStore();
+      stopRequests();
+      stopQueries();
+      targetRenderListeners.delete(check);
+      resolve();
+    };
+    const stopStore = handle.store.subscribe(check);
+    const stopRequests = fixture.messenger.subscribe(check);
+    const stopQueries = fixture.queryClient.getQueryCache().subscribe(check);
+    targetRenderListeners.add(check);
+    const timeout = setTimeout(() => {
+      stopStore();
+      stopRequests();
+      stopQueries();
+      targetRenderListeners.delete(check);
+      reject(lastError);
+    }, 1_000);
+    check();
+  });
+}
 
 /** Short of the list poll's cadence, and past any shorter wait a request could ride on. */
 const QUIET_WINDOW_MS = 10_000;
@@ -532,7 +568,7 @@ function useFixturePublicationTargets() {
   const publicationRedirectRevision = useEpicChatPublicationRedirectRevision();
   const publicationRedirectRevisionSupported =
     useEpicChatPublicationRedirectRevisionSupported();
-  return useChatPublicationTargets({
+  const result = useChatPublicationTargets({
     client: fixture.client,
     epicId: EPIC_ID,
     chatIds,
@@ -543,6 +579,15 @@ function useFixturePublicationTargets() {
     recordListStore: handle.store,
     enabled: true,
   });
+  useEffect(() => {
+    const listeners = [...targetRenderListeners];
+    queueMicrotask(() => {
+      for (const listener of listeners) {
+        if (targetRenderListeners.has(listener)) listener();
+      }
+    });
+  });
+  return result;
 }
 
 beforeEach(() => {
@@ -591,7 +636,7 @@ describe("R1 - the first dispatch holds nothing, and a snapshot's stamp is sent 
       wrapper: fixture.Wrapper,
     });
 
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
       expect(
         fixture.handle.store.getState()
@@ -604,13 +649,13 @@ describe("R1 - the first dispatch holds nothing, and a snapshot's stamp is sent 
     // dispatched - before invalidating: `stamp.hold` runs in the same effect
     // as the apply, and a dispatch racing ahead of it would still read `null`
     // and falsify the very claim this case exists to pin.
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain("chat-a");
     });
 
     repollChatRecords(fixture.queryClient);
 
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
     });
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(chatStamp);
@@ -636,7 +681,7 @@ describe("R2 - an unchanged answer's patches move only the rows they name", () =
       wrapper: fixture.Wrapper,
     });
 
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(
         Object.keys(fixture.handle.store.getState().chats.byId).sort(),
       ).toEqual(["chat-a", "chat-b", "chat-c"]);
@@ -655,7 +700,7 @@ describe("R2 - an unchanged answer's patches move only the rows they name", () =
     });
     repollChatRecords(fixture.queryClient);
 
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(
         fixture.handle.store.getState().chats.byId["chat-a"]?.updatedAt,
       ).toBe(55);
@@ -694,12 +739,12 @@ describe("R3 - a new touchRevision is what the next dispatch carries", () => {
     const view = renderHook(useBothRecordSyncHooks, {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
     });
     // Wait for the first answer to be APPLIED (see R1) before invalidating,
     // or the second dispatch can race ahead of `stamp.hold` and read `null`.
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain("chat-a");
     });
 
@@ -720,20 +765,20 @@ describe("R3 - a new touchRevision is what the next dispatch carries", () => {
       ],
     });
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
     });
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(chatStampV1);
     // Wait for the SECOND answer to be applied before invalidating a third
     // time, for the same race reason as above.
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(
         fixture.handle.store.getState().chats.byId["chat-a"]?.updatedAt,
       ).toBe(123);
     });
 
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(3);
     });
     // The THIRD dispatch must carry the stamp the SECOND answer just gave,
@@ -756,13 +801,14 @@ describe("R4 - a snapshot with no revision to report keeps the client on knownRe
     const view = renderHook(useBothRecordSyncHooks, {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
+      expect(fixture.handle.store.getState().chats.allIds).toContain("chat-a");
     });
     expect(chatCalls(fixture.messenger)[0]?.knownRevision).toBeNull();
 
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
     });
     // Still `null`: the `@1.2` peer never gave this client a revision to
@@ -791,7 +837,7 @@ describe("R5 - an epic reopen starts the new generation on knownRevision: null",
     const viewA = renderHook(useBothRecordSyncHooks, {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
       expect(
         fixture.handle.store.getState()
@@ -813,13 +859,13 @@ describe("R5 - an epic reopen starts the new generation on knownRevision: null",
     const WrapperB = wrapperFor(fixture.queryClient, handleB, fixture.client);
     renderHook(useBothRecordSyncHooks, { wrapper: WrapperB });
 
-    await waitFor(() => {
+    await waitForRecordEventOn(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
       expect(handleB.store.getState().chatRecordListAuthoritative).toBe(true);
       expect(
         handleB.store.getState().chatPublicationRedirectRevisionSupported,
       ).toBe(true);
-    });
+    }, handleB);
     // Generation B's cache entry is fresh (a different `fenceIdentity`), so
     // its first dispatch must not inherit generation A's held stamp.
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
@@ -858,14 +904,14 @@ describe("R7 - a session-handle swap under a MOUNTED hook also resets to null", 
 
     const view = renderHook(useBothRecordSyncHooks, { wrapper: WrapperBox });
 
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
     });
     expect(chatCalls(fixture.messenger)[0]?.knownRevision).toBeNull();
 
     // Wait for the snapshot to be APPLIED (see R1) before swapping the
     // handle, so the swap cannot race ahead of `stamp.hold`.
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain("chat-a");
       expect(
         fixture.handle.store.getState()
@@ -885,7 +931,7 @@ describe("R7 - a session-handle swap under a MOUNTED hook also resets to null", 
     handleBox.current = newHandle;
     view.rerender();
 
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
     });
     // The new store generation's rows are not the ones the OLD handle's held
@@ -936,7 +982,7 @@ describe("R8 - an answer the store did not take whole does not license `unchange
     const view = renderHook(useBothRecordSyncHooks, {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain(
         "chat-seed",
       );
@@ -984,7 +1030,7 @@ describe("R8 - an answer the store did not take whole does not license `unchange
     // INCOMPLETE counter is what proves the second answer was applied (a title
     // wait would be satisfied by the delta alone, and the invalidate below
     // would then cancel the very answer this case is about).
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chatSnapshotIncompleteSeq).toBe(1);
     });
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(stampBefore);
@@ -1004,21 +1050,26 @@ describe("R8 - an answer the store did not take whole does not license `unchange
         }),
       ],
     });
+    const beforeRepair =
+      fixture.handle.store.getState().chatRecordListAnswerSequence;
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(3);
     });
     expect(chatCalls(fixture.messenger)[2]?.knownRevision).toBeNull();
 
     // Self-healing ONCE. A complete apply is held again, so the gating that
     // costs this one extra snapshot is not disabled for the session.
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(
         fixture.handle.store.getState().chats.byId["chat-seed"]?.title,
       ).toBe("renamed");
+      expect(
+        fixture.handle.store.getState().chatRecordListAnswerSequence,
+      ).toBeGreaterThan(beforeRepair);
     });
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(4);
     });
     expect(chatCalls(fixture.messenger)[3]?.knownRevision).toEqual(
@@ -1060,10 +1111,10 @@ describe("R10 - the push stream's stamp", () => {
     const view = renderHook(useBothRecordSyncHooks, {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain("chat-a");
     });
 
@@ -1075,7 +1126,7 @@ describe("R10 - the push stream's stamp", () => {
     expect(chatCalls(fixture.messenger)).toHaveLength(1);
 
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
     });
     // The advanced revision, with `touchRevision` carried through UNCHANGED -
@@ -1103,10 +1154,10 @@ describe("R10 - the push stream's stamp", () => {
     });
 
     renderHook(useBothRecordSyncHooks, { wrapper: fixture.Wrapper });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain("chat-a");
     });
 
@@ -1115,7 +1166,7 @@ describe("R10 - the push stream's stamp", () => {
     // the rule must re-read rather than silently skip it.
     publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 3 });
 
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
     });
     // Settle and assert no THIRD dispatch follows from the same publish.
@@ -1137,10 +1188,10 @@ describe("R10 - the push stream's stamp", () => {
     });
 
     renderHook(useBothRecordSyncHooks, { wrapper: fixture.Wrapper });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain("chat-a");
     });
 
@@ -1148,7 +1199,7 @@ describe("R10 - the push stream's stamp", () => {
     // re-hydrate, not "the very next change", however the bare number reads.
     publishRecordListDeltaStamp(EPIC_ID, { epoch: "OTHER-EPOCH", revision: 2 });
 
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
     });
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
@@ -1166,10 +1217,10 @@ describe("R10 - the push stream's stamp", () => {
     });
 
     renderHook(useBothRecordSyncHooks, { wrapper: fixture.Wrapper });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain("chat-a");
     });
 
@@ -1179,7 +1230,7 @@ describe("R10 - the push stream's stamp", () => {
     expect(chatCalls(fixture.messenger)).toHaveLength(1);
 
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
     });
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
@@ -1200,10 +1251,10 @@ describe("R10 - the push stream's stamp", () => {
     });
 
     renderHook(useBothRecordSyncHooks, { wrapper: fixture.Wrapper });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain("chat-a");
     });
 
@@ -1221,7 +1272,7 @@ describe("R10 - the push stream's stamp", () => {
       });
 
     publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 3 });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
     });
     expect(refetchLatch.resolve).not.toBeNull();
@@ -1234,7 +1285,7 @@ describe("R10 - the push stream's stamp", () => {
     expect(chatCalls(fixture.messenger)).toHaveLength(2);
 
     refetchLatch.resolve?.();
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(
         fixture.handle.store.getState().chats.byId["chat-a"],
       ).toBeDefined();
@@ -1270,7 +1321,7 @@ describe("R10 - the push stream's stamp", () => {
     const view = renderHook(useBothRecordSyncHooks, {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain(
         "chat-seed",
       );
@@ -1309,7 +1360,7 @@ describe("R10 - the push stream's stamp", () => {
       };
     };
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chatSnapshotIncompleteSeq).toBe(1);
     });
 
@@ -1318,7 +1369,7 @@ describe("R10 - the push stream's stamp", () => {
     publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 6 });
 
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(3);
     });
     // THE CLAIM: still `null`. The delta moved nothing, because there was no
@@ -1347,7 +1398,7 @@ describe("publication targets follow the real chat-record revision", () => {
       wrapper: fixture.Wrapper,
     });
 
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toEqual(["chat-a"]);
       expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
         true,
@@ -1521,7 +1572,7 @@ describe("publication targets follow the real chat-record revision", () => {
       wrapper: fixture.Wrapper,
     });
 
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toEqual(["chat-a"]);
       expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
         true,
@@ -1655,7 +1706,7 @@ describe("publication targets follow the real chat-record revision", () => {
       docChats.set("chat-doc-only", docChat);
     });
     await fixture.handle.flush();
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toEqual([
         "chat-doc-only",
       ]);
@@ -1680,7 +1731,7 @@ describe("publication targets follow the real chat-record revision", () => {
       wrapper: fixture.Wrapper,
     });
 
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(
         fixture.messenger.calls.filter(
           (call) => call.method === "epic.listChatRecords",
@@ -1718,7 +1769,7 @@ describe("publication targets follow the real chat-record revision", () => {
       "epic.listChatRecords",
     );
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(
         fixture.messenger.calls.filter(
           (call) => call.method === "epic.listChatRecords",
@@ -1769,7 +1820,7 @@ describe("publication targets follow the real chat-record revision", () => {
       },
       { wrapper: fixture.Wrapper },
     );
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
         true,
       );
@@ -1809,7 +1860,7 @@ describe("publication targets follow the real chat-record revision", () => {
       });
     };
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
       expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
         true,
@@ -2016,12 +2067,12 @@ describe("publication targets follow the real chat-record revision", () => {
     const view = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(store.getState().chats.allIds).toContain("chat-a");
     });
     const answered = store.getState().chatRecordListAnswerSequence;
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
       expect(store.getState().chatRecordListAnswerSequence).toBeGreaterThan(
         answered,
@@ -2040,7 +2091,7 @@ describe("publication targets follow the real chat-record revision", () => {
       act(() => {
         viewChangesTo("viewer-b");
       });
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(chatCalls(fixture.messenger)).toHaveLength(3);
       });
       expect(store.getState().chats.allIds).not.toContain("chat-a");
@@ -2049,11 +2100,11 @@ describe("publication targets follow the real chat-record revision", () => {
       act(() => {
         viewChangesTo(VIEWER_ID);
       });
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(chatCalls(fixture.messenger)).toHaveLength(4);
       });
       expect(chatCalls(fixture.messenger)[3]?.knownRevision).toBeNull();
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(Object.keys(store.getState().chatRecordRefs.byKey)).not.toEqual(
           [],
         );
@@ -2081,11 +2132,11 @@ describe("publication targets follow the real chat-record revision", () => {
     expect(store.getState().chatRecordRefs.viewerGeneration).toBe(2);
     expect(store.getState().chatRecordRefs.byKey).toEqual({});
 
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(3);
     });
     expect(chatCalls(fixture.messenger)[2]?.knownRevision).toBeNull();
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(Object.keys(store.getState().chatRecordRefs.byKey)).not.toEqual(
         [],
       );
@@ -2145,7 +2196,7 @@ describe("publication targets follow the real chat-record revision", () => {
       { wrapper: fixture.Wrapper },
     );
     try {
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(fired.done).toBe(true);
         expect(chatCalls(fixture.messenger).length).toBeGreaterThanOrEqual(2);
       });
@@ -2164,7 +2215,7 @@ describe("publication targets follow the real chat-record revision", () => {
       );
 
       repair.resolve(snapshotOf("chat-new"));
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(heldRefChatIds()).toEqual(["chat-new"]);
       });
       expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
@@ -2198,14 +2249,14 @@ describe("publication targets follow the real chat-record revision", () => {
       wrapper: fixture.Wrapper,
     });
     try {
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(heldRefChatIds()).toEqual(["chat-old"]);
       });
 
       act(() => {
         viewChangesTo("viewer-b");
       });
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(chatCalls(fixture.messenger)).toHaveLength(2);
       });
       await quietWindowAfter(
@@ -2224,7 +2275,7 @@ describe("publication targets follow the real chat-record revision", () => {
       // No stamp was held for it: the next request asks for rows.
       fixture.chatHandler.impl = () => snapshotOf("chat-new");
       repollChatRecords(fixture.queryClient);
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(chatCalls(fixture.messenger)).toHaveLength(4);
       });
       expect(chatCalls(fixture.messenger)[3]?.knownRevision).toBeNull();
@@ -2279,7 +2330,7 @@ describe("publication targets follow the real chat-record revision", () => {
       { wrapper: fixture.Wrapper },
     );
     try {
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(heldRefChatIds()).toEqual(["chat-a"]);
       });
       await quietWindowAfter(
@@ -2301,7 +2352,7 @@ describe("publication targets follow the real chat-record revision", () => {
       ).toBeNull();
 
       heldForB.resolve(snapshotOf("chat-b"));
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(store.getState().chatRecordListAuthoritative).toBe(true);
         expect(heldRefChatIds()).toEqual(["chat-b"]);
       });
@@ -2326,7 +2377,7 @@ describe("publication targets follow the real chat-record revision", () => {
       wrapper: fixture.Wrapper,
     });
     try {
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(chatCalls(fixture.messenger)).toHaveLength(1);
       });
       // The hook only ever sees the first viewer: the key never changes.
@@ -2340,7 +2391,7 @@ describe("publication targets follow the real chat-record revision", () => {
         first.resolve(snapshotOf("chat-old"));
         await first.promise;
       });
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(chatCalls(fixture.messenger)).toHaveLength(2);
       });
       expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
@@ -2350,7 +2401,7 @@ describe("publication targets follow the real chat-record revision", () => {
       );
 
       second.resolve(snapshotOf("chat-new"));
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(heldRefChatIds()).toEqual(["chat-new"]);
       });
       expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
@@ -2792,21 +2843,21 @@ describe("publication targets follow the real chat-record revision", () => {
       { wrapper: fixture.Wrapper },
     );
 
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(1);
       expect(
         fixture.handle.store.getState().chatPublicationRedirectRevision,
       ).toBe("redirect-r1");
     });
     await fixture.handle.flush();
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toEqual(["chat-a"]);
       expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
         true,
       );
       expect(fixture.targetRequests).toEqual([["chat-a"]]);
     });
-    await waitFor(() =>
+    await waitForRecordEvent(() =>
       expect(targetView.result.current.data?.redirected).toEqual([]),
     );
     await act(async () => {});
@@ -2822,7 +2873,7 @@ describe("publication targets follow the real chat-record revision", () => {
       chats: [chatRow({ chatId: "chat-a" }), chatRow({ chatId: "chat-clone" })],
     });
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(
         fixture.handle.store.getState().chatRecordListAnswerSequence,
       ).toBeGreaterThan(beforeCloneSequence);
@@ -2832,7 +2883,7 @@ describe("publication targets follow the real chat-record revision", () => {
     });
     expect(fixture.targetRequests).toHaveLength(1);
     await fixture.handle.flush();
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toEqual([
         "chat-a",
         "chat-clone",
@@ -2867,7 +2918,7 @@ describe("publication targets follow the real chat-record revision", () => {
       };
     };
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(
         fixture.handle.store.getState().chatPublicationRedirectRevision,
       ).toBe("redirect-r2");
@@ -2887,7 +2938,7 @@ describe("publication targets follow the real chat-record revision", () => {
     ]);
 
     await fixture.handle.flush();
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toEqual([
         "chat-a",
         "chat-clone",
@@ -2925,7 +2976,7 @@ describe("publication targets follow the real chat-record revision", () => {
       ],
     });
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(
         fixture.handle.store.getState().chatRecordListAnswerSequence,
       ).toBeGreaterThan(seedSequence);
@@ -2951,7 +3002,7 @@ describe("publication targets follow the real chat-record revision", () => {
       act(() => {
         repollChatRecords(fixture.queryClient);
       });
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(
           fixture.handle.store.getState().chatRecordListAnswerSequence,
         ).toBeGreaterThan(previousSequence);
@@ -2981,7 +3032,7 @@ describe("publication targets follow the real chat-record revision", () => {
     act(() => {
       repollChatRecords(fixture.queryClient);
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.targetRequests).toHaveLength(3);
       expect(targetView.result.current.data?.redirected).toEqual([
         { chatId: "chat-clone", publicationChatId: "published-redecided" },
@@ -3010,7 +3061,7 @@ describe("publication targets follow the real chat-record revision", () => {
     const recordView = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
         true,
       );
@@ -3020,8 +3071,10 @@ describe("publication targets follow the real chat-record revision", () => {
     const hiddenTargets = renderHook(useFixturePublicationTargets, {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => expect(fixture.targetRequests).toEqual([["chat-a"]]));
-    await waitFor(() =>
+    await waitForRecordEvent(() =>
+      expect(fixture.targetRequests).toEqual([["chat-a"]]),
+    );
+    await waitForRecordEvent(() =>
       expect(hiddenTargets.result.current.isFetching).toBe(false),
     );
     hiddenTargets.unmount();
@@ -3039,7 +3092,7 @@ describe("publication targets follow the real chat-record revision", () => {
     const previousSequence =
       fixture.handle.store.getState().chatRecordListAnswerSequence;
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(
         fixture.handle.store.getState().chatRecordListAnswerSequence,
       ).toBeGreaterThan(previousSequence);
@@ -3053,7 +3106,7 @@ describe("publication targets follow the real chat-record revision", () => {
     const visibleTargets = renderHook(useFixturePublicationTargets, {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.targetRequests).toHaveLength(2);
       expect(visibleTargets.result.current.isFetching).toBe(false);
     });
@@ -3080,7 +3133,7 @@ describe("publication targets follow the real chat-record revision", () => {
     const recordView = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
         true,
       );
@@ -3089,7 +3142,7 @@ describe("publication targets follow the real chat-record revision", () => {
     const targetView = renderHook(useFixturePublicationTargets, {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.targetRequests).toEqual([["chat-a"]]);
       expect(targetView.result.current.data?.redirected).toEqual([
         { chatId: "chat-a", publicationChatId: "published-r1" },
@@ -3110,7 +3163,7 @@ describe("publication targets follow the real chat-record revision", () => {
       act(() => {
         repollChatRecords(fixture.queryClient);
       });
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(
           fixture.handle.store.getState().chatRecordListAnswerSequence,
         ).toBeGreaterThan(previousSequence);
@@ -3154,7 +3207,7 @@ describe("publication targets follow the real chat-record revision", () => {
       { chatId: "chat-a", publicationChatId: "published-r2" },
     ];
     await pollRevision("redirect-r2");
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.targetRequests).toHaveLength(2);
       expect(targetView.result.current.data?.redirected).toEqual([
         { chatId: "chat-a", publicationChatId: "published-r2" },
@@ -3180,7 +3233,7 @@ describe("publication targets follow the real chat-record revision", () => {
     const recordView = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
         true,
       );
@@ -3190,7 +3243,7 @@ describe("publication targets follow the real chat-record revision", () => {
     const targetView = renderHook(useFixturePublicationTargets, {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.targetRequests).toHaveLength(1);
       expect(targetView.result.current.isFetching).toBe(false);
       expect(targetView.result.current.error?.code).toBe("E_HOST_UNSUPPORTED");
@@ -3208,7 +3261,7 @@ describe("publication targets follow the real chat-record revision", () => {
     act(() => {
       repollChatRecords(fixture.queryClient);
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(
         fixture.handle.store.getState().chatRecordListAnswerSequence,
       ).toBeGreaterThan(previousSequence);
@@ -3233,7 +3286,7 @@ describe("publication targets follow the real chat-record revision", () => {
     act(() => {
       repollChatRecords(fixture.queryClient);
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(
         fixture.handle.store.getState().chatRecordListAnswerSequence,
       ).toBeGreaterThan(revisionTwoSequence);
@@ -3274,7 +3327,7 @@ describe("publication targets follow the real chat-record revision", () => {
     const recordView = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
         true,
       );
@@ -3287,8 +3340,12 @@ describe("publication targets follow the real chat-record revision", () => {
     const second = renderHook(useFixturePublicationTargets, {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => expect(fixture.targetRequests).toEqual([["chat-a"]]));
-    await waitFor(() => expect(first.result.current.isFetching).toBe(false));
+    await waitForRecordEvent(() =>
+      expect(fixture.targetRequests).toEqual([["chat-a"]]),
+    );
+    await waitForRecordEvent(() =>
+      expect(first.result.current.isFetching).toBe(false),
+    );
     expect(first.result.current.data?.redirected).toEqual([
       { chatId: "chat-a", publicationChatId: "published-old" },
     ]);
@@ -3302,7 +3359,7 @@ describe("publication targets follow the real chat-record revision", () => {
       touched: [],
     });
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.targetRequests).toHaveLength(4);
       expect(first.result.current.isFetching).toBe(false);
       expect(first.result.current.error?.code).toBe("RPC_ERROR");
@@ -3354,7 +3411,7 @@ describe("publication targets follow the real chat-record revision", () => {
       { chatId: "chat-a", publicationChatId: "published-new" },
     ];
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.targetRequests).toHaveLength(5);
       expect(first.result.current.data?.redirected).toEqual([
         { chatId: "chat-a", publicationChatId: "published-new" },
@@ -3371,7 +3428,7 @@ describe("publication targets follow the real chat-record revision", () => {
       chats: [chatRow({ chatId: "chat-a" })],
     });
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.targetRequests).toHaveLength(6);
       expect(first.result.current.data?.redirected).toEqual([
         { chatId: "chat-a", publicationChatId: "published-redecided" },
@@ -3422,7 +3479,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
     const view = renderHook(useBothRecordSyncHooks, {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain(
         "chat-seed",
       );
@@ -3456,7 +3513,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
 
     // The row is here and its home is unknown - the state the whole case is
     // about.
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain(
         "chat-new",
       );
@@ -3464,13 +3521,13 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
 
     // THE CLAIM. One re-read, asking for a full snapshot rather than
     // reporting the revision the delta just advanced to.
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
     });
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toBeNull();
 
     // And it lands, which is what makes the chat writable again.
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(
         fixture.handle.store.getState().chats.byId["chat-new"]?.docResident,
       ).toBe(false);
@@ -3479,7 +3536,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
     // Self-healing ONCE: the repaired snapshot was a complete apply, so the
     // gating is back on and the next dispatch carries its stamp.
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(3);
     });
     expect(chatCalls(fixture.messenger)[2]?.knownRevision).toEqual({
@@ -3509,7 +3566,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
     const view = renderHook(useBothRecordSyncHooks, {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain("chat-a");
     });
     expect(chatCalls(fixture.messenger)).toHaveLength(1);
@@ -3532,7 +3589,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
 
     // And the advanced stamp is what the next dispatch carries.
     repollChatRecords(fixture.queryClient);
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(2);
     });
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual({
@@ -3561,7 +3618,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
     const view = renderHook(useBothRecordSyncHooks, {
       wrapper: fixture.Wrapper,
     });
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chats.allIds).toContain(
         "chat-seed",
       );
@@ -3610,7 +3667,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
     publishRecordListDeltaStamp(EPIC_ID, { epoch: "E", revision: 5 });
     repollChatRecords(fixture.queryClient);
 
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger).length).toBeGreaterThanOrEqual(2);
     });
     expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual({
@@ -3621,21 +3678,15 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
 
     // THE CLAIMS, with no manual invalidation. A later read asks for a full
     // snapshot, and it states the home.
-    await waitFor(
-      () => {
-        expect(chatCalls(fixture.messenger).length).toBeGreaterThanOrEqual(3);
-      },
-      { timeout: 1000 },
-    );
+    await waitForRecordEvent(() => {
+      expect(chatCalls(fixture.messenger).length).toBeGreaterThanOrEqual(3);
+    });
     expect(chatCalls(fixture.messenger)[2]?.knownRevision).toBeNull();
-    await waitFor(
-      () => {
-        expect(
-          fixture.handle.store.getState().chats.byId["chat-new"]?.docResident,
-        ).toBe(false);
-      },
-      { timeout: 1000 },
-    );
+    await waitForRecordEvent(() => {
+      expect(
+        fixture.handle.store.getState().chats.byId["chat-new"]?.docResident,
+      ).toBe(false);
+    });
 
     // The cancelled read answering afterwards undoes nothing. Its request was
     // aborted at the transport when the repair cancelled it, so the mock has
@@ -3670,11 +3721,11 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
       epicId: EPIC_ID,
       record: streamRow,
     });
-    await waitFor(() => {
+    await waitForRecordEventOn(() => {
       expect(arriving.store.getState().chatDeltaIncompleteSeq).toBeGreaterThan(
         0,
       );
-    });
+    }, arriving);
 
     // The sibling consumer: mounted on the store from its first render, so it
     // seeds the counter as its baseline, reads the list once and warms the
@@ -3688,11 +3739,11 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
     const sibling = renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
       wrapper: wrapperFor(fixture.queryClient, arriving, fixture.client),
     });
-    await waitFor(() => {
+    await waitForRecordEventOn(() => {
       expect(
         arriving.store.getState().chats.byId["chat-early"]?.docResident,
       ).toBe(false);
-    });
+    }, arriving);
     expect(chatCalls(fixture.messenger)).toHaveLength(1);
 
     // The late hook renders with no session first, then the store arrives.
@@ -3707,7 +3758,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
       ),
     });
     // Its no-session read settles before the count is taken.
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.queryClient.isFetching()).toBe(0);
     });
     const dispatchedBefore = chatCalls(fixture.messenger).length;
@@ -3718,7 +3769,7 @@ describe("R11 - a delta that introduces an unstated row declines the stamp", () 
     // counter-driven `refetch()` would run in the effect `rerender` flushes,
     // and it marks the entry fetching synchronously. So by the time nothing is
     // fetching, any such read has dispatched and settled.
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.queryClient.isFetching()).toBe(0);
     });
     expect(chatCalls(fixture.messenger)).toHaveLength(dispatchedBefore);
@@ -3748,7 +3799,7 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
 
   /** The nth answer is dispatched, answered and applied to the store. */
   async function untilApplied(answers: number): Promise<void> {
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(answers);
       expect(fixture.handle.store.getState().chats.allIds).toContain(
         `chat-${String(answers)}`,
@@ -3870,7 +3921,7 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
       const view = renderHook(useBothRecordSyncHooks, {
         wrapper: fixture.Wrapper,
       });
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(
           fixture.handle.store.getState().chatRecordRefs.byKey[key]?.publicId,
         ).toBe("pub-1");
@@ -3881,7 +3932,7 @@ describe("R12 - what forces a snapshot instead of the held stamp, and what an ol
         "epic.listChatRecords": { major: 1, minor: 7 },
       });
 
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(chatCalls(fixture.messenger)).toHaveLength(2);
         expect(
           Object.hasOwn(
@@ -4188,7 +4239,7 @@ describe("R13 - a stream frame's stamp reaches the next dispatch only when the c
         wrapper: fixture.Wrapper,
       });
       render(createElement(ChatRecordsStreamMount));
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(fixture.handle.store.getState().chats.allIds).toContain(
           "chat-1",
         );
@@ -4224,7 +4275,7 @@ describe("R13 - a stream frame's stamp reaches the next dispatch only when the c
       expect(heldRefs()[0] === priorRefs[0]).toBe(!taken);
 
       repollChatRecords(fixture.queryClient);
-      await waitFor(() => {
+      await waitForRecordEvent(() => {
         expect(chatCalls(fixture.messenger)).toHaveLength(2);
       });
       expect(chatCalls(fixture.messenger)[1]?.knownRevision).toEqual(sent);
@@ -4251,7 +4302,7 @@ describe("two tabs of one task, which share the session and the list's cache ent
       chats: [chatRow({ chatId: "chat-1" })],
     });
     mountTab();
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(fixture.handle.store.getState().chatRecordListAuthoritative).toBe(
         true,
       );
@@ -4268,7 +4319,7 @@ describe("two tabs of one task, which share the session and the list's cache ent
   async function reconnectAndAwaitAnswer(): Promise<void> {
     const before = chatCalls(fixture.messenger).length;
     dropAndRestoreLink();
-    await waitFor(() => {
+    await waitForRecordEvent(() => {
       expect(chatCalls(fixture.messenger)).toHaveLength(before + 1);
       expect(fixture.queryClient.isFetching()).toBe(0);
     });

@@ -15,7 +15,6 @@ import { useHostBinding } from "@/lib/host";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
-import { useSandboxControlUnavailableReason } from "@/hooks/sandboxes/use-sandbox-control-unavailable-reason";
 
 function sandboxAutomationQueryOptions(
   auth: AuthService | null,
@@ -61,14 +60,8 @@ export function useSandboxAutomation(
   const auth = binding === null ? null : binding.auth;
   const signedIn = useAuthStore((s) => s.status === "signed-in");
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const unavailable = useSandboxControlUnavailableReason() !== null;
   return useQuery(
-    sandboxAutomationQueryOptions(
-      auth,
-      userId,
-      environmentId,
-      signedIn && !unavailable,
-    ),
+    sandboxAutomationQueryOptions(auth, userId, environmentId, signedIn),
   );
 }
 
@@ -85,7 +78,6 @@ export function useSandboxTeamPods(
   const auth = binding === null ? null : binding.auth;
   const signedIn = useAuthStore((s) => s.status === "signed-in");
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  const unavailable = useSandboxControlUnavailableReason() !== null;
   // Stable per id list, so the map is rebuilt only when a read answers.
   const combine = useCallback(
     (
@@ -102,12 +94,7 @@ export function useSandboxTeamPods(
   );
   return useQueries({
     queries: environmentIds.map((environmentId) =>
-      sandboxAutomationQueryOptions(
-        auth,
-        userId,
-        environmentId,
-        signedIn && !unavailable,
-      ),
+      sandboxAutomationQueryOptions(auth, userId, environmentId, signedIn),
     ),
     combine,
   });

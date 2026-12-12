@@ -17,6 +17,8 @@ import {
   type MockInstance,
 } from "vitest";
 import { z } from "zod";
+import { cursorStreamRegistry } from "./cursor-stream-registry";
+import { staticKeyHex } from "../../../test-fixtures/pq-public-keys";
 import { deflateSync } from "fflate";
 import {
   defineFallbackMethodDegrade,
@@ -35,6 +37,7 @@ import {
   CLIENT_CAPABILITY_FINAL_STOP,
   CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
   CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
+  CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1,
 } from "@traycer/protocol/framework/ws-protocol";
 import {
   defineStreamRpcContract,
@@ -65,11 +68,13 @@ import {
   SESSION_CAPABILITY_BODY_COMPRESSION,
   SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
   SESSION_CAPABILITY_CREDENTIAL_UPDATE,
+  SESSION_CAPABILITY_TUNNEL_STREAMS,
   OPEN_AUTHZ_SESSION_GRANT_VERSION,
   type EncodeMuxFrameInput,
   type MuxFrameTypeValue,
   type QosClassValue,
 } from "@traycer/protocol/host-transport/mux";
+import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback-tunnel";
 import {
   isTargetAnswer,
   wasRequestNotSent,
@@ -138,6 +143,7 @@ import {
   resetNegotiatedStreamVersions,
 } from "../../negotiated-stream-version-registry";
 import { LogicalStream } from "../logical-stream";
+import { jitteredBackoffFor } from "@traycer/protocol/host-transport/backoff";
 import {
   NOISE_HANDSHAKE_TIMEOUT_MS,
   RECONNECT_INITIAL_BACKOFF_MS,
@@ -247,30 +253,6 @@ async function advanceNoiseUntil(
 // test never dispatches a method, and an empty manifest is trivially
 // compatible with the fake host echoing an empty manifest back.
 const emptyRpcRegistry: VersionedRpcRegistry = defineVersionedRpcRegistry({});
-const cursorStreamRegistry = defineVersionedStreamRpcRegistry({
-  "cursor.subscribe": {
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: defineStreamRpcContract({
-            method: "cursor.subscribe",
-            schemaVersion: { major: 1, minor: 0 },
-            openRequestSchema: z.object({ cursor: z.number().nullable() }),
-            serverFrameSchema: z.object({
-              kind: z.literal("snapshot"),
-              hasBinaryPayload: z.literal(false),
-            }),
-            clientFrameSchema: z.object({
-              kind: z.literal("noop"),
-              hasBinaryPayload: z.literal(false),
-            }),
-          }),
-        },
-      },
-    },
-  },
-});
 const dualMajorCursorStreamRegistry = defineVersionedStreamRpcRegistry({
   "cursor.subscribe": {
     1: {
@@ -595,6 +577,47 @@ function sessionAuth(
   };
 }
 
+/**
+ * Every "redialing now" line the session logs as it brings an armed wait to
+ * zero, with the delay of the timer it arms in that same step: the session's
+ * own record of when its next dial runs. Read instead of a wall clock, which
+ * a loaded runner stretches.
+ */
+function watchRedialsNow(): {
+  readonly pulls: () => ReadonlyArray<{
+    readonly reason: string;
+    readonly armedMs: number | undefined;
+  }>;
+  /** The delays of every timer armed after the last pull's own. */
+  readonly armedAfterPull: () => ReadonlyArray<number | undefined>;
+  readonly restore: () => void;
+} {
+  const marks: { readonly reason: string; readonly at: number }[] = [];
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  const info = vi
+    .spyOn(console, "info")
+    .mockImplementation((...args: unknown[]) => {
+      const match = /redialing now \((.*)\)$/.exec(String(args[0]));
+      if (match !== null) {
+        marks.push({ reason: match[1], at: timers.mock.calls.length });
+      }
+    });
+  const delays = (): (number | undefined)[] =>
+    timers.mock.calls.map((call) => call[1]);
+  return {
+    pulls: () =>
+      marks.map(({ reason, at }) => ({ reason, armedMs: delays()[at] })),
+    armedAfterPull: () => {
+      const last = marks.at(-1);
+      return last === undefined ? [] : delays().slice(last.at + 1);
+    },
+    restore: () => {
+      info.mockRestore();
+      timers.mockRestore();
+    },
+  };
+}
+
 function buildSession(
   relay: FakeRelayHost,
   lease: MutableBearerLease,
@@ -614,6 +637,7 @@ function buildSessionOptions(
     hostId: "host-1",
     attachBaseUrl: "wss://relay.test/attach",
     hostStaticPublicKey: relay.hostStaticPublicKey,
+    hostStaticPqPublicKey: null,
     grantProvider: () =>
       Promise.resolve({
         kind: "ok" as const,
@@ -808,6 +832,43 @@ function currentHostRpcManifests(): {
   }
   return { floor, optional };
 }
+
+describe("the methods a computer's session records from its handshake", () => {
+  afterEach(() => {
+    resetNegotiatedManifests();
+  });
+
+  it("are every method the ack lists, the ones the pool never serves included", async () => {
+    const relay = new FakeRelayHost();
+    relay.floorRpcManifest = currentHostRpcManifests().floor;
+    const session = new RemoteSession({
+      ...buildSessionOptions(
+        relay,
+        new MutableBearerLease("fake-host-token", "user-1"),
+        null,
+      ),
+      rpcRegistry: hostRpcRegistry,
+    });
+    try {
+      session.start();
+      await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+
+      const recorded = getNegotiatedHostMethods("host-1");
+      if (recorded === null) throw new Error("the handshake recorded nothing");
+      for (const method of [
+        "terminal.create",
+        "epic.renameChat",
+        "agent.sendMessage",
+        "epic.listTasks",
+        "host.status",
+      ]) {
+        expect(recorded.has(method), method).toBe(true);
+      }
+    } finally {
+      session.close();
+    }
+  });
+});
 
 describe("RemoteSession client identity", () => {
   beforeEach(() => {
@@ -1800,20 +1861,16 @@ describe("RemoteSession unary in flight at a connection drop", () => {
           WAIT,
         );
 
-        const droppedAt = Date.now();
         relay.dropCurrentConnection();
         const error = await settled;
 
         // Unkeyed, so the outcome is ambiguous and the class says so. What
-        // this pins is WHEN it arrives, and the message says it was the drop
-        // and not the response timeout that ended it.
+        // this pins is WHEN it arrives: the message says it was the drop that
+        // ended it, not the response timeout.
         expect(error).toBeInstanceOf(HostTransportFailureError);
         expect(error).not.toBeInstanceOf(RetryableTransportError);
         expect(error instanceof Error ? error.message : "").toContain(
           "dropped before the response arrived",
-        );
-        expect(Date.now() - droppedAt).toBeLessThan(
-          UNARY_RESPONSE_TIMEOUT_MS / 10,
         );
       } finally {
         session.close();
@@ -2011,6 +2068,158 @@ describe("RemoteSession pending unary dispatch provenance", () => {
     } finally {
       session.close();
     }
+  });
+
+  describe("a retryable per-stream FATAL on a pending request", () => {
+    const READ_UNAVAILABLE = {
+      code: "TASK_READ_UNAVAILABLE",
+      reason: "task re-checked mid-write",
+      retryable: true,
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    } as const;
+
+    async function setup(
+      capabilities: string[],
+      key: string | null,
+      maxRetries: number,
+    ) {
+      const relay = new FakeRelayHost();
+      relay.openAckCapabilities = capabilities;
+      relay.skipUnaryAutoRespond = true;
+      relay.unaryResult = { binding: null, missingWorktreePaths: [] };
+      const session = await readySession(relay, null, null);
+      const messenger = createRetryingMessenger(
+        new RemoteHostMessenger(session),
+        {
+          maxRetries,
+          initialDelayMs: 0,
+          maxDelayMs: 0,
+          sleep: async () => undefined,
+          random: () => 0,
+        },
+      );
+      const options: HostRequestOptions = {
+        idempotencyKey: key,
+        authority: {
+          endpoint: {
+            hostId: "host-1",
+            websocketUrl: "wss://relay.test/attach",
+          },
+          bearer: new MutableBearerLease("valid-token", "user-1"),
+          abortSignal: new AbortController().signal,
+        },
+        replayMustBeKeyed: false,
+        requiredHostMethodVersion: null,
+      };
+      const call = messenger.request(
+        "worktree.getBinding",
+        BINDING_PARAMS,
+        options,
+      );
+      const settled = call.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
+      const failArrival = async (n: number): Promise<void> => {
+        await vi.waitFor(
+          () => expect(relay.unaryRequests.length).toBeGreaterThanOrEqual(n),
+          WAIT,
+        );
+        const streamId = relay.unaryRequests[n - 1]?.streamId;
+        if (streamId === undefined) throw new Error("no REQUEST recorded");
+        await relay.sendStreamFatal(streamId, READ_UNAVAILABLE);
+      };
+      return { relay, session, settled, failArrival };
+    }
+
+    it("resends a keyed request with the same key through the real session messenger", async () => {
+      const { relay, session, settled, failArrival } = await setup(
+        [UNARY_CAPABILITY_IDEMPOTENCY_KEY],
+        "write-key",
+        1,
+      );
+      try {
+        await vi.waitFor(
+          () => expect(relay.unaryRequests).toHaveLength(1),
+          WAIT,
+        );
+        relay.skipUnaryAutoRespond = false;
+        await failArrival(1);
+        await expect(settled).resolves.toEqual({
+          value: { binding: null, missingWorktreePaths: [] },
+        });
+        expect(relay.unaryRequests.map((r) => r.idempotencyKey)).toEqual([
+          "write-key",
+          "write-key",
+        ]);
+      } finally {
+        session.close();
+      }
+    });
+
+    it("rejects an unkeyed request with the FATAL's details and sends it once", async () => {
+      const { relay, session, settled, failArrival } = await setup(
+        [UNARY_CAPABILITY_IDEMPOTENCY_KEY],
+        null,
+        1,
+      );
+      try {
+        await failArrival(1);
+        const outcome = await settled;
+        if (!("error" in outcome)) throw new Error("expected a rejection");
+        expect(outcome.error).toBeInstanceOf(HostRpcError);
+        expect(outcome.error).not.toBeInstanceOf(RetryableTransportError);
+        expect(outcome.error).toMatchObject({
+          fatalDetails: { code: "TASK_READ_UNAVAILABLE", retryable: true },
+        });
+        expect(relay.unaryRequests).toHaveLength(1);
+      } finally {
+        session.close();
+      }
+    });
+
+    it("sends a key the host did not advertise unkeyed, and does not resend it", async () => {
+      const { relay, session, settled, failArrival } = await setup(
+        [],
+        "write-key",
+        1,
+      );
+      try {
+        await failArrival(1);
+        const outcome = await settled;
+        if (!("error" in outcome)) throw new Error("expected a rejection");
+        expect(outcome.error).toBeInstanceOf(HostRpcError);
+        expect(outcome.error).not.toBeInstanceOf(RetryableTransportError);
+        expect(outcome.error).toMatchObject({
+          fatalDetails: { code: "TASK_READ_UNAVAILABLE", retryable: true },
+        });
+        expect(relay.unaryRequests.map((r) => r.idempotencyKey)).toEqual([
+          null,
+        ]);
+      } finally {
+        session.close();
+      }
+    });
+
+    it("ends a keyed request after the retry budget as possibly applied", async () => {
+      const { relay, session, settled, failArrival } = await setup(
+        [UNARY_CAPABILITY_IDEMPOTENCY_KEY],
+        "write-key",
+        2,
+      );
+      try {
+        await failArrival(1);
+        await failArrival(2);
+        await failArrival(3);
+        const outcome = await settled;
+        if (!("error" in outcome)) throw new Error("expected a rejection");
+        expect(mayHaveReachedHost(outcome.error)).toBe(true);
+        expect(relay.unaryRequests).toHaveLength(3);
+      } finally {
+        session.close();
+      }
+    });
   });
 
   it("keeps an unmarked membership refusal a plain HostRpcError", async () => {
@@ -5000,6 +5209,7 @@ describe("RemoteSession wake", () => {
         ? { kind: "fatal", details: retryableDropDetails() }
         : { kind: "ack" };
     const session = buildSession(relay, lease, null);
+    const redials = watchRedialsNow();
     try {
       session.start();
       await vi.waitFor(() => expect(session.isReady()).toBe(true), {
@@ -5013,19 +5223,27 @@ describe("RemoteSession wake", () => {
         immediateRedialOnFailure: true,
       });
       await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(redials.pulls()).toEqual([]);
       // The socket dies with an ORDINARY close (1006 server-drop), before
       // the arm's own deadline. That close is negative wake-probe evidence
       // all the same - the user is still watching - so it inherits the arm's
-      // policy rather than being reserved for the synthetic timeout tuple.
+      // policy rather than being reserved for the synthetic timeout tuple:
+      // its escalated rung is pulled to zero, and the fourth open is that
+      // dial.
       relay.dropCurrentConnection();
-      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(4), {
-        timeout: 900,
-        interval: 25,
-      });
+      await vi.waitFor(
+        () =>
+          expect(redials.pulls()).toEqual([
+            { reason: "wake-probe-failed", armedMs: 0 },
+          ]),
+        WAIT,
+      );
+      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(4), WAIT);
       await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
+      redials.restore();
     }
   }, 15_000); /**
    * A one-method registry for the `sendUnary` case below, which needs a
@@ -5212,7 +5430,8 @@ describe("RemoteSession wake", () => {
     const identity: RemoteSessionIdentity = {
       hostId: "host-reconnect-all-sweep",
       userId: "user-1",
-      hostPublicKey: "public-key",
+      hostPublicKey: staticKeyHex("reconnect-all-sweep"),
+      hostPqPublicKey: null,
       relayAttachUrl: "wss://relay.test/attach",
       authRecovery: "revalidate",
       authEpoch: "epoch-1",
@@ -5275,6 +5494,7 @@ describe("RemoteSession forceReconnect", () => {
     session.subscribeReadinessLost(() => {
       readinessLost += 1;
     });
+    const redials = watchRedialsNow();
     try {
       session.start();
       await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
@@ -5284,15 +5504,14 @@ describe("RemoteSession forceReconnect", () => {
       // no backoff draw. A `wake` on the same healthy session provably dials
       // nothing (see the wake suite); this MUST dial, that is the contract
       // difference.
-      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), {
-        timeout: 800,
-        interval: 25,
-      });
+      expect(redials.pulls()).toEqual([{ reason: "user-retry", armedMs: 0 }]);
+      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), WAIT);
       await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
       expect(readinessLost).toBeGreaterThanOrEqual(1);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
+      redials.restore();
     }
   }, 10_000);
 
@@ -5406,26 +5625,46 @@ describe("RemoteSession forceReconnect", () => {
         ? { kind: "fatal", details: retryableDropDetails() }
         : { kind: "ack" };
     const session = buildSession(relay, lease, null);
+    // Pinned jitter makes the escalated rung exact, so its timer is known.
+    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const redials = watchRedialsNow();
+    const clears = vi.spyOn(globalThis, "clearTimeout");
     try {
       session.start();
       await vi.waitFor(() => expect(relay.openBearers).toHaveLength(3), {
         timeout: 8_000,
         interval: 50,
       });
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      const rung2 = jitteredBackoffFor(
+        2,
+        RECONNECT_INITIAL_BACKOFF_MS,
+        RECONNECT_MAX_BACKOFF_MS,
+        () => 0.5,
+      );
+      const armed = vi.mocked(setTimeout).mock;
+      await vi.waitFor(
+        () => expect(armed.calls.map((call) => call[1])).toContain(rung2),
+        WAIT,
+      );
+      const escalated =
+        armed.results[armed.calls.map((call) => call[1]).lastIndexOf(rung2)]
+          ?.value;
       session.forceReconnect("network-path-changed");
-      // A wake's collapse draw is bounded BELOW by 500ms (half the initial
-      // backoff); the forced redial is not a draw at all. Landing the fourth
-      // open inside 450ms is therefore only reachable through the forced
-      // path.
-      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(4), {
-        timeout: 450,
-        interval: 10,
-      });
+      // A wake's collapse draws a jittered delay; the forced redial is not a
+      // draw at all. In the force's own turn the escalated wait is cancelled
+      // and a 0ms one armed in its place, so the fourth open is that dial.
+      expect(clears.mock.calls.map((call) => call[0])).toContain(escalated);
+      expect(redials.pulls()).toEqual([
+        { reason: "network-path-changed", armedMs: 0 },
+      ]);
+      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(4), WAIT);
       await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
+      clears.mockRestore();
+      redials.restore();
+      randomSpy.mockRestore();
     }
   }, 15_000);
 
@@ -5464,6 +5703,7 @@ describe("RemoteSession forceReconnect", () => {
         ? { kind: "fatal", details: retryableDropDetails() }
         : { kind: "ack" };
     const session = buildSession(relay, lease, null);
+    const redials = watchRedialsNow();
     try {
       session.start();
       await vi.waitFor(() => expect(relay.openBearers).toHaveLength(1), WAIT);
@@ -5472,21 +5712,25 @@ describe("RemoteSession forceReconnect", () => {
       // neither drop (nothing attached) nor hurry it - but it must not
       // evaporate either.
       session.forceReconnect("network-path-changed");
+      expect(redials.pulls()).toEqual([]);
       relay.stallOpens = false;
-      const releasedAt = Date.now();
       await relay.releaseStalledOpens();
       // The stalled attempt fails; without the retained intent the loss
-      // would arm the first rung (jittered floor 500ms). The retained force
-      // pulls exactly that wait to zero.
-      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), {
-        timeout: 400,
-        interval: 10,
-      });
-      expect(Date.now() - releasedAt).toBeLessThan(400);
+      // would wait the first rung. The retained force pulls exactly that wait
+      // to zero, and the second open is that dial.
+      await vi.waitFor(
+        () =>
+          expect(redials.pulls()).toEqual([
+            { reason: "pending-forced-redial", armedMs: 0 },
+          ]),
+        WAIT,
+      );
+      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), WAIT);
       await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
+      redials.restore();
     }
   }, 10_000);
 
@@ -5546,25 +5790,30 @@ describe("RemoteSession forceReconnect", () => {
         };
       },
     });
+    const redials = watchRedialsNow();
     try {
       session.start();
       await vi.waitFor(() => expect(mintIndex).toBe(1), WAIT);
       // The demand lands while the mint is still in flight - same iOS
       // ordering as the stalled-attach case, different failure lander.
       session.forceReconnect("network-path-changed");
-      const releasedAt = Date.now();
       releaseFirstMint();
-      // The failed mint arms the first rung (jittered floor 500ms); the
-      // retained force must pull that wait to zero from THIS lander too.
-      await vi.waitFor(() => expect(mintIndex).toBe(2), {
-        timeout: 400,
-        interval: 10,
-      });
-      expect(Date.now() - releasedAt).toBeLessThan(400);
+      // The failed mint arms the first rung; the retained force must pull
+      // that wait to zero from THIS lander too, and the second mint is that
+      // dial's.
+      await vi.waitFor(
+        () =>
+          expect(redials.pulls()).toEqual([
+            { reason: "pending-forced-redial", armedMs: 0 },
+          ]),
+        WAIT,
+      );
+      await vi.waitFor(() => expect(mintIndex).toBe(2), WAIT);
       await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
+      redials.restore();
     }
   }, 10_000);
 
@@ -5592,21 +5841,25 @@ describe("RemoteSession forceReconnect", () => {
         };
       },
     });
+    const redials = watchRedialsNow();
     try {
       session.start();
       await vi.waitFor(() => expect(mintIndex).toBe(1), WAIT);
       session.forceReconnect("network-path-changed");
-      const releasedAt = Date.now();
       releaseFirstMint();
-      await vi.waitFor(() => expect(mintIndex).toBe(2), {
-        timeout: 400,
-        interval: 10,
-      });
-      expect(Date.now() - releasedAt).toBeLessThan(400);
+      await vi.waitFor(
+        () =>
+          expect(redials.pulls()).toEqual([
+            { reason: "pending-forced-redial", armedMs: 0 },
+          ]),
+        WAIT,
+      );
+      await vi.waitFor(() => expect(mintIndex).toBe(2), WAIT);
       await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
+      redials.restore();
     }
   }, 10_000);
 
@@ -5626,35 +5879,53 @@ describe("RemoteSession forceReconnect", () => {
         ? { kind: "fatal", details: retryableDropDetails() }
         : { kind: "ack" };
     const session = buildSession(relay, lease, null);
+    const redials = watchRedialsNow();
     try {
       session.start();
       await vi.waitFor(() => expect(relay.openBearers).toHaveLength(1), WAIT);
       session.forceReconnect("network-path-changed");
       relay.stallOpens = false;
       await relay.releaseStalledOpens();
-      // The forced skip: the second dial lands immediately.
-      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), {
-        timeout: 400,
-        interval: 10,
-      });
+      // The forced skip: the first failure's wait is pulled to zero, and the
+      // second dial is that one.
+      await vi.waitFor(
+        () =>
+          expect(redials.pulls()).toEqual([
+            { reason: "pending-forced-redial", armedMs: 0 },
+          ]),
+        WAIT,
+      );
+      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), WAIT);
       // Its failure was UNFORCED, and the first failure already spent attempt
-      // #1 - so this wait is deterministically rung 1 = 1500ms. A helper that
-      // pardoned `reconnectAttempt` when spending the force would wait
-      // exactly rung 0 = 750ms instead, so the 1000ms probe below fails the
-      // mutant on every run, not merely on most draws.
-      const secondFailureAt = Date.now();
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
-      expect(relay.openBearers).toHaveLength(2);
+      // #1 - so the wait it arms is rung 1, exact with the jitter pinned. A
+      // helper that pardoned `reconnectAttempt` when spending the force would
+      // arm rung 0 instead.
+      const rung = (attempt: number): number =>
+        jitteredBackoffFor(
+          attempt,
+          RECONNECT_INITIAL_BACKOFF_MS,
+          RECONNECT_MAX_BACKOFF_MS,
+          () => 0.5,
+        );
+      await vi.waitFor(
+        () => expect(redials.armedAfterPull()).toContain(rung(1)),
+        WAIT,
+      );
+      expect(redials.armedAfterPull()).not.toContain(rung(0));
       await vi.waitFor(() => expect(session.isReady()).toBe(true), {
         timeout: 8_000,
         interval: 50,
       });
       expect(relay.openBearers).toHaveLength(3);
-      expect(Date.now() - secondFailureAt).toBeGreaterThanOrEqual(1_400);
+      // The only pull was the one force's: the third dial waited its rung.
+      expect(redials.pulls()).toEqual([
+        { reason: "pending-forced-redial", armedMs: 0 },
+      ]);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
       randomSpy.mockRestore();
+      redials.restore();
     }
   }, 15_000);
 
@@ -5726,6 +5997,7 @@ describe("RemoteSession forceReconnect", () => {
         ? { kind: "fatal", details: retryableDropDetails() }
         : { kind: "ack" };
     const session = buildSession(relay, lease, null);
+    const redials = watchRedialsNow();
     try {
       session.start();
       await vi.waitFor(() => expect(relay.openBearers).toHaveLength(1), WAIT);
@@ -5734,17 +6006,25 @@ describe("RemoteSession forceReconnect", () => {
       session.forceReconnect("network-path-changed");
       relay.stallOpens = false;
       await relay.releaseStalledOpens();
-      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), {
-        timeout: 400,
-        interval: 10,
-      });
+      await vi.waitFor(
+        () =>
+          expect(redials.pulls()).toEqual([
+            { reason: "pending-forced-redial", armedMs: 0 },
+          ]),
+        WAIT,
+      );
+      await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), WAIT);
       await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
       // One skip, one redial - a burst of demands is not a dial storm.
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(relay.openBearers).toHaveLength(2);
+      expect(redials.pulls()).toEqual([
+        { reason: "pending-forced-redial", armedMs: 0 },
+      ]);
       expect(relay.errors).toEqual([]);
     } finally {
       session.close();
+      redials.restore();
     }
   }, 10_000);
 
@@ -5773,6 +6053,7 @@ describe("RemoteSession forceReconnect", () => {
           return outcome;
         },
       });
+      const redials = watchRedialsNow();
       try {
         session.start();
         await vi.waitFor(() => expect(relay.openBearers).toHaveLength(1), WAIT);
@@ -5780,17 +6061,22 @@ describe("RemoteSession forceReconnect", () => {
         // the connection first). A resume/network force lands here.
         await new Promise((resolve) => setTimeout(resolve, 100));
         session.forceReconnect("network-path-changed");
-        const releasedAt = Date.now();
         releaseRevalidation();
-        await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), {
-          timeout: 400,
-          interval: 10,
-        });
-        expect(Date.now() - releasedAt).toBeLessThan(400);
+        // Either outcome arms its redial, and the retained force pulls that
+        // wait to zero: the second open is that dial.
+        await vi.waitFor(
+          () =>
+            expect(redials.pulls()).toEqual([
+              { reason: "pending-forced-redial", armedMs: 0 },
+            ]),
+          WAIT,
+        );
+        await vi.waitFor(() => expect(relay.openBearers).toHaveLength(2), WAIT);
         await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
         expect(relay.errors).toEqual([]);
       } finally {
         session.close();
+        redials.restore();
       }
     }
   }, 20_000);
@@ -8408,6 +8694,75 @@ describe("RemoteSession evidence classification (redesign P1.3 invariant 5)", ()
     },
     TEST_BUDGET_MS,
   );
+
+  it(
+    "a withheld attach reports no outcome at all and asks again after its backoff",
+    async () => {
+      const relay = new FakeRelayHost();
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const recorder = new RecordingEvidence();
+      const askedAgain = Promise.withResolvers<void>();
+      let asks = 0;
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        grantProvider: () => {
+          asks += 1;
+          if (asks === 1)
+            return Promise.resolve({
+              kind: "withheld" as const,
+              detail: "host identity unavailable",
+            });
+          askedAgain.resolve();
+          return new Promise<never>(() => undefined);
+        },
+        evidence: recorder,
+      });
+      try {
+        session.start();
+        await askedAgain.promise;
+
+        expect(recorder.calls).toEqual([]);
+        expect(relay.attachGrants).toEqual([]);
+        expect(session.isClosed()).toBe(false);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "an attach whose host identity stops being admitted after its first message is built opens no socket and reports nothing, and the next attach dials",
+    async () => {
+      const relay = new FakeRelayHost();
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const recorder = new RecordingEvidence();
+      let checks = 0;
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        identityAdmitted: () => (checks += 1) > 1,
+        evidence: recorder,
+      });
+      try {
+        session.start();
+        await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+
+        expect(relay.attachGrants).toEqual(["grant-jws"]);
+        expect(
+          recorder.calls.filter(
+            (call) =>
+              call.method === "reportDialIndeterminate" ||
+              call.method === "reportDialRefusal" ||
+              call.method === "reportDialTimeout" ||
+              call.method === "reportDialHostAbsent",
+          ),
+        ).toEqual([]);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
 });
 
 describe("RemoteSession evidence retraction on terminal-fatal (redesign P1.3)", () => {
@@ -9001,7 +9356,6 @@ describe("RemoteSession reconnect backoff ladder (T5, B6)", () => {
       // which is not the reconnect timer under test.
       setTimeoutSpy.mockClear();
       armedSince = 0;
-      const droppedAt = Date.now();
       relay.dropCurrentConnection();
       await vi.waitFor(
         () => expect(redialTimestamps.length).toBeGreaterThanOrEqual(2),
@@ -9019,9 +9373,6 @@ describe("RemoteSession reconnect backoff ladder (T5, B6)", () => {
         ),
       ).toHaveLength(1);
       expect(armedBeforeRedial[1]).not.toContain(0);
-      // Rung 0: the redial after losing a HEALTHY session is immediate -
-      // allow scheduling jitter, not a full second.
-      expect(redialTimestamps[0] - droppedAt).toBeLessThan(200);
     } finally {
       session.close();
       setTimeoutSpy.mockRestore();
@@ -9716,10 +10067,337 @@ describe("RemoteSession per-stream retryable FATAL recovery", () => {
         expect(session.streamReopenStateForTests()).toEqual({
           timers: 0,
           attempts: 0,
+          capacityStreaks: 0,
         });
       } finally {
         session.close();
       }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  // A capacity FATAL puts a stream in the re-open regime with an entry in
+  // BOTH ledgers; every later way a stream ends must empty them.
+  const CAPACITY_FATAL: FatalErrorDetails = {
+    code: "EPIC_NOT_FOUND",
+    reason: "pool replica at capacity",
+    retryable: true,
+    taskUnavailable: "capacity",
+    incompatibleMethods: null,
+    upgradeGuidance: null,
+  };
+  const noReopenState = { timers: 0, attempts: 0, capacityStreaks: 0 };
+
+  it(
+    "clears the per-stream retry state when an inbound frame of the reopened stream fails",
+    async () => {
+      const relay = new FakeRelayHost();
+      relay.streamManifest = buildStreamManifest(
+        cursorStreamRegistry,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        streamRegistry: cursorStreamRegistry,
+      });
+      const stream = session.subscribe("cursor.subscribe", { cursor: null });
+      const statuses: string[] = [];
+      stream.onStatusChange((status) => {
+        statuses.push(status);
+      });
+      try {
+        await vi.waitFor(
+          () => expect(relay.subscribeStreamIds).toHaveLength(1),
+          WAIT,
+        );
+        await relay.sendStreamFatal(
+          relay.subscribeStreamIds[0],
+          CAPACITY_FATAL,
+        );
+        await vi.waitFor(
+          () => expect(relay.subscribeStreamIds.length).toBeGreaterThan(1),
+          WAIT,
+        );
+        const reopenedId =
+          relay.subscribeStreamIds[relay.subscribeStreamIds.length - 1];
+        expect(session.streamReopenStateForTests()).toEqual({
+          timers: 0,
+          attempts: 1,
+          capacityStreaks: 1,
+        });
+
+        // A final chunk with no CHUNK_FIRST before it: the reassembler
+        // rejects it and the session fails this stream alone.
+        const orphanFinalChunk = await relay.encryptFrame({
+          type: MuxFrameType.STREAM_FRAME,
+          streamId: reopenedId,
+          seq: 2,
+          qos: QosClass.INTERACTIVE,
+          chunked: true,
+          chunkFirst: false,
+          chunkLast: true,
+          compressed: false,
+          json: null,
+          binary: new Uint8Array([1, 2, 3]),
+        });
+        relay.deliverToClient(orphanFinalChunk);
+        await vi.waitFor(() => expect(statuses).toContain("closed"), WAIT);
+
+        expect(session.streamReopenStateForTests()).toEqual(noReopenState);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "clears the per-stream retry state when a redial finds a host without tunnel streams",
+    async () => {
+      const relay = new FakeRelayHost();
+      relay.openAckCapabilities = [SESSION_CAPABILITY_TUNNEL_STREAMS];
+      const tunnelStreamRegistry = defineVersionedStreamRpcRegistry({
+        "loopbackTunnel.openForSession": {
+          1: {
+            latestMinor: 0,
+            versions: { 0: { contract: loopbackTunnelOpenForSessionV10 } },
+          },
+        },
+      });
+      relay.streamManifest = buildStreamManifest(
+        tunnelStreamRegistry,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        streamRegistry: tunnelStreamRegistry,
+      });
+      const stream = session.subscribe("loopbackTunnel.openForSession", {
+        port: 3000,
+        address: "localhost",
+      });
+      const statuses: string[] = [];
+      stream.onStatusChange((status) => {
+        statuses.push(status);
+      });
+      try {
+        await vi.waitFor(
+          () => expect(relay.subscribeStreamIds).toHaveLength(1),
+          WAIT,
+        );
+        await relay.sendStreamFatal(
+          relay.subscribeStreamIds[0],
+          CAPACITY_FATAL,
+        );
+        await vi.waitFor(
+          () =>
+            expect(session.streamReopenStateForTests()).toMatchObject({
+              attempts: 1,
+              capacityStreaks: 1,
+            }),
+          WAIT,
+        );
+
+        // The host the session redials no longer advertises tunnel streams.
+        relay.openAckCapabilities = [];
+        relay.dropCurrentConnection();
+        await vi.waitFor(() => expect(statuses).toContain("closed"), WAIT);
+
+        expect(session.streamReopenStateForTests()).toEqual(noReopenState);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "clears the per-stream retry state when a redial finds a host that no longer serves the stream's method",
+    async () => {
+      const relay = new FakeRelayHost();
+      relay.streamManifest = buildStreamManifest(
+        cursorStreamRegistry,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const session = new RemoteSession({
+        ...buildSessionOptions(relay, lease, null),
+        streamRegistry: cursorStreamRegistry,
+      });
+      const stream = session.subscribe("cursor.subscribe", { cursor: null });
+      const statuses: string[] = [];
+      stream.onStatusChange((status) => {
+        statuses.push(status);
+      });
+      try {
+        await vi.waitFor(
+          () => expect(relay.subscribeStreamIds).toHaveLength(1),
+          WAIT,
+        );
+        await relay.sendStreamFatal(
+          relay.subscribeStreamIds[0],
+          CAPACITY_FATAL,
+        );
+        await vi.waitFor(
+          () =>
+            expect(session.streamReopenStateForTests()).toMatchObject({
+              attempts: 1,
+              capacityStreaks: 1,
+            }),
+          WAIT,
+        );
+
+        relay.streamManifest = {};
+        relay.dropCurrentConnection();
+        await vi.waitFor(() => expect(statuses).toContain("closed"), WAIT);
+
+        expect(session.streamReopenStateForTests()).toEqual(noReopenState);
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+
+  async function measureCapacityFatalReopenDelays(
+    fatals: readonly FatalErrorDetails[],
+    signal: AbortSignal,
+    stableMsBeforeFatal: ReadonlyMap<number, number>,
+  ): Promise<number[]> {
+    const finishNoise = beginFakeNoiseClock();
+    const jitterPin = vi.spyOn(Math, "random").mockReturnValue(1);
+    const relay = new FakeRelayHost();
+    relay.streamManifest = buildStreamManifest(
+      cursorStreamRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const lease = new MutableBearerLease("valid-token", "user-1");
+    const session = new RemoteSession({
+      ...buildSessionOptions(relay, lease, null),
+      streamRegistry: cursorStreamRegistry,
+    });
+    const stream = session.subscribe("cursor.subscribe", { cursor: null });
+    if (!signalsBackoff(stream)) {
+      throw new Error("expected RemoteSession stream to signal backoff");
+    }
+    let framesDelivered = 0;
+    stream.onServerFrame(() => {
+      framesDelivered += 1;
+    });
+    let backoffs = 0;
+    stream.onBackoffEntered(() => {
+      backoffs += 1;
+    });
+    const settleUntil = async (condition: () => boolean): Promise<void> => {
+      while (!condition()) {
+        signal.throwIfAborted();
+        await advanceNoiseClock(0);
+      }
+    };
+    try {
+      await settleUntil(() => relay.subscribeStreamIds.length === 1);
+      const delays: number[] = [];
+      for (const fatal of fatals) {
+        const streamId =
+          relay.subscribeStreamIds[relay.subscribeStreamIds.length - 1];
+        const expectedFrames = framesDelivered + 1;
+        await relay.sendStreamFrame(
+          streamId,
+          { kind: "snapshot", hasBinaryPayload: false },
+          null,
+          QosClass.INTERACTIVE,
+        );
+        await settleUntil(() => framesDelivered === expectedFrames);
+
+        const stableMs = stableMsBeforeFatal.get(delays.length) ?? 0;
+        for (let elapsed = 0; elapsed < stableMs; elapsed += 1000) {
+          signal.throwIfAborted();
+          await advanceNoiseClock(1000);
+        }
+
+        const expectedBackoffs = backoffs + 1;
+        const expectedSubscribes = relay.subscribeStreamIds.length + 1;
+        await relay.sendStreamFatal(streamId, fatal);
+        await settleUntil(() => backoffs === expectedBackoffs);
+
+        const armedAt = Date.now();
+        while (relay.subscribeStreamIds.length < expectedSubscribes) {
+          signal.throwIfAborted();
+          await advanceNoiseClock(50);
+        }
+        delays.push(Date.now() - armedAt);
+      }
+      expect(relay.errors).toEqual([]);
+      return delays;
+    } finally {
+      stream.close();
+      session.close();
+      jitterPin.mockRestore();
+      await finishNoise();
+    }
+  }
+
+  it(
+    "climbs the per-stream reopen backoff across consecutive capacity fatals even when frames arrive in between",
+    async ({ signal }) => {
+      const delays = await measureCapacityFatalReopenDelays(
+        [CAPACITY_FATAL, CAPACITY_FATAL, CAPACITY_FATAL],
+        signal,
+        new Map(),
+      );
+
+      expect(delays).toEqual([
+        RECONNECT_INITIAL_BACKOFF_MS,
+        RECONNECT_INITIAL_BACKOFF_MS * 2,
+        RECONNECT_INITIAL_BACKOFF_MS * 4,
+      ]);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "starts a new capacity streak once the re-opened stream stayed subscribed past the stable reset",
+    async ({ signal }) => {
+      const delays = await measureCapacityFatalReopenDelays(
+        [CAPACITY_FATAL, CAPACITY_FATAL, CAPACITY_FATAL, CAPACITY_FATAL],
+        signal,
+        new Map([[3, RECONNECT_STABLE_RESET_MS + 1000]]),
+      );
+
+      expect(delays).toEqual([
+        RECONNECT_INITIAL_BACKOFF_MS,
+        RECONNECT_INITIAL_BACKOFF_MS * 2,
+        RECONNECT_INITIAL_BACKOFF_MS * 4,
+        RECONNECT_INITIAL_BACKOFF_MS,
+      ]);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it(
+    "resets the capacity backoff climb when a non-capacity retryable fatal lands in between",
+    async ({ signal }) => {
+      const nonCapacityFatal: FatalErrorDetails = {
+        code: "EPIC_INIT_FAILED",
+        reason: "cloud unreachable while opening",
+        retryable: true,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      };
+      const delays = await measureCapacityFatalReopenDelays(
+        [CAPACITY_FATAL, CAPACITY_FATAL, nonCapacityFatal, CAPACITY_FATAL],
+        signal,
+        new Map(),
+      );
+
+      expect(delays).toEqual([
+        RECONNECT_INITIAL_BACKOFF_MS,
+        RECONNECT_INITIAL_BACKOFF_MS * 2,
+        RECONNECT_INITIAL_BACKOFF_MS,
+        RECONNECT_INITIAL_BACKOFF_MS,
+      ]);
     },
     TEST_BUDGET_MS,
   );
@@ -10896,6 +11574,7 @@ describe("RemoteSession host-dialer traffic accounting (protocol base class, tas
       showsNobodySignedIn: false,
       attachBaseUrl: "wss://relay.test/attach",
       hostStaticPublicKey: relay.hostStaticPublicKey,
+      hostStaticPqPublicKey: null,
       grantProvider: () =>
         Promise.resolve({
           kind: "ok" as const,
@@ -11901,6 +12580,31 @@ describe("RemoteSession profile refusal codes declaration", () => {
           lists
             ? expect.arrayContaining(code)
             : expect.not.arrayContaining(code),
+        );
+      } finally {
+        session.close();
+      }
+    },
+    TEST_BUDGET_MS,
+  );
+});
+
+describe("RemoteSession task unavailable capability declaration", () => {
+  it(
+    "omits the capability from OPEN when readsTaskUnavailable is absent",
+    async () => {
+      const relay = new FakeRelayHost();
+      const lease = new MutableBearerLease("valid-token", "user-1");
+      const session = new RemoteSession(
+        buildSessionOptions(relay, lease, null),
+      );
+      try {
+        session.start();
+        await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
+
+        expect(relay.openCapabilities).toHaveLength(1);
+        expect(relay.openCapabilities[0]).toEqual(
+          expect.not.arrayContaining([CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1]),
         );
       } finally {
         session.close();

@@ -4,7 +4,7 @@ import { hostRpcRegistry } from "@traycer/protocol/host";
 import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV17,
-  HostNotificationsCloudFeedRowV19,
+  HostNotificationsCloudFeedRowV110,
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -276,6 +276,55 @@ describe("cloud notification indicator derivation", () => {
     return Object.fromEntries(rows.map((entry) => [entry.entryId, entry]));
   }
 
+  it("lights the question glyph for an agent's question request and approval for its permission request", () => {
+    const opened = (
+      chatId: string,
+      requestKind: "input" | "permission",
+    ): HostNotificationsCloudFeedRowV110 => ({
+      entryId: `request-${chatId}`,
+      originHostId: "host-b",
+      coalesceKey: `request.opened:${chatId}`,
+      entry: {
+        id: `request-${chatId}`,
+        updatedAt: 1,
+        readAt: null,
+        kind: "request.opened",
+        sourceRef: null,
+        severity: "needs_action",
+        outcome: null,
+        resolvedAt: null,
+        epicId: "epic-1",
+        chatId,
+        payload: {
+          kind: "agent_request",
+          epicId: "epic-1",
+          chatId,
+          chatTitle: "Chat",
+          taskTitle: "Epic",
+          requestId: `request-${chatId}`,
+          requestKind,
+        },
+      },
+      presentation: { epicTitle: null, chatTitle: null },
+    });
+    const rows = [opened("chat-q", "input"), opened("chat-p", "permission")];
+
+    const result = selectCloudNotificationIndicators(
+      Object.fromEntries(rows.map((row) => [row.entryId, row])),
+      [],
+      ["chat-q", "chat-p"],
+    );
+
+    expect(result.chats["chat-q"]).toMatchObject({
+      pendingApproval: false,
+      pendingInterview: true,
+    });
+    expect(result.chats["chat-p"]).toMatchObject({
+      pendingApproval: true,
+      pendingInterview: false,
+    });
+  });
+
   it("keeps a feedback draft out of task and chat indicators", () => {
     const row: HostNotificationsCloudFeedRowV17 = {
       entryId: "draft-1",
@@ -391,7 +440,7 @@ describe("cloud notification indicator derivation", () => {
   });
 
   it("excludes unread collab.invited cloud rows from epic unread counts and approval glyphs", () => {
-    const inviteRow: HostNotificationsCloudFeedRowV19 = {
+    const inviteRow: HostNotificationsCloudFeedRowV110 = {
       entryId: "collab-invite-1",
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "collab:access:epic-1",
@@ -413,7 +462,7 @@ describe("cloud notification indicator derivation", () => {
       },
       presentation: { epicTitle: "Roadmap", chatTitle: null },
     };
-    const countedRow: HostNotificationsCloudFeedRowV19 = {
+    const countedRow: HostNotificationsCloudFeedRowV110 = {
       entryId: "browser-2",
       originHostId: "host-b",
       coalesceKey: "browser.human.needed:chat-2",

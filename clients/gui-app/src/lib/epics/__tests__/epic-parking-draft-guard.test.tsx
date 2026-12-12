@@ -65,6 +65,7 @@ vi.mock("@/lib/host/use-durable-stream-transport", async () => {
 
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useEffectiveHostId: () => hostState.id,
+  useDerivedEffectiveHostId: () => hostState.id,
 }));
 
 vi.mock("@/hooks/host/use-selection-authority-attached", () => ({

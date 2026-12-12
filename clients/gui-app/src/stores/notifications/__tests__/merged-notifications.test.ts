@@ -8,7 +8,7 @@ import type {
   HostNotificationEntry,
   HostNotificationEntryV23,
   HostNotificationsCloudFeedRow,
-  HostNotificationsCloudFeedRowV19,
+  HostNotificationsCloudFeedRowV110,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   type NotificationEntry,
@@ -552,6 +552,23 @@ describe("merged notifications feed", () => {
         blockId: "block-feedback",
       },
     };
+    const requestWaiting: HostNotificationFeedEntry = {
+      ...base,
+      id: "notification-request-waiting",
+      kind: "request.opened",
+      severity: "needs_action",
+      outcome: null,
+      resolvedAt: null,
+      payload: {
+        kind: "agent_request",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        chatTitle: "Deploy checkout fix",
+        taskTitle: "Checkout notifications",
+        requestId: "request-1",
+        requestKind: "input",
+      },
+    };
     // Same resolvableRequestStatus branch as interview - resolvedAt only.
     const approvalResolved: HostNotificationEntry = {
       ...base,
@@ -601,6 +618,11 @@ describe("merged notifications feed", () => {
         chatId: "chat-1",
         blockId: "block-feedback",
       },
+    });
+    expect(rowFromHostEntry(requestWaiting)).toMatchObject({
+      title: "Checkout notifications",
+      hostKind: "request.opened",
+      payload: { kind: "chat", epicId: "epic-1", chatId: "chat-1" },
     });
     expect(rowFromHostEntry(approvalResolved)).toMatchObject({
       title: "Checkout notifications",
@@ -1237,7 +1259,7 @@ describe("merged notifications feed", () => {
 
   describe("collaboration cloud rows", () => {
     it("projects collab.invited as a collaboration invitation excluded from unread and attention counts", () => {
-      const feedRow: HostNotificationsCloudFeedRowV19 = {
+      const feedRow: HostNotificationsCloudFeedRowV110 = {
         entryId: "collab-invite-1",
         originHostId: "00000000-0000-0000-0000-000000000000",
         coalesceKey: "collab:access:epic-1",
@@ -1273,7 +1295,7 @@ describe("merged notifications feed", () => {
     });
 
     it("projects collab.thread.created as a recent artifact collaboration row counted toward unread", () => {
-      const feedRow: HostNotificationsCloudFeedRowV19 = {
+      const feedRow: HostNotificationsCloudFeedRowV110 = {
         entryId: "collab-thread-1",
         originHostId: "00000000-0000-0000-0000-000000000000",
         coalesceKey: "collab:comment:threadCreated:thread-1",

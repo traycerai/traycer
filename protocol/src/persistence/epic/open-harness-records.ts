@@ -31,10 +31,12 @@
 import {
   chatEventSchema,
   chatEventSchemaPreProviderSelection,
+  chatEventSchemaPreRequest,
 } from "@traycer/protocol/persistence/epic/chat-events";
 import { chatSchema } from "@traycer/protocol/persistence/epic/chat";
 import {
   approvalBlockSchema,
+  approvalBlockSchemaPreRequest,
   artifactOperationBlockSchema,
   artifactOperationBlockSchemaPreHtml,
   autonomousResumeBlockSchema,
@@ -45,6 +47,7 @@ import {
   compactionBlockSchemaPreNotApplied,
   errorBlockSchema,
   fileChangeBlockSchema,
+  fileChangeBlockSchemaPreRequest,
   interviewBlockSchema,
   planBlockSchema,
   planSourceSchema,
@@ -58,6 +61,8 @@ import {
   toolCallBlockSchemaPreFeedbackOrigin,
   toolCallBlockSchemaPreRemoteShell,
   toolCallBlockSchemaPreQuotedPerson,
+  toolCallBlockSchemaPreRequest,
+  toolCallBlockSchemaPrePersonReaction,
   toolCallBlockSchemaPreSandboxSetupProposal,
   toolCallBlockSchemaPreSandbox,
   toolCallBlockSchemaPreArtifact,
@@ -166,10 +171,10 @@ export const openContentBlockSchemaPreHtml = lazySchema(() =>
     openTextBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreArtifact,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     openPlanBlockSchema,
     errorBlockSchema,
@@ -186,10 +191,10 @@ export const openContentBlockSchemaPreArtifact = lazySchema(() =>
     openTextBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreArtifact,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     openPlanBlockSchema,
     errorBlockSchema,
@@ -206,10 +211,10 @@ export const openContentBlockSchemaPreNotApplied = lazySchema(() =>
     openTextBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreBotSendReceipt,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     openPlanBlockSchema,
     errorBlockSchema,
@@ -227,10 +232,10 @@ export const openContentBlockSchemaPreFeedbackOrigin = lazySchema(() =>
     openTextBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreFeedbackOrigin,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     openPlanBlockSchema,
     errorBlockSchema,
@@ -250,11 +255,17 @@ const openBlockOptionsBeforeToolCall = [
   openTextBlockSchema,
   reasoningBlockSchema,
 ] as const;
-const openBlockOptionsAfterToolCall = [
+const openBlockOptionsBeforeApprovalPreRequest = [
+  fileChangeBlockSchemaPreRequest,
+  commandBlockSchema,
+  subAgentBlockSchema,
+] as const;
+const openBlockOptionsBeforeApproval = [
   fileChangeBlockSchema,
   commandBlockSchema,
   subAgentBlockSchema,
-  approvalBlockSchema,
+] as const;
+const openBlockOptionsAfterApproval = [
   todoBlockSchema,
   openPlanBlockSchema,
   errorBlockSchema,
@@ -268,35 +279,65 @@ const openContentBlockSchemaPreSandboxSetupProposal = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchemaPreSandboxSetupProposal,
-    ...openBlockOptionsAfterToolCall,
+    ...openBlockOptionsBeforeApprovalPreRequest,
+    approvalBlockSchemaPreRequest,
+    ...openBlockOptionsAfterApproval,
   ]),
 );
 const openContentBlockSchemaPreSandbox = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchemaPreSandbox,
-    ...openBlockOptionsAfterToolCall,
+    ...openBlockOptionsBeforeApprovalPreRequest,
+    approvalBlockSchemaPreRequest,
+    ...openBlockOptionsAfterApproval,
   ]),
 );
 const openContentBlockSchemaPreRemoteShell = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchemaPreRemoteShell,
-    ...openBlockOptionsAfterToolCall,
+    ...openBlockOptionsBeforeApprovalPreRequest,
+    approvalBlockSchemaPreRequest,
+    ...openBlockOptionsAfterApproval,
   ]),
 );
 const openContentBlockSchemaPreQuotedPerson = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchemaPreQuotedPerson,
-    ...openBlockOptionsAfterToolCall,
+    ...openBlockOptionsBeforeApprovalPreRequest,
+    approvalBlockSchemaPreRequest,
+    ...openBlockOptionsAfterApproval,
+  ]),
+);
+/** Open blocks `chat.subscribe@1.52` ships: no reaction stamp, no request stamp. */
+const openContentBlockSchemaPrePersonReaction = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openBlockOptionsBeforeToolCall,
+    toolCallBlockSchemaPrePersonReaction,
+    ...openBlockOptionsBeforeApprovalPreRequest,
+    approvalBlockSchemaPreRequest,
+    ...openBlockOptionsAfterApproval,
+  ]),
+);
+/** Open blocks `chat.subscribe@1.53` ships: the reaction stamp, no request stamp. */
+const openContentBlockSchemaPreRequest = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openBlockOptionsBeforeToolCall,
+    toolCallBlockSchemaPreRequest,
+    ...openBlockOptionsBeforeApprovalPreRequest,
+    approvalBlockSchemaPreRequest,
+    ...openBlockOptionsAfterApproval,
   ]),
 );
 export const openContentBlockSchema = lazySchema(() =>
   z.discriminatedUnion("type", [
     ...openBlockOptionsBeforeToolCall,
     toolCallBlockSchema,
-    ...openBlockOptionsAfterToolCall,
+    ...openBlockOptionsBeforeApproval,
+    approvalBlockSchema,
+    ...openBlockOptionsAfterApproval,
   ]),
 );
 export type OpenContentBlock = z.infer<typeof openContentBlockSchema>;
@@ -311,10 +352,10 @@ const openContentBlockSchemaPreConversationImages = lazySchema(() =>
     openTextBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreFeedbackOrigin,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     openPlanBlockSchema,
     errorBlockSchema,
@@ -335,10 +376,10 @@ export const openContentBlockSchemaPreConversationMessage = lazySchema(() =>
     openTextBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreFeedbackOrigin,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     openPlanBlockSchema,
     errorBlockSchema,
@@ -356,10 +397,10 @@ export const openContentBlockSchemaPreFeedbackDraft = lazySchema(() =>
     openTextBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreFeedbackDraft,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     openPlanBlockSchema,
     errorBlockSchema,
@@ -382,10 +423,10 @@ export const openContentBlockSchemaPreDelivery = lazySchema(() =>
     openTextBlockSchema,
     reasoningBlockSchema,
     toolCallBlockSchemaPreDelivery,
-    fileChangeBlockSchema,
+    fileChangeBlockSchemaPreRequest,
     commandBlockSchema,
     subAgentBlockSchema,
-    approvalBlockSchema,
+    approvalBlockSchemaPreRequest,
     todoBlockSchema,
     openPlanBlockSchema,
     errorBlockSchema,
@@ -585,6 +626,24 @@ export const openMessageSchemaPreQuotedPerson = lazySchema(() =>
     }),
   ]),
 );
+/** The open rows `chat.subscribe@1.52` ships: the quoted person message, and no reaction stamp. */
+export const openMessageSchemaPrePersonReaction = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPrePersonReaction),
+    }),
+  ]),
+);
+/** The open rows `chat.subscribe@1.53` ships: the reaction stamp, and no request stamp. */
+export const openMessageSchemaPreRequest = lazySchema(() =>
+  z.discriminatedUnion("role", [
+    openUserMessageSchema,
+    openAssistantMessageSchema.extend({
+      blocks: z.array(openContentBlockSchemaPreRequest),
+    }),
+  ]),
+);
 export const openMessageSchema = lazySchema(() =>
   z.discriminatedUnion("role", [
     openUserMessageSchema,
@@ -669,6 +728,12 @@ export const openMessageSchemaPreDelivery = lazySchema(() =>
 
 export const openChatEventSchema = lazySchema(() =>
   chatEventSchema.extend({
+    actor: openUserMessageSenderSchema.nullable(),
+  }),
+);
+/** The wire event `chat.subscribe@1.44` through `@1.52` ship: no `request.*` types. */
+export const openChatEventSchemaPreRequest = lazySchema(() =>
+  chatEventSchemaPreRequest.extend({
     actor: openUserMessageSenderSchema.nullable(),
   }),
 );

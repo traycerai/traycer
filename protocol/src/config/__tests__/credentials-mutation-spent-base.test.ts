@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
@@ -12,9 +13,15 @@ import { isCredentialsReserveComplete } from "../credentials-reserve";
 import {
   awaitCredentialReserve,
   awaitCredentialsLockRelease,
+  awaitReserveLockUnlinkRefusal,
   gateCredentialsReserveFill,
-} from "./credentials-retirement-fs.fixture";
-import { queryPidStartFingerprint } from "../credentials-lock";
+  resetReserveLockUnlinkRefusal,
+  reserveFault,
+} from "./credentials-reserve.fixture";
+import {
+  queryPidStartFingerprint,
+  withCredentialsLock,
+} from "../credentials-lock";
 import {
   createCredentialsMutationStore,
   CredentialsStoreUnavailableError,
@@ -27,6 +34,7 @@ import {
   canForceCommitFailure,
   credentialsMutationFixture,
   CREDS,
+  PRODUCTION_LOCK_WAIT_MS,
   refreshStub,
   rotateOk,
   singleUseRefreshServer,
@@ -46,7 +54,7 @@ describe("credentials mutation store", () => {
   const stores: CredentialsMutationStore[] = [];
 
   function makeStore(refresh: RefreshFn): ObservableCredentialsMutationStore {
-    return fixture.makeStore(refresh, 500, 15);
+    return fixture.makeStore(refresh, PRODUCTION_LOCK_WAIT_MS, 15);
   }
 
   beforeEach(() => {
@@ -260,7 +268,7 @@ describe("credentials mutation store", () => {
         const firstStore = createCredentialsMutationStore({
           paths: { credentialsPath, metaPath, lockPath },
           onDiskPressure: null,
-          lockWaitMs: 500,
+          lockWaitMs: PRODUCTION_LOCK_WAIT_MS,
           lockPollIntervalMs: 25,
           continuationRetryMs: 60_000,
           refresh: async (args) => {
@@ -685,15 +693,15 @@ describe("credentials mutation store", () => {
           return rotateOk(token);
         });
         // Park the automatic retry. `driveContinuation()` takes the same lock B's
-        // observe needs; under parallel load that hold outlives B's 500ms
-        // wait and the pin reads `lock-busy` instead of the marker gate.
+        // observe needs; under parallel load that hold can outlive B's wait
+        // and the pin reads `lock-busy` instead of the marker gate.
         // `continuationRetryMs` is the injected test hook; we drive the
         // parked continuation explicitly after the sibling observe.
         const storeA = createCredentialsMutationStore({
           paths: { credentialsPath, metaPath, lockPath },
           onDiskPressure: null,
           refresh: stubA.fn,
-          lockWaitMs: 500,
+          lockWaitMs: PRODUCTION_LOCK_WAIT_MS,
           lockPollIntervalMs: 25,
           continuationRetryMs: 60_000,
         });
@@ -756,5 +764,55 @@ describe("credentials mutation store", () => {
         expect(adopted.credentials?.token).toBe(`${CREDS.token}::r`);
       },
     );
+  });
+
+  it("sees a reserve completed after the last lock release", async () => {
+    // Another process can finish the fill after the final lock release, with no lock taken.
+    await awaitCredentialReserve(fixture, async () => {
+      const released = await withCredentialsLock(
+        {
+          lockPath: fixture.lockPath,
+          reason: "released writer",
+          waitMs: PRODUCTION_LOCK_WAIT_MS,
+          pollIntervalMs: 10,
+          signal: null,
+        },
+        async () => {},
+      );
+      expect(released.acquired).toBe(true);
+      for (let index = 0; index < 16; index += 1) {
+        writeFileSync(
+          `${fixture.credentialsPath}.reserve.${index}`,
+          Buffer.alloc(64 * 1024),
+        );
+      }
+    });
+
+    expect(await isCredentialsReserveComplete(fixture.credentialsPath)).toBe(
+      true,
+    );
+    expect(existsSync(fixture.lockPath)).toBe(false);
+  });
+
+  it("sees a reserve completed by a fill whose lock release is refused", async () => {
+    // A fill that cannot unlink its lock leaves the lock file behind but the reserve is whole.
+    reserveFault.lockUnlinkRefusals = 3;
+    try {
+      makeStore(async () => ({ kind: "network-error" }));
+      await awaitCredentialReserve(fixture, async () => {});
+      await awaitReserveLockUnlinkRefusal();
+
+      expect(reserveFault.lockUnlinkRefusals).toBe(0);
+      expect(existsSync(fixture.lockPath)).toBe(true);
+      expect(JSON.parse(readFileSync(fixture.lockPath, "utf8")).reason).toBe(
+        "credentials-reserve",
+      );
+      expect(await isCredentialsReserveComplete(fixture.credentialsPath)).toBe(
+        true,
+      );
+    } finally {
+      resetReserveLockUnlinkRefusal();
+      rmSync(fixture.lockPath, { force: true });
+    }
   });
 });

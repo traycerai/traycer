@@ -165,3 +165,56 @@ describe("<SteerSettingsConflictDialog /> keyboard navigation", () => {
     expect(onRestart).not.toHaveBeenCalled();
   });
 });
+
+describe("<SteerSettingsConflictDialog /> for a person's own send", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("says the message runs next, under the new settings, and confirms with Send", () => {
+    render(
+      <SteerSettingsConflictDialog
+        open
+        onOpenChange={onOpenChange}
+        onRestart={onRestart}
+        reasons={["settings"]}
+        changed={["model", "reasoning effort"]}
+        runsNext
+      />,
+    );
+
+    expect(screen.getByText("Send this after the current turn?")).toBeDefined();
+    expect(screen.getByRole("dialog").textContent).toContain(
+      "The current turn is running with different model, reasoning effort, so this message can't join it. It will run next, under the new settings.",
+    );
+    expect(screen.getByRole("dialog").textContent).not.toContain(
+      "End the current turn",
+    );
+    expect(
+      screen.getByTestId("steer-settings-conflict-confirm").textContent,
+    ).toMatch(/^Send/);
+    expect(
+      screen.getByTestId("steer-settings-conflict-confirm").textContent,
+    ).not.toContain("End turn");
+  });
+
+  it("keeps the end-the-turn wording when the send is not the person's own", () => {
+    render(
+      <SteerSettingsConflictDialog
+        open
+        onOpenChange={onOpenChange}
+        onRestart={onRestart}
+        reasons={["settings"]}
+        changed={["model"]}
+        runsNext={false}
+      />,
+    );
+
+    expect(
+      screen.getByText("End the current turn to send with new settings?"),
+    ).toBeDefined();
+    expect(
+      screen.getByTestId("steer-settings-conflict-confirm").textContent,
+    ).toContain("End turn");
+  });
+});

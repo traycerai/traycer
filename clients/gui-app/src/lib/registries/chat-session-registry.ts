@@ -407,6 +407,22 @@ export function useChatSessionHandle(
   return useChatTileSessionBinding(chatId, hostId, acquisition)?.handle ?? null;
 }
 
+/** The selected prewarm can acquire the shared lease before the task opens. */
+export function useChatPrewarmSessionHandle(
+  epicId: string,
+  chatId: string,
+  hostId: string,
+  enabled: boolean,
+): void {
+  useChatSessionHandleInContainer({
+    epicId,
+    chatId,
+    hostId,
+    enabled,
+    fatalCloseNotification: "raise",
+  });
+}
+
 /** The binding selected by this mount, even if another mount probes the same tile. */
 export function useChatTileSessionBinding(
   chatId: string,
@@ -1093,6 +1109,8 @@ function useChatSessionBinding(
           result.client.autoPermissionModeProtocolSupported(),
         ultracodeProtocolSupported: () =>
           result.client.ultracodeProtocolSupported(),
+        requestsProtocolSupported: () =>
+          result.client.requestsProtocolSupported(),
         queuePauseReasonProtocolSupported: () =>
           result.client.queuePauseReasonProtocolSupported(),
         managedCommandsOpenOnlyProtocolSupported: () =>

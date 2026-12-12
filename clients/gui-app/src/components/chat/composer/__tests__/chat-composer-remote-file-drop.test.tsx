@@ -51,6 +51,7 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
+import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import {
   readFileAttachmentUploadStatus,
   type FileAttachmentUploadClient,
@@ -67,12 +68,16 @@ import {
   containsFileAttachments,
   containsPendingFileAttachment,
 } from "@/lib/composer/file-attachments";
+import { buildComposerClipboardHtml } from "@/lib/composer/composer-clipboard";
+import { imageHashKeys } from "@/lib/composer/landing-image-store";
+import { resetLandingImageBudgetReservationsForTesting } from "@/lib/composer/landing-image-budget";
 import {
   createRealSignInBinding,
   type RealSignInBinding,
 } from "@/hooks/environment/__tests__/real-sign-in-binding";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { typeInto } from "./composer-editor-dom-support";
 
 const answers = vi.hoisted(() => ({
   harnesses: [] as ReadonlyArray<GuiHarnessOption>,
@@ -89,7 +94,13 @@ const answers = vi.hoisted(() => ({
   document: null as JsonContent | null,
   /** The mounted editor's handle, held by the forwarding wrapper below. */
   editorHandle: null as ComposerPromptEditorHandle | null,
+  /** The pending restore's confirmation endpoint, installed by ChatComposer. */
+  confirmRestoredDraft: null as (() => void) | null,
+  restoredDraft: undefined as RestoredChatDraft | undefined,
+  attachFiles: null as ((files: ReadonlyArray<File>) => void) | null,
 }));
+
+const imageIngestToggle = vi.hoisted(() => ({ useReal: false }));
 
 const host = vi.hoisted(() => ({
   requestWithOptions: vi.fn<FileAttachmentUploadClient["requestWithOptions"]>(),
@@ -261,6 +272,7 @@ vi.mock("@/components/chat/composer/use-chat-composer-draft", () => ({
     const [draftContent, setDraftContent] =
       useState<JsonContent>(EMPTY_DOCUMENT);
     return {
+      heardClear: 0,
       initialContent: EMPTY_DOCUMENT,
       initialSelection: null,
       draftContent,
@@ -313,18 +325,45 @@ vi.mock("@/hooks/composer/use-composer-dictation", () => ({
     dictationPreparing: false,
   }),
 }));
-vi.mock("@/hooks/composer/use-composer-pending-image-ingest", () => ({
-  useComposerPendingImageIngest: () => ({
-    ingestPastedComposerImages: () => undefined,
-    reingestPendingImages: () => undefined,
-    noteContentImages: () => undefined,
-  }),
-}));
+vi.mock(
+  "@/hooks/composer/use-composer-pending-image-ingest",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/hooks/composer/use-composer-pending-image-ingest")
+      >();
+    return {
+      ...actual,
+      useComposerPendingImageIngest: (
+        args: Parameters<typeof actual.useComposerPendingImageIngest>[0],
+      ) =>
+        imageIngestToggle.useReal
+          ? actual.useComposerPendingImageIngest(args)
+          : {
+              ingestPastedComposerImages: () => undefined,
+              reingestPendingImages: () => undefined,
+              noteContentImages: () => undefined,
+            },
+    };
+  },
+);
 vi.mock(
   "@/components/chat/composer/use-composer-reingest-on-replacement",
-  () => ({
-    useComposerReingestOnReplacement: () => undefined,
-  }),
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/chat/composer/use-composer-reingest-on-replacement")
+      >();
+    return {
+      ...actual,
+      useComposerReingestOnReplacement: (
+        args: Parameters<typeof actual.useComposerReingestOnReplacement>[0],
+      ) =>
+        imageIngestToggle.useReal
+          ? actual.useComposerReingestOnReplacement(args)
+          : undefined,
+    };
+  },
 );
 vi.mock(
   "@/components/chat/composer/use-profile-rate-limit-switch-prompt",
@@ -391,12 +430,18 @@ vi.mock(
   }),
 );
 vi.mock("@/components/chat/composer/chat-composer-toolbar-slot", () => ({
-  ChatComposerToolbarSlot: (props: { readonly attachmentPending: boolean }) => (
-    <span
-      data-testid="composer-attachment-pending"
-      data-busy={String(props.attachmentPending)}
-    />
-  ),
+  ChatComposerToolbarSlot: (props: {
+    readonly attachmentPending: boolean;
+    readonly onAttachFiles: (files: ReadonlyArray<File>) => void;
+  }) => {
+    answers.attachFiles = props.onAttachFiles;
+    return (
+      <span
+        data-testid="composer-attachment-pending"
+        data-busy={String(props.attachmentPending)}
+      />
+    );
+  },
 }));
 vi.mock("@/components/chat/segments/steer-settings-conflict-dialog", () => ({
   SteerSettingsConflictDialog: () => null,
@@ -433,9 +478,14 @@ const SETTINGS: ChatRunSettings = {
 
 let queryClient = new QueryClient();
 let signIn: RealSignInBinding | null = null;
+let imagePartitionSequence = 0;
 
 beforeEach(() => {
   installFreshIndexedDb();
+  imagePartitionSequence += 1;
+  vi.stubGlobal("runnerHost", {
+    windows: { windowId: `remote-file-drop-test-${imagePartitionSequence}` },
+  });
   queryClient = new QueryClient();
   answers.harnesses = [harnessRow("traycer", {})];
   answers.providers = [providerRow("traycer", null)];
@@ -444,6 +494,11 @@ beforeEach(() => {
   answers.localHostId = null;
   answers.document = null;
   answers.editorHandle = null;
+  answers.confirmRestoredDraft = null;
+  answers.restoredDraft = undefined;
+  answers.attachFiles = null;
+  imageIngestToggle.useReal = false;
+  resetLandingImageBudgetReservationsForTesting();
   host.requestWithOptions.mockReset();
   host.requestWithOptions.mockResolvedValue({ ok: true });
   answers.client = {
@@ -471,10 +526,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function composerElement(restingSandbox: RestingChatSandbox | null) {
+function composerElement(
+  restingSandbox: RestingChatSandbox | null,
+  options: {
+    readonly taskId?: string;
+    readonly restoredDraft?: RestoredChatDraft;
+  },
+) {
+  const taskId = options.taskId ?? "chat-remote-drop";
+  const draft = Object.hasOwn(options, "restoredDraft")
+    ? options.restoredDraft
+    : answers.restoredDraft;
   return (
     <ChatComposer
-      taskId="chat-remote-drop"
+      taskId={taskId}
       isActive
       sendDisabled={false}
       sendDisabledHint={null}
@@ -506,6 +571,7 @@ function composerElement(restingSandbox: RestingChatSandbox | null) {
       topSpacing="normal"
       topSlot={null}
       restingSandbox={restingSandbox}
+      restoredDraft={draft}
     />
   );
 }
@@ -515,12 +581,97 @@ async function mountComposer(
 ): Promise<HTMLElement> {
   render(
     <QueryClientProvider client={queryClient}>
-      {composerElement(restingSandbox)}
+      {composerElement(restingSandbox, {})}
     </QueryClientProvider>,
   );
   const editor = await screen.findByTestId("composer-editor");
   await waitFor(() => expect(answers.editorHandle?.isReady()).toBe(true));
   return editor;
+}
+
+async function mountPendingComposer(): Promise<{
+  readonly editor: HTMLElement;
+  readonly confirmAndResume: () => void;
+  readonly close: () => void;
+  readonly addOrdinarySibling: () => void;
+}> {
+  answers.restoredDraft = {
+    mayEdit: () => true,
+    onConfirmation: (confirm) => {
+      answers.confirmRestoredDraft = confirm;
+      return () => {
+        answers.confirmRestoredDraft = null;
+      };
+    },
+  };
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      {composerElement(null, {})}
+    </QueryClientProvider>,
+  );
+  const editor = await screen.findByTestId("composer-editor");
+  await waitFor(() => expect(answers.editorHandle?.isReady()).toBe(true));
+  return {
+    editor,
+    confirmAndResume: () => {
+      act(() => answers.confirmRestoredDraft?.());
+      // The owner consumes the one-shot binding once the live chat is exact.
+      answers.restoredDraft = undefined;
+      view.rerender(
+        <QueryClientProvider client={queryClient}>
+          {composerElement(null, {})}
+        </QueryClientProvider>,
+      );
+    },
+    close: view.unmount,
+    addOrdinarySibling: () => {
+      view.rerender(
+        <QueryClientProvider client={queryClient}>
+          <>
+            {composerElement(null, {})}
+            {composerElement(null, {
+              taskId: "sentinel-chat",
+              restoredDraft: undefined,
+            })}
+          </>
+        </QueryClientProvider>,
+      );
+    },
+  };
+}
+
+function pasteRichImage(
+  editor: HTMLElement,
+  args: {
+    readonly id: string;
+    readonly fileName: string;
+    readonly bytes: string;
+  },
+): void {
+  const imageContent: JsonContent = {
+    type: "doc",
+    content: [
+      {
+        type: "imageAttachment",
+        attrs: {
+          id: args.id,
+          fileName: args.fileName,
+          b64content: btoa(args.bytes),
+          mimeType: "image/png",
+          size: args.bytes.length,
+        },
+      },
+    ],
+  };
+  const html = buildComposerClipboardHtml(imageContent, "");
+  fireEvent.paste(editor, {
+    clipboardData: {
+      files: [],
+      items: [],
+      types: ["text/html"],
+      getData: (type: string) => (type === "text/html" ? html : ""),
+    },
+  });
 }
 
 /** A pane that is one drop zone for the composer inside it, with a transcript beside it. */
@@ -545,6 +696,12 @@ function pasteReport(editor: HTMLElement): void {
   fireEvent.paste(editor, {
     clipboardData: fileTransfer([pdfFile("report.pdf")]),
   });
+}
+
+function fileNameFromRequest(request: unknown): string | null {
+  if (typeof request !== "object" || request === null) return null;
+  if (!("fileName" in request)) return null;
+  return typeof request.fileName === "string" ? request.fileName : null;
 }
 
 /**
@@ -595,6 +752,235 @@ async function expectUploaded(): Promise<void> {
 }
 
 describe("a file dropped or pasted into a regular chat's composer", () => {
+  it.each(["drop", "paste", "picker"] as const)(
+    "keeps a restored %s file visible without uploading before confirmation",
+    async (gesture) => {
+      answers.localHostId = "host-elsewhere";
+      const { editor, confirmAndResume, addOrdinarySibling } =
+        await mountPendingComposer();
+      const releasePendingPut = Promise.withResolvers<void>();
+      let confirmed = false;
+      let sentinelAttached = false;
+      const sentFileNames: string[] = [];
+      host.requestWithOptions.mockImplementation(async (method, request) => {
+        if (method === "drafts.putBlob") {
+          const fileName = fileNameFromRequest(request);
+          if (fileName !== null) sentFileNames.push(fileName);
+          if (fileName === "report.pdf") {
+            await releasePendingPut.promise;
+          }
+        }
+        return { ok: true };
+      });
+      if (gesture === "drop") dropReport(editor);
+      else if (gesture === "paste") pasteReport(editor);
+      else answers.attachFiles?.([pdfFile("report.pdf")]);
+
+      // Hashing and inserting the pending chip are local. No attachment bytes
+      // leave the window until this exact restored chat is confirmed.
+      await waitFor(() =>
+        expect(
+          screen.getByLabelText("Attached file report.pdf"),
+        ).not.toBeNull(),
+      );
+      expect(answers.confirmRestoredDraft).toEqual(expect.any(Function));
+
+      try {
+        addOrdinarySibling();
+        answers.attachFiles?.([pdfFile("sentinel.pdf")]);
+        sentinelAttached = true;
+        await waitFor(() => {
+          expect(sentFileNames).toEqual(["sentinel.pdf"]);
+        });
+
+        // Confirmation admits the held upload after the ordinary file has
+        // already completed its turn through the shared upload queue.
+        confirmAndResume();
+        confirmed = true;
+        releasePendingPut.resolve();
+        await waitFor(() => {
+          expect(sentFileNames).toEqual(["sentinel.pdf", "report.pdf"]);
+        });
+        expect(host.requestWithOptions).toHaveBeenCalledTimes(2);
+      } finally {
+        if (!confirmed) confirmAndResume();
+        releasePendingPut.resolve();
+        if (sentinelAttached) {
+          await waitFor(() =>
+            expect(host.requestWithOptions).toHaveBeenCalledTimes(2),
+          );
+        }
+      }
+    },
+  );
+
+  it("keeps typing responsive during a large pending file and uploads the same editor after confirmation", async () => {
+    answers.localHostId = "host-elsewhere";
+    const { editor, confirmAndResume, addOrdinarySibling } =
+      await mountPendingComposer();
+    const releasePendingPut = Promise.withResolvers<void>();
+    let confirmed = false;
+    let sentinelAttached = false;
+    const sentFileNames: string[] = [];
+    host.requestWithOptions.mockImplementation(async (method, request) => {
+      if (method === "drafts.putBlob") {
+        const fileName = fileNameFromRequest(request);
+        if (fileName !== null) sentFileNames.push(fileName);
+        if (fileName === "large-report.pdf") {
+          await releasePendingPut.promise;
+        }
+      }
+      return { ok: true };
+    });
+    const largeFile = new File(
+      [new Uint8Array(2 * 1024 * 1024)],
+      "large-report.pdf",
+      { type: "application/pdf" },
+    );
+    answers.attachFiles?.([largeFile]);
+    await screen.findByLabelText("Attached file large-report.pdf");
+
+    typeInto(editor, "typed while the file is pending");
+    expect(JSON.stringify(answers.editorHandle?.getJSON())).toContain(
+      "typed while the file is pending",
+    );
+
+    try {
+      addOrdinarySibling();
+      await waitFor(() =>
+        expect(screen.getAllByTestId("composer-editor")).toHaveLength(2),
+      );
+      answers.attachFiles?.([pdfFile("sentinel.pdf")]);
+      sentinelAttached = true;
+      await waitFor(() => {
+        expect(sentFileNames).toEqual(["sentinel.pdf"]);
+      });
+
+      confirmAndResume();
+      confirmed = true;
+      releasePendingPut.resolve();
+      await waitFor(() => {
+        expect(sentFileNames).toEqual(["sentinel.pdf", "large-report.pdf"]);
+      });
+      expect(JSON.stringify(answers.editorHandle?.getJSON())).toContain(
+        "typed while the file is pending",
+      );
+    } finally {
+      if (!confirmed) confirmAndResume();
+      releasePendingPut.resolve();
+      if (sentinelAttached) {
+        await waitFor(() =>
+          expect(host.requestWithOptions).toHaveBeenCalledTimes(2),
+        );
+      }
+    }
+  });
+
+  it("drops pending file bytes without uploading when the restored tab closes", async () => {
+    answers.localHostId = "host-elsewhere";
+    const { editor, close } = await mountPendingComposer();
+    dropReport(editor);
+    await screen.findByLabelText("Attached file report.pdf");
+    expect(host.requestWithOptions).not.toHaveBeenCalled();
+
+    close();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(host.requestWithOptions).not.toHaveBeenCalled();
+  });
+
+  it("does not persist a pasted image before confirmation, and routes it once after", async () => {
+    imageIngestToggle.useReal = true;
+    const { editor, confirmAndResume } = await mountPendingComposer();
+    pasteRichImage(editor, {
+      id: "clipboard-image",
+      fileName: "clipboard.png",
+      bytes: "pending-image-bytes",
+    });
+
+    await waitFor(() =>
+      expect(
+        nodesOfType(answers.editorHandle?.getJSON() ?? null, "imageAttachment"),
+      ).toHaveLength(1),
+    );
+    // The inline representation remains usable in the editor while pending.
+    // The durable image store and the host draft-blob route are both untouched.
+    expect(
+      nodesOfType(answers.editorHandle?.getJSON() ?? null, "imageAttachment")[0]
+        ?.attrs,
+    ).toMatchObject({ b64content: btoa("pending-image-bytes") });
+    // Let the background image path drain. If it started before confirmation,
+    // a byte write would now be observable even though the node still renders.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await imageHashKeys()).toEqual([]);
+    expect(host.requestWithOptions).not.toHaveBeenCalled();
+
+    confirmAndResume();
+    await waitFor(async () => {
+      expect(await imageHashKeys()).toHaveLength(1);
+    });
+    expect(host.requestWithOptions).not.toHaveBeenCalled();
+    const confirmedImage = nodesOfType(
+      answers.editorHandle?.getJSON() ?? null,
+      "imageAttachment",
+    )[0];
+    expect(typeof confirmedImage.attrs?.hash).toBe("string");
+  });
+
+  it("keeps a binary image paste in memory until the restored chat is confirmed", async () => {
+    imageIngestToggle.useReal = true;
+    const { editor, confirmAndResume } = await mountPendingComposer();
+    const imageBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const imageFile = new File([imageBytes], "binary-paste.png", {
+      type: "image/png",
+    });
+    fireEvent.paste(editor, { clipboardData: fileTransfer([imageFile]) });
+
+    await waitFor(() =>
+      expect(
+        nodesOfType(answers.editorHandle?.getJSON() ?? null, "imageAttachment"),
+      ).toHaveLength(1),
+    );
+    expect(
+      nodesOfType(answers.editorHandle?.getJSON() ?? null, "imageAttachment")[0]
+        ?.attrs,
+    ).toMatchObject({ b64content: btoa(String.fromCharCode(...imageBytes)) });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await imageHashKeys()).toEqual([]);
+    expect(host.requestWithOptions).not.toHaveBeenCalled();
+
+    confirmAndResume();
+    await waitFor(async () => expect(await imageHashKeys()).toHaveLength(1));
+    expect(host.requestWithOptions).not.toHaveBeenCalled();
+    const confirmedImage = nodesOfType(
+      answers.editorHandle?.getJSON() ?? null,
+      "imageAttachment",
+    )[0];
+    expect(typeof confirmedImage.attrs?.hash).toBe("string");
+  });
+
+  it("keeps a pasted image only in the editor's memory when the tab closes before confirmation", async () => {
+    imageIngestToggle.useReal = true;
+    const { editor, close } = await mountPendingComposer();
+    pasteRichImage(editor, {
+      id: "closing-clipboard-image",
+      fileName: "closing.png",
+      bytes: "closing-image-bytes",
+    });
+    await waitFor(() =>
+      expect(
+        nodesOfType(answers.editorHandle?.getJSON() ?? null, "imageAttachment"),
+      ).toHaveLength(1),
+    );
+    expect(
+      nodesOfType(answers.editorHandle?.getJSON() ?? null, "imageAttachment")[0]
+        ?.attrs,
+    ).toMatchObject({ b64content: btoa("closing-image-bytes") });
+    close();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(await imageHashKeys()).toEqual([]);
+    expect(host.requestWithOptions).not.toHaveBeenCalled();
+  });
+
   it.each(["file", "native"] as const)(
     "inserts a resolved %s path while the original sign-in remains current",
     async (kind) => {
@@ -605,7 +991,7 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
       render(
         <HostRuntimeContext.Provider value={realSignIn.binding}>
           <QueryClientProvider client={queryClient}>
-            {composerElement(null)}
+            {composerElement(null, {})}
           </QueryClientProvider>
         </HostRuntimeContext.Provider>,
       );
@@ -636,7 +1022,7 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
       render(
         <HostRuntimeContext.Provider value={realSignIn.binding}>
           <QueryClientProvider client={queryClient}>
-            {composerElement(null)}
+            {composerElement(null, {})}
           </QueryClientProvider>
         </HostRuntimeContext.Provider>,
       );
@@ -694,7 +1080,7 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
     render(
       <HostRuntimeContext.Provider value={realSignIn.binding}>
         <QueryClientProvider client={queryClient}>
-          {composerElement(null)}
+          {composerElement(null, {})}
         </QueryClientProvider>
       </HostRuntimeContext.Provider>,
     );
@@ -825,7 +1211,7 @@ describe("a file dropped or pasted into a regular chat's composer", () => {
     answers.localHostId = "host-elsewhere";
     render(
       <QueryClientProvider client={queryClient}>
-        <DropPane>{composerElement(null)}</DropPane>
+        <DropPane>{composerElement(null, {})}</DropPane>
       </QueryClientProvider>,
     );
     await screen.findByTestId("composer-editor");

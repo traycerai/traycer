@@ -13,6 +13,7 @@ import { openLaneRig } from "@/stores/epics/open-epic/test-support/lane-arm-rig"
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import "@/lib/theme-applier";
 import "@/index.css";
+import "@/components/layout/shell/mobile-shell-touch-targets.css";
 
 /**
  * THE ROW AT THE TOP OF A TASK that says why some of its chats are read-only,

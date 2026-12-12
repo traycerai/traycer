@@ -1,15 +1,27 @@
 import {
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronUp,
   Copy,
   ImagePlus,
+  Info,
   MoreHorizontal,
   Pencil,
   SendHorizontal,
   Trash2,
   X,
 } from "lucide-react";
+import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
+import { useSampledNow } from "@/lib/relative-time";
+import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
+import {
+  COURIER_PERSON_REPLY_AUTHOR,
+  courierReplyQuoteOf,
+  replyQuoteTargetOf,
+  type CourierReplyQuote,
+} from "@/components/courier/courier-reply-quote";
+import { useChatQuoteJump } from "@/components/chat/chat-quote-jump";
 import {
   use,
   useCallback,
@@ -69,7 +81,7 @@ import {
   CourierBubbleActions,
   CourierBubbleLine,
   CourierBubbleMore,
-  type CourierBubbleMoreContent,
+  type CourierBubbleMoreEntry,
 } from "@/components/courier/courier-bubble-actions";
 import type { CourierBubbleTime } from "@/components/courier/courier-thread-marks";
 import {
@@ -133,6 +145,17 @@ import {
   ReplyExpectedNote,
 } from "./segments/reply-expected";
 import { SegmentCard } from "./segments/segment-card";
+import { InterviewMarkdown } from "./segments/interview-visuals";
+import { OutcomeLine } from "./segments/request-shell";
+import { outcomeLook } from "./segments/request-look";
+import {
+  requestIdOfAnswerMessage,
+  useRecordedRequest,
+  type RecordedRequest,
+} from "./segments/use-request-session";
+import { requestDayWord } from "./segments/request-answer-links";
+import { settledAnswerLines } from "./segments/request-question-values";
+import { useRequestJump } from "./use-open-chat-requests";
 import { useTombstonedProfileLabel } from "./use-tombstoned-profile-label";
 import { AccentDot } from "@/components/providers/accent-dot";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
@@ -248,6 +271,18 @@ export function UserMessageBody({
     );
   }
 
+  if (message.agentSenderInfo?.agentId === TRAYCER_SYSTEM_SENDER_AGENT_ID) {
+    const answeredRequestId = requestIdOfAnswerMessage(message.id);
+    return answeredRequestId === null ? (
+      <TraycerNoticeLine
+        messageText={message.content}
+        sentAt={message.sentAt ?? message.createdAt}
+      />
+    ) : (
+      <RequestAnswerBubble requestId={answeredRequestId} />
+    );
+  }
+
   if (message.agentSenderInfo !== null) {
     return (
       <>
@@ -269,6 +304,154 @@ export function UserMessageBody({
   }
 
   return <UserMessageDisplayView message={message} actions={actions} />;
+}
+
+/**
+ * The message Traycer sent the agent with a person's answer to one of its
+ * requests, drawn as the person's own message: a link up to the request, then
+ * the answer in the person's words, never the words written for the agent.
+ * Until the asking block is loaded it names only that it answers an earlier
+ * request.
+ */
+function RequestAnswerBubble(props: { readonly requestId: string }): ReactNode {
+  const recorded = useRecordedRequest(props.requestId);
+  const courierSkin = useCourierSkin();
+  const jump = useRequestJump();
+  const now = useSampledNow();
+  return (
+    <div
+      className="flex w-full min-w-0 flex-col items-end"
+      data-user-message-display=""
+      data-request-answer=""
+    >
+      <div className={userBubbleFrameClass(courierSkin, false)}>
+        <UserMessageBubble>
+          {recorded === null ? (
+            <p className="m-0 text-ui-xs text-muted-foreground">
+              Your answer to an earlier request
+            </p>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => jump(recorded.blockId)}
+                className="mb-1.5 flex w-full items-center gap-1.5 rounded-sm border-b border-foreground/15 pb-1.5 text-left text-ui-xs text-muted-foreground outline-none pointer-fine:hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/40"
+              >
+                <ArrowUp className="size-3 shrink-0" aria-hidden />
+                {`${ANSWER_KIND_LABEL[recorded.kind]} from ${requestDayWord(recorded.askedAt, now)}`}
+              </button>
+              <RequestAnswerWords recorded={recorded} />
+            </>
+          )}
+        </UserMessageBubble>
+      </div>
+    </div>
+  );
+}
+
+const ANSWER_KIND_LABEL: Record<RecordedRequest["kind"], string> = {
+  question: "Question",
+  permission: "Permission",
+  secret: "Secret",
+};
+
+/** A name or command inside the person's answer, set apart in mono. */
+function AnswerChip(props: { readonly children: string }): ReactNode {
+  return (
+    <span className="rounded-sm bg-foreground/8 px-1.5 py-px font-mono text-code-sm [overflow-wrap:anywhere]">
+      {props.children}
+    </span>
+  );
+}
+
+/** The answer as the person gave it, by the kind of request. */
+function RequestAnswerWords(props: {
+  readonly recorded: RecordedRequest;
+}): ReactNode {
+  const { recorded } = props;
+  const { settlement } = recorded;
+  const verdict = outcomeLook(settlement.outcome).verdict;
+  switch (recorded.kind) {
+    case "question": {
+      if (settlement.outcome !== "answered") {
+        return (
+          <>
+            {settledAnswerLines(recorded.input, settlement).map((line) => (
+              <p
+                key={line.key}
+                className="m-0 text-ui-sm text-muted-foreground"
+              >
+                {line.asked}
+              </p>
+            ))}
+            <p className="m-0">{verdict}</p>
+          </>
+        );
+      }
+      return settledAnswerLines(recorded.input, settlement).map((line) => (
+        <div key={line.key} className="flex min-w-0 flex-col">
+          <p className="m-0 text-ui-sm text-muted-foreground">{line.asked}</p>
+          <p className="m-0">{line.answer}</p>
+        </div>
+      ));
+    }
+    case "permission":
+      return (
+        <div className="flex min-w-0 flex-col gap-1">
+          <p className="m-0">{verdict}</p>
+          <p className="m-0">
+            <AnswerChip>{recorded.subject}</AnswerChip>
+          </p>
+          {settlement.outcome === "denied" && settlement.note !== null ? (
+            <p className="m-0 whitespace-pre-wrap">{settlement.note}</p>
+          ) : null}
+        </div>
+      );
+    case "secret":
+      return (
+        <p className="m-0">
+          {settlement.outcome === "provided" ? "Saved" : "Skipped"}{" "}
+          <AnswerChip>{recorded.name}</AnswerChip>
+        </p>
+      );
+  }
+}
+
+/**
+ * Any other message Traycer sent the agent (a call held for the person, a
+ * delivery it could not make). Its words are written for the agent, so the
+ * line only says the agent was told, and opens to what it was told.
+ */
+function TraycerNoticeLine(props: {
+  readonly messageText: string;
+  readonly sentAt: number;
+}): ReactNode {
+  return (
+    <div className="w-full min-w-0">
+      <OutcomeLine
+        initiallyOpen={false}
+        findUnitId={null}
+        icon={Info}
+        tone="muted"
+        verdict="Told the agent"
+        subject={null}
+        mono={false}
+        at={props.sentAt}
+        details={<ToldText messageText={props.messageText} />}
+        notice={null}
+      />
+    </div>
+  );
+}
+
+/** What Traycer told the agent, under an opened line. */
+function ToldText(props: { readonly messageText: string }): ReactNode {
+  return (
+    <InterviewMarkdown
+      markdown={props.messageText}
+      className="text-ui-xs text-muted-foreground"
+    />
+  );
 }
 
 /**
@@ -487,6 +670,50 @@ function UserMessageDisplayBody(props: {
   );
 }
 
+/**
+ * The quote a reply leads with, at the top of the person's bubble: the
+ * message it answers, by the id the reply carries (`replyQuoteTargetOf`).
+ */
+function UserMessageReplyQuote(props: {
+  readonly quote: CourierReplyQuote | null;
+  readonly message: ChatMessageModel;
+}): ReactNode {
+  const { quote, message } = props;
+  const repliedAt = message.sentAt ?? message.createdAt;
+  const target = useMemo(
+    () => (quote === null ? null : replyQuoteTargetOf(quote, repliedAt)),
+    [quote, repliedAt],
+  );
+  if (quote === null) return null;
+  return (
+    <CourierQuoteStrip
+      side="person"
+      author={quote.author}
+      text={quote.lines.find((line) => line.trim().length > 0) ?? ""}
+      target={target}
+    />
+  );
+}
+
+/**
+ * In a bot's conversation, the quote a reply leads with, drawn as its own
+ * strip, a way to the message it answers, while the body below it is what the
+ * person wrote. Copying the message still copies both, as it was sent.
+ * Anywhere else, the Detailed view included, a quote is the message's own
+ * content, drawn whole.
+ */
+function useCourierReplyQuote(
+  displayContent: JsonContent | null,
+): CourierReplyQuote | null {
+  const inConversation = useChatQuoteJump() !== null;
+  const botName = useCourierChatScope()?.botName ?? null;
+  return useMemo(
+    () =>
+      inConversation ? courierReplyQuoteOf(displayContent, botName) : null,
+    [botName, displayContent, inConversation],
+  );
+}
+
 function UserMessageDisplayView({
   message,
   actions,
@@ -521,8 +748,12 @@ function UserMessageDisplayView({
     () => userMessageDisplayContent(message),
     [message],
   );
+  const replyQuote = useCourierReplyQuote(displayContent);
   const body = (
-    <UserMessageDisplayBody message={message} displayContent={displayContent} />
+    <UserMessageDisplayBody
+      message={message}
+      displayContent={replyQuote?.rest ?? displayContent}
+    />
   );
 
   const profileProvenance = useTombstonedProfileLabel(message.sessionAnchor);
@@ -586,6 +817,7 @@ function UserMessageDisplayView({
           <BrowserReferenceChips
             annotations={message.browserAnnotations ?? []}
           />
+          <UserMessageReplyQuote quote={replyQuote} message={message} />
           <div
             ref={contentRef}
             data-chat-find-unit={findUnitId}
@@ -696,8 +928,8 @@ interface UserMessageCourierInput {
 
 /**
  * In a bot's conversation, what follows the person's bubble: the thread opened
- * from it, then the line with the same actions a bot's bubble has, whose More
- * copies the message's text. Editing and deleting a message stay in the
+ * from it, then the line with the same actions a bot's bubble has, the last of
+ * which copies the message's text. Editing and deleting a message stay in the
  * Detailed view, so a delete waiting there for its confirm shows nothing
  * here. The person's own messages show no time; one the model does not have
  * yet shows its status there instead, as the transcript's sender line does,
@@ -705,8 +937,21 @@ interface UserMessageCourierInput {
  */
 function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
   const courierSkin = useCourierSkin();
-  const scope = useCourierChatScope();
   if (!courierSkin) return null;
+  return <CourierUserMessageLine {...props} />;
+}
+
+function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
+  const scope = useCourierChatScope();
+  const { copied, onCopy } = useUserMessageCopy(
+    props.copyText,
+    props.structuredContent,
+  );
+  // With no text to copy, More would hold nothing: the bubble draws none.
+  const more: ReadonlyArray<CourierBubbleMoreEntry> =
+    props.copyText.trim().length > 0
+      ? [{ kind: "copy-text", copied, onCopy }]
+      : [];
   return (
     <>
       {scope === null ? null : (
@@ -722,7 +967,7 @@ function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
       <CourierBubbleLine
         side="person"
         time={courierStatusMark(props.status)}
-        actions={userMessageCourierLineActions(scope, props)}
+        actions={userMessageCourierLineActions(scope, props, more)}
         actionsShown={false}
       />
     </>
@@ -737,45 +982,25 @@ function courierStatusMark(status: string | null): CourierBubbleTime | null {
 function userMessageCourierLineActions(
   scope: CourierChatScope | null,
   props: UserMessageCourierInput,
+  more: ReadonlyArray<CourierBubbleMoreEntry>,
 ): ReactNode {
   if (scope === null) return null;
-  // With no text to copy, More would hold nothing: the bubble draws none.
-  const hasText = props.copyText.trim().length > 0;
-  const moreItems = (
-    <UserMessageMoreItems
-      copyText={props.copyText}
-      structuredContent={props.structuredContent}
-    />
-  );
   if (props.sending) {
-    return hasText ? <CourierBubbleMore items={moreItems} /> : null;
+    return more.length > 0 ? <CourierBubbleMore entries={more} /> : null;
   }
   return (
     <CourierBubbleActions
       scope={scope}
-      author="You"
+      author={COURIER_PERSON_REPLY_AUTHOR}
       anchor={{
         messageId: props.messageId,
         at: props.at,
         text: props.copyText,
       }}
-      more={hasText ? { kind: "items", items: moreItems } : NO_MORE}
+      quoted={{ kind: "message", messageId: props.messageId }}
+      more={more}
     />
   );
-}
-
-const NO_MORE: CourierBubbleMoreContent = { kind: "none" };
-
-/** More on the person's own bubble: copy its text. */
-function UserMessageMoreItems(props: {
-  readonly copyText: string;
-  readonly structuredContent: JsonContent | null;
-}): ReactNode {
-  const { onCopy } = useUserMessageCopy(
-    props.copyText,
-    props.structuredContent,
-  );
-  return <DropdownMenuItem onSelect={onCopy}>Copy text</DropdownMenuItem>;
 }
 
 /** Until the model has the message, its status stands where the time goes. */
@@ -1069,6 +1294,7 @@ function InlineUserMessageEditor({
   useComposerPickerItems({
     pickerStore,
     hostClient,
+    settingsPending: false,
     harnessId: editing.slashProviderId,
     profileId: editing.slashProfileId,
     mentionRoots: resolvedMentionRoots,

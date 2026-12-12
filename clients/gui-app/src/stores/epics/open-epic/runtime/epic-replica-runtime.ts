@@ -95,6 +95,7 @@ import type {
   EpicRecordsProjection,
   EpicRoomsProjection,
   PoolReplacementWriteEvidence,
+  PoolTaskUnserved,
 } from "./epic-runtime-projection";
 import {
   EMPTY_RECORDS_PROJECTION,
@@ -606,6 +607,13 @@ export function createEpicReplicaRuntime(
   let poolOpenRecordsDenied = false;
   let poolOpenStatus: "pending" | "closed" | "failed" = "pending";
   let taskFenced = false;
+  /**
+   * Why the pool cannot serve this task where Retry cannot help, once a lane
+   * or the manifest has said so. Read when the task is fenced, so a failure
+   * that settles later (a records verdict after a refused status lane) is
+   * still published as this cause.
+   */
+  let unservedCause: PoolTaskUnserved | null = null;
   let permissionTransition = false;
   /**
    * Named apart from the accessor it backs, so a reader is never asking whether
@@ -876,7 +884,7 @@ export function createEpicReplicaRuntime(
     send: (request) => {
       sendOutbound(request);
     },
-    hasRoomDivergence: () => tier.hasDivergence(),
+    divergentRoomIds: () => tier.divergentRoomIds(),
     isDisposed,
     commandIdFactory,
     onCommandReconciled: (commandId, outcome, via) => {
@@ -1664,12 +1672,29 @@ export function createEpicReplicaRuntime(
       endPoolOpenStatus(fatal === null ? "closed" : "failed");
       return;
     }
-    if (fatal === "EPIC_NOT_FOUND") fenceTask("refused");
+    if (fatal === "EPIC_NOT_FOUND") refusePoolTask(event);
     else if (
       fatal !== null ||
       (event.carriesRecords && poolOpenStatus === "failed")
     )
       fenceTask("failed");
+  }
+
+  /**
+   * Only the task's computer serves a task the cloud does not hold yet or
+   * holds in its old format. Without the field (an older pool), the refusal
+   * stays one Retry may clear.
+   */
+  function refusePoolTask(
+    event: Extract<EpicControlEvent, { kind: "transport-status" }>,
+  ): void {
+    const unavailable =
+      event.reason?.kind === "fatalError"
+        ? event.reason.details.taskUnavailable
+        : undefined;
+    if (unavailable === "not-in-cloud" || unavailable === "old-format")
+      unservedCause = "task";
+    fenceTask("refused");
   }
 
   function noteTaskReady(): void {
@@ -1688,6 +1713,7 @@ export function createEpicReplicaRuntime(
   function fenceTask(outcome: "replace" | "failed" | "refused"): void {
     if (taskFenced) return;
     taskFenced = true;
+    const unserved = outcome === "replace" ? null : unservedCause;
     if (onPool && outcome === "replace") {
       poolReplacementWriteEvidence = commandQueue.pending().map((command) => ({
         commandId: command.commandId,
@@ -1705,7 +1731,8 @@ export function createEpicReplicaRuntime(
       // A lane may be reporting this from inside its own callback.
       environment.scheduler.scheduleMicrotask(detachTransport);
       delivery.publish({
-        poolTaskStatus: outcome,
+        poolTaskStatus: unserved === null ? outcome : "unserved",
+        poolTaskUnserved: unserved,
         poolReplacementWriteEvidence,
       });
     });
@@ -2055,7 +2082,10 @@ export function createEpicReplicaRuntime(
         ? "legacy"
         : readEpicAdapterVerdict(laneSelection.support);
     if (onPool) {
-      if (verdict === "legacy") fenceTask("failed");
+      if (verdict === "legacy") {
+        unservedCause = "lanes";
+        fenceTask("failed");
+      }
       if (verdict === "lanes") executeTransition(verdict);
       return;
     }
@@ -2092,6 +2122,9 @@ export function createEpicReplicaRuntime(
   function applyRequiredLaneUnsupported(lane: "status" | "other"): void {
     if (disposed || (!onPool && installedArm !== "lanes")) return;
     if (onPool) {
+      // Every report here is an `INCOMPATIBLE` close: this connection cannot
+      // serve a task lane to this app, which no Retry on it changes.
+      unservedCause = "lanes";
       if (lane === "status" && !taskReady) {
         delivery.batch(() => endPoolOpenStatus("failed"));
       } else {

@@ -1,5 +1,6 @@
 import type { ComponentType } from "react";
 import { Selection } from "@tiptap/pm/state";
+import { editorOf } from "@/__tests__/tiptap-editor-of";
 import { expect, onTestFinished } from "vitest";
 import type { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import {
@@ -119,7 +120,7 @@ export async function openModalWindow(
       ),
     type: (text: string) => box.typeInto(input(), text),
     typeAuthor: (text: string) => {
-      const { view } = box.editorOf(input());
+      const { view } = editorOf(input());
       rtl.act(() => {
         // jsdom has no contenteditable default insert. Give ProseMirror the
         // text and the default transaction the browser input would provide.

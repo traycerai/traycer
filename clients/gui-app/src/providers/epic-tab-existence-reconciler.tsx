@@ -317,7 +317,11 @@ function EpicTabExistenceProbe(props: { readonly run: ReconcileSeed }) {
         // per-run freshness now - the old separate attempt counter is gone.
         cacheKeyIdentity: props.run.identity,
       }),
-      enabled: true,
+      // Asked only once cloud absence names an epic. An empty or still-loading
+      // absence set has nothing to exempt, and the apply below still waits
+      // for both answers before it closes anything.
+      enabled:
+        confirmedAbsentEpicIds !== null && confirmedAbsentEpicIds.size > 0,
     })),
     combine: (
       results: ReadonlyArray<UseQueryResult<ListTasksResponse>>,
@@ -351,6 +355,7 @@ function EpicTabExistenceProbe(props: { readonly run: ReconcileSeed }) {
     const staleEpicIds = closableStaleEpicIds(
       [...confirmedAbsentEpicIds],
       locallyProtectedEpicIds,
+      props.run.userId,
     );
     if (staleEpicIds.length > 0) {
       useComposerRunSettingsStore.getState().clearEpicRunSettings(staleEpicIds);
@@ -519,6 +524,7 @@ function chunkEpicIds(
 function closableStaleEpicIds(
   candidateEpicIds: ReadonlyArray<string>,
   locallyProtectedEpicIds: ReadonlySet<string>,
+  userId: string,
 ): ReadonlyArray<string> {
   if (candidateEpicIds.length === 0) return candidateEpicIds;
   const handoffState = useInitialChatHandoffStore.getState();
@@ -527,7 +533,7 @@ function closableStaleEpicIds(
     (epicId) =>
       !wasEpicCreatedThisSession(epicId) &&
       registry.peek(epicId) === null &&
-      !selectHasActiveInitialChatHandoffForEpic(handoffState, epicId) &&
+      !selectHasActiveInitialChatHandoffForEpic(handoffState, epicId, userId) &&
       !locallyProtectedEpicIds.has(epicId),
   );
 }

@@ -1,0 +1,215 @@
+import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
+import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
+import type { HostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
+import type { RequestContext } from "@traycer/protocol/auth/request-context";
+import type { RequestContextProvider } from "@traycer-clients/shared/auth/request-context-provider";
+import {
+  hostUnavailability,
+  isRemoteHostDirectoryEntry,
+  type RemoteHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
+import { authEpochFor } from "@traycer-clients/shared/host-transport/remote/create-remote-transport";
+import {
+  hasReadyRemoteSession,
+  subscribeRemoteSessionReadiness,
+  type IRemoteSession,
+} from "@traycer-clients/shared/host-transport/remote/index";
+import type { RequestIdProvider } from "@traycer-clients/shared/host-transport/ws-rpc-client";
+import { confirmRowWhenHidden } from "@/lib/host/hidden-window-row-confirm";
+import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { buildRawHostMessengerForTarget } from "@/lib/host/host-messenger";
+import {
+  hostTransportKeyFor,
+  remoteAwareOwnerIdentity,
+} from "@/lib/host/transport-key";
+import {
+  authorizesCloudCapability,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
+
+const KEY_SEPARATOR = "\u0000";
+
+/** A computer to watch, with the identity its session is built for. */
+interface WantedWatch {
+  readonly key: string;
+  readonly row: RemoteHostDirectoryEntry;
+}
+
+interface ReturnWatchOptions<Registry extends VersionedRpcRegistry> {
+  readonly kernel: SelectionEvidenceKernel;
+  readonly directory: HostDirectoryService;
+  readonly requestContextProvider: RequestContextProvider;
+  readonly registry: Registry;
+  readonly auth: StreamAuthRevalidator;
+  readonly authnBaseUrl: string;
+  readonly hostTokens: HostTokenSource;
+  readonly requestId: RequestIdProvider;
+}
+
+/**
+ * Holds one reference on the remote session of each computer the selection
+ * names in `returnWatchHostIds`, and of each listed computer whose lease is
+ * dead `offline` while its row reads reachable, so that a computer coming
+ * back is heard.
+ *
+ * Only a live session proves a computer back: a phone or browser lease is
+ * `ready` only with one in the page, and a session nobody holds closes after
+ * its linger, after which the relay's `host_attached` has nothing to wake.
+ * The held session's own park waits for `host_attached`, and its own backoff
+ * redials when the relay closes the park. The watch adds no timer and no
+ * poll, and stores nothing: a reloaded window watches again from the
+ * selection and the leases.
+ *
+ * It acquires with the identity and the build the runtime messenger uses, so
+ * the consumer that serves from the computer adopts the warm session, and it
+ * releases through the ordinary linger for the same reason. It dials only
+ * what the dial gate allows: a computer listed offline past the relay fuse
+ * waits for a listing that shows it reachable.
+ *
+ * A session that ended on a fatal is the host's or the account's answer, so
+ * it is asked again only once the directory moves or the identity it was
+ * built for changes. One the app closed itself (the auth boundary's sweep)
+ * is replaced at once.
+ */
+export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
+  options: ReturnWatchOptions<Registry>,
+): { readonly dispose: () => void } {
+  const held = new Map<
+    string,
+    {
+      readonly key: string;
+      readonly session: IRemoteSession<Registry, HostStreamRpcRegistry>;
+    }
+  >();
+  let disposed = false;
+  let reconciling = false;
+  // `null` when no call is waiting; otherwise whether one of them may replace
+  // a session that ended on a fatal.
+  let pendingRetryFatal: boolean | null = null;
+
+  const confirmRowBeforeSignIn = confirmRowWhenHidden(() => options.directory);
+
+  const build = (
+    row: RemoteHostDirectoryEntry,
+    userId: string,
+  ): IRemoteSession<Registry, HostStreamRpcRegistry> | null =>
+    buildRawHostMessengerForTarget({
+      target: row,
+      resolveTarget: (hostId) => options.directory.findById(hostId),
+      confirmRowBeforeSignIn,
+      registry: options.registry,
+      bearer: () =>
+        options.requestContextProvider.current()?.credentials ?? null,
+      cloudAuthorized: () =>
+        authorizesCloudCapability(useAuthStore.getState().status),
+      auth: options.auth,
+      authnBaseUrl: options.authnBaseUrl,
+      hostTokens: options.hostTokens,
+      requestId: options.requestId,
+      userId,
+    })?.remoteTransport?.session ?? null;
+
+  // Named by the selection, or read unreachable off a dead lease (below);
+  // listed remote, and dialable.
+  const wantedWatches = (
+    context: RequestContext,
+  ): ReadonlyMap<string, WantedWatch> => {
+    const authEpoch = authEpochFor(context.credentials);
+    const wanted = new Map<string, WantedWatch>();
+    const snapshot = options.kernel.snapshot();
+    const watched = new Set(snapshot.returnWatchHostIds ?? []);
+    // A computer whose lease is dead `offline` while its row still reads
+    // reachable reads unreachable to every surface bound to it
+    // (`useHostReachability`), and those surfaces dial nothing meanwhile.
+    // Only a live session takes a lease out of dead, so without this one a
+    // computer that comes back would stay unreachable until a reload.
+    for (const lease of snapshot.leases) {
+      if (lease.status !== "dead" || lease.dead.reason !== "offline") continue;
+      const row = options.directory.findById(lease.hostId);
+      if (row !== null && hostUnavailability(row) !== "offline") {
+        watched.add(lease.hostId);
+      }
+    }
+    for (const hostId of watched) {
+      const row = options.directory.findById(hostId);
+      if (
+        row === null ||
+        !isRemoteHostDirectoryEntry(row) ||
+        hostTransportKeyFor(row, hasReadyRemoteSession(hostId)) === null
+      )
+        continue;
+      wanted.set(hostId, {
+        key: [
+          remoteAwareOwnerIdentity(row, context.identity.userId),
+          authEpoch,
+        ].join(KEY_SEPARATOR),
+        row,
+      });
+    }
+    return wanted;
+  };
+
+  const reconcile = (retryFatal: boolean): void => {
+    const context = disposed ? null : options.requestContextProvider.current();
+    const wanted =
+      context === null
+        ? new Map<string, WantedWatch>()
+        : wantedWatches(context);
+    for (const [hostId, watch] of held) {
+      const ended =
+        watch.session.isClosed() &&
+        (retryFatal || watch.session.terminalFatal() === null);
+      if (!ended && wanted.get(hostId)?.key === watch.key) continue;
+      held.delete(hostId);
+      watch.session.close();
+    }
+    if (context === null) return;
+    for (const [hostId, { key, row }] of wanted) {
+      if (held.has(hostId)) continue;
+      const session = build(row, context.identity.userId);
+      if (session === null) continue;
+      held.set(hostId, { key, session });
+      session.start();
+    }
+  };
+
+  // Starting a session reports evidence into the kernel, whose change can call
+  // back in here; a call made meanwhile runs once the current one is done.
+  const update = (retryFatal: boolean): void => {
+    pendingRetryFatal = retryFatal || pendingRetryFatal === true;
+    if (reconciling) return;
+    reconciling = true;
+    try {
+      while (pendingRetryFatal !== null) {
+        const next = pendingRetryFatal;
+        pendingRetryFatal = null;
+        reconcile(next);
+      }
+    } finally {
+      reconciling = false;
+    }
+  };
+
+  const selection = options.kernel.onChange(() => {
+    update(false);
+  });
+  const readiness = subscribeRemoteSessionReadiness(() => {
+    update(false);
+  });
+  const directory = options.directory.onChange(() => {
+    update(true);
+  });
+  update(false);
+
+  return {
+    dispose: () => {
+      disposed = true;
+      selection.dispose();
+      readiness();
+      directory.dispose();
+      update(false);
+    },
+  };
+}

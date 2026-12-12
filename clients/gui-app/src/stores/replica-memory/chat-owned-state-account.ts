@@ -156,6 +156,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   autoPermissionModeProtocolSupported:
     "small scalar included in the fixed store charge",
   ultracodeProtocolSupported: "boolean included in the fixed store charge",
+  requestsProtocolSupported: "boolean included in the fixed store charge",
   queuedWorktreeIntentProtocolSupported:
     "small scalar included in the fixed store charge",
   queuePauseReasonProtocolSupported:
@@ -165,6 +166,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   pendingApprovals: "charged by chatWholeSetSliceBytes",
   pendingFileEditApprovals: "charged by chatWholeSetSliceBytes",
   pendingInterviews: "charged by chatWholeSetSliceBytes",
+  pendingRequests: "charged by chatWholeSetSliceBytes",
   accumulatedFileChanges: true,
   transcriptWindow: "charged by the transcript window budget",
   transcriptDerived: true,
@@ -210,6 +212,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   queueEditRecords: true,
   steerRestartRefusals: true,
   unconfirmedSendActionIds: true,
+  refusedInterruptRequestIds: true,
   hashOnlyRecoveries: true,
   currentComposerSettings: true,
   liveAssistantMessage: true,
@@ -217,6 +220,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   worktreeBinding: true,
   missingWorktreePaths: true,
   opencodeLineHeld: true,
+  retirementHold: true,
   thinkingTokens: true,
 } as const satisfies Readonly<Record<ChatSessionDataKey, true | string>>;
 

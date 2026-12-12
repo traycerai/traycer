@@ -279,7 +279,13 @@ vi.mock("@/hooks/terminal/use-terminal-list-for-query", () => ({
 }));
 vi.mock("@/lib/host", () => ({
   // The staged sandbox runner's binding; the run itself is stubbed below.
-  useHostBinding: () => ({ auth: {}, directory: {} }),
+  useHostBinding: () => ({
+    auth: {},
+    directory: {
+      onChange: () => ({ dispose() {} }),
+      getLocalHostId: () => null,
+    },
+  }),
   useHostClient: () => mocks.defaultClient,
   // The SPINE, a separate export.
   useHostRuntimeClient: () => mocks.defaultClient,

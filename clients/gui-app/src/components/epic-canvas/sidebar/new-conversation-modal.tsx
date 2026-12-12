@@ -1235,6 +1235,8 @@ export function NewConversationModalBody(props: NewConversationModalBodyProps) {
           epicId={epicId}
           surfaceKey={newConversationSurfaceKey(epicId)}
           releaseNamedHost={props.releaseNamedHost}
+          releaseNamedHostOnConnect={props.releaseNamedHost ?? null}
+          afterSandboxReady={null}
           place={(selectedHostId) => {
             const tabs = useEpicCanvasStore.getState();
             if (
@@ -1626,6 +1628,7 @@ function ComputerNewConversationModalBody(
   useComposerPickerItems({
     pickerStore,
     hostClient,
+    settingsPending: false,
     harnessId,
     profileId,
     mentionRoots,

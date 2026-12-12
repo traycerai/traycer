@@ -3,7 +3,10 @@ import type { ReactNode } from "react";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import {
+  POOL_HOST_ID,
+  type HostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/host-directory";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   BrowserOpenedTab,
@@ -608,6 +611,41 @@ describe("useOpenLink", () => {
     expect(toastError).toHaveBeenCalled();
     expect(harness.bridged).toEqual([]);
     expect(harness.intents).toEqual([]);
+  });
+});
+
+describe("a link clicked while browser sessions are not live", () => {
+  it.each(["connecting", "failed"] as const)(
+    "asks for a computer, keeping the Open in browser action, when Traycer cloud's sessions are %s",
+    (lifecycle) => {
+      harness.sessions = {
+        ...liveSessions([]),
+        hostId: POOL_HOST_ID,
+        lifecycle,
+      };
+      const { current: openLink } = renderOpenLink();
+
+      void openLink(DOCS_URL, "markdown", null);
+
+      const [message, options] = toastError.mock.calls[0];
+      expect(message).toBe(
+        "Connect a computer to open links in Traycer's browser.",
+      );
+      expect(options?.action?.label).toBe("Open in browser");
+      options?.action?.onClick();
+      expect(harness.bridged).toEqual([DOCS_URL]);
+    },
+  );
+
+  it("still says the browsers are not connected on a computer's own sessions", () => {
+    harness.sessions = { ...liveSessions([]), lifecycle: "failed" };
+    const { current: openLink } = renderOpenLink();
+
+    void openLink(DOCS_URL, "markdown", null);
+
+    expect(toastError.mock.calls[0][0]).toBe(
+      "Browsers aren't connected on this host yet.",
+    );
   });
 });
 

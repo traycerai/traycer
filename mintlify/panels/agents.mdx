@@ -49,24 +49,22 @@ Permissions control how much the agent can do without another approval.
 
 | Permission              | Meaning                                                          |
 | ----------------------- | ---------------------------------------------------------------- |
-| **Supervised**          | Asks before every command and file change.                       |
-| **Auto-accept edits**   | Edits go through. Commands still ask.                            |
 | **Full access**         | Runs everything. Nothing asks.                                   |
 | **Auto** (Experimental) | A judge approves routine commands and asks you about risky ones. |
 
 New conversations start in **Full access**. To change that default on all your machines, set **New conversations start in** under Settings › [Permissions](/settings/permissions) › **Modes**, or choose **Permission settings…** at the bottom of the picker. Any conversation can still change its own mode from the composer.
 
-Supervised is the safest mode, and a good choice while you learn how agents behave in your repository.
+Supervised and Auto-accept edits were removed; use **Auto** instead.
 
 A mode change during a turn applies to that turn right away. Switching to **Full access** also approves requests that are already waiting.
 
-Some coding agents offer fewer modes, and the picker marks the others as not supported. Amp and Cursor run only in **Full access**, and Devin and Hermes Agent have no **Supervised** mode. See [Agents & Models](/agents-and-models/coding-agents).
+Some coding agents offer fewer modes, and the picker marks the others as not supported. Amp and Cursor run only in **Full access**. See [Agents & Models](/agents-and-models/coding-agents).
 
 ### Auto Mode
 
 **Auto is experimental.** We’re still improving its reliability and speed. It appears last in the permission picker, with an **Experimental** label.
 
-In **Auto**, reads, searches, and edits run as they would in Auto-accept edits. Each command goes to a judge model first:
+In **Auto**, reads, searches, and most edits run without asking; edits to files that define what runs later still ask (see [Permissions](/settings/permissions)). Each command goes to a judge model first:
 
 - If the judge approves it, the command runs without a prompt.
 - If the judge flags it as risky, is unsure, runs out of time, or can't run, you get the normal approval card. The card says why it was sent to you.
