@@ -50,19 +50,9 @@ export function messageBotTargets(
     chatIds: state.chats.allIds,
     artifactIds: taskArtifactIds(state),
   });
-  const bots = botsForPane(
-    state.chats.allIds.flatMap((id) => {
-      const chat = chatRow(state.chats.byId, id);
-      return chat === null ? [] : [classifiableChat(chat)];
-    }),
-    census,
-  ).flatMap((bot) => {
-    if (bot.id === chatId) return [];
-    const chat = chatRow(state.chats.byId, bot.id);
-    if (chat === null) return [];
-    const row = taskChatRowOf(chat);
-    return row.pendingMove || !writable(row) ? [] : [row];
-  });
+  const bots = taskBotRows(state).filter(
+    (bot) => bot.id !== chatId && !bot.pendingMove && writable(bot),
+  );
   const ownBotId = owningBotId(state.chats.byId, chatId, census);
   const primary = bots.find((bot) => bot.id === ownBotId) ?? bots.at(0);
   if (primary === undefined) return null;
@@ -70,6 +60,24 @@ export function messageBotTargets(
     primary,
     others: bots.filter((bot) => bot.id !== primary.id),
   };
+}
+
+/** The task's live bots, as rows, in the order they were added. */
+export function taskBotRows(state: TaskChatsState): ReadonlyArray<TaskChatRow> {
+  const census = censusOf({
+    chatIds: state.chats.allIds,
+    artifactIds: taskArtifactIds(state),
+  });
+  return botsForPane(
+    state.chats.allIds.flatMap((id) => {
+      const chat = chatRow(state.chats.byId, id);
+      return chat === null ? [] : [classifiableChat(chat)];
+    }),
+    census,
+  ).flatMap((bot) => {
+    const chat = chatRow(state.chats.byId, bot.id);
+    return chat === null ? [] : [taskChatRowOf(chat)];
+  });
 }
 
 /**
@@ -132,6 +140,47 @@ export function appendMentionToDraftContent(
       { ...last, content: [...inline, ...gap, mention, SPACE] },
     ],
   };
+}
+
+/**
+ * The caret at the end of `content`'s last paragraph, as editor positions: a
+ * draft written with it opens with the caret after what was appended, also
+ * where nothing focuses the editor and moves the caret there.
+ */
+export function draftEndSelection(content: JsonContent): {
+  readonly from: number;
+  readonly to: number;
+} {
+  const size = (content.content ?? []).reduce(
+    (sum, node) => sum + editorNodeSize(node),
+    0,
+  );
+  const end = Math.max(0, size - 1);
+  return { from: end, to: end };
+}
+
+/**
+ * The composer's blocks that hold content even when they hold none yet. Any
+ * other node without content is a leaf (a chip, a line break, an attachment).
+ */
+const CONTAINER_NODES: ReadonlySet<string> = new Set([
+  "paragraph",
+  "blockquote",
+  "sourcedQuote",
+  "codeBlock",
+  "bulletList",
+  "orderedList",
+  "listItem",
+  "attachmentGroup",
+]);
+
+function editorNodeSize(node: JsonContent): number {
+  if (node.type === "text") return (node.text ?? "").length;
+  const children = node.content;
+  if (children === undefined || children.length === 0) {
+    return CONTAINER_NODES.has(node.type ?? "") ? 2 : 1;
+  }
+  return 2 + children.reduce((sum, child) => sum + editorNodeSize(child), 0);
 }
 
 function withoutTrailingBlankText(

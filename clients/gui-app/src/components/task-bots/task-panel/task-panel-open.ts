@@ -2,7 +2,15 @@ import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
 import { chatRow } from "@/components/task-bots/chat-rows";
-import { appendMentionToDraftContent } from "@/components/task-bots/message-bot-about-chat";
+import {
+  appendMentionToDraftContent,
+  draftEndSelection,
+} from "@/components/task-bots/message-bot-about-chat";
+import {
+  botTakesMessageNow,
+  botTileRef,
+} from "@/components/task-bots/message-bot-reach";
+import { requestChatComposerFocus } from "@/lib/composer/chat-composer-focus-request";
 import {
   classifiableChat,
   openInSidePane,
@@ -68,15 +76,7 @@ export function openBotTab(
   sessionHostId: string,
 ): void {
   if (bot.pendingMove) return;
-  const node = taskChatTileRef({
-    taskId,
-    chatId: bot.id,
-    name: displayTitle(bot.title, "bot"),
-    ownerHostId: bot.hostId,
-    ownerUserId: bot.userId,
-    sessionHostId,
-  });
-  openInBotsPane(taskId, node);
+  openInBotsPane(taskId, botTileRef(taskId, bot, sessionHostId));
 }
 
 /** {@link openBotTab}, with the bot's working agents listed above its message box. */
@@ -115,27 +115,35 @@ export function openBotWithDraft(
 }
 
 /**
- * {@link openBotTab}, with `mention` added to the end of the bot's message box
- * and the caret after it: what was typed there stays, and a draft that
- * already ends with the same chip is left as it is. Nothing is sent.
+ * {@link openBotTab}, with `mention` added to the end of the bot's message box,
+ * the caret after it and the box focused once it shows: what was typed there
+ * stays, and a draft that already ends with the same chip is left as it is.
+ * Nothing is sent. Writes and opens nothing, and answers `false`, for a bot
+ * whose message box would not take it now ({@link botTakesMessageNow}), such
+ * as one that would open as its read-only published copy.
  */
 export function openBotWithMention(
   taskId: string,
   bot: TaskChatRow,
   sessionHostId: string,
   mention: JsonContent,
-): void {
-  if (bot.pendingMove) return;
+): boolean {
+  if (!botTakesMessageNow(taskId, bot, sessionHostId)) return false;
   const address = { epicId: taskId, chatId: bot.id };
   const next = appendMentionToDraftContent(
     readComposerDraftSnapshot(address).content,
     mention,
   );
-  // A null selection puts the caret at the end of the new content.
   if (next !== null) {
-    useComposerDraftStore.getState().replaceDraft(address, next, null);
+    // The caret is stored at the end, so an editor that mounts with this
+    // draft starts after the chip even where nothing focuses it.
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(address, next, draftEndSelection(next));
   }
-  openBotTab(taskId, bot, sessionHostId);
+  openInBotsPane(taskId, botTileRef(taskId, bot, sessionHostId));
+  requestChatComposerFocus(address);
+  return true;
 }
 
 /**

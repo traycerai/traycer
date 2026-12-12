@@ -31,6 +31,12 @@ import {
 import { containsImageAtoms } from "@/lib/composer/image-atoms";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 
+import {
+  chatComposerFocusRequested,
+  settleChatComposerFocusRequest,
+  subscribeChatComposerFocusRequests,
+} from "@/lib/composer/chat-composer-focus-request";
+
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 
 interface UseChatComposerDraftArgs {
@@ -170,6 +176,8 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
   useEffect(() => {
     applyPendingDraft();
   }, [applyPendingDraft, args.editorReadyTick, draftResetEpoch, heardClear]);
+  // After the draft is in, so the caret goes after what an action appended.
+  useTakeChatComposerFocusRequest(address, editorRef, args.editorReadyTick);
 
   useEffect(() => {
     if (awaitingRestoredChat === true) return;
@@ -264,4 +272,46 @@ function shouldSyncDraft(
     !editor.hasFocus() ||
     replaceEqualDeep(draft.content, editor.getJSON()) !== draft.content
   );
+}
+
+/**
+ * Takes an ask to focus this chat's message box
+ * (`chat-composer-focus-request.ts`): the caret goes to the end of the draft,
+ * once the editor exists and can hold focus. A frame at a time while it
+ * cannot (its tab still coming forward, a menu still closing), until it does
+ * or the ask lapses.
+ */
+function useTakeChatComposerFocusRequest(
+  address: ChatDraftAddress,
+  editorRef: RefObject<ComposerPromptEditorHandle | null>,
+  editorReadyTick: number,
+): void {
+  const [askCount, setAskCount] = useState(0);
+  useEffect(
+    () =>
+      subscribeChatComposerFocusRequests(() => {
+        setAskCount((count) => count + 1);
+      }),
+    [],
+  );
+  useEffect(() => {
+    if (!chatComposerFocusRequested(address)) return;
+    let frame = 0;
+    const attempt = (): void => {
+      if (!chatComposerFocusRequested(address)) return;
+      const editor = editorRef.current;
+      if (editor !== null && editor.isReady()) {
+        editor.focusAtEnd("reveal-caret");
+        if (editor.hasFocus()) {
+          settleChatComposerFocusRequest(address);
+          return;
+        }
+      }
+      frame = window.requestAnimationFrame(attempt);
+    };
+    attempt();
+    return () => {
+      window.cancelAnimationFrame(frame);
+    };
+  }, [address, askCount, editorReadyTick, editorRef]);
 }
