@@ -1,4 +1,5 @@
 import type { ChatLoadWait } from "@/components/epic-canvas/renderers/chat-pre-content";
+import type { ChatSessionState } from "./chat-session-store";
 
 export interface ChatTileWaitIdentity {
   readonly instanceId: string;
@@ -11,7 +12,7 @@ export interface ChatTileLoadEpisode {
   readonly wait: ChatLoadWait;
   readonly loadedReader: {
     readonly sessionGeneration: number;
-    readonly reloadStartedAt: number | null;
+    readonly reloadStartedAt: ChatSessionState["preSnapshotReloadStartedAt"];
   } | null;
   readonly awaitingReader: ChatTileLoadEpisode["loadedReader"];
   readonly refusalBaseline: {

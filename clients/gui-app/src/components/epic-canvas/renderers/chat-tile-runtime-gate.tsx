@@ -9,7 +9,6 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { useHostLease } from "@/hooks/host/use-host-lease";
-import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useEndedSandboxHost } from "@/stores/sandboxes/ended-sandbox-hosts-store";
 import { CHAT_PENDING_MOVE_LINE } from "@/lib/chats/chat-pending-move-copy";
 import {
@@ -40,7 +39,10 @@ import {
   type ChatTilePreContentFrame,
 } from "./chat-pre-content";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
-import { useChatLoadDeadlineAnchor } from "./use-chat-tile-load-wait";
+import {
+  chatLoadElapsedStart,
+  useChatLoadDeadline,
+} from "./use-chat-tile-load-wait";
 import { ChatStateLineContext } from "./chat-state-line";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
@@ -123,7 +125,10 @@ export function ChatTilePreContent(props: {
     buildReportIssueDraftContext(
       chatPreContentReport(
         input,
-        waitBeganAt === null ? 0 : Date.now() - waitBeganAt,
+        frame.wait === null
+          ? 0
+          : performance.now() -
+              chatLoadElapsedStart(frame.wait, session?.retries ?? null),
       ),
       null,
     );
@@ -190,16 +195,19 @@ function useChatPreContentInput(
   const hostLabel = useChatTileHostLabel(frame.reachability, servingHostId);
   const retries = session?.retries ?? null;
   const waitBeganAt =
-    frame.wait === null ? null : chatLoadWaitBeganAt(frame.wait, retries, null);
-  const anchor = useChatLoadDeadlineAnchor(frame.wait, waitBeganAt);
+    frame.wait === null ? null : chatLoadWaitBeganAt(frame.wait, retries);
   // Both deadlines hang off the one anchor. They are evaluated here rather
   // than in the session store, which records instants and never reads a clock
   // to compare against them.
-  const slow = useDeadlineReached(
-    anchor === null ? null : anchor + STALLED_CHAT_LOAD_ELAPSED_MS,
+  const slow = useChatLoadDeadline(
+    frame.wait,
+    retries,
+    STALLED_CHAT_LOAD_ELAPSED_MS,
   );
-  const overdue = useDeadlineReached(
-    anchor === null ? null : anchor + CHAT_LOAD_DEADLINE_MS,
+  const overdue = useChatLoadDeadline(
+    frame.wait,
+    retries,
+    CHAT_LOAD_DEADLINE_MS,
   );
   const input: ChatPreContentInput = {
     chatKind,
@@ -213,7 +221,7 @@ function useChatPreContentInput(
             attemptsThisWait:
               frame.wait === null
                 ? 0
-                : chatLoadAttemptsThisWait(frame.wait, retries, null),
+                : chatLoadAttemptsThisWait(frame.wait, retries),
           },
     canRetryWithoutHandle: frame.retryAcquisition !== undefined,
     waitingForRecord: frame.waitingForRecord === true,

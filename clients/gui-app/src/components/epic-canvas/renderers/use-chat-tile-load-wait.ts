@@ -6,7 +6,9 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import { useClockDeadline } from "@/hooks/use-deadline-reached";
 import type {
+  ChatSessionState,
   ChatSessionStoreHandle,
   PreSnapshotRetryEvidence,
 } from "@/stores/chats/chat-session-store";
@@ -17,7 +19,7 @@ import {
   type ChatTileWaitIdentity,
 } from "@/stores/chats/chat-tile-load-waits";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import { chatLoadWaitBeganAt, type ChatLoadWait } from "./chat-pre-content";
+import type { ChatLoadWait } from "./chat-pre-content";
 
 // A substituted copy has its own synthetic ref, but the original tab still
 // owns the wait across the live → copy → live transition.
@@ -25,35 +27,38 @@ export const SubstitutedChatOccurrenceContext = createContext<string | null>(
   null,
 );
 
-// A live reader can hand off without remounting the tile. Sample the two
-// clocks where the timers mount, so the replacement inherits time already
-// spent waiting even if the wall clock moved back during the first read.
-export function useChatLoadDeadlineAnchor(
-  wait: ChatLoadWait | null,
-  beganAt: number | null,
-): number | null {
-  const [mounted] = useState(() => ({
-    wall: Date.now(),
-    elapsed: performance.now(),
-  }));
-  const start = wait?.elapsedStart;
-  if (beganAt === null || start === undefined || start > mounted.elapsed)
-    return beganAt;
-  return mounted.wall - Math.floor(mounted.elapsed - start);
+function elapsedNow(): number {
+  return performance.now();
 }
 
-function elapsedStartFor(startedAt: number): number {
-  return performance.now() - Math.max(0, Date.now() - startedAt);
+// A refusal may predate the tab and a wall-clock correction. Keep the
+// deadline in the originating clock even when the reader changes.
+export function chatLoadElapsedStart(
+  wait: ChatLoadWait,
+  retries: PreSnapshotRetryEvidence | null,
+): number {
+  return wait.inheritsStreak && retries !== null
+    ? Math.min(wait.elapsedStart, retries.firstElapsedAt)
+    : wait.elapsedStart;
+}
+
+export function useChatLoadDeadline(
+  wait: ChatLoadWait | null,
+  retries: PreSnapshotRetryEvidence | null,
+  delayMs: number,
+): boolean {
+  const deadline =
+    wait === null ? null : chatLoadElapsedStart(wait, retries) + delayMs;
+  return useClockDeadline(deadline, elapsedNow);
 }
 
 function beginEpisode(
-  startedAt: number,
+  start: Pick<ChatLoadWait, "startedAt" | "elapsedStart">,
   inheritsStreak: boolean,
 ): ChatTileLoadEpisode {
   return {
     wait: {
-      startedAt,
-      elapsedStart: elapsedStartFor(startedAt),
+      ...start,
       attemptsBefore: 0,
       inheritsStreak,
     },
@@ -67,7 +72,7 @@ interface SessionLoadEvidence {
   readonly visible: boolean;
   readonly snapshotLoaded: boolean;
   readonly sessionGeneration: number | undefined;
-  readonly reloadStartedAt: number | null;
+  readonly reloadStartedAt: ChatSessionState["preSnapshotReloadStartedAt"];
   readonly retries: PreSnapshotRetryEvidence | null;
   readonly sameStreak: boolean;
 }
@@ -84,35 +89,35 @@ function continueEpisode(
       awaitingReader.sessionGeneration === sessionGeneration &&
       reload !== null &&
       reload !== awaitingReader.reloadStartedAt &&
-      reload < episode.wait.startedAt
+      reload.elapsedStart <= episode.wait.elapsedStart
     ) {
       return beginEpisode(reload, false);
     }
     return { ...episode, awaitingReader: null };
   }
-  const startedAt = chatLoadWaitBeganAt(episode.wait, retries, null);
-  if (startedAt < episode.wait.startedAt) {
-    // Preserve the earlier clock even when the next reader has no streak.
-    const elapsedStart = Math.min(
-      episode.wait.elapsedStart ?? Infinity,
-      elapsedStartFor(startedAt),
-    );
-    return { ...episode, wait: { ...episode.wait, startedAt, elapsedStart } };
-  }
-  if (
-    episode.wait.inheritsStreak ||
-    sameStreak ||
-    retries === null ||
-    retries.firstAt >= startedAt ||
-    sessionGeneration === undefined
-  ) {
+  if (retries === null || retries.firstElapsedAt >= episode.wait.elapsedStart) {
     return episode;
   }
+  if (episode.wait.inheritsStreak) {
+    // Retain the earliest observed start even if the next reader has no streak.
+    return {
+      ...episode,
+      wait: {
+        ...episode.wait,
+        startedAt: retries.firstAt,
+        elapsedStart: retries.firstElapsedAt,
+      },
+    };
+  }
+  if (sameStreak || sessionGeneration === undefined) return episode;
   // This reader had failures before the retry. Count new refusals from the
   // point where the tile began reading it during this attempt.
   return {
     ...episode,
-    refusalBaseline: { sessionGeneration, streakStartedAt: retries.firstAt },
+    refusalBaseline: {
+      sessionGeneration,
+      streakStartedAt: retries.firstElapsedAt,
+    },
     wait: { ...episode.wait, attemptsBefore: retries.count },
   };
 }
@@ -128,13 +133,13 @@ function observeEpisode(
     // which reader was loaded so that its own reload timestamp wins on return.
     if (snapshotLoaded && sessionGeneration !== undefined) {
       return {
-        ...beginEpisode(0, false),
+        ...beginEpisode({ startedAt: 0, elapsedStart: 0 }, false),
         loadedReader: { sessionGeneration, reloadStartedAt },
       };
     }
     return visible ? "first-load" : null;
   }
-  const { loadedReader, wait } = episode;
+  const { loadedReader } = episode;
   if (snapshotLoaded && sessionGeneration !== undefined) {
     if (
       loadedReader?.sessionGeneration === sessionGeneration &&
@@ -156,10 +161,7 @@ function observeEpisode(
     reloadStartedAt !== loadedReader.reloadStartedAt
       ? reloadStartedAt
       : null;
-  const startedAt = chatLoadWaitBeganAt(wait, null, reloadAt);
-  return startedAt === wait.startedAt
-    ? "replacement"
-    : beginEpisode(startedAt, false);
+  return reloadAt === null ? "replacement" : beginEpisode(reloadAt, false);
 }
 
 /** Both pre-content bodies read the same episode, even when the tile moves. */
@@ -196,7 +198,7 @@ export function useChatTileLoadWait(input: {
   const sameStreak =
     refusalBaseline !== null &&
     sessionGeneration === refusalBaseline.sessionGeneration &&
-    retries?.firstAt === refusalBaseline.streakStartedAt;
+    retries?.firstElapsedAt === refusalBaseline.streakStartedAt;
 
   const next = observeEpisode(episode, {
     visible,
@@ -209,7 +211,10 @@ export function useChatTileLoadWait(input: {
   if (next !== episode) {
     setEpisode(() => {
       if (typeof next !== "string") return next;
-      const pending = beginEpisode(Date.now(), next === "first-load");
+      const pending = beginEpisode(
+        { startedAt: Date.now(), elapsedStart: performance.now() },
+        next === "first-load",
+      );
       // Reacquisition may briefly expose no handle. Keep only the previous
       // reader's identity until we can tell a hidden reload from a new reader.
       return next === "replacement" && handle === null && episode !== null
@@ -228,14 +233,17 @@ export function useChatTileLoadWait(input: {
 
   const restartWait = useCallback(
     (attemptsNow: number): void => {
-      const next = beginEpisode(Date.now(), false);
+      const next = beginEpisode(
+        { startedAt: Date.now(), elapsedStart: performance.now() },
+        false,
+      );
       const streak = handle?.store.getState().preSnapshotRetries ?? null;
       const refusalBaseline =
         handle === null || streak === null
           ? null
           : {
               sessionGeneration: handle.sessionGeneration,
-              streakStartedAt: streak.firstAt,
+              streakStartedAt: streak.firstElapsedAt,
             };
       setEpisode({
         ...next,

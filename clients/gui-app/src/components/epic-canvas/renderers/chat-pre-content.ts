@@ -109,16 +109,10 @@ export interface ChatTileFatalDetails {
  * arrived, and a handle that took 40s would push the buttons out to 100s.
  */
 export interface ChatLoadWait {
-  /**
-   * The tile's first render for this chat, or the last Try again.
-   *
-   * The tile can only anchor the waits it can see. A `retry()` from one of the
-   * three automatic callers begins a later wait without a click, and the
-   * SESSION stamps that one - see `chatLoadWaitBeganAt`.
-   */
+  /** Wall time for diagnostics. Automatic reloads use the session’s stamp. */
   readonly startedAt: number;
   /** Monotonic start survives clock corrections and changes of reader. */
-  readonly elapsedStart?: number;
+  readonly elapsedStart: number;
   /**
    * Failed attempts the store had already counted when this wait began.
    *
@@ -173,60 +167,24 @@ export interface ChatOriginalComputerRetry extends ChatOwnerRetryScope {
   readonly retryProbe: () => void;
 }
 
-/**
- * When the wait began: the anchor, a LATER episode that supersedes it, or an
- * older streak the anchor inherits.
- *
- * The anchor is the tile's first render for this chat, which is the start of
- * the FIRST wait and of no other. `retry()` puts a loaded session back into a
- * pre-snapshot wait - the wake pulse and the
- * host-version move both do it to a tile whose transcript is on screen - and
- * the session stamps that instant (`preSnapshotReloadStartedAt`). A tile
- * mounted longer ago than the deadline would otherwise call the replacement
- * subscription overdue on its first frame, which is the one thing this whole
- * body exists not to do.
- *
- * Later wins, both ways round: a Try again pressed inside such an episode
- * anchors the wait at the click, which is newer than the stamp.
- */
+/** Use the wall stamp of the earliest eligible event for diagnostics. */
 export function chatLoadWaitBeganAt(
   wait: ChatLoadWait,
   retries: PreSnapshotRetryEvidence | null,
-  reloadStartedAt: number | null,
 ): number {
-  if (supersededByReload(wait, reloadStartedAt)) {
-    // A streak cannot reach back past an episode that began after it.
-    return reloadStartedAt;
-  }
-  if (!wait.inheritsStreak || retries === null) return wait.startedAt;
-  return Math.min(wait.startedAt, retries.firstAt);
+  return wait.inheritsStreak &&
+    retries !== null &&
+    retries.firstElapsedAt < wait.elapsedStart
+    ? retries.firstAt
+    : wait.startedAt;
 }
 
-/** Failed attempts counted since the wait began. See `ChatLoadWait`. */
+/** A new load after an accepted snapshot already has a fresh attempt count. */
 export function chatLoadAttemptsThisWait(
   wait: ChatLoadWait,
   retries: PreSnapshotRetryEvidence | null,
-  reloadStartedAt: number | null,
 ): number {
-  const count = retries?.count ?? 0;
-  // Both halves of the anchor move together, or the arms disagree about which
-  // wait they are in. A later episode's streak starts from zero - the snapshot
-  // that ended the previous wait cleared `preSnapshotRetries` - so subtracting
-  // an earlier wait's `attemptsBefore` would hide this episode's own refusals
-  // until they passed a count that is no longer about anything.
-  if (supersededByReload(wait, reloadStartedAt)) return count;
-  return Math.max(0, count - wait.attemptsBefore);
-}
-
-/**
- * Whether a later pre-content episode has superseded the tile's anchor - the
- * one condition both halves of {@link ChatLoadWait} are read through.
- */
-function supersededByReload(
-  wait: ChatLoadWait,
-  reloadStartedAt: number | null,
-): reloadStartedAt is number {
-  return reloadStartedAt !== null && reloadStartedAt > wait.startedAt;
+  return Math.max(0, (retries?.count ?? 0) - wait.attemptsBefore);
 }
 
 /**

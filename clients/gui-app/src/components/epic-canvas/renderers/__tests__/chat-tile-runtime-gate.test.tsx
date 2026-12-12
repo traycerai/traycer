@@ -131,7 +131,12 @@ function reachability(status: HostReachability["status"]): HostReachability {
 
 /** The wait `ChatTile` records at its first render. */
 function firstRenderWait(): ChatLoadWait {
-  return { startedAt: Date.now(), attemptsBefore: 0, inheritsStreak: true };
+  return {
+    startedAt: Date.now(),
+    elapsedStart: performance.now(),
+    attemptsBefore: 0,
+    inheritsStreak: true,
+  };
 }
 
 function frameFor(
@@ -177,6 +182,7 @@ function streak(
   return {
     count,
     firstAt,
+    firstElapsedAt: performance.now() - Math.max(0, Date.now() - firstAt),
     code,
     reason: code === null ? null : `${code}: refused`,
   };
@@ -458,6 +464,7 @@ describe("<ChatTilePreContent />: the calm waits", () => {
         frame={frameFor(
           {
             startedAt: reloadStartedAt,
+            elapsedStart: performance.now(),
             attemptsBefore: 0,
             inheritsStreak: false,
           },
@@ -632,6 +639,7 @@ describe("<ChatTilePreContent />: escalation and Try again", () => {
     });
     const clickWait: ChatLoadWait = {
       startedAt: Date.now(),
+      elapsedStart: performance.now(),
       attemptsBefore: STALLED_CHAT_LOAD_ATTEMPTS,
       inheritsStreak: false,
     };
@@ -681,6 +689,7 @@ describe("<ChatTilePreContent />: escalation and Try again", () => {
 
     const clickWait: ChatLoadWait = {
       startedAt: Date.now(),
+      elapsedStart: performance.now(),
       attemptsBefore: 0,
       inheritsStreak: false,
     };
@@ -826,6 +835,7 @@ describe("<ChatTilePreContent />: verdicts", () => {
       frameFor(
         {
           startedAt: now - CHAT_LOAD_DEADLINE_MS,
+          elapsedStart: performance.now() - CHAT_LOAD_DEADLINE_MS,
           attemptsBefore: 0,
           inheritsStreak: true,
         },

@@ -1399,6 +1399,8 @@ export interface PreSnapshotRetryEvidence {
   readonly count: number;
   /** When the first of them was observed (epoch ms). */
   readonly firstAt: number;
+  /** The same failure on the local elapsed clock, independent of corrections to Date. */
+  readonly firstElapsedAt: number;
   /**
    * The host's own code and reason from the most recent attempt that carried
    * them - an attempt that carries none leaves the last pair standing rather
@@ -1425,6 +1427,7 @@ function countPreSnapshotRetry(
   previous: PreSnapshotRetryEvidence | null,
   details: FatalErrorDetails | null,
   now: number,
+  elapsedNow: number,
 ): PreSnapshotRetryEvidence {
   return {
     count: (previous?.count ?? 0) + 1,
@@ -1433,6 +1436,7 @@ function countPreSnapshotRetry(
     // how long this load has been failing, not how long ago the newest
     // attempt died.
     firstAt: previous?.firstAt ?? now,
+    firstElapsedAt: previous?.firstElapsedAt ?? elapsedNow,
     code: details?.code ?? previous?.code ?? null,
     reason: details?.reason ?? previous?.reason ?? null,
   };
@@ -1495,13 +1499,16 @@ export interface ChatSessionState {
    * anchor is its FIRST render for the chat, so without this stamp a tile
    * mounted longer than the deadline would declare the replacement
    * subscription overdue on sight and put the "hasn't loaded yet" card over a
-   * fresh attempt that has had no time at all. See `chatLoadWaitBeganAt`.
+   * fresh attempt that has had no time at all. See `useChatTileLoadWait`.
    *
    * Stamped only when a snapshot HAD landed, so the ordinary first load - and
    * a Try again pressed during one - keeps the tile's anchor and the
    * handle-pending half of the wait still restarts nothing.
    */
-  readonly preSnapshotReloadStartedAt: number | null;
+  readonly preSnapshotReloadStartedAt: {
+    readonly startedAt: number;
+    readonly elapsedStart: number;
+  } | null;
   /**
    * The connection whose authoritative snapshot established the CURRENT
    * transcript, or `NO_TRANSCRIPT_BASELINE` before the first one lands.
@@ -11696,6 +11703,7 @@ export function createChatSessionStoreWithNotificationDependencies(
               state.preSnapshotRetries,
               retryCause,
               Date.now(),
+              performance.now(),
             );
           };
           return {
@@ -12049,7 +12057,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // whose clock the tile owns (see `preSnapshotReloadStartedAt`).
         preSnapshotReloadStartedAt:
           prior.snapshotLoaded && !keepTranscript
-            ? Date.now()
+            ? { startedAt: Date.now(), elapsedStart: performance.now() }
             : prior.preSnapshotReloadStartedAt,
       });
       try {
