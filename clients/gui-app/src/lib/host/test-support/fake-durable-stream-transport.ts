@@ -37,6 +37,7 @@ export interface FakeTransportRecord {
   readonly closeReasons: string[];
   readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
   recoverAvailability(kind: AvailabilityRecoveryKind): void;
+  setReady(ready: boolean): void;
 }
 
 export interface FakeDurableStreamTransports {
@@ -148,6 +149,9 @@ const defaultOpener = (hostId: string): AttributableDurableStreamTransport => {
     recoverAvailability: (kind) => {
       ready = true;
       for (const listener of Array.from(listeners)) listener(kind);
+    },
+    setReady: (value) => {
+      ready = value;
     },
   };
   records.push(record);

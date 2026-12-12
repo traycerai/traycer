@@ -726,8 +726,18 @@ export function createEpicSessionReturnWait({
    * document's connection to it reconnects.
    */
   function stepWhilePoolAway(involved: readonly string[]): boolean {
-    if (away.clock?.givenUp === true || involved.every(finishedWithPool))
+    // The pool-away budget preserves delivery custody; it cannot establish
+    // that the target transport is live at the moment of the move.
+    if (!computerConnected()) {
+      blocker = "target-transport";
+      sendAgain("the computer's connection is away");
+      return false;
+    }
+    if (away.clock?.givenUp === true || involved.every(finishedWithPool)) {
+      blocker = "none";
       return true;
+    }
+    blocker = "pool-away";
     sendAgain("the pool's connection is away");
     return false;
   }
@@ -766,11 +776,7 @@ export function createEpicSessionReturnWait({
       blocker = "none";
       return true;
     }
-    if (unreachable) {
-      const finished = stepWhilePoolAway(involved);
-      blocker = finished ? "none" : "pool-away";
-      return finished;
-    }
+    if (unreachable) return stepWhilePoolAway(involved);
     const served = [...open].every(
       (artifactId) => computerServes(artifactId) || computerRefused(artifactId),
     );

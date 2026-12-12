@@ -2479,6 +2479,17 @@ function createEpicSessionController(): EpicSessionController {
     );
   }
 
+  function isLocalAutomaticPoolReturn(
+    entry: ControllerEntry,
+    current: MountedSessionState | null,
+    targetHostId: string,
+  ): current is MountedSessionState {
+    return (
+      isAutomaticPoolReturn(entry, current, targetHostId) &&
+      resolveClient(targetHostId)?.getActiveHost()?.kind === "local"
+    );
+  }
+
   /**
    * The mounted pool session has failed: its worker died, or its task failed.
    * A failed pool shows the deadline's failure card.
@@ -2599,7 +2610,7 @@ function createEpicSessionController(): EpicSessionController {
         error instanceof Error ? error : new Error(String(error)),
       );
       if (
-        isAutomaticPoolReturn(entry, current, targetHostId) &&
+        isLocalAutomaticPoolReturn(entry, current, targetHostId) &&
         poolSessionServes(current)
       )
         present(entry, "ready", POOL_HOST_ID);
@@ -2619,7 +2630,7 @@ function createEpicSessionController(): EpicSessionController {
     current: MountedSessionState | null,
     targetHostId: string,
   ): AutomaticReturn | null {
-    if (!isAutomaticPoolReturn(entry, current, targetHostId)) return null;
+    if (!isLocalAutomaticPoolReturn(entry, current, targetHostId)) return null;
     const existing = entry.automaticReturn;
     if (
       existing?.outgoing === current.handle &&
@@ -2646,7 +2657,7 @@ function createEpicSessionController(): EpicSessionController {
     const attempt = automatic.attempts + 1;
     const rung =
       [0, 5_000, 15_000, 30_000][Math.min(automatic.attempts, 3)] ?? 30_000;
-    const delayMs = reason === "recovered" ? 0 : rung;
+    const delayMs = rung;
     automatic.attempts += 1;
     appLogger.info("[epic-return] retrying", {
       epic: entry.epicId,
@@ -2840,8 +2851,9 @@ function createEpicSessionController(): EpicSessionController {
     /**
      * Progress is monotonic within one candidate: its first snapshot, first
      * open transport, first connected cloud, each newly served open document,
-     * and each increase in a document's published position. Unrelated store
-     * notifications and a transport flap cannot keep a stalled candidate alive.
+     * and each increase in a document's published position. The snapshot
+     * deadline is absolute; afterward, unrelated store notifications and a
+     * transport flap cannot keep a stalled candidate alive.
      */
     function candidateProgress(inspection: ReturnWaitInspection): boolean {
       const state = nextHandle.store.getState();
@@ -2873,7 +2885,7 @@ function createEpicSessionController(): EpicSessionController {
         returnStallTimer = null;
         return;
       }
-      if (returnStallTimer !== null && !progress) return;
+      if (returnStallTimer !== null && (!snapshotLoaded || !progress)) return;
       if (returnStallTimer !== null) window.clearTimeout(returnStallTimer);
       returnStallTimer = window.setTimeout(
         () => {
@@ -2896,7 +2908,12 @@ function createEpicSessionController(): EpicSessionController {
           });
           beginReturnAgain("stalled");
         },
-        snapshotLoaded ? 90_000 : ESTABLISHING_DEADLINE_MS,
+        snapshotLoaded
+          ? 90_000
+          : Math.max(
+              0,
+              returnStartedAt + ESTABLISHING_DEADLINE_MS - Date.now(),
+            ),
       );
     }
 
@@ -3583,7 +3600,7 @@ function createEpicSessionController(): EpicSessionController {
         automatic !== null &&
         state.hostTransportStatus === "open" &&
         previous.hostTransportStatus === "reconnecting" &&
-        (!state.snapshotLoaded || returnBlocker === "target-transport");
+        !state.snapshotLoaded;
       commitReplacement();
       observeAutomaticReturn();
       if (recovered) {
@@ -3597,11 +3614,7 @@ function createEpicSessionController(): EpicSessionController {
             return;
           if (nextHandle.store.getState().hostTransportStatus !== "open")
             return;
-          if (
-            nextHandle.store.getState().snapshotLoaded &&
-            returnBlocker !== "target-transport"
-          )
-            return;
+          if (nextHandle.store.getState().snapshotLoaded) return;
           beginReturnAgain("recovered");
         });
       }
@@ -3615,19 +3628,13 @@ function createEpicSessionController(): EpicSessionController {
       returnWait !== null && hasReadyRemoteSession(targetHostId);
     let recoveredBeforeDeadline = false;
     const restartHeldReturn = (): void => {
-      if (automatic !== null) {
-        if (lostReturn) bumpRetry(entry);
-        else if (!settled && !nextHandle.store.getState().snapshotLoaded)
-          beginReturnAgain("recovered");
-        return;
-      }
       // A candidate that has its snapshot was established. Its lanes reconnect
       // by themselves, and a new one would start the wait over.
       if (!settled && nextHandle.store.getState().snapshotLoaded) return;
       bumpRetry(entry);
     };
     const stopReadinessWatch =
-      returnWait !== null
+      returnWait !== null && automatic === null
         ? subscribeRemoteSessionReadiness(() => {
             if (run.cancelled || (settled && !lostReturn)) return;
             if (!settled && returnHeld && isEpicSessionHandleDead(nextHandle)) {
@@ -3638,43 +3645,10 @@ function createEpicSessionController(): EpicSessionController {
             const recovered = ready && !targetReady;
             targetReady = ready;
             if (!recovered) return;
-            if (automatic !== null) {
-              restartHeldReturn();
-              return;
-            }
             if (returnHeld || lostReturn) restartHeldReturn();
             else recoveredBeforeDeadline = true;
           })
         : null;
-    /** The local transport can recover while the candidate's lanes stay stuck. */
-    function watchLocalReturnReadiness(): () => void {
-      const transport = handleStreamClients.get(nextHandle);
-      if (
-        automatic === null ||
-        transport === undefined ||
-        resolveClient(targetHostId)?.getActiveHost()?.kind !== "local"
-      )
-        return () => undefined;
-      return transport.subscribeAvailabilityRecovered(() => {
-        queueMicrotask(() => {
-          if (run.cancelled || !transport.isReady() || !staysOnPool()) return;
-          if (lostReturn) {
-            bumpRetry(entry);
-            return;
-          }
-          if (settled || leavesChainBodyBehind()) return;
-          if (
-            returnBlocker === "snapshot" ||
-            returnBlocker === "target-transport" ||
-            returnBlocker === "target-cloud" ||
-            returnBlocker === "documents" ||
-            returnBlocker === "target-position"
-          )
-            beginReturnAgain("recovered");
-        });
-      });
-    }
-    const stopLocalReadinessWatch = watchLocalReturnReadiness();
     function holdPoolReturn(): boolean {
       if (run.cancelled || settled) return true;
       if (
@@ -3761,7 +3735,6 @@ function createEpicSessionController(): EpicSessionController {
       if (lostReturnTimer !== null) window.clearTimeout(lostReturnTimer);
       cancelAutomaticRetry?.();
       stopReadinessWatch?.();
-      stopLocalReadinessWatch();
       unsubscribe();
       unsubscribeRegistry();
       cancelHandoffWait?.();

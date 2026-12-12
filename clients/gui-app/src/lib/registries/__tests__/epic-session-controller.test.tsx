@@ -20948,60 +20948,19 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     return { controller, registry, spy, poolHandle, poolSession };
   }
 
-  it("retries a candidate with no snapshot at 15 s and ignores its late snapshot", async () => {
-    vi.useFakeTimers();
-    const EPIC_ID = "epic-return-late-snapshot";
-    const TAB_ID = "tab-return-late-snapshot";
-    const { controller, registry, spy, poolHandle } = await openPoolServedTask(
-      EPIC_ID,
-      TAB_ID,
-    );
-    const read = () => controller.readTabSnapshot(EPIC_ID, TAB_ID);
-
-    const candidateReady = spy.waitForSession(2);
-    setTestEffectiveHost("host-a", true);
-    const candidate = await candidateReady;
-    openLanes(candidate, "return-late-epoch");
-    expect(read().presentation).toMatchObject({
-      kind: "ready",
-      targetHostId: POOL_HOST_ID,
+  function installLocalAutomaticReturnTarget(hostId: string): void {
+    const client = createTestHostClient({
+      hostId,
+      taskCalls: [],
+      writeCalls: [],
+      writeHandlers: successfulPoolWriteHandlers,
     });
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS - 1);
+    installTestEpicSessionEnvironment({
+      ...defaultTestEpicSessionEnvironment(),
+      resolveHostClient: (candidateHostId) =>
+        candidateHostId === hostId ? client : null,
     });
-    expect(read().presentation).toMatchObject({
-      kind: "ready",
-      targetHostId: POOL_HOST_ID,
-    });
-    expect(registry.peek(EPIC_ID)).toBe(poolHandle);
-    expect(spy.sessions).toHaveLength(3);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
-    });
-    expect(spy.sessions).toHaveLength(4);
-    expect(candidate.statusClosed).toBe(true);
-    const retry = spy.sessions.at(3);
-    assertTestFixture(retry, "expected the fresh return candidate");
-    openLanes(retry, "return-late-retry-epoch");
-    const returned = waitForRegistryState(
-      registry,
-      () => registry.peek(EPIC_ID) !== poolHandle,
-    );
-    deliverTaskSnapshot(retry, "return-late-retry-epoch", "Return task");
-    await returned;
-    const returnedHandle = registry.peek(EPIC_ID);
-    assertTestFixture(returnedHandle, "expected the returned computer handle");
-    expect(read().sessionHostId).toBe("host-a");
-    expect(read().presentation.kind).toBe("ready");
-
-    deliverTaskSnapshot(candidate, "return-late-epoch", "Return task");
-    expect(spy.sessions).toHaveLength(4);
-    expect(registry.peek(EPIC_ID)).toBe(returnedHandle);
-    expect(read().sessionHostId).toBe("host-a");
-    expect(read().presentation.kind).toBe("ready");
-  });
+  }
 
   it("does not strand a same-computer restart when its ready candidate reconnects during the pending-chat read", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -21277,7 +21236,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     expect(spy.sessions).toHaveLength(2);
   });
 
-  it("moves to the computer the moment its relay session becomes ready after being down for the whole deadline", async () => {
+  it("keeps the remote candidate while its relay is down, then retries when the relay recovers", async () => {
     vi.useFakeTimers();
     const EPIC_ID = "epic-return-relay-down";
     const TAB_ID = "tab-return-relay-down";
@@ -21293,7 +21252,8 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     setTestEffectiveHost("host-a", true);
     const stalled = await stalledReady;
     assertPoolTaskLanes(stalled, "expected the stalled candidate lanes");
-    // The relay session is down: the candidate's lanes never open.
+    // The remote relay stays down: the candidate's lanes never open and the
+    // ordinary deadline does not replace it while it remains unavailable.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(ESTABLISHING_DEADLINE_MS);
     });
@@ -21303,17 +21263,17 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     });
     expect(registry.peek(EPIC_ID)).toBe(poolHandle);
     expect(readiness.listeners.size).toBeGreaterThan(0);
-    expect(spy.sessions).toHaveLength(4);
-    expect(stalled.statusClosed).toBe(true);
+    expect(spy.sessions).toHaveLength(3);
+    expect(stalled.statusClosed).toBe(false);
 
-    // Readiness on the replacement candidate triggers the next attempt.
-    const freshReady = spy.waitForSession(4);
-    readiness.ready = true;
-    act(() => {
+    const freshReady = spy.waitForSession(3);
+    await act(async () => {
+      readiness.ready = true;
       for (const listener of [...readiness.listeners]) listener();
+      await vi.advanceTimersByTimeAsync(0);
     });
     const fresh = await freshReady;
-    expect(spy.sessions).toHaveLength(5);
+    expect(spy.sessions).toHaveLength(4);
     expect(read().presentation).toMatchObject({
       kind: "ready",
       targetHostId: POOL_HOST_ID,
@@ -21581,7 +21541,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     );
   });
 
-  it("restarts immediately when the relay recovers before the deadline, holding the pool as ready throughout", async () => {
+  it("lets the original candidate publish after a pre-deadline relay recovery", async () => {
     vi.useFakeTimers();
     const EPIC_ID = "epic-return-relay-early";
     const TAB_ID = "tab-return-relay-early";
@@ -21605,19 +21565,11 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
-    const freshReady = spy.waitForSession(3);
     readiness.ready = true;
     act(() => {
       for (const listener of [...readiness.listeners]) listener();
     });
-    const fresh = await freshReady;
-    expect(spy.sessions).toHaveLength(4);
-    expect(read().presentation).toMatchObject({
-      kind: "ready",
-      targetHostId: POOL_HOST_ID,
-    });
-
-    expect(fresh).not.toBe(stalled);
+    expect(spy.sessions).toHaveLength(3);
     expect(read().presentation).toMatchObject({
       kind: "ready",
       targetHostId: POOL_HOST_ID,
@@ -21628,9 +21580,9 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
       registry,
       () => registry.peek(EPIC_ID) !== poolHandle,
     );
-    openLanes(fresh, "return-relay-early-epoch");
+    openLanes(stalled, "return-relay-early-epoch");
     expect(read().presentation.kind).toBe("ready");
-    deliverTaskSnapshot(fresh, "return-relay-early-epoch", "Return task");
+    deliverTaskSnapshot(stalled, "return-relay-early-epoch", "Return task");
     await returned;
     expect(read().sessionHostId).toBe("host-a");
   });
@@ -21639,6 +21591,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     vi.useFakeTimers();
     const EPIC_ID = "epic-return-never-inert";
     const TAB_ID = "tab-return-never-inert";
+    installLocalAutomaticReturnTarget("host-a");
     const { controller, registry, spy, poolHandle } = await openPoolServedTask(
       EPIC_ID,
       TAB_ID,
@@ -22057,7 +22010,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     }
   });
 
-  it("restarts on relay recovery and waits for the new candidate after the relay flaps down", async () => {
+  it("keeps a pre-deadline remote relay edge through a flap and retries on a later ready edge", async () => {
     vi.useFakeTimers();
     const EPIC_ID = "epic-return-relay-flap";
     const TAB_ID = "tab-return-relay-flap";
@@ -22070,9 +22023,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     remoteReadiness.override = readiness;
     const fire = (ready: boolean): void => {
       readiness.ready = ready;
-      act(() => {
-        for (const listener of [...readiness.listeners]) listener();
-      });
+      for (const listener of [...readiness.listeners]) listener();
     };
 
     const stalledReady = spy.waitForSession(2);
@@ -22081,28 +22032,35 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
-    const recoveredReady = spy.waitForSession(3);
-    fire(true);
-    await recoveredReady;
-    expect(spy.sessions).toHaveLength(4);
+    await act(async () => {
+      fire(true);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(spy.sessions).toHaveLength(3);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5_000);
     });
-    fire(false);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(14_999);
+      fire(false);
+      await vi.advanceTimersByTimeAsync(0);
     });
-    expect(spy.sessions).toHaveLength(4);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(spy.sessions).toHaveLength(3);
     expect(read().presentation).toMatchObject({
       kind: "ready",
       targetHostId: POOL_HOST_ID,
     });
     expect(registry.peek(EPIC_ID)).toBe(poolHandle);
 
+    const nextReady = spy.waitForSession(3);
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1);
+      fire(true);
+      await vi.advanceTimersByTimeAsync(0);
     });
-    expect(spy.sessions).toHaveLength(5);
+    await nextReady;
+    expect(spy.sessions).toHaveLength(4);
     expect(read().presentation).toMatchObject({
       kind: "ready",
       targetHostId: POOL_HOST_ID,
@@ -22112,6 +22070,7 @@ describe("EpicSessionController: automatic return from the pool to a computer", 
 
   it("carries a word typed in the pool-served window after the deadline into the computer body exactly once", async () => {
     vi.useFakeTimers();
+    installLocalAutomaticReturnTarget("host-b");
     const rig = await openDirtyComputerBodyRigSignalDriven({
       epicId: "epic-return-typed-word",
       tabId: "tab-return-typed-word",

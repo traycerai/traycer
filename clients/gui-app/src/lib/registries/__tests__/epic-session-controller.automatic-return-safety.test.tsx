@@ -9,10 +9,11 @@ import {
 } from "@/lib/registries/test-support/epic-session-wait-rig";
 import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import {
-  openAllOnPool,
+  openAllOnPoolWithLocalHostClient,
   setTaskLanes,
 } from "@/lib/registries/test-support/epic-session-wait-rig-more";
 import { appLogger, type AppLogValue } from "@/lib/logger";
+import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
 const advance = (ms: number) =>
@@ -52,7 +53,7 @@ function waitForRetainedBuffersToClear(rig: WaitRig): Promise<void> {
 }
 
 async function startAutomaticReturn(name: string): Promise<WaitRig> {
-  const rig = await openAllOnPool(name, 1);
+  const rig = await openAllOnPoolWithLocalHostClient(name, 1);
   await rig.triggerReturn({ sessionIndex: 2, explicit: false });
   return rig;
 }
@@ -63,7 +64,10 @@ describe("automatic return safety and progress", () => {
   it("retries a loaded candidate that stops serving an open document and keeps the pool writable", async () => {
     vi.useFakeTimers();
     const info = vi.spyOn(appLogger, "info");
-    const rig = await openAllOnPool("return-document-stalls", 1);
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-document-stalls",
+      1,
+    );
     const artifactId = rig.documents[0].artifactId;
     rig.insert(artifactId, " w01");
     await rig.waitForPoolUpdates(artifactId, 1);
@@ -106,7 +110,10 @@ describe("automatic return safety and progress", () => {
 
   it("resets its stall window on position progress while another document remains behind", async () => {
     vi.useFakeTimers();
-    const rig = await openAllOnPool("return-position-progress", 2);
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-position-progress",
+      2,
+    );
     const [progressing, stalled] = rig.documents.map((doc) => doc.artifactId);
     for (const artifactId of [progressing, stalled]) {
       rig.insert(artifactId, " w01");
@@ -139,7 +146,10 @@ describe("automatic return safety and progress", () => {
   it("carries the pool-away clock through a candidate recovery", async () => {
     vi.useFakeTimers();
     const info = vi.spyOn(appLogger, "info");
-    const rig = await openAllOnPool("return-pool-clock-recycled", 1);
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-pool-clock-recycled",
+      1,
+    );
     const artifactId = rig.documents[0].artifactId;
     rig.insert(artifactId, " w01");
     await rig.waitForPoolUpdates(artifactId, 1);
@@ -248,7 +258,10 @@ describe("automatic return safety and progress", () => {
 
   it("keeps the pool serving after a retry until it answers the outstanding batch", async () => {
     vi.useFakeTimers();
-    const rig = await openAllOnPool("return-unanswered-after-retry", 1);
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-unanswered-after-retry",
+      1,
+    );
     const artifactId = rig.documents[0].artifactId;
     rig.insert(artifactId, " w01");
     await rig.waitForPoolUpdates(artifactId, 1);
@@ -274,9 +287,90 @@ describe("automatic return safety and progress", () => {
     expect(first.session.statusClosed).toBe(true);
   });
 
+  it("does not swap to a disconnected local candidate when the pool-away budget expires", async () => {
+    vi.useFakeTimers();
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-pool-away-local-disconnected",
+      1,
+    );
+    const artifactId = rig.documents[0].artifactId;
+    rig.insert(artifactId, " w01");
+    await rig.waitForPoolUpdates(artifactId, 1);
+    expect(rig.poolTakes(artifactId)).toBe(1);
+    const poolLane = rig.poolLaneOf(artifactId);
+    act(() => {
+      poolLane.callbacks.onConnectionStatus("reconnecting", null, null, null);
+    });
+    const candidate = await rig.beginReturnAndWait({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    await rig.computerSeedsAndWait(candidate, artifactId);
+    const candidateTransport = fakeDurableStreamTransports().records.findLast(
+      (record) => record.hostId === "host-a",
+    );
+    assertTestFixture(
+      candidateTransport,
+      "expected the local candidate transport",
+    );
+    await advance(89_999);
+    vi.setSystemTime(Date.now() + 1);
+    candidateTransport.setReady(false);
+    setTaskLanes(rig, candidate.index, "reconnecting");
+    expect(candidateTransport.wsStreamClient.isReady()).toBe(false);
+
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+    expect(rig.presentation().kind).toBe("ready");
+    expect(documentParagraphs(artifactId, rig.doc(artifactId).poolDoc)).toEqual(
+      [`${WAIT_RIG_BASE_TEXT} w01`],
+    );
+    expect(rig.shown(artifactId)).toEqual([`${WAIT_RIG_BASE_TEXT} w01`]);
+  });
+
+  it("retries the target watchdog while the local candidate and cloud are both away", async () => {
+    vi.useFakeTimers();
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-both-away-watchdog",
+      1,
+    );
+    const artifactId = rig.documents[0].artifactId;
+    rig.insert(artifactId, " w01");
+    await rig.waitForPoolUpdates(artifactId, 1);
+    expect(rig.poolTakes(artifactId)).toBe(1);
+    const poolLane = rig.poolLaneOf(artifactId);
+    act(() => {
+      poolLane.callbacks.onConnectionStatus("reconnecting", null, null, null);
+    });
+    const candidate = await rig.beginReturnAndWait({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    await rig.computerSeedsAndWait(candidate, artifactId);
+    setTaskLanes(rig, candidate.index, "reconnecting");
+    const transports = fakeDurableStreamTransports();
+    const candidateTransport = transports.records.findLast(
+      (record) => record.hostId === "host-a",
+    );
+    assertTestFixture(
+      candidateTransport,
+      "expected the local candidate transport",
+    );
+    candidateTransport.setReady(false);
+    expect(candidateTransport.wsStreamClient.isReady()).toBe(false);
+    await advance(90_000);
+
+    expect(rig.spy.sessions).toHaveLength(4);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+  });
+
   it("keeps serving the pool when a retried candidate serves an old document protocol", async () => {
     vi.useFakeTimers();
-    const rig = await openAllOnPool("return-too-old-after-retry", 1);
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-too-old-after-retry",
+      1,
+    );
     const artifactId = rig.documents[0].artifactId;
     rig.insert(artifactId, " w01");
     await rig.waitForPoolUpdates(artifactId, 1);

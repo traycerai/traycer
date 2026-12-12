@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { act } from "@testing-library/react";
 import {
   documentParagraphs,
+  openTaskLanes,
   WAIT_RIG_BASE_TEXT,
   useWaitRigHooks,
   type WaitRig,
@@ -14,7 +15,6 @@ import {
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
 import {
   expectTypedWordsOnce,
-  openAllOnPool,
   openAllOnPoolWithLocalHostClient,
 } from "@/lib/registries/test-support/epic-session-wait-rig-more";
 import { appLogger } from "@/lib/logger";
@@ -58,7 +58,7 @@ async function automaticReturn(name: string): Promise<{
   rig: WaitRig;
   candidate: WaitRigComputer;
 }> {
-  const rig = await openAllOnPool(name, 1);
+  const rig = await openAllOnPoolWithLocalHostClient(name, 1);
   const candidate = await rig.triggerReturn({
     sessionIndex: 2,
     explicit: false,
@@ -69,7 +69,7 @@ async function automaticReturn(name: string): Promise<{
 describe("bounded automatic return retries", () => {
   useWaitRigHooks();
 
-  it("retries immediately when the candidate transport recovers before its deadline", async () => {
+  it("retries a local candidate on its own reconnecting-to-open edge", async () => {
     vi.useFakeTimers();
     const { rig, candidate } = await automaticReturn(
       "return-transport-recovery",
@@ -85,7 +85,7 @@ describe("bounded automatic return retries", () => {
     expect(rig.servingHostId()).toBe(POOL_HOST_ID);
   });
 
-  it("retries a stale candidate when its local target transport recovers", async () => {
+  it("keeps the candidate through an unrelated lane's shared host transport recovery", async () => {
     vi.useFakeTimers();
     const rig = await openAllOnPoolWithLocalHostClient(
       "return-local-target-recovery",
@@ -97,22 +97,24 @@ describe("bounded automatic return retries", () => {
       sessionIndex: 2,
       explicit: false,
     });
-    const initial = useSelectionAuthorityStore.getState();
-    expect(initial.targetHostId).toBeNull();
-    expect(initial.servingPeer).toEqual({ kind: "computer", hostId: COMPUTER });
+    assertPoolTaskLanes(candidate.session, "expected candidate task callbacks");
+    const candidateStatus = candidate.session.status;
+    const candidateState = candidate.session.state;
     const targetTransport = transports.records.findLast(
       (record) => record.hostId === COMPUTER,
     );
     assertTestFixture(
       targetTransport,
-      "expected the local target stream client",
+      "expected the local target stream client shared by its lanes",
     );
     expect(targetTransport.wsStreamClient.isReady()).toBe(false);
+    const initial = useSelectionAuthorityStore.getState();
+    expect(initial.targetHostId).toBeNull();
+    expect(initial.servingPeer).toEqual({ kind: "computer", hostId: COMPUTER });
     expect(candidate.session.bodyLanes).toHaveLength(0);
     expect(candidate.session.statusClosed).toBe(false);
     expect(candidate.session.stateClosed).toBe(false);
     expect(rig.servingHostId()).toBe(POOL_HOST_ID);
-
     await act(async () => {
       targetTransport.recoverAvailability("reconnect");
       await vi.advanceTimersByTimeAsync(0);
@@ -122,9 +124,80 @@ describe("bounded automatic return retries", () => {
     expect(recovered.targetHostId).toBe(initial.targetHostId);
     expect(recovered.servingPeer).toEqual(initial.servingPeer);
     expect(targetTransport.wsStreamClient.isReady()).toBe(true);
-    expect(rig.spy.sessions).toHaveLength(4);
+    expect(rig.spy.sessions).toHaveLength(3);
     expect(rig.servingHostId()).toBe(POOL_HOST_ID);
     expect(candidate.session.bodyLanes).toHaveLength(0);
+    expect(candidate.session.status).toBe(candidateStatus);
+    expect(candidate.session.state).toBe(candidateState);
+    expect(candidate.session.statusClosed).toBe(false);
+    expect(candidate.session.stateClosed).toBe(false);
+  });
+
+  it("keeps the attempt-start snapshot deadline when transport becomes ready at 14 seconds", async () => {
+    vi.useFakeTimers();
+    const { rig, candidate } = await automaticReturn(
+      "return-absolute-snapshot-deadline",
+    );
+
+    await advance(14_000);
+    await act(async () => {
+      transitionCandidate(candidate, "open");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(rig.spy.sessions).toHaveLength(3);
+
+    await advance(999);
+    expect(rig.spy.sessions).toHaveLength(3);
+    await advance(1);
+    expect(rig.spy.sessions).toHaveLength(4);
+  });
+
+  it("uses the 0, 5, 15, and capped 30 second retry ladder across local flaps", async () => {
+    vi.useFakeTimers();
+    const { rig, candidate: first } = await automaticReturn(
+      "return-local-flap-ladder",
+    );
+
+    await act(async () => {
+      transitionCandidate(first, "reconnecting");
+      transitionCandidate(first, "open");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(rig.spy.sessions).toHaveLength(4);
+
+    const second = rig.candidateAt(3);
+    await act(async () => {
+      transitionCandidate(second, "reconnecting");
+      transitionCandidate(second, "open");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await advance(4_999);
+    expect(rig.spy.sessions).toHaveLength(4);
+    await advance(1);
+    expect(rig.spy.sessions).toHaveLength(5);
+
+    const third = rig.candidateAt(4);
+    await act(async () => {
+      transitionCandidate(third, "reconnecting");
+      transitionCandidate(third, "open");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await advance(14_999);
+    expect(rig.spy.sessions).toHaveLength(5);
+    await advance(1);
+    expect(rig.spy.sessions).toHaveLength(6);
+
+    const fourth = rig.candidateAt(5);
+    await act(async () => {
+      transitionCandidate(fourth, "reconnecting");
+      transitionCandidate(fourth, "open");
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await advance(29_999);
+    expect(rig.spy.sessions).toHaveLength(6);
+    await advance(1);
+    expect(rig.spy.sessions).toHaveLength(7);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
   });
 
   it("retries a candidate that never publishes a snapshot after 15 seconds", async () => {
@@ -188,7 +261,7 @@ describe("bounded automatic return retries", () => {
     expect(rig.hasUnsyncedEdits()).toBe(false);
   });
 
-  it("ignores late connection events from a disposed candidate", async () => {
+  it("ignores late connection and task-snapshot events from a disposed candidate", async () => {
     vi.useFakeTimers();
     const { rig, candidate } = await automaticReturn("return-late-event");
     await advance(15_000);
@@ -198,8 +271,15 @@ describe("bounded automatic return retries", () => {
     act(() => {
       transitionCandidate(candidate, "open");
     });
+    openTaskLanes(
+      candidate.session,
+      candidate.epoch,
+      rig.documents.map((document) => document.artifactId),
+      [],
+    );
 
     expect(rig.spy.sessions).toHaveLength(4);
     expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
   });
 });
