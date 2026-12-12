@@ -2495,27 +2495,39 @@ test("verified same-size report restores the width pairing before locked shrink"
         ?.offsetWidth ?? null,
   );
   if (width === null) throw new Error("missing reading row container");
-  // Each wait takes only reports from after its own nudge: the unverified
-  // report above is already on record at the row's own width.
-  for (const next of [width - 1, null]) {
-    const from = await page.evaluate(() => window.__rowReports?.length ?? 0);
-    await page.evaluate(
-      (target) => window.__setContainerWidth?.(30, target),
-      next,
-    );
-    await page.waitForFunction(
-      ([start, containerWidth]) =>
-        (window.__rowReports ?? [])
-          .slice(start)
-          .some(
-            (report) =>
-              report.size === 380 &&
-              report.containerWidth === containerWidth &&
-              report.listWidth < 800,
-          ),
-      [from, next ?? width] as const,
-    );
-  }
+  // Each wait takes only reports from after its own nudge.
+  const restoreWidthPair = async (): Promise<void> => {
+    for (const next of [width - 1, null]) {
+      const from = await page.evaluate(() => window.__rowReports?.length ?? 0);
+      await page.evaluate(
+        (target) => window.__setContainerWidth?.(30, target),
+        next,
+      );
+      await page.waitForFunction(
+        ([start, containerWidth]) =>
+          (window.__rowReports ?? [])
+            .slice(start)
+            .some(
+              (report) =>
+                report.size === 380 &&
+                report.containerWidth === containerWidth &&
+                report.listWidth < 800,
+            ),
+        [from, next ?? width] as const,
+      );
+    }
+  };
+  await restoreWidthPair();
+  await page.evaluate(() => window.__measureRowNow?.(30, 380));
+  expect(await page.evaluate(() => window.__edgePair?.())).toMatchObject({
+    key: "row-30",
+    extent: 380,
+    unverified: true,
+  });
+  await restoreWidthPair();
+  expect(await page.evaluate(() => window.__edgePair?.())).toMatchObject({
+    unverified: false,
+  });
   await viewSettled(page);
   await expectRowTopAt(page, "row-30", -80);
   await expectRowTopAt(page, "row-31", 300);

@@ -164,7 +164,7 @@ index b6c7481..66275ca 100644
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react-native.web.js b/react-native.web.js
-index ea03488..0ca8a61 100644
+index ea03488..4b61626 100644
 --- a/react-native.web.js
 +++ b/react-native.web.js
 @@ -789,7 +789,15 @@ function recalculateSettledScroll(ctx) {
@@ -2217,7 +2217,7 @@ index ea03488..0ca8a61 100644
 +    const matchesEdge = previousEdgeExtent !== void 0 && Math.round(previousEdgeExtent) === prevSizeKnown;
 +    record = { extent: matchesEdge ? previousEdgeExtent : prevSizeKnown };
 +    if (edgeAnchor) record.edgeIdentity = edgeAnchor.reflowIdentity;
-+    if (edgeAnchor && matchesEdge && previousExtent?.firstCross !== void 0) {
++    if (edgeAnchor && matchesEdge && previousExtent?.firstCross !== void 0 && !previousExtent.suspended) {
 +      const bases = [previousExtent.firstCross];
 +      if (previousExtent.hintCross !== void 0 && previousExtent.hintCross !== previousExtent.firstCross) bases.push(previousExtent.hintCross);
 +      record.reflow = { key: itemKey, edgeIdentity: edgeAnchor.reflowIdentity, oldExtent: record.extent,
@@ -3386,7 +3386,7 @@ index ea03488..0ca8a61 100644
      };
    }, [state]);
 diff --git a/react-native.web.mjs b/react-native.web.mjs
-index c96345b..948e8a5 100644
+index c96345b..1e7b965 100644
 --- a/react-native.web.mjs
 +++ b/react-native.web.mjs
 @@ -768,7 +768,15 @@ function recalculateSettledScroll(ctx) {
@@ -5439,7 +5439,7 @@ index c96345b..948e8a5 100644
 +    const matchesEdge = previousEdgeExtent !== void 0 && Math.round(previousEdgeExtent) === prevSizeKnown;
 +    record = { extent: matchesEdge ? previousEdgeExtent : prevSizeKnown };
 +    if (edgeAnchor) record.edgeIdentity = edgeAnchor.reflowIdentity;
-+    if (edgeAnchor && matchesEdge && previousExtent?.firstCross !== void 0) {
++    if (edgeAnchor && matchesEdge && previousExtent?.firstCross !== void 0 && !previousExtent.suspended) {
 +      const bases = [previousExtent.firstCross];
 +      if (previousExtent.hintCross !== void 0 && previousExtent.hintCross !== previousExtent.firstCross) bases.push(previousExtent.hintCross);
 +      record.reflow = { key: itemKey, edgeIdentity: edgeAnchor.reflowIdentity, oldExtent: record.extent,
@@ -6773,7 +6773,7 @@ index b6c7481..66275ca 100644
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react.js b/react.js
-index ea03488..711080a 100644
+index ea03488..8749a1b 100644
 --- a/react.js
 +++ b/react.js
 @@ -785,11 +785,36 @@ function checkThresholds(ctx, allowedEdge) {
@@ -9034,7 +9034,7 @@ index ea03488..711080a 100644
 +    const matchesEdge = previousEdgeExtent !== void 0 && Math.round(previousEdgeExtent) === prevSizeKnown;
 +    record = { extent: matchesEdge ? previousEdgeExtent : prevSizeKnown };
 +    if (edgeAnchor) record.edgeIdentity = edgeAnchor.reflowIdentity;
-+    if (edgeAnchor && matchesEdge && previousExtent?.firstCross !== void 0) {
++    if (edgeAnchor && matchesEdge && previousExtent?.firstCross !== void 0 && !previousExtent.suspended) {
 +      const bases = [previousExtent.firstCross];
 +      if (previousExtent.hintCross !== void 0 && previousExtent.hintCross !== previousExtent.firstCross) bases.push(previousExtent.hintCross);
 +      record.reflow = { key: itemKey, edgeIdentity: edgeAnchor.reflowIdentity, oldExtent: record.extent,
@@ -10221,7 +10221,7 @@ index ea03488..711080a 100644
      };
    }, [state]);
 diff --git a/react.mjs b/react.mjs
-index c96345b..c1924bc 100644
+index c96345b..2c0b4c0 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -764,11 +764,36 @@ function checkThresholds(ctx, allowedEdge) {
@@ -12482,7 +12482,7 @@ index c96345b..c1924bc 100644
 +    const matchesEdge = previousEdgeExtent !== void 0 && Math.round(previousEdgeExtent) === prevSizeKnown;
 +    record = { extent: matchesEdge ? previousEdgeExtent : prevSizeKnown };
 +    if (edgeAnchor) record.edgeIdentity = edgeAnchor.reflowIdentity;
-+    if (edgeAnchor && matchesEdge && previousExtent?.firstCross !== void 0) {
++    if (edgeAnchor && matchesEdge && previousExtent?.firstCross !== void 0 && !previousExtent.suspended) {
 +      const bases = [previousExtent.firstCross];
 +      if (previousExtent.hintCross !== void 0 && previousExtent.hintCross !== previousExtent.firstCross) bases.push(previousExtent.hintCross);
 +      record.reflow = { key: itemKey, edgeIdentity: edgeAnchor.reflowIdentity, oldExtent: record.extent,

@@ -429,8 +429,13 @@ function loadPrepareEdgePass(source: string): {
   ]
     .map((name) => sliceFunction(source, name))
     .join("\n");
-  const factory: unknown = runInNewContext(`(function (adjustments) {
-    const resolveAnchorLock = (state) => state.mvcpAnchorLock;
+  const factory: unknown = runInNewContext(
+    `(function (adjustments) {
+    ${sliceFunction(source, "deferredSizePassWaits")}
+    ${sliceFunction(source, "resolveAnchorLock").replace("function resolveAnchorLock(", "function installedResolveAnchorLock(")}
+    const resolveAnchorLock = (state, enabled, mvcpData, now, effect) => state.useInstalledLockResolver
+      ? installedResolveAnchorLock(state, enabled, mvcpData, now, effect)
+      : state.mvcpAnchorLock;
     const getStartOffsetAdjustment = (ctx) => ctx.startOffset ?? 0;
     const commandHoldingScroller = () => undefined;
     const getContentSize = () => 10000;
@@ -446,7 +451,9 @@ function loadPrepareEdgePass(source: string): {
     ${stale}
     ${body}
     return prepareMVCP;
-  })`);
+  })`,
+    { Date: { now: () => 1000 } },
+  );
   if (typeof factory !== "function") throw new Error("no factory");
   const adjustments: number[] = [];
   const prepare: unknown = Reflect.apply(factory, undefined, [adjustments]);
@@ -2262,10 +2269,9 @@ recheckReaderAnchor(ctx);`,
         apply(ctx, "edge", 180, 550);
         const records = (ctx.state as Pick<LayoutState, "remeasuredKeys">)
           .remeasuredKeys;
-        let expectedBases: number[] | undefined;
-        if (verified) expectedBases = [600.25];
-        else if (height === 240) expectedBases = [599.75];
-        expect(records?.get("edge")?.reflow?.bases).toEqual(expectedBases);
+        expect(records?.get("edge")?.reflow?.bases).toEqual(
+          verified ? [600.25] : undefined,
+        );
       },
     );
 
@@ -2721,9 +2727,67 @@ recheckReaderAnchor(ctx);`,
       },
     );
 
+    it(`${file} releases an expired requested lock when no deferred pass runs`, () => {
+      const { prepare, adjustments, state, lock, ctx } = widthReflowFixture(
+        readFileSync(join(packageDir, file), "utf8"),
+      );
+      Object.assign(lock, {
+        expiresAt: 900,
+        releaseRequested: true,
+        quietPasses: 0,
+      });
+      Object.assign(state, {
+        useInstalledLockResolver: true,
+        mvcpDeferredSizePassRunning: false,
+        scheduledWork: { has: () => false, cancel: () => undefined },
+      });
+      const pass = prepare(ctx);
+      expect(pass).toBeDefined();
+      expect(Reflect.get(state, "mvcpAnchorLock")).toBeUndefined();
+      state.positions[8] -= 50;
+      pass?.();
+      expect(adjustments).toEqual([-50]);
+    });
+
+    it.each([
+      { scenario: "suspended prior", adjustment: -240 },
+      { scenario: "verified transition before suspension", adjustment: -100 },
+      {
+        scenario: "verified transition with repeated suspension",
+        adjustment: -100,
+      },
+    ])(
+      `${file} handles a detached reader with $scenario`,
+      ({ scenario, adjustment }) => {
+        const { apply, prepare, adjustments, state, ctx } = widthReflowFixture(
+          readFileSync(join(packageDir, file), "utf8"),
+        );
+        if (scenario === "suspended prior") apply(ctx, "r7", 380, undefined);
+        apply(ctx, "r7", 240, 900);
+        if (scenario !== "suspended prior") {
+          apply(ctx, "r7", 240, undefined);
+          if (scenario === "verified transition with repeated suspension") {
+            apply(ctx, "r7", 240, 900);
+            apply(ctx, "r7", 240, undefined);
+          }
+          apply(ctx, "r7", 240, 900);
+        }
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        state.positions[7] = 600;
+        state.positions[8] = 840;
+        pass?.();
+        expect(adjustments).toEqual([adjustment]);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([adjustment]);
+      },
+    );
+
     it(`${file} keeps connected reader movement through incompatible width and reader handoff`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      const { apply, prepare, adjustments, state, edgeAnchor, ctx } =
+      const { apply, prepare, adjustments, state, edgeAnchor, lock, ctx } =
         widthReflowFixture(source);
       const row = ctx.viewRefs.get(1)?.current;
       if (!row) throw new Error("missing reader row");
@@ -2736,7 +2800,14 @@ recheckReaderAnchor(ctx);`,
       node.getBoundingClientRect = () =>
         DOMRect.fromRect({ y: -35, height: 80 });
       edgeAnchor.offset = 100;
+      let framePending = true;
+      const nativeWeb = file.startsWith("react-native.");
+      Object.assign(lock, {
+        expiresAt: nativeWeb ? 1100 : 900,
+        quietPasses: 0,
+      });
       Object.assign(state, {
+        useInstalledLockResolver: true,
         props: { ...state.props, keyExtractor: (item: string) => item },
         sizes: new Map(),
         scroll: 800,
@@ -2744,13 +2815,27 @@ recheckReaderAnchor(ctx);`,
         mvcpDeferredBaselineNearCount: 1,
         mvcpDeferredReplaced: undefined,
         mvcpDeferredFirstMeasured: undefined,
-        scheduledWork: { has: () => true, cancel: () => undefined },
+        scheduledWork: {
+          has: () => framePending,
+          cancel: () => {
+            framePending = false;
+          },
+        },
       });
       try {
         apply(ctx, "r7", 240, 900);
         apply(ctx, "r7", 240, 1000);
         const priorAfterInvalidation = state.remeasuredKeys?.get("r7");
         releaseConnectedReader(source, ctx, () => {
+          expect(framePending).toBe(false);
+          expect(
+            Reflect.get(
+              state,
+              nativeWeb
+                ? "readerAnchorDeferredPass"
+                : "mvcpDeferredSizePassRunning",
+            ),
+          ).toBe(true);
           const pass = prepare(ctx);
           expect(pass).toBeDefined();
           state.positions[7] = 600;
