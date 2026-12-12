@@ -292,10 +292,12 @@ if (NEW_BOT) {
 
 window.__threadMarkProbe = {
   ready: true,
-  openTileIds: () =>
-    Object.keys(
-      useEpicCanvasStore.getState().canvasByTabId[TAB_ID].tilesByInstanceId,
-    ),
+  openTileIds: () => {
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[TAB_ID];
+    if (canvas === undefined)
+      throw new Error("the task's canvas is not seeded");
+    return Object.keys(canvas.tilesByInstanceId);
+  },
   showFront: (tileId) => {
     const tile = TILES.find(
       (candidate) => candidate.id === tileId || candidate.instanceId === tileId,
