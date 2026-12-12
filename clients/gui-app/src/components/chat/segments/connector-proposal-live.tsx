@@ -239,6 +239,78 @@ interface CommittedProposal {
   readonly eligible: boolean;
 }
 
+interface CapturedConnectPress {
+  readonly continuation: ConnectorServicesRenderedContinuation;
+  readonly catalogueId: string;
+  readonly connect: UnifiedConnectorConnect;
+  readonly current: () => boolean;
+  readonly cloud: EnvironmentCloud;
+  readonly auth: ConnectorServicesAuth;
+}
+
+/**
+ * The press body lives outside the card: React Compiler cannot lower a `try`
+ * with `finally`, or a `throw` inside a `try`, and would leave the whole card
+ * uncompiled. `settle` clears the press's busy state on every exit.
+ */
+async function runConnectPress(
+  captured: CapturedConnectPress,
+  client: QueryClient,
+  settle: () => void,
+): Promise<void> {
+  try {
+    if (!captured.current()) {
+      throw new Error("Could not connect.");
+    }
+    const rendered: UnifiedConnectorConnectCapture = {
+      client,
+      auth: captured.auth,
+      answer: captured.continuation.answer,
+      query: captured.continuation.query,
+    };
+    const actionSnapshot = renderedActionSnapshot({
+      client,
+      query: captured.continuation.query,
+      catalogueId: captured.catalogueId,
+      sequence: captured.continuation.answer.sequence,
+    });
+    if (actionSnapshot === null) {
+      throw new Error("Could not connect.");
+    }
+    await Promise.resolve(
+      captured.connect({
+        environmentId: captured.continuation.environmentId,
+        catalogueId: captured.catalogueId,
+        current: captured.current,
+        captured: rendered,
+        actionSnapshot,
+      }),
+    );
+    if (!captured.current()) {
+      throw new Error("Could not connect.");
+    }
+    await client.invalidateQueries({
+      queryKey: connectorServicesScopeKey(
+        captured.continuation.environmentId,
+        captured.continuation.viewerId,
+      ),
+    });
+  } catch (error) {
+    if (connectorReadMissing(error)) {
+      await retireConnectorServicesRead({
+        client,
+        auth: captured.auth,
+        cloud: captured.cloud,
+        answer: captured.continuation.answer,
+        query: captured.continuation.query,
+      });
+    }
+    throw error;
+  } finally {
+    settle();
+  }
+}
+
 export function ConnectorProposalLive(props: {
   readonly blockId: string;
   readonly catalogueId: string;
@@ -361,14 +433,7 @@ export function ConnectorProposalLive(props: {
     dismissMutation.mutate(request);
   }
 
-  function captureConnectPress(_input: void): {
-    readonly continuation: ConnectorServicesRenderedContinuation;
-    readonly catalogueId: string;
-    readonly connect: UnifiedConnectorConnect;
-    readonly current: () => boolean;
-    readonly cloud: EnvironmentCloud;
-    readonly auth: ConnectorServicesAuth;
-  } {
+  function captureConnectPress(_input: void): CapturedConnectPress {
     const cloud = environmentCloud === null ? null : environmentCloud();
     const continuation = captureRenderedConnectorServices({
       answer: connectorServices.answer,
@@ -405,60 +470,11 @@ export function ConnectorProposalLive(props: {
   }
 
   const connectPress = usePressCapturedMutation(captureConnectPress, {
-    mutationFn: async (_input: void, captured, context) => {
-      try {
-        if (!captured.current()) {
-          throw new Error("Could not connect.");
-        }
-        const rendered: UnifiedConnectorConnectCapture = {
-          client: context.client,
-          auth: captured.auth,
-          answer: captured.continuation.answer,
-          query: captured.continuation.query,
-        };
-        const actionSnapshot = renderedActionSnapshot({
-          client: context.client,
-          query: captured.continuation.query,
-          catalogueId: captured.catalogueId,
-          sequence: captured.continuation.answer.sequence,
-        });
-        if (actionSnapshot === null) {
-          throw new Error("Could not connect.");
-        }
-        await Promise.resolve(
-          captured.connect({
-            environmentId: captured.continuation.environmentId,
-            catalogueId: captured.catalogueId,
-            current: captured.current,
-            captured: rendered,
-            actionSnapshot,
-          }),
-        );
-        if (!captured.current()) {
-          throw new Error("Could not connect.");
-        }
-        await context.client.invalidateQueries({
-          queryKey: connectorServicesScopeKey(
-            captured.continuation.environmentId,
-            captured.continuation.viewerId,
-          ),
-        });
-      } catch (error) {
-        if (connectorReadMissing(error)) {
-          await retireConnectorServicesRead({
-            client: context.client,
-            auth: captured.auth,
-            cloud: captured.cloud,
-            answer: captured.continuation.answer,
-            query: captured.continuation.query,
-          });
-        }
-        throw error;
-      } finally {
+    mutationFn: (_input: void, captured, context) =>
+      runConnectPress(captured, context.client, () => {
         connectingRef.current = false;
         setConnecting(false);
-      }
-    },
+      }),
   });
 
   function onConnect(): void {
