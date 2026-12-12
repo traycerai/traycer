@@ -263,8 +263,8 @@ export function ArchiveBotDialog(props: {
         )}
         <p>
           {threads.length + agents.length > 0
-            ? "Nothing is deleted. You can bring it all back from the panel's menu, Show archived bots."
-            : "Nothing is deleted. You can bring it back from the panel's menu, Show archived bots."}
+            ? "Nothing is deleted. You can bring it all back from the Bots filter, Show archived."
+            : "Nothing is deleted. You can bring it back from the Bots filter, Show archived."}
         </p>
         {outcome?.kind === "failed" ? (
           <p

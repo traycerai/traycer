@@ -86,13 +86,13 @@ export function revealChatInTaskPanel(
   if (isMobileViewport()) {
     if (list === null) return;
     if (list === "agents") showEveryWorker(tabId);
-    revealInDrawer(tabId, list, chatId);
+    revealInDrawer(tabId, list, chatId, true);
     return;
   }
   const panelId = railPanelForChatList(list);
   if (panelId === "chats") showEveryWorker(tabId);
   if (list !== null) {
-    revealOnRail(tabId, panelId, chatId);
+    revealOnRail(tabId, panelId, chatId, true);
     return;
   }
   // Agents also draws another owner's chat with this id, if the cloud lists
@@ -131,33 +131,52 @@ export function revealSkillInTaskPanel(
   const rowId = taskSkillRowId(handle.store.getState().artifacts, artifactId);
   if (rowId === null) return false;
   if (isMobileViewport()) {
-    revealInDrawer(tabId, "skills", rowId);
+    revealInDrawer(tabId, "skills", rowId, false);
     return true;
   }
   // The desktop column's Artifacts tree lists a skill's folder too, so a
   // Skills panel the person switched off leaves the reveal to it.
   if (isLeftPanelSwitchedOff("skills")) return false;
-  revealOnRail(tabId, "skills", rowId);
+  revealOnRail(tabId, "skills", rowId, false);
   return true;
 }
 
+/**
+ * Shows the panel first, then asks it to reveal the row: only the tab's
+ * active panel serves a reveal, so the one being left cannot.
+ */
 function revealInDrawer(
   tabId: string,
   view: TaskPanelView,
   nodeId: string,
+  localChat: boolean,
 ): void {
-  requestSidebarNodeReveal(tabId, nodeId);
   useLeftPanelStore
     .getState()
     .setActivePanelId(tabId, drawerPanelForTaskPanelView(view));
   useLeftPanelStore.getState().setMainCollapsed(tabId, false);
+  requestReveal(tabId, nodeId, localChat);
 }
 
 function revealOnRail(
   tabId: string,
   panelId: LeftPanelId,
   nodeId: string,
+  localChat: boolean,
 ): void {
-  requestSidebarNodeReveal(tabId, nodeId);
   useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
+  requestReveal(tabId, nodeId, localChat);
+}
+
+/**
+ * A chat of the task's own is revealed as its own row, so another owner's
+ * row with the same id, a teammate's worker, is never the one picked.
+ */
+function requestReveal(
+  tabId: string,
+  nodeId: string,
+  localChat: boolean,
+): void {
+  if (localChat) requestLocalChatReveal(tabId, nodeId);
+  else requestSidebarNodeReveal(tabId, nodeId);
 }

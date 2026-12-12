@@ -447,7 +447,7 @@ describe("the desktop column's task menu", () => {
         <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
         <EpicSessionGate fallback={null}>
           <EpicViewTabContext.Provider value={TAB_ID}>
-            <TaskColumnMoreMenu epicId={EPIC_ID} tabId={TAB_ID} />
+            <TaskColumnMoreMenu />
           </EpicViewTabContext.Provider>
         </EpicSessionGate>
       </>,
@@ -480,65 +480,20 @@ describe("the desktop column's task menu", () => {
     );
   }
 
-  function switchOff(...regions: ReadonlyArray<"railBots" | "railAgents">) {
-    for (const region of regions) {
-      useLayoutStore.getState().setRegionValues(region, { shown: "hidden" });
-    }
-  }
-
-  it("draws no ⋯ while the task offers no factory and holds no archived bot", async () => {
+  it("draws no ⋯ while the task offers no factory", async () => {
     expect(await renderColumnMenu(false)).toBeNull();
   });
 
-  it("offers only the factory when the task can become one", async () => {
-    factory.offered = true;
-    const menu = await renderColumnMenu(false);
-
-    expect(itemNames(menu)).toEqual(["Make this task a factory"]);
+  it("draws no ⋯ for an archived bot: the Bots filter lists those", async () => {
+    expect(await renderColumnMenu(true)).toBeNull();
   });
 
-  it("offers Show archived bots, and nothing of the status row, once a bot is archived", async () => {
+  it("offers only the factory when the task can become one, archived bot or not", async () => {
     factory.offered = true;
     const menu = await renderColumnMenu(true);
 
-    expect(itemNames(menu)).toEqual([
-      "Make this task a factory",
-      "Show archived bots",
-    ]);
+    expect(itemNames(menu)).toEqual(["Make this task a factory"]);
     expect(screen.queryByTestId("epic-usage-menu-item")).toBeNull();
     expect(screen.queryByTestId("epic-sweep-menu-item")).toBeNull();
-  });
-
-  it("opens the Bots panel from Show archived bots", async () => {
-    useLeftPanelStore.getState().setActivePanelIdAndExpand(TAB_ID, "artifacts");
-    await renderColumnMenu(true);
-
-    await userEvent
-      .setup()
-      .click(await screen.findByText("Show archived bots"));
-
-    expect(useLeftPanelStore.getState().activePanelIdByTabId[TAB_ID]).toBe(
-      "bots",
-    );
-  });
-
-  it("opens Agents' tree while Bots is switched off", async () => {
-    switchOff("railBots");
-    useLeftPanelStore.getState().setActivePanelIdAndExpand(TAB_ID, "artifacts");
-    await renderColumnMenu(true);
-
-    await userEvent
-      .setup()
-      .click(await screen.findByText("Show archived bots"));
-
-    expect(useLeftPanelStore.getState().activePanelIdByTabId[TAB_ID]).toBe(
-      "chats",
-    );
-  });
-
-  it("draws no ⋯ for an archived bot while Bots and Agents are both switched off", async () => {
-    switchOff("railBots", "railAgents");
-
-    expect(await renderColumnMenu(true)).toBeNull();
   });
 });

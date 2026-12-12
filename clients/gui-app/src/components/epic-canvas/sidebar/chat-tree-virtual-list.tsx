@@ -21,6 +21,7 @@ import {
 import { AnimatePresence, LayoutGroupContext, m } from "motion/react";
 import { OverlayAnchorHoldContext } from "@/components/ui/overlay-anchor-hold";
 import { useReducedMotion } from "@/lib/animation/status-animation-clock";
+import type { LeftPanelId } from "@/lib/left-panel-ids";
 import { cn } from "@/lib/utils";
 import { useIsActiveEpicArtifact } from "@/stores/epics/canvas/store";
 import { useCloudChatRowActive } from "@/components/epic-canvas/sidebar/use-cloud-chat-row-active";
@@ -108,6 +109,15 @@ function visibleNeighborIndex(
   return before;
 }
 
+/**
+ * Whether a row stands for one of the task's own chats: a local row, or the
+ * Bots panel's own or archived bot. A cloud row is another owner's.
+ */
+function isLocalRow(row: ChatTreeRow): boolean {
+  if (row.kind === "local") return true;
+  return row.kind === "bot" && row.bot.kind !== "teammate";
+}
+
 /** The distance from the scroller's content top to the list's top. */
 function useListScrollMargin(
   scroller: HTMLDivElement | null,
@@ -155,6 +165,8 @@ interface ChatTreeVirtualListProps {
    * gone), so it goes at once rather than fading out where it stood.
    */
   readonly isRowGone: (row: ChatTreeRow) => boolean;
+  /** The rail panel this list is drawn in, which alone serves its reveals. */
+  readonly revealPanelId: LeftPanelId;
 }
 
 /**
@@ -169,6 +181,7 @@ interface ChatTreeVirtualListProps {
  */
 export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
   const { tabId, scrollElement, regionRef, renderRow, isRowGone } = props;
+  const { revealPanelId } = props;
   const { model, departing, motionStamp, completeExit } =
     useChatTreeRowPresence(props.model, isRowGone, !useReducedMotion());
   const { rows, indexByKey } = model;
@@ -254,7 +267,7 @@ export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
       rows.findIndex(
         (row) =>
           row.nodeId === nodeId &&
-          (!localOnly || row.kind === "local") &&
+          (!localOnly || isLocalRow(row)) &&
           !departing.has(row.key),
       ),
     [departing, rows],
@@ -285,7 +298,7 @@ export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
   return (
     <ChatTreeVirtualContext.Provider value={api}>
       <VirtualRowPinContext.Provider value={pinStore}>
-        <ChatTreeListEffects tabId={tabId} />
+        <ChatTreeListEffects tabId={tabId} revealPanelId={revealPanelId} />
         <ChatTreeDragSupport tabId={tabId} />
         <ul
           ref={listRef}
@@ -332,10 +345,13 @@ export function ChatTreeVirtualList(props: ChatTreeVirtualListProps) {
  * Runs everything that works on the rendered tree through the live API, in
  * this order, as its own leaf.
  */
-function ChatTreeListEffects(props: { readonly tabId: string }): null {
+function ChatTreeListEffects(props: {
+  readonly tabId: string;
+  readonly revealPanelId: LeftPanelId;
+}): null {
   const api = useChatTreeVirtual();
   useChatTreeScrollAnchor(api);
-  useChatTreeReveal(api, props.tabId);
+  useChatTreeReveal(api, props.tabId, props.revealPanelId);
   useChatTreeFocusPins(api);
   return null;
 }
@@ -472,7 +488,10 @@ const ChatTreeVirtualItem = memo(function ChatTreeVirtualItem(
       return <LocalTreeItem {...props} row={props.row} />;
     case "cloud":
       return <CloudTreeItem {...props} row={props.row} />;
+    // A bot's block draws its own in-front fill; a heading is no item.
     case "pending":
+    case "bot":
+    case "heading":
       return <ChatTreeItemShell {...props} selected={false} />;
   }
 });
@@ -525,18 +544,22 @@ function ChatTreeItemShell(
     shellRef.current?.removeAttribute("inert");
     shellRef.current?.removeAttribute("aria-hidden");
   }, [departing]);
+  // A group's heading names the rows after it and is not one of them.
+  const heading = row.kind === "heading";
+  let role: "treeitem" | "none" | undefined = heading ? "none" : "treeitem";
+  if (departing) role = undefined;
   return (
     <li
       ref={bindShell}
       data-index={index}
       data-row-key={row.key}
       data-departing={departing ? "" : undefined}
-      role={departing ? undefined : "treeitem"}
+      role={role}
       tabIndex={-1}
-      aria-level={row.depth + 1}
-      aria-posinset={row.posInSet}
-      aria-setsize={row.setSize}
-      aria-selected={selected}
+      aria-level={heading ? undefined : row.depth + 1}
+      aria-posinset={heading ? undefined : row.posInSet}
+      aria-setsize={heading ? undefined : row.setSize}
+      aria-selected={heading ? undefined : selected}
       // Absent on a leaf: an absent `aria-expanded` is what tells a screen
       // reader the row hides nothing.
       aria-expanded={row.hasChildren ? row.expanded : undefined}

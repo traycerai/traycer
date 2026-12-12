@@ -1,9 +1,15 @@
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import type { EpicTreeIndex } from "@/lib/epic-selectors";
-import type { NodeComparator, NodeSortClock } from "@/lib/epic-sort";
-import type {
-  UnifiedChatEntry,
-  UnifiedCloudChatEntry,
+import {
+  sortNodeIdsWithClock,
+  type NodeComparator,
+  type NodeSortClock,
+  type SortableNode,
+} from "@/lib/epic-sort";
+import {
+  localChatRowKey,
+  type UnifiedChatEntry,
+  type UnifiedCloudChatEntry,
 } from "@/lib/chats/unified-chat-list";
 import { filterPanelChildIds } from "@/components/epic-canvas/sidebar/epic-sidebar-filter";
 import type { SidebarTreeFilterFn } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
@@ -63,10 +69,44 @@ interface ChatTreePendingRow extends ChatTreeRowBase {
   readonly name: string;
 }
 
+/**
+ * A bot in the Bots panel's layout of the tree: the panel draws the bot's
+ * own block, and its workers follow it as the tree's rows.
+ */
+export interface ChatTreeBotRow extends ChatTreeRowBase {
+  readonly kind: "bot";
+  /** The bot's chat id: what its block publishes as `data-sidebar-node-id`. */
+  readonly nodeId: string;
+  readonly bot: ChatTreeBotRef;
+}
+
+/**
+ * A bot as the panel knows it: its own or an archived one by chat id, a
+ * teammate's by its cloud row key.
+ */
+export interface ChatTreeBotRef {
+  readonly kind: "own" | "archived" | "teammate";
+  readonly key: string;
+}
+
+/** A group's heading in the Bots panel's layout of the tree. */
+export interface ChatTreeHeadingRow extends ChatTreeRowBase {
+  readonly kind: "heading";
+  readonly nodeId: null;
+  readonly heading: ChatTreeHeading;
+  /** How many rows the group lists at its top level. */
+  readonly count: number;
+}
+
+/** The workers under no listed bot, and the archived bots. */
+export type ChatTreeHeading = "without-bot" | "archived";
+
 export type ChatTreeRow =
   | ChatTreeLocalRow
   | ChatTreeCloudRow
-  | ChatTreePendingRow;
+  | ChatTreePendingRow
+  | ChatTreeBotRow
+  | ChatTreeHeadingRow;
 
 export interface ChatTreeRowModel {
   readonly rows: readonly ChatTreeRow[];
@@ -138,30 +178,84 @@ interface RowPlacement {
 }
 
 /**
- * The rows the chat tree draws, in preorder. Each group:
- *
- * - The root group is `listEntries` - local roots and cloud rows in their one
- *   interleaved order - followed by the pending-create rows.
- * - A local row's children are its children in the tree that pass the panel's
- *   node-kind filter and visibility, sorted by the panel's comparator and
- *   clock (`filterPanelChildIds`).
- * - A cloud row's children are its `children` entries.
- *
- * A branch's children are listed only while it is expanded. A local root the
- * tree no longer holds, or whose kind the panel does not draw, draws no row.
+ * How a local child is drawn under its parent: as a row of its own, `lift`ed
+ * (it draws no row and its children take its place, sorted in with its
+ * siblings), or `skip`ped with everything under it.
  */
-export function flattenChatTreeRows(
-  input: FlattenChatTreeRowsInput,
-): readonly ChatTreeRow[] {
+export type ChatTreeChildPlacement = "row" | "lift" | "skip";
+
+/** What placing a local row's children reads. */
+interface RowPlannerInput {
+  readonly tree: EpicTreeIndex;
+  readonly expandedIds: ReadonlySet<string>;
+  readonly visibleIds: ReadonlySet<string> | null;
+  readonly treeFilter: SidebarTreeFilterFn;
+  readonly comparator: NodeComparator | null;
+  readonly clock: NodeSortClock | null;
+  /** `null` draws every child as its own row. */
+  readonly childPlacement: ((nodeId: string) => ChatTreeChildPlacement) | null;
+}
+
+interface RowPlanner {
+  /** A local node's children as drawn: kind, visibility, placement, order. */
+  readonly childIdsOf: (nodeId: string) => readonly string[];
+  readonly planLocal: (
+    nodeId: string,
+    at: RowPlacement,
+    ancestors: ReadonlySet<string>,
+  ) => PlannedRow | null;
+  readonly planCloud: (
+    entry: UnifiedCloudChatEntry,
+    key: string,
+    parentKey: string | null,
+    depth: number,
+  ) => PlannedRow;
+}
+
+function rowPlanner(input: RowPlannerInput): RowPlanner {
   const { tree } = input;
 
-  const visibleLocalChildIds = (nodeId: string): readonly string[] => {
+  const filteredChildIds = (nodeId: string): readonly string[] => {
     if (!Object.hasOwn(tree.childrenByParent, nodeId)) return [];
     return filterPanelChildIds(
       tree.childrenByParent[nodeId],
       tree.nodeById,
       input,
     );
+  };
+
+  // `lifting` guards a malformed parent cycle through lifted nodes.
+  const placedChildIds = (
+    nodeId: string,
+    placement: (nodeId: string) => ChatTreeChildPlacement,
+    lifting: ReadonlySet<string>,
+  ): readonly string[] => {
+    const placed: string[] = [];
+    let lifted = false;
+    for (const childId of filteredChildIds(nodeId)) {
+      const how = placement(childId);
+      if (how === "row") placed.push(childId);
+      else if (how === "lift" && !lifting.has(childId)) {
+        lifted = true;
+        placed.push(
+          ...placedChildIds(childId, placement, new Set(lifting).add(childId)),
+        );
+      }
+    }
+    return lifted
+      ? sortNodeIdsWithClock(
+          placed,
+          tree.nodeById,
+          input.comparator,
+          input.clock,
+        )
+      : placed;
+  };
+
+  const childIdsOf = (nodeId: string): readonly string[] => {
+    const placement = input.childPlacement;
+    if (placement === null) return filteredChildIds(nodeId);
+    return placedChildIds(nodeId, placement, new Set([nodeId]));
   };
 
   // `ancestors` guards a malformed parent cycle, which would never finish.
@@ -173,7 +267,7 @@ export function flattenChatTreeRows(
     const { key, parentKey, depth } = at;
     if (!Object.hasOwn(tree.nodeById, nodeId)) return null;
     if (!input.treeFilter(tree.nodeById[nodeId].type)) return null;
-    const childIds = visibleLocalChildIds(nodeId);
+    const childIds = childIdsOf(nodeId);
     const expanded = input.expandedIds.has(nodeId);
     const hasChildren = childIds.length > 0;
     const children: PlannedRow[] = [];
@@ -238,18 +332,58 @@ export function flattenChatTreeRows(
     };
   };
 
+  return { childIdsOf, planLocal, planCloud };
+}
+
+/** A root entry, local or cloud, as its planned row. */
+function planRootEntry(
+  planner: RowPlanner,
+  entry: UnifiedChatEntry,
+): PlannedRow | null {
+  if (entry.kind === "local") {
+    return planner.planLocal(
+      entry.nodeId,
+      { key: entry.key, parentKey: null, depth: 0 },
+      new Set(),
+    );
+  }
+  return planner.planCloud(entry, entry.key, null, 0);
+}
+
+/** The planned rows, in preorder, each with its place in its group. */
+function emitPlannedRows(roots: readonly PlannedRow[]): readonly ChatTreeRow[] {
+  const rows: ChatTreeRow[] = [];
+  const emit = (group: readonly PlannedRow[]): void => {
+    group.forEach((planned, index) => {
+      rows.push(planned.build(index + 1, group.length));
+      emit(planned.children);
+    });
+  };
+  emit(roots);
+  return rows;
+}
+
+/**
+ * The rows the chat tree draws, in preorder. Each group:
+ *
+ * - The root group is `listEntries` - local roots and cloud rows in their one
+ *   interleaved order - followed by the pending-create rows.
+ * - A local row's children are its children in the tree that pass the panel's
+ *   node-kind filter and visibility, sorted by the panel's comparator and
+ *   clock (`filterPanelChildIds`).
+ * - A cloud row's children are its `children` entries.
+ *
+ * A branch's children are listed only while it is expanded. A local root the
+ * tree no longer holds, or whose kind the panel does not draw, draws no row.
+ */
+export function flattenChatTreeRows(
+  input: FlattenChatTreeRowsInput,
+): readonly ChatTreeRow[] {
+  const planner = rowPlanner({ ...input, childPlacement: null });
   const roots: PlannedRow[] = [];
   for (const entry of input.listEntries) {
-    if (entry.kind === "local") {
-      const planned = planLocal(
-        entry.nodeId,
-        { key: entry.key, parentKey: null, depth: 0 },
-        new Set(),
-      );
-      if (planned !== null) roots.push(planned);
-    } else {
-      roots.push(planCloud(entry, entry.key, null, 0));
-    }
+    const planned = planRootEntry(planner, entry);
+    if (planned !== null) roots.push(planned);
   }
   for (const pending of input.pendingRoots) {
     roots.push({
@@ -268,16 +402,196 @@ export function flattenChatTreeRows(
       children: [],
     });
   }
+  return emitPlannedRows(roots);
+}
 
-  const rows: ChatTreeRow[] = [];
-  const emit = (group: readonly PlannedRow[]): void => {
-    group.forEach((planned, index) => {
-      rows.push(planned.build(index + 1, group.length));
-      emit(planned.children);
-    });
+/** One of the Bots panel's bots, in the order the panel lists them. */
+export interface ChatTreeBotEntry {
+  readonly ref: ChatTreeBotRef;
+  /** The bot's chat id. */
+  readonly nodeId: string;
+}
+
+export interface FlattenBotsTreeRowsInput extends Omit<
+  RowPlannerInput,
+  "childPlacement"
+> {
+  /** How a worker's child is drawn: a thread is lifted, a bot skipped. */
+  readonly childPlacement: (nodeId: string) => ChatTreeChildPlacement;
+  /** The person's own bots, then teammates', in the panel's order. */
+  readonly bots: readonly ChatTreeBotEntry[];
+  /** A teammate's bot's cloud rows, by its key, threads already lifted. */
+  readonly cloudChildrenOf: (
+    botKey: string,
+  ) => readonly UnifiedCloudChatEntry[];
+  /**
+   * The local roots under no listed bot, as `childPlacement` places them: a
+   * thread whose bot is gone is lifted, a bot skipped.
+   */
+  readonly withoutBotRootIds: readonly string[];
+  /** The cloud rows under no listed bot. */
+  readonly withoutBotCloud: readonly UnifiedCloudChatEntry[];
+  /** A cloud row as the comparator reads it, its activity clock applied. */
+  readonly cloudSortable: (entry: UnifiedCloudChatEntry) => SortableNode;
+  /** The archived bots, newest first. */
+  readonly archivedBots: readonly string[];
+  /**
+   * Whether the archived bots are listed. While they are not, one is listed
+   * only for a worker under it that the tree still shows (an archived worker
+   * asking for attention, as a failed one does).
+   */
+  readonly showArchivedBots: boolean;
+}
+
+const BOT_ROW_KEY_PREFIX = "bot:";
+const HEADING_ROW_KEY_PREFIX = "heading:";
+
+/**
+ * The rows the Bots panel draws: each bot, then its workers as the tree's
+ * rows one level in, then the workers under no listed bot under their
+ * heading, then the archived bots under theirs, each with its workers.
+ * While archived bots are hidden, one still shows for a worker under it that
+ * the tree shows.
+ *
+ * Under a bot, a thread draws no row and its workers sit at the bot's level
+ * (`childPlacement`). A bot's row is always open: it has no chevron.
+ */
+export function flattenBotsTreeRows(
+  input: FlattenBotsTreeRowsInput,
+): readonly ChatTreeRow[] {
+  const planner = rowPlanner(input);
+  const planBot = (entry: ChatTreeBotEntry): PlannedRow => {
+    const key = `${BOT_ROW_KEY_PREFIX}${entry.ref.key}`;
+    const children: PlannedRow[] = [];
+    if (entry.ref.kind === "teammate") {
+      for (const child of input.cloudChildrenOf(entry.ref.key)) {
+        children.push(
+          planner.planCloud(child, childRowKey(key, child.key), key, 1),
+        );
+      }
+    } else if (Object.hasOwn(input.tree.nodeById, entry.nodeId)) {
+      const ancestors = new Set([entry.nodeId]);
+      for (const childId of planner.childIdsOf(entry.nodeId)) {
+        const child = planner.planLocal(
+          childId,
+          {
+            key: childRowKey(key, localChildSegment(childId)),
+            parentKey: key,
+            depth: 1,
+          },
+          ancestors,
+        );
+        if (child !== null) children.push(child);
+      }
+    }
+    return {
+      build: (posInSet, setSize) => ({
+        kind: "bot",
+        key,
+        parentKey: null,
+        depth: 0,
+        posInSet,
+        setSize,
+        nodeId: entry.nodeId,
+        bot: entry.ref,
+        hasChildren: children.length > 0,
+        expanded: children.length > 0,
+      }),
+      children,
+    };
   };
-  emit(roots);
-  return rows;
+  const planHeading = (
+    heading: ChatTreeHeading,
+    count: number,
+  ): PlannedRow => ({
+    build: (posInSet, setSize) => ({
+      kind: "heading",
+      key: `${HEADING_ROW_KEY_PREFIX}${heading}`,
+      parentKey: null,
+      depth: 0,
+      posInSet,
+      setSize,
+      nodeId: null,
+      heading,
+      count,
+      hasChildren: false,
+      expanded: false,
+    }),
+    children: [],
+  });
+
+  const roots: PlannedRow[] = input.bots.map(planBot);
+  // Local and cloud rows in one order, by the same clock.
+  const withoutBotSorted: { planned: PlannedRow; sortable: SortableNode }[] =
+    [];
+  const placedRootIds: string[] = [];
+  for (const id of input.withoutBotRootIds) {
+    const how = input.childPlacement(id);
+    if (how === "row") placedRootIds.push(id);
+    else if (how === "lift") placedRootIds.push(...planner.childIdsOf(id));
+  }
+  for (const id of placedRootIds) {
+    const planned = planner.planLocal(
+      id,
+      { key: localChatRowKey(id), parentKey: null, depth: 0 },
+      new Set(),
+    );
+    if (planned === null) continue;
+    const node = input.tree.nodeById[id];
+    const at = input.clock?.get(id);
+    withoutBotSorted.push({
+      planned,
+      sortable: at === undefined ? node : { ...node, updatedAt: at },
+    });
+  }
+  for (const entry of input.withoutBotCloud) {
+    withoutBotSorted.push({
+      planned: planner.planCloud(entry, entry.key, null, 0),
+      sortable: input.cloudSortable(entry),
+    });
+  }
+  const compare = input.comparator;
+  if (compare !== null) {
+    withoutBotSorted.sort((a, b) => compare(a.sortable, b.sortable));
+  }
+  const withoutBot = withoutBotSorted.map((item) => item.planned);
+  if (withoutBot.length > 0) {
+    roots.push(planHeading("without-bot", withoutBot.length), ...withoutBot);
+  }
+  const archived = input.archivedBots
+    .map((id) => planBot({ ref: { kind: "archived", key: id }, nodeId: id }))
+    .filter((planned) => input.showArchivedBots || planned.children.length > 0);
+  if (input.showArchivedBots || archived.length > 0) {
+    roots.push(planHeading("archived", archived.length), ...archived);
+  }
+  return emitPlannedRows(roots);
+}
+
+/**
+ * Cloud rows as `placementOf` places them, at every level: a `lift`ed row is
+ * replaced by its rows, sorted in with their new siblings by `compare`, and a
+ * `skip`ped one is left out with its rows.
+ */
+export function placeCloudEntries(
+  entries: readonly UnifiedCloudChatEntry[],
+  placementOf: (entry: UnifiedCloudChatEntry) => ChatTreeChildPlacement,
+  compare: (a: UnifiedCloudChatEntry, b: UnifiedCloudChatEntry) => number,
+): readonly UnifiedCloudChatEntry[] {
+  const placed: UnifiedCloudChatEntry[] = [];
+  let lifted = false;
+  for (const entry of entries) {
+    const how = placementOf(entry);
+    if (how === "lift") {
+      lifted = true;
+      placed.push(...placeCloudEntries(entry.children, placementOf, compare));
+    } else if (how === "row") {
+      placed.push({
+        ...entry,
+        children: placeCloudEntries(entry.children, placementOf, compare),
+      });
+    }
+  }
+  return lifted ? placed.sort(compare) : placed;
 }
 
 /**
@@ -315,10 +629,21 @@ function sameRow(a: ChatTreeRow, b: ChatTreeRow): boolean {
   ) {
     return false;
   }
+  return sameKindFacts(a, b);
+}
+
+/** Whether two rows of one kind and place say the same of their own kind. */
+function sameKindFacts(a: ChatTreeRow, b: ChatTreeRow): boolean {
   if (a.kind === "cloud" && b.kind === "cloud") {
     return a.expansionId === b.expansionId && sameCloudChat(a.chat, b.chat);
   }
   if (a.kind === "pending" && b.kind === "pending") return a.name === b.name;
+  if (a.kind === "bot" && b.kind === "bot") {
+    return a.bot.kind === b.bot.kind && a.bot.key === b.bot.key;
+  }
+  if (a.kind === "heading" && b.kind === "heading") {
+    return a.heading === b.heading && a.count === b.count;
+  }
   return true;
 }
 

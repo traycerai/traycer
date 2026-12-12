@@ -279,9 +279,7 @@ function ColumnTaskHeader(props: {
       <div className="min-w-0 flex-1">
         <PanelTaskHeader epicId={epicId} tabId={tabId} />
       </div>
-      {props.sessionReady ? (
-        <TaskColumnMoreMenu epicId={epicId} tabId={tabId} />
-      ) : null}
+      {props.sessionReady ? <TaskColumnMoreMenu /> : null}
       <TooltipWrapper
         label="Close panel"
         side="bottom"

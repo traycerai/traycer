@@ -66,6 +66,17 @@ export function useChatTreeRowModel(
       clock,
     ],
   );
+  return useStableChatTreeRowModel(fresh);
+}
+
+/**
+ * The row model for `fresh`, a list of rows the caller flattened: each
+ * unchanged row kept as the same object and the revision moved only when the
+ * row sequence changes.
+ */
+export function useStableChatTreeRowModel(
+  fresh: readonly ChatTreeRow[],
+): ChatTreeRowModel {
   // The last COMMITTED model, written only in the layout effect below. Each
   // model is built from it and the flatten alone, so a render React throws
   // away never changes what a committed render returns.

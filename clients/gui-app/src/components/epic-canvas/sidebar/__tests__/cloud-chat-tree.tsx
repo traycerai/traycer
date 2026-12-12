@@ -77,6 +77,7 @@ export function CloudChatTree(props: CloudChatTreeProps): ReactNode {
           regionRef={regionRef}
           renderRow={renderRow}
           isRowGone={NO_ROW_GONE}
+          revealPanelId="chats"
         />
       </div>
     </div>

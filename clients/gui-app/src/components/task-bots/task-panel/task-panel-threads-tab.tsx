@@ -77,7 +77,7 @@ export function TaskPanelThreadsTab(props: {
       ),
     }))
     .filter((group) => group.threads.length > 0);
-  const region = usePanelNodeReveal<HTMLDivElement>(groups);
+  const region = usePanelNodeReveal<HTMLDivElement>(groups, "threads");
   const listId = useId();
   // A teammate's threads are listed under All threads only: the person
   // follows none of them.

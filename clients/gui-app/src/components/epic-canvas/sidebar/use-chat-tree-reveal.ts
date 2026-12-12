@@ -2,6 +2,8 @@ import { useLayoutEffect } from "react";
 import type { ChatTreeVirtualApi } from "@/components/epic-canvas/sidebar/chat-tree-virtual-context";
 import type { ChatTreeRowModel } from "@/components/epic-canvas/sidebar/chat-tree-rows";
 import { revealSidebarNode } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
+import type { LeftPanelId } from "@/lib/left-panel-ids";
+import { useActiveLeftPanelId } from "@/stores/epics/left-panel-store";
 import {
   clearSidebarNodeRevealRequest,
   useSidebarNodeRevealRequest,
@@ -23,8 +25,12 @@ import {
 export function useChatTreeReveal(
   api: ChatTreeVirtualApi,
   tabId: string,
+  panelId: LeftPanelId,
 ): void {
   const request = useSidebarNodeRevealRequest(tabId);
+  // Only the panel the reveal shows serves it: a panel being left may still
+  // draw the row, and would take the request from the one on its way in.
+  const inFront = useActiveLeftPanelId(tabId) === panelId;
   const {
     virtualizer,
     model,
@@ -35,7 +41,7 @@ export function useChatTreeReveal(
   } = api;
   const hasLayout = (virtualizer.scrollRect?.height ?? 0) > 0;
   useLayoutEffect(() => {
-    if (request === null) return;
+    if (request === null || !inFront) return;
     const region = regionElement();
     if (region === null || !hasLayout) return;
     if (
@@ -57,6 +63,7 @@ export function useChatTreeReveal(
     }
     if (index >= 0) scrollToIndex(index);
   }, [
+    inFront,
     request,
     tabId,
     hasLayout,
