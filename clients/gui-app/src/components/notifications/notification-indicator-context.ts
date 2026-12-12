@@ -19,6 +19,7 @@ import {
   selectUnreadLocalFailures,
   type NotificationIndicatorState,
   type SurfaceNotificationIndicators,
+  type UnreadLocalFailures,
 } from "@/stores/notifications/notification-indicator-state";
 
 const EMPTY_INDICATORS: SurfaceNotificationIndicators = {
@@ -204,7 +205,7 @@ export function useChatFailuresIn(
 /** Each of `entities`' failure tone, by `chatFailureKey`. */
 function chatFailuresIn(
   entities: ReadonlyArray<ChatFailureEntity>,
-  localFailures: ReturnType<typeof selectUnreadLocalChatFailures>,
+  localFailures: ReadonlyArray<UnreadLocalFailures>,
   indicators: SurfaceNotificationIndicators,
 ): Map<string, boolean> {
   const failures = new Map<string, boolean>();

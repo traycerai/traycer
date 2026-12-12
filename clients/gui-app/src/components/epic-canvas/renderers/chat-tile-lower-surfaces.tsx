@@ -110,11 +110,11 @@ import {
 } from "@/components/courier/courier-skin-context";
 import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
+import { CourierWorkersProvider } from "@/components/courier/courier-workers";
 import {
-  CourierWorkersProvider,
   useCourierWorkerLists,
   type CourierWorkerLists,
-} from "@/components/courier/courier-workers";
+} from "@/components/courier/courier-worker-lists";
 import {
   CourierWorkingAnnouncer,
   type CourierWorkPhase,
@@ -719,6 +719,7 @@ const ChatLowerInteractionSurfacesBody = memo(
       snapshotLoaded: props.runtime.snapshotLoaded,
       selfAgent: stopControls.self,
       workers: courierWorkers,
+      stopTargets: activeAgents,
       approvals: props.approvals,
       interview: props.interview,
     });
@@ -1157,6 +1158,8 @@ function useCourierWorkingLine(props: {
   readonly snapshotLoaded: boolean;
   readonly selfAgent: AgentRow | null;
   readonly workers: CourierWorkerLists;
+  /** What the lists' Stop may stop: the chat's own working descendants. */
+  readonly stopTargets: ReadonlyArray<AgentRow>;
   readonly approvals: ChatLowerApprovalsState;
   readonly interview: ChatLowerInterviewState;
 }): ReactNode {
@@ -1182,6 +1185,7 @@ function useCourierWorkingLine(props: {
       epicId={props.epicId}
       chatId={props.selfAgent.id}
       workers={props.workers}
+      stopTargets={props.stopTargets}
       working={working}
     />
   );
