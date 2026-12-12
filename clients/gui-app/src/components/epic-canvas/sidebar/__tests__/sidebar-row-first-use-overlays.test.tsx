@@ -953,6 +953,11 @@ describe("sidebar row first-use overlays", () => {
     await userEvent.setup().keyboard("{Escape}");
     await waitFor(() => {
       expect(screen.queryByRole("menu")).toBeNull();
+      expect(
+        screen
+          .getByTestId(`epic-sidebar-more-${ROW_A}`)
+          .getAttribute("aria-expanded"),
+      ).toBe("false");
     });
   });
 
