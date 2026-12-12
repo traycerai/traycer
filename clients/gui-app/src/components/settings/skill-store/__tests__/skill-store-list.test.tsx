@@ -12,6 +12,7 @@ import {
   type Place,
   minutesAgo,
   mountSkillsPage,
+  pageTab,
   unmountSkillsPage,
   waitingChange,
 } from "./skill-store-test-support";
@@ -609,15 +610,10 @@ describe("the page's tabs", () => {
     ];
     mountSkillsPage(shell, "team", "admin");
 
-    const tabs = await screen.findAllByRole("tab");
-
     await waitFor(() => {
-      expect(tabs.map((tab) => tab.textContent)).toEqual([
-        "Skills6",
-        "Deleted2",
-      ]);
+      expect(pageTab("Deleted", 2)).toBeTruthy();
     });
-    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+    expect(pageTab("Skills", 6).getAttribute("aria-selected")).toBe("true");
   });
 
   it("shows no number on Skills or Deleted at zero, and one where there is something", async () => {
@@ -629,10 +625,8 @@ describe("the page's tabs", () => {
       expect(empty.callsTo("deleted")).toHaveLength(1);
     });
 
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
-      "Skills",
-      "Deleted",
-    ]);
+    expect(pageTab("Skills", 0)).toBeTruthy();
+    expect(pageTab("Deleted", 0)).toBeTruthy();
   });
 
   it("counts a new skill that only waits in no tab, because it has no row", async () => {

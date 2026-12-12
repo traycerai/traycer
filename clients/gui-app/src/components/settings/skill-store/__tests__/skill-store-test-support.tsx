@@ -457,6 +457,16 @@ export function levelPill(label: string, count: number): HTMLElement {
   });
 }
 
+/** One of the page's tabs with its number; at zero the tab draws none. */
+export function pageTab(
+  label: "Skills" | "Deleted",
+  count: number,
+): HTMLElement {
+  return screen.getByRole("tab", {
+    name: new RegExp(`^${label}\\s*${count === 0 ? "" : String(count)}$`),
+  });
+}
+
 /** A skill's row in the list: its button, not the name on a strip line above it. */
 export async function findListRow(name: string): Promise<HTMLElement> {
   // An open dialog hides the page behind it from assistive tech, not from the person.
