@@ -42,6 +42,7 @@ import {
 } from "@/stores/epics/left-panel-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import {
+  drawerPanelForTaskPanelView,
   railPanelForTaskPanelView,
   useTaskPanelStore,
   type TaskPanelView,
@@ -134,7 +135,9 @@ export function showTaskPanel(
   }
   // A phone draws no column: the panel is a drawer over the task.
   if (isMobileViewport()) {
-    useTaskPanelStore.getState().showView(tabId, view);
+    useLeftPanelStore
+      .getState()
+      .setActivePanelId(tabId, drawerPanelForTaskPanelView(view));
     useLeftPanelStore.getState().setMainCollapsed(tabId, false);
     useMobileTaskPanelStore.getState().setOpen(tabId, true);
     return;

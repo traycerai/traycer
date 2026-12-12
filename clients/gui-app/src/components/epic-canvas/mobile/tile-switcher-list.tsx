@@ -10,7 +10,10 @@ import {
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { SwitcherCategoryTabs } from "@/components/epic-canvas/mobile/switcher-category-tabs";
-import { switcherCategories } from "@/components/epic-canvas/mobile/switcher-categories";
+import {
+  listedInSheet,
+  switcherCategories,
+} from "@/components/epic-canvas/mobile/switcher-categories";
 import {
   useLayoutRail,
   usePanelVisibilityOverrides,
@@ -114,7 +117,7 @@ export function TileSwitcherList(props: TileSwitcherListProps) {
   const rail = useLayoutRail();
   const visibilityOverrides = usePanelVisibilityOverrides();
   const categories = useMemo(
-    () => switcherCategories(rail, visibilityOverrides),
+    () => switcherCategories(rail, visibilityOverrides, listedInSheet),
     [rail, visibilityOverrides],
   );
 

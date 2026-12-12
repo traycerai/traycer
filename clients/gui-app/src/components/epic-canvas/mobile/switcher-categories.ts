@@ -18,9 +18,10 @@ import type {
  *   order, behind the bar's trailing "More" entry. On the desktop that switch
  *   removes the icon; on the phone it only demotes the chip.
  *
- * Every panel the sheet has a list for is always on one of the two. Bots,
- * Threads and Skills are not among them: the task panel's drawer is where a
- * phone shows those. The desktop rail's presence rules
+ * Every panel `listed` keeps is always on one of the two. The phone's task
+ * drawer lists every panel; the pane form's sheet, which has no list for Bots,
+ * Threads or Skills, keeps them out (`listedInSheet`). The desktop rail's
+ * presence rules
  * (Pull requests only with PRs, Comments only with a revealed thread) do NOT
  * apply here: `Auto` reads as shown. The sheet is the only surface that lists
  * a panel's contents on a phone - the PR panel's host picker is how PRs on
@@ -40,17 +41,19 @@ const TASK_PANEL_VIEW_IDS: ReadonlyArray<LeftPanelId> = [
   "skills",
 ];
 
+/** The panels the sheet has a list for: all but the task drawer's own views. */
+export function listedInSheet(panelId: LeftPanelId): boolean {
+  return !TASK_PANEL_VIEW_IDS.includes(panelId);
+}
+
 export function switcherCategories(
   rail: ReadonlyArray<RailEntry>,
   visibilityOverrideById: PanelVisibilityOverrideById,
+  listed: (panelId: LeftPanelId) => boolean,
 ): SwitcherCategories {
   const bar: LeftPanelMetadataDefinition[] = [];
   const more: LeftPanelMetadataDefinition[] = [];
-  const listed = visibleRailPanelIds(
-    rail,
-    (panelId) => !TASK_PANEL_VIEW_IDS.includes(panelId),
-  );
-  for (const panelId of listed) {
+  for (const panelId of visibleRailPanelIds(rail, listed)) {
     const definition = getLeftPanelDefinition(panelId);
     if (visibilityOverrideById[panelId] === false) more.push(definition);
     else bar.push(definition);

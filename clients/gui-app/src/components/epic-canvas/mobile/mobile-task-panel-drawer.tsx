@@ -15,7 +15,11 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
-import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  drawerPanelForTaskPanelView,
+  useTaskPanelStore,
+} from "@/stores/task-bots/task-panel-store";
 
 interface MobileTaskPanelDrawerProps {
   readonly epicId: string;
@@ -164,7 +168,9 @@ function useApplyPendingView(epicId: string, tabId: string): void {
     if (request.threadFilter !== null) {
       store.setThreadFilter(tabId, request.threadFilter);
     }
-    store.showView(tabId, request.view);
+    useLeftPanelStore
+      .getState()
+      .setActivePanelId(tabId, drawerPanelForTaskPanelView(request.view));
     useMobileTaskPanelStore.getState().setOpen(tabId, true);
   }, [epicId, pending, tabId]);
 }
