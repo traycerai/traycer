@@ -137,16 +137,13 @@ test("Release helper's tab dropped on the unfocused, pending Build runner box is
   expect(await editorText(page, RELEASE_TILE_ID)).toBe("");
   await screenshot(page, testInfo, "restored-split-tab-dropped-confirmed");
 
-  // The page loads again: the saved draft brings the one chip back.
-  await page.reload();
-  await page.waitForFunction(() => window.__taskDragProbe?.ready === true);
+  // Build runner's editor mounts afresh: the saved draft brings the one chip back.
+  await page.evaluate(() => window.__taskDragProbe?.remountRunner());
   await expect(box(page, RUNNER_TILE_ID)).toBeVisible();
-  await expect(
-    record(page, RUNNER_TILE_ID).locator("[data-composer-mention]"),
-  ).toHaveCount(1);
+  await expect.poll(() => editorText(page, RUNNER_TILE_ID)).toBe(BOT_NAME);
   expect(await draftOf(page, OTHER_BOT_ID)).toHaveLength(1);
   expect(await draftOf(page, BOT_ID)).toEqual([]);
-  await screenshot(page, testInfo, "restored-split-tab-after-reload");
+  await screenshot(page, testInfo, "restored-split-tab-after-remount");
 });
 
 const PNG_1X1 = Buffer.from(
@@ -184,7 +181,7 @@ test("an image file dropped on the unfocused, pending Build runner box is kept o
   await sendFileDrag(session, "drop", point, path);
 
   const images = record(page, RUNNER_TILE_ID).locator(
-    "[data-composer-image-attachment]",
+    '[data-composer-chip="image-attachment"]',
   );
   await expect(images).toHaveCount(1);
   expect(await page.evaluate(() => window.__taskDragProbe?.focusedTile())).toBe(

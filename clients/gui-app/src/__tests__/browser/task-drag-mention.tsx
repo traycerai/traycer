@@ -122,6 +122,8 @@ interface TaskDragProbe {
   readonly editorText: (tileInstanceId: string) => string;
   /** How many images and files a chat's saved draft holds. */
   readonly attachmentsOf: (chatId: string) => number;
+  /** Closes Build runner's tab and opens it again: its editor mounts afresh. */
+  readonly remountRunner: () => Promise<void>;
   /** Lets Build runner's pending restore settle as writable. */
   readonly confirmRestore: () => void;
   /** The window's focused chat tile: the front tab of the active pane. */
@@ -690,6 +692,41 @@ function editorText(tileInstanceId: string): string {
     .map((editor) => editor.textContent)
     .join("")
     .trim();
+}
+
+/** Closes Build runner's tab and opens it again, so its editor mounts afresh. */
+async function remountRunner(): Promise<void> {
+  const before = useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID];
+  if (before === undefined) return;
+  const { [RUNNER_TILE_ID]: closed, ...rest } = before.tilesByInstanceId;
+  if (closed === undefined) return;
+  const closeIn = (node: TileLayoutNode): TileLayoutNode =>
+    node.kind === "pane"
+      ? {
+          ...node,
+          tabInstanceIds: node.tabInstanceIds.filter(
+            (id) => id !== RUNNER_TILE_ID,
+          ),
+          activeTabId:
+            node.activeTabId === RUNNER_TILE_ID ? null : node.activeTabId,
+        }
+      : { ...node, children: node.children.map(closeIn) };
+  useEpicCanvasStore.setState((state) => ({
+    canvasByTabId: {
+      ...state.canvasByTabId,
+      [VIEW_TAB_ID]: {
+        ...before,
+        root: before.root === null ? null : closeIn(before.root),
+        tilesByInstanceId: rest,
+      },
+    },
+  }));
+  await new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
+  useEpicCanvasStore.setState((state) => ({
+    canvasByTabId: { ...state.canvasByTabId, [VIEW_TAB_ID]: before },
+  }));
 }
 
 function selectTab(chatId: string): void {
@@ -1287,6 +1324,7 @@ export function Column(): ReactNode {
       chipsOf: (chatId) => draftChips(chatId),
       editorText,
       attachmentsOf: draftAttachmentCount,
+      remountRunner,
       confirmRestore: requestConfirm,
       focusedTile: focusedTileInstanceId,
       select: selectTab,
