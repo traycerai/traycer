@@ -9,6 +9,7 @@ import {
 import {
   EnvironmentCloudError,
   environmentPath,
+  errorBodyCode,
   parseSettings,
   sendSettings,
   type EnvironmentCloud,
@@ -19,13 +20,23 @@ export async function listConfigurationConnectors(
   cloud: EnvironmentCloud,
   environmentId: string,
 ): Promise<EnvironmentConnectorsResponse> {
+  const answer = await sendSettings(
+    cloud,
+    "GET",
+    `${environmentPath(environmentId)}/connector-services`,
+    null,
+  );
+  if (
+    answer.status === 404 &&
+    errorBodyCode(answer.body) === "environment_not_found"
+  ) {
+    throw new EnvironmentCloudError(
+      "not_readable",
+      "Could not read connectors.",
+    );
+  }
   const response = parseSettings(
-    await sendSettings(
-      cloud,
-      "GET",
-      `${environmentPath(environmentId)}/connector-services`,
-      null,
-    ),
+    answer,
     environmentConnectorsResponseReaderSchema,
   );
   if (
