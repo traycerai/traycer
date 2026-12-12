@@ -157,7 +157,7 @@ export function openIntroDraft(
     const intro = draft?.intro;
     if (draft !== undefined && intro !== undefined) {
       if (intro.environment.id !== spec.environment.id) {
-        if (untouched(draft)) markIntroDraft(existing, spec, provisional);
+        markUntouchedDraft(existing, spec, provisional);
       } else if (intro.provisional === true && !provisional) {
         const { provisional: _provisional, ...picked } = intro;
         useLandingDraftStore.getState().setDraftIntro(existing, picked);
@@ -171,17 +171,6 @@ export function openIntroDraft(
   );
   navigateToTabIntent(navigate, newDraftTabIntent(null), options);
   claimOpenedDraft(before, spec, provisional);
-}
-
-/**
- * Whether a draft has nothing of the person's in it or on its way: its
- * stored row is empty and its editor has nothing waiting to be written there
- * (`workInFlight`, which also holds an upload, a dictation and a send).
- */
-function untouched(draft: LandingDraftTab): boolean {
-  return (
-    isLandingDraftEmpty(draft) && !draftRuntimeRegistry.workInFlight(draft.id)
-  );
 }
 
 /** Who owns a computer, or `unknown` while that has not been read. */
@@ -545,10 +534,42 @@ function openIntroDraftId(kind: IntroDraftKind): string | null {
 }
 
 /**
- * Mark draft `draftId` as a new task or factory under `spec`, in one write,
- * with the account signed in and the composer's host now.
+ * Whether a draft has nothing of the person's in it or on its way: its
+ * stored row is empty and its editor has nothing waiting to be written there
+ * (`workInFlight`, which also holds an upload, a dictation and a send).
  */
-export function markIntroDraft(
+function untouched(draft: LandingDraftTab): boolean {
+  return (
+    isLandingDraftEmpty(draft) && !draftRuntimeRegistry.workInFlight(draft.id)
+  );
+}
+
+/**
+ * The only way an existing draft is made a new task or factory, or moved to
+ * another environment or kind: only while it is untouched, so nothing the
+ * person wrote or is adding goes somewhere they did not put it. Returns
+ * whether it was marked; a draft that was not is left exactly as it is.
+ */
+function markUntouchedDraft(
+  draftId: string,
+  spec: IntroDraftSpec,
+  provisional: boolean,
+): boolean {
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((candidate) => candidate.id === draftId);
+  if (draft === undefined || !untouched(draft)) return false;
+  writeIntroMarker(draftId, spec, provisional);
+  return true;
+}
+
+/**
+ * Mark draft `draftId` as a new task or factory under `spec`, in one write,
+ * with the account signed in and the composer's host now. Only for a draft
+ * that holds nothing: one just minted, or one {@link markUntouchedDraft}
+ * checked.
+ */
+function writeIntroMarker(
   draftId: string,
   spec: IntroDraftSpec,
   provisional: boolean,
@@ -566,8 +587,9 @@ export function markIntroDraft(
 
 /**
  * Mark draft `draftId`, just opened as a new draft, as a new task under
- * `spec`: only while it is still empty and unmarked, so a draft resumed with
- * text (the installed mobile app resumes its one draft) is left as it is.
+ * `spec`: only while it is unmarked and untouched, so a draft resumed with
+ * something in it (the installed mobile app resumes its one draft) is left as
+ * it is.
  */
 export function markOpenedDraftAsNewTask(
   draftId: string,
@@ -577,15 +599,8 @@ export function markOpenedDraftAsNewTask(
   const draft = useLandingDraftStore
     .getState()
     .drafts.find((candidate) => candidate.id === draftId);
-  if (
-    draft === undefined ||
-    draft.intro !== undefined ||
-    !isLandingDraftEmpty(draft)
-  ) {
-    return false;
-  }
-  markIntroDraft(draftId, spec, provisional);
-  return true;
+  if (draft === undefined || draft.intro !== undefined) return false;
+  return markUntouchedDraft(draftId, spec, provisional);
 }
 
 /**
@@ -616,17 +631,21 @@ export function confirmProvisionalNewTasks(spec: IntroDraftSpec): void {
 /**
  * Mark the draft the new-draft navigation opened, in one write, with the
  * account signed in and the composer's host now. The draft is created when
- * the navigation commits, which may be after this returns.
+ * the navigation commits, which may be after this returns. A draft the
+ * installed mobile app resumed instead is marked only while untouched; one
+ * that is not keeps what it is, and ends the claim, so no later draft is
+ * taken for it.
  */
 function claimOpenedDraft(
   before: ReadonlySet<string>,
   spec: IntroDraftSpec,
   provisional: boolean,
 ): void {
-  const mark = (draftId: string): void => {
-    markIntroDraft(draftId, spec, provisional);
+  const mark = (opened: OpenedDraft): void => {
+    if (opened.resumed) markUntouchedDraft(opened.id, spec, provisional);
+    else writeIntroMarker(opened.id, spec, provisional);
   };
-  const opened = openedDraftId(before);
+  const opened = openedDraft(before);
   if (opened !== null) {
     mark(opened);
     return;
@@ -639,25 +658,31 @@ function claimOpenedDraft(
   };
   // Stops before it marks: the mark is itself a change of the drafts.
   unsubscribe = useLandingDraftStore.subscribe(() => {
-    const draftId = openedDraftId(before);
-    if (draftId === null) return;
+    const later = openedDraft(before);
+    if (later === null) return;
     stop();
-    mark(draftId);
+    mark(later);
   });
   timer = window.setTimeout(stop, DRAFT_CLAIM_WAIT_MS);
 }
 
+/** A draft a new-draft navigation made active: minted by it, or resumed. */
+interface OpenedDraft {
+  readonly id: string;
+  readonly resumed: boolean;
+}
+
 /**
  * The draft a new-draft navigation made active. The installed mobile app
- * resumes its one draft instead of minting, so there an existing empty draft
- * counts.
+ * resumes its one draft instead of minting, so there the draft already
+ * open counts, as a resumed one.
  */
-function openedDraftId(before: ReadonlySet<string>): string | null {
+function openedDraft(before: ReadonlySet<string>): OpenedDraft | null {
   const state = useLandingDraftStore.getState();
   const active = state.activeDraftId;
   if (active === null) return null;
   const draft = state.drafts.find((candidate) => candidate.id === active);
   if (draft === undefined || !isOpenLandingDraft(draft)) return null;
-  if (!before.has(active)) return active;
-  return isMobileApp() && isLandingDraftEmpty(draft) ? active : null;
+  if (!before.has(active)) return { id: active, resumed: false };
+  return isMobileApp() ? { id: active, resumed: true } : null;
 }
