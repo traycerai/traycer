@@ -1789,8 +1789,8 @@ export class OpenEpicSessionRegistry {
         for (const body of bodies) {
           const claim: HeldBodyClaim = {
             body,
-            deadline,
-            deferred: expired,
+            deadline: expired ? null : deadline,
+            deferred: false,
             handle: null,
             stop: () => undefined,
           };

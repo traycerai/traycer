@@ -1,5 +1,6 @@
 import { vi } from "vitest";
 import type * as Y from "yjs";
+import type { ClaimedBody } from "@/lib/persist/held-body-journal";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type {
   BodyEdit,
@@ -51,6 +52,10 @@ export interface WorldOptions {
   readonly seedGate?: Promise<void>;
   /** The rig reports the runtime workers' fatals. */
   readonly tapWorkerFatals?: true;
+  /** Observes the real journal read promise for this task. */
+  readonly observeHeldBodyTake?: (
+    take: Promise<readonly ClaimedBody[]>,
+  ) => void;
 }
 
 type RigModule =
@@ -97,6 +102,19 @@ export async function startWorld(options: WorldOptions): Promise<World> {
   const controllerModule =
     await import("@/lib/registries/epic-session-controller");
   const preferencesModule = await import("@/lib/persist/preference-storage");
+  if (options.observeHeldBodyTake !== undefined) {
+    const observeHeldBodyTake = options.observeHeldBodyTake;
+    const journalModule = await import("@/lib/persist/held-body-journal");
+    const take = journalModule.heldBodyJournal.take.bind(
+      journalModule.heldBodyJournal,
+    );
+    journalModule.heldBodyJournal.take = (account, epic) => {
+      const pending = take(account, epic);
+      if (account === options.userId && epic === `epic-${options.name}`)
+        observeHeldBodyTake(pending);
+      return pending;
+    };
+  }
   restoreWorld = rigModule.prepareHeldBodyReleaseWorld();
   const open = () =>
     rigModule.openReleaseRig({
