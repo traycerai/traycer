@@ -38,6 +38,7 @@
 import type { QueryCacheNotifyEvent, QueryClient } from "@tanstack/react-query";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import { isRealEpicTitle } from "@/lib/display-title";
 import {
   cloudEpicTasksQueryKeyMatchesScope,
@@ -289,7 +290,11 @@ function attachHomeCacheSync(
     // last-known caches as though a cloud task existed for the first kind -
     // enabling Pin and dropping local-home treatment until a list refresh
     // corrected it. Keep whatever home the caches already hold.
-    if (status === "paused") return;
+    if (status === "paused") {
+      // A blocked first sync should leave the task in its computer's group.
+      useHostLocalTasksStore.getState().endTaskSync(userId, epicId);
+      return;
+    }
     const localHome = status === "local" || status === "promoting";
     if (localHome === lastSyncedLocalHome) return;
     lastSyncedLocalHome = localHome;

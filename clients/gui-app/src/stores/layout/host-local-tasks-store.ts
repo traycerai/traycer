@@ -13,6 +13,12 @@ export type TaskIdSet = Readonly<Record<string, true>>;
 export const NO_HOST_TASK_READS_BY_HOST: HostTaskReadsByHost = {};
 export const NO_TASK_IDS: TaskIdSet = {};
 
+interface SyncingTask {
+  readonly hostId: string;
+  /** The team chosen at Send, or Personal. This says nothing about durability. */
+  readonly teamId: string | null;
+}
+
 interface HostLocalTasksState {
   /** The account everything below is for; anything said to another is dropped. */
   readonly accountId: string | null;
@@ -32,6 +38,15 @@ interface HostLocalTasksState {
    * whose upsert keeps `home = 'cloud'` and whose only update sets it).
    */
   readonly cloudTaskIds: TaskIdSet;
+  /** Where a new task should be displayed until its first cloud sync. */
+  readonly syncingTasks: ReadonlyMap<string, SyncingTask>;
+  readonly beginTaskSync: (
+    userId: string,
+    taskId: string,
+    hostId: string,
+    teamId: string | null,
+  ) => void;
+  readonly endTaskSync: (userId: string, taskId: string) => void;
   /** What each mounted task list files computer-only tasks under, by list. */
   readonly localGroupHostIdsByList: Readonly<
     Record<string, ReadonlyArray<string>>
@@ -65,12 +80,16 @@ interface HostLocalTasksState {
 function forAccount(
   state: HostLocalTasksState,
   userId: string,
-): Pick<HostLocalTasksState, "accountId" | "byHost" | "cloudTaskIds"> {
+): Pick<
+  HostLocalTasksState,
+  "accountId" | "byHost" | "cloudTaskIds" | "syncingTasks"
+> {
   if (state.accountId === userId) return state;
   return {
     accountId: userId,
     byHost: NO_HOST_TASK_READS_BY_HOST,
     cloudTaskIds: NO_TASK_IDS,
+    syncingTasks: new Map(),
   };
 }
 
@@ -78,6 +97,26 @@ export const useHostLocalTasksStore = create<HostLocalTasksState>()((set) => ({
   accountId: null,
   byHost: NO_HOST_TASK_READS_BY_HOST,
   cloudTaskIds: NO_TASK_IDS,
+  syncingTasks: new Map(),
+  beginTaskSync: (userId, taskId, hostId, teamId) => {
+    set((state) => {
+      const account = forAccount(state, userId);
+      if (Object.hasOwn(account.cloudTaskIds, taskId)) return state;
+      const syncingTasks = new Map(account.syncingTasks);
+      syncingTasks.set(taskId, { hostId, teamId });
+      return { ...account, syncingTasks };
+    });
+  },
+  endTaskSync: (userId, taskId) => {
+    set((state) => {
+      if (state.accountId !== userId || !state.syncingTasks.has(taskId)) {
+        return state;
+      }
+      const syncingTasks = new Map(state.syncingTasks);
+      syncingTasks.delete(taskId);
+      return { syncingTasks };
+    });
+  },
   localGroupHostIdsByList: {},
   localGroupHostIds: [],
   report: (userId, hostId, reads) => {
@@ -108,7 +147,16 @@ export const useHostLocalTasksStore = create<HostLocalTasksState>()((set) => ({
       if (account === state && cloudTaskIds === state.cloudTaskIds) {
         return state;
       }
-      return { ...account, cloudTaskIds };
+      const { syncingTasks } = account;
+      if (
+        syncingTasks.size === 0 ||
+        !taskIds.some((id) => syncingTasks.has(id))
+      ) {
+        return { ...account, cloudTaskIds };
+      }
+      const remaining = new Map(syncingTasks);
+      for (const id of taskIds) remaining.delete(id);
+      return { ...account, cloudTaskIds, syncingTasks: remaining };
     });
   },
   reportLocalGroupHosts: (listId, hostIds) => {

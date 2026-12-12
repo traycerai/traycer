@@ -82,6 +82,8 @@ import {
 } from "@/stores/epics/initial-chat-handoff-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import type { LandingDraftIntro } from "@/stores/home/landing-draft-intro";
+import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import {
   markEpicCreatedThisSession,
   unmarkEpicCreatedThisSession,
@@ -1041,6 +1043,13 @@ export function useLandingComposerActions(
                   },
                 );
               }
+              rememberTaskEnvironment({
+                userId,
+                epicId,
+                hostId: activeHostId,
+                intro: introAtSend,
+                owner,
+              });
               landIntroDraft({
                 intro: introAtSend,
                 epicId,
@@ -2009,6 +2018,13 @@ export function useLandingComposerActions(
       // The task itself lives on this placement, as an in-task agent on
       // another host does, so the marker below names it.
       markEpicCreatedThisSession(epicId, hostId);
+      rememberTaskEnvironment({
+        userId: dispatchUserId,
+        epicId,
+        hostId,
+        intro,
+        owner: args.owner,
+      });
       const finishLaunch = openEpicBeforeCreate(navigate, {
         epicId,
         tabId,
@@ -2043,9 +2059,15 @@ export function useLandingComposerActions(
         });
         return returned;
       };
+      const forgetCreate = (): void => {
+        unmarkEpicCreatedThisSession(epicId);
+        if (dispatchUserId !== null) {
+          useHostLocalTasksStore.getState().endTaskSync(dispatchUserId, epicId);
+        }
+      };
       const refused = (): void => {
         if (!sameAccount()) return;
-        unmarkEpicCreatedThisSession(epicId);
+        forgetCreate();
         giveBack();
       };
       const attachRefused = (error: unknown): void => {
@@ -2060,7 +2082,7 @@ export function useLandingComposerActions(
         if (line !== null) toastSendRefusal(error, line);
         if (returned === null || !isAttachPromotionPending(error)) return;
         void discardCreatedIfEmpty({ epicId, hostId }).then((discarded) => {
-          if (discarded) unmarkEpicCreatedThisSession(epicId);
+          if (discarded) forgetCreate();
         });
       };
       void createLandingEpic({
@@ -2470,6 +2492,31 @@ function lastRunSettingsOf(
   return toolbar.profileIdForHistory === undefined
     ? settings
     : { ...settings, profileId: toolbar.profileIdForHistory };
+}
+
+/**
+ * The create owner already accounts for the draft's choice or the host's
+ * default. A computer-only draft deliberately stays under its computer.
+ */
+function rememberTaskEnvironment(input: {
+  readonly userId: string | null;
+  readonly epicId: string;
+  readonly hostId: string;
+  readonly intro: LandingDraftIntro | null;
+  readonly owner: LandingOwnerTeam | null;
+}): void {
+  const { userId, epicId, hostId, intro, owner } = input;
+  const { status, contextMetadata } = useAuthStore.getState();
+  if (
+    intro?.environment.bucket === "local" ||
+    userId !== contextMetadata?.userId ||
+    !authorizesCloudCapability(status)
+  ) {
+    return;
+  }
+  useHostLocalTasksStore
+    .getState()
+    .beginTaskSync(userId, epicId, hostId, owner?.teamId ?? null);
 }
 
 function discardRetiredLandingEpic(input: {

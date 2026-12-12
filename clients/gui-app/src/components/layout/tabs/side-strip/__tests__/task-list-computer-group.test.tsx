@@ -9,6 +9,7 @@ import {
   type Mock,
 } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -642,6 +643,78 @@ afterEach(() => {
   queryClient.clear();
   localStorage.clear();
   useAuthStore.getState().setSignedOut();
+});
+
+describe("a new task syncing to its environment", () => {
+  it("keeps a personal task in Personal from opening through a local answer and cloud listing", async () => {
+    const task = "new-personal";
+    connect(HOST_A, "Pro").keeps.add(task);
+    useHostLocalTasksStore.getState().beginTaskSync(USER_1, task, HOST_A, null);
+
+    renderList([{ epicId: task, hostId: HOST_A }]);
+    expect(groupKeys()).toEqual(["task:personal"]);
+    await waitFor(() => {
+      expect(heldRead(USER_1, HOST_A, task)?.local).toBe(true);
+    });
+
+    act(() => {
+      world.change(() => {
+        world.listing = [listTaskLight(task, "cloud")];
+      });
+    });
+    expect(groupKeys()).toEqual(["task:personal"]);
+    expect(
+      commits.every(
+        (commit) =>
+          commit.keys.length === 1 && commit.keys[0] === "task:personal",
+      ),
+    ).toBe(true);
+  });
+
+  it("returns to the computer when a still-local task stops syncing", async () => {
+    const task = "paused-sync";
+    connect(HOST_A, "Pro").keeps.add(task);
+    useHostLocalTasksStore.getState().beginTaskSync(USER_1, task, HOST_A, null);
+    renderList([{ epicId: task, hostId: HOST_A }]);
+    await waitFor(() => {
+      expect(heldRead(USER_1, HOST_A, task)?.local).toBe(true);
+    });
+    expect(groupKeys()).toEqual(["task:personal"]);
+
+    act(() => useHostLocalTasksStore.getState().endTaskSync(USER_1, task));
+
+    expect(groupKeys()).toEqual([`task:${localEnvironmentId(HOST_A)}`]);
+  });
+
+  it("uses the team target until an authoritative cloud listing places the task in Personal", async () => {
+    const task = "new-team";
+    connect(HOST_A, "Pro").keeps.add(task);
+    useHostLocalTasksStore
+      .getState()
+      .beginTaskSync(USER_1, task, HOST_A, TEAM.ownerId);
+
+    renderList([{ epicId: task, hostId: HOST_A }]);
+    expect(groupKeys()).toEqual([`task:${TEAM.environmentId}`]);
+    await waitFor(() => {
+      expect(heldRead(USER_1, HOST_A, task)?.local).toBe(true);
+    });
+    expect(groupKeys()).toEqual([`task:${TEAM.environmentId}`]);
+
+    act(() => {
+      world.change(() => {
+        world.listing = [listTaskLight(task, "cloud")];
+      });
+    });
+    await waitFor(() => expect(groupKeys()).toEqual(["task:personal"]));
+    expect(
+      commits.every(
+        (commit) =>
+          commit.keys.length === 1 &&
+          (commit.keys[0] === `task:${TEAM.environmentId}` ||
+            commit.keys[0] === "task:personal"),
+      ),
+    ).toBe(true);
+  });
 });
 
 describe("a task kept only on one computer, seen from the app on another", () => {

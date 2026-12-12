@@ -93,6 +93,8 @@ export interface TaskListGroupInput {
   /** None when the row names no colour the app draws. Not drawn by the list itself. */
   readonly badgeColor: TaskListBadgeColor | null;
   readonly ownerEnvironmentId: string | undefined;
+  /** Display destination of a new task until its first cloud sync. */
+  readonly syncingEnvironmentId?: string;
   readonly accessType: AccessType | undefined;
   readonly permissionUserId: string | undefined;
   readonly organizationId: string | undefined;
@@ -232,8 +234,9 @@ export function environmentSwitchLabel(
  * Group the rows under the ticked environments.
  *
  * A row with an owner environment goes there. Otherwise an organization
- * permission goes to the team whose owner id is that organization, a local
- * home goes to the computer's own group, and a direct permission for the
+ * permission goes to the team whose owner id is that organization. A new
+ * task stays in the environment it was sent to during its first sync.
+ * Other local homes go to the computer's group, and a direct permission for the
  * viewer, or no permission on a task the viewer created, goes to Personal.
  * Anything else is under "Shared with me", after every environment.
  *
@@ -420,6 +423,18 @@ function categoryOf<Row extends TaskListGroupInput>(input: {
   return { kind, count: rows.length, sections };
 }
 
+/** The list group for a task owner. A null team means Personal. */
+export function taskOwnerEnvironmentId(
+  environments: readonly TaskListEnvironmentOption[],
+  teamId: string | null,
+): string | undefined {
+  if (teamId === null) return TASK_LIST_PERSONAL_ID;
+  return environments.find(
+    (environment) =>
+      environment.bucket === "team" && environment.ownerId === teamId,
+  )?.id;
+}
+
 function placementOf(
   row: TaskListGroupInput,
   environments: readonly TaskListEnvironmentOption[],
@@ -434,12 +449,14 @@ function placementOf(
     }
   }
   if (row.accessType === "organization" && row.organizationId !== undefined) {
-    const team = environments.find(
-      (environment) =>
-        environment.bucket === "team" &&
-        environment.ownerId === row.organizationId,
+    const environmentId = taskOwnerEnvironmentId(
+      environments,
+      row.organizationId,
     );
-    if (team !== undefined) return { environmentId: team.id, shared: false };
+    if (environmentId !== undefined) return { environmentId, shared: false };
+  }
+  if (row.syncingEnvironmentId !== undefined) {
+    return { environmentId: row.syncingEnvironmentId, shared: false };
   }
   if (row.homeLocal && row.localHostId !== null) {
     return {
