@@ -94,8 +94,7 @@ function appRegionOf(locator: Locator): Promise<string> {
 }
 
 // A window narrower than the phone header's breakpoint, in a browser with no
-// in-window menu, keeps the top placement under the mobile header: the one
-// place tabs at the top are still drawn.
+// in-window menu, draws the mobile header whatever the placement.
 test("tabs at the top, under the mobile header of a narrow window, draw no soundtrack or music button, and the content starts under the header", async ({
   page,
 }) => {
@@ -111,8 +110,141 @@ test("tabs at the top, under the mobile header of a narrow window, draw no sound
   expect((await boxOf(page.locator("main"))).y).toBe(header.y + header.height);
 });
 
-// The open tasks are the task list's rows, at the left: a desktop window draws
-// even a stored top placement there, and the header holds no tabs.
+for (const width of [1400, 1100, 900, 800, 768]) {
+  test(`with 12 real tabs at ${String(width)}px the window does not scroll sideways and New tab takes the pointer`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await open(page, "placement=top&account=1");
+    await page.evaluate(() => window.__appColumnTopProbe?.openTabs(12));
+    await page.getByTestId("header-tab-strip-scroll").waitFor();
+    await expectHeaderControlsInWindow(page, width);
+    await expectTakesThePointer(page.getByTestId("tab-new"));
+    expect(await page.evaluate(() => window.__appColumnTopErrors)).toEqual([]);
+  });
+}
+
+// Windows and Linux keep the desktop header in a zoomed window narrower than
+// the phone header's breakpoint. The tab strip shares the row with the
+// controls after it, and what the strip cannot fit is clipped at its own box:
+// no control's drawn part may send a click to another control, and the last
+// cluster stays left of the caption buttons. `reserve` is the right padding
+// that holds the caption buttons' room: the fixture's own 150px, or 91px
+// injected for the smaller buttons of a zoomed window.
+const ZOOMED_WINDOWS_CASES = [
+  { width: 640, reserve: 150 },
+  { width: 560, reserve: 150 },
+  { width: 549, reserve: 91 },
+  { width: 480, reserve: 91 },
+] as const;
+
+for (const { width, reserve } of ZOOMED_WINDOWS_CASES) {
+  test(`in a zoomed Windows window at ${String(width)}px with a ${String(reserve)}px caption reserve, no header control sends a click to another and the last cluster stays clear of the caption buttons`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await open(page, "placement=top&wco=win&account=1&history=1");
+    if (reserve !== 150) {
+      await page.addStyleTag({
+        content: `html.wco header[data-testid="app-header"] { padding-right: ${String(reserve)}px !important; }`,
+      });
+    }
+    await page.evaluate(() => window.__appColumnTopProbe?.openTabs(12));
+    await page
+      .getByTestId("header-tab-strip-scroll")
+      .waitFor({ state: "attached" });
+    const header = page.getByTestId("app-header");
+    await expect
+      .poll(() =>
+        header.evaluate((node) => getComputedStyle(node).paddingRight),
+      )
+      .toBe(`${String(reserve)}px`);
+
+    // Each control's drawn part is its rect cut by every ancestor, up to the
+    // header, that clips sideways; the point at its centre must be the control.
+    const probed = await header.evaluate((root) => {
+      const nameOf = (node: Element): string =>
+        node.getAttribute("data-testid") ??
+        node.getAttribute("aria-label") ??
+        node.textContent.trim().slice(0, 30);
+      // The control's left and right edges cut by every clipping ancestor.
+      const drawnSpan = (control: Element): readonly [number, number] => {
+        const own = control.getBoundingClientRect();
+        let left = own.left;
+        let right = own.right;
+        for (
+          let ancestor = control.parentElement;
+          ancestor !== null;
+          ancestor = ancestor === root ? null : ancestor.parentElement
+        ) {
+          if (getComputedStyle(ancestor).overflowX === "visible") continue;
+          const box = ancestor.getBoundingClientRect();
+          left = Math.max(left, box.left);
+          right = Math.min(right, box.right);
+        }
+        return [left, right];
+      };
+      const failures: string[] = [];
+      const visibleWidths: Record<string, number> = {};
+      for (const control of root.querySelectorAll("button, a")) {
+        // A disabled control takes no click: the back arrow with no history.
+        if (control.matches(":disabled")) continue;
+        const label = nameOf(control);
+        const [left, right] = drawnSpan(control);
+        visibleWidths[label] = right - left;
+        if (right - left <= 0) continue;
+        const own = control.getBoundingClientRect();
+        const hit = document.elementFromPoint(
+          (left + right) / 2,
+          own.top + own.height / 2,
+        );
+        if (hit !== null && control.contains(hit)) continue;
+        const named = hit?.closest("button, a") ?? null;
+        failures.push(
+          `${label} -> ${named === null ? (hit?.tagName ?? "nothing") : nameOf(named)}`,
+        );
+      }
+      return { failures, visibleWidths };
+    });
+    expect(probed.failures).toEqual([]);
+    if (width === 640) {
+      expect(probed.visibleWidths["tab-new"]).toBeGreaterThanOrEqual(20);
+      for (const control of [
+        "tab-new",
+        "history-button",
+        "notifications-bell",
+        "user-menu-trigger",
+      ]) {
+        await expectTakesThePointer(page.getByTestId(control));
+      }
+    }
+
+    const limit = await header.evaluate(
+      (node) =>
+        window.innerWidth - parseFloat(getComputedStyle(node).paddingRight),
+    );
+    await expect
+      .poll(() =>
+        header
+          .locator("> :last-child")
+          .locator("button, a")
+          .evaluateAll((nodes) =>
+            Math.max(
+              ...nodes.map((node) => node.getBoundingClientRect().right),
+            ),
+          ),
+      )
+      .toBeLessThanOrEqual(limit);
+    const sideways = await page.evaluate(() => {
+      const root = document.documentElement;
+      return root.scrollWidth - root.clientWidth;
+    });
+    expect(sideways).toBe(0);
+  });
+}
+
+// With the tabs at a side, the open tasks are the task list's rows and the
+// header holds no tabs.
 for (const width of [1400, 1100, 900, 800, 768]) {
   test(`with 12 open tasks at ${String(width)}px the window does not scroll sideways and the task list's New task takes the pointer`, async ({
     page,
