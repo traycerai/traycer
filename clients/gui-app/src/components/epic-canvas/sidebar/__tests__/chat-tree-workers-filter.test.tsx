@@ -482,7 +482,7 @@ describe("a reveal widens the filter", () => {
     expect(chatTreeViewOf(TAB_ID).working).toBe(false);
   });
 
-  it("shows every bot for a chat of another bot, and switches Working off when the chat is outside the shown bot's working rows", async () => {
+  it("shows every bot for a working chat of another bot, and keeps Working on", async () => {
     mount(CHATS, {});
     setWorking(["a1", "b1"]);
     bringToFront("a1");
@@ -496,7 +496,7 @@ describe("a reveal widens the filter", () => {
     await waitFor(() => {
       expect(mountedChatIds()).toContain("b1");
     });
-    expect(chatTreeViewOf(TAB_ID).working).toBe(false);
+    expect(chatTreeViewOf(TAB_ID).working).toBe(true);
     expect(chatTreeViewOf(TAB_ID).pick?.bot).toBeNull();
   });
 
