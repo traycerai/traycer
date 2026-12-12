@@ -499,9 +499,30 @@ interface PersistedTimelineRestorePolicy {
   readonly onValidated: () => void;
   readonly onExhausted: () => void;
   readonly onBlocked?: () => void;
+  readonly onSliceCancelled?: () => void;
   /** Where in the row the reader was reading (`readingViewOffset`); null
    *  places the row by its offset alone. */
   readonly reading: SavedChatReaderAnchorReading | null;
+}
+
+interface NavigationRestoreRecovery {
+  readonly blockingPins: readonly string[] | null;
+}
+
+function selectCompletedWindowRestoreNeighbor(
+  saved: SavedChatTabScrollState | null,
+  readMountRestore: () => SavedChatTabScrollState,
+  rowKeys: readonly string[],
+  window: TranscriptWindow | null,
+): SavedChatTabScrollState | null {
+  if (
+    window?.skeletonComplete !== true ||
+    window.invalidated ||
+    !saved?.readerAnchorFallbacks?.length
+  ) {
+    return null;
+  }
+  return restoreNeighboringChatAnchor(saved, readMountRestore(), rowKeys);
 }
 
 /**
@@ -2708,11 +2729,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const raw =
       pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity);
     const restored = restoreChatTabStateForMount(identity, rowKeys);
-    const neighbor =
-      transcriptWindow?.skeletonComplete === true &&
-      !transcriptWindow.invalidated
-        ? restoreNeighboringChatAnchor(raw, restored, rowKeys)
-        : null;
+    const neighbor = selectCompletedWindowRestoreNeighbor(
+      raw,
+      () => restored,
+      rowKeys,
+      transcriptWindow,
+    );
     if (neighbor !== null) {
       return {
         restored: neighbor,
@@ -3221,9 +3243,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const restorePersistencePendingRef = useRef(
     savedRestoreRequiresPersistenceGate(rawSavedTabState),
   );
-  const navigationRestoreRecoveryRef = useRef<{
-    readonly blockingPins: readonly string[] | null;
-  } | null>(null);
+  const navigationRestoreRecoveryRef = useRef<NavigationRestoreRecovery | null>(
+    null,
+  );
   const resumeSupersededRestoreRef = useRef<() => void>(() => undefined);
   // A restored free-reading chat can briefly report measurable strict-bottom
   // geometry when a hidden task canvas becomes visible, before LegendList has
@@ -3294,6 +3316,24 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     afterRowSliceCommitRef.current = null;
     pending?.onCancel?.();
   }, []);
+  const restoreAfterRowSliceCommitRef =
+    useRef<NavigationRestoreRecovery | null>(null);
+  const resumeRestoreAfterCancellation = useCallback(
+    (recovery: NavigationRestoreRecovery): void => {
+      // A cancellation may be the prelude to a reader move or a new re-seat.
+      // Let that action claim the viewport before deciding whether to retry.
+      queueMicrotask(() => {
+        if (
+          transcriptContainerRef.current === null ||
+          navigationRestoreRecoveryRef.current !== recovery
+        ) {
+          return;
+        }
+        resumeSupersededRestoreRef.current();
+      });
+    },
+    [],
+  );
   const reseatRowSlice = useCallback(
     (
       next: TranscriptRowSlice,
@@ -3469,6 +3509,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (
       end: "head" | "tail",
       then: () => void,
+      onCancel: (() => void) | null,
     ): "in-slice" | "revealing" | "blocked" => {
       const resolved = resolvedRowSliceRef.current;
       if (end === "tail" ? resolved.touchesTail : resolved.touchesHead) {
@@ -3478,7 +3519,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const budget = readRowSliceBudget();
       if (budget === null) {
         // With no cap the list holds the whole chat (including any pinned row).
-        reseatRowSlice(WHOLE_TRANSCRIPT_SLICE, { run: then, onCancel: null });
+        reseatRowSlice(WHOLE_TRANSCRIPT_SLICE, { run: then, onCancel });
         return "revealing";
       }
       const heights = readRowSliceHeights();
@@ -3496,7 +3537,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         budget,
       });
       if (constrained === null) return "blocked";
-      reseatRowSlice(constrained, { run: then, onCancel: null });
+      reseatRowSlice(constrained, { run: then, onCancel });
       return "revealing";
     },
     [readRowSliceBudget, readRowSliceHeights, reseatRowSlice],
@@ -3809,14 +3850,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           if (recovery !== null) {
             // An edge gesture retired the waiting request without moving the
             // reader. Resume the previous restore after cancelling its command.
-            queueMicrotask(() => {
-              if (
-                transcriptContainerRef.current !== null &&
-                navigationRestoreRecoveryRef.current === recovery
-              ) {
-                resumeSupersededRestoreRef.current();
-              }
-            });
+            resumeRestoreAfterCancellation(recovery);
           }
         }
         // The restore or navigation this ends may have a command the list
@@ -3858,6 +3892,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [
       cancelPendingRowSliceCommit,
       cancelUnissuedScrollRequest,
+      resumeRestoreAfterCancellation,
       clearNavigationHighlight,
       identity,
     ],
@@ -4020,8 +4055,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const scrollToEnd = useCallback(
     (animated: boolean, cause: ChatEndNavigationCause): boolean => {
       cancelUnissuedScrollRequest();
-      const placement = revealChatEnd("tail", () =>
-        scrollListToEnd(false, cause),
+      const placement = revealChatEnd(
+        "tail",
+        () => scrollListToEnd(false, cause),
+        null,
       );
       if (placement === "in-slice") scrollListToEnd(animated, cause);
       return placement !== "blocked";
@@ -4143,7 +4180,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       };
       if (
         scrollAction === "top" &&
-        revealChatEnd("head", applyToTimeline) !== "in-slice"
+        revealChatEnd("head", applyToTimeline, null) !== "in-slice"
       ) {
         return;
       }
@@ -4216,8 +4253,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   useLayoutEffect(() => {
     const pending = afterRowSliceCommitRef.current;
     afterRowSliceCommitRef.current = null;
+    const recovery = restoreAfterRowSliceCommitRef.current;
+    restoreAfterRowSliceCommitRef.current = null;
     pending?.run();
-  }, [rowSlice]);
+    if (recovery !== null) resumeRestoreAfterCancellation(recovery);
+  }, [resumeRestoreAfterCancellation, rowSlice]);
 
   useLayoutEffect(() => {
     scrollRequestRef.current = scrollRequest;
@@ -4669,16 +4709,31 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return false;
     }
 
+    if (afterRowSliceCommitRef.current !== null) {
+      // A newer continuation owns the slice. Retry after it has a chance
+      // to take over the restore; its target can disappear before issue.
+      restoreAfterRowSliceCommitRef.current =
+        navigationRestoreRecoveryRef.current;
+      return true;
+    }
+
     const recovery = { blockingPins: null };
     navigationRestoreRecoveryRef.current = recovery;
     if (!wasSurfaceVisibleRef.current) return true;
 
-    // Resolve against the live transcript so a deleted row can still restore
-    // to the same surviving neighbor a visibility replay would choose.
-    const saved = restoreChatTabState(
-      identity,
-      chatRowsRef.current.map((row) => row.key),
+    const rowKeys = chatRowsRef.current.map((row) => row.key);
+    const neighbor = selectCompletedWindowRestoreNeighbor(
+      peekSavedChatTabState(identity),
+      () => restoreChatTabStateForMount(identity, rowKeys),
+      rowKeys,
+      transcriptWindowRef.current,
     );
+    const saved = neighbor ?? restoreChatTabState(identity, rowKeys);
+    const retryCancelledPlacement = (): void =>
+      resumeRestoreAfterCancellation(recovery);
+    const stillOwnsRestore = (): boolean =>
+      navigationRestoreRecoveryRef.current === recovery &&
+      pendingScrollRequestLandingRef.current === null;
     const deferForPins = (): void => {
       if (navigationRestoreRecoveryRef.current === recovery) {
         // Keep the saved position protected while the pin owns this slice.
@@ -4687,16 +4742,22 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         };
       }
     };
+    const canFollowLatest = (): boolean =>
+      stillOwnsRestore() &&
+      restorePersistencePendingRef.current &&
+      wasSurfaceVisibleRef.current;
     const followLatest = (): void => {
-      if (
-        navigationRestoreRecoveryRef.current !== recovery ||
-        pendingScrollRequestLandingRef.current !== null ||
-        !restorePersistencePendingRef.current ||
-        !wasSurfaceVisibleRef.current
-      ) {
-        return;
-      }
-      if (!scrollToEnd(false, "saved-restore-failed")) deferForPins();
+      if (!canFollowLatest()) return;
+      const placeAtTail = (): void => {
+        if (canFollowLatest()) scrollListToEnd(false, "saved-restore-failed");
+      };
+      const placement = revealChatEnd(
+        "tail",
+        placeAtTail,
+        retryCancelledPlacement,
+      );
+      if (placement === "in-slice") placeAtTail();
+      if (placement === "blocked") deferForPins();
     };
     if (
       saved.mode === "following-end" ||
@@ -4706,13 +4767,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         saved.offset,
         {
           reading:
+            neighbor === null &&
             saved.anchorMessageId ===
-            restoreSourceSnapshotRef.current?.anchorMessageId
+              restoreSourceSnapshotRef.current?.anchorMessageId
               ? (saved.readerAnchorReading ?? null)
               : null,
-          isAborted: () =>
-            navigationRestoreRecoveryRef.current !== recovery ||
-            pendingScrollRequestLandingRef.current !== null,
+          isAborted: () => !stillOwnsRestore(),
           onValidated: () => {
             if (navigationRestoreRecoveryRef.current === recovery) {
               navigationRestoreRecoveryRef.current = null;
@@ -4720,13 +4780,19 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           },
           onExhausted: followLatest,
           onBlocked: deferForPins,
+          onSliceCancelled: retryCancelledPlacement,
         },
       )
     ) {
       followLatest();
     }
     return true;
-  }, [identity, scrollToEnd]);
+  }, [
+    identity,
+    resumeRestoreAfterCancellation,
+    revealChatEnd,
+    scrollListToEnd,
+  ]);
   useLayoutEffect(() => {
     resumeSupersededRestoreRef.current = resumeSupersededRestore;
   }, [resumeSupersededRestore]);
@@ -4992,6 +5058,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         const placement = revealRowInSlice(
           messageId,
           () => {
+            if (isAborted()) return;
             if (
               !restorePersistedTimelineLocationRef.current(
                 messageId,
@@ -5002,7 +5069,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               onExhausted();
             }
           },
-          null,
+          policy.onSliceCancelled ?? null,
         );
         if (placement === "blocked" && policy.onBlocked !== undefined) {
           policy.onBlocked();
@@ -6181,7 +6248,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         null,
       );
     };
-    if (revealChatEnd("head", toFold) !== "in-slice") return;
+    if (revealChatEnd("head", toFold, null) !== "in-slice") return;
     toFold();
   }, [
     issueFreeTimelineNavigation,
@@ -6240,7 +6307,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // The top is the chat's first row, which a slice seated further down
       // does not hold. Not animated across the re-seat: the rows in between
       // are gone.
-      if (revealChatEnd("head", () => toFirstRow(false)) !== "in-slice") {
+      if (revealChatEnd("head", () => toFirstRow(false), null) !== "in-slice") {
         return;
       }
       toFirstRow(event.animated);
