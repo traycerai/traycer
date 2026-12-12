@@ -13,7 +13,6 @@ import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/wa
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
-import { ContentMinimapButton } from "@/components/minimap/content-minimap-button";
 import {
   EpicSessionContext,
   handleHostIds,
@@ -38,9 +37,7 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  *
  * The real `ChatMessages` list under the bubble view's skin, in a bot's
  * conversation, over thirty exchanges: the person's message, then the bot's
- * reply. The rail, its list card and the jump are the product's own. Beside
- * the list sits the phone tile bar's `ContentMinimapButton`, reading the
- * outline the list registers for its tile.
+ * reply. The rail, its list card and the jump are the product's own.
  */
 
 const EPIC_ID = "courier-turn-minimap-epic";
@@ -184,9 +181,6 @@ function Conversation(): ReactNode {
   return (
     <CourierSkinContext value>
       <TileMinimapScope tileInstanceId={INSTANCE_ID}>
-        <div className="flex justify-end border-b border-border p-1">
-          <ContentMinimapButton tileInstanceId={INSTANCE_ID} />
-        </div>
         <div
           className="flex min-h-0 flex-1 flex-col"
           data-chat-keyboard-scroll-scope=""
