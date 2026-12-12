@@ -358,6 +358,7 @@ function AgentRows(): ReactNode {
       <div ref={setScrollElement} className="min-h-0 flex-1 overflow-auto p-2">
         <HoverCardGroup openDelayMs={HOVER_CARD_OPEN_DELAY_MS}>
           <ChatTreeVirtualList
+            onRevealServed={null}
             model={model}
             tabId={FIXTURE_TAB_ID}
             scrollElement={scrollElement}

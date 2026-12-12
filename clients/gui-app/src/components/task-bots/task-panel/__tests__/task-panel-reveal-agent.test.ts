@@ -12,15 +12,6 @@ import {
 } from "@/stores/layout/layout-store";
 import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
-import {
-  chatNode,
-  treeOf,
-} from "@/components/epic-canvas/sidebar/__tests__/chat-tree-row-fixtures";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
-import {
-  chatTreeViewOf,
-  useChatTreeViewStore,
-} from "@/stores/epics/chat-tree-view-store";
 import { taskPanelChatList } from "../../chat-rows";
 import {
   revealChatInTaskPanel,
@@ -210,94 +201,6 @@ describe("revealChatInTaskPanel on the desktop column", () => {
     revealChatInTaskPanel(handleOf(), TAB, "thread-1");
 
     expect(activePanel()).toBe("chats");
-  });
-});
-
-describe("a reveal into the Workers tree widens its filter", () => {
-  const TWO_BOTS_EPIC = "epic-reveal-two-bots";
-  let tabId = "";
-
-  function twoBotsHandle() {
-    const handle = __getOpenEpicRegistryForTests().peek(TWO_BOTS_EPIC);
-    if (handle === null) throw new Error(`${TWO_BOTS_EPIC} is not warm`);
-    return handle;
-  }
-
-  function bringToFront(chatId: string): void {
-    useEpicCanvasStore.getState().openTileInTab(tabId, {
-      id: chatId,
-      instanceId: `tile-${chatId}`,
-      type: "chat",
-      name: chatId,
-      hostId: "host-a",
-    });
-  }
-
-  beforeEach(() => {
-    warmEpic(TWO_BOTS_EPIC, [
-      chatProjection("bot-a", { chatKind: "bot", createdAt: 1 }),
-      chatProjection("worker-a", {
-        chatKind: "agent",
-        parentId: "bot-a",
-        createdAt: 2,
-      }),
-      chatProjection("bot-b", { chatKind: "bot", createdAt: 3 }),
-      chatProjection("worker-b", {
-        chatKind: "agent",
-        parentId: "bot-b",
-        createdAt: 4,
-      }),
-    ]);
-    // The panel reads the task's tree index, which the fixture leaves empty.
-    twoBotsHandle().store.setState({
-      tree: treeOf([
-        chatNode("bot-a", null, 4),
-        chatNode("worker-a", "bot-a", 3),
-        chatNode("bot-b", null, 2),
-        chatNode("worker-b", "bot-b", 1),
-      ]),
-    });
-    tabId = useEpicCanvasStore.getState().openEpicTab(TWO_BOTS_EPIC, "Task");
-    useChatTreeViewStore.setState({ viewByTabId: {} });
-  });
-
-  afterEach(() => {
-    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
-    useChatTreeViewStore.setState({ viewByTabId: {} });
-  });
-
-  it("writes All bots, anchored on the bot in front, for a chat outside the shown bot", () => {
-    bringToFront("worker-a");
-
-    revealChatInTaskPanel(twoBotsHandle(), tabId, "worker-b");
-
-    expect(chatTreeViewOf(tabId).pick).toEqual({ bot: null, anchor: "bot-a" });
-  });
-
-  it("leaves the pick alone for a chat of the shown bot", () => {
-    bringToFront("worker-a");
-
-    revealChatInTaskPanel(twoBotsHandle(), tabId, "worker-a");
-
-    expect(chatTreeViewOf(tabId).pick).toBeNull();
-  });
-
-  it("writes All bots for the shown bot itself, which draws no row, when its own panel is off", () => {
-    switchOff("railBots");
-    bringToFront("worker-a");
-
-    revealChatInTaskPanel(twoBotsHandle(), tabId, "bot-a");
-
-    expect(chatTreeViewOf(tabId).pick).toEqual({ bot: null, anchor: "bot-a" });
-  });
-
-  it("switches Working off for a chat that is not working", () => {
-    useChatTreeViewStore.getState().setWorking(tabId, true);
-    bringToFront("worker-a");
-
-    revealChatInTaskPanel(twoBotsHandle(), tabId, "worker-a");
-
-    expect(chatTreeViewOf(tabId).working).toBe(false);
   });
 });
 

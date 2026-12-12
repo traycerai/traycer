@@ -514,6 +514,7 @@ function WindowedRows(props: { readonly model: ChatTreeRowModel }): ReactNode {
       <div ref={regionRef}>
         <DndContext>
           <ChatTreeVirtualList
+            onRevealServed={null}
             model={props.model}
             tabId={TAB_ID}
             scrollElement={scrollElement}

@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import {
-  chatTreeViewOf,
-  useChatTreeViewStore,
-} from "@/stores/epics/chat-tree-view-store";
+import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
 
 const TAB = "tab-1";
 const store = () => useChatTreeViewStore.getState();
+function chatTreeViewOf(tabId: string) {
+  return store().viewByTabId[tabId] ?? { pick: null, working: false };
+}
 
 beforeEach(() => {
   useChatTreeViewStore.setState({ viewByTabId: {} });

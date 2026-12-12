@@ -71,6 +71,7 @@ export function CloudChatTree(props: CloudChatTreeProps): ReactNode {
     <div ref={regionRef}>
       <div ref={setScrollElement}>
         <ChatTreeVirtualList
+          onRevealServed={null}
           model={model}
           tabId={props.tabId}
           scrollElement={scrollElement}

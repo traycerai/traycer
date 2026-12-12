@@ -5,7 +5,6 @@ import {
   chatTreeBots,
   chatTreeFrontAnchor,
   chatTreeFrontOf,
-  localBotOfChat,
   shownTreeBot,
   type ChatTreeBots,
   type ChatTreeFront,
@@ -245,21 +244,6 @@ describe("chatTreeBots after the tree's Ownership filter", () => {
   });
 });
 
-describe("localBotOfChat", () => {
-  it("is the chat itself for a bot, and the nearest bot above for a worker, a nested bot's included", () => {
-    expect(localBotOfChat(TREE, kindOf, "botA")).toBe("botA");
-    expect(localBotOfChat(TREE, kindOf, "deep")).toBe("botA");
-    expect(localBotOfChat(TREE, kindOf, "iw")).toBe("inner");
-    expect(localBotOfChat(TREE, kindOf, "w3")).toBe("botB");
-  });
-
-  it("is null for a chat under no bot, no chat and a chat the tree lacks", () => {
-    expect(localBotOfChat(TREE, kindOf, "loose")).toBeNull();
-    expect(localBotOfChat(TREE, kindOf, null)).toBeNull();
-    expect(localBotOfChat(TREE, kindOf, "ghost")).toBeNull();
-  });
-});
-
 function published(chatId: string, ownerUserId: string) {
   return {
     id: `published-${chatId}-${ownerUserId}`,
@@ -343,14 +327,22 @@ describe("chatTreeFrontOf", () => {
 });
 
 describe("chatTreeFrontAnchor", () => {
-  it("is the local bot of a local chat in front, and the row key of a cloud one", () => {
-    expect(chatTreeFrontAnchor(local("deep"), TREE, kindOf)).toBe("botA");
-    expect(chatTreeFrontAnchor(local("iw"), TREE, kindOf)).toBe("inner");
-    expect(chatTreeFrontAnchor(local("loose"), TREE, kindOf)).toBeNull();
-    expect(chatTreeFrontAnchor(null, TREE, kindOf)).toBeNull();
+  it("is the bot the chat in front belongs to, when the panel knows one", () => {
+    expect(chatTreeFrontAnchor(local("deep"), "botA")).toBe("botA");
     expect(
-      chatTreeFrontAnchor({ kind: "cloud", rowKey: "row-key" }, TREE, kindOf),
+      chatTreeFrontAnchor({ kind: "cloud", rowKey: "row-key" }, "cloud-bot"),
+    ).toBe("cloud-bot");
+  });
+
+  it("is the chat itself, or its row key, when no bot is known", () => {
+    expect(chatTreeFrontAnchor(local("loose"), null)).toBe("loose");
+    expect(
+      chatTreeFrontAnchor({ kind: "cloud", rowKey: "row-key" }, null),
     ).toBe("row-key");
+  });
+
+  it("is none for no chat in front", () => {
+    expect(chatTreeFrontAnchor(null, null)).toBeNull();
   });
 });
 
