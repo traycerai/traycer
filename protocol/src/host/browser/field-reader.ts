@@ -185,6 +185,14 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     if (watched.has(doc)) return;
     watched.add(doc);
     doc.addEventListener("focusout", (event) => { if (target && event.composedPath().includes(target)) { target = null; targetToken = null; composingStart = composingEnd = null; } }, true);
+    doc.addEventListener("focusin", () => {
+      if (!running) return;
+      const element = active().element;
+      if (!element || !editable(element) || classify(element) !== "keys") return;
+      if (target !== element) { target = element; targetToken = token(); composingStart = composingEnd = null; }
+      mode = "keys"; privateFocus = true;
+      watch(element.ownerDocument);
+    }, true);
     doc.addEventListener("compositionstart", () => { if (!running) { composingStart = composingEnd = null; return; } const sample = read(false); composingStart = sample.selectionStart; composingEnd = sample.selectionEnd; }, true);
     doc.addEventListener("compositionupdate", (event) => { if (composingStart !== null) composingEnd = composingStart + event.data.length; }, true);
     doc.addEventListener("compositionend", () => { composingStart = composingEnd = null; }, true);

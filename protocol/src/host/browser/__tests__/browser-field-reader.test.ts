@@ -401,6 +401,28 @@ describe("injected browser field reader", () => {
     window.close();
   });
 
+  it("keeps a focused password private when it becomes text before the next RAF", () => {
+    const window = page('<input id="entry" type="password" value="secret">');
+    const { frame, reports } = installReader(window);
+    const field = window.document.querySelector<HTMLInputElement>("#entry");
+    if (field === null) throw new Error("missing password field");
+    const reader = fieldReader(window);
+    reader.start();
+
+    field.focus();
+    field.type = "text";
+    frame();
+
+    expect(reports.at(-1)).toMatchObject({
+      mode: "keys",
+      inputType: "text",
+      text: "",
+    });
+    expect(JSON.stringify(reports)).not.toContain("secret");
+    reader.stop();
+    window.close();
+  });
+
   it("changes target tokens on focus changes and reads focus through open shadow roots and same-origin frames", () => {
     const window = page(
       '<input id="first"><div id="host"></div><iframe></iframe>',
