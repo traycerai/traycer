@@ -17,6 +17,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
@@ -62,8 +63,12 @@ import {
   showTaskPanel,
   useTaskPanelViewReachable,
 } from "@/components/task-bots/task-panel/task-panel-open";
-import { useIsCourierChat } from "@/components/courier/use-courier-chat";
+import { useCourierViewSwitchOffered } from "@/components/courier/use-courier-chat";
 import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
+import {
+  useExistingChatSessionHandle,
+  useTileSessionAddress,
+} from "@/lib/registries/chat-session-registry";
 import {
   setCourierDetailedView,
   useCourierDetailedView,
@@ -460,10 +465,14 @@ export function TabStrip(props: TabStripProps) {
   );
 }
 
-/** A chat in front of a strip: its id and the host its tab is bound to. */
+/**
+ * A chat in front of a strip: its id, the host its tab is bound to, and the
+ * tile instance that shows it.
+ */
 interface ActiveChatTile {
   readonly chatId: string;
   readonly hostId: string;
+  readonly instanceId: string;
 }
 
 function activeChatTile(
@@ -472,7 +481,11 @@ function activeChatTile(
 ): ActiveChatTile | null {
   const active = tabs.find((tab) => tab.instanceId === activeTabId);
   if (active === undefined || active.type !== "chat") return null;
-  return { chatId: active.id, hostId: active.hostId };
+  return {
+    chatId: active.id,
+    hostId: active.hostId,
+    instanceId: active.instanceId,
+  };
 }
 
 function TabStripTools(props: {
@@ -731,19 +744,23 @@ function TaskPaneMoreMenu(props: {
 
 /**
  * Switches the bot's chat or the thread in front between its conversation and
- * Detailed view, as the eye in the chat does; none for any other chat, nor for
- * a new thread nothing has been written in yet. `onSwitched` runs after the
- * switch, for a menu drawn over the chat that should get out of its way.
+ * Detailed view, as the eye in the chat does; none for any other chat, nor
+ * where the eye is not offered (`useCourierViewSwitchOffered`), nor for a new
+ * bot or a new thread nothing has been written in yet. `onSwitched` runs
+ * after the switch, for a menu drawn over the chat that should get out of
+ * its way.
  */
 export function DetailedViewMenuItem(props: {
   readonly chat: ActiveChatTile;
   readonly onSwitched: (() => void) | null;
 }): ReactNode {
   const { chatId } = props.chat;
-  const courierChat = useIsCourierChat(chatId);
+  const offered = useCourierViewSwitchOffered(chatId);
   const detailed = useCourierDetailedView(chatId);
-  const blank = useIsBlankNewThread(props.chat);
-  if (!courierChat || blank) return null;
+  const blankThread = useIsBlankNewThread(props.chat);
+  const emptyBot = useIsEmptyBotChat(props.chat);
+  // Nothing to show yet is a reason not to go in, never one to stay.
+  if (!offered || ((blankThread || emptyBot) && !detailed)) return null;
   return (
     <DropdownMenuItem
       onSelect={() => {
@@ -776,6 +793,42 @@ function useIsBlankNewThread(chat: ActiveChatTile): boolean {
     chatId: chat.chatId,
   });
   return threadHostId !== null && summary !== null && !summary.hasHistory;
+}
+
+const NO_SESSION_SUBSCRIBE = (): (() => void) => () => {};
+
+/**
+ * Whether the chat is a bot's, not a thread, and the session its tile
+ * instance selected has loaded a transcript with no row in it: the rule the
+ * eye draws by. `false` while nothing is loaded, and before the tile has
+ * selected a session: what is not known here is not empty.
+ */
+function useIsEmptyBotChat(chat: ActiveChatTile): boolean {
+  const epicId = useMaybeEpicStore((s) => s.epicId, null);
+  const botChat = useMaybeEpicStore(
+    (s) =>
+      Object.hasOwn(s.chats.byId, chat.chatId) &&
+      s.chats.byId[chat.chatId].threadOf === undefined,
+    false,
+  );
+  const address = useTileSessionAddress(chat.instanceId);
+  const handle = useExistingChatSessionHandle(
+    epicId ?? "",
+    address ?? chat.chatId,
+    botChat && epicId !== null && address !== null ? chat.hostId : null,
+  );
+  return useSyncExternalStore(
+    handle === null ? NO_SESSION_SUBSCRIBE : handle.store.subscribe,
+    () => {
+      if (handle === null) return false;
+      const session = handle.store.getState();
+      return (
+        session.snapshotLoaded &&
+        session.messages.length === 0 &&
+        session.transcriptWindow.rowCount === 0
+      );
+    },
+  );
 }
 
 interface TabItemProps {
