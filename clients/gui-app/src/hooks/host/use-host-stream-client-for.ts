@@ -15,6 +15,7 @@ import {
   acquireLocalStreamClient,
   LocalDiscoveryStreamClient,
 } from "@traycer-clients/shared/host-transport/remote/local-fallback-stream-client";
+import { UnusableRemoteIdentityError } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import { LocalStreamAdmission } from "@traycer-clients/shared/host-transport/remote/local-stream-admission";
 import { LocalCredentialProvisioner } from "@traycer-clients/shared/host-transport/remote/local-credential-provisioner";
 import { RemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
@@ -586,30 +587,52 @@ export function buildHostStreamClient(
     localStreamMuxSourceUsable(source) &&
     !localStreamMuxDisabled()
   ) {
-    // Read fresh at `createMux` call time, not captured here: a pinned
-    // discovery client (cached across a sign-out/sign-in of the same user)
-    // can make its first mux acquire long after `source` was current, and
-    // acquiring with a stale epoch can supersede the carrier a later, live
-    // epoch already opened.
-    const currentIdentity = () =>
-      ({
-        hostId,
-        userId: params.userId,
-        hostPublicKey: "",
-        hostPqPublicKey: null,
-        relayAttachUrl: "local-stream",
-        authRecovery: params.auth === null ? "terminal" : "revalidate",
-        authEpoch: authEpochFor(params.bearer() ?? source),
-        openAuth: "local-host",
-      }) as const;
     client = new LocalDiscoveryStreamClient({
       legacy,
       currentInstance: () => processReleasedHosts.currentInstance(hostId),
       isCurrentInstance: (instance) => processReleasedHosts.isCurrent(instance),
       currentVersion: () => liveLocalRow(params.target)()?.version ?? null,
-      createMux: () =>
-        acquireLocalStreamClient<HostRpcRegistry, HostStreamRpcRegistry>(
-          currentIdentity(),
+      createMux: () => {
+        // Read fresh at `createMux` call time, not `source` above: a pinned
+        // discovery client (cached across a sign-out/sign-in of the same
+        // user) can make its first mux acquire long after `source` was
+        // current, and acquiring with a stale epoch can supersede the
+        // carrier a later, live epoch already opened. The SAME read also
+        // seeds `live()` below: keying the cache on one bearer while a
+        // carrier's own liveness is pinned to a different, already-stale
+        // one would install a carrier that is dead from the moment every
+        // future owner of that cache key borrows it.
+        const bearerAtAcquire = params.bearer() ?? source;
+        // The bearer and the user id it belongs to, from that SAME read:
+        // a client whose closures survived long enough to read another
+        // user's live bearer must acquire nothing with it, whatever the
+        // epoch says - `muxClient()` catches this and falls back to legacy
+        // for this one attempt, with no latch and no retry of its own.
+        if (bearerAtAcquire.identity.userId !== params.userId)
+          throw new UnusableRemoteIdentityError(
+            "local mux acquire read a different user's live bearer than this client was bound to",
+          );
+        // The live process instance and dial address, read now: a restart
+        // or an address move must mint a new cache key - and supersede the
+        // old entry, see `RemoteSessionIdentity.localGeneration` - so a new
+        // owner cannot adopt a carrier whose closures still answer for the
+        // departed instance.
+        const localGeneration = [
+          processReleasedHosts.currentInstance(hostId).observed ?? "unobserved",
+          params.endpoint()?.websocketUrl ?? "",
+        ].join(TRANSPORT_KEY_SEPARATOR);
+        return acquireLocalStreamClient<HostRpcRegistry, HostStreamRpcRegistry>(
+          {
+            hostId,
+            userId: params.userId,
+            hostPublicKey: "",
+            hostPqPublicKey: null,
+            relayAttachUrl: "local-stream",
+            authRecovery: params.auth === null ? "terminal" : "revalidate",
+            authEpoch: authEpochFor(bearerAtAcquire),
+            openAuth: "local-host",
+            localGeneration,
+          },
           { proactiveWakeEligible: params.proactiveWakeEligible },
           makeLegacy(),
           false,
@@ -622,8 +645,8 @@ export function buildHostStreamClient(
             const live = (): boolean =>
               !closed &&
               identityCurrent() &&
-              params.bearer() === source &&
-              source.identity.userId === params.userId;
+              params.bearer() === bearerAtAcquire &&
+              bearerAtAcquire.identity.userId === params.userId;
             const admission = new LocalStreamAdmission({
               hostId,
               userId: params.userId,
@@ -686,7 +709,8 @@ export function buildHostStreamClient(
             });
             return session;
           },
-        ),
+        );
+      },
     });
   }
   if (params.watchHostTokens) {

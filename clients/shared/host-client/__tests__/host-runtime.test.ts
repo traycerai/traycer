@@ -833,6 +833,7 @@ describe("HostRuntime host-token era lifecycle", () => {
         authRecovery: "revalidate",
         authEpoch: "lease-1",
         openAuth: "session-grant-or-sign-in",
+        localGeneration: "",
       },
       { proactiveWakeEligible: false },
       remoteSessionStandIn,

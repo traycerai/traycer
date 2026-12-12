@@ -96,7 +96,19 @@ export class LocalStreamAdmission {
         return bearer === null ? null : { bearer, fingerprint: bearer };
       },
       readCredentialUpdateBearer: () => this.currentWireBearer(),
-      currentFingerprint: () => this.currentWireBearer(),
+      // The generic recovery accounting (session.ts) compares this against
+      // the bearer a refused OPEN presented, to tell a rotated credential
+      // from a no-op revalidation. `currentWireBearer`'s `planMayWrite` gate
+      // decides whether to WRITE a credential, not whether its value moved -
+      // an invitation answered mid-recovery flips that gate without the live
+      // sign-in changing, which must not read as progress here.
+      currentFingerprint: () => {
+        const attempt = this.attempt;
+        if (attempt === null || !this.attemptCurrent(attempt)) return null;
+        return attempt.plan.kind === "host-token"
+          ? this.readHostToken()
+          : this.readSignIn();
+      },
       revalidateForReconnect:
         options.auth === null && options.released?.recovery == null
           ? null

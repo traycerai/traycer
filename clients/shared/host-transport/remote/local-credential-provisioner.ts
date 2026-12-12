@@ -13,6 +13,13 @@ interface HostCredentialHandoff {
 
 interface PendingCredential {
   readonly credential: HostCredentialHandoff;
+  /** Wall-clock deadline (`Date.now()`-comparable), rechecked by `mayWrite`
+   * itself: the scheduled expiry below is for disposal (the undelivered-
+   * handoff warning and the retry reset), not the only guard against writing
+   * an expired credential - a throttled renderer's actual write can land
+   * after the deadline even though the timer that disposes of it has not
+   * fired yet. */
+  readonly deadline: number;
   readonly cancelExpiry: () => void;
 }
 
@@ -136,6 +143,7 @@ export class LocalCredentialProvisioner {
     }
     if (!this.options.isCurrent()) return;
     this.discardPending();
+    const expiresInMs = Math.max(0, outcome.expiresIn * 1_000);
     const pending: PendingCredential = {
       credential: {
         token: outcome.token,
@@ -143,18 +151,27 @@ export class LocalCredentialProvisioner {
         familyId: outcome.familyId,
         provisionedAt: outcome.provisionedAt,
       },
-      cancelExpiry: this.options.schedule(
-        () => {
-          if (this.pending !== pending) return;
-          this.discardPending();
-          // An unclaimed handoff must not block a later retry for the state
-          // it was minted for; the generation guard above already protects
-          // against a state change that happened in between.
-          this.attempted = false;
-          console.warn("[stream] undelivered host credential expired");
-        },
-        Math.max(0, outcome.expiresIn * 1_000),
-      ),
+      deadline: Date.now() + expiresInMs,
+      cancelExpiry: this.options.schedule(() => {
+        if (this.pending !== pending) return;
+        this.discardPending();
+        // An unclaimed handoff must not block a later retry for the state
+        // it was minted for; the generation guard above already protects
+        // against a state change that happened in between.
+        this.attempted = false;
+        console.warn("[stream] undelivered host credential expired");
+        // A passive reset alone waits for the host's next state report,
+        // which may never arrive if nothing else changes meanwhile. Retry
+        // through the same backoff a `pending-elsewhere` mint gets, rather
+        // than leaving provisioning stalled until an unrelated report.
+        const state = this.state;
+        if (
+          state !== null &&
+          state !== "active" &&
+          state !== "team-unavailable"
+        )
+          this.armRetry(state, 0);
+      }, expiresInMs),
     };
     this.pending = pending;
     this.deliverPending();
@@ -178,7 +195,8 @@ export class LocalCredentialProvisioner {
       this.generation === generation &&
       this.pending === pending &&
       this.canProvision &&
-      this.options.isCurrent();
+      this.options.isCurrent() &&
+      Date.now() < pending.deadline;
     let delivery: Promise<boolean>;
     try {
       delivery = this.options.send(pending.credential, mayWrite);

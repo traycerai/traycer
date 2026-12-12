@@ -132,6 +132,18 @@ export interface RemoteSessionIdentity {
    * connection with a host's session, whatever else matches.
    */
   readonly openAuth: "session-grant-or-sign-in" | "pool-bearer" | "local-host";
+  /**
+   * The local host's process instance and dial address, joined into one
+   * opaque string; `""` for every `openAuth` other than `"local-host"`,
+   * which has nothing of the kind to bind to (a remote/pool identity is
+   * already pinned to its public key / relay URL above). A restart or an
+   * address move mints a new process-instance-and-endpoint pair, which must
+   * both re-key the cache entry (so a new owner cannot adopt a carrier whose
+   * closures still answer for the departed one) and supersede the old entry
+   * (so it retires rather than lingering as a dead keep-warm hit) - see
+   * `parallelToAcquirer` and `remoteSessionCacheKey`.
+   */
+  readonly localGeneration: string;
 }
 
 interface CacheEntry {
@@ -332,6 +344,7 @@ export function remoteSessionCacheKey(identity: RemoteSessionIdentity): string {
     identity.authRecovery,
     identity.authEpoch,
     identity.openAuth,
+    identity.localGeneration,
   ].join(KEY_SEPARATOR);
 }
 
@@ -908,7 +921,8 @@ function closeSupersededIdentities(
         ))) &&
     entry.identity.relayAttachUrl === identity.relayAttachUrl &&
     entry.identity.authEpoch === identity.authEpoch &&
-    entry.identity.openAuth === identity.openAuth;
+    entry.identity.openAuth === identity.openAuth &&
+    entry.identity.localGeneration === identity.localGeneration;
   const superseded = snapshot.filter(
     ([key, entry]) =>
       key !== currentKey &&
@@ -1033,10 +1047,30 @@ observeHostPqKeySignals((signal) => {
  * Retires every remote session when the authorization context ends. A held
  * tab can otherwise continue sending on an attached socket indefinitely;
  * marking it superseded or waiting for its credential lease does not close it.
- * The cache contains remote sessions only, so local host access is unaffected.
+ * Local-host entries retire here too: a genuine context change (sign-out,
+ * sign-in, account switch) moves the auth epoch they are keyed on, so they
+ * are exactly as retired as a signed-out user's remote sessions.
  */
 export function retireAllRemoteSessions(): void {
   const retired = retirableEntries();
+  withdrawQueuedLegs(retired);
+  for (const [key, entry] of retired) {
+    retireEntry(key, entry);
+  }
+}
+
+/**
+ * {@link retireAllRemoteSessions} for a cloud-verdict loss that keeps the
+ * current request context in place (the `unverified` demotion): local-host
+ * entries are left running, since the local plane that demotion exists to
+ * protect is exactly what closing them would take down. The request context
+ * - and with it the local-host entries' auth epoch - has not changed, only
+ * the cloud verdict carried alongside it.
+ */
+export function retireRemoteSessionsOnVerdictLoss(): void {
+  const retired = retirableEntries().filter(
+    ([, entry]) => entry.identity.openAuth !== "local-host",
+  );
   withdrawQueuedLegs(retired);
   for (const [key, entry] of retired) {
     retireEntry(key, entry);

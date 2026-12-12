@@ -37,6 +37,7 @@ import {
 } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { buildHostStreamClient } from "@/hooks/host/use-host-stream-client-for";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
+import { forgetLocalDiscovery } from "@traycer-clients/shared/host-transport/remote/local-fallback-stream-client";
 import { createWhatwgStreamWebSocketFactory } from "@traycer-clients/shared/host-transport/whatwg-stream-ws-factory";
 import { hostDialGate } from "@traycer-clients/shared/host-transport/ws-dial-gate";
 import {
@@ -219,6 +220,42 @@ describe("buildHostStreamClient for a local host", () => {
       if (frame.kind === kind) frameSent.resolve();
     };
     return frameSent.promise;
+  }
+
+  async function openMuxAndWaitForSubscription(
+    socket: FakeNativeWebSocket,
+  ): Promise<void> {
+    const openSent = waitForTextFrame(socket, "open");
+    const reader = new ChunkReassembler(undefined);
+    const localPingSent = Promise.withResolvers<void>();
+    const subscriptionSent = Promise.withResolvers<void>();
+    socket.onBinarySend = (bytes) => {
+      const message = reader.accept(decodeMuxFrame(bytes));
+      if (message?.type === MuxFrameType.LOCAL_PING) localPingSent.resolve();
+      if (message?.type === MuxFrameType.SUBSCRIBE) subscriptionSent.resolve();
+    };
+    socket.fireOpen();
+    await openSent;
+    expect(sentFramesOfKind(socket, "open")[0].capabilities).toContain(
+      "stream.mux.v1",
+    );
+    socket.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
+    await localPingSent.promise;
+    socket.fireMessage(
+      encodeMuxFrame({
+        type: MuxFrameType.LOCAL_PONG,
+        streamId: SESSION_CONTROL_STREAM_ID,
+        seq: 0,
+        qos: QosClass.INTERACTIVE,
+        chunked: false,
+        chunkFirst: false,
+        chunkLast: false,
+        compressed: false,
+        json: null,
+        binary: encodeMuxMessageBody(null, null),
+      }),
+    );
+    await subscriptionSent.promise;
   }
 
   it("sends no token of the other user when it is built while that user is live", async () => {
@@ -414,6 +451,94 @@ describe("buildHostStreamClient for a local host", () => {
     }
   });
 
+  it("uses the live bearer source when the first mux carrier is acquired", async () => {
+    const discoverySocketCreated = nextCreatedSocket();
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-before-mux");
+    const initialBearer = liveBearer(provider)();
+    const client = await build(provider, cloudVerdictOf(provider));
+    const discoveryStream = client.subscribe("epic.subscribe", {
+      epicId: "epic-bearer-discovery",
+    });
+    const discoverySocket = await discoverySocketCreated;
+    const discoveryOpen = Promise.withResolvers<void>();
+    const discoverySubscribe = Promise.withResolvers<void>();
+    discoverySocket.onTextSend = (data) => {
+      const frame = JSON.parse(data) as { readonly kind?: unknown };
+      if (frame.kind === "open") discoveryOpen.resolve();
+      if (frame.kind === "subscribe") discoverySubscribe.resolve();
+    };
+
+    let muxStream: IStreamSession | null = null;
+    try {
+      discoverySocket.fireOpen();
+      await discoveryOpen.promise;
+      discoverySocket.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
+      await discoverySubscribe.promise;
+
+      signIn(provider, USER_A, "token-after-mux");
+      expect(liveBearer(provider)()).not.toBe(initialBearer);
+      const muxSocketCreated = nextCreatedSocket();
+      muxStream = client.subscribe("epic.subscribe", {
+        epicId: "epic-bearer-mux",
+      });
+      const muxSocket = await muxSocketCreated;
+      await openMuxAndWaitForSubscription(muxSocket);
+
+      expect(FakeNativeWebSocket.instances).toHaveLength(2);
+      expect(muxSocket.sentBinary).toHaveLength(2);
+      expect(discoverySocket.closed).toBeNull();
+    } finally {
+      discoveryStream.close();
+      muxStream?.close();
+      client.close("test-finished");
+    }
+  });
+
+  it("keeps a cross-account mux fallback from dialing with either bearer", async () => {
+    const discoverySocketCreated = nextCreatedSocket();
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+    const client = await build(provider, cloudVerdictOf(provider));
+    const firstStream = client.subscribe("epic.subscribe", {
+      epicId: "epic-bound-user-discovery",
+    });
+    let secondStream: IStreamSession | null = null;
+    const socket = await discoverySocketCreated;
+    const openSent = Promise.withResolvers<void>();
+    const discoverySubscribeSent = Promise.withResolvers<void>();
+    socket.onTextSend = (data) => {
+      const frame = JSON.parse(data) as { readonly kind?: unknown };
+      if (frame.kind === "open") openSent.resolve();
+      if (frame.kind === "subscribe") discoverySubscribeSent.resolve();
+    };
+
+    try {
+      socket.fireOpen();
+      await openSent.promise;
+      socket.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
+      await discoverySubscribeSent.promise;
+
+      signIn(provider, USER_B, "token-b");
+      secondStream = client.subscribe("epic.subscribe", {
+        epicId: "epic-other-account-bearer",
+      });
+
+      expect(FakeNativeWebSocket.instances).toHaveLength(1);
+      expect(sentFramesOfKind(socket, "open")).toHaveLength(1);
+      expect(sentFramesOfKind(socket, "subscribe")).toHaveLength(1);
+      expect(socket.sentBinary).toHaveLength(0);
+      expect(secondStream.hasSentOpenRequest()).toBe(false);
+      expect(client.isReady()).toBe(false);
+      expect(sentTokens()).not.toContain("token-a");
+      expect(sentTokens()).not.toContain("token-b");
+    } finally {
+      firstStream.close();
+      secondStream?.close();
+      client.close("test-finished");
+    }
+  });
+
   it("releases discovery waiters to legacy when the discovery socket ends before ACK", async () => {
     const target: HostDirectoryEntry = {
       ...mockLocalHostEntry,
@@ -501,6 +626,8 @@ describe("buildHostStreamClient for a local host", () => {
       queued: 0,
     });
     const discoveryDialCheck = Promise.withResolvers<boolean>();
+    const discoveryObserverCaptured =
+      Promise.withResolvers<StreamDiscoveryObserver>();
     const originalCandidate: unknown = Object.getOwnPropertyDescriptor(
       WsStreamClient.prototype,
       "subscribeForCapabilityDiscovery",
@@ -518,6 +645,7 @@ describe("buildHostStreamClient for a local host", () => {
       WsStreamClient.prototype,
       "subscribeForCapabilityDiscovery",
     );
+    let discoverySubscribeCount = 0;
     const isHostStreamClient = (
       candidate: unknown,
     ): candidate is WsStreamClient<HostStreamRpcRegistry> =>
@@ -536,6 +664,8 @@ describe("buildHostStreamClient for a local host", () => {
         requiredSchemaVersion: SchemaVersion | null,
         observer: StreamDiscoveryObserver,
       ): IStreamSession => {
+        discoverySubscribeCount += 1;
+        discoveryObserverCaptured.resolve(observer);
         const context: unknown = discoverySubscribeSpy.mock.contexts.at(-1);
         if (!isHostStreamClient(context)) {
           throw new Error(
@@ -582,6 +712,7 @@ describe("buildHostStreamClient for a local host", () => {
     );
     let discoverer: IStreamSession | null = null;
     let waitingStream: IStreamSession | null = null;
+    let muxStream: IStreamSession | null = null;
 
     try {
       discoverer = client.subscribe("epic.subscribe", {
@@ -593,6 +724,8 @@ describe("buildHostStreamClient for a local host", () => {
 
       const discoveryWasGranted = await discoveryDialCheck.promise;
       expect(discoveryWasGranted).toBe(false);
+      const lateDiscoveryObserver = await discoveryObserverCaptured.promise;
+      lateDiscoveryObserver.acknowledged(["stream.mux.v1"]);
       expect(hostDialGate.stats()).toMatchObject({
         connecting: GATE_SLOTS,
         queued: 2,
@@ -622,13 +755,71 @@ describe("buildHostStreamClient for a local host", () => {
       expect(waitingSocket.sentBinary).toHaveLength(0);
       expect(sentFramesOfKind(waitingSocket, "subscribe")).toHaveLength(1);
       expect(hostDialGate.stats().connecting).toBe(GATE_SLOTS - 1);
+
+      const muxSocketCreated = nextCreatedSocket();
+      muxStream = client.subscribe("epic.subscribe", {
+        epicId: "epic-after-late-discovery-ack",
+      });
+      expect(discoverySubscribeCount).toBe(1);
+      const muxSocket = await muxSocketCreated;
+      await openMuxAndWaitForSubscription(muxSocket);
+      expect(muxSocket.sentBinary).toHaveLength(2);
     } finally {
       discoverySubscribeSpy.mockRestore();
       discoverer?.close();
       waitingStream?.close();
+      muxStream?.close();
       client.close("test-finished");
       for (const socket of holders) socket.fireOpen();
       for (const dial of heldDials) dial.close(1000, "test-finished");
+    }
+  });
+
+  it("re-discovers after the account boundary forgets an in-flight slot", async () => {
+    const target: HostDirectoryEntry = {
+      ...mockLocalHostEntry,
+      hostId: "discovery-forgotten-account",
+      version: "2.0.0",
+    };
+    observeFreshHostInstance(target.hostId);
+    const firstSocketCreated = nextCreatedSocket();
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+    const client = await buildFor(
+      provider,
+      cloudVerdictOf(provider),
+      target,
+      null,
+    );
+    let firstStream: IStreamSession | null = null;
+    let nextStream: IStreamSession | null = null;
+    try {
+      firstStream = client.subscribe("epic.subscribe", {
+        epicId: "epic-forgotten-discovery",
+      });
+      const firstSocket = await firstSocketCreated;
+      const firstOpen = waitForTextFrame(firstSocket, "open");
+      firstSocket.fireOpen();
+      await firstOpen;
+
+      forgetLocalDiscovery();
+      const nextSocketCreated = nextCreatedSocket();
+      nextStream = client.subscribe("epic.subscribe", {
+        epicId: "epic-after-account-boundary",
+      });
+      const nextSocket = await nextSocketCreated;
+      const nextOpen = waitForTextFrame(nextSocket, "open");
+      nextSocket.fireOpen();
+      await nextOpen;
+
+      expect(nextSocket).not.toBe(firstSocket);
+      expect(FakeNativeWebSocket.instances).toHaveLength(2);
+      expect(sentFramesOfKind(firstSocket, "open")).toHaveLength(1);
+      expect(sentFramesOfKind(nextSocket, "open")).toHaveLength(1);
+    } finally {
+      firstStream?.close();
+      nextStream?.close();
+      client.close("test-finished");
     }
   });
 
@@ -814,6 +1005,105 @@ describe("buildHostStreamClient for a local host", () => {
     } finally {
       instanceStream.close();
       instanceClient.close("test-finished");
+    }
+  });
+
+  it("acquires a new carrier for a restarted host while the old window still owns its mux", async () => {
+    const target: HostDirectoryEntry = {
+      ...mockLocalHostEntry,
+      hostId: "live-mux-host-restart",
+      version: "2.0.0",
+    };
+    observeFreshHostInstance(target.hostId);
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+
+    const firstDiscoveryCreated = nextCreatedSocket();
+    const firstClient = await buildFor(
+      provider,
+      cloudVerdictOf(provider),
+      target,
+      null,
+    );
+    const firstDiscoveryStream = firstClient.subscribe("epic.subscribe", {
+      epicId: "epic-old-instance-discovery",
+    });
+    const firstDiscoverySocket = await firstDiscoveryCreated;
+    const firstDiscoveryOpen = Promise.withResolvers<void>();
+    const firstDiscoverySubscribe = Promise.withResolvers<void>();
+    firstDiscoverySocket.onTextSend = (data) => {
+      const frame = JSON.parse(data) as { readonly kind?: unknown };
+      if (frame.kind === "open") firstDiscoveryOpen.resolve();
+      if (frame.kind === "subscribe") firstDiscoverySubscribe.resolve();
+    };
+
+    let firstMuxStream: IStreamSession | null = null;
+    let nextDiscoveryStream: IStreamSession | null = null;
+    let nextMuxStream: IStreamSession | null = null;
+    let nextClient: IHostStreamClient<HostStreamRpcRegistry> | null = null;
+    let firstMuxSocket: FakeNativeWebSocket | null = null;
+    let nextMuxSocket: FakeNativeWebSocket | null = null;
+    try {
+      firstDiscoverySocket.fireOpen();
+      await firstDiscoveryOpen.promise;
+      firstDiscoverySocket.fireMessage(
+        openAckFrame(["stream.mux.v1"], "active"),
+      );
+      await firstDiscoverySubscribe.promise;
+
+      const firstMuxCreated = nextCreatedSocket();
+      firstMuxStream = firstClient.subscribe("epic.subscribe", {
+        epicId: "epic-old-instance-mux",
+      });
+      firstMuxSocket = await firstMuxCreated;
+      await openMuxAndWaitForSubscription(firstMuxSocket);
+
+      observeFreshHostInstance(target.hostId);
+      const nextDiscoveryCreated = nextCreatedSocket();
+      nextClient = await buildFor(
+        provider,
+        cloudVerdictOf(provider),
+        target,
+        null,
+      );
+      nextDiscoveryStream = nextClient.subscribe("epic.subscribe", {
+        epicId: "epic-new-instance-discovery",
+      });
+      const nextDiscoverySocket = await nextDiscoveryCreated;
+      const nextDiscoveryOpen = Promise.withResolvers<void>();
+      const nextDiscoverySubscribe = Promise.withResolvers<void>();
+      nextDiscoverySocket.onTextSend = (data) => {
+        const frame = JSON.parse(data) as { readonly kind?: unknown };
+        if (frame.kind === "open") nextDiscoveryOpen.resolve();
+        if (frame.kind === "subscribe") nextDiscoverySubscribe.resolve();
+      };
+      nextDiscoverySocket.fireOpen();
+      await nextDiscoveryOpen.promise;
+      nextDiscoverySocket.fireMessage(
+        openAckFrame(["stream.mux.v1"], "active"),
+      );
+      await nextDiscoverySubscribe.promise;
+
+      const nextMuxCreated = nextCreatedSocket();
+      nextMuxStream = nextClient.subscribe("epic.subscribe", {
+        epicId: "epic-new-instance-mux",
+      });
+      nextMuxSocket = await nextMuxCreated;
+      await openMuxAndWaitForSubscription(nextMuxSocket);
+
+      expect(nextMuxSocket).not.toBe(firstMuxSocket);
+      expect(FakeNativeWebSocket.instances).toHaveLength(4);
+      expect(firstMuxSocket.closed).toBeNull();
+      firstClient.close("old-host-instance-retired");
+      expect(firstMuxSocket.closed).not.toBeNull();
+      expect(nextMuxSocket.closed).toBeNull();
+    } finally {
+      firstDiscoveryStream.close();
+      firstMuxStream?.close();
+      nextDiscoveryStream?.close();
+      nextMuxStream?.close();
+      firstClient.close("test-finished");
+      nextClient?.close("test-finished");
     }
   });
 
@@ -1025,6 +1315,108 @@ describe("buildHostStreamClient for a local host", () => {
         for (const session of sessions) session.close();
       }
       for (const client of clients) client.close("test-finished");
+    }
+  });
+
+  it("is not ready while a subscription is parked behind capability discovery", async () => {
+    const legacyReady = vi
+      .spyOn(WsStreamClient.prototype, "isReady")
+      .mockReturnValue(true);
+    const discoverySocketCreated = nextCreatedSocket();
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+    const client = await build(provider, cloudVerdictOf(provider));
+    let discoveryStream: IStreamSession | null = null;
+    let waitingStream: IStreamSession | null = null;
+    try {
+      discoveryStream = client.subscribe("epic.subscribe", {
+        epicId: "epic-ready-discovery",
+      });
+      const socket = await discoverySocketCreated;
+      const openSent = Promise.withResolvers<void>();
+      const discoverySubscribeSent = Promise.withResolvers<void>();
+      socket.onTextSend = (data) => {
+        const frame = JSON.parse(data) as { readonly kind?: unknown };
+        if (frame.kind === "open") openSent.resolve();
+        if (frame.kind === "subscribe") discoverySubscribeSent.resolve();
+      };
+      socket.fireOpen();
+      await openSent.promise;
+
+      waitingStream = client.subscribe("epic.subscribe", {
+        epicId: "epic-parked-waiter",
+      });
+      expect(client.isReady()).toBe(false);
+
+      const waitingSocketCreated = nextCreatedSocket();
+      socket.fireMessage(openAckFrame([], null));
+      await discoverySubscribeSent.promise;
+      const waitingSocket = await waitingSocketCreated;
+      const waitingOpen = Promise.withResolvers<void>();
+      const waitingSubscribe = Promise.withResolvers<void>();
+      waitingSocket.onTextSend = (data) => {
+        const frame = JSON.parse(data) as { readonly kind?: unknown };
+        if (frame.kind === "open") waitingOpen.resolve();
+        if (frame.kind === "subscribe") waitingSubscribe.resolve();
+      };
+      waitingSocket.fireOpen();
+      await waitingOpen.promise;
+      waitingSocket.fireMessage(openAckFrame([], null));
+      await waitingSubscribe.promise;
+
+      expect(FakeNativeWebSocket.instances).toHaveLength(2);
+      expect(client.isReady()).toBe(true);
+    } finally {
+      legacyReady.mockRestore();
+      discoveryStream?.close();
+      waitingStream?.close();
+      client.close("test-finished");
+    }
+  });
+
+  it("requires every occupied lane to be ready", async () => {
+    const legacyReady = vi
+      .spyOn(WsStreamClient.prototype, "isReady")
+      .mockReturnValue(true);
+    const discoverySocketCreated = nextCreatedSocket();
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+    const client = await build(provider, cloudVerdictOf(provider));
+    let discoveryStream: IStreamSession | null = null;
+    let muxStream: IStreamSession | null = null;
+    try {
+      discoveryStream = client.subscribe("epic.subscribe", {
+        epicId: "epic-ready-legacy-lane",
+      });
+      const discoverySocket = await discoverySocketCreated;
+      const discoveryOpen = Promise.withResolvers<void>();
+      const discoverySubscribe = Promise.withResolvers<void>();
+      discoverySocket.onTextSend = (data) => {
+        const frame = JSON.parse(data) as { readonly kind?: unknown };
+        if (frame.kind === "open") discoveryOpen.resolve();
+        if (frame.kind === "subscribe") discoverySubscribe.resolve();
+      };
+      discoverySocket.fireOpen();
+      await discoveryOpen.promise;
+      discoverySocket.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
+      await discoverySubscribe.promise;
+      expect(client.isReady()).toBe(true);
+
+      const muxSocketCreated = nextCreatedSocket();
+      muxStream = client.subscribe("epic.subscribe", {
+        epicId: "epic-ready-mux-lane",
+      });
+      const muxSocket = await muxSocketCreated;
+      expect(legacyReady).toHaveBeenCalled();
+      expect(client.isReady()).toBe(false);
+
+      await openMuxAndWaitForSubscription(muxSocket);
+      expect(client.isReady()).toBe(true);
+    } finally {
+      legacyReady.mockRestore();
+      discoveryStream?.close();
+      muxStream?.close();
+      client.close("test-finished");
     }
   });
 

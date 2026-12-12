@@ -5456,6 +5456,7 @@ describe("RemoteSession wake", () => {
       authRecovery: "revalidate",
       authEpoch: "epoch-1",
       openAuth: "session-grant-or-sign-in",
+      localGeneration: "",
     };
     const view = acquireRemoteSession(
       identity,
@@ -6431,6 +6432,56 @@ describe("local multiplexed RemoteSession transport", () => {
       },
     };
   }
+
+  it("keeps the invited sign-in fingerprint after its token-expired refusal", async () => {
+    const fixture = createAdmissionFixture();
+    const manifest = buildStreamManifest(
+      cursorStreamRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const prepare = () =>
+      fixture.admission.prepareOpen(
+        manifest,
+        {
+          ...TEST_CLIENT_IDENTITY,
+          appVersion: TEST_CLIENT_IDENTITY.appVersion ?? undefined,
+        },
+        false,
+        fixture.state.endpointUrl,
+        () => true,
+      );
+    const probe = await prepare();
+    if (probe === null) throw new Error("local probe was not prepared");
+    expect(probe.frame.token).toBe(NO_HOST_TOKEN_PROBE);
+    expect(
+      probe.recoverFatal({
+        code: "UNAUTHORIZED",
+        reason: "The host invited its owner to sign in",
+        doorReason: "owner_sign_in",
+        retryable: false,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      }),
+    ).toBe("immediate");
+
+    const invited = await prepare();
+    if (invited === null) throw new Error("invited sign-in was not prepared");
+    expect(invited.frame.token).toBe("person-sign-in");
+    invited.onWritten();
+    expect(fixture.admission.auth.currentFingerprint()).toBe("person-sign-in");
+
+    expect(
+      invited.recoverFatal({
+        code: "UNAUTHORIZED",
+        reason: "The invited sign-in expired",
+        doorReason: "token_expired",
+        retryable: false,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      }),
+    ).toBe("none");
+    expect(fixture.admission.auth.currentFingerprint()).toBe("person-sign-in");
+  });
 
   it("withholds OPEN when owner identity changes during credential preparation", async () => {
     const relay = new FakeRelayHost();

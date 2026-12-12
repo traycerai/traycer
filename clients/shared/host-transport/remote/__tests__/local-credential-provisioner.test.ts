@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { HostCredentialMintFlow } from "../../host-credential-mint-flow";
 import { LocalCredentialProvisioner } from "../local-credential-provisioner";
 
@@ -160,6 +160,7 @@ describe("LocalCredentialProvisioner", () => {
   });
 
   it("fences an expired credential while its carrier write is held", async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-12T00:00:00.000Z") });
     const expiryScheduled = Promise.withResolvers<() => void>();
     const sendStarted = Promise.withResolvers<() => boolean>();
     const delivery = Promise.withResolvers<boolean>();
@@ -182,19 +183,25 @@ describe("LocalCredentialProvisioner", () => {
       },
     });
 
-    provisioner.observe("missing", true);
-    const mayWrite = await sendStarted.promise;
-    const expire = await expiryScheduled.promise;
-    expect(sendCount).toBe(1);
-    expect(mayWrite()).toBe(true);
+    try {
+      provisioner.observe("missing", true);
+      const mayWrite = await sendStarted.promise;
+      await expiryScheduled.promise;
+      expect(sendCount).toBe(1);
+      expect(mayWrite()).toBe(true);
 
-    expire();
-    expect(mayWrite()).toBe(false);
-    expect(expiryCancelled).toBe(1);
+      vi.setSystemTime(Date.now() + 60_001);
+      expect(expiryCancelled).toBe(0);
+      expect(mayWrite()).toBe(false);
 
-    delivery.resolve(true);
-    await delivery.promise;
-    provisioner.close();
-    expect(sendCount).toBe(1);
+      delivery.resolve(false);
+      await delivery.promise;
+      provisioner.close();
+      expect(expiryCancelled).toBe(1);
+      expect(sendCount).toBe(1);
+    } finally {
+      provisioner.close();
+      vi.useRealTimers();
+    }
   });
 });

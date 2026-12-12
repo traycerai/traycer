@@ -8,7 +8,11 @@ import {
   wasRequestNotSent,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { HostTransportFailureError } from "../../host-messenger";
-import type { StreamCloseReason } from "../../i-stream-session";
+import type {
+  StatusChangeHandler,
+  StreamCloseReason,
+  StreamConnectionStatus,
+} from "../../i-stream-session";
 import { createInertStreamSession } from "../../ws-stream-client";
 import { pqKeyWire, staticKeyHex } from "../../../test-fixtures/pq-public-keys";
 import {
@@ -48,6 +52,7 @@ import { createWhatwgStreamWebSocketFactory } from "../../whatwg-stream-ws-facto
 import { hostDialGate } from "../../ws-dial-gate";
 import { createPoolHostTransport } from "../create-remote-transport";
 import { acquireLocalStreamClient } from "../local-fallback-stream-client";
+import { TEAM_MEMBERSHIP_REQUIRED } from "../../local-open-auth";
 import {
   acquireRemoteSession,
   hasBorrowableRemoteSession,
@@ -55,6 +60,7 @@ import {
   liveRemoteSessionHostIds,
   redialRemoteSessionsFor,
   readyRemoteSessionServes,
+  retireRemoteSessionsOnVerdictLoss,
   remoteSessionCacheKey,
   remoteSessionRefCountForTest,
   resetRemoteSessionReadinessListenersForTest,
@@ -86,6 +92,11 @@ const ELIGIBLE_POLICY: RemoteSessionAcquirePolicy = {
 // unique identity - shared keys would let one test's state leak into
 // another's regardless of cleanup order.
 
+interface FakeStreamSessionState {
+  readonly closed: boolean;
+  readonly emitStatusChange: StatusChangeHandler;
+}
+
 interface FakeSession extends IRemoteSession<
   VersionedRpcRegistry,
   VersionedStreamRpcRegistry
@@ -105,7 +116,7 @@ interface FakeSession extends IRemoteSession<
    * sweep that drops `wakeProbe` on the floor green.
    */
   readonly wakeProbes: ReadonlyArray<WakeProbeTuning | null>;
-  readonly streamSessions: ReadonlyArray<{ readonly closed: boolean }>;
+  readonly streamSessions: ReadonlyArray<FakeStreamSessionState>;
   ready: boolean;
   /** The suite the channel negotiated; V1 matches the keyless identities these tests use. */
   suite: NoiseSuite | null;
@@ -130,19 +141,28 @@ function fakeSession(): FakeSession {
   const wakeProbes: Array<WakeProbeTuning | null> = [];
   const closedListeners = new Set<() => void>();
   const recoveredListeners = new Set<() => void>();
-  const streamSessions: Array<{ closed: boolean }> = [];
+  const streamSessions: FakeStreamSessionState[] = [];
   const createStreamSession = (): IStreamSession => {
     let closed = false;
+    let statusHandler: StatusChangeHandler = () => undefined;
     const state = {
       get closed() {
         return closed;
       },
+      emitStatusChange: (
+        status: StreamConnectionStatus,
+        reason: StreamCloseReason | null,
+        retryCause: Parameters<StatusChangeHandler>[2],
+        continuity: Parameters<StatusChangeHandler>[3],
+      ) => statusHandler(status, reason, retryCause, continuity),
     };
     streamSessions.push(state);
     return {
       sendClientFrame: () => undefined,
       onServerFrame: () => undefined,
-      onStatusChange: () => undefined,
+      onStatusChange: (handler) => {
+        statusHandler = handler;
+      },
       requestReconnect: () => undefined,
       hasSentOpenRequest: () => false,
       getNegotiatedSchemaVersion: () => null,
@@ -258,6 +278,7 @@ function freshIdentity(): RemoteSessionIdentity {
     authRecovery: "revalidate",
     authEpoch: "lease-1",
     openAuth: "session-grant-or-sign-in",
+    localGeneration: "",
   };
 }
 
@@ -946,6 +967,52 @@ describe("acquireRemoteSession", () => {
 });
 
 describe("hasReadyRemoteSession", () => {
+  it("keeps a recoverable membership denial attached for same-session recovery", () => {
+    const identity: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      openAuth: "local-host",
+    };
+    const session = fakeSession();
+    const client = acquireLocalStreamClient(
+      identity,
+      ELIGIBLE_POLICY,
+      new FakeStreamClient(true),
+      false,
+      () => session,
+    );
+    const stream = client.subscribe("agent.activity.subscribe", {});
+    const statuses: StreamConnectionStatus[] = [];
+    stream.onStatusChange((status) => statuses.push(status));
+
+    const underlying = session.streamSessions[0];
+    if (underlying === undefined)
+      throw new Error(
+        "local subscription did not create its underlying stream",
+      );
+    const membershipDenial: StreamCloseReason = {
+      kind: "fatalError",
+      details: {
+        code: TEAM_MEMBERSHIP_REQUIRED,
+        reason: "membership is required",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+        retryable: false,
+      },
+      signInVerdict: null,
+    };
+
+    underlying.emitStatusChange("closed", membershipDenial, null, null);
+    underlying.emitStatusChange("connecting", null, null, null);
+    underlying.emitStatusChange("open", null, null, null);
+
+    expect(statuses).toEqual(["closed", "connecting", "open"]);
+    expect(session.streamSessions).toHaveLength(1);
+    expect(underlying.closed).toBe(false);
+
+    client.close("test-finished");
+    expect(underlying.closed).toBe(true);
+  });
+
   it("closes one local client's streams before releasing its shared carrier view", () => {
     const identity: RemoteSessionIdentity = {
       ...freshIdentity(),
@@ -1573,6 +1640,53 @@ describe("auth-recovery policy is part of the session identity", () => {
     // does not throw and does not resurrect the entry.
     expect(() => heldView.close()).not.toThrow();
     expect(heldSession.closeCalls).toBe(2);
+  });
+
+  it("retains local-host sessions when cloud-verdict loss retires remote entries", () => {
+    const localIdentity: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      userId: "shared-user",
+      openAuth: "local-host",
+      localGeneration: "process-one|ws://localhost/stream",
+    };
+    const remoteIdentity: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      userId: "shared-user",
+    };
+    const localSession = fakeSession();
+    const remoteSession = fakeSession();
+    localSession.ready = true;
+    remoteSession.ready = true;
+    const localView = acquireRemoteSession(
+      localIdentity,
+      ELIGIBLE_POLICY,
+      () => localSession,
+    );
+    const remoteView = acquireRemoteSession(
+      remoteIdentity,
+      ELIGIBLE_POLICY,
+      () => remoteSession,
+    );
+
+    retireRemoteSessionsOnVerdictLoss();
+
+    expect(remoteSession.closeCalls).toBe(1);
+    expect(remoteView.isClosed()).toBe(true);
+    expect(localSession.closeCalls).toBe(0);
+    expect(localView.isClosed()).toBe(false);
+
+    const retainedLocalView = acquireRemoteSession(
+      localIdentity,
+      ELIGIBLE_POLICY,
+      () => {
+        throw new Error("verdict loss rebuilt the local-host carrier");
+      },
+    );
+    expect(retainedLocalView.isClosed()).toBe(false);
+    expect(localSession.closeCalls).toBe(0);
+    retainedLocalView.close();
+    localView.close();
+    remoteView.close();
   });
 
   it("retireAllRemoteSessions leaves a clean cache MISS behind - a re-acquire for the same identity rebuilds via the factory instead of adopting the corpse", () => {

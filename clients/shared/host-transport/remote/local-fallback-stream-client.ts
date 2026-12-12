@@ -24,17 +24,32 @@ import {
   type StreamMethodSupport,
 } from "../ws-stream-client";
 import type { HostInstance } from "../released-sign-on";
+import { TEAM_MEMBERSHIP_REQUIRED } from "../local-open-auth";
 import { STREAM_CAPABILITY_MUX_V1 } from "@traycer/protocol/framework/stream-ws-protocol";
 import type { AvailabilityRecoveryKind } from "../availability-recovery-kind";
 import { streamReportsOutboundDebt } from "@traycer/protocol/host-transport/remote/logical-stream";
 import {
   acquireRemoteSession,
   remoteSessionCacheKey,
+  UnusableRemoteIdentityError,
   type RemoteSessionAcquirePolicy,
   type RemoteSessionIdentity,
 } from "./active-remote-sessions";
 import { RemoteStreamClient } from "./remote-stream-client";
 import type { IRemoteSession } from "./remote-session";
+
+/** Matches `WsStreamClient.goTerminal`'s own admission-recoverable case: a
+ * `TEAM_MEMBERSHIP_REQUIRED` fatal error, which it retains the subscription
+ * for rather than disposing. */
+function isRecoverableAdmissionDenial(
+  reason: StreamCloseReason | null,
+): boolean {
+  return (
+    reason !== null &&
+    reason.kind === "fatalError" &&
+    reason.details.code === TEAM_MEMBERSHIP_REQUIRED
+  );
+}
 
 /** A subscription whose owner survives an early carrier fallback. */
 class FallbackStreamSession implements IStreamSession {
@@ -76,7 +91,13 @@ class FallbackStreamSession implements IStreamSession {
     });
     session.onStatusChange((status, reason, retryCause, continuity) => {
       if (this.current !== session || this.closed) return;
-      if (status === "closed") {
+      // A denial WsStreamClient means to recover (it retains the caller's
+      // subscription and only reports "closed" until an explicit membership
+      // change restarts it - see its own goTerminal) must not be latched as
+      // permanent here: that would drop the later frames/statuses its own
+      // recovery produces on this same session, which a direct WsStreamClient
+      // consumer would still see.
+      if (status === "closed" && !isRecoverableAdmissionDenial(reason)) {
         this.closed = true;
         this.closeReason = reason;
         this.detachBackoff?.();
@@ -515,7 +536,23 @@ interface DiscoverySlot {
 
 // The local host observer replaces this object on a process change. A WeakMap
 // retains its answer across owners without retaining a departed host process.
-const localDiscoveryByInstance = new WeakMap<HostInstance, DiscoverySlot>();
+// Reassigned, not mutated in place, by `forgetLocalDiscovery` - see there for
+// why a process restart alone does not already clear it.
+let localDiscoveryByInstance = new WeakMap<HostInstance, DiscoverySlot>();
+
+/**
+ * Drops every discovery slot this process has learned. `HostInstance`
+ * objects are NOT replaced by a sign-out/sign-in of the same user on a host
+ * process that never restarted (`ReleasedHostMemory.forgetAll` resets only
+ * the per-person marks, not the per-host-id instance map), so without this a
+ * discovery still in flight under the outgoing account - its waiters, its
+ * ticket, its socket - would be adopted by the next account's first
+ * subscription on the same host id. Called at the same auth boundary as
+ * `forgetAll`.
+ */
+export function forgetLocalDiscovery(): void {
+  localDiscoveryByInstance = new WeakMap<HostInstance, DiscoverySlot>();
+}
 
 function releaseDiscoveryWaiters(
   slot: DiscoverySlot,
@@ -564,6 +601,10 @@ export class LocalDiscoveryStreamClient<
   private readonly isCurrentInstance: (instance: HostInstance) => boolean;
   private readonly currentVersion: () => string | null;
   private readonly sessions = new Set<FallbackStreamSession>();
+  /** Which of `sessions` is routed to which lane right now, for `isReady`:
+   * a session present in neither is still parked on a discovery verdict. */
+  private readonly legacySessions = new Set<FallbackStreamSession>();
+  private readonly muxSessions = new Set<FallbackStreamSession>();
   private readonly closedListeners = new Set<() => void>();
   private readonly supportListeners = new Set<() => void>();
   private readonly recoveryListeners = new Set<
@@ -620,7 +661,18 @@ export class LocalDiscoveryStreamClient<
 
   private muxClient(): IHostStreamClient<Registry> {
     if (this.mux === null || this.mux.isClosed()) {
-      this.mux = this.createMux();
+      let mux: IHostStreamClient<Registry>;
+      try {
+        mux = this.createMux();
+      } catch (error) {
+        // The identity `createMux` would acquire read a bearer for a
+        // different user than this client is bound to: fail this one mux
+        // attempt closed to legacy rather than dial with it. `this.mux`
+        // stays unset, so the NEXT call tries fresh - no latch, no timer.
+        if (error instanceof UnusableRemoteIdentityError) return this.legacy;
+        throw error;
+      }
+      this.mux = mux;
       this.watchClient(this.mux, true);
     }
     return this.mux;
@@ -639,6 +691,8 @@ export class LocalDiscoveryStreamClient<
       (ended) => {
         cancelWait();
         this.sessions.delete(ended);
+        this.legacySessions.delete(ended);
+        this.muxSessions.delete(ended);
       },
     );
     if (this.closed) {
@@ -650,7 +704,15 @@ export class LocalDiscoveryStreamClient<
     const slot = localDiscoverySlot(instance, this.currentVersion());
     const start = (verdict: "legacy" | "mux"): void => {
       if (wrapped.isClosed()) return;
-      wrapped.start(open(verdict === "mux" ? this.muxClient() : this.legacy));
+      // Lane bookkeeping follows the client `open` actually receives, not
+      // the requested verdict: `muxClient()` can itself fail closed to
+      // `this.legacy` (a user-mismatched acquire), and a session tracked
+      // under the wrong lane would corrupt `isReady`'s per-lane readiness.
+      const client = verdict === "mux" ? this.muxClient() : this.legacy;
+      (client === this.legacy ? this.legacySessions : this.muxSessions).add(
+        wrapped,
+      );
+      wrapped.start(open(client));
     };
     if (slot.verdict !== "unknown") {
       start(slot.verdict);
@@ -680,6 +742,19 @@ export class LocalDiscoveryStreamClient<
       localDiscoveryByInstance.get(instance) === slot &&
       this.isCurrentInstance(instance) &&
       this.currentVersion() === slot.version;
+    // Whether this slot - the instance+version pairing, not this ticket's own
+    // bookkeeping - is still the live one. An ACK answers for the SLOT: the
+    // admission gate's own early `end()` (below, via `socketStarted`) can have
+    // already cleared `slot.discoverer` while this ticket's dial was still
+    // only queued, and a late ACK arriving after that is still the first real
+    // answer this instance+version has ever gotten. Discarding it on
+    // `slot.discoverer` alone - as `current()` does - would make every future
+    // stream on this slot rediscover from scratch, and a window that keeps
+    // losing that race never reaches mux.
+    const slotCurrent = (): boolean =>
+      localDiscoveryByInstance.get(instance) === slot &&
+      this.isCurrentInstance(instance) &&
+      this.currentVersion() === slot.version;
     const end = (): void => {
       if (slot.discoverer !== ticket) return;
       slot.discoverer = null;
@@ -701,10 +776,14 @@ export class LocalDiscoveryStreamClient<
         });
       },
       acknowledged: (capabilities) => {
-        if (!current()) {
+        if (!slotCurrent()) {
           end();
           return;
         }
+        // Latches for every future `subscribeUsing` on this slot, whichever
+        // verdict this is: a negative one ends rediscovery exactly as a
+        // positive one does, and both must survive `end()` having already
+        // released this ticket's own waiters.
         const verdict = capabilities.includes(STREAM_CAPABILITY_MUX_V1)
           ? "mux"
           : "legacy";
@@ -713,19 +792,14 @@ export class LocalDiscoveryStreamClient<
         slot.socketStarted = false;
         // Let the legacy ACK handler send this stream's own SUBSCRIBE first.
         queueMicrotask(() =>
-          releaseDiscoveryWaiters(
-            slot,
-            localDiscoveryByInstance.get(instance) === slot &&
-              this.isCurrentInstance(instance) &&
-              this.currentVersion() === slot.version
-              ? verdict
-              : "legacy",
-          ),
+          releaseDiscoveryWaiters(slot, slotCurrent() ? verdict : "legacy"),
         );
       },
       socketEnded: end,
     };
     try {
+      // The discovery dial itself is a legacy-lane socket.
+      this.legacySessions.add(wrapped);
       wrapped.start(
         this.legacy.subscribeForCapabilityDiscovery(
           method,
@@ -840,7 +914,20 @@ export class LocalDiscoveryStreamClient<
     this.mux?.noteHostMayHaveRestarted?.(reason);
   }
   isReady(): boolean {
-    return this.legacy.isReady() || (this.mux?.isReady() ?? false);
+    // Vacuous for a client nothing has subscribed through yet.
+    if (this.sessions.size === 0) return true;
+    // A subscription still parked on a discovery verdict (in neither lane
+    // set) has no transport of its own yet, so its presence alone means this
+    // client is not ready to serve it.
+    if (this.legacySessions.size + this.muxSessions.size < this.sessions.size)
+      return false;
+    // Every lane an occupying subscription actually sits on must itself be
+    // ready - an `||` here would let one healthy lane mask the other's loss
+    // for whichever subscriptions never moved off it.
+    if (this.legacySessions.size > 0 && !this.legacy.isReady()) return false;
+    if (this.muxSessions.size > 0 && !(this.mux?.isReady() ?? false))
+      return false;
+    return true;
   }
   // `legacy` is concretely `WsStreamClient`, which deliberately never answers
   // silence or upgrade guidance (see `IHostStreamClient.isSilentFor`); only

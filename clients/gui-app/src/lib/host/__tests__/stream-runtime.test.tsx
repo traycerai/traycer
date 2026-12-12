@@ -521,6 +521,7 @@ function remoteIdentity(publicKey: string): RemoteSessionIdentity {
     // the fields under test rather than by an auth-context transition.
     authEpoch: FIXTURE_AUTH_EPOCH,
     openAuth: "session-grant-or-sign-in",
+    localGeneration: "",
   };
 }
 
@@ -548,6 +549,7 @@ function installRemoteTransport(sessionsByKey: {
           authRecovery: "revalidate",
           authEpoch: FIXTURE_AUTH_EPOCH,
           openAuth: "session-grant-or-sign-in",
+          localGeneration: "",
         },
         { proactiveWakeEligible: true },
         () => sessionsByKey[options.hostPublicKey] ?? fakeRemoteSession(),
@@ -611,6 +613,7 @@ function installRemoteTransportSequence(
           authRecovery: "revalidate",
           authEpoch: FIXTURE_AUTH_EPOCH,
           openAuth: "session-grant-or-sign-in",
+          localGeneration: "",
         },
         { proactiveWakeEligible: true },
         () => sessions[next++] ?? fakeRemoteSession(),
