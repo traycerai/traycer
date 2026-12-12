@@ -131,7 +131,7 @@ function hasDirectEvents(service: EnvironmentConnectorSummary): boolean {
 function directProvider(
   service: EnvironmentConnectorSummary,
 ): DirectStartProvider | null {
-  if (!hasDirectEvents(service) || service.events?.status !== "disconnected")
+  if (!hasDirectEvents(service) || service.events?.status === "connected")
     return null;
   const provider = connectorCatalogueProvider(service.catalogueId);
   return provider !== null && isDirectStartProvider(provider) ? provider : null;
@@ -164,8 +164,11 @@ export function unifiedConnectStep(
   ) {
     return { kind: "done" };
   }
+  if (service.catalogueId === "slack" && hasDirectEvents(service)) {
+    return { kind: "start", provider: "slack" };
+  }
   const provider = directProvider(service);
-  if (service.catalogueId === "slack" && provider !== null) {
+  if (provider !== null && service.events?.status === "awaiting_approval") {
     return { kind: "start", provider };
   }
   const next = nextAfterTools(service);

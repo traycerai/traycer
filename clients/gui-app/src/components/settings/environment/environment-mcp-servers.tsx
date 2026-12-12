@@ -1076,10 +1076,7 @@ function EnvironmentMcpServers({
     if (
       catalogueId !== null &&
       !managedWithoutTools &&
-      (service.events !== null ||
-        catalogueId === "slack" ||
-        catalogueId === "sentry" ||
-        catalogueId === "github")
+      service.events !== null
     ) {
       mutateDirect(
         {
