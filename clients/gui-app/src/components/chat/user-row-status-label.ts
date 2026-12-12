@@ -78,12 +78,3 @@ export function useStatusWaitingFor(): string | null {
   if (!courierSkin) return null;
   return scope?.botName ?? "the bot";
 }
-
-/**
- * Whether this row is a person's send the host has stored no message for
- * yet: a local copy, or a message waiting in the host's queue - the user rows
- * with a label of their own. Its time is not a stored message's.
- */
-export function isUnstoredLocalSend(message: ChatMessageModel): boolean {
-  return message.role === "user" && message.statusLabel !== null;
-}

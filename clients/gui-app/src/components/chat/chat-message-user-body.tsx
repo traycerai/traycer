@@ -124,8 +124,8 @@ import type {
   ChatMessageUserActions,
 } from "./chat-message";
 import { ChatMessageTimestamp } from "./chat-message-timestamp";
+import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
 import {
-  isUnstoredLocalSend,
   userRowStatus,
   userRowStatusLabel,
   useStatusWaitingFor,

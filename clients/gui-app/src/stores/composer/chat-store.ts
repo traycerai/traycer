@@ -1055,6 +1055,16 @@ export interface ChatMessage {
   steerBadge: ChatMessageSteerBadge | null;
 }
 
+/**
+ * Whether this row is a person's send the host has stored no message for
+ * yet: a local copy, or a message the host holds for a turn to take - the
+ * user rows with a label of their own, "Sending" or `WAITING_STATUS_LABEL`.
+ * Its time is not a stored message's.
+ */
+export function isUnstoredLocalSend(message: ChatMessage): boolean {
+  return message.role === "user" && message.statusLabel !== null;
+}
+
 export interface ChatMessageInput {
   role: ChatMessageRole;
   content: JsonContent;

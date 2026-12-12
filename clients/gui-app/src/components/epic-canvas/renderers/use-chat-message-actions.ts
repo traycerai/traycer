@@ -16,7 +16,7 @@ import type {
   ChatMessageDeliveryPhase,
   ChatMessageUserActions,
 } from "@/components/chat/chat-message";
-import { isUnstoredLocalSend } from "@/components/chat/user-row-status-label";
+import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   buildAbForkWorkspaceSeed,
