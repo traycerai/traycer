@@ -72,13 +72,18 @@ function press(button: RefObject<HTMLButtonElement | null>): void {
 }
 
 describe("Tab and Shift+Tab across the window", () => {
-  it("lands on the first row from above the tree while the list is scrolled to the middle", async () => {
+  it("lands on the first row from above the tree, past the filter row, while the list is scrolled to the middle", async () => {
     const { beforeTree } = mountTree(rootChats(ROOT_COUNT));
     chatTreeLayout.scrollTo(MIDDLE_OFFSET_PX);
     expect(screen.queryByTestId("epic-sidebar-item-c1")).toBeNull();
     const user = userEvent.setup();
     focus(must(beforeTree.current));
 
+    // The filter row sits above the tree: the bot picker, then the switch.
+    await user.tab();
+    expect(focusedElement()).toBe(screen.getByTestId("chat-tree-bot-picker"));
+    await user.tab();
+    expect(focusedElement()).toBe(screen.getByTestId("chat-tree-working"));
     await user.tab();
 
     expect(focusedElement()).toBe(rowButton("c0"));

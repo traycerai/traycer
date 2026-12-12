@@ -380,6 +380,27 @@ for (const width of [360, 390] as const) {
       await settled(page);
     });
 
+    test("Workers with one bot picked draws no row for it, and its worker is a level-1 row", async ({
+      page,
+    }) => {
+      await openTree(page, "agents", false, 16);
+      await expect(row(page, BOT)).toBeVisible();
+      await expect(row(page, BOT_DOCS)).toBeVisible();
+
+      await press(page.getByTestId("chat-tree-bot-picker"));
+      await press(page.getByRole("option", { name: /Docs helper/ }));
+
+      await expect(row(page, BOT_DOCS)).toHaveCount(0);
+      await expect(row(page, BOT)).toHaveCount(0);
+      await expect(row(page, WORKER)).toHaveCount(0);
+      await expect(row(page, WORKER_DOCS)).toBeVisible();
+      await expect(
+        row(page, WORKER_DOCS).locator(
+          "xpath=ancestor::*[@role='treeitem'][1]",
+        ),
+      ).toHaveAttribute("aria-level", "1");
+    });
+
     test("Workers nests a worker one indent step under its bot", async ({
       page,
     }) => {

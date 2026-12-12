@@ -19,23 +19,6 @@ export type TaskPanelView = TaskPanelTab | "files" | "comments" | "sharing";
 
 export type TaskThreadFilter = "mine" | "all";
 
-/**
- * How the Agents tab is narrowed: one bot's group or all of them (`bot` is the
- * group's key, `null` for all), whether only working agents show, and the
- * groups folded shut.
- */
-export interface TaskAgentsView {
-  readonly bot: string | null;
-  readonly working: boolean;
-  readonly folded: ReadonlyArray<string>;
-}
-
-export const DEFAULT_AGENTS_VIEW: TaskAgentsView = {
-  bot: null,
-  working: false,
-  folded: [],
-};
-
 /** A view asked for, with the Threads filter it needs; null keeps the tab's. */
 export interface TaskPanelRequest {
   readonly view: TaskPanelView;
@@ -48,18 +31,11 @@ interface TaskPanelState {
   readonly pendingViewByEpicId: Readonly<Record<string, TaskPanelRequest>>;
   /** Each view tab's Threads filter, so one task's choice stays its own. */
   readonly threadFilterByTabId: Readonly<Record<string, TaskThreadFilter>>;
-  /**
-   * Each view tab's Agents view, kept in memory while the tab is open, as the
-   * Threads filter is: a task's choice stays its own, and a restart starts
-   * from every bot.
-   */
-  readonly agentsViewByTabId: Readonly<Record<string, TaskAgentsView>>;
   readonly showView: (tabId: string, view: TaskPanelView) => void;
   readonly requestView: (epicId: string, request: TaskPanelRequest) => void;
   /** The pending request for `epicId`, cleared as it is read. */
   readonly takePendingView: (epicId: string) => TaskPanelRequest | null;
   readonly setThreadFilter: (tabId: string, filter: TaskThreadFilter) => void;
-  readonly setAgentsView: (tabId: string, view: TaskAgentsView) => void;
 }
 
 const DEFAULT_VIEW: TaskPanelView = "bots";
@@ -69,7 +45,6 @@ export const useTaskPanelStore = create<TaskPanelState>()((set, get) => ({
   viewByTabId: {},
   pendingViewByEpicId: {},
   threadFilterByTabId: {},
-  agentsViewByTabId: {},
   showView: (tabId, view) => {
     set((state) => {
       if (state.viewByTabId[tabId] === view) return state;
@@ -100,11 +75,6 @@ export const useTaskPanelStore = create<TaskPanelState>()((set, get) => ({
       };
     });
   },
-  setAgentsView: (tabId, view) => {
-    set((state) => ({
-      agentsViewByTabId: { ...state.agentsViewByTabId, [tabId]: view },
-    }));
-  },
 }));
 
 export function useTaskPanelView(tabId: string): TaskPanelView {
@@ -114,12 +84,6 @@ export function useTaskPanelView(tabId: string): TaskPanelView {
 export function useTaskThreadFilter(tabId: string): TaskThreadFilter {
   return useTaskPanelStore(
     (state) => state.threadFilterByTabId[tabId] ?? DEFAULT_THREAD_FILTER,
-  );
-}
-
-export function useTaskAgentsView(tabId: string): TaskAgentsView {
-  return useTaskPanelStore(
-    (state) => state.agentsViewByTabId[tabId] ?? DEFAULT_AGENTS_VIEW,
   );
 }
 
