@@ -45,23 +45,26 @@ const CLOSED_GREETING_WATCH_MS = 10_000;
 function stopGreetingOf(taskId: string, chatId: string, hostId: string): void {
   const session = getChatSessionRegistry().peek(taskId, chatId, hostId);
   if (session === null) return;
-  const decided = (): boolean => {
-    const state = session.store.getState();
-    if (!state.snapshotLoaded) return false;
-    if (greetingTurnToStop(state)) state.stopTurn();
-    return true;
-  };
-  if (decided()) return;
   let unsubscribe: () => void = () => undefined;
   let timer: number | null = null;
+  let done = false;
   const stopWatching = (): void => {
+    done = true;
     unsubscribe();
     if (timer !== null) window.clearTimeout(timer);
   };
-  unsubscribe = session.store.subscribe(() => {
-    if (decided()) stopWatching();
-  });
+  // Decides once the snapshot is in. The watch ends before the stop is sent:
+  // the stop changes the session, which would otherwise decide again.
+  const decide = (): void => {
+    if (done) return;
+    const state = session.store.getState();
+    if (!state.snapshotLoaded) return;
+    stopWatching();
+    if (greetingTurnToStop(state)) state.stopTurn();
+  };
+  unsubscribe = session.store.subscribe(decide);
   timer = window.setTimeout(stopWatching, CLOSED_GREETING_WATCH_MS);
+  decide();
 }
 
 /**
