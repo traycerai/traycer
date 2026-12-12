@@ -4,7 +4,26 @@ import { NeedsYouItem } from "@/components/notifications/needs-you-item";
 import type { NeedsYouItem as NeedsYouItemData } from "@/stores/notifications/needs-you-items";
 import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
 
-const ROW = { feedId: "host:approval-1" } as MergedNotificationRow;
+const ROW: MergedNotificationRow = {
+  feedId: "host:approval-1",
+  source: "host",
+  sourceId: "approval-1",
+  createdAt: 1_000,
+  readAt: null,
+  title: "Approval requested",
+  body: "Waiting for approval",
+  payload: null,
+  secrets: null,
+  hostKind: "approval.requested",
+  appLocalKind: null,
+  globalEntry: null,
+  severity: "needs_action",
+  outcome: null,
+  resolvedAt: null,
+  sourceRef: "approval-1",
+  originHostId: null,
+  category: "task",
+};
 
 function buildItem(overrides: Partial<NeedsYouItemData>): NeedsYouItemData {
   return {

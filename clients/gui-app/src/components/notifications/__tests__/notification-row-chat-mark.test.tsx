@@ -1,0 +1,222 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { NOTIFICATION_STATUS_TONES } from "@/components/notifications/notification-indicator-tones";
+import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
+
+interface RowState {
+  row: MergedNotificationRow | null;
+}
+
+const mocks = vi.hoisted(() => {
+  const state: RowState = { row: null };
+  return { state };
+});
+
+vi.mock("@/stores/notifications/merged-notifications", async (importActual) => {
+  const actual =
+    await importActual<
+      typeof import("@/stores/notifications/merged-notifications")
+    >();
+  return {
+    ...actual,
+    useMergedNotificationRow: () => mocks.state.row,
+  };
+});
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: () => null,
+}));
+vi.mock("@/hooks/host/use-reactive-local-host-entry", () => ({
+  useReactiveLocalHostEntry: () => null,
+}));
+vi.mock("@/hooks/agent/use-host-reachability", () => ({
+  useRemoteSessionPollReadiness: () => false,
+}));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHostOrNull: () => null,
+}));
+
+import { NotificationRow } from "@/components/notifications/notification-row";
+
+const EPIC_ID = "epic-marks";
+
+function buildRow(
+  overrides: Partial<MergedNotificationRow>,
+): MergedNotificationRow {
+  return {
+    feedId: "host:approval-1",
+    source: "host",
+    sourceId: "approval-1",
+    createdAt: 1_000,
+    readAt: null,
+    title: "Approval requested",
+    body: "Agent • Waiting for approval",
+    payload: { kind: "chat", epicId: EPIC_ID, chatId: "bot" },
+    secrets: null,
+    hostKind: "approval.requested",
+    appLocalKind: null,
+    globalEntry: null,
+    severity: "needs_action",
+    outcome: null,
+    resolvedAt: null,
+    sourceRef: "approval-1",
+    originHostId: null,
+    category: "task",
+    ...overrides,
+  };
+}
+
+function renderRow(row: MergedNotificationRow): HTMLElement {
+  mocks.state.row = row;
+  render(
+    <ul>
+      <NotificationRow
+        feedId={row.feedId}
+        highlightRelocation={false}
+        onActivate={vi.fn()}
+        onAcknowledge={vi.fn()}
+        virtual={undefined}
+      />
+    </ul>,
+  );
+  return screen.getByTestId("notification-entry");
+}
+
+const CHATS = [
+  chatProjection("bot", { chatKind: "bot" }),
+  chatProjection("worker", { chatKind: "agent" }),
+  chatProjection("thread", { chatKind: "thread", parentId: "bot" }),
+];
+
+beforeEach(() => {
+  mocks.state.row = null;
+});
+afterEach(() => {
+  cleanup();
+  coolAllEpics();
+});
+
+describe("<NotificationRow /> chat mark", () => {
+  it("leads a bot's row with its mascot and the row's glyph colour on the badge", () => {
+    warmEpic(EPIC_ID, CHATS);
+    const entry = renderRow(buildRow({}));
+
+    const mark = within(entry).getByTestId("notification-chat-mark");
+    expect(mark.getAttribute("data-chat-mark")).toBe("bot");
+    expect(within(mark).queryByTestId("bot-mascot-bot")).not.toBeNull();
+    const badge = within(mark).getByTestId("notification-mark-badge");
+    const glyph = badge.querySelector("svg");
+    expect(glyph).not.toBeNull();
+    expect(glyph?.getAttribute("class")).toContain(
+      NOTIFICATION_STATUS_TONES.approval.className,
+    );
+    expect(glyph?.getAttribute("class")).toContain("size-2.5");
+  });
+
+  it("keeps a failure row's destructive colour on the badge", () => {
+    warmEpic(EPIC_ID, CHATS);
+    const entry = renderRow(
+      buildRow({ hostKind: "agent.stalled", severity: "error" }),
+    );
+
+    const badge = within(entry).getByTestId("notification-mark-badge");
+    expect(badge.querySelector("svg")?.getAttribute("class")).toContain(
+      "text-destructive",
+    );
+  });
+
+  it("leads an agent's row with the worker mark", () => {
+    warmEpic(EPIC_ID, CHATS);
+    const entry = renderRow(
+      buildRow({
+        payload: { kind: "chat", epicId: EPIC_ID, chatId: "worker" },
+      }),
+    );
+
+    expect(
+      within(entry)
+        .getByTestId("notification-chat-mark")
+        .getAttribute("data-chat-mark"),
+    ).toBe("agent");
+    expect(within(entry).queryByTestId("worker-mark")).not.toBeNull();
+  });
+
+  it("leads a thread's row with the thread mark", () => {
+    warmEpic(EPIC_ID, CHATS);
+    const entry = renderRow(
+      buildRow({
+        payload: { kind: "chat", epicId: EPIC_ID, chatId: "thread" },
+      }),
+    );
+
+    expect(
+      within(entry)
+        .getByTestId("notification-chat-mark")
+        .getAttribute("data-chat-mark"),
+    ).toBe("thread");
+    expect(within(entry).queryByTestId("thread-mark")).not.toBeNull();
+  });
+
+  it("marks an approval payload's chat too", () => {
+    warmEpic(EPIC_ID, CHATS);
+    const entry = renderRow(
+      buildRow({
+        payload: {
+          kind: "approval",
+          epicId: EPIC_ID,
+          chatId: "bot",
+          approvalId: "approval-1",
+        },
+      }),
+    );
+
+    expect(within(entry).queryByTestId("bot-mascot-bot")).not.toBeNull();
+  });
+
+  it("shows the plain glyph when the chat's task is not open", () => {
+    const entry = renderRow(buildRow({}));
+
+    expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
+    expect(within(entry).queryByTestId("notification-mark-badge")).toBeNull();
+    expect(entry.querySelector("svg")?.getAttribute("class")).toContain(
+      "size-4",
+    );
+  });
+
+  it("shows the plain glyph when the open task does not hold the chat", () => {
+    warmEpic(EPIC_ID, CHATS);
+    const entry = renderRow(
+      buildRow({ payload: { kind: "chat", epicId: EPIC_ID, chatId: "gone" } }),
+    );
+
+    expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
+    expect(within(entry).queryByTestId("notification-mark-badge")).toBeNull();
+  });
+
+  it("leaves a terminal row and a task row unmarked in an open task", () => {
+    warmEpic(EPIC_ID, CHATS);
+    for (const payload of [
+      { kind: "terminal", epicId: EPIC_ID, terminalId: "terminal-1" },
+      { kind: "epic", epicId: EPIC_ID },
+    ] as const) {
+      const entry = renderRow(buildRow({ payload }));
+      expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("draws the mark once the chat's task opens after the row mounted", () => {
+    const entry = renderRow(buildRow({}));
+    expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
+
+    act(() => {
+      warmEpic(EPIC_ID, CHATS);
+    });
+
+    expect(within(entry).queryByTestId("bot-mascot-bot")).not.toBeNull();
+  });
+});
