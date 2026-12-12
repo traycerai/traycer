@@ -52,11 +52,12 @@ import "@/index.css";
  *
  * and the bot itself (`bot`), which keeps its mascot. The task's session holds
  * the same chats. `window.__threadMarkProbe.showFront(id)` puts a tile in
- * front; `?front=<tile id>` starts with that tile in front instead. `?create=ok`
- * answers the host's `epic.createChat` and `?create=refuse` refuses it, for
- * "Add a bot" when no unused bot is open. `?newbot=1` adds one more bot, `new-bot`, that is unused: the
- * viewer's own bot this device added, its session loaded with nothing in it,
- * so "Add a bot" reuses its tab rather than opening another. `?form=row`
+ * front; `?front=<tile id>` starts with that tile in front instead.
+ * `?create=ok` answers the host's `epic.createChat` and `?create=refuse`
+ * refuses it, for "Add a bot" when no unused bot is open. `?newbot=1` adds one
+ * more bot, `new-bot`, that is unused: the viewer's own bot this device
+ * added, its session loaded with nothing in it, so "Add a bot" reuses its tab
+ * rather than opening another. `?form=row`
  * names the front tile in the tile bar's own row (`MobileCurrentTileBar`, as
  * a narrow window with a menu bar and the second of two panes draw it)
  * instead of in the header.
