@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
+import { useStore } from "zustand";
 import { Awareness } from "y-protocols/awareness";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -97,8 +98,19 @@ function boardHtml(
   const controls = withControls
     ? `<input data-tid="field" type="text" aria-label="Field" style="position:absolute;top:0;left:0"><input data-tid="check" type="checkbox" aria-label="Check" style="position:absolute;top:0;left:240px;width:24px;height:24px">`
     : "";
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{font:20px sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;height:100vh}</style></head><body>${controls}<div><div data-tid="name">${name}</div><div data-tid="token"></div>${anchor}</div><script>document.querySelector('[data-tid="token"]').textContent = String(Math.random());</script></body></html>`;
+  const mockControls = withControls ? MOCK_CONTROLS : "";
+  const mockScript = withControls ? MOCK_SCRIPT : "";
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{font:20px sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;height:100vh}.popup{display:none}.popup.open{display:block}</style></head><body>${controls}${mockControls}<div><div data-tid="name">${name}</div><div data-tid="token"></div>${anchor}</div><script>document.querySelector('[data-tid="token"]').textContent = String(Math.random());${mockScript}</script></body></html>`;
 }
+// What a mock does with Escape, each started by a click and never on at load,
+// so a board left alone still gives Escape to the app. The buttons sit along
+// the bottom edge, clear of the board's centre and of the field above.
+const MOCK_CONTROLS = `<button data-tid="open-popup" style="position:absolute;bottom:0;left:0">Popup</button><button data-tid="open-dialog" style="position:absolute;bottom:0;left:100px">Dialog</button><button data-tid="trap-escape" style="position:absolute;bottom:0;left:200px">Trap</button><div data-tid="popup" class="popup" style="position:absolute;top:60px;left:0">Popup</div><dialog data-tid="dialog">Dialog <button data-tid="dialog-inner">Ok</button></dialog>`;
+const MOCK_SCRIPT = `(function(){var popup=document.querySelector('[data-tid="popup"]');var dialog=document.querySelector('[data-tid="dialog"]');var trapped=0;
+document.addEventListener('keydown',function(e){if(e.key==='Escape')popup.classList.remove('open');});
+document.querySelector('[data-tid="open-popup"]').addEventListener('click',function(){popup.classList.add('open');});
+document.querySelector('[data-tid="open-dialog"]').addEventListener('click',function(){if(!dialog.open)dialog.showModal();});
+document.querySelector('[data-tid="trap-escape"]').addEventListener('click',function(){document.addEventListener('keydown',function(e){if(e.key==='Escape'){e.preventDefault();trapped+=1;window.name=String(trapped);}});});})();`;
 // A's link carries a query so a click exercises the query-reload path
 // (`canvas-bootstrap.ts`'s "navigate" handler); B's carries none, so the
 // trip back never needs one.
@@ -129,6 +141,8 @@ interface PlayProbe {
   readonly serve: (url: string) => Promise<ServedFile>;
   /** Adds the canvas-point thread (`THREAD_POINT`) to the epic's threads. */
   readonly addPointThread: () => void;
+  /** Rewrites board A's file, as an agent's edit does: new bytes, new hash. */
+  readonly rewriteBoardA: () => void;
 }
 interface ProbeWindow extends Window {
   __playProbe?: PlayProbe;
@@ -137,9 +151,14 @@ const probeWindow: ProbeWindow = window;
 
 const boardABytes = new TextEncoder().encode(BOARD_A_HTML);
 const boardBBytes = new TextEncoder().encode(BOARD_B_HTML);
+const BOARD_A_REWRITTEN_SHA = "d".repeat(64);
+const boardARewrittenBytes = new TextEncoder().encode(
+  boardHtml("A2", { href: "b.html?step=2", label: "Go to B" }, true),
+);
 const BYTES_BY_SHA: ReadonlyMap<string, Uint8Array> = new Map([
   [BOARD_A_SHA, boardABytes],
   [BOARD_B_SHA, boardBBytes],
+  [BOARD_A_REWRITTEN_SHA, boardARewrittenBytes],
 ]);
 const files: Record<string, ArtifactObjectRef> = {
   [BOARD_A_PATH]: {
@@ -494,6 +513,29 @@ probeWindow.__playProbe = {
         },
       },
     }),
+  rewriteBoardA: () =>
+    epicHandle.store.setState({
+      artifacts: {
+        byId: {
+          [ARTIFACT_ID]: {
+            ...artifact,
+            head: {
+              files: {
+                ...files,
+                [BOARD_A_PATH]: {
+                  sha256: BOARD_A_REWRITTEN_SHA,
+                  byteLength: boardARewrittenBytes.length,
+                  mediaType: "text/html",
+                  status: "local-only",
+                },
+              },
+              capturedAt: 1,
+            },
+          },
+        },
+        allIds: [ARTIFACT_ID],
+      },
+    }),
 };
 
 /** Holds the canvas back until the host client has its request context. */
@@ -540,6 +582,11 @@ function RailCommentsSidebar(): ReactNode {
 }
 
 export function CanvasPlayFixture(): ReactNode {
+  // The surface shows the store's artifact, so a rewritten file reaches it.
+  const shown = useStore(
+    epicHandle.store,
+    (state) => state.artifacts.byId[ARTIFACT_ID] ?? artifact,
+  );
   return (
     <div style={{ width: "100vw", height: "100vh", display: "flex" }}>
       <RailCommentsSidebar />
@@ -556,7 +603,7 @@ export function CanvasPlayFixture(): ReactNode {
           <CanvasArtifactSurface
             epicId={EPIC_ID}
             artifactId={ARTIFACT_ID}
-            artifact={artifact}
+            artifact={shown}
           />
         </CanvasSelectionProvider>
       </div>
