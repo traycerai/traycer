@@ -1,6 +1,12 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -18,6 +24,10 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import {
+  setCourierDetailedView,
+  useCourierDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
@@ -31,7 +41,8 @@ vi.mock("@/components/epic-canvas/mobile/use-tab-presented", () => ({
 // The panel's connection status reads host runtimes this test does not mount.
 vi.mock("@/components/epic-canvas/panels/epic-connection-pill", () => ({
   EpicConnectionStatusDot: () => null,
-  EpicConnectionStatusLine: () => null,
+  // The menu's first row is always the status line.
+  EpicConnectionStatusLine: () => <div>Connected</div>,
   EpicConnectionStatusReader: (props: {
     readonly children: (status: {
       readonly text: string;
@@ -61,6 +72,8 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 const EPIC_ID = "drawer-escape-task";
 const HOST_ID = mockLocalHostEntry.hostId;
 const BOT_ID = "drawer-escape-bot";
+// A worker of the bot: not a courier chat, so it has no Detailed view.
+const WORKER_ID = "drawer-escape-worker";
 
 let queryClient: QueryClient;
 let tabId = "";
@@ -72,6 +85,11 @@ function warmTask(): void {
       userId: "drawer-escape-owner",
       hostId: HOST_ID,
       chatKind: "bot",
+    }),
+    chatProjection(WORKER_ID, {
+      title: "Worker",
+      parentId: BOT_ID,
+      hostId: HOST_ID,
     }),
   ]);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -97,13 +115,16 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function renderOpenDrawer(): void {
+function renderOpenDrawer(
+  frontChat: { readonly chatId: string; readonly hostId: string } | null,
+): void {
   useMobileTaskPanelStore.getState().setOpen(tabId, true);
   render(
     <MobileTaskPanelDrawer
       epicId={EPIC_ID}
       tabId={tabId}
       frontInstanceId={null}
+      frontChat={frontChat}
     />,
     { wrapper: Providers },
   );
@@ -137,7 +158,7 @@ afterEach(() => {
 describe("the phone's task drawer with the Bots search box", () => {
   it("keeps the drawer open when Escape clears a box with text", async () => {
     const user = userEvent.setup();
-    renderOpenDrawer();
+    renderOpenDrawer(null);
     await user.type(searchInput(), "Needle");
     await user.keyboard("{Escape}");
     expect(searchInput().value).toBe("");
@@ -147,7 +168,7 @@ describe("the phone's task drawer with the Bots search box", () => {
 
   it("closes the drawer when Escape is pressed in an empty box", async () => {
     const user = userEvent.setup();
-    renderOpenDrawer();
+    renderOpenDrawer(null);
     searchInput().focus();
     await user.keyboard("{Escape}");
     expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
@@ -156,7 +177,7 @@ describe("the phone's task drawer with the Bots search box", () => {
 
   it("closes the drawer when a result is opened", async () => {
     const user = userEvent.setup();
-    renderOpenDrawer();
+    renderOpenDrawer(null);
     await user.type(searchInput(), "Needle");
     await user.click(
       await screen.findByTestId("task-panel-bots-search-result").then((row) => {
@@ -166,5 +187,62 @@ describe("the phone's task drawer with the Bots search box", () => {
       }),
     );
     expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+  });
+});
+
+describe("the phone's task drawer menu for the chat behind it", () => {
+  it("switches the chat to Detailed view and closes the drawer", async () => {
+    const user = userEvent.setup();
+    const detailed = renderHook(() => useCourierDetailedView(BOT_ID));
+    act(() => {
+      setCourierDetailedView(BOT_ID, false);
+    });
+    renderOpenDrawer({ chatId: BOT_ID, hostId: HOST_ID });
+    await user.click(await screen.findByTestId("task-panel-more"));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Detailed view" }),
+    );
+    expect(detailed.result.current).toBe(true);
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+    expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+  });
+
+  it("switches a chat in Detailed view back and closes the drawer", async () => {
+    const user = userEvent.setup();
+    const detailed = renderHook(() => useCourierDetailedView(BOT_ID));
+    act(() => {
+      setCourierDetailedView(BOT_ID, true);
+    });
+    renderOpenDrawer({ chatId: BOT_ID, hostId: HOST_ID });
+    await user.click(await screen.findByTestId("task-panel-more"));
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Leave detailed view" }),
+    );
+    expect(detailed.result.current).toBe(false);
+    expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+  });
+
+  it("offers no Detailed view, and no stray separator, for a worker chat in front", async () => {
+    const user = userEvent.setup();
+    renderOpenDrawer({ chatId: WORKER_ID, hostId: HOST_ID });
+    await user.click(await screen.findByTestId("task-panel-more"));
+    const files = await screen.findByRole("menuitem", { name: /Files/ });
+    expect(
+      screen.queryByRole("menuitem", { name: /detailed view/i }),
+    ).toBeNull();
+    const menu = files.closest('[role="menu"]');
+    if (menu === null) throw new Error("the menu is not open");
+    const children = Array.from(menu.children);
+    const isSeparator = (el: Element): boolean =>
+      el.getAttribute("role") === "separator";
+    expect(isSeparator(children[0])).toBe(false);
+    expect(isSeparator(children[children.length - 1])).toBe(false);
+    children.forEach((el, index) => {
+      if (index > 0)
+        expect(isSeparator(el) && isSeparator(children[index - 1])).toBe(false);
+    });
+    expect(children[children.indexOf(files) - 1].getAttribute("role")).toBe(
+      "separator",
+    );
   });
 });

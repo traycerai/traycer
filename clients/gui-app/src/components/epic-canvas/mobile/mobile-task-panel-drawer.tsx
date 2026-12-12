@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip";
 import { useTabPresented } from "@/components/epic-canvas/mobile/use-tab-presented";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
 import "@/components/layout/shell/mobile-shell-touch-targets.css";
@@ -6,7 +7,10 @@ import {
   TaskPanel,
   TaskPanelLoading,
 } from "@/components/task-bots/task-panel/task-panel";
-import { TaskPanelDrawerContext } from "@/components/task-bots/task-panel/task-panel-drawer-context";
+import {
+  TaskPanelDrawerContext,
+  TaskPanelDrawerFrontItemsContext,
+} from "@/components/task-bots/task-panel/task-panel-drawer-context";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { SidebarProvider } from "@/components/ui/sidebar";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -21,6 +25,14 @@ interface MobileTaskPanelDrawerProps {
    * changes.
    */
   readonly frontInstanceId: string | null;
+  /**
+   * The chat that tile shows, with the host its tile is bound to; `null` for
+   * any other tile and while none is on screen.
+   */
+  readonly frontChat: {
+    readonly chatId: string;
+    readonly hostId: string;
+  } | null;
 }
 
 /**
@@ -28,6 +40,8 @@ interface MobileTaskPanelDrawerProps {
  * in a drawer from the right over the task. It opens wherever the desktop
  * opens the panel (`showTaskPanel`), and closes on its own close, a tap beside
  * it, once something it opened takes the screen, and once another task does.
+ * Its menu also switches the chat behind it to or from Detailed view, and
+ * closes the drawer on it so the person sees the chat change.
  */
 export function MobileTaskPanelDrawer(
   props: MobileTaskPanelDrawerProps,
@@ -41,7 +55,7 @@ export function MobileTaskPanelDrawer(
 function PresentedTaskPanelDrawer(
   props: MobileTaskPanelDrawerProps,
 ): ReactNode {
-  const { epicId, tabId } = props;
+  const { epicId, tabId, frontChat } = props;
   const open = useMobileTaskPanelStore((state) => state.openTabId === tabId);
   const setOpen = useMobileTaskPanelStore((state) => state.setOpen);
   const close = useCallback(() => {
@@ -85,19 +99,31 @@ function PresentedTaskPanelDrawer(
       >
         <SheetTitle className="sr-only">In this task</SheetTitle>
         <TaskPanelDrawerContext value={close}>
-          {/* Not a column: its menus open under their buttons. */}
-          <ColumnEdgeContext.Provider value={null}>
-            <SidebarProvider
-              defaultOpen
-              className="h-full min-h-0 w-full flex-col"
-            >
-              {sessionReady ? (
-                <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
-              ) : (
-                <TaskPanelLoading key={epicId} epicId={epicId} tabId={tabId} />
-              )}
-            </SidebarProvider>
-          </ColumnEdgeContext.Provider>
+          <TaskPanelDrawerFrontItemsContext
+            value={
+              frontChat === null ? null : (
+                <DetailedViewMenuItem chat={frontChat} onSwitched={close} />
+              )
+            }
+          >
+            {/* Not a column: its menus open under their buttons. */}
+            <ColumnEdgeContext.Provider value={null}>
+              <SidebarProvider
+                defaultOpen
+                className="h-full min-h-0 w-full flex-col"
+              >
+                {sessionReady ? (
+                  <TaskPanel key={epicId} epicId={epicId} tabId={tabId} />
+                ) : (
+                  <TaskPanelLoading
+                    key={epicId}
+                    epicId={epicId}
+                    tabId={tabId}
+                  />
+                )}
+              </SidebarProvider>
+            </ColumnEdgeContext.Provider>
+          </TaskPanelDrawerFrontItemsContext>
         </TaskPanelDrawerContext>
       </SheetContent>
     </Sheet>

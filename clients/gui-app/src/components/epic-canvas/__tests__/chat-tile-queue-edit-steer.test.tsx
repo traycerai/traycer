@@ -664,8 +664,7 @@ describe("chat-tile composer folders while a queued message is edited", () => {
   it("keeps the inline edit of a sent message looking up slash commands in the chat's next-send folders", async () => {
     // A sent message can be edited only while no turn runs.
     hostState.turnRunning = false;
-    // Editing a sent message is the Detailed view's: the bubble view's More
-    // menu only copies.
+    // The Detailed view's touch menu is what this test drives.
     setCourierDetailedView(CHAT_ARTIFACT.id, true);
     onTestFinished(() => setCourierDetailedView(CHAT_ARTIFACT.id, false));
     await renderEditingLocalMessage();

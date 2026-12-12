@@ -6,12 +6,15 @@ import {
 } from "@traycer/protocol/framework/stream-compat";
 import {
   browserSessionsClientFrameSchema,
+  browserSessionsClientFrameV27Schema,
   browserSessionsClientFrameV25Schema,
   browserSessionsClientFrameV26Schema,
   browserSessionsServerFrameSchema,
+  browserSessionsServerFrameV27Schema,
   browserSessionsServerFrameV26Schema,
   browserSessionsV26,
   browserSessionsV27,
+  browserSessionsV28,
   isBrowserSessionsJarServerFrame,
   projectBrowserSessionsClientFrameToV25,
   projectBrowserSessionsClientFrameToV26,
@@ -62,16 +65,17 @@ const remotePartitionDelta = {
 } as const;
 
 describe("browser.sessions@2.7 contract", () => {
-  it("registers browserSessionsV27 as the latest line and keeps 2.6 on its frozen client schema", () => {
+  it("keeps 2.7 frozen and registers the new 2.8 hybrid identity line", () => {
     const line = hostStreamRpcRegistry["browser.sessions"][2];
-    expect(line.latestMinor).toBe(7);
+    expect(line.latestMinor).toBe(8);
     expect(line.versions[6].contract).toBe(browserSessionsV26);
     expect(line.versions[7].contract).toBe(browserSessionsV27);
+    expect(line.versions[8].contract).toBe(browserSessionsV28);
     expect(browserSessionsV27.clientFrameSchema).toBe(
-      browserSessionsClientFrameSchema,
+      browserSessionsClientFrameV27Schema,
     );
     expect(browserSessionsV27.serverFrameSchema).toBe(
-      browserSessionsServerFrameSchema,
+      browserSessionsServerFrameV27Schema,
     );
 
     const hostManifest = buildStreamManifest(

@@ -316,10 +316,14 @@ describe("keyless API-key change wire contracts", () => {
   );
 
   it("keeps legacy provider-wide set and clear requests usable through their frozen codec contracts", () => {
-    expect(RELEASED_FLOOR_METHOD_NAMES).toContain("providers.setApiKey");
-    expect(RELEASED_FLOOR_METHOD_NAMES).toContain("providers.clearApiKey");
     const setRegistry = hostRpcRegistry["providers.setApiKey"];
     const clearRegistry = hostRpcRegistry["providers.clearApiKey"];
+    // Both left the floor at epoch 5: a host without them is a per-call
+    // `E_HOST_UNSUPPORTED`, not a failed handshake.
+    expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain("providers.setApiKey");
+    expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain("providers.clearApiKey");
+    expect(setRegistry.degrade).toEqual({ kind: "unsupported" });
+    expect(clearRegistry.degrade).toEqual({ kind: "unsupported" });
     const setContract = setRegistry[1].versions[0].contract;
     const clearContract = clearRegistry[1].versions[0].contract;
     const setRequest = setContract.requestSchema.parse({

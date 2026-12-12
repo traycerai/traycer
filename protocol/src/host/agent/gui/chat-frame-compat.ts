@@ -1782,7 +1782,6 @@ export function chatSubscribeSupportsPersonReaction(
     negotiated.minor >= CHAT_SUBSCRIBE_PERSON_REACTION_MINOR
   );
 }
-
 export function chatSubscribeSupportsPersonWrite(
   negotiated: SchemaVersion | null,
 ): boolean {
@@ -1800,6 +1799,18 @@ export function chatSubscribeSupportsPersonWrite(
  * events below it.
  */
 export const CHAT_SUBSCRIBE_REQUEST_MINOR = 54;
+
+export const CHAT_SUBSCRIBE_RETIREMENT_HOLD_MINOR = 55;
+
+export function chatSubscribeSupportsRetirementHold(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_RETIREMENT_HOLD_MINOR
+  );
+}
 
 export const CHAT_SUBSCRIBE_ULTRACODE_MINOR = 41;
 

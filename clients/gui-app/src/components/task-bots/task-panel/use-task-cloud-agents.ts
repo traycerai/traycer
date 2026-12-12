@@ -6,6 +6,7 @@ import {
 } from "@/hooks/chats/use-chat-publication-targets";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useCloudChatRowsStateKinds } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { selectUnfoldedCloudChats } from "@/lib/chats/unified-chat-list";
 import {
   useEpicChatIds,
@@ -18,6 +19,7 @@ import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { cloudTaskAgents, type CloudTaskAgents } from "./cloud-task-agents";
 import type { TaskBotAgents, TaskChatRow } from "./task-bots-model";
 import type { TeammateTaskBot } from "./teammate-task-chats";
+import { useTaskArtifactIds } from "./use-teammate-task-bots";
 
 const NO_CLOUD_CHATS: readonly CloudChatSummaryV13[] = [];
 
@@ -26,9 +28,11 @@ const NO_CLOUD_CHATS: readonly CloudChatSummaryV13[] = [];
  * by publication, as the sidebar and the command palette fold them: one read
  * of the list on the task's session host, shared with them.
  */
-function useUnfoldedTaskCloudChats(
-  epicId: string,
-): readonly CloudChatSummaryV13[] {
+function useUnfoldedTaskCloudChats(epicId: string): {
+  readonly rows: readonly CloudChatSummaryV13[];
+  /** Whether those rows state kinds (`useCloudChatRowsStateKinds`). */
+  readonly statesKinds: boolean;
+} {
   const sessionHostClient = useEpicSessionHostClient();
   const localChatIds = useEpicChatIds();
   const recordListStore = useOpenEpicHandle().store;
@@ -53,7 +57,7 @@ function useUnfoldedTaskCloudChats(
     chatRecordListFailed,
     enabled: epicId.length > 0,
   });
-  return useMemo(
+  const rows = useMemo(
     () =>
       selectUnfoldedCloudChats({
         chats: cloudChats.data?.chats ?? NO_CLOUD_CHATS,
@@ -64,6 +68,14 @@ function useUnfoldedTaskCloudChats(
       }),
     [cloudChats.data, localChatIds, publicationTargets.data],
   );
+  const statesKinds = useCloudChatRowsStateKinds({
+    taskId: epicId,
+    dataUpdatedAt: cloudChats.dataUpdatedAt,
+    isFetching: cloudChats.isFetching,
+    hasData: cloudChats.data !== undefined,
+    refetch: cloudChats.refetch,
+  });
+  return { rows, statesKinds };
 }
 
 /**
@@ -76,7 +88,10 @@ export function useTaskCloudAgents(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   readonly teammateBots: ReadonlyArray<TeammateTaskBot>;
 }): CloudTaskAgents {
-  const cloudRows = useUnfoldedTaskCloudChats(input.epicId);
+  const { rows: cloudRows, statesKinds } = useUnfoldedTaskCloudChats(
+    input.epicId,
+  );
+  const artifactIds = useTaskArtifactIds();
   const { groups, chats, teammateBots } = input;
   return useMemo(() => {
     const localBotOf = new Map<string, string>();
@@ -94,6 +109,13 @@ export function useTaskCloudAgents(input: {
         localBotOf.set(chat.id, chat.threadOf);
       }
     }
-    return cloudTaskAgents({ cloudRows, localBotOf, teammateBots });
-  }, [chats, cloudRows, groups, teammateBots]);
+    return cloudTaskAgents({
+      cloudRows,
+      localBotOf,
+      teammateBots,
+      statesKinds,
+      artifactIds,
+      ownChatIds: chats.map((chat) => chat.id),
+    });
+  }, [artifactIds, chats, cloudRows, groups, statesKinds, teammateBots]);
 }

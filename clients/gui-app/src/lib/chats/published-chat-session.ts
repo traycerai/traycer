@@ -413,6 +413,7 @@ export function publishedChatSessionState(
     lastFallbackOutcome: undefined,
     // A copy runs no turn, so nothing holds it on a line.
     opencodeLineHeld: undefined,
+    retirementHold: null,
     // Live-only state the host never publishes: a frozen copy has no turn to
     // be thinking in.
     thinkingTokens: null,

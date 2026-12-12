@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { OpencodeLineHeld } from "@traycer/protocol/common/opencode-line";
 import { ChatComposerOpencodeLineHeld } from "@/components/chat/composer/chat-composer-opencode-line-held";
 import { ChatOpencodeLineHeldContext } from "@/hooks/harnesses/chat-opencode-line-context";
+import { ChatRetirementHoldBanner } from "@/components/chat/composer/chat-retirement-hold";
+import { ChatRetirementHoldContext } from "@/components/chat/composer/chat-retirement-hold-context";
+import { ChatComposerBannerPortalProvider } from "@/components/chat/composer/chat-composer-banner-portal";
 
 function renderHeld(held: OpencodeLineHeld | null): void {
   render(
@@ -50,4 +53,26 @@ describe("ChatComposerOpencodeLineHeld", () => {
     expect(screen.queryByTestId("chat-composer-opencode-line-held")).toBeNull();
     expect(screen.queryByRole("status")).toBeNull();
   });
+});
+
+it("shows and clears the retirement hold in the composer banner slot", () => {
+  const view = render(
+    <ChatComposerBannerPortalProvider hidden={false}>
+      <ChatRetirementHoldContext value>
+        <ChatRetirementHoldBanner />
+      </ChatRetirementHoldContext>
+    </ChatComposerBannerPortalProvider>,
+  );
+  expect(screen.getByRole("status").textContent).toBe(
+    "Waiting for the previous run to stop.",
+  );
+  view.rerender(
+    <ChatComposerBannerPortalProvider hidden={false}>
+      <ChatRetirementHoldContext value={false}>
+        <ChatRetirementHoldBanner />
+      </ChatRetirementHoldContext>
+    </ChatComposerBannerPortalProvider>,
+  );
+  expect(screen.queryByRole("status")).toBeNull();
+  cleanup();
 });

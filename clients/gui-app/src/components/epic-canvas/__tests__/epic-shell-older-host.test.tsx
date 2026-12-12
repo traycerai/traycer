@@ -1004,12 +1004,12 @@ describe("a task tab whose computer falls below the minimum host version", () =>
     const optionalManifest: Record<string, { major: number; minor: number }> =
       {};
     for (const [method, version] of Object.entries(currentHostManifest)) {
-      if (releasedFloorMethods.has(method)) {
-        floorManifest[method] =
-          method === "epic.createArtifact" ? { major: 1, minor: 0 } : version;
-      } else {
-        optionalManifest[method] = version;
-      }
+      // The original host serves `epic.createArtifact` at its older 1.0.
+      const served =
+        method === "epic.createArtifact" ? { major: 1, minor: 0 } : version;
+      (releasedFloorMethods.has(method) ? floorManifest : optionalManifest)[
+        method
+      ] = served;
     }
     relay.floorRpcManifest = floorManifest;
     relay.optionalRpcManifest = optionalManifest;

@@ -204,6 +204,7 @@ describe("on a phone", () => {
             author="You"
             anchor={{ messageId: "m-1", at: null, text: "hello" }}
             quoted={{ kind: "message", messageId: "m-1" }}
+            details={null}
             more={[copyEntry(false)]}
           />
         }
@@ -226,6 +227,7 @@ describe("on a phone", () => {
         author="You"
         anchor={{ messageId: "m-1", at: null, text: "hello" }}
         quoted={{ kind: "message", messageId: "m-1" }}
+        details={null}
         more={[copyEntry(false)]}
       />,
     );

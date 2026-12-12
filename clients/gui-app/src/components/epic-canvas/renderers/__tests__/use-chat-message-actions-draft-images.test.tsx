@@ -44,6 +44,7 @@ import type {
 } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
+import { fakeChatActions } from "./use-chat-message-actions-fixtures";
 import type { HostRpcRegistry } from "@/lib/host";
 import { collectImageAtoms } from "@/lib/composer/image-atoms";
 import { resetDraftBlobTransportForTests } from "@/lib/drafts/draft-blob-transport";
@@ -200,44 +201,6 @@ function inlineEdit(overrides: Partial<InlineEditState>): InlineEditState {
     pendingClientActionId: null,
     pendingMessageId: null,
     ...overrides,
-  };
-}
-
-function fakeChatActions(
-  editUserMessage: ChatActions["editUserMessage"],
-): ChatActions {
-  return {
-    sendMessage: () => null,
-    deleteMessageSuffix: () => null,
-    editUserMessage,
-    revertFileChanges: () => null,
-    stopTurn: () => null,
-    stopBackgroundItem: () => null,
-    stopAllBackgroundItems: () => null,
-    stopBackgroundSession: () => null,
-    pauseQueue: () => null,
-    resumeQueue: () => null,
-    queueEdit: () => null,
-    queueSettingsUpdate: () => null,
-    submitQueueEdit: () => null,
-    checkSendDelivery: () => undefined,
-    restampQueuedItemSettings: () => undefined,
-    updateActivePermissionMode: () => null,
-    updateActiveProfile: () => null,
-    queueCancel: () => null,
-    queueReorder: () => null,
-    queueSteerNow: () => null,
-    queueAbortSteer: () => null,
-    approvalDecision: () => null,
-    fileEditApprovalDecision: () => null,
-    restoreCheckpoint: () => null,
-    interviewAnswer: () => null,
-    interviewSkip: () => null,
-    interviewDeliveryRetry: () => null,
-    ackFailedSendRestoration: () => undefined,
-    ackAcceptedAction: () => undefined,
-    takeSetupFailedRestoration: () => null,
-    messageDeliveryRestored: () => null,
   };
 }
 

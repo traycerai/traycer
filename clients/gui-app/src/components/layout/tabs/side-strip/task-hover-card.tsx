@@ -31,6 +31,7 @@ import {
 import {
   openBotTab,
   showTaskPanel,
+  useTaskPanelViewReachable,
 } from "@/components/task-bots/task-panel/task-panel-open";
 import { PanelIconButton } from "@/components/task-bots/task-panel/task-panel-parts";
 import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-chat-indicator-scope";
@@ -372,6 +373,8 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
       isThreadUnread(readState, thread.chat),
   ).length;
   const addBot = addBotAction;
+  const botsReachable = useTaskPanelViewReachable("bots");
+  const threadsReachable = useTaskPanelViewReachable("threads");
   const openPanel = (view: "bots" | "threads"): void => {
     task.onOpen();
     showTaskPanel(task.id, view, null);
@@ -395,14 +398,16 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
             <Plus />
           </PanelIconButton>
         )}
-        <PanelIconButton
-          label="Open the full panel"
-          onClick={() => {
-            openPanel("bots");
-          }}
-        >
-          <Maximize2 />
-        </PanelIconButton>
+        {botsReachable ? (
+          <PanelIconButton
+            label="Open the full panel"
+            onClick={() => {
+              openPanel("bots");
+            }}
+          >
+            <Maximize2 />
+          </PanelIconButton>
+        ) : null}
         <CardCloseButton task={task} />
       </div>
       {props.loading && bots.length === 0 ? <CardBotRowSkeletons /> : null}
@@ -449,7 +454,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
           />
         );
       })}
-      {more > 0 ? (
+      {more > 0 && botsReachable ? (
         <CardLinkRow
           icon={
             <MoreHorizontal
@@ -465,7 +470,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         />
       ) : null}
       {/* A thread waiting on the person already reads Needs you on its bot's row. */}
-      {unread > 0 ? (
+      {unread > 0 && threadsReachable ? (
         <CardLinkRow
           icon={
             <MessagesSquare

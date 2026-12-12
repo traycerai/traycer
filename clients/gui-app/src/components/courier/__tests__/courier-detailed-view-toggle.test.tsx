@@ -18,16 +18,16 @@ import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-s
 
 /**
  * The eye (and, in Detailed view, the pill) at the top right of a bot's chat.
- * On a phone the header's More already carries the switch for the chat the
- * header is for, which the tile says through `MobileHeaderChatContext`; that
- * chat draws no eye. Any other chat, and a tile whose own bar carries the
+ * On a phone the task's panel drawer already carries the switch for the chat
+ * the header is for, which the tile says through `MobileHeaderChatContext`;
+ * that chat draws no eye. Any other chat, and a tile whose own bar carries the
  * controls (the pane form, a narrow desktop window, desktop) says `null` and
  * still draws it.
  */
 
 // The installed app's phone layout: the header is on and the tile is engaged,
 // as in every tile of the phone shell, the pane form included. Only the
-// context says whether the header's menu is for this tile.
+// context says whether the panel drawer's switch is for this tile.
 vi.mock("@/components/layout/header/use-mobile-header-active", () => ({
   useMobileHeaderActive: () => true,
 }));

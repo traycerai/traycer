@@ -713,6 +713,14 @@ export class SandboxBridgeHost {
     );
   }
 
+  /** Whether a shield covers the playing board, so its page does not hear
+   *  Escape before the board does. */
+  setCovered(covered: boolean): Promise<boolean> {
+    return this.canvasRequest("set-covered", { covered }).then(
+      (result) => result !== null,
+    );
+  }
+
   /** A board is the canvas's own document: one page, never navigated. */
   private isCanvasBoard(): boolean {
     return (

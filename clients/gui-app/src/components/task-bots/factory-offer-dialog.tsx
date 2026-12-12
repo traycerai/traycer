@@ -61,9 +61,7 @@ export function FactoryOfferDialogMount(props: {
  */
 export function FactoryMenuItem(): ReactNode {
   const handle = useOpenEpicHandle();
-  const { row } = useListedTask(handle.epicId);
-  const hostCanMake = useHostSupportsMethod(handle.hostId, "epic.setTaskKind");
-  if (row === null || !hostCanMake || !factoryOfferApplies(row)) return null;
+  if (!useFactoryOfferShown()) return null;
   return (
     <DropdownMenuItem
       onSelect={() => {
@@ -74,6 +72,17 @@ export function FactoryMenuItem(): ReactNode {
       Make this task a factory
     </DropdownMenuItem>
   );
+}
+
+/**
+ * Whether the open task offers "Make this task a factory": it is listed, can
+ * become one, and its host can make it one.
+ */
+export function useFactoryOfferShown(): boolean {
+  const handle = useOpenEpicHandle();
+  const { row } = useListedTask(handle.epicId);
+  const hostCanMake = useHostSupportsMethod(handle.hostId, "epic.setTaskKind");
+  return row !== null && hostCanMake && factoryOfferApplies(row);
 }
 
 /**

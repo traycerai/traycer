@@ -22,9 +22,10 @@ import {
  *   (`compatibility-checker.check`), so these kill every RPC. Never
  *   exceptable.
  * - **breaking** (blocking, exceptable): released peers lose something they
- *   shipped with - a stream method removed or version-unbridgeable (streams
- *   check per-method at subscribe time and degrade, so this is a feature
- *   outage rather than a dead connection), or a same-version wire-schema
+ *   shipped with - a stream method or optional unary method removed, or
+ *   either one version-unbridgeable (both are negotiated per method and
+ *   degrade, so this is a feature outage rather than a dead connection), or
+ *   a same-version wire-schema
  *   change that makes existing payloads unparseable (removed/renamed
  *   properties, required-set changes, removed enum values or union variants,
  *   structural type changes).
@@ -140,7 +141,8 @@ export const compatExceptionSchema = z.object({
    * Payload slot: request/response (unary) or openRequest/serverFrame/clientFrame (stream).
    * `null` together with a `null` path names the method-level verdict instead
    * of a schema path: an optional method whose canonical major cannot bridge a
-   * released peer's. Such an entry must name one exact method.
+   * released peer's, or that this tree removed. Such an entry must name one
+   * exact method, and is the only entry a catalog method may take.
    */
   payload: z.string().min(1).nullable(),
   /**
@@ -159,6 +161,7 @@ export type CompatException = z.infer<typeof compatExceptionSchema>;
  * Host→client catalog methods whose response (or equivalent) enum/union
  * growth at a released version must NEVER be grandfathered. Adding an
  * exception that matches these for host→client payloads is a load-time error.
+ * A method-level entry is not one: it excepts dropping the whole method.
  */
 export const CATALOG_HOST_TO_CLIENT_METHODS = [
   "agent.gui.listHarnesses",
@@ -619,6 +622,17 @@ export function matchVersionGlob(
 }
 
 /**
+ * A verdict about a whole method - removed, or its canonicals unbridgeable -
+ * rather than about a payload slot's schema: no payload and no path.
+ */
+function isMethodLevel(entry: {
+  readonly payload: string | null;
+  readonly path: string | null;
+}): boolean {
+  return entry.payload === null && entry.path === null;
+}
+
+/**
  * Whether an exception entry matches a finding. Uses method/path/version
  * globs; family and payload must match exactly.
  */
@@ -636,8 +650,11 @@ export function exceptionMatchesFinding(
   // Oracle-boundary hard rule: catalog host→client findings can never be
   // excepted - not even by a hand-built exceptions array that never went
   // through parseCompatExceptionsFile. Unrecognized payload slots count as
-  // host→client (fail closed).
+  // host→client (fail closed). A method-level verdict carries no payload: it
+  // says released peers lose the whole method, and only an exact
+  // method-level entry reaches it below.
   if (
+    !isMethodLevel(finding) &&
     !isClientToHostPayload(finding.payload) &&
     catalogHostToClientMethodNames.includes(finding.method)
   ) {
@@ -679,9 +696,10 @@ export function validateCompatExceptions(
         `method-level exception ${JSON.stringify(exception.method)} uses a glob - it must name one exact method`,
       );
     }
-    // Only known client→host slots are exempt from the catalog ban;
-    // unrecognized payload names count as host→client (fail closed).
-    if (isClientToHostPayload(exception.payload)) {
+    // Only known client→host slots and method-level entries are exempt from
+    // the catalog ban; unrecognized payload names count as host→client (fail
+    // closed). A method-level entry names one exact method (checked above).
+    if (isClientToHostPayload(exception.payload) || isMethodLevel(exception)) {
       continue;
     }
     for (const catalogMethod of CATALOG_HOST_TO_CLIENT_METHODS) {
@@ -1148,15 +1166,20 @@ function checkOptionalUnary(
     const mineMethod = mine[method];
     const theirsMethod = theirs[method];
 
+    // A removal fails no handshake, but a released client still calls it and
+    // now gets `E_HOST_UNSUPPORTED` where it was served. Breaking, so an
+    // accidental removal fails the gate; an intentional one is a method-level
+    // exception (`version: "*"`, `payload: null`, `path: null`), the same entry
+    // a removed stream method takes.
     if (mineMethod === undefined) {
       pushFinding({
         family: "unary",
         method,
-        severity: "advisory",
+        severity: "breaking",
         version: null,
         payload: null,
         path: null,
-        detail: `optional unary method is advertised by ${theirsLabel} but not by this tree - callers in this tree cannot use that optional capability`,
+        detail: `optional unary method is advertised by ${theirsLabel} but removed from this tree - ${theirsLabel}'s callers of it fail per call against a host built from this tree`,
       });
       continue;
     }
@@ -1353,9 +1376,9 @@ export function isStatusOnlyAdmission(admission: SurfaceAdmission): boolean {
  * unchanged. Below it the host answers only `host.status` and refuses
  * `/stream` and remote mux, so only `host.status` is checked: present on
  * both sides, bridgeable both ways, and its wire schemas at every released
- * minor unchanged. Each other unary method the baseline advertises and this
- * tree lacks is reported as advisory (unsupported below the floor), never
- * as a handshake-fatal mismatch.
+ * minor unchanged. Each other unary method on the baseline's floor and absent
+ * from this tree's floor is reported as advisory (unsupported below the
+ * floor), never as a handshake-fatal mismatch.
  */
 export function checkBaselineSurfaceCompatibility(args: {
   readonly mine: ProtocolSurface;
@@ -1399,7 +1422,7 @@ export function checkBaselineSurfaceCompatibility(args: {
       version: null,
       payload: null,
       path: null,
-      detail: `unsupported below floor: missing from this tree but advertised by ${args.theirsLabel}; ${reason}`,
+      detail: `unsupported below floor: absent from this tree's floor but advertised by ${args.theirsLabel}; ${reason}`,
       excepted: false,
     });
   }

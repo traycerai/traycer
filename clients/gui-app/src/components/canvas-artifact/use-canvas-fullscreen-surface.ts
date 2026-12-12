@@ -37,8 +37,10 @@ export function useCanvasFullscreenSurface(
       event.metaKey ||
       event.altKey ||
       event.shiftKey ||
-      // A field, menu or dialog inside the surface keeps its own arrows.
-      isCanvasTextInput(event.target, element)
+      // A field, menu or dialog inside the surface keeps its own arrows. A
+      // key on the body has nothing focused, so it is the surface's own.
+      (event.target !== document.body &&
+        isCanvasTextInput(event.target, element))
     )
       return;
     event.preventDefault();
@@ -52,8 +54,17 @@ export function useCanvasFullscreenSurface(
     const stopListening = listenForKeys(element, (event) =>
       onKey(element, event),
     );
+    // A key that lands on the body has nothing focused: the board's frame
+    // that held the keyboard was replaced under it (its file rewritten while
+    // shown), and no focus event says so. Full view hears it as its own, so
+    // the arrows and Escape keep working without a click.
+    const onUnfocusedKey = (event: KeyboardEvent): void => {
+      if (event.target === document.body) onKey(element, event);
+    };
+    document.addEventListener("keydown", onUnfocusedKey);
     return () => {
       stopListening();
+      document.removeEventListener("keydown", onUnfocusedKey);
       if (
         previous instanceof HTMLElement &&
         previous.isConnected &&

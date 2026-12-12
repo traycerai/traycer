@@ -149,6 +149,7 @@ function PasteHarness(props: { readonly inserted: ImageAttachmentAttrs[][] }) {
     },
     NOOP_FILE_PATHS,
     null,
+    false,
   );
   return (
     <div
@@ -232,6 +233,7 @@ describe("useComposerHashPasteAdapter - real file paste", () => {
         },
         NOOP_FILE_PATHS,
         null,
+        false,
       ),
     );
 

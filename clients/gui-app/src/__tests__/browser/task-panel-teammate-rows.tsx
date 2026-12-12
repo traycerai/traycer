@@ -116,7 +116,10 @@ const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV13> = [
     threadOf: THEIR_BOT_ID,
   }),
 ];
-const TEAMMATES = teammateTaskBots(CLOUD_ROWS);
+const TEAMMATES = teammateTaskBots(CLOUD_ROWS, {
+  statesKinds: true,
+  artifactIds: [],
+});
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },

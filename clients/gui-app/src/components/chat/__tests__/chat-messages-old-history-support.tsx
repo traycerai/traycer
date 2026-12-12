@@ -42,6 +42,8 @@ export interface SceneProps {
   readonly messages: readonly ChatMessage[];
   /** The browser height cap the list slices a long chat under; `null` keeps it whole. */
   readonly heightCap: number | null;
+  /** Whether the list draws the bots view; `false` is the Detailed view's transcript. */
+  readonly courierSkin: boolean;
 }
 
 function Scene(props: SceneProps): ReactElement {
@@ -49,7 +51,7 @@ function Scene(props: SceneProps): ReactElement {
   // The windowed line reads a host connection these tests do not provide.
   const windowed = props.transcriptWindow !== null;
   return (
-    <CourierSkinContext value>
+    <CourierSkinContext value={props.courierSkin}>
       <CourierOldHistoryContext value={props.oldHistory}>
         <CourierConversationScope
           taskId={props.epicId}

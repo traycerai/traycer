@@ -315,7 +315,9 @@ async function readAttachmentFromEpicDoc(
  * Referentially stable per (scope, epic handle) so it can be handed to
  * `useImageBlobUrl` / `AttachmentStrip` without re-acquiring every render.
  */
-export function useChatImageFetcher(): ScopedImageBytesFetcher {
+export function useChatImageFetcher(
+  persistBytes: boolean,
+): ScopedImageBytesFetcher {
   const scope = useChatAttachmentScope();
   const handle = useMaybeOpenEpicHandle();
   const fetch = useCallback<ImageBytesFetcher>(
@@ -340,14 +342,10 @@ export function useChatImageFetcher(): ScopedImageBytesFetcher {
     },
     [scope, handle],
   );
-  return useMemo<ScopedImageBytesFetcher>(
-    () =>
-      persistTranscriptImageBytes({
-        scopeKey: chatAttachmentScopeKey(handle, scope),
-        fetch,
-      }),
-    [handle, scope, fetch],
-  );
+  return useMemo<ScopedImageBytesFetcher>(() => {
+    const fetcher = { scopeKey: chatAttachmentScopeKey(handle, scope), fetch };
+    return persistBytes ? persistTranscriptImageBytes(fetcher) : fetcher;
+  }, [handle, scope, fetch, persistBytes]);
 }
 
 /**
@@ -416,7 +414,7 @@ export type ChatAttachmentByteReader = (
  * the store is content-addressed, so a hit under `hash` IS that image.
  */
 export function useChatAttachmentByteReader(): ChatAttachmentByteReader {
-  const fetcher = useChatImageFetcher();
+  const fetcher = useChatImageFetcher(true);
   return useCallback<ChatAttachmentByteReader>(
     async (hash) => {
       const local = await getImageBytes(hash).catch(() => undefined);

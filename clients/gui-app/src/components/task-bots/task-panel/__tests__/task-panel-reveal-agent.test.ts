@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   chatProjection,
   coolAllEpics,
@@ -6,10 +6,22 @@ import {
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
 import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { taskPanelChatList } from "../../chat-rows";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
+
+const viewport = vi.hoisted(() => ({ mobile: false }));
+
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>();
+  return { ...actual, isMobileViewport: () => viewport.mobile };
+});
 
 /**
  * Which task panel list has a row for a chat, and where "Reveal in sidebar"
@@ -32,6 +44,12 @@ function warm(): void {
       threadOf: "bot-1",
       createdAt: 3,
     }),
+    chatProjection("thread-unfollowed", {
+      chatKind: "thread",
+      threadOf: "bot-1",
+      ownedByViewer: false,
+      createdAt: 7,
+    }),
     chatProjection("agent-1", {
       chatKind: "agent",
       parentId: "bot-1",
@@ -51,6 +69,14 @@ function warm(): void {
   ]);
 }
 
+function switchOff(region: "railBots" | "railThreads"): void {
+  useLayoutStore.getState().setRegionValues(region, { shown: "hidden" });
+}
+
+function activePanel(): string | undefined {
+  return useLeftPanelStore.getState().activePanelIdByTabId[TAB];
+}
+
 function handleOf() {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
@@ -59,6 +85,13 @@ function handleOf() {
 
 beforeEach(() => {
   warm();
+  viewport.mobile = false;
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
+  useLeftPanelStore.setState({
+    // Not the default panel, so a reveal that lands on Agents is a move.
+    activePanelIdByTabId: { [TAB]: "artifacts" },
+    mainCollapsedByTabId: {},
+  });
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   useSidebarNodeRevealStore.setState({
     requestsByViewTabId: {},
@@ -88,8 +121,66 @@ describe("taskPanelChatList", () => {
   });
 });
 
-describe("revealChatInTaskPanel", () => {
-  it("shows the Agents tab, opens the panel, and asks it to reveal the agent's row", () => {
+describe("revealChatInTaskPanel on the desktop column", () => {
+  it("opens the Bots panel for a bot and asks it to reveal the row", () => {
+    useLeftPanelStore.getState().setMainCollapsed(TAB, true);
+
+    revealChatInTaskPanel(handleOf(), TAB, "bot-1");
+
+    expect(activePanel()).toBe("bots");
+    expect(useLeftPanelStore.getState().mainCollapsedByTabId[TAB]).toBe(false);
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
+    ).toBe("bot-1");
+  });
+
+  it("opens Threads for a thread, switching its filter to all when the person does not follow it", () => {
+    useTaskPanelStore.getState().setThreadFilter(TAB, "mine");
+
+    revealChatInTaskPanel(handleOf(), TAB, "thread-unfollowed");
+
+    expect(activePanel()).toBe("threads");
+    expect(useTaskPanelStore.getState().threadFilterByTabId[TAB]).toBe("all");
+  });
+
+  it("opens the chat tree for an agent, and for an archived agent", () => {
+    revealChatInTaskPanel(handleOf(), TAB, "agent-1");
+    expect(activePanel()).toBe("chats");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
+    ).toBe("agent-1");
+
+    useLeftPanelStore.getState().setActivePanelIdAndExpand(TAB, "bots");
+    revealChatInTaskPanel(handleOf(), TAB, "agent-archived");
+    expect(activePanel()).toBe("chats");
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB]?.nodeId,
+    ).toBe("agent-archived");
+  });
+
+  it("falls back to the chat tree for a bot while Bots is switched off", () => {
+    switchOff("railBots");
+
+    revealChatInTaskPanel(handleOf(), TAB, "bot-1");
+
+    expect(activePanel()).toBe("chats");
+  });
+
+  it("falls back to the chat tree for a thread while Threads is switched off", () => {
+    switchOff("railThreads");
+
+    revealChatInTaskPanel(handleOf(), TAB, "thread-1");
+
+    expect(activePanel()).toBe("chats");
+  });
+});
+
+describe("revealChatInTaskPanel on the phone's drawer", () => {
+  beforeEach(() => {
+    viewport.mobile = true;
+  });
+
+  it("shows the Agents view, opens the panel, and asks it to reveal the agent's row", () => {
     useTaskPanelStore.getState().showView(TAB, "bots");
     useLeftPanelStore.getState().setMainCollapsed(TAB, true);
 

@@ -237,8 +237,7 @@ export function useEpicCreateForClient(
       onSuccess: (response, variables, ctx) => {
         // A REFUSAL arrives here, not in `onError`: `epic.create@1.1` carries
         // it as an optional key on the ordinary response, because the method
-        // is on `RELEASED_FLOOR_METHOD_NAMES` and a discriminated union would
-        // have cost a new major. So this success path has to ask whether a
+        // had shipped and a discriminated union would have cost a new major. So this success path has to ask whether a
         // success actually happened.
         //
         // Refusal is AUTHORITATIVE. The type permits `refusal` beside a

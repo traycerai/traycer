@@ -121,6 +121,7 @@ describe("chatTimelineLocationForMessage", () => {
       rowsOf([user("a", 1), assistant("b", 2)]),
     );
     expect(chatTimelineLocationForMessage("b", indexById, true)).toEqual({
+      rowKey: "b",
       index: 1,
       viewOffset: CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
       animated: true,

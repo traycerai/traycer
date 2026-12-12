@@ -69,7 +69,7 @@ describe("useChatImageFetcher local-store leg", () => {
     landingStoreMocks.getImageBytes.mockImplementation((hash) =>
       hash === HASH ? Promise.resolve(LOCAL_BYTES) : Promise.resolve(undefined),
     );
-    const { result } = renderHook(() => useChatImageFetcher(), {
+    const { result } = renderHook(() => useChatImageFetcher(true), {
       wrapper: Wrapper,
     });
 
@@ -83,7 +83,7 @@ describe("useChatImageFetcher local-store leg", () => {
   });
 
   it("rejects when neither the chat plane, the epic doc, nor the local store has the hash - the host's guard is the only authority left, not this fetcher", async () => {
-    const { result } = renderHook(() => useChatImageFetcher(), {
+    const { result } = renderHook(() => useChatImageFetcher(true), {
       wrapper: Wrapper,
     });
 

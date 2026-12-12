@@ -2090,6 +2090,7 @@ function editingUserActions(content: JsonContent): ChatMessageUserActions {
       fallbackToGlobalMentionRoots: true,
       currentEpicId: "epic-1",
       currentChatId: "chat-1",
+      clearsLaterMessages: false,
       onSnapshot: () => undefined,
       onSubmit: () => undefined,
       onCancel: () => undefined,
@@ -2800,16 +2801,17 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     );
   }
 
-  /** The only action beside Reply is a Copy button: no More menu holds it. */
+  /** The only action beside Reply is a Copy button: no More menu, no Edit. */
   function expectCopyTextButtonOnly(): void {
     screen.getByRole("button", { name: "Copy text" });
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(screen.queryByRole("button", { name: "More" })).toBeNull();
     expect(screen.queryByRole("menuitem")).toBeNull();
     expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete message" })).toBeNull();
   }
 
-  it("offers Copy text and no Edit or Delete beside Reply, even while the message can be changed", () => {
+  it("offers Reply, Copy text, then Edit, and no Delete, on a message that can be changed", () => {
     render(
       <Conversation bubbles>
         <UserMessageBody
@@ -2825,8 +2827,18 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     expect(
       screen.queryByRole("button", { name: "Message actions" }),
     ).toBeNull();
-    screen.getByRole("button", { name: "Reply" });
-    expectCopyTextButtonOnly();
+    const reply = screen.getByRole("button", { name: "Reply" });
+    const copy = screen.getByRole("button", { name: "Copy text" });
+    const edit = screen.getByRole("button", { name: "Edit" });
+    expect(reply.compareDocumentPosition(copy)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(copy.compareDocumentPosition(edit)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(screen.queryByRole("button", { name: "More" })).toBeNull();
+    expect(screen.queryByRole("menuitem")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete message" })).toBeNull();
   });
 
   it("copies the person's text from the Copy text button, and the status reads Copied once the write lands", async () => {
@@ -3003,28 +3015,163 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     screen.getByRole("button", { name: "Cancel delete" });
   });
 
-  it("shows no editor for an edit in progress while the bubble view is on, and the edit is there again in the Detailed view", () => {
+  it("puts the editor where the bubble was while an edit is open, and the bubble is back when it ends", () => {
     const actions = editingUserActions(STRUCTURED_USER_CONTENT);
     const message = plainUserMessage("Investigate this failure.");
-    const wrap = (bubbles: boolean): ReactNode => (
+    const wrap = (next: ChatMessageUserActions): ReactNode => (
       <ChatExpansionTestProviders tileInstanceId="user-body-test-tile">
         <TabHostProvider hostId={TAB_HOST_ID}>
-          <Conversation bubbles={bubbles}>
-            <UserMessageBody actions={actions} message={message} />
+          <Conversation bubbles>
+            <UserMessageBody actions={next} message={message} />
           </Conversation>
         </TabHostProvider>
       </ChatExpansionTestProviders>
     );
-    const { rerender } = rtlRender(wrap(false));
+    const { rerender } = rtlRender(wrap(actions));
     screen.getByRole("button", { name: "Send edit" });
+    expect(
+      document.querySelector("[data-courier-user-message-editor]"),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
 
-    rerender(wrap(true));
+    rerender(wrap({ ...actions, editing: null }));
     expect(screen.queryByRole("button", { name: "Send edit" })).toBeNull();
-    expect(screen.queryByRole("textbox", { name: "Edit message" })).toBeNull();
-    expectCopyTextButtonOnly();
+    screen.getByRole("button", { name: "Reply" });
+  });
 
-    rerender(wrap(false));
-    screen.getByRole("button", { name: "Send edit" });
+  describe("what sending an edit clears", () => {
+    function editorNote(clearsLaterMessages: boolean): string | null {
+      const base = editingUserActions(STRUCTURED_USER_CONTENT);
+      const { editing } = base;
+      if (editing === null) throw new Error("Expected an open edit");
+      render(
+        <Conversation bubbles>
+          <UserMessageBody
+            actions={{ ...base, editing: { ...editing, clearsLaterMessages } }}
+            message={plainUserMessage("Investigate this failure.")}
+          />
+        </Conversation>,
+      );
+      const holder = document.querySelector(
+        "[data-courier-user-message-editor]",
+      );
+      return holder?.querySelector(":scope > p")?.textContent ?? null;
+    }
+
+    it("says what sending clears when messages follow", () => {
+      expect(editorNote(true)).toBe(
+        "Sending replaces this and clears the messages after it.",
+      );
+    });
+
+    it("says nothing when no message follows", () => {
+      expect(editorNote(false)).toBeNull();
+    });
+
+    it("is not on the Detailed view's editor", () => {
+      const base = editingUserActions(STRUCTURED_USER_CONTENT);
+      const { editing } = base;
+      if (editing === null) throw new Error("Expected an open edit");
+      render(
+        <Conversation bubbles={false}>
+          <UserMessageBody
+            actions={{
+              ...base,
+              editing: { ...editing, clearsLaterMessages: true },
+            }}
+            message={plainUserMessage("Investigate this failure.")}
+          />
+        </Conversation>,
+      );
+      screen.getByRole("button", { name: "Send edit" });
+      expect(screen.queryByText(/Sending replaces this/)).toBeNull();
+    });
+  });
+
+  describe("Edit on the bubble's line", () => {
+    function renderBubble(actions: ChatMessageUserActions) {
+      render(
+        <Conversation bubbles>
+          <UserMessageBody
+            actions={actions}
+            message={plainUserMessage("Investigate this failure.")}
+          />
+        </Conversation>,
+      );
+    }
+
+    it("is there for a message that may be edited, and opens the edit", () => {
+      const onEdit = vi.fn();
+      renderBubble(
+        displayUserActions({ onEdit, onDeleteRequest: () => undefined }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      expect(onEdit).toHaveBeenCalledTimes(1);
+    });
+
+    it("is not there for a message that may not be edited, and the rest of the line stays", () => {
+      renderBubble({
+        ...displayUserActions({
+          onEdit: () => undefined,
+          onDeleteRequest: () => undefined,
+        }),
+        onEdit: null,
+      });
+      expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+      screen.getByRole("button", { name: "Reply" });
+      expectCopyTextButtonOnly();
+    });
+
+    it("is not there while the message cannot be changed", () => {
+      renderBubble({
+        ...displayUserActions({
+          onEdit: () => undefined,
+          onDeleteRequest: () => undefined,
+        }),
+        enabled: false,
+      });
+      expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    });
+  });
+
+  describe("Edit and Delete in the Detailed view", () => {
+    function openDetailed(actions: ChatMessageUserActions): void {
+      render(
+        <Conversation bubbles={false}>
+          <UserMessageBody
+            actions={actions}
+            message={plainUserMessage("Investigate this failure.")}
+          />
+        </Conversation>,
+      );
+    }
+
+    it("leave out Edit and keep Delete on a message that may not be edited", () => {
+      openDetailed({
+        ...displayUserActions({
+          onEdit: () => undefined,
+          onDeleteRequest: () => undefined,
+        }),
+        onEdit: null,
+      });
+      expect(screen.queryByRole("button", { name: "Edit message" })).toBeNull();
+      screen.getByRole("button", { name: "Delete message" });
+      fireEvent.pointerDown(
+        screen.getByRole("button", { name: "Message actions" }),
+        { button: 0 },
+      );
+      expect(screen.queryByRole("menuitem", { name: "Edit" })).toBeNull();
+      screen.getByRole("menuitem", { name: "Delete" });
+    });
+
+    it("show Edit on a message that may be edited", () => {
+      const onEdit = vi.fn();
+      openDetailed(
+        displayUserActions({ onEdit, onDeleteRequest: () => undefined }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Edit message" }));
+      expect(onEdit).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("still offers Edit and Delete for the same message in the Detailed view", () => {
@@ -3051,6 +3198,106 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       key: "Enter",
     });
     expect(onEdit).toHaveBeenCalledTimes(1);
+  });
+
+  describe("its Message details", () => {
+    const CREATED_AT = new Date(2026, 2, 3, 9, 15, 30).getTime();
+    const SENT_AT = new Date(2026, 2, 3, 9, 20, 45).getTime();
+
+    async function openDetails(
+      message: ChatMessageModel,
+    ): Promise<HTMLElement> {
+      render(
+        <TooltipProvider>
+          <Conversation bubbles>
+            <UserMessageBody actions={null} message={message} />
+          </Conversation>
+        </TooltipProvider>,
+      );
+      await userEvent.click(
+        screen.getByRole("button", { name: "Message details" }),
+      );
+      return screen.getByTestId("courier-message-details");
+    }
+
+    function detailsMessage(
+      extra: Partial<ChatMessageModel>,
+    ): ChatMessageModel {
+      return {
+        ...plainUserMessage("Investigate this failure."),
+        createdAt: CREATED_AT,
+        ...extra,
+      };
+    }
+
+    it("says when it was sent by its send time, not the position it sorts at, and offers no Open item", async () => {
+      const card = await openDetails(detailsMessage({ sentAt: SENT_AT }));
+
+      expect(within(card).getByText("Sent").nextSibling?.textContent).toBe(
+        formatFullTimestamp(SENT_AT),
+      );
+      expect(card.textContent).not.toContain(formatFullTimestamp(CREATED_AT));
+      expect(
+        within(card).queryByRole("button", { name: "Open in Detailed view" }),
+      ).toBeNull();
+    });
+
+    it("says when it was sent by its creation time when no send time is recorded", async () => {
+      const card = await openDetails(detailsMessage({}));
+
+      expect(within(card).getByText("Sent").nextSibling?.textContent).toBe(
+        formatFullTimestamp(CREATED_AT),
+      );
+    });
+
+    it.each(["safe_point", "interrupt_restart"] as const)(
+      "says a message steered by %s went into the running turn",
+      async (mode) => {
+        const card = await openDetails(
+          detailsMessage({ steerBadge: { status: "steered", mode } }),
+        );
+
+        expect(
+          within(card).getByText("Delivery").nextSibling?.textContent,
+        ).toBe("Steered into the running turn");
+      },
+    );
+
+    it.each([
+      { name: "not steered", steerBadge: null },
+      {
+        name: "still waiting to be steered",
+        steerBadge: { status: "requested", mode: "safe_point" } as const,
+      },
+    ])("says nothing of delivery for a message $name", async (input) => {
+      const card = await openDetails(
+        detailsMessage({ steerBadge: input.steerBadge }),
+      );
+
+      expect(within(card).queryByText("Delivery")).toBeNull();
+    });
+
+    it("has no Message details button while the message is still being sent", () => {
+      render(
+        <TooltipProvider>
+          <Conversation bubbles>
+            <UserMessageBody
+              actions={null}
+              message={unacceptedLocalSend({
+                messageId: "message-sending",
+                text: "Investigate this failure.",
+                timestamp: 1,
+              })}
+            />
+          </Conversation>
+        </TooltipProvider>,
+      );
+
+      expect(
+        screen.queryByRole("button", { name: "Message details" }),
+      ).toBeNull();
+      screen.getByRole("button", { name: "Copy text" });
+    });
   });
 });
 

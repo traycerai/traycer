@@ -1,0 +1,430 @@
+import type { ReactNode } from "react";
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
+
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import {
+  useChatMessageActions,
+  type ChatMessageActionsInput,
+} from "@/components/epic-canvas/renderers/use-chat-message-actions";
+import type {
+  ChatTileUiAction,
+  InlineEditState,
+} from "@/components/epic-canvas/renderers/chat-tile-session-state";
+import { windowWithAGap } from "@/lib/chat/__tests__/transcript-window-fixtures";
+import {
+  clearCourierReply,
+  readCourierReply,
+  setCourierReply,
+} from "@/stores/courier/courier-reply-store";
+import type { ChatActions } from "@/hooks/chats/use-chat-actions";
+import type {
+  AcceptedChatAction,
+  PendingChatAction,
+} from "@/stores/chats/chat-session-store";
+import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
+import { fakeChatActions } from "./use-chat-message-actions-fixtures";
+
+const SETTINGS: ChatRunSettings = {
+  ultracode: false,
+  harnessId: "codex",
+  model: "gpt-5-codex",
+  permissionMode: "supervised",
+  reasoningEffort: null,
+  serviceTier: null,
+  agentMode: "epic",
+  profileId: null,
+};
+
+const CONTENT: JsonContent = {
+  type: "doc",
+  content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
+};
+
+const PROFILE = { userId: "me", userName: "Me", email: "me@example.com" };
+
+function sentBy(userId: string, messageId: string, at: number): OpenMessage {
+  return {
+    role: "user",
+    messageId,
+    sender: { type: "user", userId },
+    message: { kind: "user", content: CONTENT, browserAnnotations: [] },
+    timestamp: at,
+    sessionAnchor: null,
+  };
+}
+
+function rowFor(messageId: string): ChatMessageModel {
+  return {
+    id: `row-${messageId}`,
+    role: "user",
+    content: "hi",
+    segments: [],
+    structuredContent: CONTENT,
+    attachments: [],
+    settings: null,
+    createdAt: 1,
+    completedAt: null,
+    stopped: null,
+    persistentMessageId: messageId,
+    senderLabel: null,
+    assistantMeta: null,
+    statusLabel: null,
+    agentSenderInfo: null,
+    agentMessage: null,
+    runState: null,
+    sessionAnchor: null,
+    steerBadge: null,
+  };
+}
+
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+}));
+
+function wrapper({ children }: { children: ReactNode }): ReactNode {
+  return <TabHostProvider hostId="host-1">{children}</TabHostProvider>;
+}
+
+/** A chat where a teammate wrote `theirs`, between two of the viewer's own. */
+const TRANSCRIPT: ReadonlyArray<OpenMessage> = [
+  sentBy("me", "mine-before", 1),
+  sentBy("teammate", "theirs", 2),
+  sentBy("me", "mine-after", 3),
+];
+
+function inputWith(
+  overrides: Partial<ChatMessageActionsInput>,
+): ChatMessageActionsInput {
+  return {
+    dispatchUi: () => undefined,
+    activeInlineEdit: null,
+    canModifyMessages: true,
+    canAct: true,
+    messageDelivery: null,
+    setupCardShown: false,
+    workingRowShown: false,
+    interviewDeliveryRetryProtocolSupported: false,
+    currentComposerSettings: SETTINGS,
+    editSettings: SETTINGS,
+    slashCatalog: null,
+    mentionRoots: [],
+    fallbackToGlobalMentionRoots: false,
+    isActive: true,
+    currentEpicId: "epic-1",
+    node: { id: "chat-1", instanceId: "tile-1", name: "Chat" },
+    chatTitle: null,
+    chatParentId: null,
+    messages: TRANSCRIPT,
+    events: [],
+    transcriptWindow: null,
+    profile: PROFILE,
+    chatActions: fakeChatActions(() => null),
+    pendingActions: {},
+    acceptedActions: {},
+    confirmingDeleteMessageId: null,
+    setForkTarget: () => undefined,
+    worktreeBinding: null,
+    revertOnEditOpen: false,
+    revertOnEditRevertArtifacts: true,
+    messageInput: true,
+    queuedCount: 0,
+    getDraftBlobBridgeSupported: () => false,
+    ...overrides,
+  };
+}
+
+function onEditOf(
+  input: ChatMessageActionsInput,
+  messageId: string,
+): (() => void) | null | "no actions" {
+  const { result } = renderHook(() => useChatMessageActions(input), {
+    wrapper,
+  });
+  const actions = result.current.messageActionsFor(rowFor(messageId));
+  if (actions === null || actions.type !== "user") return "no actions";
+  return actions.onEdit;
+}
+
+describe("which messages offer Edit, as the chat's message actions give them", () => {
+  it("gives the viewer's message after a teammate's an Edit that opens the edit", () => {
+    const dispatchUi = vi.fn<(action: ChatTileUiAction) => void>();
+    const onEdit = onEditOf(inputWith({ dispatchUi }), "mine-after");
+    if (onEdit === null || onEdit === "no actions") {
+      throw new Error("Expected an Edit");
+    }
+    onEdit();
+    expect(dispatchUi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "beginInlineEdit",
+        targetMessageId: "mine-after",
+      }),
+    );
+  });
+
+  it("gives the viewer's message above a teammate's no Edit", () => {
+    expect(onEditOf(inputWith({}), "mine-before")).toBeNull();
+  });
+
+  it("gives a teammate's own message no Edit", () => {
+    expect(onEditOf(inputWith({}), "theirs")).toBeNull();
+  });
+});
+
+function editOf(messageId: string): InlineEditState {
+  return {
+    sessionId: "edit-session-1",
+    targetMessageId: messageId,
+    originalMessage: rowFor(messageId),
+    initialContent: CONTENT,
+    currentContent: CONTENT,
+    revision: 0,
+    dirty: true,
+    pendingClientActionId: null,
+    pendingMessageId: null,
+  };
+}
+
+/** The open edit's actions for `messageId`, from the real hook. */
+function openEdit(input: ChatMessageActionsInput, messageId: string) {
+  const { result } = renderHook(() => useChatMessageActions(input), {
+    wrapper,
+  });
+  const actions = result.current.messageActionsFor(rowFor(messageId));
+  if (actions === null || actions.type !== "user" || actions.editing === null) {
+    throw new Error("Expected the open edit");
+  }
+  return { editing: actions.editing, result };
+}
+
+describe("a message whose rows below are not all loaded", () => {
+  it("still offers Edit, and sending its edit asks the revert question instead of sending", () => {
+    const { window, messages } = windowWithAGap();
+    const dispatchUi = vi.fn<(action: ChatTileUiAction) => void>();
+    const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => null);
+    const input = inputWith({
+      messages,
+      transcriptWindow: window,
+      dispatchUi,
+      chatActions: fakeChatActions(editUserMessage),
+    });
+    expect(onEditOf(input, "m-1")).toBeInstanceOf(Function);
+
+    const { editing } = openEdit(
+      { ...input, activeInlineEdit: editOf("m-1") },
+      "m-1",
+    );
+    editing.onSubmit();
+
+    expect(dispatchUi).toHaveBeenCalledWith({
+      type: "setRevertOnEditOpen",
+      open: true,
+    });
+    expect(editUserMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe("whether an open edit says it clears later messages", () => {
+  it("does for an earlier message and not for the last", () => {
+    const input = inputWith({});
+    expect(
+      openEdit(
+        { ...input, activeInlineEdit: editOf("mine-before") },
+        "mine-before",
+      ).editing.clearsLaterMessages,
+    ).toBe(true);
+    expect(
+      openEdit(
+        { ...input, activeInlineEdit: editOf("mine-after") },
+        "mine-after",
+      ).editing.clearsLaterMessages,
+    ).toBe(false);
+  });
+});
+
+/** An edit the host has not answered yet. */
+function pendingEdit(clientActionId: string): PendingChatAction {
+  return {
+    clientActionId,
+    action: "editUserMessage",
+    queueItemId: null,
+    checkpointId: null,
+    revertArtifacts: null,
+    interviewBlockId: null,
+    interviewDeliveryRetry: null,
+    messageId: "sent-1",
+    restore: null,
+    sentContentHashes: null,
+    sender: null,
+    settings: null,
+    accountContext: null,
+    sentFromHostId: null,
+    deliveryPolicy: null,
+    restoreWorktreeIntent: null,
+    displayWorktreeIntent: null,
+    messageConfirmedByHost: false,
+    hashOnlyRetry: false,
+    wireContent: null,
+    createdAt: 1,
+    connectionEpoch: 0,
+  };
+}
+
+/** An edit the host has taken. */
+function acceptedEdit(clientActionId: string): AcceptedChatAction {
+  return {
+    clientActionId,
+    action: "editUserMessage",
+    queueItemId: null,
+    checkpointId: null,
+    revertArtifacts: null,
+    interviewBlockId: null,
+    interviewDeliveryRetry: null,
+    messageId: "sent-1",
+    acceptedAt: 2,
+    restore: null,
+    sender: null,
+    settings: null,
+    accountContext: null,
+    deliveryPolicy: null,
+    restoreWorktreeIntent: null,
+    displayWorktreeIntent: null,
+    connectionEpoch: 0,
+    // Neither the pending edit nor the transcript has shown the host the
+    // replacement message yet.
+    confirmedByHost: false,
+  };
+}
+
+describe("a reply the message box holds when an edit is sent", () => {
+  const REPLY_KEY = { hostId: "host-1", chatId: "chat-1" };
+  const ACTION_ID = "action-1";
+  const MESSAGES: ReadonlyArray<OpenMessage> = [
+    sentBy("me", "first", 1),
+    sentBy("me", "second", 2),
+    sentBy("me", "third", 3),
+  ];
+
+  afterEach(() => {
+    clearCourierReply(REPLY_KEY);
+  });
+
+  function quoting(messageId: string): void {
+    setCourierReply(REPLY_KEY, {
+      author: "You",
+      text: "quoted",
+      quoted: { kind: "message", messageId },
+    });
+  }
+
+  /** The edit of `second` sent, the host not yet answered. */
+  function sendEditOfSecond() {
+    const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => ({
+      clientActionId: ACTION_ID,
+      messageId: "sent-1",
+    }));
+    const inputFor = (
+      answer: Pick<
+        ChatMessageActionsInput,
+        "pendingActions" | "acceptedActions"
+      >,
+    ): ChatMessageActionsInput =>
+      inputWith({
+        messages: MESSAGES,
+        activeInlineEdit: editOf("second"),
+        chatActions: fakeChatActions(editUserMessage),
+        ...answer,
+      });
+    const { result, rerender } = renderHook(
+      (props: { readonly input: ChatMessageActionsInput }) =>
+        useChatMessageActions(props.input),
+      {
+        wrapper,
+        initialProps: {
+          input: inputFor({ pendingActions: {}, acceptedActions: {} }),
+        },
+      },
+    );
+    act(() => {
+      result.current.revertOnEdit.onDontRevert();
+    });
+    expect(editUserMessage).toHaveBeenCalledTimes(1);
+    const clientActionId =
+      editUserMessage.mock.results[0]?.value?.clientActionId;
+    if (clientActionId === undefined) throw new Error("the edit was not sent");
+    rerender({
+      input: inputFor({
+        pendingActions: { [clientActionId]: pendingEdit(clientActionId) },
+        acceptedActions: {},
+      }),
+    });
+    return {
+      hostTakes: () =>
+        rerender({
+          input: inputFor({
+            pendingActions: {},
+            acceptedActions: {
+              [clientActionId]: acceptedEdit(clientActionId),
+            },
+          }),
+        }),
+      hostRefuses: () =>
+        rerender({
+          input: inputFor({ pendingActions: {}, acceptedActions: {} }),
+        }),
+    };
+  }
+
+  it("is still there while the edit is pending, and gone once the host takes an edit that clears the message it quotes", () => {
+    quoting("third");
+    const edit = sendEditOfSecond();
+    expect(readCourierReply(REPLY_KEY)?.quoted).toEqual({
+      kind: "message",
+      messageId: "third",
+    });
+
+    edit.hostTakes();
+
+    expect(readCourierReply(REPLY_KEY)).toBeNull();
+  });
+
+  it("stays when the host refuses the edit", () => {
+    quoting("third");
+    const edit = sendEditOfSecond();
+
+    edit.hostRefuses();
+
+    expect(readCourierReply(REPLY_KEY)?.quoted).toEqual({
+      kind: "message",
+      messageId: "third",
+    });
+  });
+
+  it("stays when the box holds a different quote by the time the host takes the edit", () => {
+    quoting("third");
+    const edit = sendEditOfSecond();
+    quoting("second");
+
+    edit.hostTakes();
+
+    expect(readCourierReply(REPLY_KEY)?.quoted).toEqual({
+      kind: "message",
+      messageId: "second",
+    });
+  });
+
+  it("stays when it quotes a message before the edited one", () => {
+    quoting("first");
+    const edit = sendEditOfSecond();
+
+    edit.hostTakes();
+
+    expect(readCourierReply(REPLY_KEY)?.quoted).toEqual({
+      kind: "message",
+      messageId: "first",
+    });
+  });
+});

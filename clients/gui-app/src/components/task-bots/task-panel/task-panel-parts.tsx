@@ -100,6 +100,17 @@ export function PanelRow(props: {
   readonly title: ReactNode;
   readonly bold: boolean;
   readonly subtitle: ReactNode;
+  /**
+   * How much of the subtitle shows: two lines, or all of it where a row says
+   * in full what a hover would say elsewhere (the phone's drawer).
+   */
+  readonly subtitleLines: "two" | "all";
+  /**
+   * A notice the row's hover and keyboard focus show, for a mark whose reason
+   * does not fit its line; `null` for none. Where there is no hover (the
+   * phone's drawer) the row says it in its subtitle instead.
+   */
+  readonly notice: string | null;
   readonly right: ReactNode;
   readonly active: boolean;
   readonly onClick: () => void;
@@ -110,7 +121,7 @@ export function PanelRow(props: {
   readonly drag: TaskPanelChatDrag | null;
 }): ReactNode {
   const { drag } = props;
-  return (
+  const row = (
     <button
       ref={drag === null ? undefined : drag.setNodeRef}
       onPointerDown={drag === null ? undefined : drag.onPointerDown}
@@ -141,7 +152,12 @@ export function PanelRow(props: {
           {props.title}
         </span>
         {props.subtitle === null ? null : (
-          <span className="line-clamp-2 min-w-0 text-ui-xs break-words text-muted-foreground">
+          <span
+            className={cn(
+              "min-w-0 text-ui-xs break-words text-muted-foreground",
+              props.subtitleLines === "two" && "line-clamp-2",
+            )}
+          >
             {props.subtitle}
           </span>
         )}
@@ -152,6 +168,17 @@ export function PanelRow(props: {
         </span>
       )}
     </button>
+  );
+  if (props.notice === null) return row;
+  return (
+    <TooltipWrapper
+      label={props.notice}
+      side="right"
+      sideOffset={undefined}
+      align="start"
+    >
+      {row}
+    </TooltipWrapper>
   );
 }
 

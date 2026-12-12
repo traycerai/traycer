@@ -53,6 +53,8 @@ import {
   chatSubscribeV151,
   chatSubscribeV152,
   chatSubscribeV153,
+  chatSubscribeV154,
+  chatSubscribeV155,
   createImageResolutionUpdatedFrame,
   chatApprovalStateSchema,
   chatApprovalStateSchemaPreAuto,
@@ -2410,9 +2412,10 @@ describe("chat.subscribe registry membership", () => {
     // `51` carries open shells only, and shells on another host, stripped for
     // every `<=1.50` peer, `52` a send's quoted person message, stripped
     // for every `<=1.51` peer, `53` a tool call's `personReaction`, stripped
-    // for every `<=1.52` peer, and `54` the requests an agent raises,
-    // stripped for every `<=1.53` peer.
-    expect(entry[1].latestMinor).toBe(54);
+    // for every `<=1.52` peer, `54` the requests an agent raises, stripped
+    // for every `<=1.53` peer, and `55` the previous-run retirement hold,
+    // stripped for every `<=1.54` peer.
+    expect(entry[1].latestMinor).toBe(55);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
     expect(entry[1].versions[8].contract).toBe(chatSubscribeV18);
@@ -2454,6 +2457,8 @@ describe("chat.subscribe registry membership", () => {
     expect(entry[1].versions[51].contract).toBe(chatSubscribeV151);
     expect(entry[1].versions[52].contract).toBe(chatSubscribeV152);
     expect(entry[1].versions[53].contract).toBe(chatSubscribeV153);
+    expect(entry[1].versions[54].contract).toBe(chatSubscribeV154);
+    expect(entry[1].versions[55].contract).toBe(chatSubscribeV155);
     expect(chatSubscribeV17.schemaVersion).toEqual({ major: 1, minor: 7 });
     expect(chatSubscribeV18.schemaVersion).toEqual({ major: 1, minor: 8 });
     expect(chatSubscribeV19.schemaVersion).toEqual({ major: 1, minor: 9 });

@@ -9,8 +9,8 @@
  * slot publishes into the real registry and the real bridge restores from it,
  * in a second root as the host mounts it; `renderTile` is the real
  * `CourierDetailedViewToggle` for a chat. Without the publish or the restore
- * the eye stays drawn over a conversation whose header menu holds the same
- * switch.
+ * the eye stays drawn over a conversation whose task panel drawer holds the
+ * same switch.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {

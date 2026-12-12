@@ -454,20 +454,21 @@ function mountModelPicker(): Mock<(harnessId: GuiHarnessId) => void> {
 }
 
 function mountComposer(settings: ChatRunSettings) {
-  return mountComposerOn(settings, RESTING, () => true);
+  return mountComposerOn(settings, RESTING, () => true, false);
 }
 
 function mountComposerWith(
   settings: ChatRunSettings,
   onSubmitMessage: () => boolean,
 ) {
-  return mountComposerOn(settings, RESTING, onSubmitMessage);
+  return mountComposerOn(settings, RESTING, onSubmitMessage, false);
 }
 
 function mountComposerOn(
   settings: ChatRunSettings,
   restingSandbox: RestingChatSandbox | null,
   onSubmitMessage: () => boolean,
+  inertForHostChange: boolean,
 ) {
   return render(
     <QueryClientProvider client={queryClient}>
@@ -476,6 +477,7 @@ function mountComposerOn(
         isActive
         sendDisabled={false}
         sendDisabledHint={null}
+        inertForHostChange={inertForHostChange}
         mentionRoots={[]}
         runWorkingDirectory={null}
         fallbackToGlobalMentionRoots={false}
@@ -586,6 +588,12 @@ describe("the composer of a resting sandbox's chat, served by another host", () 
     expect(read?.fetchStatus ?? "idle").toBe("idle");
     expect(read?.dataUpdatedAt ?? 0).toBe(0);
   });
+
+  it("keeps the actual submit hook blocked during a host change", () => {
+    mountComposerOn(seed("claude"), RESTING, () => true, true);
+
+    expect(submitted().sendDisabled).toBe(true);
+  });
 });
 
 // A tab opened while the sandbox was awake stays bound to it, so once it rests
@@ -628,7 +636,7 @@ describe("the composer of an awake sandbox's chat, served by the sandbox", () =>
     installHostDirectoryRows([sandboxHostEntry("sbx-awake-host", null)]);
     mountChatTileCloneFlow();
 
-    mountComposerOn(seed("codex"), null, () => true);
+    mountComposerOn(seed("codex"), null, () => true, false);
 
     expect(noticeButtons()).toEqual(REFUSAL_LIST);
     clickNoticeButton("Details");
@@ -650,7 +658,7 @@ describe("the composer of an awake sandbox's chat, served by the sandbox", () =>
     mountChatTileCloneFlow();
     const openForHarness = mountModelPicker();
 
-    mountComposerOn(seed("traycer"), null, () => true);
+    mountComposerOn(seed("traycer"), null, () => true, false);
 
     expect(screen.getByText(TRAYCER_OFF_LINE)).toBeTruthy();
     expect(noticeButtons()).toEqual(REFUSAL_LIST);
@@ -719,7 +727,7 @@ describe("an existing chat on the Terminal account", () => {
       },
     ];
 
-    mountComposerOn(seed("claude"), null, () => true);
+    mountComposerOn(seed("claude"), null, () => true, false);
 
     expect(submitted().toolbarStore.getState().selection).toMatchObject({
       harnessId: "claude",

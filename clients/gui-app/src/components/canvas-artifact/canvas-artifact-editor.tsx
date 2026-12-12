@@ -1340,6 +1340,12 @@ function CanvasEditorSurface({
   // Arming a tool never stops play; only the stop icon, Escape with nothing
   // more local to do, a play elsewhere, a link hop or a page switch does.
   const chooseTool = (next: CanvasTool): void => {
+    if (
+      commenting &&
+      next !== "comment" &&
+      frameEvents?.onLeaveCommentMode?.() === false
+    )
+      return;
     setCommenting(next === "comment");
     if (next !== "comment") setTool(next);
   };

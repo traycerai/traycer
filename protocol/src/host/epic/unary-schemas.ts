@@ -680,9 +680,9 @@ export type EpicCreateRefusal = z.infer<typeof epicCreateRefusalSchema>;
  *
  * ADDITIVE, deliberately, rather than the discriminated `status` union
  * `host.rebindLocalStore` uses. That union is the nicer type, but it is a
- * response SHAPE change on a method that is on `RELEASED_FLOOR_METHOD_NAMES`,
- * so it would need a new MAJOR - and a `2 -> 1` downgrade could not represent
- * a refusal at all, turning a legacy peer's honest error into a confusing
+ * response SHAPE change on a released method, so it would need a new MAJOR -
+ * and a `2 -> 1` downgrade could not represent a refusal at all, turning a
+ * legacy peer's honest error into a confusing
  * downgrade failure. An optional key keeps the whole thing inside minor
  * `@1.1`, where a `@1.0` peer's frozen schema simply strips it.
  *

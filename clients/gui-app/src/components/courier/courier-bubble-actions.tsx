@@ -178,7 +178,8 @@ function CourierBubbleLineContent(props: {
 
 /**
  * An entry of a bubble's More: copying the bubble's text, with whether a copy
- * just landed.
+ * just landed. A person's bubble draws Edit after its More, so a second entry,
+ * which makes More a menu, has to keep Edit ahead of that menu.
  */
 export interface CourierBubbleMoreEntry {
   readonly kind: "copy-text";
@@ -190,13 +191,15 @@ export interface CourierBubbleMoreEntry {
  * The actions on a bubble, the bot's or the person's, for the line under it:
  * reply with a quote that names `author` and carries `quoted`, so the reply's
  * quote leads back to this bubble, start a thread from it or open the one it
- * has, and the entries of its More.
+ * has, open the message's details as `details` draws them, and the entries
+ * of its More.
  */
 export function CourierBubbleActions(props: {
   readonly scope: CourierChatScope;
   readonly author: string;
   readonly anchor: BotThreadAnchor;
   readonly quoted: CourierQuotedMessage;
+  readonly details: ReactNode;
   readonly more: ReadonlyArray<CourierBubbleMoreEntry>;
 }): ReactNode {
   const { scope, anchor } = props;
@@ -237,6 +240,7 @@ export function CourierBubbleActions(props: {
           )}
         </BubbleActionButton>
       ) : null}
+      {props.details}
       <CourierBubbleMore entries={props.more} />
     </>
   );
@@ -325,7 +329,7 @@ function CopyTextButton(props: {
   );
 }
 
-function BubbleActionButton(props: {
+export function BubbleActionButton(props: {
   readonly label: string;
   readonly size: "icon" | "icon-xs";
   readonly onClick: () => void;

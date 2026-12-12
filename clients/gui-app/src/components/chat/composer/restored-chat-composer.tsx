@@ -441,6 +441,7 @@ function restoredDockPresentation(
             pendingDraft: placement.pendingDraft,
             showPending,
             liveReadOnly,
+            inertForHostChange: livePresented && liveInert,
           }),
   };
 }
@@ -452,9 +453,17 @@ function restoredComposerInput(options: {
   readonly pendingDraft: RestoredChatDraft;
   readonly showPending: boolean;
   readonly liveReadOnly: boolean;
+  readonly inertForHostChange: boolean;
 }): ChatComposerProps | null {
-  const { binding, live, verdict, pendingDraft, showPending, liveReadOnly } =
-    options;
+  const {
+    binding,
+    live,
+    verdict,
+    pendingDraft,
+    showPending,
+    liveReadOnly,
+    inertForHostChange,
+  } = options;
   if (verdict === "refused") return null;
   if (verdict === "confirmed") {
     if (live === null) return null;
@@ -463,7 +472,10 @@ function restoredComposerInput(options: {
       ? {
           ...input,
           isActive: false,
-          sendDisabled: true,
+          // An ordinary hosted composer keeps its live button state under
+          // inert while the host changes. Its actions stay blocked.
+          sendDisabled: inertForHostChange ? input.sendDisabled : true,
+          inertForHostChange,
           onSubmitMessage: null,
           onSideChat: null,
           onSettingsChange: null,

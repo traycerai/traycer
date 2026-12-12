@@ -16,6 +16,7 @@ import {
   browserSessionsV25,
   browserSessionsV26,
   browserSessionsV27,
+  browserSessionsV28,
 } from "@traycer/protocol/host/browser/contracts";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 
@@ -87,10 +88,10 @@ describe("browser.sessions@2.1 burst and caption frames", () => {
     ).toBe(false);
   });
 
-  it("advertises screencast 2.5 and sessions 2.7 while keeping earlier contracts", () => {
+  it("advertises screencast 2.5 and sessions 2.8 while keeping earlier contracts", () => {
     const sessions = hostStreamRpcRegistry["browser.sessions"][2];
     const screencast = hostStreamRpcRegistry["browser.screencast"][2];
-    expect(sessions.latestMinor).toBe(7);
+    expect(sessions.latestMinor).toBe(8);
     expect(sessions.versions[0]?.contract).toBe(browserSessionsV20);
     expect(sessions.versions[1]?.contract).toBe(browserSessionsV21);
     expect(sessions.versions[2]?.contract).toBe(browserSessionsV22);
@@ -99,6 +100,7 @@ describe("browser.sessions@2.1 burst and caption frames", () => {
     expect(sessions.versions[5]?.contract).toBe(browserSessionsV25);
     expect(sessions.versions[6]?.contract).toBe(browserSessionsV26);
     expect(sessions.versions[7]?.contract).toBe(browserSessionsV27);
+    expect(sessions.versions[8]?.contract).toBe(browserSessionsV28);
     expect(screencast.latestMinor).toBe(5);
     expect(screencast.versions[0]?.contract).toBe(browserScreencastV20);
     expect(screencast.versions[1]?.contract).toBe(browserScreencastV21);

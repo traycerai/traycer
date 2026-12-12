@@ -29,6 +29,8 @@ import {
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { useRegionValue } from "@/lib/layout-overrides";
+import { useTaskPanelViewReachable } from "@/components/task-bots/task-panel/task-panel-open";
 import { useSampledNow } from "@/lib/relative-time";
 import {
   AGENT_SANDBOX,
@@ -461,6 +463,13 @@ function HostFilesAction(props: {
     (state) => state.setActivePanelIdAndExpand,
   );
   const setHost = useSurfaceHostSelectionStore((state) => state.setSelection);
+  const fileTreeShown = useRegionValue("railFileTree", "shown") === "shown";
+  const taskFilesReachable = useTaskPanelViewReachable("artifacts");
+  // A host's files open in File Tree and the task's in Artifacts, so with that
+  // panel off the action would land on another panel and show none of them.
+  // The phone's drawer offers Artifacts whatever the rail says.
+  if (props.hostId !== null && !fileTreeShown) return null;
+  if (props.hostId === null && !taskFilesReachable) return null;
   return (
     <Button
       type="button"

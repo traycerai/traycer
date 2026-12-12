@@ -112,7 +112,7 @@ import {
   ChatOpencodeLineHeldContext,
 } from "@/hooks/harnesses/chat-opencode-line-context";
 import { chatOpencodeLine } from "@/lib/chat/opencode-line";
-import { isOldHistoryRow, oldHistoryCut } from "@/lib/chat/old-history-cut";
+import { ChatRetirementHoldContext } from "@/components/chat/composer/chat-retirement-hold-context";
 import type { SetupCardWindowIdentity } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import { useMeasuredElementHeight } from "@/hooks/ui/use-measured-element-height";
 import {
@@ -564,6 +564,8 @@ import {
 } from "./chat-tile-runtime-gate";
 import { PublishedChatNotice } from "./published-chat-notice";
 import { publishedChatLockReason } from "./published-chat-lock-reason";
+import { useHostReportsCurrentTraycer } from "@/lib/bots-in-tasks/older-computer-version";
+import { useUnlabelledCloudChat } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import { MobileDrawerVisibleTilePaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
@@ -1554,10 +1556,18 @@ function usePoolChatReadOnlyNotice(input: {
     ownerUserId === undefined ? null : ownerHostId,
     epicId,
   );
+  const unlabelled = useUnlabelledCloudChat({
+    epicId,
+    ownerUserId: ownerUserId ?? null,
+    chatId: input.chatId,
+  });
+  const ownerReportsCurrent = useHostReportsCurrentTraycer(ownerHostId);
   if (ownerUserId === undefined || appHostId === POOL_HOST_ID) return null;
   return publishedChatLockReason({
     ...copyFacts,
     ownerName,
+    unlabelled,
+    ownerReportsCurrent,
     ownerLabel: ownerLabel ?? "the host",
     ownerIsReachable: ownerReachability.status === "reachable",
     ownerRefusesStore,
@@ -1941,12 +1951,18 @@ export function ChatTileSessionView(props: ChatTileSessionViewProps) {
     props.handle.store,
     (s) => s.opencodeLineHeld ?? null,
   );
+  const retirementHeld = useStore(
+    props.handle.store,
+    (s) => s.retirementHold?.kind === "previous_run",
+  );
   return (
     <ChatOpencodeLineContext.Provider value={opencodeLine}>
       <ChatOpencodeLineHeldContext.Provider value={opencodeLineHeld}>
-        <ChatTitleKindContext value={tileChatKind}>
-          <ChatTileSessionViewBody {...props} />
-        </ChatTitleKindContext>
+        <ChatRetirementHoldContext value={retirementHeld}>
+          <ChatTitleKindContext value={tileChatKind}>
+            <ChatTileSessionViewBody {...props} />
+          </ChatTitleKindContext>
+        </ChatRetirementHoldContext>
       </ChatOpencodeLineHeldContext.Provider>
     </ChatOpencodeLineContext.Provider>
   );
@@ -2369,6 +2385,20 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
       requestTranscriptOrdinal(null);
     },
     [requestTranscriptOrdinal],
+  );
+  // A landing the surface reports is spent: the request is dropped with it.
+  // The transcript list is keyed by view, so a list mounted by a later view
+  // switch starts with nothing handled and would otherwise land the old
+  // request again, over the place the reader had. Only a report drops it - a
+  // request the surface has not taken yet (no snapshot, no list) still waits.
+  const onSurfaceScrollRequestSettled = useCallback(
+    (requestId: number): void => {
+      onScrollRequestSettled(requestId);
+      setBackgroundScrollRequest((current) =>
+        current?.requestId === requestId ? null : current,
+      );
+    },
+    [onScrollRequestSettled],
   );
   // ...and a landing whose surface never reports (unmounted mid-flight, or a
   // request that never found its row) must not hold the ordinal forever.
@@ -2907,7 +2937,9 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                                 }
                                 backgroundItems={view.lower.backgroundItems}
                                 scrollRequest={backgroundScrollRequest}
-                                onScrollRequestSettled={onScrollRequestSettled}
+                                onScrollRequestSettled={
+                                  onSurfaceScrollRequestSettled
+                                }
                                 surfaceVisible={view.surfaceVisible}
                                 systemOverlayActive={systemOverlayActive}
                                 getMessageActions={view.getMessageActions}
@@ -3022,13 +3054,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
               <ChatTileRestoreResultToasts handle={view.handle} />
               <RevertOnEditDialog
                 open={view.revertOnEdit.open}
-                shown={revertOnEditShown({
-                  courierSkin,
-                  oldHistory,
-                  edited: view.revertOnEdit.editedMessage,
-                  messages: view.messages,
-                  window: view.transcriptWindow,
-                })}
                 onOpenChange={view.revertOnEdit.onOpenChange}
                 revertArtifacts={view.revertOnEdit.revertArtifacts}
                 onRevertArtifactsChange={
@@ -6270,32 +6295,6 @@ function useChatTileSessionViewModel(
     },
     chatTitle: projectedChatTitle ?? state.chat?.title ?? node.name,
   };
-}
-
-/**
- * Whether an edit's revert question is shown: where the edited row is drawn
- * classic, since editing is the classic view's. The bubble view keeps a
- * bubble's pending question unshown and unanswered; an old chat draws its old
- * rows classic, folded or not.
- */
-function revertOnEditShown(input: {
-  readonly courierSkin: boolean;
-  readonly oldHistory: ChatOldHistory | null;
-  readonly edited: ChatMessageModel | null;
-  readonly messages: readonly ChatMessageModel[];
-  readonly window: TranscriptWindow | null;
-}): boolean {
-  if (!input.courierSkin) return true;
-  if (input.oldHistory === null) return false;
-  // With no edit open nothing is asked, and a question closing as its edit
-  // ends plays out its exit.
-  if (input.edited === null) return true;
-  const cut = oldHistoryCut({
-    oldHistory: input.oldHistory,
-    messages: input.messages,
-    window: input.window,
-  });
-  return cut !== null && isOldHistoryRow(cut, input.edited);
 }
 
 export interface ChatSessionMessagesSurfaceProps {

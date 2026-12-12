@@ -5,7 +5,11 @@ import {
   openInBotsPane,
   taskChatTileRef,
 } from "@/lib/bots-in-tasks/open-task-pane";
-import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import {
+  isMobileViewport,
+  useIsMobileViewport,
+} from "@/hooks/ui/use-mobile-viewport";
+import { usePanelVisibilityOverrides } from "@/lib/layout/rail-view";
 import { displayTitle } from "@/lib/display-title";
 import {
   readComposerDraftSnapshot,
@@ -17,9 +21,13 @@ import {
   makeOpenableNodeRef,
 } from "@/stores/epics/canvas/types";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  isLeftPanelSwitchedOff,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
 import {
+  railPanelForTaskPanelView,
   useTaskPanelStore,
   type TaskPanelView,
   type TaskThreadFilter,
@@ -91,7 +99,10 @@ export function openBotWithDraft(
 
 /**
  * Shows `view` in the task's panel, opening the panel, with Threads set to
- * `threadFilter` when it is not null.
+ * `threadFilter` when it is not null. The desktop column opens the rail panel
+ * that shows it (`railPanelForTaskPanelView`), or only opens when the person
+ * switched every such panel off, which hides the controls that call this
+ * (`useTaskPanelViewReachable`); the phone's drawer shows the view.
  */
 export function showTaskPanel(
   taskId: string,
@@ -106,12 +117,36 @@ export function showTaskPanel(
   if (threadFilter !== null) {
     useTaskPanelStore.getState().setThreadFilter(tabId, threadFilter);
   }
-  useTaskPanelStore.getState().showView(tabId, view);
-  useLeftPanelStore.getState().setMainCollapsed(tabId, false);
   // A phone draws no column: the panel is a drawer over the task.
   if (isMobileViewport()) {
+    useTaskPanelStore.getState().showView(tabId, view);
+    useLeftPanelStore.getState().setMainCollapsed(tabId, false);
     useMobileTaskPanelStore.getState().setOpen(tabId, true);
+    return;
   }
+  const panelId = railPanelForTaskPanelView(view, isLeftPanelSwitchedOff);
+  if (panelId === null) {
+    useLeftPanelStore.getState().setMainCollapsed(tabId, false);
+    return;
+  }
+  useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
+}
+
+/**
+ * Whether a control that opens `view` has somewhere to land: always in the
+ * phone's drawer, which offers every view, and on desktop while one of the
+ * rail panels that show it is not switched off.
+ */
+export function useTaskPanelViewReachable(view: TaskPanelView): boolean {
+  const phone = useIsMobileViewport();
+  const overrides = usePanelVisibilityOverrides();
+  return (
+    phone ||
+    railPanelForTaskPanelView(
+      view,
+      (panelId) => overrides[panelId] === false,
+    ) !== null
+  );
 }
 
 /** Opens an artifact beside the chat, in the task's side pane. */

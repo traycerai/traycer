@@ -1,7 +1,10 @@
 import type { ReactNode } from "react";
 import { MessagesSquare } from "lucide-react";
 import { courierClockLabel } from "@/components/courier/courier-time-label";
-import { useThreadAnchorText } from "@/components/courier/use-thread-anchor-text";
+import {
+  useThreadAnchorRemoved,
+  useThreadAnchorText,
+} from "@/components/courier/use-thread-anchor-text";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { useShallow } from "zustand/react/shallow";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -36,12 +39,14 @@ export function CourierThreadStart(props: {
   const facts = useEpicStore(
     useShallow((s) => threadStartFacts(s, props.chatId, props.sessionHostId)),
   );
-  const anchorText = useThreadAnchorText({
+  const anchorSource = {
     taskId: props.taskId,
     botChatId: facts?.botChatId ?? props.chatId,
     botHostId: facts?.botHostId ?? null,
     anchorMessageId: facts?.anchorMessageId ?? null,
-  });
+  };
+  const anchorText = useThreadAnchorText(anchorSource);
+  const anchorRemoved = useThreadAnchorRemoved(anchorSource);
   if (facts === null) return null;
   if (facts.anchorMessageId === null && !props.hasMessages) {
     return (
@@ -72,17 +77,25 @@ export function CourierThreadStart(props: {
         </h2>
         <p className="m-0 text-ui-sm text-muted-foreground">
           Started by <b className="font-semibold text-foreground/80">you</b>
-          {startedSuffix(facts)}
+          {startedSuffix(facts, anchorRemoved)}
         </p>
       </div>
     </div>
   );
 }
 
-function startedSuffix(facts: ThreadStartFacts): string {
+/**
+ * How the thread started: when, for a fresh one; else from which message,
+ * unless that message is known to be gone from the bot's chat.
+ */
+function startedSuffix(
+  facts: ThreadStartFacts,
+  anchorRemoved: boolean,
+): string {
   if (facts.anchorMessageId === null) {
     return ` at ${courierClockLabel(facts.createdAt)}`;
   }
+  if (anchorRemoved) return " from a message that was since removed";
   return facts.anchorAt === null
     ? " from a message"
     : ` from a message at ${courierClockLabel(facts.anchorAt)}`;

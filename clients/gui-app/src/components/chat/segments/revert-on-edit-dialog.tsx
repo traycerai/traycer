@@ -12,15 +12,6 @@ import { RevertArtifactsCheckbox } from "./revert-artifacts-checkbox";
 
 interface RevertOnEditDialogProps {
   readonly open: boolean;
-  /**
-   * Whether an open question may be on screen. Not shown, nothing of the
-   * dialog is rendered: no element, focus trap, overlay or key handler, so
-   * nothing can confirm it. It stays open in its owner's state, with the
-   * person's choice, until it may show again: a bot's chat does not show it
-   * while its bubble view is on, since editing a message is the Detailed
-   * view's.
-   */
-  readonly shown: boolean;
   readonly onOpenChange: (open: boolean) => void;
   /**
    * "Also revert artifacts", held by the owner beside `open`, which checks it
@@ -66,7 +57,6 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
     queuedCount,
     revertArtifacts,
   } = props;
-  if (!props.shown) return null;
   // A closed question plays out its exit animation still mounted, focus and
   // keys included: nothing in it may confirm or keep anything once it closed.
   const whileOpen = (act: () => void): void => {

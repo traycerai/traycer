@@ -254,6 +254,7 @@ function useRig(
     },
     filePaths(rig, pathsReachTarget),
     fileAttach,
+    false,
   );
 }
 

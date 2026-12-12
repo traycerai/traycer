@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState, type ReactNode } from "react";
+import * as Y from "yjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -10,11 +11,13 @@ import {
 } from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
+import { POOL_HOST_LABEL } from "@traycer-clients/shared/host-client/host-directory";
 import { pointerEvent } from "@/components/epic-canvas/canvas/__tests__/test-pointer-events";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   dispatchAction,
   type KeybindingRouter,
@@ -25,48 +28,87 @@ import {
   MIN_SIDEBAR_WIDTH_PX,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
+import type { EpicStreamCallbacks } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import type { EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import type { EpicWriteCommandIntent } from "@/stores/epics/open-epic/runtime/epic-write-command";
+import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
+import type { TabRef } from "@/stores/tabs/types";
+import { tabAutoTint } from "@/components/layout/tabs/tab-identity";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
-const panelRenderCounts = vi.hoisted(() => ({
-  live: 0,
-  loading: 0,
+const sidebarRenderCounts = vi.hoisted(() => ({
+  liveHost: 0,
+  loadingHost: 0,
 }));
 
-// The column's own behaviour is its width, its collapse and which panel it
-// mounts; the panel's content has suites of its own.
+vi.mock("@/components/epic-canvas/sidebar/epic-sidebar", () => ({
+  EpicLeftPanelHost: (props: { epicId: string; tabId: string }) => {
+    sidebarRenderCounts.liveHost += 1;
+    return (
+      <div
+        data-testid="epic-sidebar-host-stub"
+        data-epic-id={props.epicId}
+        data-tab-id={props.tabId}
+      />
+    );
+  },
+  EpicLeftPanelLoadingHost: (props: { epicId: string; tabId: string }) => {
+    sidebarRenderCounts.loadingHost += 1;
+    return (
+      <div
+        data-testid="epic-sidebar-loading-stub"
+        data-epic-id={props.epicId}
+        data-tab-id={props.tabId}
+      />
+    );
+  },
+}));
+
+vi.mock("@/components/epic-canvas/sidebar/epic-sidebar-rail", () => ({
+  EpicLeftPanelRail: (props: { orientation: string }) => (
+    <div
+      data-testid="epic-rail-live-stub"
+      data-orientation={props.orientation}
+    />
+  ),
+  EpicLeftPanelStaticRail: (props: { orientation: string }) => (
+    <div
+      data-testid="epic-rail-static-stub"
+      data-orientation={props.orientation}
+    />
+  ),
+}));
+
+// The scope's own behaviour has a suite of its own; here it passes its
+// children through, and the upkeep menu is a marker the header must draw
+// once the session is ready.
+vi.mock("@/components/task-bots/task-panel/task-rail-scope", () => ({
+  TaskRailScope: (props: { children: ReactNode }) => <>{props.children}</>,
+}));
+
 vi.mock("@/components/task-bots/task-panel/task-panel", () => ({
-  TaskPanel: (props: { epicId: string; tabId: string }) => {
-    panelRenderCounts.live += 1;
-    return (
-      <div
-        data-testid="task-panel-stub"
-        data-epic-id={props.epicId}
-        data-tab-id={props.tabId}
-      />
-    );
-  },
-  TaskPanelLoading: (props: { epicId: string; tabId: string }) => {
-    panelRenderCounts.loading += 1;
-    return (
-      <div
-        data-testid="task-panel-loading-stub"
-        data-epic-id={props.epicId}
-        data-tab-id={props.tabId}
-      />
-    );
-  },
+  TaskPanelMoreMenu: (props: { moreRegion: string | null }) => (
+    <div
+      data-testid="task-panel-more-menu-stub"
+      data-more-region={String(props.moreRegion)}
+    />
+  ),
 }));
 
 // The snapshot scope reads session-bound selectors; stub them so the live
 // branch renders against the fake handle without a full projector store.
+// Everything else (incl. `useRegisteredEpicTitle` /
+// `useRegisteredEpicTitleGenerating`, which the panel task header reads) stays
+// real: both fall back safely to `null`/`false` for an epic id with no
+// registered handle, which is every case in this file.
 vi.mock("@/lib/epic-selectors", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/epic-selectors")>();
   return {
@@ -124,7 +166,62 @@ function buildSessionHandle(epicId: string): OpenedStoreForTest {
   });
 }
 
-/** The app root's query client. */
+function encodeBase64(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes));
+}
+
+function buildEditableTitleSession(
+  writes: EpicWriteCommandIntent[],
+  permissionRole: SnapshotMetaEpic["permissionRole"],
+): OpenedStoreForTest {
+  const captured: { value: EpicStreamCallbacks | null } = { value: null };
+  const factory: EpicStreamClientFactory = (id, callbacks, options) => {
+    captured.value = callbacks;
+    return noopStreamClientFactory(id, callbacks, options);
+  };
+  const handle = openStoreForTest({
+    epicId: EPIC_ID,
+    userId: null,
+    factories: { streamClientFactory: factory, laneSelection: null },
+    writeCommand: (_commandId, intent) => {
+      writes.push(intent);
+      return Promise.resolve({ hostId: "test-host" });
+    },
+  });
+  if (captured.value === null) throw new Error("factory not invoked");
+  captured.value.onConnectionStatus("open", null, false, null);
+  captured.value.onSnapshot(
+    {
+      schemaVersion: "1.0",
+      epicLight: {
+        id: EPIC_ID,
+        title: "Header Task",
+        initialUserPrompt: "",
+        ticketCount: 0,
+        specCount: 0,
+        storyCount: 0,
+        reviewCount: 0,
+        status: "open",
+        createdAt: 0,
+        updatedAt: 0,
+        createdBy: "fixture",
+        version: "1",
+      },
+      permissionRole,
+      repos: [],
+      workspaces: [],
+      repoMapping: [],
+      workspaceFolders: [],
+      unresolvedRepos: [],
+      hostStateVectorBase64: encodeBase64(Y.encodeStateVector(new Y.Doc())),
+    },
+    Y.encodeStateAsUpdate(new Y.Doc()),
+  );
+  __getOpenEpicRegistryForTests().acquire(EPIC_ID, () => handle);
+  return handle;
+}
+
+/** The app root's query client; the panel header's rename reads it. */
 function QueryWrapper(props: { readonly children: ReactNode }) {
   const [client] = useState(() => new QueryClient());
   return (
@@ -156,11 +253,34 @@ function renderColumnWithSession(handle: OpenedStoreForTest) {
   );
 }
 
+/**
+ * A tab's colour as the organization projection writes it: straight onto the
+ * layout. There is no client action for it any more - colour belongs to the
+ * account's task appearance.
+ */
+function seedTabColor(ref: TabRef, color: string): void {
+  const key = `${ref.kind}:${ref.id}`;
+  const current = useTabsStore.getState().customizations?.[key];
+  useTabsStore.setState({
+    customizations: {
+      ...useTabsStore.getState().customizations,
+      [key]: {
+        color,
+        icon: current?.icon ?? null,
+        groupId: current?.groupId ?? null,
+        // Stamped, because only the account's projection writes a colour.
+        organizationOwnerId: "user-1",
+      },
+    },
+  });
+  useTabsStore.getState().repair();
+}
+
 describe("<EpicSidebarColumn />", () => {
   beforeEach(() => {
     window.localStorage.clear();
-    panelRenderCounts.live = 0;
-    panelRenderCounts.loading = 0;
+    sidebarRenderCounts.liveHost = 0;
+    sidebarRenderCounts.loadingHost = 0;
     useLeftPanelStore.setState({
       mainCollapsedByTabId: {},
       sidebarWidthPx: DEFAULT_SIDEBAR_WIDTH_PX,
@@ -176,32 +296,38 @@ describe("<EpicSidebarColumn />", () => {
     useSelectionAuthorityStore.getState().reset();
   });
 
-  it("shows the loading panel while no session is registered", () => {
+  it("renders the loading host and static rail while no session is registered", () => {
     renderColumn();
 
     const column = screen.getByTestId("epic-sidebar-column");
     expect(column.dataset.sessionReady).toBe("false");
     expect(column.dataset.collapsed).toBe("false");
-    const loading = screen.getByTestId("task-panel-loading-stub");
-    expect(loading.dataset.epicId).toBe(EPIC_ID);
-    expect(loading.dataset.tabId).toBe(TAB_ID);
-    expect(screen.queryByTestId("task-panel-stub")).toBeNull();
+    expect(screen.getByTestId("epic-sidebar-loading-stub").dataset.epicId).toBe(
+      EPIC_ID,
+    );
+    expect(
+      screen.getByTestId("epic-rail-static-stub").dataset.orientation,
+    ).toBe("horizontal");
+    expect(screen.queryByTestId("epic-sidebar-host-stub")).toBeNull();
   });
 
-  it("shows the task panel once its enclosing pane has a session", () => {
+  it("uses the live host from its enclosing pane session provider", () => {
     renderColumnWithSession(buildSessionHandle(EPIC_ID));
 
     const column = screen.getByTestId("epic-sidebar-column");
     expect(column.dataset.sessionReady).toBe("true");
-    const panel = screen.getByTestId("task-panel-stub");
-    expect(panel.dataset.epicId).toBe(EPIC_ID);
-    expect(panel.dataset.tabId).toBe(TAB_ID);
-    expect(screen.queryByTestId("task-panel-loading-stub")).toBeNull();
+    const host = screen.getByTestId("epic-sidebar-host-stub");
+    expect(host.dataset.epicId).toBe(EPIC_ID);
+    expect(host.dataset.tabId).toBe(TAB_ID);
+    expect(screen.getByTestId("epic-rail-live-stub").dataset.orientation).toBe(
+      "horizontal",
+    );
+    expect(screen.queryByTestId("epic-sidebar-loading-stub")).toBeNull();
   });
 
   it("does not rerender its subtree when its parent rerenders with the same surface identity", () => {
     const view = renderColumn();
-    expect(panelRenderCounts.loading).toBe(1);
+    expect(sidebarRenderCounts.loadingHost).toBe(1);
 
     view.rerender(
       <TooltipProvider>
@@ -211,19 +337,19 @@ describe("<EpicSidebarColumn />", () => {
       </TooltipProvider>,
     );
 
-    expect(panelRenderCounts.loading).toBe(1);
+    expect(sidebarRenderCounts.loadingHost).toBe(1);
   });
 
   it("still rerenders for sidebar-owned store updates", () => {
     renderColumn();
-    expect(panelRenderCounts.loading).toBe(1);
+    expect(sidebarRenderCounts.loadingHost).toBe(1);
 
     act(() => {
       useLeftPanelStore.getState().setSidebarWidthPx(480);
     });
 
     expect(screen.getByTestId("epic-sidebar-column").style.width).toBe("480px");
-    expect(panelRenderCounts.loading).toBe(2);
+    expect(sidebarRenderCounts.loadingHost).toBe(2);
   });
 
   it("still rerenders when its enclosing session context becomes ready", () => {
@@ -237,7 +363,7 @@ describe("<EpicSidebarColumn />", () => {
         </EpicSessionContext.Provider>
       </TooltipProvider>,
     );
-    expect(panelRenderCounts.loading).toBe(1);
+    expect(sidebarRenderCounts.loadingHost).toBe(1);
     expect(screen.getByTestId("epic-sidebar-column").dataset.sessionReady).toBe(
       "false",
     );
@@ -255,31 +381,91 @@ describe("<EpicSidebarColumn />", () => {
     expect(screen.getByTestId("epic-sidebar-column").dataset.sessionReady).toBe(
       "true",
     );
-    expect(panelRenderCounts.live).toBe(1);
+    expect(sidebarRenderCounts.liveHost).toBe(1);
   });
 
-  it("collapses via CSS only: the panel stays mounted while the column and its handle hide", () => {
+  it("collapses via CSS only: the panel column stays mounted and the rail goes vertical", () => {
     renderColumnWithSession(buildSessionHandle(EPIC_ID));
-    expect(panelRenderCounts.live).toBe(1);
 
     act(() => {
       useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
     });
 
     const column = screen.getByTestId("epic-sidebar-column");
-    const handle = screen.getByTestId("epic-sidebar-resize-handle");
     expect(column.dataset.collapsed).toBe("true");
     expect(column.classList.contains("hidden")).toBe(true);
-    expect(handle.classList.contains("hidden")).toBe(true);
-    // Keep-alive: the panel is hidden, never unmounted and mounted again.
-    const panel = screen.getByTestId("task-panel-stub");
+    // Keep-alive: the panel host is hidden, NOT unmounted.
+    expect(screen.getByTestId("epic-sidebar-host-stub")).not.toBeNull();
+    expect(screen.getByTestId("epic-rail-live-stub").dataset.orientation).toBe(
+      "vertical",
+    );
+    expect(
+      screen
+        .getByTestId("epic-sidebar-resize-handle")
+        .classList.contains("hidden"),
+    ).toBe(true);
 
     act(() => {
       useLeftPanelStore.getState().setMainCollapsed(TAB_ID, false);
     });
     expect(column.classList.contains("hidden")).toBe(false);
-    expect(handle.classList.contains("hidden")).toBe(false);
-    expect(screen.getByTestId("task-panel-stub")).toBe(panel);
+    expect(screen.getByTestId("epic-rail-live-stub").dataset.orientation).toBe(
+      "horizontal",
+    );
+  });
+
+  it("draws the vertical strip before the panel for side=left and after it for side=right", () => {
+    const handle = buildSessionHandle(EPIC_ID);
+    act(() => {
+      useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
+    });
+    const view = renderColumnWithSession(handle);
+    const children = (): readonly Element[] => {
+      const row = screen.getByTestId("epic-sidebar-column").parentElement;
+      if (row === null) throw new Error("column must have a parent");
+      return Array.from(row.children);
+    };
+    const strip = (): Element => screen.getByTestId("epic-rail-live-stub");
+    const panelAt = (): number =>
+      children().indexOf(screen.getByTestId("epic-sidebar-column"));
+    const stripAt = (): number =>
+      children().findIndex((child) => child.contains(strip()));
+
+    expect(stripAt()).toBeLessThan(panelAt());
+
+    view.rerender(
+      <TooltipProvider>
+        <EpicSessionContext.Provider value={handle}>
+          <div className="flex">
+            <EpicSidebarColumn epicId={EPIC_ID} tabId={TAB_ID} side="right" />
+          </div>
+        </EpicSessionContext.Provider>
+      </TooltipProvider>,
+    );
+
+    expect(stripAt()).toBeGreaterThan(panelAt());
+  });
+
+  it("mounts exactly one rail: the vertical strip when collapsed, the horizontal row when expanded", () => {
+    renderColumnWithSession(buildSessionHandle(EPIC_ID));
+    expect(screen.getAllByTestId("epic-rail-live-stub")).toHaveLength(1);
+
+    act(() => {
+      useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
+    });
+    expect(screen.getAllByTestId("epic-rail-live-stub")).toHaveLength(1);
+  });
+
+  it("uses the static rail for the collapsed strip before the session opens", () => {
+    act(() => {
+      useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
+    });
+    renderColumn();
+
+    expect(
+      screen.getByTestId("epic-rail-static-stub").dataset.orientation,
+    ).toBe("vertical");
+    expect(screen.queryByTestId("epic-rail-live-stub")).toBeNull();
   });
 
   it("toggles the left panel collapse state through the configurable shortcut action", () => {
@@ -325,11 +511,14 @@ describe("<EpicSidebarColumn />", () => {
     expect(column.style.width).toBe(`${DEFAULT_SIDEBAR_WIDTH_PX}px`);
   });
 
-  // The widest-mounted-rail floor is driven through its store; a rail's own
-  // measurement is covered in `epic-sidebar-rail.test.tsx`. The floor sits
-  // above the default so the widening is the floor's doing.
+  // Bug #1: the rail is mocked out in this file, so the widest-mounted-rail
+  // floor is exercised directly through its store rather than through a real
+  // rail's own measurement (that measurement is covered in
+  // `epic-sidebar-rail.test.tsx`).
   it("widens the panel past the persisted width for a wider mounted rail, and settles back once it unmounts", () => {
-    const floorPx = DEFAULT_SIDEBAR_WIDTH_PX + 120;
+    // Above the default, so the widening is the floor's doing and not the
+    // persisted width's.
+    const floorPx = DEFAULT_SIDEBAR_WIDTH_PX + 80;
     expect(floorPx).toBeLessThanOrEqual(MAX_SIDEBAR_WIDTH_PX);
     act(() => {
       useSidebarRailWidthStore
@@ -556,5 +745,248 @@ describe("<EpicSidebarColumn />", () => {
     expect(useLeftPanelStore.getState().sidebarWidthPx).toBe(
       DEFAULT_SIDEBAR_WIDTH_PX,
     );
+  });
+});
+
+describe("<EpicSidebarColumn /> panel task header", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    useLeftPanelStore.setState({
+      mainCollapsedByTabId: {},
+      sidebarWidthPx: DEFAULT_SIDEBAR_WIDTH_PX,
+    });
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    useTabsStore.setState(useTabsStore.getInitialState(), true);
+    useSelectionAuthorityStore.getState().reset();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  afterEach(() => {
+    cleanup();
+    useSelectionAuthorityStore.getState().reset();
+    __getOpenEpicRegistryForTests().disposeAll();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  it("keeps the real task header title-only while the pool serves", () => {
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+    mountTestSelectionAuthority({ hosts: [] });
+
+    renderColumn();
+
+    expect(
+      screen.getByTestId("epic-sidebar-task-header").textContent,
+    ).toContain("Header Task");
+    expect(screen.queryByText(POOL_HOST_LABEL, { exact: true })).toBeNull();
+  });
+
+  it("keeps the task title pencil present and enabled for an authorized idle session", () => {
+    const handle = buildEditableTitleSession([], "owner");
+    useAuthStore.setState({ status: "signed-in" });
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+
+    renderColumnWithSession(handle);
+
+    const pencil = screen.getByTestId(
+      "epic-sidebar-task-header-rename",
+    ) as HTMLButtonElement;
+    expect(pencil.disabled).toBe(false);
+    fireEvent.click(pencil);
+    expect(
+      screen.getByTestId("epic-sidebar-task-header-title-input"),
+    ).not.toBeNull();
+  });
+
+  it("keeps the task title pencil present but disabled while the title key is busy", async () => {
+    const writes: EpicWriteCommandIntent[] = [];
+    const handle = buildEditableTitleSession(writes, "owner");
+    useAuthStore.setState({ status: "signed-in" });
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+    const submission = handle.store.getState().submitWriteCommand({
+      kind: "update-epic-title",
+      title: "Queued title",
+      updatedAt: 1,
+    });
+    if (submission === "busy")
+      throw new Error("the idle title field was unexpectedly occupied");
+    expect(await submission).not.toBeNull();
+    await handle.flush();
+
+    renderColumnWithSession(handle);
+
+    const pencil = screen.getByTestId(
+      "epic-sidebar-task-header-rename",
+    ) as HTMLButtonElement;
+    expect(pencil.disabled).toBe(true);
+    fireEvent.click(pencil);
+    fireEvent.keyDown(pencil, { key: "Enter", code: "Enter" });
+    expect(
+      screen.queryByTestId("epic-sidebar-task-header-title-input"),
+    ).toBeNull();
+  });
+
+  it("keeps the panel rename control absent for a denied user while the real title key is occupied", async () => {
+    const writes: EpicWriteCommandIntent[] = [];
+    const handle = buildEditableTitleSession(writes, "owner");
+    useAuthStore.setState({ status: "signed-in" });
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+    const commandId = await handle.store.getState().submitWriteCommand({
+      kind: "update-epic-title",
+      title: "Occupied title",
+      updatedAt: 1,
+    });
+    expect(commandId).not.toBeNull();
+    await handle.flush();
+    expect(handle.store.getState().occupiedWriteFields["epic-title"]).toBe(
+      true,
+    );
+    handle.store.setState({ permissionRole: null });
+
+    renderColumnWithSession(handle);
+
+    expect(handle.store.getState().occupiedWriteFields["epic-title"]).toBe(
+      true,
+    );
+    expect(screen.queryByTestId("epic-sidebar-task-header-rename")).toBeNull();
+  });
+
+  it("keeps the task title pencil absent without a grant while the title key is idle", () => {
+    const handle = buildEditableTitleSession([], null);
+    useAuthStore.setState({ status: "signed-in" });
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+
+    renderColumnWithSession(handle);
+    expect(screen.queryByTestId("epic-sidebar-task-header-rename")).toBeNull();
+  });
+
+  it("keeps an open panel title draft when a queued task-title write makes the field busy", async () => {
+    const writes: EpicWriteCommandIntent[] = [];
+    const handle = buildEditableTitleSession(writes, "owner");
+    useAuthStore.setState({ status: "signed-in" });
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+
+    renderColumnWithSession(handle);
+    fireEvent.click(screen.getByTestId("epic-sidebar-task-header-rename"));
+    const input = screen.getByTestId(
+      "epic-sidebar-task-header-title-input",
+    ) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "Panel title draft" } });
+
+    const queued = handle.store.getState().submitWriteCommand({
+      kind: "update-epic-title",
+      title: "Queued title",
+      updatedAt: 1,
+    });
+    if (queued === "busy")
+      throw new Error("the panel fixture's initial title write was refused");
+    const commandId = await queued;
+    expect(commandId).not.toBeNull();
+    await handle.flush();
+    expect(writes).toHaveLength(1);
+    expect(handle.store.getState().occupiedWriteFields["epic-title"]).toBe(
+      true,
+    );
+
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(
+      screen.getByTestId("epic-sidebar-task-header-title-input"),
+    ).not.toBeNull();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({ title: "Queued title" });
+  });
+
+  it("tints the chip with the tab's own colour when it has one", () => {
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+    // The colour is written onto the strip's own layout item, so the ref has
+    // to be present in it first - unlike the epic-canvas tab record, this
+    // store has no seed for a ref that was never opened through it.
+    useTabsStore.getState().ensurePresent({ kind: "epic", id: TAB_ID });
+    seedTabColor({ kind: "epic", id: TAB_ID }, "#3355ee");
+
+    renderColumn();
+
+    expect(screen.getByTestId("epic-sidebar-task-header")).not.toBeNull();
+    expect(screen.getByText("Header Task")).not.toBeNull();
+    const chip = screen.getByTestId("side-tab-monogram-chip");
+    expect(chip.style.getPropertyValue("--side-tab-tint")).toBe("#3355ee");
+  });
+
+  it("falls back to the epic's auto tint when the tab has no colour", () => {
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+
+    renderColumn();
+
+    const chip = screen.getByTestId("side-tab-monogram-chip");
+    expect(chip.style.getPropertyValue("--side-tab-tint")).toBe(
+      tabAutoTint(EPIC_ID),
+    );
+  });
+
+  it("draws the upkeep menu without Files, Comments or Sharing only once the session is ready", () => {
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+
+    const view = renderColumn();
+    expect(screen.queryByTestId("task-panel-more-menu-stub")).toBeNull();
+
+    view.unmount();
+    renderColumnWithSession(buildSessionHandle(EPIC_ID));
+    expect(
+      screen.getByTestId("task-panel-more-menu-stub").dataset.moreRegion,
+    ).toBe("null");
+  });
+
+  it("collapses the column from the Close button", () => {
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+    renderColumnWithSession(buildSessionHandle(EPIC_ID));
+
+    fireEvent.click(screen.getByTestId("epic-sidebar-close"));
+
+    expect(useLeftPanelStore.getState().isMainCollapsed(TAB_ID)).toBe(true);
+    expect(screen.getByTestId("epic-sidebar-column").dataset.collapsed).toBe(
+      "true",
+    );
+    expect(screen.queryByTestId("epic-sidebar-close")).toBeNull();
+  });
+
+  it("shows no header while the panel is collapsed", () => {
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(TAB_ID, EPIC_ID, "Header Task");
+
+    renderColumn();
+    expect(screen.getByTestId("epic-sidebar-task-header")).not.toBeNull();
+
+    act(() => {
+      useLeftPanelStore.getState().setMainCollapsed(TAB_ID, true);
+    });
+
+    expect(screen.queryByTestId("epic-sidebar-task-header")).toBeNull();
+  });
+
+  it("renders no header when the tab cannot be resolved", () => {
+    renderColumn();
+
+    expect(screen.queryByTestId("epic-sidebar-task-header")).toBeNull();
   });
 });

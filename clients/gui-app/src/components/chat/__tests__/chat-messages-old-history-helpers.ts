@@ -26,7 +26,11 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { forgetPendingHydrationRestore } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import type { ChatTabPersistenceIdentity } from "@/stores/chats/chat-tab-persistence-key";
 import { evictChatTabStateForEpic } from "@/stores/chats/chat-tab-state-cache";
-import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
+import type {
+  ChatMessage,
+  SubagentSegment,
+  ToolSegment,
+} from "@/stores/composer/chat-store";
 import {
   advanceLegendListFrames,
   installLegendListTestClock,
@@ -88,6 +92,41 @@ export function sendTool(id: string, message: string): ToolSegment {
     durationMs: null,
     parentId: null,
   };
+}
+
+/** A subagent's card holding `children`, as the full transcript draws one. */
+export function subagentHolding(
+  id: string,
+  children: SubagentSegment["children"],
+): SubagentSegment {
+  return {
+    id,
+    kind: "subagent",
+    name: "Deck worker",
+    agentType: "worker",
+    task: "Update slides",
+    progressUpdates: [],
+    result: null,
+    isStreaming: false,
+    endState: null,
+    stopped: false,
+    startedAt: 1,
+    durationMs: null,
+    spawnToolCallId: null,
+    parentId: null,
+    workflowMeta: null,
+    toolImageResults: [],
+    children,
+  };
+}
+
+/** A subagent's card holding one send to the person. */
+export function subagentWithSend(
+  id: string,
+  sendId: string,
+  message: string,
+): SubagentSegment {
+  return subagentHolding(id, [sendTool(sendId, message)]);
 }
 
 export function userRow(
@@ -196,6 +235,7 @@ export function scene(
     scrollRequest: null,
     transcriptWindow: null,
     heightCap: null,
+    courierSkin: true,
   };
 }
 

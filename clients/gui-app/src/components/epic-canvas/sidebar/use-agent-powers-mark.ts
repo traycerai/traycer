@@ -3,7 +3,7 @@ import {
   CHAT_POWERS_ROW_LINE,
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
-import { useChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 
 /** What an Agents-tree row says of its chat while the task's chats are updated. */
 export interface AgentPowersMarkState {
@@ -26,7 +26,7 @@ export function useAgentPowersMark(
   kind: EpicNodeKind,
   hasCopyLock: boolean,
 ): AgentPowersMarkState {
-  const powers = useChatPowers(chatId, hostId);
+  const powers = useChatRowPowers(chatId, hostId);
   if (kind !== "chat" || hasCopyLock || powers === "full") return NO_MARK;
   return { powers, line: CHAT_POWERS_ROW_LINE[powers] };
 }

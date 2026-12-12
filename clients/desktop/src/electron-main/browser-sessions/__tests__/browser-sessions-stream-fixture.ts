@@ -19,6 +19,10 @@ import type {
 import type { BrowserPrimaryUnansweredRemoval } from "../../browser-view/storage/browser-primary-unanswered-removals";
 import type { BrowserPrimaryProfileCaptureResult } from "../../browser-view/storage/browser-storage-state";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import {
+  ML_DSA_65_PUBLIC_KEY_BYTES,
+  ML_DSA_65_SIGNATURE_BYTES,
+} from "@traycer/protocol/crypto/ml-dsa65";
 export {
   FakeStreamClient,
   FakeStreamSession,
@@ -257,6 +261,23 @@ export function createJarRecorder(): JarRecorder {
           keystoreId: "keystore-1",
           signature: "c2ln",
           jarEligible: true,
+        });
+      },
+      attestHybridDesktopIdentity: (input) => {
+        recorder.attested.push(input);
+        // This port is a structural stream fixture. The fixed zero bytes are
+        // correctly sized wire fields, not cryptographic credentials.
+        return Promise.resolve({
+          publicKey: "cHVibGlj",
+          keystoreId: "keystore-1",
+          signature: "c2ln",
+          jarEligible: true,
+          mlDsaPublicKey: Buffer.alloc(ML_DSA_65_PUBLIC_KEY_BYTES).toString(
+            "base64",
+          ),
+          mlDsaSignature: Buffer.alloc(ML_DSA_65_SIGNATURE_BYTES).toString(
+            "base64",
+          ),
         });
       },
       readForgetLedger: (userId) =>

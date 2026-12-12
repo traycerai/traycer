@@ -5,6 +5,11 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   forgetChatCreatedHere,
@@ -62,6 +67,8 @@ const DONE: ChatMigrationResult = {
 };
 
 beforeEach(() => {
+  useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
+  useThreadReadStore.setState({ byChatId: {} });
   recordNegotiatedHostManifest(SESSION_HOST, {
     "epic.createChat": { major: 1, minor: 6 },
   });
@@ -258,5 +265,89 @@ describe("the hover card of a task that is not open", () => {
     renderCard(CLOSED_TASK);
 
     expect(offersNewThread()).toBe(true);
+  });
+});
+
+describe("the hover card's links to the task's column panels", () => {
+  /** Five bots, one more than the card lists, and a thread waiting unread. */
+  function openTaskWithMoreBotsAndAThread(): void {
+    const bots = [1, 2, 3, 4, 5].map((index) =>
+      chatProjection(`bot-${String(index)}`, {
+        title: `Bot ${String(index)}`,
+        chatKind: "bot",
+        userId: OWNER,
+        hostId: SESSION_HOST,
+        createdAt: index,
+      }),
+    );
+    // The person last saw the thread before it moved.
+    useThreadReadStore.setState({
+      byChatId: { "thread-1": { following: undefined, lastSeenAt: 1 } },
+    });
+    warmEpic(OPEN_TASK, [
+      ...bots,
+      chatProjection("thread-1", {
+        title: "A thread",
+        chatKind: "thread",
+        threadOf: "bot-1",
+        userId: OWNER,
+        hostId: SESSION_HOST,
+        createdAt: 6,
+        updatedAt: 6,
+      }),
+    ]);
+  }
+
+  function switchOff(
+    ...regions: ReadonlyArray<"railBots" | "railThreads" | "railAgents">
+  ) {
+    for (const region of regions) {
+      useLayoutStore.getState().setRegionValues(region, { shown: "hidden" });
+    }
+  }
+
+  it("offers the full panel, the remaining bots and the Threads link while their panels show", () => {
+    openTaskWithMoreBotsAndAThread();
+    renderCard(OPEN_TASK);
+
+    expect(
+      screen.getByRole("button", { name: "Open the full panel" }),
+    ).not.toBeNull();
+    expect(screen.getByText("1 more bot")).not.toBeNull();
+    expect(screen.getByText("Threads")).not.toBeNull();
+  });
+
+  it("falls back to Agents for them: Bots off alone leaves every link", () => {
+    openTaskWithMoreBotsAndAThread();
+    switchOff("railBots");
+    renderCard(OPEN_TASK);
+
+    expect(
+      screen.getByRole("button", { name: "Open the full panel" }),
+    ).not.toBeNull();
+    expect(screen.getByText("1 more bot")).not.toBeNull();
+  });
+
+  it("hides the full panel and the remaining bots when Bots and Agents are both off", () => {
+    openTaskWithMoreBotsAndAThread();
+    switchOff("railBots", "railAgents");
+    renderCard(OPEN_TASK);
+
+    expect(
+      screen.queryByRole("button", { name: "Open the full panel" }),
+    ).toBeNull();
+    expect(screen.queryByText("1 more bot")).toBeNull();
+    expect(screen.getByText("Threads")).not.toBeNull();
+  });
+
+  it("hides the Threads link when Threads and Agents are both off", () => {
+    openTaskWithMoreBotsAndAThread();
+    switchOff("railThreads", "railAgents");
+    renderCard(OPEN_TASK);
+
+    expect(screen.queryByText("Threads")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Open the full panel" }),
+    ).not.toBeNull();
   });
 });

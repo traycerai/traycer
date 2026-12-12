@@ -54,7 +54,6 @@ import type { PrLightItem } from "@traycer/protocol/host/pr-schemas";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
-import type { JsonContent } from "@traycer/protocol/common/registry";
 import { makeMessage, makeMessages } from "./chat-message-fixtures";
 import {
   advanceLegendListFrames,
@@ -982,35 +981,14 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
     });
   });
 
-  it("keeps the room a person's line opens in, in a bot's conversation, while the Detailed view holds a delete and an edit for that message", async () => {
+  it("keeps the room a person's line opens in, in a bot's conversation, while the Detailed view holds a delete for that message", async () => {
     setLegendListScrollContainerScrollHeightOverride(VIEWPORT_HEIGHT_PX);
-    const content: JsonContent = {
-      type: "doc",
-      content: [
-        { type: "paragraph", content: [{ type: "text", text: "Fix it." }] },
-      ],
-    };
     const waiting: ChatMessageUserActions = {
       type: "user",
       deliveryPhase: null,
       enabled: true,
       confirmingDelete: true,
-      editing: {
-        isActive: true,
-        initialContent: content,
-        currentContent: content,
-        pending: false,
-        canSubmit: true,
-        slashProviderId: "claude",
-        slashProfileId: null,
-        mentionRoots: [],
-        fallbackToGlobalMentionRoots: true,
-        currentEpicId: "epic-1",
-        currentChatId: "chat-1",
-        onSnapshot: () => undefined,
-        onSubmit: () => undefined,
-        onCancel: () => undefined,
-      },
+      editing: null,
       onEdit: () => undefined,
       onDeleteRequest: () => undefined,
       onDeleteConfirm: () => undefined,
@@ -1036,7 +1014,7 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
     );
     expect(row?.className).toContain("pb-6.5");
     expect(screen.queryByLabelText("Confirm delete")).toBeNull();
-    expect(screen.queryByLabelText("Send edit")).toBeNull();
+    expect(screen.queryByLabelText("Edit")).toBeNull();
   });
 
   it("draws a bot's short conversation's header directly above its first row, below the pad that holds it at the bottom", async () => {

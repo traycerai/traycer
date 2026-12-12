@@ -69,6 +69,7 @@ export function chatTimelineGetItemType(item: TranscriptListRow): string {
 }
 
 export interface ChatTimelineNavigationLocation {
+  readonly rowKey: string;
   readonly index: number;
   readonly viewOffset: number;
   readonly animated: boolean;
@@ -117,6 +118,7 @@ export function chatTimelineLocationForMessage(
   const index = messageIndexById.get(messageId);
   if (index === undefined) return null;
   return {
+    rowKey: messageId,
     index,
     viewOffset: CHAT_TIMELINE_NAVIGATION_VIEW_OFFSET_PX,
     animated,
@@ -151,7 +153,7 @@ export interface ChatTimelineNavigationListState {
  */
 export function chatTimelineNavigationLandedAtLocation(
   state: ChatTimelineNavigationListState,
-  location: ChatTimelineNavigationLocation,
+  location: Pick<ChatTimelineNavigationLocation, "index" | "viewOffset">,
   epsilonPx: number,
 ): boolean {
   const position = state.positionAtIndex(location.index);
@@ -171,7 +173,7 @@ export function chatTimelineNavigationLandedAtLocation(
 export function chatTimelineNavigationSettledAtLocation(
   state: ChatTimelineNavigationListState,
   maxScroll: number,
-  location: ChatTimelineNavigationLocation,
+  location: Pick<ChatTimelineNavigationLocation, "index" | "viewOffset">,
   epsilonPx: number,
 ): boolean {
   const position = state.positionAtIndex(location.index);

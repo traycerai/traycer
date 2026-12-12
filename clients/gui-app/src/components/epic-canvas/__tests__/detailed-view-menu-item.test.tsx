@@ -84,7 +84,10 @@ function renderItem(): void {
     );
   }
   render(
-    <DetailedViewMenuItem chat={{ chatId: THREAD_ID, hostId: HOST_ID }} />,
+    <DetailedViewMenuItem
+      chat={{ chatId: THREAD_ID, hostId: HOST_ID }}
+      onSwitched={null}
+    />,
     {
       wrapper: Menu,
     },

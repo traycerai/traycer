@@ -90,18 +90,3 @@ test.describe("a narrow window with a mouse", () => {
     await expect(page.getByText(SKILLS_PHONE)).toBeVisible();
   });
 });
-
-test.describe("desktop column with a mouse", () => {
-  test.use({ viewport: { width: 1280, height: 800 } });
-
-  test("the Threads tab says hover and the footers say click", async ({
-    page,
-  }) => {
-    await openView(page, "threads", false);
-    await expect(page.getByText(EMPTY_THREADS_MOUSE)).toBeVisible();
-    await openView(page, "artifacts", false);
-    await expect(page.getByText(FOOTER_DESKTOP)).toBeVisible();
-    await openView(page, "skills", false);
-    await expect(page.getByText(SKILLS_DESKTOP)).toBeVisible();
-  });
-});

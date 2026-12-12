@@ -36,6 +36,7 @@ import {
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { TooltipsSuppressedProvider } from "@/components/ui/tooltip-wrapper";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -52,7 +53,11 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes, findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
+import { teammateTaskBots, type TeammateTaskBot } from "../teammate-task-chats";
+import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
 import { useOpenTaskBots } from "../use-task-bots";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 
@@ -60,6 +65,10 @@ const navigateSpy = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => navigateSpy,
+}));
+
+vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
+  useCollaboratorDisplayName: () => "Dana",
 }));
 
 // The debounce is the only timing the search adds; passing the value through
@@ -82,6 +91,9 @@ let queryClient: QueryClient;
 let searchHandler: MockMethodHandler<HostRpcRegistry, "chat.search">;
 let client: HostClient<HostRpcRegistry>;
 let tabId = "";
+let teammates: ReadonlyArray<TeammateTaskBot> = [];
+let inDrawer = false;
+let tooltipsSuppressed = false;
 let sessionHostId = HOST_ID;
 
 /** What each `chat.search` request asked, in arrival order. */
@@ -148,13 +160,17 @@ function warmTask(): void {
 function Panel(): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
   return (
-    <TaskPanelBotsTab
-      epicId={EPIC_ID}
-      tabId={tabId}
-      sessionHostId={sessionHostId}
-      bots={bots}
-      frontBotId={null}
-    />
+    <TeammateTaskBotsContext value={teammates}>
+      <TaskPanelDrawerContext value={inDrawer ? () => undefined : null}>
+        <TaskPanelBotsTab
+          epicId={EPIC_ID}
+          tabId={tabId}
+          sessionHostId={sessionHostId}
+          bots={bots}
+          frontBotId={null}
+        />
+      </TaskPanelDrawerContext>
+    </TeammateTaskBotsContext>
   );
 }
 
@@ -164,13 +180,15 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        <EpicSessionContext.Provider value={handle}>
-          <EpicSessionHostClientContext.Provider value={client}>
-            <EpicViewTabContext.Provider value={tabId}>
-              {props.children}
-            </EpicViewTabContext.Provider>
-          </EpicSessionHostClientContext.Provider>
-        </EpicSessionContext.Provider>
+        <TooltipsSuppressedProvider value={tooltipsSuppressed}>
+          <EpicSessionContext.Provider value={handle}>
+            <EpicSessionHostClientContext.Provider value={client}>
+              <EpicViewTabContext.Provider value={tabId}>
+                {props.children}
+              </EpicViewTabContext.Provider>
+            </EpicSessionHostClientContext.Provider>
+          </EpicSessionContext.Provider>
+        </TooltipsSuppressedProvider>
       </TooltipProvider>
     </QueryClientProvider>
   );
@@ -276,6 +294,9 @@ beforeEach(() => {
     "chat.search": { major: 1, minor: 0 },
   });
   requests = [];
+  teammates = [];
+  inDrawer = false;
+  tooltipsSuppressed = false;
   sessionHostId = HOST_ID;
   navigateSpy.mockReset();
   setMessageMatches([]);
@@ -292,6 +313,29 @@ afterEach(() => {
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
   resetNegotiatedManifests();
 });
+
+function teammateRow(
+  chatId: string,
+  extra: Partial<CloudChatSummaryV13>,
+): CloudChatSummaryV13 {
+  return {
+    identity: { taskId: EPIC_ID, chatId, ownerUserId: "dana-user" },
+    ownerHostId: "dana-host",
+    createdAt: 100,
+    visibility: "task",
+    title: `Title of ${chatId}`,
+    isTitleEditedByUser: false,
+    parentChatId: null,
+    isArchived: false,
+    runSettingsSummary: null,
+    metadataUpdatedAt: 200,
+    headSha256: null,
+    publishedAt: null,
+    throughRecordSeq: null,
+    isOwnedByViewer: false,
+    ...extra,
+  };
+}
 
 describe("TaskPanelBotsTab task search", () => {
   it("shows the Bots list while blank, replaces it with title matches, and restores it when cleared", async () => {
@@ -735,5 +779,77 @@ describe("TaskPanelBotsTab task search", () => {
     expect(screen.getByTestId("task-panel-bot-row").textContent).toContain(
       "Needle helper",
     );
+  });
+});
+
+describe("TaskPanelBotsTab task search over a teammate's bots", () => {
+  const NOTICE =
+    "This chat is Dana's and hasn't been updated to bots yet. Ask them to update Traycer on their computer and open this task there. Until then you can read it here.";
+
+  async function searchFor(text: string): Promise<HTMLElement> {
+    const user = userEvent.setup();
+    renderPanel();
+    await user.type(searchInput(), text);
+    return await screen.findByTestId("task-panel-bots-search-result");
+  }
+
+  it("marks a teammate's not-updated bot Not updated yet, and says the notice once, with the collaborator's name, as the tooltip on focus", async () => {
+    teammates = teammateTaskBots([teammateRow("their-unlabelled", {})], {
+      statesKinds: true,
+      artifactIds: [],
+    });
+
+    const result = await searchFor("their-unlabelled");
+
+    expect(
+      within(result).getByTestId("task-panel-not-updated").textContent,
+    ).toBe("Not updated yet");
+    expect(within(result).queryByText(NOTICE)).toBeNull();
+    act(() => {
+      within(result).getByRole("button").focus();
+    });
+    expect((await screen.findByRole("tooltip")).textContent).toContain(NOTICE);
+  });
+
+  it("keeps the notice for a screen reader in the result where tooltips are off", async () => {
+    teammates = teammateTaskBots([teammateRow("their-unlabelled", {})], {
+      statesKinds: true,
+      artifactIds: [],
+    });
+    tooltipsSuppressed = true;
+
+    const result = await searchFor("their-unlabelled");
+
+    expect(within(result).getByText(NOTICE).className).toContain("sr-only");
+  });
+
+  it("shows the whole notice visibly under the mark in the phone drawer", async () => {
+    teammates = teammateTaskBots([teammateRow("their-unlabelled", {})], {
+      statesKinds: true,
+      artifactIds: [],
+    });
+    inDrawer = true;
+
+    const result = await searchFor("their-unlabelled");
+
+    expect(within(result).getByText("Not updated yet")).toBeTruthy();
+    const notice = within(result).getByText(NOTICE);
+    expect(notice.className).not.toContain("sr-only");
+  });
+
+  it("keeps a labelled teammate bot's line and gives it no mark", async () => {
+    teammates = teammateTaskBots(
+      [teammateRow("their-labelled", { chatKind: "bot" })],
+      { statesKinds: true, artifactIds: [] },
+    );
+
+    const result = await searchFor("their-labelled");
+
+    expect(
+      within(result).getByText(
+        "On Dana's computer, not reachable from here. Opens read-only from the last published copy.",
+      ),
+    ).toBeTruthy();
+    expect(within(result).queryByTestId("task-panel-not-updated")).toBeNull();
   });
 });
