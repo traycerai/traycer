@@ -58,6 +58,7 @@ import {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { HostNotificationStoppedReason } from "@traycer/protocol/host/notifications/payloads";
 import { imageResolutionEntrySchema } from "@traycer/protocol/persistence/epic/messages";
+import { connectorProposalStampSchema } from "@traycer/protocol/persistence/epic/connector-proposal";
 
 export {
   agentFailureSchema,
@@ -637,9 +638,14 @@ export const toolCallCompletedEventSchemaPreExternalReply = lazySchema(() =>
     personReaction: toolCallPersonReactionSchema.optional(),
   }),
 );
-export const toolCallCompletedEventSchema = lazySchema(() =>
+export const toolCallCompletedEventSchemaPreConnectorProposal = lazySchema(() =>
   toolCallCompletedEventSchemaPreExternalReply.extend({
     externalReply: externalReplyStampSchema.optional(),
+  }),
+);
+export const toolCallCompletedEventSchema = lazySchema(() =>
+  toolCallCompletedEventSchemaPreConnectorProposal.extend({
+    connectorProposal: connectorProposalStampSchema.optional(),
   }),
 );
 // Frozen through chat.subscribe@1.30.

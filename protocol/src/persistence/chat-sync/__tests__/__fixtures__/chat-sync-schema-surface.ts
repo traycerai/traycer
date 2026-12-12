@@ -15,7 +15,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 22
+              "const": 23
             }
           },
           "required": [
@@ -540,7 +540,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 22
+              "const": 23
             }
           },
           "required": [
@@ -1428,7 +1428,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 22
+              "const": 23
             }
           },
           "required": [
@@ -1503,7 +1503,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 22
+              "const": 23
             }
           },
           "required": [
@@ -4969,6 +4969,30 @@ export const chatSyncSchemaSurfaceBaseline = {
                                               "required": [
                                                 "sendId",
                                                 "status"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "connectorProposal": {
+                                              "type": "object",
+                                              "properties": {
+                                                "catalogueId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 128
+                                                },
+                                                "reason": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 300
+                                                },
+                                                "dismissed": {
+                                                  "type": "boolean"
+                                                }
+                                              },
+                                              "required": [
+                                                "catalogueId",
+                                                "reason",
+                                                "dismissed"
                                               ],
                                               "additionalProperties": false
                                             }
