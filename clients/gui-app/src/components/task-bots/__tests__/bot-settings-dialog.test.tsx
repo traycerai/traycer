@@ -1060,13 +1060,14 @@ describe("a bot's Delete bot", () => {
           parentId: BOT_ID,
         }),
       ];
+      const confirmOpenChange = vi.fn();
       const mounted = mountScenario(
         scenarioOf(chats, {
           alongside: (
             <AgentDeleteConfirmDialog
               nodeId={BOT_ID}
               open
-              onOpenChange={() => undefined}
+              onOpenChange={confirmOpenChange}
               title='Delete agent "Release helper"?'
               description="It is deleted for good."
               cascadeSummary={null}
@@ -1122,12 +1123,9 @@ describe("a bot's Delete bot", () => {
       expect(mounted.archives).toEqual([]);
 
       release();
+      // The confirm closes once the nested delete has succeeded.
       await waitFor(() => {
-        expect(
-          within(confirm)
-            .getByRole("button", { name: /^Delete/ })
-            .hasAttribute("disabled"),
-        ).toBe(false);
+        expect(confirmOpenChange).toHaveBeenCalledWith(false);
       });
       // Deleted, but the task still lists it: it is still leaving.
       expect(useBotLeavingStore.getState().leaving).toEqual({
