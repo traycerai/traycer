@@ -276,6 +276,19 @@ export async function scrollAwayFromEnd(): Promise<void> {
   });
 }
 
+/** The turn rail's list, opened: one label per entry, in order. */
+export function railEntries(): string[] {
+  fireEvent.mouseEnter(
+    screen.getByRole("group", { name: "Message minimap controls" }),
+  );
+  return Array.from(
+    screen
+      .getByTestId("chat-turn-minimap-card")
+      .querySelectorAll("[data-minimap-list-row]"),
+    (row) => row.textContent,
+  );
+}
+
 export function newReplyPillShown(): boolean {
   const pill = screen.queryByRole("button", { name: "Scroll to end" });
   return pill !== null && /new reply/i.test(pill.textContent);

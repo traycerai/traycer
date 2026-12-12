@@ -7,6 +7,7 @@ import {
   CHAT_TURN_MINIMAP_HIT_STRIP_MAX_WIDTH,
   CHAT_TURN_MINIMAP_PREVIEW_MAX_CHARS,
   chatTurnMinimapItems,
+  createChatTurnMinimapItemsCache,
   compactChatTurnMinimapPreview,
   resolveChatTurnMinimapCurrentIndex,
   resolveChatTurnMinimapHitStripWidth,
@@ -150,14 +151,26 @@ describe("chat turn minimap logic", () => {
       resolveChatTurnMinimapHitStripWidth({
         rootFontSize: 15,
         viewportWidth: 720,
+        contentMaxWidth: 48 * 15,
       }),
     ).toBe(11);
     expect(
       resolveChatTurnMinimapHitStripWidth({
         rootFontSize: 15,
         viewportWidth: 1200,
+        contentMaxWidth: 48 * 15,
       }),
     ).toBe(CHAT_TURN_MINIMAP_HIT_STRIP_MAX_WIDTH);
+  });
+
+  it("leaves only the padding gutter beside a wide column that fills the tile", () => {
+    expect(
+      resolveChatTurnMinimapHitStripWidth({
+        rootFontSize: 16,
+        viewportWidth: 1280,
+        contentMaxWidth: 1256,
+      }),
+    ).toBe(12);
   });
 
   it("keeps endpoint markers inside the hit target", () => {
@@ -253,6 +266,7 @@ describe("chatTurnMinimapItems caching", () => {
   ];
 
   it("does not re-derive across a pure block delta", () => {
+    const cache = createChatTurnMinimapItemsCache();
     const window = windowWith(skeleton);
     // The streaming assistant row: same row, new model object per token, so a
     // NEW `rows` array each time - which is what `transcriptListRows` produces.
@@ -264,11 +278,13 @@ describe("chatTurnMinimapItems caching", () => {
       rows: rowsBefore,
       window,
       senderFirst: false,
+      cache,
     });
     const second = chatTurnMinimapItems({
       rows: rowsAfter,
       window,
       senderFirst: false,
+      cache,
     });
 
     expect(second).toBe(first);
@@ -276,11 +292,13 @@ describe("chatTurnMinimapItems caching", () => {
   });
 
   it("re-derives when the index changes", () => {
+    const cache = createChatTurnMinimapItemsCache();
     const window = windowWith(skeleton);
     const first = chatTurnMinimapItems({
       rows: listRowsFor(window, "reply"),
       window,
       senderFirst: false,
+      cache,
     });
     // An `updated` index delta rebuilds the window - here the first turn's
     // preview was edited.
@@ -292,6 +310,7 @@ describe("chatTurnMinimapItems caching", () => {
       rows: listRowsFor(edited, "reply"),
       window: edited,
       senderFirst: false,
+      cache,
     });
 
     expect(second).not.toBe(first);
@@ -299,11 +318,13 @@ describe("chatTurnMinimapItems caching", () => {
   });
 
   it("re-derives when an unplaced row is appended", () => {
+    const cache = createChatTurnMinimapItemsCache();
     const window = windowWith(skeleton);
     const first = chatTurnMinimapItems({
       rows: listRowsFor(window, "reply"),
       window,
       senderFirst: false,
+      cache,
     });
     // A pending send: a human turn the index has not placed yet. Same window,
     // so only the unplaced tail can report it.
@@ -321,6 +342,7 @@ describe("chatTurnMinimapItems caching", () => {
       rows: withPending,
       window,
       senderFirst: false,
+      cache,
     });
 
     expect(second).not.toBe(first);
@@ -328,6 +350,7 @@ describe("chatTurnMinimapItems caching", () => {
   });
 
   it("re-derives when a PLACED row is dropped by renderer suppression", () => {
+    const cache = createChatTurnMinimapItemsCache();
     // The case the trailing-unplaced key cannot see. `rendered` is post-filter:
     // the pinned-todo pass drops an assistant row whose only segments were
     // lifted into the dock, and that decision comes from the live turn - so it
@@ -338,7 +361,12 @@ describe("chatTurnMinimapItems caching", () => {
     // scroll to the wrong place.
     const window = windowWith(skeleton);
     const rows = listRowsFor(window, "reply");
-    const first = chatTurnMinimapItems({ rows, window, senderFirst: false });
+    const first = chatTurnMinimapItems({
+      rows,
+      window,
+      senderFirst: false,
+      cache,
+    });
 
     // Same window, same trailing unplaced run (there is none) - only the
     // assistant row has gone.
@@ -349,6 +377,7 @@ describe("chatTurnMinimapItems caching", () => {
       rows: suppressed,
       window,
       senderFirst: false,
+      cache,
     });
 
     expect(second).not.toBe(first);
@@ -395,10 +424,12 @@ describe("chatTurnMinimapItems labels", () => {
   const channelRows = channelModels.map(hydrated);
 
   it("leads each member post with its sender, skipping the bot's and agents' rows", () => {
+    const cache = createChatTurnMinimapItemsCache();
     const items = chatTurnMinimapItems({
       rows: channelRows,
       window: null,
       senderFirst: true,
+      cache,
     });
 
     expect(
@@ -410,15 +441,18 @@ describe("chatTurnMinimapItems labels", () => {
   });
 
   it("keeps the preview alone when the sender does not lead, though senderLabel is set and the same rows were read sender-first", () => {
+    const cache = createChatTurnMinimapItemsCache();
     chatTurnMinimapItems({
       rows: channelRows,
       window: null,
       senderFirst: true,
+      cache,
     });
     const items = chatTurnMinimapItems({
       rows: channelRows,
       window: null,
       senderFirst: false,
+      cache,
     });
 
     expect(items.map((item) => item.label)).toEqual([
@@ -428,16 +462,19 @@ describe("chatTurnMinimapItems labels", () => {
   });
 
   it("names an empty post by its sender", () => {
+    const cache = createChatTurnMinimapItemsCache();
     const items = chatTurnMinimapItems({
       rows: [hydrated(member("post-ada", "Ada", ""))],
       window: null,
       senderFirst: true,
+      cache,
     });
 
     expect(items.map((item) => item.label)).toEqual(["Ada: Untitled message"]);
   });
 
   it("derives each label mode once on the same window, a cold row keeping its preview alone in both", () => {
+    const cache = createChatTurnMinimapItemsCache();
     const window = windowWith([
       skeletonEntry("r-0", "user", "first question"),
       skeletonEntry("r-1", "assistant", null),
@@ -447,8 +484,18 @@ describe("chatTurnMinimapItems labels", () => {
       hydrated(member("pending-1", "Ada", "a new question")),
     ];
 
-    const sender = chatTurnMinimapItems({ rows, window, senderFirst: true });
-    const preview = chatTurnMinimapItems({ rows, window, senderFirst: false });
+    const sender = chatTurnMinimapItems({
+      rows,
+      window,
+      senderFirst: true,
+      cache,
+    });
+    const preview = chatTurnMinimapItems({
+      rows,
+      window,
+      senderFirst: false,
+      cache,
+    });
 
     expect(sender.map((item) => item.label)).toEqual([
       "first question",
@@ -461,6 +508,7 @@ describe("chatTurnMinimapItems labels", () => {
   });
 
   it("follows a member's name resolving late, on the same window and keys, and still keeps a token's derive", () => {
+    const cache = createChatTurnMinimapItemsCache();
     const window = windowWith([
       skeletonEntry("r-0", "user", "first question"),
       skeletonEntry("r-1", "assistant", null),
@@ -483,16 +531,19 @@ describe("chatTurnMinimapItems labels", () => {
       rows: rowsWith("Member", "the reply so f"),
       window,
       senderFirst: true,
+      cache,
     });
     const nextToken = chatTurnMinimapItems({
       rows: rowsWith("Member", "the reply so far"),
       window,
       senderFirst: true,
+      cache,
     });
     const resolved = chatTurnMinimapItems({
       rows: rowsWith("Ada Lovelace", "the reply so far"),
       window,
       senderFirst: true,
+      cache,
     });
 
     expect(nextToken).toBe(unresolved);

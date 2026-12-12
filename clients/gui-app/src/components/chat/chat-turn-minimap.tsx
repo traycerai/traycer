@@ -14,6 +14,7 @@ import {
 import {
   CHAT_TURN_MINIMAP_KEYBOARD_OWNER_ATTRIBUTE,
   chatTurnMinimapItems,
+  createChatTurnMinimapItemsCache,
   type ChatTurnMinimapItem,
   resolveChatTurnMinimapCurrentIndex,
   resolveChatTurnMinimapHeightStyle,
@@ -33,6 +34,7 @@ import {
 import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { listNavigationKey } from "@/lib/keybindings/list-navigation-key";
+import { useReadingWidthMaxPx } from "@/lib/layout-overrides";
 import { mergeRefs } from "@/lib/merge-refs";
 import { cn } from "@/lib/utils";
 import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
@@ -137,11 +139,19 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
   // identity below (the `refreshCurrent` callback, the published outline) stops
   // churning with it. The `useMemo` is left in place only to keep the lookup
   // itself off the re-render path; the cache is what makes the result stable.
+  const [itemsCache] = useState(createChatTurnMinimapItemsCache);
   const items = useMemo(
-    () => chatTurnMinimapItems({ rows, window: transcriptWindow, senderFirst }),
-    [rows, transcriptWindow, senderFirst],
+    () =>
+      chatTurnMinimapItems({
+        rows,
+        window: transcriptWindow,
+        senderFirst,
+        cache: itemsCache,
+      }),
+    [itemsCache, rows, transcriptWindow, senderFirst],
   );
   const uiFontSize = useSettingsStore((state) => state.uiFontSize);
+  const readingWidthMaxPx = useReadingWidthMaxPx();
   const coarsePointer = useCoarsePointer();
   const mobileViewport = useIsMobileViewport();
   const railActive = shouldRunChatTurnMinimapRail({
@@ -242,6 +252,10 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
       const width = resolveChatTurnMinimapHitStripWidth({
         rootFontSize: uiFontSize,
         viewportWidth: viewportRect.width,
+        contentMaxWidth: readingWidthMaxPx({
+          rootFontSize: uiFontSize,
+          windowWidth: window.innerWidth,
+        }),
       });
       setHitStripWidth(width);
       setMaxVisibleItems(
@@ -262,7 +276,7 @@ export function ChatTurnMinimap(props: ChatTurnMinimapProps) {
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [bottomInset, railActive, uiFontSize, viewportRef]);
+  }, [bottomInset, railActive, readingWidthMaxPx, uiFontSize, viewportRef]);
 
   const visible = items.length > 0;
   const isInert = hitStripWidth === null || hitStripWidth <= 0;

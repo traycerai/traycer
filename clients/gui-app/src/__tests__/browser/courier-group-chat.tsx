@@ -35,6 +35,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
@@ -78,6 +79,18 @@ const REFLOW = PARAMS.get("reflow") === "1";
  */
 const WRAP = PARAMS.get("wrap") === "1";
 const SOLO = PARAMS.get("solo") === "1" || REFLOW || WRAP;
+/**
+ * `?wide=<px>`: the wide reading column at that width, for what sits beside the
+ * column (the turn rail's hit strip).
+ */
+const WIDE_PX = Number(PARAMS.get("wide") ?? "0");
+if (WIDE_PX > 0) {
+  useLayoutStore.getState().setArrangement({
+    ...useLayoutStore.getState().arrangement,
+    readingWidth: "wide",
+    wideReadingWidthPx: WIDE_PX,
+  });
+}
 const START = new Date().setHours(10, 2, 0, 0);
 const MINUTE = 60_000;
 

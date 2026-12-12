@@ -294,9 +294,10 @@ for (const { name, shot, use } of VIEWPORTS) {
         const dock = document.querySelector<HTMLElement>(
           "[data-chat-lower-surfaces-overlay]",
         );
-        const row = document.querySelector<HTMLElement>(
-          `[data-message-id="${messageId}"]`,
-        );
+        const row =
+          node?.querySelector<HTMLElement>(
+            `[data-message-id="${messageId}"]`,
+          ) ?? null;
         if (node === null || row === null)
           throw new Error("no scroller or row");
         const rowBox = row.getBoundingClientRect();
@@ -341,7 +342,9 @@ function scrollSettled(page: Page): Promise<void> {
 
 /** The row for a message, by its id. */
 function rowOf(page: Page, messageId: string): Locator {
-  return page.locator(`[data-message-id="${messageId}"]`);
+  return page.locator(
+    `[data-testid="chat-messages-scroll"] [data-message-id="${messageId}"]`,
+  );
 }
 
 /** The corner of the person's bubble: its status, or its time. */
