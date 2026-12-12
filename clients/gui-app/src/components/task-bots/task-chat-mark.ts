@@ -23,7 +23,7 @@ export type TaskChatMarkKind = "thread" | "bot" | "agent";
 /** The parts of an open task the decider reads. */
 export type TaskChatMarkState = Pick<
   OpenEpicState,
-  "chats" | "artifacts" | "deletedArtifacts"
+  "chats" | "artifacts" | "deletedArtifacts" | "chatMigration"
 >;
 
 /**

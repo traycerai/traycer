@@ -117,7 +117,7 @@ async function mountEmptyChat(input: {
       <QueryClientProvider client={queryClient}>
         <epicRegistry.EpicSessionContext.Provider value={epic}>
           <EpicViewTabContext.Provider value={viewTabId}>
-            <CourierSkinContext value={true}>
+            <CourierSkinContext value>
               <CourierChatIdContext value={BOT_ID}>
                 <conversation.LiveGreetingContext value={input.live}>
                   {input.surface === "loading" ? (
@@ -300,7 +300,7 @@ describe("the greeting above a bot's first message", () => {
       }
 
       render(
-        <ChatGreetingHeader chatId={BOT_ID} hasMessages={true}>
+        <ChatGreetingHeader chatId={BOT_ID} hasMessages>
           <Timeline />
         </ChatGreetingHeader>,
       );

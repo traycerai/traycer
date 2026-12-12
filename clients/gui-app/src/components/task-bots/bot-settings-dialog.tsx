@@ -48,12 +48,7 @@ import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import {
-  botsForPane,
-  censusOf,
-  classifiableChat,
-  taskArtifactIds,
-} from "@/lib/bots-in-tasks";
+import { botsForPane, classifiableChat } from "@/lib/bots-in-tasks";
 import { persistChatRunSettings } from "@/lib/chats/chat-run-settings-write-queue";
 import { authoritativeOrFallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { isEditableRole } from "@/lib/epic-permissions";
@@ -68,6 +63,7 @@ import {
 } from "@/lib/task-bots/mascot-mark";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useBotSlackStore } from "@/stores/task-bots/bot-slack-store";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
 /**
  * The bot settings dialog for the task this surface shows. Mounted once per
@@ -717,16 +713,19 @@ function useTaskBots(): ReadonlyArray<ChatProjection> {
   const chats = useEpicStore((state) => state.chats);
   const artifacts = useEpicStore((state) => state.artifacts);
   const deletedArtifacts = useEpicStore((state) => state.deletedArtifacts);
+  const chatMigration = useEpicStore((state) => state.chatMigration);
   return useMemo(() => {
-    const census = censusOf({
-      chatIds: chats.allIds,
-      artifactIds: taskArtifactIds({ artifacts, deletedArtifacts }),
+    const census = taskChatCensus({
+      chats,
+      artifacts,
+      deletedArtifacts,
+      chatMigration,
     });
     const records = chats.allIds
       .filter((id) => Object.hasOwn(chats.byId, id))
       .map((id) => classifiableChat(chats.byId[id]));
     return botsForPane(records, census).map((bot) => chats.byId[bot.id]);
-  }, [artifacts, chats, deletedArtifacts]);
+  }, [artifacts, chatMigration, chats, deletedArtifacts]);
 }
 
 /**

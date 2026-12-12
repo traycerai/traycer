@@ -153,11 +153,9 @@ import { shouldYieldPaneActivationRouteFocus } from "@/components/epic-canvas/pa
 import { findHostedTileElement } from "@/components/epic-canvas/surface-host/hosted-tile-resolver";
 import { tileIntent, type TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import {
-  censusOf,
   classifiableChat,
   isSettledBot,
   settledTaskChatRole,
-  taskArtifactIds,
 } from "@/lib/bots-in-tasks";
 import {
   landingBotTiles,
@@ -170,6 +168,11 @@ import {
 import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { isCurrentEpicTabRoute } from "@/lib/epic-nested-focus-navigation";
 import { statedChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
+import {
+  taskChatCensus,
+  uncheckedTaskChatIds,
+} from "@/lib/bots-in-tasks/task-chat-census";
+import { useStore } from "zustand";
 
 const PRIMARY_CHAT_COMPOSER_SELECTOR =
   "[data-chat-composer] [data-composer-editor]";
@@ -216,6 +219,9 @@ export function useEpicRouteSynchronization(
   const snapshotLoaded = useEpicSnapshotLoaded();
   const persistedFocus = useEpicLastFocusedArtifactId();
   const records = useEpicArtifactRecords();
+  // The chats the task's computer could not check settle as bots only once
+  // its answer arrives, which changes no record: the landing reads it.
+  const uncheckedChatIds = useStore(handle.store, uncheckedTaskChatIds);
   const heldRecordIds = useHeldArtifactRecordIds(snapshotLoaded);
   const chatRecordListAuthoritative = useEpicChatRecordListAuthoritative();
   const chatRecordListFailed = useEpicChatRecordListFailed();
@@ -415,6 +421,7 @@ export function useEpicRouteSynchronization(
     root: canvas.root,
     ready: snapshotLoaded && chatRecordListAuthoritative,
     records,
+    uncheckedChatIds,
     handle,
   });
   const nestedRouteTarget = useMemo(
@@ -1016,6 +1023,7 @@ export function useEpicRouteSynchronization(
     cloudChatList,
     sessionHostId,
     servingWitnessPresent,
+    uncheckedChatIds,
   ]);
 
   const lastSyncedFocus = useRef<string | null>(persistedFocus);
@@ -1215,10 +1223,7 @@ function autoOpenCandidates(
 ): ReadonlyArray<AutoOpenRecord> {
   if (hasExplicitFocus) return records;
   const chats = epicState.chats.byId;
-  const census = censusOf({
-    chatIds: epicState.chats.allIds,
-    artifactIds: taskArtifactIds(epicState),
-  });
+  const census = taskChatCensus(epicState);
   return records.filter((record) => {
     if (record.type !== "chat" || !Object.hasOwn(chats, record.id)) {
       return true;
@@ -1388,7 +1393,7 @@ function holdForLandingBotTabs(args: {
   const nodes = landingBotTiles({
     taskId: args.epicId,
     chats: landingChoosableChats(epicState, args.session.sessionHostId),
-    artifactIds: taskArtifactIds(epicState),
+    census: taskChatCensus(epicState),
     sessionHostId: args.handle.hostId,
   }).map(
     (node) =>
@@ -1414,9 +1419,8 @@ function holdForLandingBotTabs(args: {
 /**
  * The task's chats with every chat {@link landingMayChoose} does not admit
  * left out, so the bot-tab seeding chooses among the rest, as
- * `autoOpenCandidates` does. A chat under one of them then has no parent
- * here, which keeps it unsettled and out of the seeding, as it was as that
- * chat's agent or thread.
+ * `autoOpenCandidates` does. Their roles are still read against the whole
+ * task, so a chat under one of them stays that chat's agent or thread.
  */
 function landingChoosableChats(
   epicState: OpenEpicState,
@@ -1488,10 +1492,7 @@ function targetOpenedWithoutTile(args: {
 function isSettledBotChat(chatId: string, epicState: OpenEpicState): boolean {
   const chats = epicState.chats.byId;
   if (!Object.hasOwn(chats, chatId)) return false;
-  const census = censusOf({
-    chatIds: epicState.chats.allIds,
-    artifactIds: taskArtifactIds(epicState),
-  });
+  const census = taskChatCensus(epicState);
   return isSettledBot(classifiableChat(chats[chatId]), census);
 }
 
@@ -1508,9 +1509,11 @@ function useLegacyTaskPaneRoles(args: {
   readonly root: TileLayoutNode | null;
   readonly ready: boolean;
   readonly records: ReadonlyArray<AutoOpenRecord>;
+  /** Read again when it changes, which changes no record. */
+  readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly handle: OpenEpicStoreHandle;
 }): void {
-  const { tabId, root, ready, records, handle } = args;
+  const { tabId, root, ready, records, uncheckedChatIds, handle } = args;
   useEffect(() => {
     if (!ready || root === null || records.length === 0) return;
     const epicState = handle.store.getState();
@@ -1518,10 +1521,10 @@ function useLegacyTaskPaneRoles(args: {
       tabId,
       legacyTaskPaneRoles({
         chats: epicState.chats,
-        artifactIds: taskArtifactIds(epicState),
+        census: taskChatCensus(epicState),
       }),
     );
-  }, [handle, ready, records, root, tabId]);
+  }, [handle, ready, records, root, tabId, uncheckedChatIds]);
 }
 
 /**

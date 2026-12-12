@@ -3,12 +3,12 @@ import type { TilePaneRole } from "@/stores/epics/canvas/tile-tree";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { ChatsSlice } from "@/stores/epics/open-epic/types";
 import {
-  censusOf,
   classifiableChat,
   classifyTaskChat,
   isSettledBot,
   settledBotsForPane,
   type ClassifiableTaskChat,
+  type TaskChatCensus,
 } from "./classify-task-chat";
 import { taskChatTileRef } from "./open-task-pane";
 
@@ -22,13 +22,11 @@ import { taskChatTileRef } from "./open-task-pane";
 export function landingBotTiles(args: {
   readonly taskId: string;
   readonly chats: ChatsSlice;
-  readonly artifactIds: ReadonlyArray<string>;
+  /** The whole task's census, which reads each chat's role. */
+  readonly census: TaskChatCensus;
   readonly sessionHostId: string;
 }): ReadonlyArray<EpicCanvasTileRef> {
-  const census = censusOf({
-    chatIds: args.chats.allIds,
-    artifactIds: args.artifactIds,
-  });
+  const { census } = args;
   const records: ClassifiableTaskChat[] = [];
   for (const id of args.chats.allIds) {
     if (!Object.hasOwn(args.chats.byId, id)) continue;
@@ -59,12 +57,10 @@ export function landingBotTiles(args: {
  */
 export function legacyTaskPaneRoles(args: {
   readonly chats: ChatsSlice;
-  readonly artifactIds: ReadonlyArray<string>;
+  /** The whole task's census, which reads each chat's role. */
+  readonly census: TaskChatCensus;
 }): (chatId: string) => TilePaneRole | null {
-  const census = censusOf({
-    chatIds: args.chats.allIds,
-    artifactIds: args.artifactIds,
-  });
+  const { census } = args;
   return (chatId) => {
     if (!Object.hasOwn(args.chats.byId, chatId)) return null;
     const chat = classifiableChat(args.chats.byId[chatId]);

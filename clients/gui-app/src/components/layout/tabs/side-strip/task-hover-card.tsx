@@ -70,6 +70,7 @@ import {
   isThreadUnread,
   useThreadReadStore,
 } from "@/stores/task-bots/thread-read-store";
+import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
 
 /** The most bots the card lists before "N more bots". */
 const CARD_BOT_LIMIT = 4;
@@ -113,6 +114,9 @@ export function TaskHoverCard(props: {
   return <OpenTaskCard task={props.task} handle={handle} />;
 }
 
+/** A task that is not open names no chat its computer could not check. */
+const NO_UNCHECKED_CHATS: ReadonlyArray<string> = [];
+
 function OpenTaskCard(props: {
   readonly task: TaskCardTask;
   readonly handle: OpenEpicStoreHandle;
@@ -131,6 +135,7 @@ function OpenTaskCard(props: {
     () => taskArtifactIds({ artifacts, deletedArtifacts }),
     [artifacts, deletedArtifacts],
   );
+  const uncheckedChatIds = useStore(props.handle.store, uncheckedTaskChatIds);
   const rows = useMemo(() => {
     const list: TaskChatRow[] = [];
     for (const id of chats.allIds) {
@@ -144,6 +149,7 @@ function OpenTaskCard(props: {
       task={props.task}
       chats={rows}
       artifactIds={artifactIds}
+      uncheckedChatIds={uncheckedChatIds}
       loading={false}
       unavailable={false}
       sessionHostId={props.handle.hostId}
@@ -221,6 +227,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
       task={props.task}
       chats={rows}
       artifactIds={null}
+      uncheckedChatIds={NO_UNCHECKED_CHATS}
       loading={!viewerKnown || (data === undefined && fetching)}
       unavailable={unavailable}
       sessionHostId={hostId ?? ""}
@@ -268,6 +275,8 @@ interface TaskCardViewProps {
   readonly chats: ReadonlyArray<TaskChatRow>;
   /** `null` for a task that is not open, whose artifacts are not known. */
   readonly artifactIds: ReadonlyArray<string> | null;
+  /** The chats its computer could not check; none for a task that is not open. */
+  readonly uncheckedChatIds: ReadonlyArray<string>;
   readonly loading: boolean;
   /** The task's computer could not be reached or could not answer. */
   readonly unavailable: boolean;
@@ -330,6 +339,19 @@ function TaskCardView(props: TaskCardViewProps): ReactNode {
   );
 }
 
+/** The bots the card lists: all of them, or the most urgent up to its limit. */
+function cardBotsShown(
+  bots: ReadonlyArray<TaskBotSummary>,
+): ReadonlyArray<TaskBotSummary> {
+  if (bots.length <= CARD_BOT_LIMIT) return bots;
+  return [...bots]
+    .sort(
+      (left, right) =>
+        STATE_RANK[left.state.kind] - STATE_RANK[right.state.kind],
+    )
+    .slice(0, CARD_BOT_LIMIT);
+}
+
 function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   const { task } = props;
   const activity = useEpicAgentActivity(task.id);
@@ -343,6 +365,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
       summarizeTaskBots({
         chats: props.chats,
         artifactIds: props.artifactIds,
+        uncheckedChatIds: props.uncheckedChatIds,
         activity,
         needsYou: needsYouByChat(needsYouPrompts, task.id),
         failures,
@@ -352,20 +375,13 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
       needsYouPrompts,
       props.artifactIds,
       props.chats,
+      props.uncheckedChatIds,
       failures,
       task.id,
     ],
   );
   useMeetThreads(bots);
-  const shown =
-    bots.length > CARD_BOT_LIMIT
-      ? [...bots]
-          .sort(
-            (left, right) =>
-              STATE_RANK[left.state.kind] - STATE_RANK[right.state.kind],
-          )
-          .slice(0, CARD_BOT_LIMIT)
-      : bots;
+  const shown = cardBotsShown(bots);
   const more = bots.length - shown.length;
   const unread = threadsOf(bots).filter(
     (thread) =>

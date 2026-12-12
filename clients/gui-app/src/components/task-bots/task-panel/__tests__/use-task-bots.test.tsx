@@ -918,6 +918,7 @@ describe("what goes with a bot when it is archived", () => {
       botId: "bot",
       chats,
       artifactIds: [],
+      uncheckedChatIds: [],
       archived: false,
     });
     expect(ids(group.threads)).toEqual(["thread"]);
@@ -929,6 +930,7 @@ describe("what goes with a bot when it is archived", () => {
       botId: "bot",
       chats,
       artifactIds: [],
+      uncheckedChatIds: [],
       archived: true,
     });
     expect(ids(group.agents)).toEqual(["put-away"]);
@@ -949,9 +951,11 @@ describe("what goes with a bot when it is archived", () => {
 
     expect(
       ids(
-        archivedTaskBots({ chats: [moving, underMoving], artifactIds: [] }).map(
-          (bot) => bot.chat,
-        ),
+        archivedTaskBots({
+          chats: [moving, underMoving],
+          artifactIds: [],
+          uncheckedChatIds: [],
+        }).map((bot) => bot.chat),
       ),
     ).toEqual([]);
     expect(
@@ -959,6 +963,7 @@ describe("what goes with a bot when it is archived", () => {
         archivedTaskBots({
           chats: [{ ...moving, pendingMove: false }, underMoving],
           artifactIds: [],
+          uncheckedChatIds: [],
         }).map((bot) => bot.chat),
       ),
     ).toEqual(["moving"]);
