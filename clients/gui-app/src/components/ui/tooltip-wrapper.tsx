@@ -1,6 +1,7 @@
 import {
   createContext,
   use,
+  useCallback,
   useRef,
   useState,
   type ReactNode,
@@ -100,7 +101,12 @@ export function TooltipWrapper(props: TooltipWrapperProps) {
   } = props;
   const suppressed = use(TooltipsSuppressedContext);
   const visibleFocusOnly = use(TooltipsOnVisibleFocusContext);
-  const triggerRef = useRef<HTMLElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  // A callback, because `asChild` makes the trigger whatever element the
+  // child is, not only the button the primitive's ref is typed for.
+  const setTrigger = useCallback((node: HTMLElement | null) => {
+    triggerRef.current = node;
+  }, []);
   if (suppressed || label === null || label === undefined || label === "") {
     return <Slot.Root {...rest}>{children}</Slot.Root>;
   }
@@ -110,7 +116,7 @@ export function TooltipWrapper(props: TooltipWrapperProps) {
       onOpenChange={onOpenChange}
       triggerRef={visibleFocusOnly ? triggerRef : null}
     >
-      <TooltipTrigger ref={triggerRef} asChild {...rest}>
+      <TooltipTrigger ref={setTrigger} asChild {...rest}>
         {children}
       </TooltipTrigger>
       <TooltipContent
