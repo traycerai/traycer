@@ -57,24 +57,51 @@ export function mentionNamesInText(
 }
 
 /**
- * The tasks the mentions in `text` belong to, each once: every task the
- * writer asks a name of while it reads `text` with none found, which is every
- * task it could find a name in, so a line follows the rename of whatever it
- * names.
+ * The tasks the mentions in `text` belong to, each once: a scoped token's task,
+ * and every id a task token could resolve to. Which id the writer settles on
+ * depends on what is open (an id found as written keeps emphasis open for the
+ * next token), so this holds every one it could try, whatever is found: a line
+ * follows the rename of whatever it names. The tokens themselves do not depend
+ * on what is open.
  */
 export function mentionedEpicIds(text: string): ReadonlyArray<string> {
   if (!text.includes("@")) return [];
   const ids = new Set<string>();
-  const asked = (epicId: string): null => {
-    ids.add(epicId);
-    return null;
-  };
-  mentionNamesInText(
-    text,
-    { chatTitle: asked, artifactTitle: asked, taskTitle: asked },
-    "kept",
-  );
+  scanLine(text, {
+    free: () => undefined,
+    literal: () => undefined,
+    token: (token) => {
+      if (token.kind !== "record" || token.id === null) return;
+      if (token.record.scoped) {
+        if (token.scope !== null && token.record.names !== "none") {
+          ids.add(token.scope);
+        }
+        return;
+      }
+      if (token.record.names !== "task") return;
+      for (const id of possibleIds(token.id)) ids.add(id);
+    },
+  });
   return [...ids];
+}
+
+/**
+ * Every id `idCandidates` could give for `run`, whatever emphasis is open: the
+ * run itself and each prefix that ends before a `.` or a `_`, within the cap.
+ * A prefix is fixed by its length, so there are at most as many as the cap.
+ */
+function possibleIds(run: string): ReadonlyArray<string> {
+  const ids = run.length <= MAX_ID_CHARS ? [run] : [];
+  for (
+    let length = Math.min(run.length - 1, MAX_ID_CHARS);
+    length > 0;
+    length -= 1
+  ) {
+    if (run[length] === "." || run[length] === "_") {
+      ids.push(run.slice(0, length));
+    }
+  }
+  return ids;
 }
 
 /** What a record token's kind reads as unnamed, and where its name is found. */
