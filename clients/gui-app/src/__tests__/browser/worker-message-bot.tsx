@@ -281,7 +281,11 @@ function surfaceProps(): ChatLowerInteractionSurfacesProps {
       ultracodeProtocolSupported: false,
       getDraftBlobBridgeSupported: () => false,
       getActiveTurnForSteer: () => null,
-      getStopConfirmationTarget: () => null,
+      getStopConfirmationTarget: () => ({
+        turnId: "turn-1",
+        revision: 1,
+        connectionEpoch: 1,
+      }),
       stopDisabled: false,
       onStopTurn: () => null,
     },
