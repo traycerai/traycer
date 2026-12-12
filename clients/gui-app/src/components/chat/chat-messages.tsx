@@ -3567,12 +3567,15 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // Already waiting: the wait re-plans from where the scroll rests.
       if (cancelRowSliceRestWaitRef.current !== null) return;
       // At rest: the scroll's own end, or a quiet spell for an engine without
-      // `scrollend`, restarted by every scroll in between.
+      // `scrollend`, restarted by every scroll in between. The scroll node
+      // carries `data-row-slice-rest-wait` while the move waits, so whatever
+      // reads the list can tell when it has come to rest.
       let timer = 0;
       const stop = (): void => {
         window.clearTimeout(timer);
         node.removeEventListener("scrollend", rest);
         node.removeEventListener("scroll", restart);
+        delete node.dataset.rowSliceRestWait;
       };
       function rest(): void {
         stop();
@@ -3585,6 +3588,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       }
       node.addEventListener("scrollend", rest);
       node.addEventListener("scroll", restart, { passive: true });
+      node.dataset.rowSliceRestWait = "";
       restart();
       cancelRowSliceRestWaitRef.current = stop;
     },
