@@ -514,9 +514,7 @@ const DEFINITION_SWEEP: Record<
   topBar: heading("the Task tabs card; its rows are swept as themselves"),
   tabStripPlacement: SWEPT,
   sideStripView: SWEPT,
-  taskTabLayout: notSwept(
-    "offered in no shell (neverOffered): no shell draws tabs across the top, so the row is never drawn and its stored value is only kept for older layouts",
-  ),
+  taskTabLayout: SWEPT,
   sidebar: heading("the Sidebar card; its rows are swept as themselves"),
   sidebarSide: SWEPT,
   sidebarStartCollapsed: SWEPT,
@@ -569,9 +567,7 @@ const ARRANGEMENT_SWEEP: Record<keyof LayoutArrangement, Sweep | NotSwept> = {
   sidebarSide: SWEPT,
   sidebarStartCollapsed: SWEPT,
   sideStripView: SWEPT,
-  taskTabLayout: notSwept(
-    "see the taskTabLayout row: nothing draws it or reads it, and it is kept so older layouts still load",
-  ),
+  taskTabLayout: SWEPT,
   readingWidth: SWEPT,
   wideReadingWidthPx: SWEPT,
 };
