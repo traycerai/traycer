@@ -498,6 +498,11 @@ export interface ReplyQuoteIndex {
     readonly message: string;
     readonly startedAt: number;
   }>;
+  /**
+   * Who wrote each person's message the rows hold, by its row id: another
+   * person's name, or `null` for the viewer's own.
+   */
+  readonly personAuthors: ReadonlyMap<string, string | null>;
 }
 
 /**
@@ -520,6 +525,7 @@ export function buildReplyQuoteIndex(
   const blockIds = new Set<string>();
   const messageIds = new Set<string>();
   const sends: Array<ReplyQuoteIndex["sends"][number]> = [];
+  const personAuthors = new Map<string, string | null>();
   const visit = (node: SegmentBlockNode): void => {
     blockIds.add(node.id);
     // Only a send that reached its receiver is a message there: a refused
@@ -544,6 +550,13 @@ export function buildReplyQuoteIndex(
   };
   for (const message of messages) {
     messageIds.add(message.id);
+    if (message.role === "user" && message.agentSenderInfo === null) {
+      // A row names its sender only when someone other than the viewer wrote it.
+      personAuthors.set(
+        message.id,
+        message.senderUserId === undefined ? null : (message.senderLabel ?? ""),
+      );
+    }
     if (message.persistentMessageId !== null) {
       messageIds.add(message.persistentMessageId);
     }
@@ -558,6 +571,7 @@ export function buildReplyQuoteIndex(
     blockIds,
     messageIds,
     sends,
+    personAuthors,
   };
 }
 

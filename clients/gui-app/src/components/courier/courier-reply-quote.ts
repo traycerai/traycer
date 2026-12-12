@@ -14,8 +14,14 @@ import type {
  */
 const REPLY_TO_ATTR = "courierReplyTo";
 
-/** Who a reply to a person's message names, whoever wrote it. */
+/** Who a reply to the viewer's own message names. */
 export const COURIER_PERSON_REPLY_AUTHOR = "You";
+
+/**
+ * Who a reply to another person's message names where it cannot say who
+ * wrote it: their name is not known, or the message is not loaded.
+ */
+export const COURIER_TEAMMATE_REPLY_AUTHOR = "Teammate";
 
 /** A reply's quote, read back from the message the person sent with it. */
 export interface CourierReplyQuote {
@@ -115,6 +121,31 @@ export function replyQuoteTargetOf(
     messageText: quote.lines.join("\n"),
     repliedAt,
   };
+}
+
+/**
+ * Who a reply's quote names, for the reader. The reply stored the author as
+ * its sender saw it, so "You" in a quote of a person's message is whoever
+ * sent the reply. A person's message the rows hold names its author for this
+ * reader: "You" for the reader's own, else the writer's name
+ * (`quotedAuthor`, `null` for the reader's own, `undefined` while it is not
+ * loaded). While it is not loaded, the stored author stands, except a "You"
+ * in another person's reply, which names no one the reader knows.
+ */
+export function courierReplyQuoteAuthor(
+  quote: CourierReplyQuote,
+  quotedAuthor: string | null | undefined,
+  repliedByViewer: boolean,
+): string {
+  if (quote.quoted?.kind !== "message") return quote.author;
+  if (quotedAuthor === null) return COURIER_PERSON_REPLY_AUTHOR;
+  if (quotedAuthor !== undefined && quotedAuthor.length > 0) {
+    return quotedAuthor;
+  }
+  if (repliedByViewer || quote.author !== COURIER_PERSON_REPLY_AUTHOR) {
+    return quote.author;
+  }
+  return COURIER_TEAMMATE_REPLY_AUTHOR;
 }
 
 /** The stored attr as a quoted message, or `null` for none or one unreadable. */

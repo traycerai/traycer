@@ -17,11 +17,16 @@ import { useSampledNow } from "@/lib/relative-time";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
 import {
   COURIER_PERSON_REPLY_AUTHOR,
+  COURIER_TEAMMATE_REPLY_AUTHOR,
+  courierReplyQuoteAuthor,
   courierReplyQuoteOf,
   replyQuoteTargetOf,
   type CourierReplyQuote,
 } from "@/components/courier/courier-reply-quote";
-import { useChatQuoteJump } from "@/components/chat/chat-quote-jump";
+import {
+  useChatQuoteJump,
+  useReplyQuotePersonAuthor,
+} from "@/components/chat/chat-quote-jump";
 import {
   use,
   useCallback,
@@ -710,11 +715,19 @@ function UserMessageReplyQuote(props: {
     () => (quote === null ? null : replyQuoteTargetOf(quote, repliedAt)),
     [quote, repliedAt],
   );
+  const quotedAuthor = useReplyQuotePersonAuthor(
+    useChatQuoteJump(),
+    quote?.quoted?.kind === "message" ? quote.quoted.messageId : null,
+  );
   if (quote === null) return null;
   return (
     <CourierQuoteStrip
       side="person"
-      author={quote.author}
+      author={courierReplyQuoteAuthor(
+        quote,
+        quotedAuthor,
+        message.senderUserId === undefined,
+      )}
       text={quote.lines.find((line) => line.trim().length > 0) ?? ""}
       target={target}
     />
@@ -903,6 +916,7 @@ function UserMessageDisplayView({
         copyText={copyText}
         structuredContent={message.structuredContent}
         onEdit={courierEditAction(actions)}
+        author={courierBubbleAuthor(message)}
       />
       {profileProvenance !== null && tombstoneIdentity !== null ? (
         <UserMessageTombstonedProfileFooter
@@ -1029,6 +1043,15 @@ interface UserMessageCourierInput {
   readonly structuredContent: JsonContent | null;
   /** Opens the editor in place of the bubble, or `null` for no Edit. */
   readonly onEdit: (() => void) | null;
+  /** Who a reply to it names: "You" for the viewer's own, else the writer. */
+  readonly author: string;
+}
+
+/** Who a reply to a person's message names, as the viewer sees it. */
+function courierBubbleAuthor(message: ChatMessageModel): string {
+  if (message.senderUserId === undefined) return COURIER_PERSON_REPLY_AUTHOR;
+  const name = message.senderLabel ?? "";
+  return name.length > 0 ? name : COURIER_TEAMMATE_REPLY_AUTHOR;
 }
 
 /**
@@ -1094,7 +1117,7 @@ function userMessageCourierLineActions(
   const actions = (
     <CourierBubbleActions
       scope={scope}
-      author={COURIER_PERSON_REPLY_AUTHOR}
+      author={props.author}
       anchor={{
         messageId: props.messageId,
         at: props.at,

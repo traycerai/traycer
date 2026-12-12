@@ -6,8 +6,16 @@ import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constan
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
+import {
+  ChatQuoteJumpContext,
+  useChatQuoteJumpValue,
+} from "@/components/chat/chat-quote-jump";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import {
+  COURIER_PERSON_REPLY_AUTHOR,
+  courierReplyQuoteNode,
+} from "@/components/courier/courier-reply-quote";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -39,7 +47,9 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * bot, the teammate's rows naming them as a member other than the viewer
  * (`senderUserId`), as the chat tile's sender resolver names them.
  * `?solo=1` draws the same conversation with every person's message the
- * viewer's: a chat only the viewer wrote in.
+ * viewer's: a chat only the viewer wrote in. The viewer's last message replies
+ * to the teammate's, its quote stored as replies were sent before they named
+ * the writer ("You").
  */
 const EPIC_ID = "courier-group-chat-epic";
 const CHAT_ID = "courier-group-chat-chat";
@@ -91,7 +101,12 @@ function bubbleSend(id: string, message: string): ToolSegment {
 }
 
 type Line =
-  | { readonly who: "viewer" | "teammate"; readonly text: string }
+  | {
+      readonly who: "viewer" | "teammate";
+      readonly text: string;
+      /** The index of the person's message this one replies to. */
+      readonly quotes?: number;
+    }
   | { readonly who: "bot"; readonly sends: ReadonlyArray<string> };
 
 const LINES: ReadonlyArray<Line> = [
@@ -126,6 +141,11 @@ const LINES: ReadonlyArray<Line> = [
     sends: ["Added both under Fixes, with links to their issues."],
   },
   { who: "teammate", text: "Ship it 🚀" },
+  {
+    who: "viewer",
+    text: "Agreed, the export button reads well up top.",
+    quotes: 3,
+  },
   { who: "bot", sends: ["Published. The notes are on the release page."] },
 ];
 
@@ -142,9 +162,32 @@ function conversation(): ChatMessage[] {
         ),
       };
     }
+    const quoted = line.quotes === undefined ? null : LINES[line.quotes];
     const row: ChatMessage = {
       ...makeMessageAt(index, "user", at),
       content: line.text,
+      structuredContent:
+        quoted === null || quoted.who === "bot" || line.quotes === undefined
+          ? null
+          : {
+              type: "doc",
+              content: [
+                // Stored as its sender saw it: "You" for any person's message,
+                // as replies were sent before they named the writer.
+                courierReplyQuoteNode({
+                  author: COURIER_PERSON_REPLY_AUTHOR,
+                  text: quoted.text,
+                  quoted: {
+                    kind: "message",
+                    messageId: `message-${String(line.quotes)}`,
+                  },
+                }),
+                {
+                  type: "paragraph",
+                  content: [{ type: "text", text: line.text }],
+                },
+              ],
+            },
     };
     if (line.who === "viewer" || SOLO) return row;
     return {
@@ -225,52 +268,61 @@ function Conversation(): ReactNode {
     setInstanceLive(INSTANCE_ID, true);
   }, []);
   const noop = useCallback(() => undefined, []);
+  // What the chat tile provides, so a reply's quote draws as its strip.
+  const quoteJump = useChatQuoteJumpValue({
+    enabled: true,
+    jump: noop,
+    messages,
+    transcriptWindow: null,
+  });
   return (
     <CourierSkinContext value>
-      <div
-        className="flex min-h-0 flex-1 flex-col"
-        data-chat-keyboard-scroll-scope=""
-        data-active="true"
-      >
-        <TileMinimapScope tileInstanceId={INSTANCE_ID}>
-          <CourierConversationScope
-            taskId={EPIC_ID}
-            chatId={CHAT_ID}
-            sessionHostId={HOST_ID}
-            messageInput
-            loaded
-            messages={messages}
-            transcriptWindow={null}
-          >
-            <ChatMessages
-              taskTitle={BOT_NAME}
-              taskId={CHAT_ID}
-              epicId={EPIC_ID}
-              hostId={null}
-              payerHostId={null}
+      <ChatQuoteJumpContext value={quoteJump}>
+        <div
+          className="flex min-h-0 flex-1 flex-col"
+          data-chat-keyboard-scroll-scope=""
+          data-active="true"
+        >
+          <TileMinimapScope tileInstanceId={INSTANCE_ID}>
+            <CourierConversationScope
+              taskId={EPIC_ID}
+              chatId={CHAT_ID}
+              sessionHostId={HOST_ID}
+              messageInput
+              loaded
               messages={messages}
               transcriptWindow={null}
-              onVisibleOrdinalRangeChange={noop}
-              onFindReadOrdinalChange={noop}
-              baselineEpoch={0}
-              hydrationSequence={0}
-              coldRewrittenMessageIds={new Set()}
-              backgroundItems={undefined}
-              getMessageActions={() => null}
-              nextStepActions={null}
-              instanceId={INSTANCE_ID}
-              visible
-              systemOverlayActive={false}
-              scrollRequest={null}
-              onScrollRequestSettled={null}
-              onReaderMoved={null}
-              layoutHandleRef={null}
-              composerOverlayHeight={0}
-              subagentDrillIn={subagentDrillIn}
-            />
-          </CourierConversationScope>
-        </TileMinimapScope>
-      </div>
+            >
+              <ChatMessages
+                taskTitle={BOT_NAME}
+                taskId={CHAT_ID}
+                epicId={EPIC_ID}
+                hostId={null}
+                payerHostId={null}
+                messages={messages}
+                transcriptWindow={null}
+                onVisibleOrdinalRangeChange={noop}
+                onFindReadOrdinalChange={noop}
+                baselineEpoch={0}
+                hydrationSequence={0}
+                coldRewrittenMessageIds={new Set()}
+                backgroundItems={undefined}
+                getMessageActions={() => null}
+                nextStepActions={null}
+                instanceId={INSTANCE_ID}
+                visible
+                systemOverlayActive={false}
+                scrollRequest={null}
+                onScrollRequestSettled={null}
+                onReaderMoved={null}
+                layoutHandleRef={null}
+                composerOverlayHeight={0}
+                subagentDrillIn={subagentDrillIn}
+              />
+            </CourierConversationScope>
+          </TileMinimapScope>
+        </div>
+      </ChatQuoteJumpContext>
     </CourierSkinContext>
   );
 }
