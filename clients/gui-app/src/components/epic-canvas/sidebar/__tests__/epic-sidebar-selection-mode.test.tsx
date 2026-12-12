@@ -5972,9 +5972,7 @@ describe("chat row archive", () => {
 
     // The bot in front draws no row of its own; picking All bots keeps it.
     act(() => {
-      useChatTreeViewStore
-        .getState()
-        .pickBot(TAB_ID, { bot: null, anchor: null });
+      useChatTreeViewStore.getState().pickBot(TAB_ID, null);
     });
     fireEvent.click(screen.getByTestId("epic-sidebar-archive-chat-root"));
 

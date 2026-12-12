@@ -3,7 +3,6 @@ import { EMPTY_NOTIFICATION_INDICATOR_STATE } from "@/stores/notifications/notif
 import {
   chatIsWorking,
   chatTreeBots,
-  chatTreeFrontAnchor,
   chatTreeFrontOf,
   shownTreeBot,
   type ChatTreeBots,
@@ -326,102 +325,39 @@ describe("chatTreeFrontOf", () => {
   });
 });
 
-describe("chatTreeFrontAnchor", () => {
-  it("is the bot the chat in front belongs to, when the panel knows one", () => {
-    expect(chatTreeFrontAnchor(local("deep"), "botA")).toBe("botA");
-    expect(
-      chatTreeFrontAnchor({ kind: "cloud", rowKey: "row-key" }, "cloud-bot"),
-    ).toBe("cloud-bot");
-  });
-
-  it("is the chat itself, or its row key, when no bot is known", () => {
-    expect(chatTreeFrontAnchor(local("loose"), null)).toBe("loose");
-    expect(
-      chatTreeFrontAnchor({ kind: "cloud", rowKey: "row-key" }, null),
-    ).toBe("row-key");
-  });
-
-  it("is none for no chat in front", () => {
-    expect(chatTreeFrontAnchor(null, null)).toBeNull();
-  });
-});
-
 describe("shownTreeBot", () => {
   const botKeys = new Set(["botA", "botB"]);
 
-  it("holds the pick while the anchor still matches what is in front", () => {
+  it("follows the bot in front while nothing is picked", () => {
+    expect(shownTreeBot({ pick: null, frontBot: "botB", botKeys })).toBe(
+      "botB",
+    );
+    expect(shownTreeBot({ pick: null, frontBot: "botA", botKeys })).toBe(
+      "botA",
+    );
+  });
+
+  it("shows every bot when nothing is picked and no listed bot is in front", () => {
+    expect(shownTreeBot({ pick: null, frontBot: null, botKeys })).toBeNull();
     expect(
-      shownTreeBot({
-        pick: { bot: "botB", anchor: "botA" },
-        anchor: "botA",
-        frontBot: "botA",
-        botKeys,
-      }),
-    ).toBe("botB");
-    expect(
-      shownTreeBot({
-        pick: { bot: null, anchor: "botA" },
-        anchor: "botA",
-        frontBot: "botA",
-        botKeys,
-      }),
+      shownTreeBot({ pick: null, frontBot: "unlisted", botKeys }),
     ).toBeNull();
   });
 
-  it("falls to the bot in front when the anchor differs", () => {
-    expect(
-      shownTreeBot({
-        pick: { bot: "botB", anchor: "botA" },
-        anchor: "botB",
-        frontBot: "botB",
-        botKeys,
-      }),
-    ).toBe("botB");
-    expect(
-      shownTreeBot({
-        pick: { bot: null, anchor: "botA" },
-        anchor: "botB",
-        frontBot: "botB",
-        botKeys,
-      }),
-    ).toBe("botB");
+  it("keeps the picked bot whatever comes to the front", () => {
+    const pick = { bot: "botB" };
+    expect(shownTreeBot({ pick, frontBot: "botA", botKeys })).toBe("botB");
+    expect(shownTreeBot({ pick, frontBot: null, botKeys })).toBe("botB");
   });
 
-  it("holds a pick made on a bot again when that bot comes back to the front", () => {
-    const pick = { bot: null, anchor: "botA" };
-    expect(
-      shownTreeBot({ pick, anchor: "botB", frontBot: "botB", botKeys }),
-    ).toBe("botB");
-    expect(
-      shownTreeBot({ pick, anchor: "botA", frontBot: "botA", botKeys }),
-    ).toBeNull();
+  it("keeps All bots whatever comes to the front", () => {
+    const pick = { bot: null };
+    expect(shownTreeBot({ pick, frontBot: "botA", botKeys })).toBeNull();
   });
 
-  it("falls to the front bot, or every bot, when the picked bot is not listed", () => {
+  it("shows every bot when the picked bot is not listed", () => {
     expect(
-      shownTreeBot({
-        pick: { bot: "gone", anchor: "botA" },
-        anchor: "botA",
-        frontBot: "botA",
-        botKeys,
-      }),
-    ).toBe("botA");
-    expect(
-      shownTreeBot({
-        pick: { bot: "gone", anchor: null },
-        anchor: null,
-        frontBot: null,
-        botKeys,
-      }),
-    ).toBeNull();
-  });
-
-  it("shows the front bot with no pick, and every bot when nothing listed is in front", () => {
-    expect(
-      shownTreeBot({ pick: null, anchor: "botB", frontBot: "botB", botKeys }),
-    ).toBe("botB");
-    expect(
-      shownTreeBot({ pick: null, anchor: null, frontBot: "unlisted", botKeys }),
+      shownTreeBot({ pick: { bot: "gone" }, frontBot: "botA", botKeys }),
     ).toBeNull();
   });
 });

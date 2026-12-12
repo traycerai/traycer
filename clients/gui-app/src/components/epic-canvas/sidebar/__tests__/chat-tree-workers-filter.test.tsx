@@ -248,10 +248,10 @@ afterEach(() => {
   });
 });
 
-/** The person picks All bots while `anchor` is the bot in front. */
-function pickAll(anchor: string): void {
+/** The person picks All bots. */
+function pickAll(): void {
   act(() => {
-    useChatTreeViewStore.getState().pickBot(TAB_ID, { bot: null, anchor });
+    useChatTreeViewStore.getState().pickBot(TAB_ID, null);
   });
 }
 
@@ -371,45 +371,59 @@ describe("the bot picker", () => {
   });
 });
 
-describe("the filter follows the bot in front", () => {
-  it("shows the bot whose chat is in front, a deep worker included, and moves with the front", () => {
+describe("the filter follows the bot in front until the person picks", () => {
+  it("shows the bot whose chat is in front, a deep worker included, and moves with the front while never picked", () => {
     mount(CHATS, {});
     bringToFront("a2x");
     expect(mountedChatIds()).toEqual(["a1", "a2", "a2x", "a3"]);
     bringToFront("b1");
     expect(mountedChatIds()).toEqual(["b1"]);
+    bringToFront("a1");
+    expect(mountedChatIds()).toEqual(["a1", "a2", "a2x", "a3"]);
   });
 
-  it("holds a hand pick while the same bot stays in front, and gives way to another bot", () => {
+  it("keeps an All bots pick across front changes", () => {
     mount(CHATS, {});
     bringToFront("a1");
-    pickAll("botA");
+    pickAll();
     expect(mountedChatIds()).toContain("botB");
     bringToFront("a2");
     expect(mountedChatIds()).toContain("botB");
     bringToFront("b1");
-    expect(mountedChatIds()).toEqual(["b1"]);
+    expect(mountedChatIds()).toContain("botA");
+    expect(mountedChatIds()).toContain("botB");
   });
 
-  it("holds a pick made on A again when A comes back to the front, which is accepted", () => {
+  it("keeps a bot pick across front changes", async () => {
     mount(CHATS, {});
     bringToFront("a1");
-    pickAll("botA");
+    await pickBotNumber(2);
+    expect(mountedChatIds()).toEqual(["b1"]);
+    bringToFront("a2");
+    expect(mountedChatIds()).toEqual(["b1"]);
     bringToFront("b1");
     expect(mountedChatIds()).toEqual(["b1"]);
-    bringToFront("a1");
-    expect(mountedChatIds()).toContain("botB");
   });
 
   it("shows every bot when the picked bot is no longer in the task", () => {
     mount(CHATS, {});
     act(() => {
-      useChatTreeViewStore
-        .getState()
-        .pickBot(TAB_ID, { bot: "gone", anchor: null });
+      useChatTreeViewStore.getState().pickBot(TAB_ID, "gone");
     });
     expect(mountedChatIds()).toContain("botA");
     expect(mountedChatIds()).toContain("botB");
+  });
+
+  it("shows every bot when the picked bot is removed from the task", async () => {
+    mount(CHATS, {});
+    await pickBotNumber(2);
+    expect(mountedChatIds()).toEqual(["b1"]);
+
+    removeChats(opened(), ["botB", "b1"]);
+
+    await waitFor(() => {
+      expect(mountedChatIds()).toContain("botA");
+    });
   });
 
   it("shows the whole tree of a task with one bot, whatever is in front", () => {
@@ -465,26 +479,10 @@ describe("the Working switch", () => {
   });
 });
 
-describe("a reveal widens the filter", () => {
-  it("switches Working off for a chat that does not work", async () => {
+describe("a reveal in the Workers tree shows every worker", () => {
+  it("picks All bots and switches Working off, with the panel open", async () => {
     mount(CHATS, {});
     setWorking(["a1"]);
-    await userEvent.click(screen.getByTestId("chat-tree-working"));
-    expect(mountedChatIds()).not.toContain("b1");
-
-    act(() => {
-      revealChatInTaskPanel(opened(), TAB_ID, "b1");
-    });
-
-    await waitFor(() => {
-      expect(mountedChatIds()).toContain("b1");
-    });
-    expect(chatTreeViewOf(TAB_ID).working).toBe(false);
-  });
-
-  it("shows every bot for a working chat of another bot, and keeps Working on", async () => {
-    mount(CHATS, {});
-    setWorking(["a1", "b1"]);
     bringToFront("a1");
     await userEvent.click(screen.getByTestId("chat-tree-working"));
     expect(mountedChatIds()).not.toContain("b1");
@@ -496,13 +494,14 @@ describe("a reveal widens the filter", () => {
     await waitFor(() => {
       expect(mountedChatIds()).toContain("b1");
     });
-    expect(chatTreeViewOf(TAB_ID).working).toBe(true);
-    expect(chatTreeViewOf(TAB_ID).pick?.bot).toBeNull();
+    expect(chatTreeViewOf(TAB_ID)).toEqual({
+      pick: { bot: null },
+      working: false,
+    });
   });
 
-  it("is drawn under All bots when the panel was closed while the front moved", () => {
+  it("does the same with the panel closed at the reveal call and opened after", async () => {
     mount(CHATS, {});
-    bringToFront("b1");
     bringToFront("a1");
     expect(mountedChatIds()).toEqual(["a1", "a2", "a2x", "a3"]);
     cleanup();
@@ -519,7 +518,41 @@ describe("a reveal widens the filter", () => {
     );
   });
 
-  it("leaves a manual pick and Working as they were for an artifact", async () => {
+  it("does so even when the pick already showed the chat", async () => {
+    mount(CHATS, {});
+    await pickBotNumber(1);
+
+    act(() => {
+      revealChatInTaskPanel(opened(), TAB_ID, "a3");
+    });
+
+    await waitFor(() => {
+      expect(mountedChatIds()).toContain("botB");
+    });
+    expect(chatTreeViewOf(TAB_ID).pick).toEqual({ bot: null });
+  });
+
+  it("ends on All bots with the local row drawn when a teammate's bot with a worker of the same id is picked", async () => {
+    setCloudChats([
+      cloudRow("cbot", null, "bot"),
+      cloudRow("a2", "cbot", "agent"),
+    ]);
+    mount(CHATS, {});
+    await pickBotNumber(3);
+    expect(mountedChatIds()).toEqual(["a2"]);
+    expect(screen.queryByTestId("epic-sidebar-item-a2")).toBeNull();
+
+    act(() => {
+      revealChatInTaskPanel(opened(), TAB_ID, "a2");
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("epic-sidebar-item-a2")).not.toBeNull();
+    });
+    expect(chatTreeViewOf(TAB_ID).pick).toEqual({ bot: null });
+  });
+
+  it("leaves the pick and Working as they were for an artifact", async () => {
     mount(CHATS, {});
     seedArtifact(opened(), "spec-1");
     setWorking(["a1"]);
@@ -532,8 +565,23 @@ describe("a reveal widens the filter", () => {
 
     const view = chatTreeViewOf(TAB_ID);
     expect(view.working).toBe(true);
-    expect(view.pick?.bot).toBe("botA");
+    expect(view.pick).toEqual({ bot: "botA" });
     expect(mountedChatIds()).toEqual(["a1"]);
+  });
+
+  it("leaves the pick and Working as they were for a reveal of a bot, which the Bots list serves", async () => {
+    mount(CHATS, {});
+    setWorking(["a1"]);
+    await pickBotNumber(1);
+    await userEvent.click(screen.getByTestId("chat-tree-working"));
+
+    act(() => {
+      revealChatInTaskPanel(opened(), TAB_ID, "botB");
+    });
+
+    const view = chatTreeViewOf(TAB_ID);
+    expect(view.working).toBe(true);
+    expect(view.pick).toEqual({ bot: "botA" });
   });
 });
 
@@ -553,15 +601,13 @@ describe("where the filter bar shows", () => {
 
   it("leaves the shared pick and Working untouched when a surface with its own search is mounted", () => {
     act(() => {
-      useChatTreeViewStore
-        .getState()
-        .pickBot(TAB_ID, { bot: "botA", anchor: "botB" });
+      useChatTreeViewStore.getState().pickBot(TAB_ID, "botA");
       useChatTreeViewStore.getState().setWorking(TAB_ID, true);
     });
     mountWith(CHATS, {}, surfaceOf(""));
     bringToFront("b1");
     expect(chatTreeViewOf(TAB_ID)).toEqual({
-      pick: { bot: "botA", anchor: "botB" },
+      pick: { bot: "botA" },
       working: true,
     });
     expect(mountedChatIds()).toContain("botA");
@@ -963,115 +1009,13 @@ describe("a search with Working on in a task of cloud bots only", () => {
   });
 });
 
-/** The reveal request of the tab has been served: the panel cleared it. */
-function revealServed(): boolean {
-  return (
-    useSidebarNodeRevealStore.getState().requestsByViewTabId[TAB_ID] ===
-    undefined
-  );
-}
-
-describe("a reveal the Workers filter would hide", () => {
+describe("moving between published workers of one cloud bot", () => {
   const CLOUD_TASK = "task-1";
   const WITH_CLOUD_BOT: SeedChat[] = [
     { id: "botA", parentId: null, updatedAt: 900_000 },
     { id: "a1", parentId: "botA", updatedAt: 800_000 },
     { id: "a2", parentId: "botA", updatedAt: 700_000 },
   ];
-
-  function mountWithCloudBot(): void {
-    setCloudChats([
-      cloudRow("cbot", null, "bot"),
-      cloudRow("cw", "cbot", "agent"),
-    ]);
-    mount(WITH_CLOUD_BOT, {});
-  }
-
-  it.each(["a1", "a2"])(
-    "draws and serves %s of another bot with a cloud bot picked, and leaves All bots picked",
-    async (chatId) => {
-      mountWithCloudBot();
-      bringToFront("a1");
-      await pickBotNumber(2);
-      expect(mountedChatIds()).not.toContain("a1");
-
-      act(() => {
-        revealChatInTaskPanel(opened(), TAB_ID, chatId);
-      });
-
-      await waitFor(() => {
-        expect(mountedChatIds()).toContain(chatId);
-      });
-      await waitFor(() => {
-        expect(revealServed()).toBe(true);
-      });
-      expect(chatTreeViewOf(TAB_ID).pick?.bot).toBeNull();
-    },
-  );
-
-  it("does the same when the panel is closed at the reveal call and opened after", async () => {
-    mountWithCloudBot();
-    bringToFront("a1");
-    await pickBotNumber(2);
-    cleanup();
-
-    act(() => {
-      revealChatInTaskPanel(opened(), TAB_ID, "a2");
-    });
-    renderPanel(opened(), {}, null);
-
-    await waitFor(() => {
-      expect(mountedChatIds()).toContain("a2");
-    });
-    await waitFor(() => {
-      expect(revealServed()).toBe(true);
-    });
-    expect(chatTreeViewOf(TAB_ID).pick?.bot).toBeNull();
-  });
-
-  it("serves the request for a running local worker with Ownership on Others, a cloud worker in front and Working on", async () => {
-    setCloudChats([
-      cloudRow("tbot", null, "bot"),
-      cloudRow("tw1", "tbot", "agent"),
-    ]);
-    mount(CHATS, {});
-    openPublished("tw1", "user-1", CLOUD_TASK);
-    act(() => {
-      useLeftPanelStore
-        .getState()
-        .setChatOwnership(EPIC_ID, CHAT_OWNERSHIP.Others);
-    });
-    setWorking(["b1"]);
-    await userEvent.click(screen.getByTestId("chat-tree-working"));
-
-    act(() => {
-      revealChatInTaskPanel(opened(), TAB_ID, "b1");
-    });
-    await waitFor(() => {
-      expect(revealServed()).toBe(true);
-    });
-  });
-
-  it("serves the row, and ends Working, when the work ends between the reveal and the panel opening", async () => {
-    mount(CHATS, {});
-    setWorking(["b1"]);
-    await userEvent.click(screen.getByTestId("chat-tree-working"));
-    cleanup();
-
-    act(() => {
-      revealChatInTaskPanel(opened(), TAB_ID, "b1");
-    });
-    setWorking([]);
-    renderPanel(opened(), {}, null);
-
-    await waitFor(() => {
-      expect(mountedChatIds()).toContain("b1");
-    });
-    await waitFor(() => {
-      expect(revealServed()).toBe(true);
-    });
-    expect(chatTreeViewOf(TAB_ID).working).toBe(false);
-  });
 
   it("keeps All bots picked while moving between two published workers of one cloud bot", async () => {
     setCloudChats([
@@ -1088,36 +1032,5 @@ describe("a reveal the Workers filter would hide", () => {
 
     expect(mountedChatIds()).toContain("botA");
     expect(chatTreeViewOf(TAB_ID).pick?.bot).toBeNull();
-  });
-
-  it("leaves a pick that already shows the revealed worker alone, even with a cloud chat in front", async () => {
-    setCloudChats([cloudRow("cstray", "gone-parent", "agent")]);
-    mount(CHATS, {});
-    openPublished("cstray", "user-1", CLOUD_TASK);
-    await pickBotNumber(1);
-
-    act(() => {
-      revealChatInTaskPanel(opened(), TAB_ID, "a1");
-    });
-
-    await waitFor(() => {
-      expect(revealServed()).toBe(true);
-    });
-    expect(chatTreeViewOf(TAB_ID).pick?.bot).toBe("botA");
-    expect(mountedChatIds()).toEqual(["a1", "a2", "a2x", "a3"]);
-  });
-
-  it("leaves a pick alone for a worker it already shows with nothing in front", async () => {
-    mount(CHATS, {});
-    await pickBotNumber(1);
-
-    act(() => {
-      revealChatInTaskPanel(opened(), TAB_ID, "a3");
-    });
-
-    await waitFor(() => {
-      expect(revealServed()).toBe(true);
-    });
-    expect(chatTreeViewOf(TAB_ID).pick?.bot).toBe("botA");
   });
 });

@@ -3,7 +3,7 @@ import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
 
 const TAB = "tab-1";
 const store = () => useChatTreeViewStore.getState();
-function chatTreeViewOf(tabId: string) {
+function view(tabId: string) {
   return store().viewByTabId[tabId] ?? { pick: null, working: false };
 }
 
@@ -12,43 +12,40 @@ beforeEach(() => {
 });
 
 describe("the Workers tree's view", () => {
-  it("starts with no pick and Working off", () => {
-    expect(chatTreeViewOf(TAB)).toEqual({ pick: null, working: false });
+  it("starts following: no pick, Working off", () => {
+    expect(view(TAB)).toEqual({ pick: null, working: false });
   });
 
-  it("keeps a pick with the bot that was in front when it was made", () => {
-    store().pickBot(TAB, { bot: "bot-b", anchor: "bot-a" });
-    expect(chatTreeViewOf(TAB).pick).toEqual({ bot: "bot-b", anchor: "bot-a" });
+  it("keeps the bot the person picked", () => {
+    store().pickBot(TAB, "bot-b");
+    expect(view(TAB).pick).toEqual({ bot: "bot-b" });
   });
 
-  it("keeps All bots as a pick, with its anchor", () => {
-    store().pickBot(TAB, { bot: null, anchor: null });
-    expect(chatTreeViewOf(TAB).pick).toEqual({ bot: null, anchor: null });
+  it("keeps All bots as a pick, which is not following", () => {
+    store().pickBot(TAB, null);
+    expect(view(TAB).pick).toEqual({ bot: null });
   });
 
   it("replaces the pick as a whole", () => {
-    store().pickBot(TAB, { bot: "bot-a", anchor: null });
-    store().pickBot(TAB, { bot: "bot-b", anchor: "bot-b" });
-    expect(chatTreeViewOf(TAB).pick).toEqual({ bot: "bot-b", anchor: "bot-b" });
+    store().pickBot(TAB, "bot-a");
+    store().pickBot(TAB, "bot-b");
+    expect(view(TAB).pick).toEqual({ bot: "bot-b" });
   });
 
   it("switches Working, and a pick leaves it as it was", () => {
     store().setWorking(TAB, true);
-    store().pickBot(TAB, { bot: "bot-a", anchor: null });
-    expect(chatTreeViewOf(TAB).working).toBe(true);
+    store().pickBot(TAB, "bot-a");
+    expect(view(TAB).working).toBe(true);
     store().setWorking(TAB, false);
-    expect(chatTreeViewOf(TAB).working).toBe(false);
-    expect(chatTreeViewOf(TAB).pick?.bot).toBe("bot-a");
+    expect(view(TAB).working).toBe(false);
+    expect(view(TAB).pick).toEqual({ bot: "bot-a" });
   });
 
   it("keeps each tab's view apart", () => {
-    store().pickBot(TAB, { bot: "bot-a", anchor: null });
+    store().pickBot(TAB, "bot-a");
     store().setWorking("tab-2", true);
-    expect(chatTreeViewOf(TAB)).toEqual({
-      pick: { bot: "bot-a", anchor: null },
-      working: false,
-    });
-    expect(chatTreeViewOf("tab-2")).toEqual({ pick: null, working: true });
+    expect(view(TAB)).toEqual({ pick: { bot: "bot-a" }, working: false });
+    expect(view("tab-2")).toEqual({ pick: null, working: true });
   });
 
   it("keeps the same state object when Working does not change", () => {
