@@ -6,7 +6,16 @@
 // (`dco-signoff`, at `commit-msg`) are outside this workflow and test.
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, readdirSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -40,6 +49,11 @@ const SYSTEM = new Set(["system", "unsupported"]);
 const RUNNER_PROGRAM = new Set([...SYSTEM, "script", "unsupported_script"]);
 const runsRunnerProgram = (hook) =>
   hook.local && RUNNER_PROGRAM.has(hook.language);
+
+// Local hooks that run no program from the runner when no merge is in
+// progress, so the static job need not skip them. An entry is admitted only
+// with an executable proof beside it, in the "runs no program" test below.
+const RUNS_NO_PROGRAM_OUTSIDE_A_MERGE = new Set(["merge-checks"]);
 
 const jobs = Object.entries(workflow.jobs).map(([id, job]) => ({
   id,
@@ -510,10 +524,96 @@ jobs:
 
   it("skips every local hook that runs a program from the runner", () => {
     const run = preCommitHooks.filter(
-      (hook) => runsRunnerProgram(hook) && !skipped.has(hook.id),
+      (hook) =>
+        runsRunnerProgram(hook) &&
+        !skipped.has(hook.id) &&
+        !RUNS_NO_PROGRAM_OUTSIDE_A_MERGE.has(hook.id),
     );
     expect(run.map((hook) => hook.id)).toEqual([]);
   });
+
+  // The static job runs the hook's exact command under CI with an empty
+  // environment, with or without a merge in progress. Before its CI guard the
+  // script calls no program (shell builtins only; the test starts /bin/bash
+  // itself), so every program on PATH is a stub that records its name and
+  // fails, and none may be called.
+  const STUBBED_PROGRAMS = [
+    "bun",
+    "bunx",
+    "node",
+    "nx",
+    "git",
+    "dirname",
+    "mktemp",
+    "awk",
+    "sed",
+    "xargs",
+    "tr",
+    "grep",
+    "wc",
+    "tee",
+    "sort",
+    "cat",
+    "env",
+  ];
+  describe
+    .skipIf(process.platform === "win32")
+    .each([...RUNS_NO_PROGRAM_OUTSIDE_A_MERGE])(
+    "%s runs no program from the runner",
+    (id) => {
+      const hook = hooks.find((candidate) => candidate.id === id);
+      const [script, ...args] = commandOf(hook).split(" ");
+      it.each([
+        { merge: false, label: "no merge in progress" },
+        { merge: true, label: "a merge in progress" },
+      ])("under CI with $label", ({ merge }) => {
+        const dir = mkdtempSync(join(tmpdir(), "no-program-"));
+        try {
+          const repo = join(dir, "repo");
+          const bin = join(dir, "bin");
+          const calls = join(dir, "calls");
+          mkdirSync(repo);
+          mkdirSync(bin);
+          writeFileSync(calls, "");
+          const init = spawnSync("git", ["init", "--quiet", repo], {
+            encoding: "utf8",
+          });
+          expect(init.status, init.stderr).toBe(0);
+          if (merge) {
+            writeFileSync(
+              join(repo, ".git", "MERGE_HEAD"),
+              `${"0".repeat(40)}\n`,
+            );
+          }
+          for (const program of STUBBED_PROGRAMS) {
+            const path = join(bin, program);
+            writeFileSync(
+              path,
+              `#!/bin/bash\necho ${program} >> "${calls}"\nexit 97\n`,
+            );
+            chmodSync(path, 0o755);
+          }
+          const execution = spawnSync(
+            "/bin/bash",
+            [join(REPO_ROOT, script), ...args],
+            {
+              cwd: repo,
+              env: { PATH: bin, CI: "true", GITHUB_ACTIONS: "true" },
+              encoding: "utf8",
+              timeout: 10_000,
+            },
+          );
+          expect(execution.error).toBeUndefined();
+          expect(execution.status).toBe(0);
+          expect(execution.stdout).toBe("");
+          expect(execution.stderr).toBe("");
+          expect(readFileSync(calls, "utf8")).toBe("");
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      });
+    },
+  );
 
   // CI splits the hook into lanes: the matrix runs the script once per lane,
   // and the format check its `all` lane runs is its own job.

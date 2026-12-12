@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Local pre-commit lint: lint only the files this branch changed.
 //
-//   node scripts/lint-changed-files.mjs <base-ref>
+//   node scripts/lint-changed-files.mjs <base-ref> [--exact-base <head-ref>]
+//
+// The merge hook supplies its exact comparison range. Ordinary commits use
+// the fork point and the working tree (pre-commit stashes unstaged edits).
 //
 // CI lints whole projects (`nx affected --target=lint`); this runner is the
 // LOCAL half only. Whole-project lint of gui-app starts tsgolint, which
@@ -120,18 +123,22 @@ function git(root, args) {
 
 function run(command, args, cwd) {
   console.log(`$ ${[command, ...args].join(" ")}`);
-  const result = spawnSync(command, args, { cwd, stdio: "inherit" });
+  const result = spawnSync(command, args, {
+    cwd,
+    stdio: "inherit",
+  });
   if (result.error !== undefined) {
     console.error(`lint: cannot run ${command}: ${result.error.message}`);
   }
   return result.status === 0;
 }
 
-function main(baseRef) {
+function main(baseRef, comparisonHead) {
   const root = git(process.cwd(), ["rev-parse", "--show-toplevel"]).trim();
-  const mergeBase = git(root, ["merge-base", baseRef, "HEAD"]).trim();
-  // Against the working tree: during a commit pre-commit has stashed the
-  // unstaged edits, so this is exactly the branch plus the staged change.
+  const mergeBase =
+    comparisonHead !== undefined
+      ? baseRef
+      : git(root, ["merge-base", baseRef, "HEAD"]).trim();
   // Deletions stay in: a deleted lint config changes results for files that
   // did not change, so it must still select whole-project lint. Renames are
   // split into delete + add for the same reason. planLint drops a deleted
@@ -146,6 +153,7 @@ function main(baseRef) {
     "--diff-filter=ACMDT",
     "-z",
     mergeBase,
+    ...(comparisonHead === undefined ? [] : [comparisonHead]),
   ])
     .split("\0")
     .filter((field) => field !== "");
@@ -195,6 +203,7 @@ function main(baseRef) {
         "affected",
         "--target=lint",
         `--base=${baseRef}`,
+        ...(comparisonHead === undefined ? [] : [`--head=${comparisonHead}`]),
         "--parallel=3",
         "--tui=false",
       ],
@@ -222,9 +231,17 @@ function main(baseRef) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const baseRef = process.argv[2];
-  if (baseRef === undefined) {
-    console.error("usage: lint-changed-files.mjs <base-ref>");
+  const [, , , flag, comparisonHead, extra] = process.argv;
+  if (
+    baseRef === undefined ||
+    (flag !== undefined &&
+      (flag !== "--exact-base" || comparisonHead === undefined)) ||
+    extra !== undefined
+  ) {
+    console.error(
+      "usage: lint-changed-files.mjs <base-ref> [--exact-base <head-ref>]",
+    );
     process.exit(2);
   }
-  process.exit(main(baseRef) ? 0 : 1);
+  process.exit(main(baseRef, comparisonHead) ? 0 : 1);
 }
