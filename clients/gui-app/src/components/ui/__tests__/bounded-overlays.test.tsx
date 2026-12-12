@@ -484,7 +484,9 @@ describe("overlay cap and scroll classes", () => {
       "environment.secrets.list": { major: 1, minor: 1 },
     });
     const harness = mountTeamPage(personalPoolSource(), mcpHandlers());
-    render(<McpServerDialog server={null} onClose={() => undefined} />, {
+    render(
+      <McpServerDialog server={null} fence={null} onClose={() => undefined} />,
+      {
       wrapper: harness.Wrapper,
     });
     const dialog = await screen.findByRole("dialog");

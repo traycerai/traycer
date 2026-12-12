@@ -40,6 +40,7 @@ const openConnectorAuthorization = vi.hoisted(() => vi.fn());
 const connectorHandOver = vi.hoisted(() =>
   vi.fn((_environmentId: string) => Promise.resolve()),
 );
+const connectorViewer = vi.hoisted(() => ({ id: "user-me" }));
 
 // The tool-read spinner is decorative (`aria-hidden`), so it gets a test id here.
 vi.mock("@/components/ui/agent-spinning-dots", async (importOriginal) => ({
@@ -65,7 +66,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/hooks/chats/use-cloud-chat-queries")
   >()),
-  useCloudChatViewerId: () => "user-me",
+  useCloudChatViewerId: () => connectorViewer.id,
 }));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) =>
@@ -356,6 +357,7 @@ async function openRemoveForGithub(): Promise<void> {
 }
 
 export {
+  connectorViewer,
   openConnectorAuthorization,
   connectorHandOver,
   redialRemoteSessionsFor,

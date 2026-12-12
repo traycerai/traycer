@@ -141,6 +141,7 @@ function answerEnvironmentGetRead(
     ["/items", { items: [] }],
     ["/revision", { revision: 0 }],
     ["/mcp-servers", { servers: [] }],
+    ["/connector-services", { connectors: [] }],
     ["/secrets/harness-connections", { connections: [] }],
     ["/secrets", { secrets: [], removed: [] }],
   ] as const;

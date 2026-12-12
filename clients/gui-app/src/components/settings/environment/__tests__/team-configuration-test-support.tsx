@@ -5,7 +5,7 @@ import {
   onlineManager,
 } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRuntime } from "@traycer-clients/shared/host-client/host-runtime";
@@ -26,6 +26,9 @@ import {
   type ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { authRecordRegistry } from "@traycer/protocol/auth/registry";
+import { loadRecord } from "@traycer/protocol/framework";
+import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation";
 import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
 import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
@@ -1294,6 +1297,20 @@ async function startVerifiedTeamAuth(harness: TeamAuthRuntime): Promise<void> {
   await harness.auth.start();
 }
 
+async function validateLegacyTestToken(): Promise<AuthIdentityValidationResult> {
+  const response = await teamNegotiatedUserResponse();
+  const payload: unknown = await response.json();
+  return {
+    kind: "valid",
+    user: loadRecord(
+      authRecordRegistry,
+      "authenticated-user-response",
+      payload,
+      { major: 2, minor: 0 },
+    ),
+  };
+}
+
 export async function createVerifiedTeamAuthService(
   queryClient: QueryClient,
   intentsFetch: typeof fetch | null,
@@ -1640,7 +1657,9 @@ function buildLegacyTeamPage(
       environments: () => currentRows,
       onRequest: cloudHandlers.onRequest,
     }),
-    runnerHostOverrides: {},
+    runnerHostOverrides: {
+      validateAuthTokenIdentity: validateLegacyTestToken,
+    },
   });
   const baseEnvironmentCloud = auth.environmentCloud.bind(auth);
   auth.environmentCloud = () =>
@@ -1692,7 +1711,28 @@ function buildLegacyTeamPage(
   };
   teamHostBoundary.binding = authBinding;
   viewingHostBoundary.client = spine.createRequester(mockRemoteHostEntry);
-  useAuthStore.setState({ status: "signed-in" });
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: {
+      userId: "team-test-user",
+      username: "team-test-user",
+    },
+  });
+  const authReady = auth.ingestProjectedSessionSnapshot({
+    status: "signed-in",
+    token: "team-test-app-session",
+    profile: {
+      userId: "team-test-user",
+      userName: "Team Test User",
+      email: "team-test@example.invalid",
+      avatarUrl: null,
+    },
+    contextMetadata: {
+      userId: "team-test-user",
+      username: "team-test-user",
+    },
+    signedOutCause: null,
+  });
   publishAccountTeams(currentRows);
   activeTeamPageRuntimes.push({ runtime, directory, auth });
   return {
@@ -1710,15 +1750,28 @@ function buildLegacyTeamPage(
         .filter((call) => call.method === method)
         .map((call) => call.params),
     ],
-    Wrapper: (props) => (
-      <QueryClientProvider client={queryClient}>
-        <HostRuntimeContext.Provider value={authBinding}>
-          <ConfigurationSourceContext.Provider value={source}>
-            {props.children}
-          </ConfigurationSourceContext.Provider>
-        </HostRuntimeContext.Provider>
-      </QueryClientProvider>
-    ),
+    Wrapper: (props) => {
+      const [ready, setReady] = useState(false);
+      useEffect(() => {
+        let mounted = true;
+        void authReady.then(() => {
+          if (mounted) setReady(true);
+        });
+        return () => {
+          mounted = false;
+        };
+      }, [authReady]);
+      if (!ready) return null;
+      return (
+        <QueryClientProvider client={queryClient}>
+          <HostRuntimeContext.Provider value={authBinding}>
+            <ConfigurationSourceContext.Provider value={source}>
+              {props.children}
+            </ConfigurationSourceContext.Provider>
+          </HostRuntimeContext.Provider>
+        </QueryClientProvider>
+      );
+    },
   };
 }
 

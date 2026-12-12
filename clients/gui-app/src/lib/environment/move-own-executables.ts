@@ -137,6 +137,7 @@ async function putMcpServer(
       credential: { kind: "none" },
     },
     null,
+    null,
   );
   if (answer.outcome === "saved") return;
   if (answer.outcome === "refused" && answer.reason === "name_taken") return;

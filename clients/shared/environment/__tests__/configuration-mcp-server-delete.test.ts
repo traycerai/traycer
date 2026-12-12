@@ -45,10 +45,14 @@ describe("an MCP server row's DELETE", () => {
   it("carries an empty JSON object when the server is deleted", async () => {
     const fetchMock = stubAuthn();
 
-    await deleteConfigurationMcpServer(createEnvironmentCloud("bearer"), {
-      environmentId: ENVIRONMENT_ID,
-      serverId: MCP_SERVER_BODY.server.id,
-    });
+    await deleteConfigurationMcpServer(
+      createEnvironmentCloud("bearer"),
+      {
+        environmentId: ENVIRONMENT_ID,
+        serverId: MCP_SERVER_BODY.server.id,
+      },
+      null,
+    );
 
     expectServerRowDelete(fetchMock);
   });
@@ -72,6 +76,7 @@ describe("an MCP server row's DELETE", () => {
         credential: { kind: "none" },
       },
       null,
+      null,
     );
 
     expect(result).toEqual({
@@ -80,5 +85,34 @@ describe("an MCP server row's DELETE", () => {
       serverId: null,
     });
     expectServerRowDelete(fetchMock);
+  });
+
+  it("sends the rendered catalogue snapshot and does not walk items", async () => {
+    const fetchMock = stubAuthn();
+    const actionSnapshot = {
+      tools: {
+        serverId: MCP_SERVER_BODY.server.id,
+        updatedAt: "2026-12-12T00:00:00.000Z",
+      },
+      install: null,
+    };
+
+    await deleteConfigurationMcpServer(
+      createEnvironmentCloud("bearer"),
+      {
+        environmentId: ENVIRONMENT_ID,
+        serverId: MCP_SERVER_BODY.server.id,
+      },
+      { catalogueId: "github", actionSnapshot },
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.lastCall ?? [];
+    expect(url).toBe(SERVER_URL);
+    expect(init?.method).toBe("DELETE");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      catalogueId: "github",
+      actionSnapshot,
+    });
   });
 });
