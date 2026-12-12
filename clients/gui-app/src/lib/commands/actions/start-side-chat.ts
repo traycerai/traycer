@@ -121,11 +121,23 @@ export interface SideChatThread {
   readonly open: (chatId: string) => void;
 }
 
+/** A side chat that was asked for. */
+export interface StartedSideChat {
+  readonly cancel: CancelFn;
+  /**
+   * Whether the host made the chat: `true` once it accepts the create, `false`
+   * when it refuses or fails it (after the fork's one retry without history)
+   * or the side chat is cancelled first. The composer keeps the question until
+   * this says `true`, so a create that fails leaves it in place.
+   */
+  readonly created: Promise<boolean>;
+}
+
 /**
  * Starts the side chat, or answers `null` when its message could not be
  * saved: nothing is created then, and the composer keeps its draft.
  */
-export function startSideChat(args: StartSideChatArgs): CancelFn | null {
+export function startSideChat(args: StartSideChatArgs): StartedSideChat | null {
   const chatId = uuidv4();
   const messageId = uuidv4();
   const clientActionId = uuidv4();
@@ -200,6 +212,10 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
 
   let cancelled = false;
   let projectionCancel: CancelFn | null = null;
+  let settleCreated: (made: boolean) => void = () => undefined;
+  const created = new Promise<boolean>((resolve) => {
+    settleCreated = resolve;
+  });
 
   const attempt = (
     forkSource: CreateChatMutationInput["forkSource"] | null,
@@ -250,8 +266,10 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
                   "Couldn't start the side conversation.",
                 );
             }
+            settleCreated(false);
             return;
           }
+          settleCreated(true);
           if (thread === null) {
             Analytics.getInstance().track(AnalyticsEvent.ChatForked, {
               source: "direct_ui",
@@ -302,6 +320,7 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
                 "Couldn't start the side conversation.",
               );
           }
+          settleCreated(false);
         },
       },
     );
@@ -317,9 +336,10 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
       : null,
   );
 
-  return () => {
+  const cancel = (): void => {
     if (cancelled) return;
     cancelled = true;
+    settleCreated(false);
     if (projectionCancel !== null) {
       projectionCancel();
       projectionCancel = null;
@@ -341,6 +361,7 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
         );
     }
   };
+  return { cancel, created };
 }
 
 function openIntentForPlacement(

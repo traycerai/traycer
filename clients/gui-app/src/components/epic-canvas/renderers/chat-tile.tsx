@@ -249,6 +249,7 @@ import {
   startFreshThread,
 } from "@/lib/bots-in-tasks/start-thread";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
+import { recordDesktopDraftDeliveries } from "@/lib/persist/landing-sends-port";
 import type { CancelFn } from "@/lib/commands/actions/new-chat";
 import { visibleWorktreeIntent } from "@/lib/worktree/fork-workspace-seed";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -5396,7 +5397,7 @@ function useChatTileSessionViewModel(
     };
   }, []);
   const startSideChatFromComposer = useCallback(
-    (input: ChatComposerSideChatInput): boolean => {
+    (input: ChatComposerSideChatInput): boolean | Promise<boolean> => {
       if (profile === null) return false;
       const side = sideConversationOf(currentEpicId, node.id, activeHostId);
       if (side.kind === "refused") {
@@ -5404,9 +5405,12 @@ function useChatTileSessionViewModel(
         return false;
       }
       // A bare `/btw` asks nothing: it opens a fresh thread as the bot's "+"
-      // does, and a queued message being edited stays queued.
+      // does, its own text is done with as any handled command's is (a
+      // desktop draft's delivery is retired), and a queued message being
+      // edited stays queued.
       if (side.kind === "thread" && !contentIsSubmittable(input.content)) {
         startFreshThread(currentEpicId, side.botChatId);
+        recordDesktopDraftDeliveries(input.draftDeliveries);
         if (activeEditingQueueItemId !== null) {
           dispatchUi({ type: "endQueueEdit" });
         }
@@ -5419,7 +5423,7 @@ function useChatTileSessionViewModel(
         ownerKind: "chat",
         ownerId: node.id,
       };
-      const cancel = startSideChat({
+      const started = startSideChat({
         epicId: currentEpicId,
         tabId: viewTabId,
         hostId: activeHostId,
@@ -5480,17 +5484,18 @@ function useChatTileSessionViewModel(
           );
         },
       });
-      if (cancel === null) {
+      if (started === null) {
         toast.error("Couldn't start the side conversation. Try again.");
         return false;
       }
-      sideChatCancelsRef.current.add(cancel);
-      // The composer clears its accepted draft immediately. End that edit
-      // now too, so a delayed create cannot clear a subsequent queue edit.
+      sideChatCancelsRef.current.add(started.cancel);
+      // End a queue edit now, so a delayed create cannot clear a later one; a
+      // create that fails leaves the queued message itself in place.
       if (activeEditingQueueItemId !== null) {
         dispatchUi({ type: "endQueueEdit" });
       }
-      return true;
+      // The composer keeps the question until the side chat is made.
+      return started.created;
     },
     [
       activeHostId,

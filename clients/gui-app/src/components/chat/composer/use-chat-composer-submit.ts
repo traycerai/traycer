@@ -186,10 +186,14 @@ interface UseChatComposerSubmitArgs {
    * Handles a prompt that leads with `/btw` / `/side`
    * (`lib/chats/side-chat-command.ts`): fork the chat and ask the remainder
    * there, instead of sending it here. Returning `false` keeps the composer
-   * text, exactly like a refused `onSubmitMessage`. `null` where there is no
-   * chat to fork; the prompt then goes through the ordinary send untouched.
+   * text, exactly like a refused `onSubmitMessage`; a promise keeps it until
+   * the side chat is made and clears it only then, so a create that fails
+   * leaves the question in place. `null` where there is no chat to fork; the
+   * prompt then goes through the ordinary send untouched.
    */
-  readonly onSideChat: ((input: ChatComposerSideChatInput) => boolean) | null;
+  readonly onSideChat:
+    | ((input: ChatComposerSideChatInput) => boolean | Promise<boolean>)
+    | null;
   /**
    * The host this composer submits to - its tab's host, which is also the host
    * its draft mirror uploaded blobs to. That equivalence is what makes
@@ -459,15 +463,36 @@ export function useChatComposerSubmit(
     },
     [draftAddress, editorRef, pickerStore, taskId],
   );
+  // A side chat whose create is still out: its question stays in the box
+  // until the host answers, and a second submit of it would ask twice.
+  const sideChatPending = useRef(false);
   const submitSideChat = useCallback(
     (
-      submit: (input: ChatComposerSideChatInput) => boolean,
+      submit: (input: ChatComposerSideChatInput) => boolean | Promise<boolean>,
       input: ChatComposerSideChatInput,
     ): void => {
-      if (submit(input) && input.draftDeliveries === undefined)
+      if (sideChatPending.current) return;
+      const accepted = submit(input);
+      // A desktop draft is held by its delivery, which retires it once the
+      // side chat is made and returns it when the create fails.
+      if (accepted === false || input.draftDeliveries !== undefined) return;
+      if (accepted === true) {
         clearAcceptedDraft(false);
+        return;
+      }
+      // Cleared only while the draft is still the question that was asked: an
+      // edit made while the create was out is newer, and stays.
+      const askedRevision = readComposerDraftSnapshot(draftAddress).revision;
+      sideChatPending.current = true;
+      void accepted.then((created) => {
+        sideChatPending.current = false;
+        if (!created) return;
+        if (readComposerDraftSnapshot(draftAddress).revision !== askedRevision)
+          return;
+        clearAcceptedDraft(false);
+      });
     },
-    [clearAcceptedDraft],
+    [clearAcceptedDraft, draftAddress],
   );
 
   const finalizeSend = useCallback(
