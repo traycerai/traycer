@@ -37,6 +37,15 @@ import type {
   MediaDataChannel,
   MediaPeerHandlers,
 } from "@/lib/browser-view/tiles/webrtc-media-registry";
+import {
+  browserScreencastV26,
+  type BrowserScreencastServerFrame,
+} from "@traycer/protocol/host/browser/contracts";
+
+type TextFieldFrame = Extract<
+  BrowserScreencastServerFrame,
+  { kind: "textField" }
+>;
 
 /**
  * The video plane end to end through the REAL hook, controller, transport and
@@ -2055,13 +2064,88 @@ describe("BrowserPeekTile video plane", () => {
  * hence this one.
  */
 describe("BrowserPeekTile input ack", () => {
-  function imeInput(): HTMLElement {
-    return screen.getByRole("textbox", { name: "Browser IME input" });
+  function textFieldFrame(overrides: Partial<TextFieldFrame>): TextFieldFrame {
+    return {
+      kind: "textField",
+      hasBinaryPayload: false,
+      documentToken: "document-1",
+      targetToken: "field-1",
+      mode: "mirrored",
+      inputType: "textarea",
+      inputMode: null,
+      enterKeyHint: null,
+      autocapitalize: null,
+      autocorrect: null,
+      spellcheck: null,
+      multiline: true,
+      text: "",
+      windowStart: 0,
+      selectionStart: 0,
+      selectionEnd: 0,
+      composingStart: null,
+      composingEnd: null,
+      rect: { x: 10, y: 20, width: 120, height: 32 },
+      appliedSeq: 0,
+      sampleSeq: 0,
+      ...overrides,
+    };
+  }
+
+  function mirroredEdits(
+    stream: FakeStreamSession,
+  ): Array<Record<string, unknown>> {
+    return stream.sentFrames.filter((frame) => frame.kind === "textEdit");
+  }
+
+  function imeInput(): HTMLTextAreaElement {
+    const input = screen.getByRole("textbox", { name: "Browser IME input" });
+    if (!(input instanceof HTMLTextAreaElement))
+      throw new Error("Browser IME input is not a textarea");
+    return input;
   }
 
   function keyboardFrameCount(stream: FakeStreamSession): number {
     return stream.sentFrames.filter((frame) => frame.kind === "keyboard")
       .length;
+  }
+
+  function finishPhysicalPrintable(
+    input: HTMLTextAreaElement,
+    key: string,
+    code: string,
+    value: string,
+  ): void {
+    fireEvent(
+      input,
+      new InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: key,
+      }),
+    );
+    input.value = value;
+    input.setSelectionRange(value.length, value.length);
+    fireEvent(
+      input,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: key,
+      }),
+    );
+    fireEvent.keyUp(input, { key, code });
+  }
+
+  function physicalPrintable(
+    input: HTMLTextAreaElement,
+    key: string,
+    code: string,
+    value: string,
+  ): void {
+    fireEvent.keyDown(input, { key, code });
+    finishPhysicalPrintable(input, key, code, value);
   }
 
   function typeLetter(key: string, code: string): void {
@@ -2223,8 +2307,897 @@ describe("BrowserPeekTile input ack", () => {
     );
   });
 
-  it("combines input, transport, and host-silence holds until each cause recovers", () => {
+  it("resumes buffered field edits on an involuntary same-client resubscription", () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={peekNode}
+        completeMeans="ended"
+      />,
+    );
+    const original = liveStream();
+    act(() => original.emitStatus("open"));
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the initial picture");
+    markImageComplete(image);
+    fireEvent.load(image);
+    const controls = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    fireEvent.focus(controls);
+    act(() => {
+      original.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+      original.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      original.emit(
+        textFieldFrame({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 1,
+        }),
+        null,
+      );
+    });
+    const input = imeInput();
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    fireEvent.focus(input);
+
+    act(() => original.emitStatus("reconnecting"));
+    input.value = "ab";
+    input.setSelectionRange(2, 2);
+    fireEvent(
+      input,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "b",
+      }),
+    );
+    expect(
+      original.sentFrames.filter((frame) => frame.kind === "textEdit"),
+    ).toEqual([]);
+
+    act(() => original.emitStatus("open"));
+    expect(liveStream()).toBe(original);
+    expect(original.closed).toBe(false);
+    const resumedArm = original.sentFrames.findLast(
+      (frame) => frame.kind === "arm",
+    );
+    expect(resumedArm).toMatchObject({
+      kind: "arm",
+      armEpoch: 2,
+      resumeField: { documentToken: "document-1", targetToken: "field-1" },
+    });
+    act(() => {
+      original.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 2 },
+        null,
+      );
+    });
+    expect(document.activeElement).toBe(input);
+    act(() => {
+      original.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      original.emit(
+        textFieldFrame({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 0,
+        }),
+        null,
+      );
+    });
+    paintJpeg(2, [4, 5, 6]);
+    const resumedImage = screencastImage();
+    if (resumedImage === null) throw new Error("expected the resumed picture");
+    markImageComplete(resumedImage);
+    fireEvent.load(resumedImage);
+
+    expect(
+      original.sentFrames.filter((frame) => frame.kind === "textEdit"),
+    ).toMatchObject([{ kind: "textEdit", editSeq: 1, text: "b" }]);
+    expect(
+      original.sentFrames.filter((frame) => frame.kind === "textEdit"),
+    ).toHaveLength(1);
+    expect(input.value).toBe("ab");
+  });
+
+  it("preserves a focused mirrored tail on a fresh open cycle before the first snapshot", () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={peekNode}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    act(() => stream.emitStatus("open"));
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the initial picture");
+    markImageComplete(image);
+    fireEvent.load(image);
+    const controls = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    fireEvent.focus(controls);
+    clickTile(controls);
+    const initialArm = stream.sentFrames.findLast(
+      (frame) => frame.kind === "arm",
+    );
+    if (initialArm?.kind !== "arm") throw new Error("expected the initial arm");
+    act(() => {
+      stream.emit(
+        {
+          kind: "armed",
+          hasBinaryPayload: false,
+          armEpoch: initialArm.armEpoch,
+        },
+        null,
+      );
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 1,
+        }),
+        null,
+      );
+    });
+    const input = imeInput();
+    input.focus();
+    input.value = "ab";
+    input.setSelectionRange(2, 2);
+    fireEvent(
+      input,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "b",
+      }),
+    );
+    expect(
+      stream.sentFrames.filter((frame) => frame.kind === "textEdit"),
+    ).toHaveLength(1);
+    expect(document.activeElement).toBe(input);
+
+    act(() => stream.emitStatus("open"));
+    expect(liveStream()).toBe(stream);
+    expect(stream.negotiatedSchemaVersion).toEqual({ major: 2, minor: 6 });
+    const resumeArm = stream.sentFrames.findLast(
+      (frame) => frame.kind === "arm",
+    );
+    expect(resumeArm).toMatchObject({
+      kind: "arm",
+      armEpoch: 2,
+      resumeField: { documentToken: "document-1", targetToken: "field-1" },
+    });
+    expect(document.activeElement).toBe(input);
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 2 },
+        null,
+      );
+      stream.emit(
+        { kind: "textFocusReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+    });
+    expect(document.activeElement).toBe(input);
+    act(() => {
+      stream.emit(
+        textFieldFrame({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 0,
+        }),
+        null,
+      );
+    });
+    paintJpeg(2, [4, 5, 6]);
+    const resumedImage = screencastImage();
+    if (resumedImage === null) throw new Error("expected the resumed picture");
+    markImageComplete(resumedImage);
+    fireEvent.load(resumedImage);
+
+    expect(
+      stream.sentFrames.filter(
+        (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
+      ),
+    ).toMatchObject([{ kind: "textEdit", editSeq: 1, text: "b" }]);
+    expect(
+      stream.sentFrames.filter(
+        (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
+      ),
+    ).toHaveLength(1);
+    expect(document.activeElement).toBe(input);
+  });
+
+  it("stamps physical input queued across a retired cast and releases nonprintable keys", () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={peekNode}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    act(() => stream.emitStatus("open"));
+    paintJpeg(1, [1, 2, 3]);
+    const initialImage = screencastImage();
+    if (initialImage === null) throw new Error("expected the initial picture");
+    markImageComplete(initialImage);
+    fireEvent.load(initialImage);
+    const controls = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    fireEvent.focus(controls);
+    clickTile(controls);
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 1,
+        }),
+        null,
+      );
+    });
+    const input = imeInput();
+    input.focus();
+    fireEvent.focus(input);
+    input.value = "a";
+    input.setSelectionRange(1, 1);
+
+    act(() => stream.emitStatus("reconnecting"));
+    fireEvent.keyDown(input, { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.keyUp(input, { key: "ArrowLeft", code: "ArrowLeft" });
+    physicalPrintable(input, "c", "KeyC", "ac");
+    expect(
+      stream.sentFrames.filter(
+        (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
+      ),
+    ).toEqual([]);
+
+    act(() => stream.emitStatus("open"));
+    expect(liveStream()).toBe(stream);
+    const resumeArm = stream.sentFrames.findLast(
+      (frame) => frame.kind === "arm",
+    );
+    expect(resumeArm).toMatchObject({
+      kind: "arm",
+      armEpoch: 2,
+      resumeField: { documentToken: "document-1", targetToken: "field-1" },
+    });
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 2 },
+        null,
+      );
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 0,
+        }),
+        null,
+      );
+    });
+    expect(
+      stream.sentFrames.filter(
+        (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
+      ),
+    ).toEqual([]);
+
+    paintJpeg(2, [4, 5, 6]);
+    const resumedImage = screencastImage();
+    if (resumedImage === null) throw new Error("expected the resumed picture");
+    markImageComplete(resumedImage);
+    fireEvent.load(resumedImage);
+
+    const inputFrames = stream.sentFrames.filter(
+      (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
+    );
+    expect(
+      inputFrames.map((frame) =>
+        frame.kind === "keyboard"
+          ? `keyboard:${String(frame.type)}:${String(frame.key)}`
+          : "textRead",
+      ),
+    ).toEqual([
+      "keyboard:rawKeyDown:ArrowLeft",
+      "keyboard:keyUp:ArrowLeft",
+      "keyboard:rawKeyDown:c",
+      "keyboard:char:c",
+      "textRead",
+      "keyboard:keyUp:c",
+    ]);
+    const printableKeys = inputFrames.filter(
+      (frame) =>
+        frame.kind === "keyboard" &&
+        (frame.type === "rawKeyDown" || frame.type === "char"),
+    );
+    expect(printableKeys.map((frame) => frame.castSequence)).toEqual([2, 2, 2]);
+    const resumedNonPrintableDown = inputFrames.find(
+      (frame) =>
+        frame.kind === "keyboard" &&
+        frame.type === "rawKeyDown" &&
+        frame.code === "ArrowLeft",
+    );
+    expect(resumedNonPrintableDown).toMatchObject({
+      kind: "keyboard",
+      type: "rawKeyDown",
+      castSequence: 2,
+    });
+    expect(
+      inputFrames.filter((frame) => frame.kind === "textRead"),
+    ).toMatchObject([
+      { editSeq: 1, documentToken: "document-1", targetToken: "field-1" },
+    ]);
+    const keyUps = inputFrames.filter(
+      (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
+    );
+    expect(keyUps.map((frame) => frame.code)).toEqual(["ArrowLeft", "KeyC"]);
+    for (const keyUp of keyUps) {
+      expect(keyUp).not.toHaveProperty("castSequence");
+      expect(browserScreencastV26.clientFrameSchema.parse(keyUp)).toEqual(
+        keyUp,
+      );
+    }
+  });
+
+  it("waits to stamp a physical key entered after resume snapshot until fresh JPEG paint", () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={peekNode}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    act(() => stream.emitStatus("open"));
+    paintJpeg(1, [1, 2, 3]);
+    const initialImage = screencastImage();
+    if (initialImage === null) throw new Error("expected the initial picture");
+    markImageComplete(initialImage);
+    fireEvent.load(initialImage);
+    const controls = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    fireEvent.focus(controls);
+    clickTile(controls);
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 1,
+        }),
+        null,
+      );
+    });
+    const input = imeInput();
+    input.focus();
+    fireEvent.focus(input);
+    input.value = "a";
+    input.setSelectionRange(1, 1);
+
+    act(() => stream.emitStatus("reconnecting"));
+    act(() => stream.emitStatus("open"));
+    expect(liveStream()).toBe(stream);
+    const resumeArm = stream.sentFrames.findLast(
+      (frame) => frame.kind === "arm",
+    );
+    expect(resumeArm).toMatchObject({
+      kind: "arm",
+      armEpoch: 2,
+      resumeField: { documentToken: "document-1", targetToken: "field-1" },
+    });
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 2 },
+        null,
+      );
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 0,
+        }),
+        null,
+      );
+    });
+
+    physicalPrintable(input, "b", "KeyB", "ab");
+    expect(
+      stream.sentFrames.filter(
+        (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
+      ),
+    ).toEqual([]);
+
+    paintJpeg(2, [4, 5, 6]);
+    const resumedImage = screencastImage();
+    if (resumedImage === null) throw new Error("expected the resumed picture");
+    markImageComplete(resumedImage);
+    fireEvent.load(resumedImage);
+
+    const inputFrames = stream.sentFrames.filter(
+      (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
+    );
+    expect(
+      inputFrames.map((frame) =>
+        frame.kind === "keyboard"
+          ? `keyboard:${String(frame.type)}:${String(frame.key)}`
+          : "textRead",
+      ),
+    ).toEqual([
+      "keyboard:rawKeyDown:b",
+      "keyboard:char:b",
+      "textRead",
+      "keyboard:keyUp:b",
+    ]);
+    expect(
+      inputFrames
+        .filter(
+          (frame) =>
+            frame.kind === "keyboard" &&
+            (frame.type === "rawKeyDown" || frame.type === "char"),
+        )
+        .map((frame) => frame.castSequence),
+    ).toEqual([2, 2]);
+    expect(
+      inputFrames.filter((frame) => frame.kind === "textRead"),
+    ).toMatchObject([
+      { editSeq: 1, documentToken: "document-1", targetToken: "field-1" },
+    ]);
+    expect(
+      inputFrames.filter(
+        (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("replays a physical key buffered behind an earlier edit across resume", () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={peekNode}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    act(() => stream.emitStatus("open"));
+    paintJpeg(1, [1, 2, 3]);
+    const initialImage = screencastImage();
+    if (initialImage === null) throw new Error("expected the initial picture");
+    markImageComplete(initialImage);
+    fireEvent.load(initialImage);
+    const controls = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    fireEvent.focus(controls);
+    clickTile(controls);
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({
+          text: "",
+          selectionStart: 0,
+          selectionEnd: 0,
+          sampleSeq: 1,
+        }),
+        null,
+      );
+    });
+    const input = imeInput();
+    input.focus();
+    fireEvent.focus(input);
+    input.value = "a";
+    input.setSelectionRange(1, 1);
+    fireEvent(
+      input,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "a",
+      }),
+    );
+    expect(mirroredEdits(stream)).toMatchObject([
+      { kind: "textEdit", armEpoch: 1, editSeq: 1, text: "a" },
+    ]);
+
+    physicalPrintable(input, "b", "KeyB", "ab");
+    expect(
+      stream.sentFrames.filter(
+        (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
+      ),
+    ).toEqual([]);
+
+    act(() => stream.emitStatus("reconnecting"));
+    act(() => stream.emitStatus("open"));
+    expect(liveStream()).toBe(stream);
+    const resumeArm = stream.sentFrames.findLast(
+      (frame) => frame.kind === "arm",
+    );
+    expect(resumeArm).toMatchObject({
+      kind: "arm",
+      armEpoch: 2,
+      resumeField: { documentToken: "document-1", targetToken: "field-1" },
+    });
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 2 },
+        null,
+      );
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 0,
+        }),
+        null,
+      );
+    });
+    expect(
+      stream.sentFrames.filter(
+        (frame) =>
+          (frame.kind === "keyboard" || frame.kind === "textRead") &&
+          frame.armEpoch === 2,
+      ),
+    ).toEqual([]);
+
+    paintJpeg(2, [4, 5, 6]);
+    const resumedImage = screencastImage();
+    if (resumedImage === null) throw new Error("expected the resumed picture");
+    markImageComplete(resumedImage);
+    fireEvent.load(resumedImage);
+
+    const resumedInput = stream.sentFrames.filter(
+      (frame) =>
+        (frame.kind === "keyboard" || frame.kind === "textRead") &&
+        frame.armEpoch === 2,
+    );
+    expect(
+      resumedInput.map((frame) =>
+        frame.kind === "keyboard"
+          ? `keyboard:${String(frame.type)}:${String(frame.key)}`
+          : "textRead",
+      ),
+    ).toEqual([
+      "keyboard:rawKeyDown:b",
+      "keyboard:char:b",
+      "textRead",
+      "keyboard:keyUp:b",
+    ]);
+    expect(
+      resumedInput
+        .filter(
+          (frame) =>
+            frame.kind === "keyboard" &&
+            (frame.type === "rawKeyDown" || frame.type === "char"),
+        )
+        .map((frame) => frame.castSequence),
+    ).toEqual([2, 2]);
+    expect(
+      resumedInput.filter((frame) => frame.kind === "textRead"),
+    ).toMatchObject([
+      { editSeq: 1, documentToken: "document-1", targetToken: "field-1" },
+    ]);
+    expect(
+      resumedInput.filter(
+        (frame) => frame.kind === "keyboard" && frame.type === "keyUp",
+      ),
+    ).toHaveLength(1);
+    expect(
+      stream.sentFrames.filter(
+        (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
+      ),
+    ).toEqual([]);
+  });
+
+  it("does not resume a field tail after deliberate close and retry", () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={peekNode}
+        completeMeans="ended"
+      />,
+    );
+    const original = liveStream();
+    act(() => original.emitStatus("open"));
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the initial picture");
+    markImageComplete(image);
+    fireEvent.load(image);
+    const controls = screen.getByRole("button", {
+      name: "Browser screencast controls",
+    });
+    fireEvent.focus(controls);
+    act(() => {
+      original.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+      original.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      original.emit(
+        textFieldFrame({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 1,
+        }),
+        null,
+      );
+    });
+    const input = imeInput();
+    input.focus();
+    input.value = "ab";
+    input.setSelectionRange(2, 2);
+    fireEvent(
+      input,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "b",
+      }),
+    );
+    expect(
+      original.sentFrames.filter((frame) => frame.kind === "textEdit"),
+    ).toHaveLength(1);
+
+    act(() => original.emitStatus("closed"));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const replacement = liveStream();
+    expect(replacement).not.toBe(original);
+    act(() => replacement.emitStatus("open"));
+    clickTile(controls);
+
+    expect(
+      replacement.sentFrames.filter(
+        (frame) => frame.kind === "arm" && "resumeField" in frame,
+      ),
+    ).toEqual([]);
+    expect(
+      replacement.sentFrames.filter(
+        (frame) => frame.kind === "textEdit" && frame.text === "b",
+      ),
+    ).toEqual([]);
+  });
+
+  it("retires the current field tail when its arm is revoked as stolen", () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    renderPeekTile(
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={peekNode}
+        completeMeans="ended"
+      />,
+    );
+    const stream = liveStream();
+    act(() => stream.emitStatus("open"));
+    paintJpeg(1, [1, 2, 3]);
+    const image = screencastImage();
+    if (image === null) throw new Error("expected the initial picture");
+    markImageComplete(image);
+    fireEvent.load(image);
+    fireEvent.focus(
+      screen.getByRole("button", { name: "Browser screencast controls" }),
+    );
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 1,
+        }),
+        null,
+      );
+    });
+    const input = imeInput();
+    input.focus();
+    input.value = "ab";
+    input.setSelectionRange(2, 2);
+    fireEvent(
+      input,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "b",
+      }),
+    );
+    const editsBeforeRevocation = stream.sentFrames.filter(
+      (frame) => frame.kind === "textEdit",
+    );
+    expect(editsBeforeRevocation).toHaveLength(1);
+    const framesBeforeRevocation = stream.sentFrames.length;
+
+    act(() => {
+      stream.emit(
+        {
+          kind: "revoked",
+          hasBinaryPayload: false,
+          armEpoch: 1,
+          cause: "stolen",
+        },
+        null,
+      );
+    });
+    expect(stream.sentFrames.slice(framesBeforeRevocation)).toEqual([]);
+    clickTile(
+      screen.getByRole("button", { name: "Browser screencast controls" }),
+    );
+    const resumedArm = stream.sentFrames.findLast(
+      (frame) => frame.kind === "arm",
+    );
+    expect(resumedArm).toMatchObject({ kind: "arm", armEpoch: 2 });
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 2 },
+        null,
+      );
+      stream.emit(
+        textFieldFrame({
+          text: "ab",
+          selectionStart: 2,
+          selectionEnd: 2,
+          appliedSeq: 0,
+          sampleSeq: 2,
+        }),
+        null,
+      );
+    });
+    expect(
+      stream.sentFrames.filter(
+        (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
+      ),
+    ).toEqual([]);
+  });
+
+  it("keeps mirrored edits queued until transport and host-silence holds both recover", () => {
     vi.useFakeTimers();
+    let coarsePointer = false;
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: coarsePointer && query === "(pointer: coarse)",
+    }));
     renderPeekTile(
       <BrowserPeekTile
         scope={{ kind: "epic", epicId: "epic-1" }}
@@ -2256,6 +3229,47 @@ describe("BrowserPeekTile input ack", () => {
     const sent = stream.sentFrames.filter((frame) => frame.kind === "keyboard");
     const oldestUnacked = sent.at(-1)?.seq;
     if (oldestUnacked === undefined) throw new Error("expected mux input");
+    coarsePointer = true;
+    act(() => {
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+        null,
+      );
+      stream.emit(textFieldFrame({}), null);
+    });
+    const input = imeInput();
+    expect(screen.getByRole("button", { name: "Paste" })).toBeTruthy();
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    input.value = "a";
+    input.setSelectionRange(1, 1);
+    fireEvent(
+      input,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "a",
+      }),
+    );
+    expect(mirroredEdits(stream)).toMatchObject([
+      { kind: "textEdit", editSeq: 1, text: "a" },
+    ]);
+    const firstTextEditSeq = mirroredEdits(stream)[0]?.seq;
+    if (typeof firstTextEditSeq !== "number")
+      throw new Error("expected initial text edit mux sequence");
+    act(() => {
+      stream.emit(
+        textFieldFrame({
+          text: "a",
+          selectionStart: 1,
+          selectionEnd: 1,
+          appliedSeq: 1,
+          sampleSeq: 1,
+        }),
+        null,
+      );
+    });
 
     act(() => {
       stream.emit(
@@ -2270,9 +3284,34 @@ describe("BrowserPeekTile input ack", () => {
       stream.emitContinuityStatus("reconnecting", "held");
       vi.advanceTimersByTime(2_000);
     });
-    const framesAtHold = keyboardFrameCount(stream);
-    typeLetter("b", "KeyB");
-    expect(keyboardFrameCount(stream)).toBe(framesAtHold);
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    expect(input.disabled).toBe(false);
+    input.value = "ab";
+    input.setSelectionRange(2, 2);
+    fireEvent(
+      input,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "b",
+      }),
+    );
+    input.value = "abc";
+    input.setSelectionRange(3, 3);
+    fireEvent(
+      input,
+      new InputEvent("input", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "c",
+      }),
+    );
+    expect(mirroredEdits(stream)).toMatchObject([
+      { kind: "textEdit", editSeq: 1, text: "a" },
+    ]);
 
     act(() => {
       vi.advanceTimersByTime(15_000);
@@ -2289,14 +3328,15 @@ describe("BrowserPeekTile input ack", () => {
           kind: "inputAck",
           hasBinaryPayload: false,
           armEpoch: 1,
-          lastSeq: oldestUnacked,
+          lastSeq: firstTextEditSeq,
         },
         null,
       );
       stream.emitContinuityStatus("open", "continued");
     });
-    typeLetter("c", "KeyC");
-    expect(keyboardFrameCount(stream)).toBe(framesAtHold);
+    expect(mirroredEdits(stream)).toMatchObject([
+      { kind: "textEdit", editSeq: 1, text: "a" },
+    ]);
     expect(screen.getByText("Reconnecting")).toBeTruthy();
 
     act(() => {
@@ -2315,10 +3355,12 @@ describe("BrowserPeekTile input ack", () => {
     if (image === null) throw new Error("expected the recovered picture");
     markImageComplete(image);
     fireEvent.load(image);
-    expect(screen.queryByText("Reconnecting")).toBeNull();
-
-    typeLetter("d", "KeyD");
-    expect(keyboardFrameCount(stream)).toBeGreaterThan(framesAtHold);
+    expect(mirroredEdits(stream)).toMatchObject([
+      { kind: "textEdit", editSeq: 1, text: "a" },
+      { kind: "textEdit", editSeq: 2, text: "b" },
+      { kind: "textEdit", editSeq: 3, text: "c" },
+    ]);
+    expect(mirroredEdits(stream)).toHaveLength(3);
   });
 });
 

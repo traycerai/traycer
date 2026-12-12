@@ -267,11 +267,7 @@ function useScreencastWatchOnly(
   useLayoutEffect(() => {
     if (!watchOnly) return;
     const focused = document.activeElement;
-    if (
-      focused instanceof HTMLElement &&
-      (focused === refs.imeInputRef.current ||
-        focused === refs.imeSpareInputRef.current)
-    )
+    if (focused instanceof HTMLElement && focused === refs.imeInputRef.current)
       focused.blur();
   }, [watchOnly, refs]);
 }
@@ -735,12 +731,15 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
               controller={controller}
               loading={navState.loading}
               openOnPhone={
-                <OpenOnThisPhoneButton
-                  scope={props.scope}
-                  hostId={node.hostId}
-                  url={chrome.controller.url}
-                  streamClient={client}
-                />
+                <>
+                  <BrowserFieldPasteButton session={session} />
+                  <OpenOnThisPhoneButton
+                    scope={props.scope}
+                    hostId={node.hostId}
+                    url={chrome.controller.url}
+                    streamClient={client}
+                  />
+                </>
               }
             />
           </div>
@@ -955,6 +954,32 @@ function UnavailableSurface(props: {
   );
 }
 
+function BrowserFieldPasteButton({
+  session,
+}: {
+  readonly session: ScreencastSession;
+}) {
+  if (!session.canPasteToField) return null;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      onPointerDown={(event) => event.preventDefault()}
+      onClick={() => {
+        const paste = session.preparePaste();
+        if (paste === null) return;
+        void Promise.resolve()
+          .then(() => navigator.clipboard.readText())
+          .then(paste)
+          .catch(() => toast.error("Could not read the clipboard."));
+      }}
+    >
+      Paste
+    </Button>
+  );
+}
+
 /**
  * The stream's children, or Continue here in their place once the host has
  * answered that this tab is drawn in a desktop app elsewhere and offers to
@@ -1013,13 +1038,16 @@ function ScreencastPeekSurface(props: {
 }) {
   const session = props.session;
   const inputOwnerId = props.inputOwnerId;
-  const { overlayButtonRef, imeInputRef, imeSpareInputRef } = session.refs;
+  const { overlayButtonRef, imeInputRef } = session.refs;
   const frameSize = session.frameSize;
   const keyInputProps = {
     ...(inputOwnerId === null
       ? {}
       : screencastArmedInputAttributes(inputOwnerId)),
     autoComplete: "off",
+    autoCapitalize: "none",
+    autoCorrect: "off",
+    spellCheck: false,
     // Without a hint the soft keyboard's action key can be "Next", which moves
     // focus to the app's next field instead of sending Enter to the page.
     enterKeyHint: "enter" as const,
@@ -1056,15 +1084,9 @@ function ScreencastPeekSurface(props: {
           </div>
         ) : null}
       </button>
-      <input
+      <textarea
         ref={imeInputRef}
         aria-label="Browser IME input"
-        {...keyInputProps}
-      />
-      <input
-        ref={imeSpareInputRef}
-        aria-label="Browser IME input 2"
-        tabIndex={-1}
         {...keyInputProps}
       />
       {!props.showStartPage &&

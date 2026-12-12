@@ -160,6 +160,7 @@ function Harness(props: {
     hostId: "host-1",
     sessionId: "session-1",
     tabId: "tab-1",
+    viewerId: "viewer-1",
     visible: true,
     onRequestNewTab: null,
     onRequestCloseTab: null,
@@ -178,7 +179,6 @@ function Harness(props: {
     imageRef,
     overlayButtonRef,
     imeInputRef,
-    imeSpareInputRef,
   } = session.refs;
   return (
     <div ref={tileRef}>
@@ -214,14 +214,9 @@ function Harness(props: {
           data-testid="overlay"
           {...session.overlayHandlers}
         />
-        <input
+        <textarea
           ref={imeInputRef}
           data-testid="ime-input"
-          {...session.imeHandlers}
-        />
-        <input
-          ref={imeSpareInputRef}
-          data-testid="ime-spare"
           {...session.imeHandlers}
         />
       </div>
@@ -579,7 +574,10 @@ describe("useScreencastSession composition retirement", () => {
     vi.restoreAllMocks();
   });
 
-  const writeMarked = (proxy: HTMLInputElement, text: string): void => {
+  const writeMarked = (
+    proxy: HTMLInputElement | HTMLTextAreaElement,
+    text: string,
+  ): void => {
     proxy.value = text;
     fireEvent(
       proxy,
@@ -601,13 +599,8 @@ describe("useScreencastSession composition retirement", () => {
       });
       const view = render(<Harness client={harness.client} />);
       const input = view.getByTestId("ime-input");
-      const spare = view.getByTestId("ime-spare");
-      if (
-        !(
-          input instanceof HTMLInputElement && spare instanceof HTMLInputElement
-        )
-      )
-        throw new Error("missing IME inputs");
+      if (!(input instanceof HTMLTextAreaElement))
+        throw new Error("missing IME textarea");
       if (minor === 2) vi.spyOn(console, "warn").mockImplementation(() => {});
       act(() => {
         harness.setStatus("open");
@@ -659,7 +652,7 @@ describe("useScreencastSession composition retirement", () => {
       expect(document.activeElement).toBe(input);
       writeMarked(input, "cat");
       act(() => harness.emitServerFrame(report));
-      const nextInput = minor === 3 ? spare : input;
+      const nextInput = input;
       expect(document.activeElement).toBe(nextInput);
       const overlay = view.getByTestId("overlay");
       const point = {
@@ -740,13 +733,8 @@ describe("useScreencastSession composition retirement", () => {
       });
       const view = render(<Harness client={harness.client} />);
       const input = view.getByTestId("ime-input");
-      const spare = view.getByTestId("ime-spare");
-      if (
-        !(
-          input instanceof HTMLInputElement && spare instanceof HTMLInputElement
-        )
-      )
-        throw new Error("missing IME inputs");
+      if (!(input instanceof HTMLTextAreaElement))
+        throw new Error("missing IME textarea");
 
       act(() => {
         harness.setStatus("open");
@@ -780,26 +768,25 @@ describe("useScreencastSession composition retirement", () => {
       act(() => harness.emitServerFrame(revoked));
 
       expect(document.activeElement).toBe(
-        focus === "IME" ? spare : document.body,
+        focus === "IME" ? input : document.body,
       );
       expect(harness.sentClientFrames.slice(previousFrames)).toEqual([]);
 
       act(() => {
-        spare.blur();
-        spare.focus();
+        input.blur();
+        input.focus();
         harness.emitServerFrame({
           kind: "armed",
           hasBinaryPayload: false,
           armEpoch: 2,
         });
       });
-      fireEvent.compositionStart(spare);
-      writeMarked(spare, "cat");
+      fireEvent.compositionStart(input);
+      writeMarked(input, "cat");
       act(() => harness.emitServerFrame(revoked));
       fireEvent.compositionEnd(input, { data: "cat" });
-      fireEvent.compositionEnd(spare, { data: "cat" });
 
-      expect(document.activeElement).toBe(spare);
+      expect(document.activeElement).toBe(input);
       expect(
         harness.sentClientFrames.filter((frame) => frame.kind === "arm"),
       ).toEqual([

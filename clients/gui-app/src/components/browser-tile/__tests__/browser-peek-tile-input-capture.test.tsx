@@ -1,5 +1,11 @@
 import "../../../../__tests__/test-browser-apis";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { renderPeekTile } from "@/components/browser-tile/__tests__/browser-peek-tile-render";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -9,6 +15,7 @@ import {
   hostDirectoryEntryModule,
   hostStreamClientForModule,
   liveStream as fixtureLiveStream,
+  makeFreshPeekNode,
   streamAuthRevalidatorModule,
   tabHostIdModule,
   runnerOpenExternalLinkModule,
@@ -18,7 +25,15 @@ import {
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { UNAIMED_CLICK } from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
-import type { BrowserScreencastMetadata } from "@traycer/protocol/host/browser/contracts";
+import type {
+  BrowserScreencastMetadata,
+  BrowserScreencastServerFrame,
+} from "@traycer/protocol/host/browser/contracts";
+
+type TextFieldFrame = Extract<
+  BrowserScreencastServerFrame,
+  { kind: "textField" }
+>;
 
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
@@ -53,6 +68,9 @@ const PRESSED_ON_FRAME_7: readonly unknown[] = [
   expect.objectContaining({ type: "down", castSequence: 7 }),
   expect.objectContaining({ type: "up", castSequence: 7 }),
 ];
+const nextInputCaptureNode = makeFreshPeekNode("input-capture");
+let inputCaptureNode = PEEK_NODE;
+
 const JPEG_METADATA: BrowserScreencastMetadata = {
   offsetTop: 0,
   pageScaleFactor: 1,
@@ -75,7 +93,7 @@ function renderInputTile(): FakeStreamSession {
       onConvertToPip={() => {}}
       onRequestNewTab={null}
       onRequestCloseTab={null}
-      node={PEEK_NODE}
+      node={inputCaptureNode}
       completeMeans="ended"
     />,
   );
@@ -86,8 +104,12 @@ function overlayButton(): HTMLElement {
   return screen.getByRole("button", { name: "Browser screencast controls" });
 }
 
-function imeInput(): HTMLElement {
-  return screen.getByRole("textbox", { name: "Browser IME input" });
+function imeInput(): HTMLTextAreaElement {
+  const input = screen.getByRole("textbox", { name: "Browser IME input" });
+  if (!(input instanceof HTMLTextAreaElement)) {
+    throw new Error("Browser IME input is not a textarea");
+  }
+  return input;
 }
 
 function peekTile(): HTMLElement {
@@ -99,6 +121,45 @@ function framesOfKind(
   kind: string,
 ): Array<Record<string, unknown>> {
   return stream.sentFrames.filter((frame) => frame.kind === kind);
+}
+
+function textFieldFrame(
+  overrides: Partial<TextFieldFrame> | undefined,
+): TextFieldFrame {
+  return {
+    kind: "textField",
+    hasBinaryPayload: false,
+    documentToken: "document-1",
+    targetToken: "field-1",
+    mode: "mirrored",
+    inputType: "textarea",
+    inputMode: null,
+    enterKeyHint: null,
+    autocapitalize: null,
+    autocorrect: null,
+    spellcheck: null,
+    multiline: true,
+    text: "",
+    windowStart: 0,
+    selectionStart: 0,
+    selectionEnd: 0,
+    composingStart: null,
+    composingEnd: null,
+    rect: { x: 10, y: 20, width: 120, height: 32 },
+    appliedSeq: 0,
+    sampleSeq: 0,
+    ...overrides,
+  };
+}
+
+function emitMirroredField(stream: FakeStreamSession): void {
+  act(() => {
+    stream.emit(
+      { kind: "textFieldReady", hasBinaryPayload: false, supported: true },
+      null,
+    );
+    stream.emit(textFieldFrame(undefined), null);
+  });
 }
 
 /** jsdom's InputEvent honors inputType and data. fireEvent.input does not. */
@@ -295,6 +356,7 @@ function installAnimationFrameQueue(): {
 describe("BrowserPeekTile input capture", () => {
   beforeEach(() => {
     hookState.visible = true;
+    inputCaptureNode = nextInputCaptureNode();
     hookState.streamClient = new ScreencastLineStreamClient(
       true,
       CURRENT_SCREENCAST_LINE,
@@ -303,7 +365,258 @@ describe("BrowserPeekTile input capture", () => {
 
   afterEach(() => {
     cleanup();
+    Reflect.deleteProperty(navigator, "clipboard");
     vi.restoreAllMocks();
+  });
+
+  it("uses one viewer identity and one paste action through the textarea tile", async () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    const readText = vi.fn(() => Promise.resolve("pasted once"));
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { readText },
+    });
+
+    renderInputTile();
+    const stream = liveStream();
+    const openParams = hookState.streamClient?.subscribes.find(
+      (subscription) => subscription.method === "browser.screencast",
+    )?.params;
+    if (
+      typeof openParams !== "object" ||
+      openParams === null ||
+      !("viewerId" in openParams) ||
+      typeof openParams.viewerId !== "string"
+    ) {
+      throw new Error("screencast open omitted its viewer identity");
+    }
+    expect(openParams.viewerId).toContain(PEEK_NODE.instanceId);
+
+    expect(imeInput().tagName).toBe("TEXTAREA");
+    armPeekTile(stream);
+    emitMirroredField(stream);
+    fireEvent.focus(imeInput());
+
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    await waitFor(() => {
+      expect(framesOfKind(stream, "textEdit")).toHaveLength(1);
+    });
+    expect(framesOfKind(stream, "textEdit")).toMatchObject([
+      { kind: "textEdit", editSeq: 1, text: "pasted once" },
+    ]);
+    expect(readText).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["caret move", "typing"] as const)(
+    "drops a delayed same-target paste after %s",
+    async (interveningInput) => {
+      const matchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+        ...matchMedia(query),
+        matches: query === "(pointer: coarse)",
+      }));
+      let resolveClipboard: (text: string) => void = () => {};
+      let signalReadStarted: () => void = () => {};
+      const readStarted = new Promise<void>((resolve) => {
+        signalReadStarted = resolve;
+      });
+      const clipboardResult = new Promise<string>((resolve) => {
+        resolveClipboard = resolve;
+      });
+      const readText = vi.fn(() => {
+        signalReadStarted();
+        return clipboardResult;
+      });
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { readText },
+      });
+
+      const stream = renderInputTile();
+      armPeekTile(stream);
+      emitMirroredField(stream);
+      act(() => {
+        stream.emit(
+          textFieldFrame({
+            text: "abcd",
+            selectionStart: 1,
+            selectionEnd: 1,
+          }),
+          null,
+        );
+      });
+      const input = imeInput();
+      fireEvent.focus(input);
+      fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+      await act(async () => {
+        await readStarted;
+      });
+      expect(readText).toHaveBeenCalledTimes(1);
+
+      if (interveningInput === "caret move") {
+        input.setSelectionRange(3, 3);
+        fireEvent.select(input);
+      } else {
+        input.value = "aebcd";
+        input.setSelectionRange(2, 2);
+        fireEvent(input, insertTextEvent("e"));
+      }
+
+      await act(async () => {
+        resolveClipboard("late paste");
+        await clipboardResult;
+      });
+
+      if (interveningInput === "caret move") {
+        expect(framesOfKind(stream, "textEdit")).toEqual([]);
+        expect(input.value).toBe("abcd");
+        expect(input.selectionStart).toBe(3);
+      } else {
+        expect(framesOfKind(stream, "textEdit")).toMatchObject([
+          { kind: "textEdit", editSeq: 1, text: "e" },
+        ]);
+        expect(framesOfKind(stream, "textEdit")).toHaveLength(1);
+        expect(input.value).toBe("aebcd");
+      }
+    },
+  );
+
+  it("applies delayed Paste after an acknowledgement that preserves the local edit and caret", async () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    let resolveClipboard: (text: string) => void = () => {};
+    let signalReadStarted: () => void = () => {};
+    const readStarted = new Promise<void>((resolve) => {
+      signalReadStarted = resolve;
+    });
+    const clipboardResult = new Promise<string>((resolve) => {
+      resolveClipboard = resolve;
+    });
+    const readText = vi.fn(() => {
+      signalReadStarted();
+      return clipboardResult;
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { readText },
+    });
+
+    const stream = renderInputTile();
+    armPeekTile(stream);
+    emitMirroredField(stream);
+    act(() => {
+      stream.emit(
+        textFieldFrame({
+          text: "abcd",
+          selectionStart: 1,
+          selectionEnd: 1,
+          sampleSeq: 1,
+        }),
+        null,
+      );
+    });
+    const input = imeInput();
+    fireEvent.focus(input);
+    input.value = "aebcd";
+    input.setSelectionRange(2, 2);
+    fireEvent(input, insertTextEvent("e"));
+    expect(framesOfKind(stream, "textEdit")).toMatchObject([
+      { kind: "textEdit", editSeq: 1, text: "e" },
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+    await act(async () => {
+      await readStarted;
+    });
+
+    act(() => {
+      stream.emit(
+        textFieldFrame({
+          text: "aebcd",
+          selectionStart: 2,
+          selectionEnd: 2,
+          appliedSeq: 1,
+          sampleSeq: 2,
+        }),
+        null,
+      );
+    });
+    expect(input.value).toBe("aebcd");
+    expect(input.selectionStart).toBe(2);
+
+    await act(async () => {
+      resolveClipboard("late paste");
+      await clipboardResult;
+    });
+
+    expect(framesOfKind(stream, "textEdit")).toMatchObject([
+      { kind: "textEdit", editSeq: 1, text: "e" },
+      { kind: "textEdit", editSeq: 2, text: "late paste" },
+    ]);
+    expect(input.value).toBe("aelate pastebcd");
+    expect(input.selectionStart).toBe(12);
+    expect(readText).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps native paste and hides toolbar Paste for keys-only and unsupported fields", () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === "(pointer: coarse)",
+    }));
+    const stream = renderInputTile();
+    armPeekTile(stream);
+    emitMirroredField(stream);
+    act(() => {
+      stream.emit(
+        textFieldFrame({
+          targetToken: "opaque-shadow-or-frame-target",
+          mode: "keys",
+          inputType: "password",
+          multiline: false,
+        }),
+        null,
+      );
+    });
+    expect(screen.queryByRole("button", { name: "Paste" })).toBeNull();
+    fireEvent.paste(imeInput(), {
+      clipboardData: { getData: () => "keys paste" },
+    });
+    imeInput().value = "k";
+    imeInput().setSelectionRange(1, 1);
+    fireEvent.keyDown(imeInput(), { key: "k", code: "KeyK" });
+    fireEvent(imeInput(), insertTextEvent("k"));
+    fireEvent.keyUp(imeInput(), { key: "k", code: "KeyK" });
+    expect(framesOfKind(stream, "insertText")).toMatchObject([
+      { kind: "insertText", text: "keys paste" },
+    ]);
+    expect(framesOfKind(stream, "keyboard")).toMatchObject([
+      { kind: "keyboard", type: "rawKeyDown", code: "KeyK", key: "k" },
+      { kind: "keyboard", type: "char", code: "KeyK", key: "k" },
+      { kind: "keyboard", type: "keyUp", code: "KeyK", key: "k" },
+    ]);
+
+    act(() => {
+      stream.emit(
+        { kind: "textFieldReady", hasBinaryPayload: false, supported: false },
+        null,
+      );
+    });
+    expect(screen.queryByRole("button", { name: "Paste" })).toBeNull();
+    fireEvent.paste(imeInput(), {
+      clipboardData: { getData: () => "legacy paste" },
+    });
+    expect(framesOfKind(stream, "insertText")).toMatchObject([
+      { kind: "insertText", text: "keys paste" },
+      { kind: "insertText", text: "legacy paste" },
+    ]);
   });
 
   it("captures pointerId 1 on the overlay button at pointerdown", () => {
@@ -314,7 +627,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -345,7 +658,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -386,7 +699,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -419,7 +732,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -496,7 +809,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -567,7 +880,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -610,7 +923,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -649,7 +962,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -684,7 +997,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -708,7 +1021,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -775,7 +1088,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -865,7 +1178,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -897,7 +1210,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -932,7 +1245,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -998,7 +1311,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -1116,7 +1429,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -1209,7 +1522,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -1254,7 +1567,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -1299,7 +1612,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -1347,7 +1660,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -1378,11 +1691,12 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
     const stream = liveStream();
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
 
     fireEvent.keyDown(imeInput(), {
@@ -1413,11 +1727,12 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
     const stream = liveStream();
+    presentLiveFrame(stream, 7, JPEG_SEQ_7, JPEG_METADATA);
     armPeekTile(stream);
 
     const ime = imeInput();
@@ -1458,7 +1773,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -1495,7 +1810,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -1523,7 +1838,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -1541,7 +1856,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -1787,7 +2102,7 @@ describe("BrowserPeekTile input capture", () => {
     expect(framesOfKind(stream, "pointer")).toEqual(PRESSED_ON_FRAME_7);
   });
 
-  it("names no JPEG frame after video fallback before a new JPEG paints", () => {
+  it("blocks pointer input during video fallback before a new JPEG paints", () => {
     const stream = renderInputTile();
     presentLiveFrame(stream, 7, JPEG_SEQ_7, { ...JPEG_METADATA, timestamp: 7 });
     armPeekTile(stream);
@@ -1809,9 +2124,7 @@ describe("BrowserPeekTile input capture", () => {
       ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
     });
 
-    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
-      UNAIMED_CLICK,
-    );
+    expect(framesOfKind(stream, "pointer")).toEqual([]);
   });
 
   it("ignores a late image load after the presentation was retired", () => {
@@ -1834,10 +2147,7 @@ describe("BrowserPeekTile input capture", () => {
       ...touchPointerEvent({ clientX: 200, clientY: 300, buttons: 0 }),
     });
 
-    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
-      UNAIMED_CLICK,
-    );
-    expect(screen.getByText("Connecting")).toBeTruthy();
+    expect(framesOfKind(stream, "pointer")).toEqual([]);
   });
 
   it("resets click counting when a buffered click is lost", () => {
@@ -1850,7 +2160,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -1905,7 +2215,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -1947,7 +2257,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -2003,7 +2313,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -2047,7 +2357,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -2094,7 +2404,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -2181,7 +2491,7 @@ describe("BrowserPeekTile input capture", () => {
       }),
     ]);
   });
-  it("aims no pointer input at the JPEG kept up while video negotiates", () => {
+  it("blocks pointer input at the JPEG kept up while video negotiates", () => {
     // The host stopped the cast to attempt video, and the last JPEG stays on
     // screen until a decoded video frame replaces it. The epoch names the
     // video, not that picture, so a click on it would land somewhere the
@@ -2194,7 +2504,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );
@@ -2215,9 +2525,7 @@ describe("BrowserPeekTile input capture", () => {
     expect(image.isConnected).toBe(true);
     expect(image.hidden).toBe(false);
     sendPointerClick(overlayButton(), 400, 300);
-    expect(framesOfKind(stream, "pointer").map(pointerAim)).toEqual(
-      UNAIMED_CLICK,
-    );
+    expect(framesOfKind(stream, "pointer")).toEqual([]);
   });
 
   it("drops the video plane when the transport dies", () => {
@@ -2230,7 +2538,7 @@ describe("BrowserPeekTile input capture", () => {
         onConvertToPip={() => {}}
         onRequestNewTab={null}
         onRequestCloseTab={null}
-        node={PEEK_NODE}
+        node={inputCaptureNode}
         completeMeans="ended"
       />,
     );

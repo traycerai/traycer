@@ -55,6 +55,15 @@ export class ScreencastLineStreamClient extends FakeStreamClient {
     }
     return session;
   }
+
+  override subscribeWithParamsProvider(
+    method: string,
+    paramsProvider: (onWireVersion: SchemaVersion | null) => unknown,
+  ): FakeStreamSession {
+    const session = super.subscribe(method, paramsProvider(this.line));
+    session.negotiatedSchemaVersion = this.line;
+    return session;
+  }
 }
 
 /**

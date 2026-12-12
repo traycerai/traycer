@@ -172,6 +172,8 @@ export interface ScreencastSession {
   readonly armedEpoch: number | null;
   readonly dialog: ScreencastDialog | null;
   readonly composing: boolean;
+  readonly canPasteToField: boolean;
+  readonly preparePaste: ScreencastController["preparePaste"];
   readonly disarm: () => void;
   readonly requestNav: ScreencastController["requestNav"];
   /** See {@link ScreencastController.afterPressReachesHost}. */
@@ -412,6 +414,10 @@ export function useScreencastSession(
   const [hasPainted, setHasPainted] = useState(
     options.hasRetainedPicture ?? false,
   );
+  const [textField, setTextField] = useState<Pick<
+    Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
+    "rect" | "mode"
+  > | null>(null);
   const hostEntry = useHostDirectoryEntry(hostId);
   const registeredHosts = useRegisteredHosts();
   const hostPlatform = registeredHosts.data?.hosts
@@ -496,8 +502,7 @@ export function useScreencastSession(
   const overlayButtonRef = useRef<HTMLButtonElement | null>(null);
   const imageRef = useRef<HTMLImageElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const imeInputRef = useRef<HTMLInputElement | null>(null);
-  const imeSpareInputRef = useRef<HTMLInputElement | null>(null);
+  const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
   /**
    * The painted JPEG frame, as a latest-value ref: a new one lands ~25x/s
    * while the plane runs, and keying the visibility listener on the state
@@ -564,7 +569,6 @@ export function useScreencastSession(
       imageRef,
       videoRef,
       imeInputRef,
-      imeSpareInputRef,
     }),
     [],
   );
@@ -598,6 +602,11 @@ export function useScreencastSession(
       readRequestNewTab: () => requestNewTabRef.current,
       readRequestCloseTab: () => requestCloseTabRef.current,
       listeners: {
+        onTextFieldChange: (next) => {
+          setTextField((current) =>
+            sameTextFieldRect(current, next) ? current : next,
+          );
+        },
         // Control, not the arm epoch, is what a render shows: a hover pre-arm
         // holds the epoch at the host but drives nothing.
         onControlEngaged: (epoch) => {
@@ -847,6 +856,14 @@ export function useScreencastSession(
     let agentCursorSerial = 0;
     let attemptedVideo = false;
     let streamWasOpen = false;
+    const construction = { opened: false };
+    const noteNegotiatedInput = (): void => {
+      if (stream === null) {
+        construction.opened = true;
+        return;
+      }
+      controller.noteNativeInputSupport(stream.supportsNativeTouch());
+    };
 
     const onConnectionStatus = (
       status: StreamConnectionStatus,
@@ -878,6 +895,7 @@ export function useScreencastSession(
         if (status === "closed") onStreamStopped(null);
       } else if (status === "open" && continuity !== "continued") {
         onStreamStarted();
+        noteNegotiatedInput();
         // Restate the measured geometry for THIS round - see `lastViewportRef`.
         // On `open`, because that is the first moment the transport stops
         // dropping what it is handed; every earlier attempt (the bridge's own
@@ -1018,6 +1036,12 @@ export function useScreencastSession(
       frame: BrowserScreencastServerFrame,
     ): boolean => {
       switch (frame.kind) {
+        case "textFieldReady":
+          controller.noteTextFieldReady(frame.supported);
+          return true;
+        case "textField":
+          controller.noteTextField(frame);
+          return true;
         case "compositionCapability":
           controller.noteCompositionCapability(frame);
           return true;
@@ -1160,6 +1184,7 @@ export function useScreencastSession(
       callbacks: { onServerFrame, onConnectionStatus },
     });
     streamRef.current = stream;
+    if (construction.opened) noteNegotiatedInput();
     const opened = stream;
     for (const frame of beforeOpen) opened.sendClientFrame(frame);
 
@@ -1202,6 +1227,7 @@ export function useScreencastSession(
       setVideoView(NO_VIDEO_VIEW);
       setVideoStats(null);
       controller.noteStreamLost(true);
+      controller.noteStreamDetached();
       opened.close();
     };
   }, [
@@ -1219,8 +1245,8 @@ export function useScreencastSession(
     runnerHost,
     sessionId,
     tabId,
-    visible,
     viewerId,
+    visible,
   ]);
 
   const sendViewport = useCallback((viewport: ScreencastViewportInput) => {
@@ -1536,7 +1562,9 @@ export function useScreencastSession(
   });
   useLayoutEffect(() => {
     inputHeldRef.current = inputHeld;
-  }, [inputHeld]);
+    if (inputHeld) controller.noteStreamHeld();
+    else controller.noteStreamResumed();
+  }, [controller, inputHeld]);
   return {
     refs,
     ...planeView,
@@ -1555,6 +1583,8 @@ export function useScreencastSession(
     armedEpoch,
     dialog,
     composing,
+    ...textFieldPresentation(textField),
+    preparePaste: controller.preparePaste,
     disarm: controller.disarm,
     requestNav: controller.requestNav,
     afterPressReachesHost: controller.afterPressReachesHost,
@@ -1791,6 +1821,40 @@ function watchInputAcks(update: (stalled: boolean) => void): InputAckWatch {
       reset();
     },
   };
+}
+
+function textFieldPresentation(
+  field: Pick<
+    Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
+    "rect" | "mode"
+  > | null,
+): Pick<ScreencastSession, "textFieldRect" | "canPasteToField"> {
+  return {
+    textFieldRect: field?.rect ?? null,
+    canPasteToField: field?.mode === "mirrored",
+  };
+}
+
+function sameTextFieldRect(
+  left: Pick<
+    Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
+    "rect" | "mode"
+  > | null,
+  right: Pick<
+    Extract<BrowserScreencastServerFrame, { kind: "textField" }>,
+    "rect" | "mode"
+  > | null,
+): boolean {
+  if (left === null || right === null) return left === right;
+  if (left.mode !== right.mode) return false;
+  if (left.rect === null || right.rect === null)
+    return left.rect === right.rect;
+  return (
+    left.rect.x === right.rect.x &&
+    left.rect.y === right.rect.y &&
+    left.rect.width === right.rect.width &&
+    left.rect.height === right.rect.height
+  );
 }
 
 /**
