@@ -305,7 +305,10 @@ import {
   SimulatorsPanelBody,
 } from "@/components/epic-canvas/sidebar/epic-simulators-panel";
 import { useSimulatorPanelAvailability } from "@/components/epic-canvas/sidebar/use-simulator-panel-availability";
-import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import {
+  useColumnOverlayPlacement,
+  useHeaderMenuPlacement,
+} from "@/components/layout/column-edge-context";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 const CHATS_PANEL_SKELETON = <ChatsPanelSkeleton />;
 const ARTIFACTS_PANEL_SKELETON = <ArtifactsPanelSkeleton />;
@@ -2678,7 +2681,7 @@ function ChatHeaderMoreMenu(props: {
   const connectionStatus = useEpicConnectionStatus();
   const menu = useHeaderMenu(props.tabId, "chats");
   const selectionEnabled = selection.canSelect && connectionStatus !== "closed";
-  const placement = useColumnOverlayPlacement("row");
+  const placement = useHeaderMenuPlacement();
 
   return (
     <DropdownMenu open={menu.open} onOpenChange={menu.handleOpenChange}>
@@ -2687,10 +2690,10 @@ function ChatHeaderMoreMenu(props: {
         testId="epic-sidebar-more-chats"
       />
       <DropdownMenuContent
-        side={placement?.side ?? "right"}
-        align={placement?.align ?? "start"}
+        side={placement.side}
+        align={placement.align}
         sideOffset={8}
-        avoidCollisions={false}
+        avoidCollisions={placement.avoidCollisions}
         className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-56"
       >
         {props.searching ? null : (
@@ -2730,7 +2733,7 @@ function ArtifactHeaderMoreMenu(props: {
   const selection = useSidebarBulkSelection();
   const searchAvailable = useArtifactSearchAvailable();
   const menu = useHeaderMenu(props.tabId, "artifacts");
-  const placement = useColumnOverlayPlacement("row");
+  const placement = useHeaderMenuPlacement();
 
   return (
     <DropdownMenu open={menu.open} onOpenChange={menu.handleOpenChange}>
@@ -2739,10 +2742,10 @@ function ArtifactHeaderMoreMenu(props: {
         testId="epic-sidebar-more-artifacts"
       />
       <DropdownMenuContent
-        side={placement?.side ?? "right"}
-        align={placement?.align ?? "start"}
+        side={placement.side}
+        align={placement.align}
         sideOffset={8}
-        avoidCollisions={false}
+        avoidCollisions={placement.avoidCollisions}
         className="w-[var(--radix-dropdown-menu-content-available-width)] min-w-0 max-w-52"
       >
         {/* Hidden when the Epic has NO artifacts or is open read-only - see
