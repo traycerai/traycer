@@ -353,7 +353,7 @@ describe("buildHostStreamClient for a local host", () => {
     }
   });
 
-  it("keeps an old client's per-subscription sockets legacy when a new host advertises mux", async () => {
+  it("keeps the legacy-only old-app path on per-subscription sockets when a new host advertises mux", async () => {
     localStorage.setItem("traycer:disable-local-stream-mux", "");
     const firstSocketCreated = nextCreatedSocket();
     const provider = newProvider();

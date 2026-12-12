@@ -83,7 +83,8 @@ export class LocalCredentialProvisioner {
       this.deliverPending();
       return;
     }
-    if (state === "active" || this.attempted) return;
+    if (state === "active" || this.attempted || this.cancelRetry !== null)
+      return;
     this.startMint(state);
   }
 
@@ -146,6 +147,10 @@ export class LocalCredentialProvisioner {
         () => {
           if (this.pending !== pending) return;
           this.discardPending();
+          // An unclaimed handoff must not block a later retry for the state
+          // it was minted for; the generation guard above already protects
+          // against a state change that happened in between.
+          this.attempted = false;
           console.warn("[stream] undelivered host credential expired");
         },
         Math.max(0, outcome.expiresIn * 1_000),
@@ -215,7 +220,8 @@ export class LocalCredentialProvisioner {
       Math.floor(Math.random() * RETRY_JITTER_MS);
     this.cancelRetry = this.options.schedule(() => {
       this.cancelRetry = null;
-      if (this.closed || this.handedOff || this.attempted) return;
+      if (this.closed || this.handedOff || this.attempted || !this.canProvision)
+        return;
       this.startMint(reason);
     }, delay);
   }

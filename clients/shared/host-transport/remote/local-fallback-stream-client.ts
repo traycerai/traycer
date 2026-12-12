@@ -570,6 +570,10 @@ export class LocalDiscoveryStreamClient<
     (kind: AvailabilityRecoveryKind) => void
   >();
   private readonly detach: Array<() => void> = [];
+  /** Unsubscribes the current {@link mux}'s listeners; replaced, not
+   * accumulated, since a new mux client replaces rather than joins the old
+   * one. */
+  private detachMux: (() => void) | null = null;
   private mux: IHostStreamClient<Registry> | null = null;
   private closed = false;
   private closedReason: string | null = null;
@@ -587,24 +591,37 @@ export class LocalDiscoveryStreamClient<
     this.isCurrentInstance = options.isCurrentInstance;
     this.currentVersion = options.currentVersion;
     this.instanceId = this.legacy.instanceId;
-    this.watchClient(this.legacy);
+    this.watchClient(this.legacy, false);
   }
 
-  private watchClient(client: IHostStreamClient<Registry>): void {
-    this.detach.push(
-      client.subscribeMethodSupport(() => {
-        for (const listener of this.supportListeners) listener();
-      }),
-      client.subscribeAvailabilityRecovered((kind) => {
+  private watchClient(
+    client: IHostStreamClient<Registry>,
+    isMux: boolean,
+  ): void {
+    const detachBoth = (): void => {
+      unsubscribeSupport();
+      unsubscribeRecovery();
+    };
+    const unsubscribeSupport = client.subscribeMethodSupport(() => {
+      for (const listener of this.supportListeners) listener();
+    });
+    const unsubscribeRecovery = client.subscribeAvailabilityRecovered(
+      (kind) => {
         for (const listener of this.recoveryListeners) listener(kind);
-      }),
+      },
     );
+    if (isMux) {
+      this.detachMux?.();
+      this.detachMux = detachBoth;
+    } else {
+      this.detach.push(detachBoth);
+    }
   }
 
   private muxClient(): IHostStreamClient<Registry> {
     if (this.mux === null || this.mux.isClosed()) {
       this.mux = this.createMux();
-      this.watchClient(this.mux);
+      this.watchClient(this.mux, true);
     }
     return this.mux;
   }
@@ -676,8 +693,11 @@ export class LocalDiscoveryStreamClient<
         // The gate runs its admission pump before this microtask. If it could
         // not grant this dial, do not park sibling streams in its unbounded
         // queue; their own legacy dials can enter the gate independently.
+        // `end()` re-checks `slot.discoverer === ticket` itself, so this must
+        // not also require `current()`: a version change before the gate's
+        // pump is exactly when this stale slot's waiters most need releasing.
         queueMicrotask(() => {
-          if (current() && !hasDialStarted()) end();
+          if (!hasDialStarted()) end();
         });
       },
       acknowledged: (capabilities) => {
@@ -786,6 +806,7 @@ export class LocalDiscoveryStreamClient<
     for (const session of [...this.sessions]) session.close();
     this.sessions.clear();
     for (const detach of this.detach) detach();
+    this.detachMux?.();
     this.legacy.close(reason);
     this.mux?.close(reason);
     for (const listener of this.closedListeners) listener();

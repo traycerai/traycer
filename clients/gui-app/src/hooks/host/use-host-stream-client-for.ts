@@ -586,16 +586,22 @@ export function buildHostStreamClient(
     localStreamMuxSourceUsable(source) &&
     !localStreamMuxDisabled()
   ) {
-    const identity = {
-      hostId,
-      userId: params.userId,
-      hostPublicKey: "",
-      hostPqPublicKey: null,
-      relayAttachUrl: "local-stream",
-      authRecovery: params.auth === null ? "terminal" : "revalidate",
-      authEpoch: authEpochFor(source),
-      openAuth: "local-host",
-    } as const;
+    // Read fresh at `createMux` call time, not captured here: a pinned
+    // discovery client (cached across a sign-out/sign-in of the same user)
+    // can make its first mux acquire long after `source` was current, and
+    // acquiring with a stale epoch can supersede the carrier a later, live
+    // epoch already opened.
+    const currentIdentity = () =>
+      ({
+        hostId,
+        userId: params.userId,
+        hostPublicKey: "",
+        hostPqPublicKey: null,
+        relayAttachUrl: "local-stream",
+        authRecovery: params.auth === null ? "terminal" : "revalidate",
+        authEpoch: authEpochFor(params.bearer() ?? source),
+        openAuth: "local-host",
+      }) as const;
     client = new LocalDiscoveryStreamClient({
       legacy,
       currentInstance: () => processReleasedHosts.currentInstance(hostId),
@@ -603,7 +609,7 @@ export function buildHostStreamClient(
       currentVersion: () => liveLocalRow(params.target)()?.version ?? null,
       createMux: () =>
         acquireLocalStreamClient<HostRpcRegistry, HostStreamRpcRegistry>(
-          identity,
+          currentIdentity(),
           { proactiveWakeEligible: params.proactiveWakeEligible },
           makeLegacy(),
           false,

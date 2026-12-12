@@ -90,6 +90,9 @@ export class PriorityScheduler {
   private readonly now: () => number;
   private readonly pacer: ChunkPacer | null;
   private bulkCursor = 0;
+  /** The stream {@link pullLocalBulk} last served, to give another eligible
+   * stream a turn before returning to it. */
+  private lastBulkStreamId: number | null = null;
   private bulkCredits: number;
   private nextSerial = 0;
   private pumping = false;
@@ -380,28 +383,40 @@ export class PriorityScheduler {
         if (!floor.has(streamId)) floor.set(streamId, item.serial);
       }
       const start = this.bulkCursor % this.bulk.length;
-      let removed = false;
+      let sameStreamIndex = -1;
+      let chosenIndex = -1;
       for (let scanned = 0; scanned < this.bulk.length; scanned += 1) {
         const index = (start + scanned) % this.bulk.length;
         const item = this.bulk[index];
         if (floor.get(item.source.streamId) !== item.serial) continue;
         if (this.blockedByOtherQueue(this.interactive, item)) continue;
-        if (!item.source.mayBegin()) {
-          this.bulk.splice(index, 1);
-          this.bulkCursor = index;
-          removed = true;
-          break;
+        // Prefer a different stream from the one just served; fall back to
+        // this one only if nothing else is eligible this pass.
+        if (item.source.streamId === this.lastBulkStreamId) {
+          if (sameStreamIndex === -1) sameStreamIndex = index;
+          continue;
         }
-        const frameBytes = item.source.nextFrameByteSize;
-        const frame = item.source.nextFrame();
-        if (item.source.done) this.bulk.splice(index, 1);
-        this.bulkCursor =
-          this.bulk.length === 0
-            ? 0
-            : (item.source.done ? index : index + 1) % this.bulk.length;
-        return { frame, pacedBytes: frameBytes };
+        chosenIndex = index;
+        break;
       }
-      if (!removed) return null;
+      if (chosenIndex === -1) chosenIndex = sameStreamIndex;
+      if (chosenIndex === -1) return null;
+      const item = this.bulk[chosenIndex];
+      if (!item.source.mayBegin()) {
+        this.bulk.splice(chosenIndex, 1);
+        this.bulkCursor = chosenIndex;
+        continue;
+      }
+      const frameBytes = item.source.nextFrameByteSize;
+      const frame = item.source.nextFrame();
+      this.lastBulkStreamId = item.source.streamId;
+      if (item.source.done) this.bulk.splice(chosenIndex, 1);
+      this.bulkCursor =
+        this.bulk.length === 0
+          ? 0
+          : (item.source.done ? chosenIndex : chosenIndex + 1) %
+            this.bulk.length;
+      return { frame, pacedBytes: frameBytes };
     }
     return null;
   }

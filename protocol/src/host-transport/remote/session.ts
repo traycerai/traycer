@@ -3695,6 +3695,8 @@ export class RemoteSession<
       capabilities.add(CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1);
     if (options.showsLocalRecordStalled === true)
       capabilities.add(CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1);
+    if (options.showsNobodySignedIn)
+      capabilities.add(CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1);
     const text = JSON.stringify({ ...frame, capabilities: [...capabilities] });
     if (!stillCurrent()) return;
     if (!prepared.mayWrite() || !stillCurrent()) {

@@ -7506,6 +7506,8 @@ describe("local multiplexed RemoteSession transport", () => {
     const localOptions: LocalProtocolSessionOptionsInput = {
       ...buildSessionOptions(relay, lease, null),
       localUrl: () => "wss://localhost:43127/stream",
+      takesOwnDeleteVerdict: true,
+      showsLocalRecordStalled: true,
       auth: {
         missingOpenAuthCause: "missing-local-host-token",
         readOpenAuth: () => ({
@@ -7606,11 +7608,6 @@ describe("local multiplexed RemoteSession transport", () => {
           token: "local-host-token",
           manifest,
           clientIdentity: identity,
-          capabilities: [
-            CLIENT_CAPABILITY_FINAL_STOP,
-            CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
-            CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
-          ],
         },
         mayWrite: () => true,
         mayContinue: () => true,
