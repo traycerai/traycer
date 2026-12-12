@@ -228,31 +228,21 @@ describe("appendMentionToDraftContent", () => {
 describe("taskChatMentionNode", () => {
   const state = {
     ...stateOf([BETA, WORKER_OF_BETA]),
-    epic: { title: "Auth epic" },
+    epic: { title: "Auth epic", updatedAt: 0 },
   };
 
   it("builds the chat mention the @-menu inserts for a chat in the task", () => {
-    const node = taskChatMentionNode(
-      // The test's task holds only the fields the node reads.
-      state as Parameters<typeof taskChatMentionNode>[0],
-      EPIC_ID,
-      "worker-b",
-    );
+    const node = taskChatMentionNode(state, EPIC_ID, "worker-b");
     expect(node?.type).toBe("mention");
     expect(node?.attrs).toMatchObject({
       contextType: "chat",
       epicId: EPIC_ID,
       chatId: "worker-b",
+      label: "Beta's worker",
     });
   });
 
   it("is null for a chat the task does not hold", () => {
-    expect(
-      taskChatMentionNode(
-        state as Parameters<typeof taskChatMentionNode>[0],
-        EPIC_ID,
-        "missing",
-      ),
-    ).toBeNull();
+    expect(taskChatMentionNode(state, EPIC_ID, "missing")).toBeNull();
   });
 });
