@@ -1,8 +1,7 @@
 import { Eye } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useCourierViewSwitchOffered } from "@/components/courier/use-courier-chat";
-import { useMobileHeaderChatId } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
+import { useCourierDetailedViewToggleShown } from "@/components/courier/use-courier-chat";
 import {
   setCourierDetailedView,
   useCourierDetailedView,
@@ -13,7 +12,8 @@ import {
  * messages: it switches that chat between its conversation and Detailed view,
  * the full transcript, and is remembered for the chat on this device, so two
  * chats side by side each carry their own. In Detailed view it is a labelled
- * pill, so the person can see which view they are in and how to leave it. A
+ * pill, so the person can see which view they are in and how to leave it,
+ * drawn whether or not the chat holds messages yet. A
  * child agent's chat has no conversation, so no eye, and an old chat nothing
  * has been sent in since the update has none while it shows its conversation
  * (`useCourierViewSwitchOffered`). Nor does the chat the phone's header is
@@ -25,11 +25,9 @@ export function CourierDetailedViewToggle(props: {
   readonly hasMessages: boolean;
 }) {
   const { chatId } = props;
-  const offered = useCourierViewSwitchOffered(chatId);
+  const shown = useCourierDetailedViewToggleShown(chatId, props.hasMessages);
   const detailed = useCourierDetailedView(chatId);
-  // The tile the phone's header is drawn for: the panel drawer holds the switch.
-  const headerSwitches = useMobileHeaderChatId() === chatId;
-  if (!offered || !props.hasMessages || headerSwitches) return null;
+  if (!shown) return null;
   if (detailed) {
     return (
       <Button

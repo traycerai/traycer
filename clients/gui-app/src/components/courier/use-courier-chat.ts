@@ -4,6 +4,7 @@ import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-sel
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { useMobileHeaderChatId } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 import { hasStatedOrKeptRole } from "@/lib/bots-in-tasks/chat-powers";
 import { useChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import {
@@ -178,6 +179,22 @@ export function useCourierViewSwitchOffered(chatId: string): boolean {
 }
 
 /**
+ * Whether `CourierDetailedViewToggle` is drawn over this chat: where the switch
+ * is offered and the chat holds messages, and always while it is in Detailed
+ * view, which the pill is the way out of. Not in the tile the phone's header
+ * is for, whose panel drawer holds the switch.
+ */
+export function useCourierDetailedViewToggleShown(
+  chatId: string,
+  hasMessages: boolean,
+): boolean {
+  const offered = useCourierViewSwitchOffered(chatId);
+  const detailed = useCourierDetailedView(chatId);
+  const headerSwitches = useMobileHeaderChatId() === chatId;
+  return offered && (hasMessages || detailed) && !headerSwitches;
+}
+
+/**
  * The top inset a chat's pane keeps while `CourierDetailedViewToggle` floats
  * over it, so no message slides under the toggle; empty otherwise.
  */
@@ -185,7 +202,7 @@ export function useCourierDetailedViewToggleInset(
   chatId: string,
   hasMessages: boolean,
 ): string {
-  return useCourierViewSwitchOffered(chatId) && hasMessages ? "pt-12" : "";
+  return useCourierDetailedViewToggleShown(chatId, hasMessages) ? "pt-12" : "";
 }
 
 /**
