@@ -7,7 +7,6 @@ import type {
   ProviderMcpServer,
   ProviderMcpTool,
   ProviderNativeScope,
-  ProviderSkill,
 } from "@traycer/protocol/host/provider-native-schemas";
 import type {
   ProviderCliState,
@@ -152,18 +151,6 @@ export function hostMcpServer(
     instructions: null,
     configOnly: false,
     stdioDegraded: false,
-  };
-}
-
-export function hostSkill(
-  name: string,
-  source: ProviderSkill["source"],
-): ProviderSkill {
-  return {
-    name,
-    description: `${name} skill`,
-    path: `/Users/dev/.agents/skills/${name}`,
-    source,
   };
 }
 

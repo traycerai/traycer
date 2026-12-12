@@ -13,18 +13,16 @@ import { hasSkillRow, type LevelFilter } from "./skill-list-model";
 
 /**
  * The Skills page where settings are open for an environment: the team's
- * skill store in Skills and Deleted, which need no computer, and the list a
- * computer serves under Built-in, as it was before the store had a page.
+ * skill store in Skills and Deleted, which need no computer.
  */
 export function SkillsSettingsPage(props: {
   readonly environmentId: string;
-  readonly builtIn: ReactNode;
 }): ReactNode {
   const list = useSkillListQuery(props.environmentId);
   const deleted = useDeletedSkillsQuery(props.environmentId);
   useRereadSkillStoreOnFocus(props.environmentId);
   // The page is keyed by the configuration, so leaving it or switching
-  // configuration drops these. A trip through Built-in or Deleted does not.
+  // configuration drops these. A trip through Deleted does not.
   const [filter, setFilter] = useState<LevelFilter>("all");
   const [search, setSearch] = useState("");
   const rowCount = list.data?.skills.filter(hasSkillRow).length;
@@ -46,7 +44,6 @@ export function SkillsSettingsPage(props: {
             Skills
             <TabCount count={rowCount} />
           </TabsTrigger>
-          <TabsTrigger value="built-in">Built-in</TabsTrigger>
           <TabsTrigger value="deleted">
             Deleted
             <TabCount count={deleted.data?.length} />
@@ -61,9 +58,6 @@ export function SkillsSettingsPage(props: {
             onFilter={setFilter}
             onSearch={setSearch}
           />
-        </TabsContent>
-        <TabsContent value="built-in" className="flex flex-col gap-3">
-          {props.builtIn}
         </TabsContent>
         <TabsContent value="deleted">
           <DeletedSkillsTab

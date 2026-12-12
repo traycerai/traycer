@@ -8,7 +8,7 @@ import {
   ConfigurationSourceContext,
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
-import { EnvironmentSkillsPage } from "@/components/settings/environment/environment-skills";
+import { SkillsSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import {
   mountTeamPage,
   personalPoolSource,
@@ -17,7 +17,6 @@ import {
 import { teamEnvironments } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  ENVIRONMENT_ID,
   SIGNED_IN_USER,
   SkillStoreShell,
   WHOLE_ENVIRONMENT,
@@ -509,14 +508,12 @@ describe("the search and the level", () => {
       const [source, setSource] = useState<ConfigurationSource>(
         poolSource("admin"),
       );
-      const environmentId =
-        source.kind === "pool" ? source.environmentId : ENVIRONMENT_ID;
       return (
         <ConfigurationSourceContext.Provider value={source}>
           <button type="button" onClick={() => setSource(personalPoolSource())}>
             Switch configuration
           </button>
-          <EnvironmentSkillsPage environmentId={environmentId} />
+          <SkillsSettingsPanel />
         </ConfigurationSourceContext.Provider>
       );
     }

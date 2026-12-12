@@ -283,7 +283,6 @@ describe("removing and restoring", () => {
     await waitFor(() => {
       expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
         "Skills1",
-        "Built-in",
         "Deleted",
       ]);
     });
@@ -308,7 +307,6 @@ describe("removing and restoring", () => {
     await waitFor(() => {
       expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
         "Skills",
-        "Built-in",
         "Deleted1",
       ]);
     });
@@ -396,7 +394,6 @@ describe("removing and restoring", () => {
     await waitFor(() => {
       expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
         "Skills1",
-        "Built-in",
         "Deleted",
       ]);
     });

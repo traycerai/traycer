@@ -14,7 +14,6 @@ import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
-import { EnvironmentBuiltInSkills } from "@/components/settings/environment/environment-skills";
 import {
   declaredServer,
   negotiateMethodsOn,
@@ -83,29 +82,6 @@ const handlers = {
     outcome: "saved" as const,
     reason: null,
   }),
-  "environment.configuration.skills.list": () => ({
-    outcome: "listed" as const,
-    revision: null,
-    policyRevision: null,
-    skills: [
-      {
-        name: "review",
-        description: null,
-        origin: "room" as const,
-        edited: false,
-        offFor: [],
-        policy: "evolve" as const,
-        version: null,
-        updateAvailable: false,
-        upstream: null,
-      },
-    ],
-    deletedBundled: [],
-  }),
-  "environment.configuration.skills.remove": () => ({
-    outcome: "removed" as const,
-    reason: null,
-  }),
   "environment.host.list": () => ({ hosts: [VIEWING_HOST] }),
   "environment.list": () => teamEnvironments,
   "providers.list": () => ({ providers: [], native: null }),
@@ -121,13 +97,11 @@ function negotiateEverywhere(): void {
       "environment.configuration.mcpServers.list": V10,
       "environment.configuration.mcpServers.delete": V10,
       "environment.configuration.mcpServers.setEnabled": V10,
-      "environment.configuration.skills.list": { major: 1, minor: 1 },
-      "environment.configuration.skills.remove": V10,
     });
   }
 }
 
-describe("MCP servers and Skills on a build with a server pool", () => {
+describe("MCP servers on a build with a server pool", () => {
   it("reads and writes MCP servers through authn, on no computer", async () => {
     negotiateEverywhere();
     const harness = mountTeamPageOnPoolBuild(poolSource("editor"), handlers);
@@ -167,29 +141,5 @@ describe("MCP servers and Skills on a build with a server pool", () => {
     ]) {
       expect(hostIdsOf(harness, method)).toEqual([]);
     }
-  });
-
-  it("reads and writes Skills through the pool", async () => {
-    negotiateEverywhere();
-    const harness = mountTeamPageOnPoolBuild(poolSource("editor"), handlers);
-    render(<EnvironmentBuiltInSkills />, { wrapper: harness.Wrapper });
-
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Remove" }),
-    );
-    await userEvent.click(
-      within(await screen.findByRole("dialog")).getByRole("button", {
-        name: "Remove skill",
-      }),
-    );
-
-    await waitFor(() => {
-      expect(
-        hostIdsOf(harness, "environment.configuration.skills.remove"),
-      ).toEqual([POOL_HOST_ID]);
-    });
-    expect(
-      new Set(hostIdsOf(harness, "environment.configuration.skills.list")),
-    ).toEqual(new Set([POOL_HOST_ID]));
   });
 });

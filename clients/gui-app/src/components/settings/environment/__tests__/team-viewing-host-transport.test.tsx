@@ -12,14 +12,11 @@ import type {
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { TeamProviderLiveFacts } from "@/components/settings/environment/team-provider-live-facts";
-import { EnvironmentBuiltInSkills } from "@/components/settings/environment/environment-skills";
-import { GLOBAL_ONLY_NATIVE_SCOPE } from "@/components/settings/panels/__tests__/provider-native-scope-test-mocks";
 import type { HostRpcRegistry } from "@/lib/host";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
   providerState,
   reachableHost,
-  negotiateMethodsOn,
   teamEnvironments,
 } from "./mcp-skills-test-support";
 import {
@@ -95,18 +92,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
 vi.mock("@/hooks/host/use-host-client-for", () => ({
   useHostClientFor: () => null,
 }));
-// The scope picker needs the app's workspace stores; skills are global here.
-vi.mock("@/components/settings/panels/use-provider-native-scope", () => ({
-  useProviderNativeScope: () => GLOBAL_ONLY_NATIVE_SCOPE,
-}));
-vi.mock("@/hooks/workspace/use-read-file-query", () => ({
-  useWorkspaceReadFile: () => ({
-    data: { content: "", truncated: false, error: null },
-    isPending: false,
-    isError: false,
-    error: null,
-  }),
-}));
 
 afterEach(() => {
   cleanup();
@@ -163,27 +148,6 @@ function expectNoAwayNotice(): void {
 }
 
 describe("a team page whose viewing host's read failed in transport", () => {
-  it("keeps the room Skills read error and names no computer", async () => {
-    negotiateMethodsOn(mockRemoteHostEntry.hostId, {
-      "environment.configuration.skills.list": { major: 1, minor: 1 },
-    });
-    const harness = mountTeamPage(poolSource("editor"), {
-      ...teamHandlers(),
-      "environment.configuration.skills.list": () =>
-        Promise.reject(
-          transportFailure("environment.configuration.skills.list"),
-        ),
-    });
-
-    render(<EnvironmentBuiltInSkills />, { wrapper: wrapperOf(harness) });
-
-    expect(
-      await screen.findByText("Couldn't read Acme's skills."),
-    ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-    expectNoAwayNotice();
-  });
-
   it("keeps the team usage card's own line and names no computer", async () => {
     const plan: EnvironmentPlan = {
       profileId: "team-plan",

@@ -583,7 +583,7 @@ describe("the Needs approval strip", () => {
 });
 
 describe("the page's tabs", () => {
-  it("opens on Skills, counts the skills and the deleted, and gives Built-in no number", async () => {
+  it("opens on Skills, and counts the skills and the deleted", async () => {
     const shell = mixedShell();
     shell.deleted = [
       {
@@ -614,7 +614,6 @@ describe("the page's tabs", () => {
     await waitFor(() => {
       expect(tabs.map((tab) => tab.textContent)).toEqual([
         "Skills6",
-        "Built-in",
         "Deleted2",
       ]);
     });
@@ -632,7 +631,6 @@ describe("the page's tabs", () => {
 
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "Skills",
-      "Built-in",
       "Deleted",
     ]);
   });

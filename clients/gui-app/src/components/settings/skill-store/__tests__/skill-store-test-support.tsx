@@ -419,10 +419,7 @@ export function mountSkillsPage(
   signInAsPerson(harness, shell);
   render(
     <harness.Wrapper>
-      <SkillsSettingsPage
-        environmentId={source.environmentId}
-        builtIn={<p>Built-in list</p>}
-      />
+      <SkillsSettingsPage environmentId={source.environmentId} />
       <Toaster />
     </harness.Wrapper>,
   );
