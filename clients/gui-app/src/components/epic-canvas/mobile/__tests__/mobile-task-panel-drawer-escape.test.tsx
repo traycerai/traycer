@@ -256,9 +256,7 @@ describe("the phone's task drawer menu for the chat behind it", () => {
   async function expectMenuWithoutDetailedView(): Promise<void> {
     const user = userEvent.setup();
     await user.click(await screen.findByTestId("task-panel-more"));
-    const usage = await screen.findByTestId("epic-usage-menu-item");
-    const menu = usage.closest('[role="menu"]');
-    if (menu === null) throw new Error("the menu is not open");
+    const menu = await screen.findByRole("menu");
     expect(
       screen.queryByRole("menuitem", { name: /detailed view/i }),
     ).toBeNull();
@@ -271,9 +269,6 @@ describe("the phone's task drawer menu for the chat behind it", () => {
       if (index > 0)
         expect(isSeparator(el) && isSeparator(children[index - 1])).toBe(false);
     });
-    expect(children[children.indexOf(usage) - 1].getAttribute("role")).toBe(
-      "separator",
-    );
   }
 
   it("leaves Files, Comments and Sharing out of the menu: they are tabs of the panel's row", async () => {

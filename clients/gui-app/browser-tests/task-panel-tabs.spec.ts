@@ -196,9 +196,10 @@ test.describe("phone drawer rail row on touch, 390 wide", () => {
     await more.click();
     const item = page.getByTestId("mobile-switcher-more-file-tree");
     await expect(item).toBeVisible();
-    const itemBox = await item.boundingBox();
-    if (itemBox === null) throw new Error("the More item has no box");
-    expect(itemBox.height).toBeGreaterThanOrEqual(43.5);
+    // The layout height: the menu's opening scale would shave the drawn box.
+    expect(
+      await item.evaluate((node) => node.offsetHeight),
+    ).toBeGreaterThanOrEqual(44);
   });
 
   test("a panel opened from More is a selected, named tab that labels its body, after the drawer is closed and drawn again too", async ({
