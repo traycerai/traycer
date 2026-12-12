@@ -25,7 +25,7 @@ test.use({
   viewport: { width: 1280, height: 800 },
 });
 
-const OLD_ROW = "Summarise what we did";
+const OLD_ROW = "Thanks. Summarise what we did.";
 const NEW_ROW = "Now add a tag to it";
 
 async function openOldChat(
@@ -36,7 +36,7 @@ async function openOldChat(
   await page.goto(`${fixture("courier-old-chat-eye")}?history=${history}`);
   await expect(page.getByTestId("chat-tile")).toBeVisible();
   await page.waitForFunction(() => window.__eyeProbe?.ready === true);
-  await expect(page.getByText(waitFor)).toBeVisible();
+  await expect(page.getByText(waitFor, { exact: true })).toBeVisible();
 }
 
 async function shot(
@@ -80,19 +80,19 @@ test("unfolded, then her first message folds it: the eye comes and switches the 
   await page.evaluate(() =>
     window.__eyeProbe?.hostRecordsSend("Now add a tag to it"),
   );
-  await expect(page.getByText(NEW_ROW)).toBeVisible();
+  await expect(page.getByText(NEW_ROW, { exact: true })).toBeVisible();
   await expect(eye(page)).toHaveAttribute("aria-label", "Detailed view");
   expect(await paneTopPadding(page)).toBe("48px");
   await shot(page, testInfo, "after-send-eye");
 
   await eye(page).click();
   await expect(eye(page)).toHaveAttribute("aria-label", "Leave detailed view");
-  await expect(page.getByText(OLD_ROW)).toBeVisible();
+  await expect(page.getByText(OLD_ROW, { exact: true })).toBeVisible();
   await shot(page, testInfo, "after-send-detailed");
 
   await eye(page).click();
   await expect(eye(page)).toHaveAttribute("aria-label", "Detailed view");
-  await expect(page.getByText(NEW_ROW)).toBeVisible();
+  await expect(page.getByText(NEW_ROW, { exact: true })).toBeVisible();
   await shot(page, testInfo, "after-send-back-in-bots-view");
 });
 
@@ -103,13 +103,13 @@ test("unfolded and kept in Detailed view: the pill is there, and leaving it drop
   await page.evaluate(() => window.__eyeProbe?.chooseView(true));
 
   await expect(eye(page)).toHaveAttribute("aria-label", "Leave detailed view");
-  await expect(page.getByText(OLD_ROW)).toBeVisible();
+  await expect(page.getByText(OLD_ROW, { exact: true })).toBeVisible();
   await shot(page, testInfo, "stored-detailed-pill");
 
   await eye(page).click();
 
   await expect(eye(page)).toHaveCount(0);
-  await expect(page.getByText(OLD_ROW)).toBeVisible();
+  await expect(page.getByText(OLD_ROW, { exact: true })).toBeVisible();
   expect(await paneTopPadding(page)).toBe("0px");
   await shot(page, testInfo, "stored-detailed-left");
 });
