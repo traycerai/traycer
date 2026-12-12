@@ -1389,6 +1389,59 @@ describe("a chip another chat left, taken while the box is busy or synced", () =
     await waitFor(() => expect(put).toHaveBeenCalledOnce());
   });
 
+  it("keeps a file still being read and uploads it once when the draft also holds a browser annotation crop", async () => {
+    const chatId = "task-mention-annotation-crop";
+    const address = epic1Chat(chatId);
+    const put = okPut();
+    act(() => {
+      useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(address, draftAnnotation("ann-crop"));
+    });
+    const { container } = render(
+      <ChatDraftWithAttachHarness chatId={chatId} put={put} takesMention />,
+    );
+    const editor = editorOf(
+      await screen.findByRole("textbox", { name: "test" }),
+    );
+    const fileInput =
+      container.querySelector<HTMLInputElement>('input[type="file"]');
+    if (fileInput === null) throw new Error("toolbar file picker missing");
+    const reading = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const held = new File(["held attachment"], "held.pdf", {
+      type: "application/pdf",
+    });
+    const readHeld = held.arrayBuffer.bind(held);
+    Object.defineProperty(held, "arrayBuffer", {
+      value: async () => {
+        reading.resolve();
+        await release.promise;
+        return readHeld();
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Attach" }));
+    fireEvent.change(fileInput, { target: { files: [held] } });
+    await reading.promise;
+
+    try {
+      act(() => {
+        requestComposerMention(address, chatMention("worker-1"));
+      });
+      await waitFor(() => {
+        expect(JSON.stringify(editor.getJSON())).toContain("worker-1");
+      });
+    } finally {
+      release.resolve();
+    }
+
+    await waitFor(() => {
+      expect(JSON.stringify(editor.getJSON())).toContain("held.pdf");
+    });
+    expect(JSON.stringify(editor.getJSON())).toContain("worker-1");
+    await waitFor(() => expect(put).toHaveBeenCalledOnce());
+  });
+
   it("forks a draft another host owns as the person's own edit and saves it under the fresh id, with no typing", async () => {
     const chatId = "task-mention-synced-fork";
     const address = epic1Chat(chatId);

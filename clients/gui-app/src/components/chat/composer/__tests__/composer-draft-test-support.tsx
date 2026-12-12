@@ -20,8 +20,6 @@ export interface ComposerDraftEditorHarnessProps {
   readonly onReady: (() => void) | null;
   /** Whether the box takes a chip another chat left for it; absent: it takes none. */
   readonly takesMention?: boolean;
-  /** Whether the person has an edit here not yet stored; absent: none. */
-  readonly hasPendingEdit?: () => boolean;
 }
 
 export function ComposerDraftEditorHarness(
@@ -36,7 +34,6 @@ export function ComposerDraftEditorHarness(
     isActive,
     onReady,
     takesMention,
-    hasPendingEdit,
   } = props;
   const [editorReadyTick, setEditorReadyTick] = useState(0);
   const draft = useChatComposerDraft({
@@ -45,7 +42,6 @@ export function ComposerDraftEditorHarness(
     editorRef,
     editorReadyTick,
     takesMention,
-    hasPendingEdit,
     chatTitle: null,
     epicTitle: null,
   });
