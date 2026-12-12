@@ -15,7 +15,7 @@ import type {
 import { createElement, type ReactNode } from "react";
 import {
   NotificationChatMark,
-  notificationChatHasMark,
+  notificationChatMarkKind,
   notificationChatOf,
 } from "@/components/notifications/notification-chat-mark";
 import { toast } from "sonner";
@@ -408,7 +408,9 @@ async function displayNotificationRowsAwaitNative(
  */
 function chatToastIcon(payload: NotificationPayload | null): ReactNode {
   const chat = notificationChatOf(payload);
-  if (chat === null || !notificationChatHasMark(chat)) return undefined;
+  if (chat === null || notificationChatMarkKind(chat) === null) {
+    return undefined;
+  }
   return createElement(NotificationChatMark, {
     chat,
     className: "size-4",
