@@ -791,8 +791,14 @@ export class UndeliveredSendsStore {
     // The file holds these; once the folder is proven synced it is durable
     // and they can go.
     const held = replayed.filter((name) => names.includes(name));
-    if (held.length > 0)
-      this.removeHeldFiles(held.flatMap(withBackup), "after-proof");
+    if (
+      held.length > 0 &&
+      !this.removeHeldFiles(held.flatMap(withBackup), "after-proof") &&
+      this.state.kind !== "ready"
+    ) {
+      this.hold("could not prove the replayed held sends saved", true, null);
+      return null;
+    }
     // A journal's kept copy is never replayed; one left by an earlier launch goes.
     const backups = files.filter((name) => name.endsWith(".prev"));
     if (backups.length > 0) this.removeHeldFiles(backups, "now");
@@ -880,15 +886,17 @@ export class UndeliveredSendsStore {
   private removeHeldFiles(
     files: readonly string[],
     when: "now" | "after-proof",
-  ): void {
+  ): boolean {
     const owed = when === "now" ? this.owedRemovals : this.owedProof;
     for (const file of files) owed.add(file);
     cancelTimer(this.cleanup);
     this.cleanup = null;
     let failure: unknown = null;
+    let proven = this.owedProof.size === 0;
     if (this.owedProof.size > 0) {
       try {
         this.options.fs.syncDirectory(this.options.directory);
+        proven = true;
         this.unprovenUnlinks.clear();
         for (const file of this.owedProof) this.owedRemovals.add(file);
         this.owedProof.clear();
@@ -908,6 +916,7 @@ export class UndeliveredSendsStore {
     }
     try {
       this.options.fs.syncDirectory(this.options.directory);
+      proven = true;
       this.unprovenUnlinks.clear();
       for (const file of removed) this.owedRemovals.delete(file);
     } catch (error) {
@@ -920,7 +929,7 @@ export class UndeliveredSendsStore {
           null,
         );
       this.cleanupAttempt = 0;
-      return;
+      return proven;
     }
     if (this.cleanupAttempt === 0)
       this.options.logger.warn(
@@ -944,6 +953,7 @@ export class UndeliveredSendsStore {
       this.cleanup = null;
       this.removeHeldFiles([], "now");
     });
+    return proven;
   }
 
   private sendDirectoryFiles(): readonly string[] {

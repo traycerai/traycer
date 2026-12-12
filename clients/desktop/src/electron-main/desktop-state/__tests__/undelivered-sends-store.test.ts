@@ -1115,6 +1115,27 @@ describe("UndeliveredSendsStore", () => {
     );
   });
 
+  it("keeps replay unavailable until a later load proves the merged file", async () => {
+    const key = undeliveredSendRecordKey(HANDOFFS, "sync-retry");
+    const value = JSON.stringify({ chatId: "held journal value" });
+    const journal = "undelivered-sends.held-0000000000000008-sync.json";
+    await seedHeldJournal(journal, 1, { [key]: value });
+    fs.failSyncs = 1;
+
+    const reopened = await launch();
+    expect(fs.syncCalls).toBe(1);
+
+    fs.failSyncs = 2;
+    expect(reopened.call({ kind: "list", name: HANDOFFS })).toMatchObject({
+      kind: "unavailable",
+    });
+    expect(fs.syncCalls).toBe(3);
+
+    fs.failSyncs = 0;
+    expect(listed(reopened, HANDOFFS)).toEqual({ [key]: value });
+    expect(await heldJournals()).toEqual([]);
+  });
+
   describe("while import.json cannot be read", () => {
     it("takes no legacy send in while it reads, and takes them once it does", async () => {
       await launch();
