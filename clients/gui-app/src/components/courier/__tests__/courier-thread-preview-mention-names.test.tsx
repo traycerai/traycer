@@ -63,7 +63,7 @@ describe("a thread chip's newest-message preview", () => {
         newest: {
           author: "bot",
           sender: null,
-          text: `**ask** @chat:${EPIC_ID}/${HELPER_ID}, please`,
+          text: `**ask** @chat:${EPIC_ID}/${HELPER_ID} please`,
           at: null,
         },
       },
@@ -81,7 +81,7 @@ describe("a thread chip's newest-message preview", () => {
     );
 
     expect(screen.getByTestId("courier-thread-chip").textContent).toContain(
-      "ask @release_helper, please",
+      "ask @release_helper please",
     );
   });
 });

@@ -63,7 +63,7 @@ describe("a Threads row's subtitle", () => {
         newest: {
           author: "you",
           sender: null,
-          text: `**ask** @chat:${EPIC_ID}/helper-1, please`,
+          text: `**ask** @chat:${EPIC_ID}/helper-1 please`,
           at: null,
         },
       },
@@ -79,6 +79,6 @@ describe("a Threads row's subtitle", () => {
       </QueryClientProvider>,
     );
 
-    expect(screen.getByText("You: ask @release_helper, please")).not.toBeNull();
+    expect(screen.getByText("You: ask @release_helper please")).not.toBeNull();
   });
 });
