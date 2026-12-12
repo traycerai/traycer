@@ -335,7 +335,7 @@ describe("the floating eye", () => {
   it("is still drawn at the top right of a bot's chat, as the eye and as the pill", () => {
     render(
       inSession(
-        <CourierDetailedViewToggle chatId={BOT} hasMessages />,
+        <CourierDetailedViewToggle chatId={BOT} loaded hasMessages />,
         undefined,
       ),
     );
@@ -348,7 +348,7 @@ describe("the floating eye", () => {
     setCourierDetailedView(BOT, true);
     render(
       inSession(
-        <CourierDetailedViewToggle chatId={BOT} hasMessages />,
+        <CourierDetailedViewToggle chatId={BOT} loaded hasMessages />,
         undefined,
       ),
     );
@@ -363,7 +363,7 @@ describe("the floating eye", () => {
       <EpicSessionContext value={handle}>{children}</EpicSessionContext>
     );
     expect(
-      renderHook(() => useCourierDetailedViewToggleInset(BOT, true), {
+      renderHook(() => useCourierDetailedViewToggleInset(BOT, true, true), {
         wrapper,
       }).result.current,
     ).toBe("pt-12");

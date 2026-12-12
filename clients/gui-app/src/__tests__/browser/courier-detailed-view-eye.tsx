@@ -140,7 +140,7 @@ export function EyeFixture(): ReactNode {
           data-testid="eye-chat"
         >
           <MobileHeaderChatContext value={HEADER_CHAT}>
-            <CourierDetailedViewToggle chatId={BOT_ID} hasMessages />
+            <CourierDetailedViewToggle chatId={BOT_ID} loaded hasMessages />
           </MobileHeaderChatContext>
           <div className="mt-1 max-w-[86%] rounded-2xl bg-muted px-3 py-2 text-ui-sm">
             A bubble of the person's own, at the right edge of the column.

@@ -15,7 +15,12 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { useEngagedMobileTileStore } from "@/stores/engaged-mobile-tile-store";
-import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  setCourierDetailedView,
+  setNewBotsDetailedView,
+  useCourierDetailedView,
+  useNewBotsDetailedView,
+} from "@/stores/courier/courier-detailed-view-store";
 
 /**
  * The eye (and, in Detailed view, the pill) at the top right of a bot's chat.
@@ -60,7 +65,7 @@ afterEach(() => {
 
 /** The toggle for `BOT`, in a tile whose header is for `headerChat`. */
 function mountToggle(headerChat: string | null): void {
-  mountToggleFor(headerChat, undefined, true);
+  mountToggleFor(headerChat, undefined, true, true);
 }
 
 /** The toggle for `BOT` whose host states `oldHistory` for it. */
@@ -68,6 +73,7 @@ function mountToggleFor(
   headerChat: string | null,
   oldHistory: ChatOldHistory | undefined,
   hasMessages: boolean,
+  loaded: boolean,
 ): void {
   const chats = [BOT, OTHER_BOT].map((id) =>
     chatProjection(id, {
@@ -84,7 +90,11 @@ function mountToggleFor(
   render(
     <EpicSessionContext value={handle}>
       <MobileHeaderChatContext value={headerChat}>
-        <CourierDetailedViewToggle chatId={BOT} hasMessages={hasMessages} />
+        <CourierDetailedViewToggle
+          chatId={BOT}
+          loaded={loaded}
+          hasMessages={hasMessages}
+        />
       </MobileHeaderChatContext>
     </EpicSessionContext>,
   );
@@ -157,14 +167,14 @@ describe("the Detailed view eye", () => {
     it("is not drawn while nothing has been sent since the update", () => {
       setCourierDetailedView(BOT, false);
 
-      mountToggleFor(null, UNFOLDED, true);
+      mountToggleFor(null, UNFOLDED, true, true);
 
       expect(toggle()).toBeNull();
     });
 
     it("is drawn as the pill when the chat is kept in Detailed view, and gone once the person leaves it", () => {
       setCourierDetailedView(BOT, true);
-      mountToggleFor(null, UNFOLDED, true);
+      mountToggleFor(null, UNFOLDED, true, true);
       expect(toggle()?.getAttribute("aria-label")).toBe("Leave detailed view");
 
       fireEvent.click(screen.getByTestId("courier-detailed-view-toggle"));
@@ -175,20 +185,73 @@ describe("the Detailed view eye", () => {
     it("is drawn once her first message has folded the old conversation", () => {
       setCourierDetailedView(BOT, false);
 
-      mountToggleFor(null, FOLDED, true);
+      mountToggleFor(null, FOLDED, true, true);
 
       expect(toggle()?.getAttribute("aria-label")).toBe("Detailed view");
     });
   });
 
-  it("is drawn as the pill in Detailed view before the chat holds a message, and not as the eye", () => {
+  it("is drawn as the pill in Detailed view before the chat holds a message, and as the eye in a bot nothing has been written in", () => {
     setCourierDetailedView(BOT, true);
-    mountToggleFor(null, undefined, false);
+    mountToggleFor(null, undefined, false, true);
     expect(toggle()?.getAttribute("aria-label")).toBe("Leave detailed view");
     cleanup();
 
     setCourierDetailedView(BOT, false);
-    mountToggleFor(null, undefined, false);
+    mountToggleFor(null, undefined, false, true);
+    expect(toggle()?.getAttribute("aria-label")).toBe("Detailed view");
+  });
+
+  it("is not drawn for an empty bot that has not loaded yet", () => {
+    setCourierDetailedView(BOT, false);
+
+    mountToggleFor(null, undefined, false, false);
+
     expect(toggle()).toBeNull();
+  });
+
+  describe("as the pick of the view new bots start in", () => {
+    function Default(): string {
+      return useNewBotsDetailedView() ? "detailed" : "focused";
+    }
+    function ChatView(): string {
+      return useCourierDetailedView(BOT) ? "detailed" : "focused";
+    }
+
+    function mountWithReaders(hasMessages: boolean): void {
+      mountToggleFor(null, undefined, hasMessages, true);
+      render(
+        <>
+          <span data-testid="default">
+            <Default />
+          </span>
+          <span data-testid="chat-view">
+            <ChatView />
+          </span>
+        </>,
+      );
+    }
+
+    it("sets the chat and the default from an empty bot", () => {
+      setNewBotsDetailedView(false);
+      setCourierDetailedView(BOT, false);
+      mountWithReaders(false);
+
+      fireEvent.click(screen.getByTestId("courier-detailed-view-toggle"));
+
+      expect(screen.getByTestId("chat-view").textContent).toBe("detailed");
+      expect(screen.getByTestId("default").textContent).toBe("detailed");
+    });
+
+    it("sets only the chat from a bot with messages", () => {
+      setNewBotsDetailedView(false);
+      setCourierDetailedView(BOT, false);
+      mountWithReaders(true);
+
+      fireEvent.click(screen.getByTestId("courier-detailed-view-toggle"));
+
+      expect(screen.getByTestId("chat-view").textContent).toBe("detailed");
+      expect(screen.getByTestId("default").textContent).toBe("focused");
+    });
   });
 });
