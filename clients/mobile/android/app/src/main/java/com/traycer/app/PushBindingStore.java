@@ -124,7 +124,7 @@ final class PushBindingStore {
                 new PushBindingAndroid.FileDisk(new File(app.getNoBackupFilesDir(), "push-binding.json")),
                 keys,
                 new PushBindingAndroid.SchedulerJobs(app),
-                PushBindingStore::perform,
+                new HttpTransport(),
                 secret,
                 compiledOrigin(app.getPackageName()),
                 (app.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0
@@ -171,7 +171,8 @@ final class PushBindingStore {
             return sealInstallation(scope, value);
         }
 
-        default String openInstallation(String scope, String sealed) throws BindingException {
+        /** As open, for the item of `installationId` sealed under `scope`. */
+        default String openInstallation(String installationId, String scope, String sealed) throws BindingException {
             return open(sealed);
         }
 
@@ -195,6 +196,21 @@ final class PushBindingStore {
     /** Posts one request; the response status (0 when no answer came), answer[0] the parsed 2xx body. */
     interface Transport {
         int post(String url, String bearer, String secret, String body, JSONObject[] answer);
+
+        /**
+         * post, asking `start` once the connection is up and before the body
+         * is written: false writes no body and answers 0 (the headers may
+         * already be out; authn acts on no request without its body). A
+         * transport that cannot ask then asks before it posts.
+         */
+        default int post(String url, String bearer, String secret, String body, Start start, JSONObject[] answer) {
+            return start.begin() ? post(url, bearer, secret, body, answer) : 0;
+        }
+    }
+
+    /** Whether a request whose connection is up still goes. */
+    interface Start {
+        boolean begin();
     }
 
     /** The exact edit a preference job is for: the incarnation and the edit's prefSeq. */
@@ -277,17 +293,20 @@ final class PushBindingStore {
         final String origin;
         final String installationId;
         final long incarnation;
+        /** The provider address generation the stamp carries. */
+        final long generation;
         final String userId;
         final long prefSeq;
         final String secretHash;
         boolean recovers403;
         boolean acknowledgementValid = true;
 
-        PendingRegister(String requestId, String origin, String installationId, long incarnation, String userId, long prefSeq, String secretHash, boolean recovers403) {
+        PendingRegister(String requestId, String origin, String installationId, long incarnation, long generation, String userId, long prefSeq, String secretHash, boolean recovers403) {
             this.requestId = requestId;
             this.origin = origin;
             this.installationId = installationId;
             this.incarnation = incarnation;
+            this.generation = generation;
             this.userId = userId;
             this.prefSeq = prefSeq;
             this.secretHash = secretHash;
@@ -680,19 +699,22 @@ final class PushBindingStore {
         if (away && due != null) jobs.schedule(PREFS_JOB_ID, prefsSnapshot(due[0], due[1]));
     }
 
+    /**
+     * Whether a register of `incarnation` at provider `generation` is the one
+     * to send: no credential change waits to be recorded, that login is bound
+     * at this endpoint, and the address is still the generation's.
+     */
+    private boolean registerCurrent(JSONObject s, long incarnation, long generation) {
+        JSONObject active = s.optJSONObject("active");
+        return pendingTransition == null && atEndpoint(s, active) && active.optLong("incarnation") == incarnation &&
+            s.optLong("tokenGeneration") == generation && s.optString("token", null) != null;
+    }
+
     synchronized JSONObject stampRegister(long incarnation, long generation) throws BindingException {
         JSONObject s = state();
+        if (!registerCurrent(s, incarnation, generation)) return null;
         JSONObject active = s.optJSONObject("active");
-        String token = s.optString("token", null);
-        if (
-            pendingTransition != null ||
-            !atEndpoint(s, active) ||
-            active.optLong("incarnation") != incarnation ||
-            s.optLong("tokenGeneration") != generation ||
-            token == null
-        ) {
-            return null;
-        }
+        String token = s.optString("token");
         String userId = active.optString("userId");
         JSONObject prefs = users(s).optJSONObject(userId);
         JSONArray set = prefs == null ? new JSONArray() : prefs.optJSONArray("set");
@@ -715,7 +737,7 @@ final class PushBindingStore {
         String[] signed = sign(fields, s);
         save(s);
         String requestId = UUID.randomUUID().toString();
-        pendingRegisters.add(new PendingRegister(requestId, active.optString("origin"), installationId, incarnation, userId, prefSeq, secretHash, recoveryRequired));
+        pendingRegisters.add(new PendingRegister(requestId, active.optString("origin"), installationId, incarnation, generation, userId, prefSeq, secretHash, recoveryRequired));
         while (pendingRegisters.size() > MAX_PENDING_REGISTERS) pendingRegisters.removeFirst();
         JSONObject request = new JSONObject();
         put(request, "requestId", requestId);
@@ -728,8 +750,17 @@ final class PushBindingStore {
     /**
      * authn's answer to a register this store stamped (the web layer sends only
      * registers; native sends every remove and preference write itself).
-     * {reopen, incarnation}: whether the active login opened a fresh
-     * incarnation, and the active one.
+     * {reopen, incarnation, confirmed}: whether the active login opened a fresh
+     * incarnation, the active one, and whether the answer confirmed the
+     * installation secret.
+     *
+     * An answer acts only while its stamp's incarnation is still the active one,
+     * its provider generation the current one and the installation item it
+     * named the stored one: only then may it confirm the secret, acknowledge
+     * the edit it carried, reopen a closed incarnation or reset the send
+     * budget. An answer that acts on none of that, or that fails, hands a
+     * journaled remove to the scheduler again with its budget as it was, so a
+     * close recorded while the register was out does not wait on it.
      */
     synchronized Object[] ack(String requestId, int status, Answer answer) throws BindingException {
         PendingRegister pending = null;
@@ -741,20 +772,33 @@ final class PushBindingStore {
                 break;
             }
         }
+        JSONObject now = state();
+        try {
+            return ack(pending, now, status, answer);
+        } catch (BindingException error) {
+            if (removes(now).length() > 0) jobs.schedule(REMOVE_JOB_ID, null);
+            throw error;
+        }
+    }
+
+    private Object[] ack(PendingRegister pending, JSONObject now, int status, Answer answer) throws BindingException {
+        JSONObject activeNow = now.optJSONObject("active");
+        boolean current = pending != null && activeNow != null && activeNow.optLong("incarnation") == pending.incarnation &&
+            now.optLong("tokenGeneration") == pending.generation && stampedItemCurrent(pending);
         boolean confirmed = false;
-        if (pending != null && pending.acknowledgementValid && pending.origin.equals(trustedOrigin) && pending.installationId.equals(state().optString("installationId")) &&
+        if (current && pending.acknowledgementValid && pending.origin.equals(trustedOrigin) && pending.installationId.equals(state().optString("installationId")) &&
             status >= 200 && status < 300 && answer != null && answer.incarnation == pending.incarnation &&
             ("applied".equals(answer.outcome) || "replay".equals(answer.outcome))) {
             confirmed = installationSecret.confirm(pending.origin, pending.installationId, pending.secretHash, answer.installationSecretHash);
         }
         boolean recoveryAck = recoveryRequired && pending != null && pending.recovers403 && confirmed;
-        boolean recoveryReopen = recoveryRequired && pending != null && pending.recovers403 && pending.acknowledgementValid &&
+        boolean recoveryReopen = current && recoveryRequired && pending.recovers403 && pending.acknowledgementValid &&
             pending.origin.equals(trustedOrigin) && pending.installationId.equals(state().optString("installationId")) &&
             status >= 200 && status < 300 && answer != null && answer.incarnation == pending.incarnation &&
             "closed".equals(answer.outcome) && "legacy".equals(answer.closedReason);
-        boolean canAcknowledge = pending != null && pending.acknowledgementValid && (!recoveryRequired || recoveryAck || recoveryReopen) && (pending.secretHash == null || answer == null ||
+        boolean canAcknowledge = current && pending.acknowledgementValid && (!recoveryRequired || recoveryAck || recoveryReopen) && (pending.secretHash == null || answer == null ||
             !("applied".equals(answer.outcome) || "replay".equals(answer.outcome)) || confirmed);
-        boolean reopen = pending != null && canAcknowledge && ackRegister(pending, status, answer);
+        boolean reopen = canAcknowledge && ackRegister(pending, status, answer);
         if (confirmed) {
             if (pending.recovers403) recoveryRequired = false;
             uncertain403Held.clear();
@@ -764,6 +808,8 @@ final class PushBindingStore {
             if (removes(s).length() > 0) jobs.schedule(REMOVE_JOB_ID, null);
             JSONObject[] due = newPrefsDue(s);
             if (due != null) jobs.schedule(PREFS_JOB_ID, prefsSnapshot(due[0], due[1]));
+        } else if (!canAcknowledge && removes(now).length() > 0) {
+            jobs.schedule(REMOVE_JOB_ID, null);
         }
         if (recoveryRequired && pending != null && (!pending.recovers403 || recoveryReopen)) {
             Runnable listener = registrationRequired;
@@ -771,6 +817,13 @@ final class PushBindingStore {
         }
         JSONObject active = state().optJSONObject("active");
         return new Object[] { reopen, active == null ? null : active.optLong("incarnation"), confirmed };
+    }
+
+    /** Whether the installation item `pending` was stamped with is still the stored one. */
+    private boolean stampedItemCurrent(PendingRegister pending) throws BindingException {
+        if (pending.secretHash == null) return true;
+        PushInstallationSecret.Item item = installationSecret.read(trustedOrigin, pending.installationId);
+        return item != null && pending.secretHash.equals(item.hash());
     }
 
     /** Registration is stamped and answered natively; the WebView sees no secret or signature. */
@@ -781,15 +834,7 @@ final class PushBindingStore {
         synchronized (this) {
             if (legacyDev || bootId == null) throw new BindingException("native enrollment is unavailable");
             stamped = stampRegister(incarnation, generation);
-            if (stamped == null) {
-                JSONObject refused = new JSONObject();
-                put(refused, "request", JSONObject.NULL);
-                put(refused, "result", JSONObject.NULL);
-                put(refused, "confirmed", false);
-                put(refused, "reopen", false);
-                put(refused, "incarnation", JSONObject.NULL);
-                return refused;
-            }
+            if (stamped == null) return refusedRegister();
             JSONObject s = state();
             target = url(trustedOrigin, "api/v3/user/push-tokens");
             put(payload, "token", stamped.optString("token"));
@@ -798,10 +843,18 @@ final class PushBindingStore {
             put(payload, "environment", s.optString("environment", "production"));
             put(payload, "binding", stamped.optJSONObject("binding"));
         }
+        String requestId = stamped.optString("requestId");
+        // Null while the transport has not asked (a connection that never came
+        // up answers as any lost request does), then the answer it got.
+        Boolean[] started = { null };
         JSONObject[] body = new JSONObject[1];
-        int status = transport.post(target, bearer, null, payload.toString(), body);
+        int status = transport.post(target, bearer, null, payload.toString(), () -> {
+            started[0] = startRegister(requestId, incarnation, generation);
+            return started[0];
+        }, body);
+        if (Boolean.FALSE.equals(started[0])) return refusedRegister();
         Answer answer = Answer.of(body[0]);
-        Object[] acked = ack(stamped.optString("requestId"), status, answer);
+        Object[] acked = ack(requestId, status, answer);
         JSONObject result = new JSONObject();
         String kind = status >= 200 && status < 300 ? "ok" :
             status == 401 || status == 403 ? "unauthorized" : status == 400 ? "rejected" : "network-error";
@@ -825,6 +878,35 @@ final class PushBindingStore {
         put(response, "reopen", acked[0]);
         put(response, "incarnation", acked[1] == null ? JSONObject.NULL : acked[1]);
         return response;
+    }
+
+    /**
+     * Whether the register `requestId` names may still write its body, its
+     * connection being up: true while its stamp is the one stampRegister would
+     * issue now. A close, an open or a provider rotation recorded since it was
+     * stamped refuses it, and it is forgotten unsent. One recorded after this
+     * answer cannot recall it: authn orders it by revision, and ack drops what
+     * its answer says.
+     */
+    private synchronized boolean startRegister(String requestId, long incarnation, long generation) {
+        try {
+            if (registerCurrent(state(), incarnation, generation)) return true;
+        } catch (BindingException error) {
+            // An unreadable state starts nothing.
+        }
+        pendingRegisters.removeIf(pending -> pending.requestId.equals(requestId));
+        return false;
+    }
+
+    /** A register this store did not send; the web layer registers again from its own state. */
+    private static JSONObject refusedRegister() {
+        JSONObject refused = new JSONObject();
+        put(refused, "request", JSONObject.NULL);
+        put(refused, "result", JSONObject.NULL);
+        put(refused, "confirmed", false);
+        put(refused, "reopen", false);
+        put(refused, "incarnation", JSONObject.NULL);
+        return refused;
     }
 
     // ------------------------------------------------------------ lifecycle
@@ -941,17 +1023,19 @@ final class PushBindingStore {
     private boolean sendable(JSONObject s, String key, Snapshot snapshot) throws BindingException {
         boolean scopedBearer = false;
         boolean oldIssuer = false;
+        boolean ownIssuer = false;
         if (key.startsWith(REMOVE_KEY)) {
             JSONObject remove = removeOf(s, key);
             if (remove == null) return false;
             String issuer = remove.optString("origin", s.optString("origin", null));
             String current = authorizedOrigin(s);
             if (current == null || issuer == null ||
-                !stampMatches(remove.optString("stamp", null), issuer, s.optString("installationId", null)) ||
+                !removeStampMatches(remove, issuer, s.optString("installationId", null)) ||
                 remove.optInt("attempts") >= MAX_ATTEMPTS) return false;
             oldIssuer = !issuer.equals(current);
             if (oldIssuer && !allowedLegacyIssuer(issuer)) return false;
-            scopedBearer = !remove.isNull("origin") && remove.has("bearer") && !retryBearerless.contains(key);
+            ownIssuer = !remove.isNull("origin");
+            scopedBearer = ownIssuer && remove.has("bearer") && !retryBearerless.contains(key);
             if (oldIssuer403Held.contains(key) && !scopedBearer) return false;
             if (uncertain403Held.containsKey(key) && !scopedBearer && !hasNewConfirmedItem(s, key)) return false;
             if (nativeRecoveryActive(s.optString("origin", null)) && !scopedBearer) return false;
@@ -966,7 +1050,13 @@ final class PushBindingStore {
             if ((item == null && !key.startsWith(REMOVE_KEY)) || (item != null && !item.confirmed)) {
                 Runnable listener = registrationRequired;
                 if (listener != null) listener.run();
-                return false;
+                // A remove journaled for this authn, with no bearer to send,
+                // presents the candidate no register has confirmed rather than
+                // wait for a register a signed-out phone never sends. authn
+                // closes with it when it holds that candidate (the register
+                // that carried it applied unanswered) or no hash at all, and
+                // otherwise refuses and writes nothing. Preference writes wait.
+                return item != null && key.startsWith(REMOVE_KEY) && ownIssuer;
             }
         }
         return true;
@@ -1124,12 +1214,15 @@ final class PushBindingStore {
                 installationSecret.read(trustedOrigin, s.optString("installationId")) == null));
         retryBearerless.remove(key);
         put(body, "token", remove.isNull("cleanupToken") ? "" : remove.optString("cleanupToken"));
-        put(body, "binding", envelope(remove.optString("stamp"), remove.optString("signature"), s, true));
+        put(body, "binding", signedNow(remove.optString("stamp"), s));
         String address = url(target, "api/v3/user/push-tokens/remove");
         PushInstallationSecret.Item item = null;
         if (!missingItemProbe) {
             try {
-                item = bearer == null ? itemFor(address) : itemAtTarget(address);
+                // Without a bearer the current item goes even unconfirmed;
+                // sendable says when. A bearer only held back waits for a
+                // confirmed one.
+                item = bearer == null && bearerHeld ? itemFor(address) : itemAtTarget(address);
             } catch (BindingException error) {
                 if (bearer == null) throw error;
             }
@@ -1154,7 +1247,20 @@ final class PushBindingStore {
     }
 
     /** The Transport the app uses: HttpURLConnection, no redirects followed. */
-    private static int perform(String url, String bearer, String secret, String requestBody, JSONObject[] body) {
+    private static final class HttpTransport implements Transport {
+
+        @Override
+        public int post(String url, String bearer, String secret, String body, JSONObject[] answer) {
+            return perform(url, bearer, secret, body, () -> true, answer);
+        }
+
+        @Override
+        public int post(String url, String bearer, String secret, String body, Start start, JSONObject[] answer) {
+            return perform(url, bearer, secret, body, start, answer);
+        }
+    }
+
+    private static int perform(String url, String bearer, String secret, String requestBody, Start start, JSONObject[] body) {
         HttpURLConnection connection = null;
         try {
             connection = (HttpURLConnection) new URL(url).openConnection();
@@ -1170,6 +1276,11 @@ final class PushBindingStore {
             byte[] bytes = requestBody.getBytes(StandardCharsets.UTF_8);
             connection.setDoOutput(true);
             connection.setFixedLengthStreamingMode(bytes.length);
+            // The wait for the network is over here. The platform may already
+            // have written the headers, but no body: the last point at which
+            // the request can still not go.
+            connection.connect();
+            if (!start.begin()) return 0;
             try (OutputStream out = connection.getOutputStream()) {
                 out.write(bytes);
             }
@@ -1310,9 +1421,28 @@ final class PushBindingStore {
                 if (listener != null) listener.run();
                 return Verdict.RETRY;
             }
+            // The current candidate, presented by a bearerless remove before
+            // any register confirmed it: authn did not hold it, which says
+            // nothing of a confirmed secret. The remove waits for its next
+            // charged send; when a register confirmed that candidate while
+            // this one was out, the answer is stale and the confirmed item
+            // goes now, on the budget left.
+            if (current != null && key.startsWith(REMOVE_KEY) && request.bearer == null && request.secret != null && !request.secretConfirmed) {
+                if (current.confirmed) jobs.schedule(REMOVE_JOB_ID, null);
+                return Verdict.RETRY;
+            }
             boolean currentConfirmedAttempt = request.secretConfirmed && current != null && current.confirmed &&
                 request.secretHash != null && request.secretHash.equals(current.hash());
-            if (!currentConfirmedAttempt) {
+            // A remove whose confirmed item is refused, with no bearer kept to
+            // try next, stays journaled: authn no longer holds that secret, so
+            // the remove waits, as for any refused secret, until a register
+            // confirms one.
+            JSONObject refusedRemove = key.startsWith(REMOVE_KEY) && request.bearer == null ? removeOf(s, key) : null;
+            // A bearer refused by the remove's own authn presented no secret
+            // and says nothing of one: with an item to present, the bearer is
+            // dropped for good below and the signed remove goes on without it.
+            boolean bearerRefused = key.startsWith(REMOVE_KEY) && request.bearer != null && current != null;
+            if (!bearerRefused && (!currentConfirmedAttempt || (refusedRemove != null && !refusedRemove.has("bearer")))) {
                 recoveryRequired = true;
                 for (PendingRegister pending : pendingRegisters) {
                     pending.recovers403 = false;
@@ -1330,7 +1460,7 @@ final class PushBindingStore {
                 if (listener != null) listener.run();
                 return Verdict.RETRY;
             }
-            if (recoveryRequired) return Verdict.RETRY;
+            if (recoveryRequired && !bearerRefused) return Verdict.RETRY;
         }
         boolean transientFailure = status == 0 || status == 408 || status == 429 || status >= 500;
         if (key.startsWith(REMOVE_KEY)) {
@@ -1353,7 +1483,8 @@ final class PushBindingStore {
                     remove.remove("bearer");
                     verdict = Verdict.RETRY;
                 } else {
-                    verdict = hasBearer ? Verdict.KEEP : Verdict.DONE;
+                    // Its kept bearer goes next; a remove with none was held above.
+                    verdict = Verdict.KEEP;
                 }
             } else if (status >= 200 && status < 300) {
                 String outcome = answer == null ? null : answer.outcome;
@@ -1457,8 +1588,9 @@ final class PushBindingStore {
         if (expected == null) return false;
         try {
             JSONObject binding = new JSONObject(request.body).optJSONObject("binding");
+            // A remove is signed afresh at each send: its stamp alone names it.
             return binding != null && expected.optString("stamp", "").equals(binding.optString("stamp", null)) &&
-                expected.optString("signature", "").equals(binding.optString("signature", null));
+                (key.startsWith(REMOVE_KEY) || expected.optString("signature", "").equals(binding.optString("signature", null)));
         } catch (JSONException error) {
             return false;
         }
@@ -1504,6 +1636,8 @@ final class PushBindingStore {
         put(remove, "revision", revision);
         put(remove, "cleanupToken", token == null ? JSONObject.NULL : token);
         put(remove, "stamp", signed[0]);
+        // For a build that sends the row's signature as stored, after a
+        // downgrade; this one signs the stamp again at each send.
         put(remove, "signature", signed[1]);
         put(remove, "attempts", 0);
         if (staged != null && staged.has("bearer")) put(remove, "bearer", staged.optString("bearer"));
@@ -1553,6 +1687,44 @@ final class PushBindingStore {
         return new String[] { base64url(bytes), base64url(signature) };
     }
 
+    /**
+     * The binding for the journaled `stamp`, which sendable has matched to its
+     * row: its exact bytes signed now by the installation's key, and carrying
+     * that key. The row's stored signature is never sent. A key replaced since
+     * the close signs it, and authn's digest and revision are the stamp's. A
+     * signature the attached key does not verify is not sent.
+     */
+    private JSONObject signedNow(String stamp, JSONObject s) throws BindingException {
+        byte[] bytes;
+        try {
+            bytes = Base64.getUrlDecoder().decode(stamp);
+        } catch (IllegalArgumentException error) {
+            throw new BindingException("the remove stamp is unreadable");
+        }
+        String installationId = s.optString("installationId");
+        String publicKey = keys.publicKey(installationId);
+        byte[] signature = keys.sign(installationId, bytes);
+        if (!verifies(publicKey, bytes, signature)) throw new BindingException("the installation key changed while signing");
+        JSONObject envelope = new JSONObject();
+        put(envelope, "stamp", stamp);
+        put(envelope, "signature", base64url(signature));
+        put(envelope, "publicKey", publicKey);
+        return envelope;
+    }
+
+    private static boolean verifies(String publicKey, byte[] bytes, byte[] signature) {
+        try {
+            java.security.PublicKey key = java.security.KeyFactory.getInstance("EC")
+                .generatePublic(new java.security.spec.X509EncodedKeySpec(Base64.getDecoder().decode(publicKey)));
+            java.security.Signature verifier = java.security.Signature.getInstance("SHA256withECDSA");
+            verifier.initVerify(key);
+            verifier.update(bytes);
+            return verifier.verify(signature);
+        } catch (java.security.GeneralSecurityException | IllegalArgumentException error) {
+            return false;
+        }
+    }
+
     private JSONObject envelope(String stamp, String signature, JSONObject s, boolean withKey) throws BindingException {
         JSONObject envelope = new JSONObject();
         put(envelope, "stamp", stamp);
@@ -1566,13 +1738,34 @@ final class PushBindingStore {
     }
 
     private static boolean stampMatches(String stamp, String origin, String installationId) {
-        if (stamp == null || origin == null || installationId == null) return false;
+        return stampFields(stamp, origin, installationId) != null;
+    }
+
+    /**
+     * Whether `remove`'s stamp is that remove's own: a remove of the row's
+     * incarnation and revision, for `origin` and `installationId`. These are
+     * the only bytes signed at send.
+     */
+    private static boolean removeStampMatches(JSONObject remove, String origin, String installationId) {
+        JSONObject fields = stampFields(remove.optString("stamp", null), origin, installationId);
+        return fields != null && "remove".equals(fields.optString("kind", null)) &&
+            sameLong(fields, remove, "incarnation") && sameLong(fields, remove, "revision");
+    }
+
+    private static JSONObject stampFields(String stamp, String origin, String installationId) {
+        if (stamp == null || origin == null || installationId == null) return null;
         try {
             JSONObject fields = new JSONObject(new String(Base64.getUrlDecoder().decode(stamp), StandardCharsets.UTF_8));
-            return origin.equals(fields.optString("origin", null)) && installationId.equals(fields.optString("installationId", null));
+            return origin.equals(fields.optString("origin", null)) && installationId.equals(fields.optString("installationId", null)) ? fields : null;
         } catch (IllegalArgumentException | JSONException error) {
-            return false;
+            return null;
         }
+    }
+
+    private static boolean sameLong(JSONObject a, JSONObject b, String name) {
+        Object left = a.opt(name);
+        Object right = b.opt(name);
+        return left instanceof Number && right instanceof Number && ((Number) left).longValue() == ((Number) right).longValue();
     }
 
     // ---------------------------------------------------------------- state

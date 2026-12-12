@@ -348,17 +348,25 @@ final class PushBindingAndroid {
 
         @Override
         public String open(String sealed) throws PushBindingStore.BindingException {
-            return openWithAlias(sealed, BEARER_KEY_ALIAS);
+            return openWithAlias(sealed, BEARER_KEY_ALIAS, null);
         }
 
         @Override
-        public String openInstallation(String scope, String sealed) throws PushBindingStore.BindingException {
-            return openWithAlias(sealed, INSTALLATION_KEY_ALIAS + "-" + scope);
+        public String openInstallation(String installationId, String scope, String sealed) throws PushBindingStore.BindingException {
+            return openWithAlias(sealed, INSTALLATION_KEY_ALIAS + "-" + scope, signingAlias(installationId));
         }
 
-        private String openWithAlias(String sealed, String alias) throws PushBindingStore.BindingException {
+        /**
+         * For an installation item (`control` its installation's signing
+         * alias), UnusableSecretException when its bytes do not parse or fail
+         * authentication, or its key is gone or permanently invalidated;
+         * anything else (Keystore busy, locked or unreachable, or an error it
+         * does not classify) may pass.
+         */
+        private String openWithAlias(String sealed, String alias, String control) throws PushBindingStore.BindingException {
+            boolean installation = control != null;
             int colon = sealed.indexOf(':');
-            if (colon < 0) throw unreadable(alias);
+            if (colon < 0) throw unreadable(installation);
             byte[] iv;
             byte[] ciphertext;
             try {
@@ -366,32 +374,59 @@ final class PushBindingAndroid {
                 iv = decoder.decode(sealed.substring(0, colon));
                 ciphertext = decoder.decode(sealed.substring(colon + 1));
             } catch (IllegalArgumentException error) {
-                throw unreadable(alias);
+                throw unreadable(installation);
             }
+            // What sealWithAlias writes: a 12-byte IV and at least the 16-byte tag.
+            if (iv.length != 12 || ciphertext.length < 16) throw unreadable(installation);
             try {
                 KeyStore keyStore = keyStore();
-                // A missing installation alias may also mean Keystore is unavailable.
-                if (!keyStore.containsAlias(alias)) {
-                    throw new PushBindingStore.BindingException("the sealing key is unavailable");
+                SecretKey key;
+                if (installation) {
+                    key = (SecretKey) keyStore.getKey(alias, null);
+                    // Null also when Keystore could not be asked (API 26-30
+                    // reads a failed call as no key), so the key is gone only
+                    // if this same Keystore then still reads the signing key,
+                    // which boot makes before any register can create an item,
+                    // and after that still reads no key here.
+                    if (key == null) {
+                        if (!reads(keyStore, control)) throw new PushBindingStore.BindingException("the sealing key is unavailable");
+                        key = (SecretKey) keyStore.getKey(alias, null);
+                        if (key == null) throw new PushBindingStore.UnusableSecretException("the installation key is gone");
+                    }
+                } else {
+                    // A missing alias may also mean Keystore is unavailable.
+                    if (!keyStore.containsAlias(alias)) {
+                        throw new PushBindingStore.BindingException("the sealing key is unavailable");
+                    }
+                    key = (SecretKey) keyStore.getKey(alias, null);
                 }
-                SecretKey key = (SecretKey) keyStore.getKey(alias, null);
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
                 cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
                 return new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8);
-            } catch (KeyPermanentlyInvalidatedException | UnrecoverableKeyException error) {
+            } catch (KeyPermanentlyInvalidatedException error) {
+                if (installation) throw new PushBindingStore.UnusableSecretException("the installation key is invalidated");
                 throw new PushBindingStore.BindingException("the sealing key is unavailable");
-            } catch (AEADBadTagException | IllegalArgumentException error) {
-                throw unreadable(alias);
+            } catch (UnrecoverableKeyException error) {
+                throw new PushBindingStore.BindingException("the sealing key is unavailable");
+            } catch (AEADBadTagException error) {
+                throw unreadable(installation);
             } catch (GeneralSecurityException | IOException | RuntimeException error) {
                 // Anything else (the Keystore busy or unavailable) may pass.
-                throw new PushBindingStore.BindingException("the cleanup bearer could not be opened now");
+                throw new PushBindingStore.BindingException("the sealed value could not be opened now");
             }
         }
 
-        private static PushBindingStore.BindingException unreadable(String alias) {
-            if (alias.startsWith(INSTALLATION_KEY_ALIAS + "-")) {
-                return new PushBindingStore.BindingException("the installation item is unreadable");
+        /** Whether `keyStore` reads the private key at `alias`; any failure is a no. */
+        private static boolean reads(KeyStore keyStore, String alias) {
+            try {
+                return keyStore.getKey(alias, null) instanceof PrivateKey;
+            } catch (GeneralSecurityException | RuntimeException error) {
+                return false;
             }
+        }
+
+        private static PushBindingStore.BindingException unreadable(boolean installation) {
+            if (installation) return new PushBindingStore.UnusableSecretException("the installation item is unreadable");
             return new PushBindingStore.BindingException("the cleanup bearer is unreadable");
         }
 

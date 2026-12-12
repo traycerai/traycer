@@ -5,6 +5,7 @@ vi.mock("@sentry/browser", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@sentry/browser")>()),
   captureMessage: captureFailure,
 }));
+import { getCurrentScope } from "@sentry/browser";
 import type { PluginListenerHandle } from "@capacitor/core";
 import type {
   StoredCredentials,
@@ -35,11 +36,6 @@ import type {
 } from "../src/push-binding";
 
 const AUTHN = "https://authn.example.test";
-const ENVELOPE: BindingEnvelope = {
-  stamp: "stamp-encoded",
-  signature: "signature-encoded",
-  publicKey: null,
-};
 const APPLIED: BindingAnswer = {
   outcome: "applied",
   closedReason: null,
@@ -69,6 +65,14 @@ class FakeSystemResume implements SystemResumeSource {
 
 function bearer(familyId: string): string {
   const payload = btoa(JSON.stringify({ familyId, exp: 4_102_444_800 }))
+    .replace(/=+$/, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+  return `header.${payload}.signature`;
+}
+
+function familyBearerExpiringAt(familyId: string, exp: number): string {
+  const payload = btoa(JSON.stringify({ familyId, exp }))
     .replace(/=+$/, "")
     .replace(/\+/g, "-")
     .replace(/\//g, "_");
@@ -242,6 +246,8 @@ class FakeBinding implements PushBindingPluginSlice {
   editStarted: () => void = () => undefined;
   registerGate: Promise<void> | null = null;
   registerStarted: () => void = () => undefined;
+  /** Worst case: native asks for a registration while every register is in flight. */
+  wakeDuringRegister = false;
   cacheValueWhenEdited: string | null = null;
   private registrationRequiredListener: (() => void) | null = null;
 
@@ -399,6 +405,7 @@ class FakeBinding implements PushBindingPluginSlice {
     readonly bearer: string;
   }): Promise<NativeRegisterResult> {
     this.nativeRegisters.push(options);
+    if (this.wakeDuringRegister) this.emitRegistrationRequired();
     if (this.registerGate !== null) {
       this.registerStarted();
       await this.registerGate;
@@ -743,6 +750,27 @@ function holdTransition(binding: FakeBinding): {
   };
 }
 
+function holdRegister(binding: FakeBinding): {
+  readonly started: Promise<void>;
+  readonly release: () => void;
+} {
+  const register = deferred<void>();
+  const started = deferred<void>();
+  binding.registerGate = register.promise;
+  binding.registerStarted = () => started.resolve(undefined);
+  return {
+    started: started.promise,
+    release: () => {
+      binding.registerGate = null;
+      register.resolve(undefined);
+    },
+  };
+}
+
+function retryEpisode(input: Setup): unknown {
+  return Reflect.get(input.push, "nativeRetry");
+}
+
 function holdEdit(
   binding: FakeBinding,
   userId: string,
@@ -793,7 +821,68 @@ function nativeRegisterResult(input: {
   };
 }
 
+function unconfirmedNativeRegister(token: string): NativeRegisterResult {
+  return {
+    ...nativeRegisterResult({ token, mutedSeverities: [] }),
+    confirmed: false,
+  };
+}
+
+/** Records the `push.failure` tag of each sanitized failure report. */
+function recordPushFailures(): () => Promise<unknown[]> {
+  const pending: Array<PromiseLike<unknown> | unknown> = [];
+  captureFailure.mockImplementation(() => {
+    for (const processor of getCurrentScope().getScopeData().eventProcessors) {
+      pending.push(processor({}, {}));
+    }
+    return "";
+  });
+  return async () => {
+    const events = await Promise.all(pending);
+    return events.map((event) => {
+      const tags: unknown =
+        typeof event === "object" && event !== null
+          ? Reflect.get(event, "tags")
+          : undefined;
+      return typeof tags === "object" && tags !== null
+        ? Reflect.get(tags, "push.failure")
+        : undefined;
+    });
+  };
+}
+
+const NULL_NATIVE_REQUEST: NativeRegisterResult = {
+  request: null,
+  result: null,
+  confirmed: false,
+  reopen: false,
+  incarnation: null,
+};
+
+/**
+ * Walks the native register retries: the n-th waits 30 s * 2^n, and eight are
+ * armed at most. `read` counts the attempts; each retry adds `perAttempt`.
+ */
+async function expectBoundedBackoff(
+  read: () => number,
+  perAttempt: number,
+): Promise<void> {
+  const initial = read();
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const delayMs = 30_000 * 2 ** attempt;
+    const before = initial + attempt * perAttempt;
+    await vi.advanceTimersByTimeAsync(delayMs - 1);
+    expect(read()).toBe(before);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read()).toBe(before + perAttempt);
+  }
+  await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+  expect(read()).toBe(initial + 8 * perAttempt);
+}
+
 afterEach(() => {
+  captureFailure.mockReset();
   vi.useRealTimers();
   vi.restoreAllMocks();
   window.localStorage.clear();
@@ -948,6 +1037,7 @@ describe("MobilePushRegistration native registration consumer", () => {
   });
 
   it("retains work after a missing native request and retries on the next provider callback", async () => {
+    vi.useFakeTimers();
     const binding = new FakeBinding([]);
     binding.nativeRegisterQueue.push(
       {
@@ -969,7 +1059,10 @@ describe("MobilePushRegistration native registration consumer", () => {
     await startAndWait(input);
     captureFailure.mockClear();
     input.plugin.emitRegistration("provider-token");
-    await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(binding.nativeRegisterCompletions).toHaveLength(1),
+    );
+    await vi.advanceTimersByTimeAsync(0);
     expect(input.push.registrationState()).toBe("pending");
     expect(captureFailure).not.toHaveBeenCalled();
     expect(input.registers).toEqual([]);
@@ -1069,8 +1162,7 @@ describe("MobilePushRegistration native registration consumer", () => {
     await vi.waitFor(() =>
       expect(input.plugin.permissionChecksCompleted).toBe(2),
     );
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
 
     binding.registerGate = null;
     registerGate.resolve(undefined);
@@ -1326,7 +1418,12 @@ describe("MobilePushRegistration native registration consumer", () => {
       credentials("opaque-bearer-without-family", "user-b"),
     );
     await vi.waitFor(() => expect(binding.transitions).toHaveLength(3));
+    vi.useFakeTimers();
     input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() =>
+      expect(binding.providerTokenCompletions).toHaveLength(2),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(binding.nativeRegisters).toHaveLength(1);
     expect(input.registers).toEqual([]);
 
@@ -1401,6 +1498,7 @@ describe("MobilePushRegistration native registration consumer", () => {
       removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
+    vi.useFakeTimers();
     input.plugin.holdNextPermissionCheck(permissionGate.promise, () =>
       permissionStarted.resolve(undefined),
     );
@@ -1409,8 +1507,15 @@ describe("MobilePushRegistration native registration consumer", () => {
 
     await input.source.signIn(credentials(bearer("family-b"), "user-b"));
     await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
-    permissionGate.resolve(undefined);
     await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(2));
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("registered"),
+    );
+    permissionGate.resolve(undefined);
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecksCompleted).toBe(3),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
 
     expect(binding.nativeRegisters).toEqual([
       { incarnation: 7, generation: 1, bearer: bearer("family-a") },
@@ -1545,6 +1650,7 @@ describe("MobilePushRegistration native registration consumer", () => {
   });
 
   it("uses T2 after T1 provider handoff resolves late", async () => {
+    vi.useFakeTimers();
     const binding = new FakeBinding([]);
     const firstHandoff = deferred<{ readonly generation: number }>();
     binding.providerTokenGates.set("provider-token-one", firstHandoff.promise);
@@ -1575,6 +1681,7 @@ describe("MobilePushRegistration native registration consumer", () => {
         "provider-token-one",
       ]),
     );
+    await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(1));
 
     expect(binding.nativeRegisters[0].generation).toBe(2);
@@ -2232,6 +2339,7 @@ describe("MobilePushRegistration native registration consumer", () => {
   });
 
   it("fails closed in native mode when boot fails", async () => {
+    vi.useFakeTimers();
     const binding = new FakeBinding([]);
     binding.rejectBoot = true;
     const input = setup({
@@ -2247,7 +2355,9 @@ describe("MobilePushRegistration native registration consumer", () => {
     await vi.waitFor(() =>
       expect(input.push.registrationState()).toBe("pending"),
     );
+    await vi.advanceTimersByTimeAsync(1_000);
     await input.source.signOut();
+    await vi.advanceTimersByTimeAsync(1_000);
 
     expect(binding.transitions).toEqual([]);
     expect(binding.nativeRegisters).toEqual([]);
@@ -2260,6 +2370,7 @@ describe("MobilePushRegistration native registration consumer", () => {
     ["an unknown mode", "unknown-mode"],
     ["a missing mode", "missing-mode"],
   ])("fails closed when boot returns %s", async (_label, invalidResult) => {
+    vi.useFakeTimers();
     const binding = new FakeBinding([]);
     if (invalidResult === "empty-boot-id") {
       binding.bootId = "";
@@ -2281,7 +2392,9 @@ describe("MobilePushRegistration native registration consumer", () => {
     await vi.waitFor(() =>
       expect(input.push.registrationState()).toBe("pending"),
     );
+    await vi.advanceTimersByTimeAsync(1_000);
     await input.source.signOut();
+    await vi.advanceTimersByTimeAsync(1_000);
 
     expect(binding.transitions).toEqual([]);
     expect(binding.nativeRegisters).toEqual([]);
@@ -2290,6 +2403,7 @@ describe("MobilePushRegistration native registration consumer", () => {
   });
 
   it("fails closed in native mode when the bearer has no family claim", async () => {
+    vi.useFakeTimers();
     const binding = new FakeBinding([]);
     const input = setup({
       current: credentials("opaque-bearer-without-family", "user-a"),
@@ -2301,9 +2415,16 @@ describe("MobilePushRegistration native registration consumer", () => {
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
     await vi.waitFor(() =>
-      expect(input.push.registrationState()).toBe("pending"),
+      expect(binding.providerTokenCompletions).toEqual(["provider-token"]),
     );
+    await vi.advanceTimersByTimeAsync(1_000);
 
+    expect(input.push.registrationState()).toBe("pending");
+    expect(binding.transitions[0]).toMatchObject({
+      present: false,
+      userId: null,
+      familyId: null,
+    });
     expect(binding.nativeRegisters).toEqual([]);
     expect(input.registers).toEqual([]);
   });
@@ -2325,6 +2446,9 @@ describe("MobilePushRegistration native registration consumer", () => {
     input.push.start(input.source, NO_RESUME);
     await announcementStarted.promise;
     input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() =>
+      expect(binding.providerTokenCompletions).toEqual(["provider-token"]),
+    );
 
     expect(binding.transitions).toEqual([]);
     expect(binding.nativeRegisters).toEqual([]);
@@ -2333,7 +2457,9 @@ describe("MobilePushRegistration native registration consumer", () => {
     announcement.resolve(undefined);
     await vi.waitFor(() => expect(binding.transitions).toHaveLength(1));
     await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(1));
-    expect(binding.nativeRegisters[0].bearer).toBe(bearer("family-a"));
+    expect(binding.nativeRegisters).toEqual([
+      { incarnation: 7, generation: 1, bearer: bearer("family-a") },
+    ]);
   });
 
   it("retries a failed credential transition on resume before native registration", async () => {
@@ -3008,7 +3134,9 @@ describe("MobilePushRegistration native registration consumer", () => {
 
     remove.resolve(OK_WITH_ANSWER);
     await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(1_000);
 
+    expect(input.registers).toHaveLength(2);
     expect(input.registers[1]).toEqual({
       bearer: "opaque-bearer-b",
       body: {
@@ -3075,6 +3203,1659 @@ describe("MobilePushRegistration native registration consumer", () => {
       "register:start:opaque-bearer-c:provider-token-two",
       "register:end:opaque-bearer-c:provider-token-two:ok",
     ]);
+    expect(binding.nativeRegisters).toEqual([]);
+  });
+
+  it("sends only account B's tuple when account A's register is parked on credential settlement", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    const settlement = holdTransition(binding);
+
+    await input.source.signIn(credentials(bearer("family-b"), "user-b"));
+    await settlement.started;
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() =>
+      expect(binding.providerTokenCompletions).toEqual(["provider-token"]),
+    );
+    expect(binding.nativeRegisters).toEqual([]);
+
+    settlement.release();
+    await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("registered"),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(binding.nativeRegisters).toEqual([
+      { incarnation: 8, generation: 1, bearer: bearer("family-b") },
+    ]);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("uses a same-family refresh that arrives while the same-address handoff keeps failing", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.rejectedProviderTokens.add("provider-token");
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toEqual([
+        "provider-token",
+        "provider-token",
+      ]),
+    );
+    expect(binding.nativeRegisters).toEqual([]);
+
+    binding.rejectedProviderTokens.delete("provider-token");
+    const refreshedBearer = bearer("family-a").replace(
+      "signature",
+      "signature-refreshed-after-failed-handoff",
+    );
+    input.source.current = credentials(refreshedBearer, "user-a");
+    input.source.notifyCurrent();
+    await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(1));
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("registered"),
+    );
+
+    expect(binding.nativeRegisters).toEqual([
+      { incarnation: 7, generation: 1, bearer: refreshedBearer },
+    ]);
+    expect(binding.providerTokens).toEqual([
+      "provider-token",
+      "provider-token",
+      "provider-token",
+    ]);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("sends the returning login behind an earlier cleanup waiter while a later permission check is held", async () => {
+    const binding = new FakeBinding([]);
+    binding.mode = "legacy-dev";
+    const input = setup({
+      current: credentials("opaque-bearer-a", "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    input.push.start(input.source, NO_RESUME);
+    await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    const remove = holdRemove(input);
+
+    await input.source.signOut();
+    await remove.started;
+    await input.source.signIn(credentials("opaque-bearer-b", "user-b"));
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecksCompleted).toBe(2),
+    );
+    const permission = holdPermission(input);
+    input.source.notifyCurrent();
+    await permission.started;
+    expect(input.registers).toHaveLength(1);
+
+    remove.resolve(OK_WITH_ANSWER);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+    expect(input.registers[1]).toEqual({
+      bearer: "opaque-bearer-b",
+      body: {
+        token: "provider-token",
+        platform: "ios",
+        environment: "sandbox",
+        mutedSeverities: [],
+      },
+    });
+
+    permission.release();
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecksCompleted).toBe(3),
+    );
+    expect(input.registers).toHaveLength(2);
+  });
+
+  it("starts the expired-bearer grace when a live return bearer expires while the sign-out remove is held", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.mode = "legacy-dev";
+    const input = setup({
+      current: credentials("opaque-bearer-a", "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    input.push.start(input.source, NO_RESUME);
+    await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
+    input.plugin.emitRegistration("provider-token-one");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    const remove = holdRemove(input);
+
+    await input.source.signOut();
+    await remove.started;
+    const returning = bearerExpiringAt(Math.floor(Date.now() / 1000) + 60);
+    await input.source.signIn(credentials(returning, "user-b"));
+    input.plugin.emitRegistration("provider-token-two");
+    expect(input.registers).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(input.registers).toHaveLength(1);
+    remove.resolve(OK_WITH_ANSWER);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(input.registers).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+
+    expect(input.registers[1]).toEqual({
+      bearer: returning,
+      body: {
+        token: "provider-token-two",
+        platform: "ios",
+        environment: "sandbox",
+        mutedSeverities: [],
+      },
+    });
+  });
+
+  it("retries a failed credential transition on resume before its 30 s backoff and without a provider callback", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.transitionFailuresRemaining = 1;
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    const resume = new FakeSystemResume();
+    input.push.start(input.source, resume);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.transitions).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(binding.transitions).toHaveLength(1);
+
+    resume.emit();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+
+    expect(binding.transitions.map(({ commitSeq }) => commitSeq)).toEqual([
+      1, 1,
+    ]);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(1));
+    expect(binding.nativeRegisters).toEqual([
+      { incarnation: 7, generation: 1, bearer: bearer("family-a") },
+    ]);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("retries a failed credential transition after its 30 s backoff without resume or a provider callback", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.transitionFailuresRemaining = 1;
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    input.push.start(input.source, NO_RESUME);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.transitions).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(binding.transitions).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(1));
+
+    expect(binding.transitions.map(({ commitSeq }) => commitSeq)).toEqual([
+      1, 1,
+    ]);
+    expect(binding.nativeRegisters).toEqual([
+      { incarnation: 7, generation: 1, bearer: bearer("family-a") },
+    ]);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("does not send a scheduled preference registration whose held permission check outlives sign-out", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startRegistered(input, "provider-token");
+    await input.push.setMutedSeverities("user-a", ["done"]);
+    const permission = holdPermission(input);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await permission.started;
+
+    await input.source.signOut();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    permission.release();
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecksCompleted).toBe(2),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(binding.nativeRegisters).toEqual([
+      { incarnation: 7, generation: 1, bearer: bearer("family-a") },
+    ]);
+    expect(input.registers).toEqual([]);
+    expect(input.removes).toEqual([]);
+  });
+
+  it("registers the same returning login after a failed cleanup-ordered register with the same account and address", async () => {
+    const binding = new FakeBinding([]);
+    binding.mode = "legacy-dev";
+    const sameLogin = credentials("opaque-bearer-a", "user-a");
+    const input = setup({
+      current: sameLogin,
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    input.push.start(input.source, NO_RESUME);
+    await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
+    input.plugin.emitRegistration("provider-token-one");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    input.registerResults.push({ kind: "network-error" });
+    const remove = holdRemove(input);
+
+    await input.source.signOut();
+    await remove.started;
+    await input.source.signIn(sameLogin);
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecksCompleted).toBe(2),
+    );
+    expect(input.registers).toHaveLength(1);
+
+    remove.resolve(OK_WITH_ANSWER);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+
+    expect(input.registers[1].bearer).toBe("opaque-bearer-a");
+    expect(input.registers[1].body.token).toBe("provider-token-one");
+    expect(input.networkLog.slice(-3)).toEqual([
+      "remove:end:opaque-bearer-a:provider-token-one:ok",
+      "register:start:opaque-bearer-a:provider-token-one",
+      "register:end:opaque-bearer-a:provider-token-one:network-error",
+    ]);
+  });
+
+  it("registers a rotated provider address for the identical returning login only after the held cleanup", async () => {
+    const binding = new FakeBinding([]);
+    binding.mode = "legacy-dev";
+    const sameLogin = credentials("opaque-bearer-a", "user-a");
+    const input = setup({
+      current: sameLogin,
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    input.push.start(input.source, NO_RESUME);
+    await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
+    input.plugin.emitRegistration("provider-token-one");
+    await vi.waitFor(() => expect(input.registers).toHaveLength(1));
+    const remove = holdRemove(input);
+
+    await input.source.signOut();
+    await remove.started;
+    await input.source.signIn(sameLogin);
+    input.plugin.emitRegistration("provider-token-two");
+    expect(input.registers).toHaveLength(1);
+
+    remove.resolve(OK_WITH_ANSWER);
+    await vi.waitFor(() => expect(input.registers).toHaveLength(2));
+
+    expect(input.registers[1].bearer).toBe("opaque-bearer-a");
+    expect(input.registers[1].body.token).toBe("provider-token-two");
+    expect(input.networkLog.slice(-3)).toEqual([
+      "remove:end:opaque-bearer-a:provider-token-one:ok",
+      "register:start:opaque-bearer-a:provider-token-two",
+      "register:end:opaque-bearer-a:provider-token-two:ok",
+    ]);
+  });
+
+  it("holds the family-less cleanup remove until the native close transition completes", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials("opaque-bearer", "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() =>
+      expect(binding.providerTokenCompletions).toEqual(["provider-token"]),
+    );
+
+    const close = holdTransition(binding);
+    await input.source.signOut();
+    await close.started;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(input.removes).toEqual([]);
+
+    close.release();
+    await vi.waitFor(() => expect(input.removes).toHaveLength(1));
+
+    expect(input.removes[0]).toEqual({
+      bearer: "opaque-bearer",
+      token: "provider-token",
+      binding: null,
+    });
+    expect(input.registers).toEqual([]);
+  });
+
+  it("keeps a local preference choice when native boot failed", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.rejectBoot = true;
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    input.push.start(input.source, NO_RESUME);
+    await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
+
+    await input.push.setMutedSeverities("user-a", ["done"]);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(
+      window.localStorage.getItem("traycer.push.mutedSeverities:user-a"),
+    ).toBe(JSON.stringify(["done"]));
+    expect(binding.editAttempts).toEqual([]);
+    expect(binding.nativeRegisters).toEqual([]);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("keeps the prior nonempty preference when the native store refuses an edit", async () => {
+    const cacheKey = "traycer.push.mutedSeverities:user-a";
+    window.localStorage.setItem(cacheKey, JSON.stringify(["info"]));
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    await vi.waitFor(() => expect(binding.imports).toHaveLength(1));
+    binding.rejectNextEdit = true;
+
+    await expect(
+      input.push.setMutedSeverities("user-a", ["done"]),
+    ).rejects.toThrow("This phone couldn't save the setting. Try again.");
+
+    expect(binding.editAttempts).toEqual([
+      { incarnation: 7, userId: "user-a", set: ["done"] },
+    ]);
+    expect(binding.edits).toEqual([]);
+    expect(binding.muted.set).toEqual(["info"]);
+    expect(window.localStorage.getItem(cacheKey)).toBe(
+      JSON.stringify(["info"]),
+    );
+  });
+
+  it("cancels a pending provider handoff retry when sign-out arrives before it fires", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startRegistered(input, "provider-token-one");
+    binding.rejectedProviderTokens.add("provider-token-two");
+    input.plugin.emitRegistration("provider-token-two");
+    await vi.waitFor(() =>
+      expect(binding.providerTokens).toEqual([
+        "provider-token-one",
+        "provider-token-two",
+        "provider-token-two",
+      ]),
+    );
+    binding.rejectedProviderTokens.delete("provider-token-two");
+
+    await input.source.signOut();
+    await vi.waitFor(() => expect(binding.transitions).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(binding.providerTokens).toHaveLength(3);
+    expect(binding.nativeRegisters).toHaveLength(1);
+    expect(input.registers).toEqual([]);
+    expect(input.removes).toEqual([]);
+  });
+
+  it("replaces the cached preference with the set native returned for the register", async () => {
+    const cacheKey = "traycer.push.mutedSeverities:user-a";
+    window.localStorage.setItem(cacheKey, JSON.stringify(["info"]));
+    const binding = new FakeBinding([]);
+    binding.muted.set = ["done"];
+    binding.nativeRegisterQueue.push(
+      nativeRegisterResult({
+        token: "provider-token",
+        mutedSeverities: ["info", "done"],
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    await vi.waitFor(() =>
+      expect(window.localStorage.getItem(cacheKey)).toBe(
+        JSON.stringify(["done"]),
+      ),
+    );
+
+    input.plugin.emitRegistration("provider-token");
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("registered"),
+    );
+
+    expect(window.localStorage.getItem(cacheKey)).toBe(
+      JSON.stringify(["done", "info"]),
+    );
+    expect(binding.nativeRegisters).toHaveLength(1);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("retries a mismatched native token summary after the 30 s handoff retry", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.nativeRegisterQueue.push(
+      nativeRegisterResult({
+        token: "obsolete-provider-token",
+        mutedSeverities: [],
+      }),
+      nativeRegisterResult({ token: "provider-token", mutedSeverities: [] }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisterCompletions).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(binding.nativeRegisters).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("registered"),
+    );
+
+    expect(
+      binding.nativeRegisterCompletions.map(({ request }) => request?.token),
+    ).toEqual(["obsolete-provider-token", "provider-token"]);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("spends eight native register retries on the 30 s doubling schedule, then reports once and stops", async () => {
+    vi.useFakeTimers();
+    const failures = recordPushFailures();
+    const binding = new FakeBinding([]);
+    for (let attempt = 0; attempt < 9; attempt += 1) {
+      binding.nativeRegisterQueue.push(
+        unconfirmedNativeRegister("provider-token"),
+      );
+    }
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(1);
+    expect(captureFailure).not.toHaveBeenCalled();
+
+    await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+
+    expect(binding.nativeRegisters).toHaveLength(9);
+    expect(input.push.registrationState()).toBe("failed");
+    expect(await failures()).toEqual(["rejected"]);
+    expect(input.registers).toEqual([]);
+  });
+
+  it.each([
+    ["network-error", { kind: "network-error" }],
+    ["rejected", { kind: "rejected" }],
+  ] satisfies Array<[string, PushTokenFetchResult]>)(
+    "reports a spent budget of %s answers once, as that kind",
+    async (kind, result) => {
+      vi.useFakeTimers();
+      const failures = recordPushFailures();
+      const binding = new FakeBinding([]);
+      for (let attempt = 0; attempt < 9; attempt += 1) {
+        binding.nativeRegisterQueue.push(
+          nativeRegisterResult({
+            token: "provider-token",
+            mutedSeverities: [],
+            result,
+            confirmed: false,
+          }),
+        );
+      }
+      const input = setup({
+        current: credentials(bearer("family-a"), "user-a"),
+        binding,
+        registerResult: OK_WITH_ANSWER,
+        removeResult: OK_WITH_ANSWER,
+      });
+      await startAndWait(input);
+      input.plugin.emitRegistration("provider-token");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(captureFailure).not.toHaveBeenCalled();
+
+      await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+
+      expect(binding.nativeRegisters).toHaveLength(9);
+      expect(await failures()).toEqual([kind]);
+    },
+  );
+
+  it.each([
+    ["unauthorized", { kind: "unauthorized" }, "unauthorized"],
+    [
+      "a closed outcome",
+      { kind: "ok", answer: { ...APPLIED, outcome: "closed" } },
+      "rejected",
+    ],
+    [
+      "a forbidden outcome",
+      { kind: "ok", answer: { ...APPLIED, outcome: "forbidden" } },
+      "rejected",
+    ],
+  ] satisfies Array<[string, PushTokenFetchResult, string]>)(
+    "reports a first %s answer once and does not retry it",
+    async (_label, result, kind) => {
+      vi.useFakeTimers();
+      const failures = recordPushFailures();
+      const binding = new FakeBinding([]);
+      binding.nativeRegisterQueue.push(
+        nativeRegisterResult({
+          token: "provider-token",
+          mutedSeverities: [],
+          result,
+          confirmed: false,
+        }),
+      );
+      const input = setup({
+        current: credentials(bearer("family-a"), "user-a"),
+        binding,
+        registerResult: OK_WITH_ANSWER,
+        removeResult: OK_WITH_ANSWER,
+      });
+      await startAndWait(input);
+      input.plugin.emitRegistration("provider-token");
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+
+      expect(binding.nativeRegisters).toHaveLength(1);
+      expect(input.push.registrationState()).toBe("failed");
+      expect(await failures()).toEqual([kind]);
+      expect(input.registers).toEqual([]);
+    },
+  );
+
+  it("spends the same bounded budget without a report when native stamps nothing for the address", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    for (let attempt = 0; attempt < 9; attempt += 1) {
+      binding.nativeRegisterQueue.push(NULL_NATIVE_REQUEST);
+    }
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(1);
+
+    await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+
+    expect(binding.nativeRegisters).toHaveLength(9);
+    expect(input.push.registrationState()).toBe("pending");
+    expect(captureFailure).not.toHaveBeenCalled();
+    expect(input.registers).toEqual([]);
+  });
+
+  it("spends the same bounded budget without a report when the provider handoff keeps failing", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.rejectedProviderTokens.add("provider-token");
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.providerTokens).toHaveLength(2);
+
+    await expectBoundedBackoff(() => binding.providerTokens.length, 1);
+
+    expect(binding.providerTokens).toHaveLength(10);
+    expect(binding.nativeRegisters).toEqual([]);
+    expect(input.push.registrationState()).toBe("pending");
+    expect(captureFailure).not.toHaveBeenCalled();
+    expect(input.registers).toEqual([]);
+  });
+
+  it.each([
+    [
+      "a different provider address",
+      "provider-token-two",
+      async (input: Setup) => {
+        input.plugin.emitRegistration("provider-token-two");
+      },
+    ],
+    [
+      "a Settings retry that asks the provider again",
+      "provider-token",
+      async (input: Setup) => {
+        await input.push.retryRegistration();
+        input.plugin.emitRegistration("provider-token");
+      },
+    ],
+  ])(
+    "starts a new native retry episode, reported again, for %s after the old one is spent",
+    async (_label, token, trigger) => {
+      vi.useFakeTimers();
+      const failures = recordPushFailures();
+      const binding = new FakeBinding([]);
+      for (let attempt = 0; attempt < 9; attempt += 1) {
+        binding.nativeRegisterQueue.push(
+          unconfirmedNativeRegister("provider-token"),
+        );
+      }
+      const input = setup({
+        current: credentials(bearer("family-a"), "user-a"),
+        binding,
+        registerResult: OK_WITH_ANSWER,
+        removeResult: OK_WITH_ANSWER,
+      });
+      await startAndWait(input);
+      input.plugin.emitRegistration("provider-token");
+      await vi.advanceTimersByTimeAsync(0);
+      await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+      expect(binding.nativeRegisters).toHaveLength(9);
+      for (let attempt = 0; attempt < 9; attempt += 1) {
+        binding.nativeRegisterQueue.push(unconfirmedNativeRegister(token));
+      }
+
+      await trigger(input);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(binding.nativeRegisters).toHaveLength(10);
+      await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+
+      expect(binding.nativeRegisters).toHaveLength(18);
+      expect(await failures()).toEqual(["rejected", "rejected"]);
+      expect(input.registers).toEqual([]);
+    },
+  );
+
+  it.each([
+    [
+      "an unchanged provider callback",
+      async (input: Setup) => {
+        input.plugin.emitRegistration("provider-token");
+      },
+    ],
+    [
+      "an unchanged credential notification",
+      async (input: Setup) => {
+        input.source.notifyCurrent();
+      },
+    ],
+    [
+      "a refreshed same-family bearer",
+      async (input: Setup) => {
+        input.source.current = credentials(
+          bearer("family-a").replace("signature", "signature-refreshed"),
+          "user-a",
+        );
+        input.source.notifyCurrent();
+      },
+    ],
+    [
+      "a preference edit",
+      async (input: Setup) => {
+        await input.push.setMutedSeverities("user-a", ["done"]);
+      },
+    ],
+  ])(
+    "sends once for %s after the native retry budget is spent but renews no retries or report",
+    async (_label, trigger) => {
+      vi.useFakeTimers();
+      const failures = recordPushFailures();
+      const binding = new FakeBinding([]);
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        binding.nativeRegisterQueue.push(
+          unconfirmedNativeRegister("provider-token"),
+        );
+      }
+      const input = setup({
+        current: credentials(bearer("family-a"), "user-a"),
+        binding,
+        registerResult: OK_WITH_ANSWER,
+        removeResult: OK_WITH_ANSWER,
+      });
+      await startAndWait(input);
+      input.plugin.emitRegistration("provider-token");
+      await vi.advanceTimersByTimeAsync(0);
+      await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+      expect(binding.nativeRegisters).toHaveLength(9);
+
+      await trigger(input);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(binding.nativeRegisters).toHaveLength(10);
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+
+      expect(binding.nativeRegisters).toHaveLength(10);
+      expect(await failures()).toEqual(["rejected"]);
+      expect(input.registers).toEqual([]);
+    },
+  );
+
+  it("restores the full native retry budget after a confirmed write", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      binding.nativeRegisterQueue.push(
+        unconfirmedNativeRegister("provider-token"),
+      );
+    }
+    binding.nativeRegisterQueue.push(
+      nativeRegisterResult({ token: "provider-token", mutedSeverities: [] }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(4);
+    expect(input.push.registrationState()).toBe("registered");
+    for (let attempt = 0; attempt < 9; attempt += 1) {
+      binding.nativeRegisterQueue.push(
+        unconfirmedNativeRegister("provider-token"),
+      );
+    }
+
+    binding.emitRegistrationRequired();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(5);
+    await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+
+    expect(binding.nativeRegisters).toHaveLength(13);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("gives a new incarnation its own native retry budget", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    for (let attempt = 0; attempt < 9; attempt += 1) {
+      binding.nativeRegisterQueue.push(
+        unconfirmedNativeRegister("provider-token"),
+      );
+    }
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.advanceTimersByTimeAsync(0);
+    await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+    for (let attempt = 0; attempt < 9; attempt += 1) {
+      binding.nativeRegisterQueue.push(
+        unconfirmedNativeRegister("provider-token"),
+      );
+    }
+
+    await input.source.signIn(credentials(bearer("family-b"), "user-b"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(10);
+    expect(binding.nativeRegisters[9]).toEqual({
+      incarnation: 8,
+      generation: 1,
+      bearer: bearer("family-b"),
+    });
+    await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+
+    expect(binding.nativeRegisters).toHaveLength(18);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("keeps only native numbers in the retry counter and clears it on sign-out", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.nativeRegisterQueue.push(
+      unconfirmedNativeRegister("provider-token"),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.advanceTimersByTimeAsync(0);
+
+    const counter: unknown = Reflect.get(input.push, "nativeRetry");
+    expect(counter).toEqual({
+      incarnation: 7,
+      generation: 1,
+      attempts: 1,
+      terminal: false,
+      reported: false,
+    });
+    expect(JSON.stringify(counter)).not.toContain(bearer("family-a"));
+    expect(JSON.stringify(counter)).not.toContain("provider-token");
+
+    await input.source.signOut();
+    expect(Reflect.get(input.push, "nativeRetry")).toBeNull();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(binding.nativeRegisters).toHaveLength(1);
+  });
+
+  it("keeps native registrationRequired wakes during unconfirmed attempts inside the retry budget", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.wakeDuringRegister = true;
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      binding.nativeRegisterQueue.push(
+        unconfirmedNativeRegister("provider-token"),
+      );
+    }
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    for (let flush = 0; flush < 60; flush += 1) {
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(binding.nativeRegisters.length).toBeLessThanOrEqual(9);
+
+    binding.wakeDuringRegister = false;
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+    const settled = binding.nativeRegisters.length;
+    expect(settled).toBeLessThanOrEqual(9);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+
+    expect(binding.nativeRegisters).toHaveLength(settled);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("sends nothing after a final answer when native wakes while that register is in flight, until the credential changes", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.nativeRegisterQueue.push(
+      nativeRegisterResult({
+        token: "provider-token",
+        mutedSeverities: [],
+        result: { kind: "unauthorized" },
+        confirmed: false,
+      }),
+      nativeRegisterResult({ token: "provider-token", mutedSeverities: [] }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    const register = holdRegister(binding);
+    input.plugin.emitRegistration("provider-token");
+    await register.started;
+    binding.emitRegistrationRequired();
+    await vi.advanceTimersByTimeAsync(0);
+
+    register.release();
+    await vi.waitFor(() =>
+      expect(retryEpisode(input)).toMatchObject({ terminal: true }),
+    );
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+    expect(binding.nativeRegisters).toHaveLength(1);
+
+    const refreshedBearer = bearer("family-a").replace(
+      "signature",
+      "signature-refreshed-after-final",
+    );
+    input.source.current = credentials(refreshedBearer, "user-a");
+    input.source.notifyCurrent();
+    await vi.waitFor(() => expect(binding.nativeRegisters).toHaveLength(2));
+    await vi.waitFor(() =>
+      expect(input.push.registrationState()).toBe("registered"),
+    );
+
+    expect(binding.nativeRegisters[1].bearer).toBe(refreshedBearer);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("sends nothing after a final answer when an idle wake's permission check is still held as another register settles", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.nativeRegisterQueue.push(
+      nativeRegisterResult({ token: "provider-token", mutedSeverities: [] }),
+      nativeRegisterResult({
+        token: "provider-token-two",
+        mutedSeverities: [],
+        result: { kind: "unauthorized" },
+        confirmed: false,
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startRegistered(input, "provider-token");
+    const permission = holdPermission(input);
+    binding.emitRegistrationRequired();
+    await vi.advanceTimersByTimeAsync(0);
+    await permission.started;
+    const register = holdRegister(binding);
+    input.plugin.emitRegistration("provider-token-two");
+    await register.started;
+
+    register.release();
+    await vi.waitFor(() =>
+      expect(retryEpisode(input)).toMatchObject({ terminal: true }),
+    );
+    permission.release();
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecksCompleted).toBe(2),
+    );
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+
+    expect(binding.nativeRegisters).toHaveLength(2);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("sends no tenth register when native wakes while the ninth, spent answer is in flight", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      binding.nativeRegisterQueue.push(
+        unconfirmedNativeRegister("provider-token"),
+      );
+    }
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.advanceTimersByTimeAsync(0);
+    for (let attempt = 0; attempt < 7; attempt += 1) {
+      await vi.advanceTimersByTimeAsync(30_000 * 2 ** attempt);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(binding.nativeRegisters).toHaveLength(8);
+    const ninth = holdRegister(binding);
+    await vi.advanceTimersByTimeAsync(30_000 * 2 ** 7);
+    await ninth.started;
+    binding.emitRegistrationRequired();
+    await vi.advanceTimersByTimeAsync(0);
+
+    ninth.release();
+    await vi.waitFor(() =>
+      expect(retryEpisode(input)).toMatchObject({
+        attempts: 8,
+        reported: true,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+
+    expect(binding.nativeRegisters).toHaveLength(9);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("charges a non-final answer once when native wakes while its register is in flight", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.nativeRegisterQueue.push(
+      unconfirmedNativeRegister("provider-token"),
+      nativeRegisterResult({ token: "provider-token", mutedSeverities: [] }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    const register = holdRegister(binding);
+    input.plugin.emitRegistration("provider-token");
+    await register.started;
+    binding.emitRegistrationRequired();
+    await vi.advanceTimersByTimeAsync(0);
+
+    register.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retryEpisode(input)).toMatchObject({
+      attempts: 1,
+      terminal: false,
+    });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(binding.nativeRegisters).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+
+    expect(binding.nativeRegisters).toHaveLength(2);
+    expect(input.push.registrationState()).toBe("registered");
+    expect(input.registers).toEqual([]);
+  });
+
+  it("charges the first two native retries at 30 s then 60 s when a wake is in flight with each unconfirmed answer", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.nativeRegisterQueue.push(
+      unconfirmedNativeRegister("provider-token"),
+      unconfirmedNativeRegister("provider-token"),
+      nativeRegisterResult({ token: "provider-token", mutedSeverities: [] }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    const first = holdRegister(binding);
+    input.plugin.emitRegistration("provider-token");
+    await first.started;
+    binding.emitRegistrationRequired();
+    await vi.advanceTimersByTimeAsync(0);
+    first.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retryEpisode(input)).toMatchObject({ attempts: 1 });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(binding.nativeRegisters).toHaveLength(1);
+
+    const second = holdRegister(binding);
+    await vi.advanceTimersByTimeAsync(1);
+    await second.started;
+    binding.emitRegistrationRequired();
+    await vi.advanceTimersByTimeAsync(0);
+    second.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retryEpisode(input)).toMatchObject({ attempts: 2 });
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(binding.nativeRegisters).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+
+    expect(binding.nativeRegisters).toHaveLength(3);
+    expect(input.push.registrationState()).toBe("registered");
+    expect(input.registers).toEqual([]);
+  });
+
+  it("absorbs an idle native wake into a pending preference send when no retry episode exists", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startRegistered(input, "provider-token");
+    await input.push.setMutedSeverities("user-a", ["done"]);
+
+    binding.emitRegistrationRequired();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(binding.nativeRegisters).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+
+    expect(binding.nativeRegisters).toHaveLength(2);
+    expect(input.push.registrationState()).toBe("registered");
+    expect(input.registers).toEqual([]);
+  });
+
+  it("sends a credential change immediately and backs off a non-final answer when a wake arrives during its permission check", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startRegistered(input, "provider-token");
+    binding.nativeRegisterQueue.push(
+      unconfirmedNativeRegister("provider-token"),
+      nativeRegisterResult({ token: "provider-token", mutedSeverities: [] }),
+    );
+    const permission = holdPermission(input);
+    const refreshedBearer = bearer("family-a").replace(
+      "signature",
+      "signature-refreshed-during-wake",
+    );
+    input.source.current = credentials(refreshedBearer, "user-a");
+    input.source.notifyCurrent();
+    await permission.started;
+    binding.emitRegistrationRequired();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const credentialSend = holdRegister(binding);
+    permission.release();
+    await credentialSend.started;
+    expect(binding.nativeRegisters).toHaveLength(2);
+    expect(binding.nativeRegisters[1].bearer).toBe(refreshedBearer);
+    credentialSend.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retryEpisode(input)).toMatchObject({ attempts: 1 });
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(binding.nativeRegisters).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+
+    expect(binding.nativeRegisters).toHaveLength(3);
+    expect(input.registers).toEqual([]);
+  });
+
+  it.each([
+    ["a final answer", true],
+    ["a non-final answer", false],
+  ])(
+    "decides a native wake held by the expired-bearer grace by the next recorded answer: %s",
+    async (_label, final) => {
+      vi.useFakeTimers();
+      const binding = new FakeBinding([]);
+      const answerOfRefreshedBearer = final
+        ? nativeRegisterResult({
+            token: "provider-token",
+            mutedSeverities: [],
+            result: { kind: "unauthorized" },
+            confirmed: false,
+          })
+        : unconfirmedNativeRegister("provider-token");
+      binding.nativeRegisterQueue.push(
+        nativeRegisterResult({ token: "provider-token", mutedSeverities: [] }),
+        answerOfRefreshedBearer,
+        nativeRegisterResult({ token: "provider-token", mutedSeverities: [] }),
+      );
+      const expiring = familyBearerExpiringAt(
+        "family-a",
+        Math.floor(Date.now() / 1000) + 60,
+      );
+      const input = setup({
+        current: credentials(expiring, "user-a"),
+        binding,
+        registerResult: OK_WITH_ANSWER,
+        removeResult: OK_WITH_ANSWER,
+      });
+      await startRegistered(input, "provider-token");
+      await vi.advanceTimersByTimeAsync(61_000);
+
+      binding.emitRegistrationRequired();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(binding.nativeRegisters).toHaveLength(1);
+      const refreshedBearer = bearer("family-a").replace(
+        "signature",
+        "signature-fresh-after-expiry",
+      );
+      input.source.current = credentials(refreshedBearer, "user-a");
+      const refreshedSend = holdRegister(binding);
+      input.source.notifyCurrent();
+      await refreshedSend.started;
+      expect(binding.nativeRegisters).toHaveLength(2);
+      expect(binding.nativeRegisters[1].bearer).toBe(refreshedBearer);
+      refreshedSend.release();
+      await vi.advanceTimersByTimeAsync(0);
+
+      if (final) {
+        await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+        expect(binding.nativeRegisters).toHaveLength(2);
+      } else {
+        await vi.advanceTimersByTimeAsync(29_999);
+        expect(binding.nativeRegisters).toHaveLength(2);
+        await vi.advanceTimersByTimeAsync(1);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(binding.nativeRegisters).toHaveLength(3);
+        await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+        expect(binding.nativeRegisters).toHaveLength(3);
+      }
+      expect(input.registers).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["a final answer", true],
+    ["a non-final answer", false],
+  ])(
+    "decides the follow-up of a wake held during a confirmed register by the next recorded answer: %s",
+    async (_label, final) => {
+      vi.useFakeTimers();
+      const binding = new FakeBinding([]);
+      binding.nativeRegisterQueue.push(
+        nativeRegisterResult({ token: "provider-token", mutedSeverities: [] }),
+        final
+          ? nativeRegisterResult({
+              token: "provider-token-two",
+              mutedSeverities: [],
+              result: { kind: "unauthorized" },
+              confirmed: false,
+            })
+          : unconfirmedNativeRegister("provider-token-two"),
+        nativeRegisterResult({
+          token: "provider-token-two",
+          mutedSeverities: [],
+        }),
+      );
+      const input = setup({
+        current: credentials(bearer("family-a"), "user-a"),
+        binding,
+        registerResult: OK_WITH_ANSWER,
+        removeResult: OK_WITH_ANSWER,
+      });
+      await startAndWait(input);
+      const first = holdRegister(binding);
+      input.plugin.emitRegistration("provider-token");
+      await first.started;
+      binding.emitRegistrationRequired();
+      await vi.advanceTimersByTimeAsync(0);
+      first.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(binding.nativeRegisters).toHaveLength(1);
+
+      const rotated = holdRegister(binding);
+      input.plugin.emitRegistration("provider-token-two");
+      await rotated.started;
+      expect(binding.nativeRegisters).toHaveLength(2);
+      rotated.release();
+      await vi.advanceTimersByTimeAsync(0);
+
+      if (final) {
+        await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+        expect(binding.nativeRegisters).toHaveLength(2);
+      } else {
+        await vi.advanceTimersByTimeAsync(29_999);
+        expect(binding.nativeRegisters).toHaveLength(2);
+        await vi.advanceTimersByTimeAsync(1);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(binding.nativeRegisters).toHaveLength(3);
+        await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+        expect(binding.nativeRegisters).toHaveLength(3);
+      }
+      expect(input.registers).toEqual([]);
+    },
+  );
+
+  it("still sends a preference edit merged with a held native wake after a direct register is answered unauthorized", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.nativeRegisterQueue.push(
+      nativeRegisterResult({ token: "provider-token", mutedSeverities: [] }),
+      nativeRegisterResult({
+        token: "provider-token-two",
+        mutedSeverities: ["done"],
+        result: { kind: "unauthorized" },
+        confirmed: false,
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    const first = holdRegister(binding);
+    input.plugin.emitRegistration("provider-token");
+    await first.started;
+    binding.emitRegistrationRequired();
+    await input.push.setMutedSeverities("user-a", ["done"]);
+    first.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(1);
+
+    const rotated = holdRegister(binding);
+    input.plugin.emitRegistration("provider-token-two");
+    await rotated.started;
+    expect(binding.nativeRegisters).toHaveLength(2);
+    rotated.release();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(998);
+    expect(binding.nativeRegisters).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(2);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(binding.nativeRegisters).toHaveLength(3);
+    expect(binding.edits).toEqual([
+      { incarnation: 7, userId: "user-a", set: ["done"] },
+    ]);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+    expect(binding.nativeRegisters).toHaveLength(3);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("sends the follow-up of a wake held during a confirmed register exactly one second after it settles", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    const first = holdRegister(binding);
+    input.plugin.emitRegistration("provider-token");
+    await first.started;
+    binding.emitRegistrationRequired();
+    await vi.advanceTimersByTimeAsync(0);
+    first.release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(binding.nativeRegisters).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+
+    expect(binding.nativeRegisters).toHaveLength(2);
+    expect(input.push.registrationState()).toBe("registered");
+    expect(input.registers).toEqual([]);
+  });
+
+  it("still sends a preference edit one second after it is made while a native retry backoff is pending", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.nativeRegisterQueue.push(
+      unconfirmedNativeRegister("provider-token"),
+      nativeRegisterResult({
+        token: "provider-token",
+        mutedSeverities: ["done"],
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    await input.push.setMutedSeverities("user-a", ["done"]);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(binding.nativeRegisters).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+
+    expect(binding.nativeRegisters).toHaveLength(2);
+    expect(input.push.registrationState()).toBe("registered");
+    expect(input.registers).toEqual([]);
+  });
+
+  it("does not cut a pending native retry backoff when native asks for a registration", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.nativeRegisterQueue.push(
+      unconfirmedNativeRegister("provider-token"),
+      nativeRegisterResult({ token: "provider-token", mutedSeverities: [] }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    binding.emitRegistrationRequired();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(binding.nativeRegisters).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(binding.nativeRegisters).toHaveLength(2);
+    expect(input.push.registrationState()).toBe("registered");
+    expect(input.registers).toEqual([]);
+  });
+
+  it("does not send a native wake after a terminal answer until the credential changes", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.nativeRegisterQueue.push(
+      nativeRegisterResult({
+        token: "provider-token",
+        mutedSeverities: [],
+        result: { kind: "unauthorized" },
+        confirmed: false,
+      }),
+      nativeRegisterResult({ token: "provider-token", mutedSeverities: [] }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(1);
+    expect(input.push.registrationState()).toBe("failed");
+
+    binding.emitRegistrationRequired();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+    expect(binding.nativeRegisters).toHaveLength(1);
+
+    const refreshedBearer = bearer("family-a").replace(
+      "signature",
+      "signature-refreshed-after-terminal",
+    );
+    input.source.current = credentials(refreshedBearer, "user-a");
+    input.source.notifyCurrent();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(binding.nativeRegisters).toEqual([
+      { incarnation: 7, generation: 1, bearer: bearer("family-a") },
+      { incarnation: 7, generation: 1, bearer: refreshedBearer },
+    ]);
+    expect(input.push.registrationState()).toBe("registered");
+  });
+
+  it("does not send a native wake once the native retry budget is spent", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      binding.nativeRegisterQueue.push(
+        unconfirmedNativeRegister("provider-token"),
+      );
+    }
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    input.plugin.emitRegistration("provider-token");
+    await vi.advanceTimersByTimeAsync(0);
+    await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+    expect(binding.nativeRegisters).toHaveLength(9);
+
+    binding.emitRegistrationRequired();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
+
+    expect(binding.nativeRegisters).toHaveLength(9);
+    expect(input.registers).toEqual([]);
+  });
+
+  it("does not postpone a pending preference send when the native register in flight goes unconfirmed", async () => {
+    vi.useFakeTimers();
+    const binding = new FakeBinding([]);
+    binding.nativeRegisterQueue.push(
+      unconfirmedNativeRegister("provider-token"),
+      unconfirmedNativeRegister("provider-token"),
+      nativeRegisterResult({
+        token: "provider-token",
+        mutedSeverities: ["done"],
+      }),
+    );
+    const input = setup({
+      current: credentials(bearer("family-a"), "user-a"),
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    await startAndWait(input);
+    const registerGate = deferred<void>();
+    const registerStarted = deferred<void>();
+    binding.registerGate = registerGate.promise;
+    binding.registerStarted = () => registerStarted.resolve(undefined);
+    input.plugin.emitRegistration("provider-token");
+    await registerStarted.promise;
+    await input.push.setMutedSeverities("user-a", ["done"]);
+
+    binding.registerGate = null;
+    registerGate.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(binding.nativeRegisters).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(2);
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(binding.nativeRegisters).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(binding.nativeRegisters).toHaveLength(3);
+    expect(input.push.registrationState()).toBe("registered");
+    expect(input.registers).toEqual([]);
+  });
+
+  it("keeps a legacy register parked on startup settlement behind a sign-out remove when the same login returns", async () => {
+    const binding = new FakeBinding([]);
+    binding.mode = "legacy-dev";
+    const sameLogin = credentials("opaque-bearer", "user-a");
+    const input = setup({
+      current: sameLogin,
+      binding,
+      registerResult: OK_WITH_ANSWER,
+      removeResult: OK_WITH_ANSWER,
+    });
+    const announcement = deferred<void>();
+    const announcementStarted = deferred<void>();
+    input.source.holdAnnouncement(announcement.promise, () =>
+      announcementStarted.resolve(undefined),
+    );
+    input.push.start(input.source, NO_RESUME);
+    await announcementStarted.promise;
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecksCompleted).toBe(1),
+    );
+    input.plugin.emitRegistration("provider-token");
+    const remove = holdRemove(input);
+
+    await input.source.signOut();
+    await input.source.signIn(sameLogin);
+    await vi.waitFor(() =>
+      expect(input.plugin.permissionChecksCompleted).toBe(2),
+    );
+    expect(input.registers).toEqual([]);
+    expect(input.removes).toEqual([]);
+
+    announcement.resolve(undefined);
+    await remove.started;
+    expect(input.registers).toEqual([]);
+    remove.resolve(OK_WITH_ANSWER);
+    await vi.waitFor(() => expect(input.networkLog).toHaveLength(4));
+
+    expect(input.networkLog).toEqual([
+      "remove:start:opaque-bearer:provider-token",
+      "remove:end:opaque-bearer:provider-token:ok",
+      "register:start:opaque-bearer:provider-token",
+      "register:end:opaque-bearer:provider-token:ok",
+    ]);
+    expect(input.registers).toHaveLength(1);
     expect(binding.nativeRegisters).toEqual([]);
   });
 

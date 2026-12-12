@@ -18,6 +18,16 @@ protocol PushBindingBackgroundTask: PushBindingTask {
 extension URLSessionDataTask: PushBindingTask {}
 extension URLSessionUploadTask: PushBindingBackgroundTask {}
 
+/// The installation's signing keys: every key stored under its tag, and a new
+/// one when there is none. Which of them signs is the store's choice
+/// (`PushBindingStore.selectInstallationKey`).
+protocol PushBindingKeys {
+    /// Every private key under `installationId`'s tag, empty when there is
+    /// none. Throws when the store cannot tell.
+    func keys(installationId: String) throws -> [SecKey]
+    func create(installationId: String) throws -> SecKey
+}
+
 #if DEBUG
 protocol PushBindingStateBacking {
     func load() throws -> Data?
@@ -28,8 +38,6 @@ protocol PushBindingCredentials {
     func readInstallation(account: String) throws -> Data?
     func addInstallation(account: String, value: Data) throws
     func updateInstallation(account: String, value: Data) throws
-    func sign(installationId: String, bytes: Data) throws -> Data
-    func publicKey(installationId: String) throws -> String
     func putBearer(_ value: String, account: String) throws
     func readBearer(account: String) -> String?
     func deleteBearer(account: String)
@@ -293,6 +301,9 @@ final class PushBindingStore {
         let userId: String
         let prefSeq: Int64
         let secretHash: String
+        /// SHA-256 of the SPKI this register named: the key authn enrolled
+        /// once it applies the register.
+        let keyHash: Data
     }
 
     private enum Verdict { case done, retry, keep, needsRegistration }
@@ -341,6 +352,7 @@ final class PushBindingStore {
     /// Authenticated sends a background-session wake started; iOS is told the
     /// wake's work is done only once they have settled.
     private let wakeWork = DispatchGroup()
+    private let keys: any PushBindingKeys
 
     #if DEBUG
     private var testState: (any PushBindingStateBacking)?
@@ -351,15 +363,19 @@ final class PushBindingStore {
         .appendingPathComponent("push-binding-tests-\(UUID().uuidString)", isDirectory: true)
 
     init(testState: any PushBindingStateBacking, testCredentials: any PushBindingCredentials,
-         testOrigin: @escaping () throws -> String, testTransport: any PushBindingTransport) {
+         testKeys: any PushBindingKeys, testOrigin: @escaping () throws -> String,
+         testTransport: any PushBindingTransport) {
         self.testState = testState
         self.testCredentials = testCredentials
+        self.keys = testKeys
         self.testOrigin = testOrigin
         self.testTransport = testTransport
     }
     #endif
 
-    private init() {}
+    private init() {
+        keys = KeychainPushBindingKeys()
+    }
 
     // Main queue only.
     private var observing = false
@@ -444,7 +460,7 @@ final class PushBindingStore {
         state.prefsAttempts = 0
         for index in state.removes.indices { state.removes[index].attempts = 0 }
         try save(state)
-        _ = try publicKey(installationId: state.installationId)
+        _ = try installationKey(state)
         let id = UUID().uuidString
         bootId = id
         lastCommitSeq = 0
@@ -730,9 +746,9 @@ final class PushBindingStore {
             PendingRegister(
                 requestId: requestId, origin: active.origin, installationId: state.installationId,
                 incarnation: active.incarnation, userId: active.userId,
-                prefSeq: prefs.prefSeq, secretHash: secretHash))
+                prefSeq: prefs.prefSeq, secretHash: secretHash, keyHash: Data(SHA256.hash(data: signed.spki))))
         if pendingRegisters.count > 32 { pendingRegisters.removeFirst(pendingRegisters.count - 32) }
-        let binding = try envelope(stamp: signed.stamp, signature: signed.signature, state: state, withKey: true)
+        let binding = Self.envelope(stamp: signed.stamp, signature: signed.signature, spki: signed.spki)
         let request: [String: Any] = [
             "requestId": requestId,
             "token": token,
@@ -789,6 +805,7 @@ final class PushBindingStore {
                                    answer.installationSecretHash == pending.secretHash, sameIdentity {
                                     var item = try self.installationItem(create: false)
                                     if Self.hash(item.secret) == pending.secretHash {
+                                        self.keepEnrolledKey(pending.keyHash, state: currentState)
                                         item.confirmed = true
                                         try self.updateInstallationItem(item)
                                         confirmed = true
@@ -807,8 +824,10 @@ final class PushBindingStore {
                                     self.flushLocked(edge: true, viaBackground: true)
                                 }
                             }
-                            let kind: String = status == 0 ? "network-error" :
-                                ((200..<300).contains(status) ? "ok" : (status == 401 ? "unauthorized" : "rejected"))
+                            // The web layer's own reading of a status (`postPushTokens`).
+                            let kind: String = (200..<300).contains(status) ? "ok" :
+                                (status == 401 || status == 403 ? "unauthorized" :
+                                    (status == 400 ? "rejected" : "network-error"))
                             var result: [String: Any] = ["kind": kind]
                             if kind == "ok", let answer {
                                 result["answer"] = ["outcome": answer.outcome,
@@ -1114,7 +1133,7 @@ final class PushBindingStore {
         let key = "prefs:\(cached.incarnation):\(cached.prefSeq)"
         if viaBackground { return scheduleBackground(key: key) }
         if inFlight[key] != nil { return true }
-        guard let request = try? prefsRequest(cached, origin: origin, state: current) else { return false }
+        guard let request = try? prefsRequest(cached, origin: origin) else { return false }
         sendForeground(key: key, request: request, sentWithBearer: false)
         return true
     }
@@ -1205,7 +1224,7 @@ final class PushBindingStore {
             guard prefsDue(state) != nil, let cached = state.prefs,
                   key == "prefs:\(cached.incarnation):\(cached.prefSeq)",
                   state.prefsAttempts < Self.maxAttempts,
-                  let built = try? prefsRequest(cached, origin: origin, state: state)
+                  let built = try? prefsRequest(cached, origin: origin)
             else { return false }
             attempt = state.prefsAttempts
             state.prefsAttempts += 1
@@ -1259,10 +1278,15 @@ final class PushBindingStore {
         }
         guard let issuer = remove.origin ?? state.origin,
               remove.origin != nil || (issuer == state.origin && bearer == nil),
-              Self.signedRemoveMatches(remove, state: state, issuer: issuer) else {
+              Self.signedRemoveMatches(remove, state: state, issuer: issuer),
+              let bytes = Self.base64urlDecoded(remove.stamp) else {
             throw BindingError(message: "push binding target is invalid")
         }
-        let binding = try envelope(stamp: remove.stamp, signature: remove.signature, state: state, withKey: true)
+        // The journaled stamp is signed again now, by the key every write
+        // uses, not with the signature saved at the close: authn tells writes
+        // apart by the stamp's bytes alone.
+        let signed = try signature(for: bytes, state: state)
+        let binding = Self.envelope(stamp: remove.stamp, signature: signed.signature, spki: signed.spki)
         let body: [String: Any] = ["token": remove.cleanupToken ?? "", "binding": binding]
         return try post(
             origin: issuer, path: "api/v3/user/push-tokens/remove", body: body, bearer: bearer,
@@ -1278,8 +1302,8 @@ final class PushBindingStore {
         return secret(account: account)
     }
 
-    private func prefsRequest(_ cached: CachedPrefs, origin: String, state: State) throws -> URLRequest {
-        let binding = try envelope(stamp: cached.stamp, signature: cached.signature, state: state, withKey: false)
+    private func prefsRequest(_ cached: CachedPrefs, origin: String) throws -> URLRequest {
+        let binding = Self.envelope(stamp: cached.stamp, signature: cached.signature, spki: nil)
         return try post(
             origin: origin, path: "api/v3/user/push-tokens/preferences", body: ["binding": binding], bearer: nil,
             includeSecret: true)
@@ -1313,7 +1337,17 @@ final class PushBindingStore {
             } else {
                 do {
                     let current = try installationItem(create: false)
-                    guard current.confirmed else { throw BindingError(message: "push registration is required") }
+                    // A bearerless remove for this authn presents the current
+                    // item before a register confirms it, rather than wait
+                    // for a register a signed-out phone never sends: authn
+                    // closes with a candidate it holds, and refuses one it
+                    // does not without writing. Preference writes wait.
+                    let candidate = includeSecret && bearer == nil && path == "api/v3/user/push-tokens/remove" &&
+                        !legacyDev && origin == compiled && origin == loadedState?.origin
+                    guard current.confirmed || candidate else {
+                        throw BindingError(message: "push registration is required")
+                    }
+                    if !current.confirmed { registrationRequired?() }
                     item = current
                 } catch is MissingInstallationItem where allowMissingItem && bearer == nil &&
                     path == "api/v3/user/push-tokens/remove" {
@@ -1438,9 +1472,34 @@ final class PushBindingStore {
         let itemMatchesAttempt: Bool
         if !oldIssuerAttempt, let secretHash, let item = try? installationItem(create: false) {
             let currentHash = Self.hash(item.secret)
-            itemMatchesAttempt = secretHash == currentHash || secretHash == "legacy-" + currentHash
+            itemMatchesAttempt = secretHash == currentHash || secretHash == "legacy-" + currentHash ||
+                secretHash == "candidate-" + currentHash
         } else {
             itemMatchesAttempt = false
+        }
+        // A bearerless remove for this authn that presented the current item
+        // before any register confirmed it (its marker says so, see
+        // `attemptMarker`). authn refusing it says nothing of a confirmed
+        // secret, even once a register has confirmed that same item since.
+        let candidateAttempt: Bool
+        if key.hasPrefix("remove:"), !sentWithBearer, !oldIssuerAttempt, !legacyDev, let secretHash,
+           let compiled = try? resolvedOrigin(), requestURL == compiled + "/api/v3/user/push-tokens/remove",
+           let item = try? installationItem(create: false), secretHash == "candidate-" + Self.hash(item.secret) {
+            candidateAttempt = true
+        } else {
+            candidateAttempt = false
+        }
+        // authn refuses the kept bearer, and the bearerless signed remove can
+        // present this installation's secret now: the bearer is released, as
+        // on 401. Without such a secret the bearer stays.
+        let releasesRefusedBearer: Bool
+        if sentWithBearer, scopedAuthenticatedAttempt, status == 403, registrationReady, !legacyDev,
+           let compiled = try? resolvedOrigin(), state.origin == compiled,
+           state.removes.first(where: { "remove:\($0.requestId)" == key })?.origin == compiled,
+           (try? installationItem(create: false)) != nil {
+            releasesRefusedBearer = true
+        } else {
+            releasesRefusedBearer = false
         }
         if status == 403 {
             if key.hasPrefix("remove:") {
@@ -1479,7 +1538,7 @@ final class PushBindingStore {
             }
         }
         guard registrationReady || oldIssuerAttempt || scopedAuthenticatedAttempt || settlingRemove else {
-            if status == 403 { requireAuthenticatedRegistration(resetCurrentItem: itemMatchesAttempt) }
+            if status == 403 && !candidateAttempt { requireAuthenticatedRegistration(resetCurrentItem: itemMatchesAttempt) }
             else { registrationRequired?() }
             return .needsRegistration
         }
@@ -1511,9 +1570,13 @@ final class PushBindingStore {
                 return .keep
             }
             if !(200..<300).contains(status) { return .retry }
-        } else if !sentWithBearer || status == 403 {
-            guard let secretHash, let item = try? installationItem(create: false), (item.confirmed || settlingRemove),
-                  Self.hash(item.secret) == secretHash else {
+        } else if (!sentWithBearer || status == 403) && !releasesRefusedBearer {
+            let presentedHash = secretHash.map {
+                $0.hasPrefix("candidate-") ? String($0.dropFirst("candidate-".count)) : $0
+            }
+            guard let presentedHash, let item = try? installationItem(create: false),
+                  item.confirmed || settlingRemove || candidateAttempt,
+                  Self.hash(item.secret) == presentedHash else {
                 registrationRequired?()
                 return .keep
             }
@@ -1535,8 +1598,21 @@ final class PushBindingStore {
                     released = account
                     state.removes[index].bearerAccount = nil
                     verdict = .retry
+                } else if candidateAttempt {
+                    // authn did not hold the candidate when it answered (its
+                    // register had not landed, or never will). Nothing is
+                    // reset: the remove waits for its next charged send,
+                    // which presents the item as it is by then.
+                    verdict = .retry
+                } else if hasBearer {
+                    verdict = .keep
                 } else {
-                    verdict = hasBearer ? .keep : .done
+                    // authn refuses the secret a register confirmed, and no
+                    // bearer is kept: only a register can say which secret
+                    // authn holds now. The remove is held until one confirms,
+                    // never dropped for the refusal.
+                    requireAuthenticatedRegistration(resetCurrentItem: itemMatchesAttempt)
+                    return .needsRegistration
                 }
             } else if (200..<300).contains(status) {
                 switch answer?.outcome ?? "" {
@@ -1681,7 +1757,7 @@ final class PushBindingStore {
 
     /// `origin`: the authn the stamp is for, when not the current one.
     private func sign(_ fields: [String: Any], state: State, origin issuer: String? = nil) throws
-        -> (stamp: String, signature: String)
+        -> (stamp: String, signature: String, spki: Data)
     {
         guard let origin = issuer ?? state.origin else {
             throw BindingError(message: "the push binding is not booted")
@@ -1691,28 +1767,26 @@ final class PushBindingStore {
         stamp["origin"] = origin
         stamp["installationId"] = state.installationId
         let bytes = try JSONSerialization.data(withJSONObject: stamp, options: [.sortedKeys, .withoutEscapingSlashes])
-        #if DEBUG
-        if let testCredentials {
-            let signature = try testCredentials.sign(installationId: state.installationId, bytes: bytes)
-            return (Self.base64url(bytes), Self.base64url(signature))
-        }
-        #endif
-        let key = try signingKey(installationId: state.installationId)
+        let signed = try signature(for: bytes, state: state)
+        return (Self.base64url(bytes), signed.signature, signed.spki)
+    }
+
+    /// A signature over `bytes` and the SPKI that verifies it, both from the
+    /// one key `installationKey` picks.
+    private func signature(for bytes: Data, state: State) throws -> (signature: String, spki: Data) {
+        let key = try installationKey(state)
         var error: Unmanaged<CFError>?
-        guard let signature = SecKeyCreateSignature(key, .ecdsaSignatureMessageX962SHA256, bytes as CFData, &error)
+        guard let signature = SecKeyCreateSignature(key.key, .ecdsaSignatureMessageX962SHA256, bytes as CFData, &error)
             as Data?
         else {
             throw BindingError(message: "signing the stamp failed")
         }
-        return (Self.base64url(bytes), Self.base64url(signature))
+        return (Self.base64url(signature), key.spki)
     }
 
-    private func envelope(stamp: String, signature: String, state: State, withKey: Bool) throws -> [String: Any] {
-        var key: Any = NSNull()
-        if withKey {
-            key = try publicKey(installationId: state.installationId)
-        }
-        return ["stamp": stamp, "signature": signature, "publicKey": key]
+    /// `spki` nil: a write that names no key (the preference write).
+    private static func envelope(stamp: String, signature: String, spki: Data?) -> [String: Any] {
+        ["stamp": stamp, "signature": signature, "publicKey": spki.map { $0.base64EncodedString() as Any } ?? NSNull()]
     }
 
     private static func base64url(_ data: Data) -> String {
@@ -1722,82 +1796,91 @@ final class PushBindingStore {
             .replacingOccurrences(of: "=", with: "")
     }
 
+    /// The bytes `value` encodes, only when it is their exact unpadded
+    /// base64url.
+    private static func base64urlDecoded(_ value: String) -> Data? {
+        let encoded = value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        let padding = String(repeating: "=", count: (4 - encoded.count % 4) % 4)
+        guard let bytes = Data(base64Encoded: encoded + padding), base64url(bytes) == value else { return nil }
+        return bytes
+    }
+
     // MARK: Key
 
-    private func keyTag(_ installationId: String) -> Data {
-        Data("com.traycer.push-binding.key.\(installationId)".utf8)
+    /// The key every stamp is signed with and every SPKI names, chosen the
+    /// same way on every call. A key is created only when the tag holds none
+    /// and no pin is kept: a new key is never the one a pin names.
+    private func installationKey(_ state: State) throws -> (key: SecKey, spki: Data) {
+        let enrolled = try enrolledKey(state)
+        var candidates = try keys.keys(installationId: state.installationId)
+        if candidates.isEmpty, enrolled == nil { candidates = [try keys.create(installationId: state.installationId)] }
+        return try Self.selectInstallationKey(candidates, enrolled: enrolled)
     }
 
-    private func signingKey(installationId: String) throws -> SecKey {
-        let tag = keyTag(installationId)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassKey,
-            kSecAttrApplicationTag as String: tag,
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecReturnRef as String: true,
-        ]
-        var item: CFTypeRef?
-        if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let item {
-            return item as! SecKey  // swiftlint:disable:this force_cast
-        }
-        // A software key only on the simulator, which has no Secure Enclave. On
-        // a device an enclave failure leaves the phone unbindable: boot
-        // rejects and the login takes the released path.
-        #if targetEnvironment(simulator)
-            return try createSoftwareKey(tag: tag)
-        #else
-            guard let key = createEnclaveKey(tag: tag) else {
-                throw BindingError(message: "creating the installation key failed")
-            }
-            return key
-        #endif
+    /// The Keychain account holding the SPKI hash of the key authn enrolled
+    /// for this installation, beside its item; nil when `state` is not bound
+    /// to this build's authn.
+    private func enrolledKeyAccount(_ state: State) throws -> String? {
+        let origin = try resolvedOrigin()
+        guard state.origin == origin else { return nil }
+        return "installation-key-v2-" + Self.hash(Data("\(origin)\n\(state.installationId)".utf8))
     }
 
-    private func createEnclaveKey(tag: Data) -> SecKey? {
-        guard let access = SecAccessControlCreateWithFlags(
-            nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage, nil)
+    /// The kept pin, nil when none is kept: no pin item, or a value that is no
+    /// SPKI hash. A read the Keychain fails throws: no key is picked without
+    /// it.
+    private func enrolledKey(_ state: State) throws -> Data? {
+        guard let account = try enrolledKeyAccount(state), let value = try installationValue(account: account),
+              value.count == SHA256.byteCount
         else { return nil }
-        let attributes: [String: Any] = [
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrKeySizeInBits as String: 256,
-            kSecAttrTokenID as String: kSecAttrTokenIDSecureEnclave,
-            kSecPrivateKeyAttrs as String: [
-                kSecAttrIsPermanent as String: true,
-                kSecAttrApplicationTag as String: tag,
-                kSecAttrAccessControl as String: access,
-            ] as [String: Any],
-        ]
-        return SecKeyCreateRandomKey(attributes as CFDictionary, nil)
+        return value
     }
 
-    private func createSoftwareKey(tag: Data) throws -> SecKey {
-        let attributes: [String: Any] = [
-            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrKeySizeInBits as String: 256,
-            kSecPrivateKeyAttrs as String: [
-                kSecAttrIsPermanent as String: true,
-                kSecAttrApplicationTag as String: tag,
-                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            ] as [String: Any],
-        ]
-        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, nil) else {
-            throw BindingError(message: "creating the installation key failed")
+    /// Keeps `keyHash`, the key of a register authn applied, when no pin is
+    /// kept: authn enrols an installation's first key and no other, so a kept
+    /// pin is never replaced. A value that is no SPKI hash is replaced in
+    /// place. Nothing else writes the pin, and this runs only on `queue`, so
+    /// nothing changes it between the read and the write. A failed read or
+    /// write keeps nothing, and the next confirmed register tries again.
+    private func keepEnrolledKey(_ keyHash: Data, state: State) {
+        do {
+            guard let account = try enrolledKeyAccount(state) else { return }
+            let kept = try installationValue(account: account)
+            if kept == nil {
+                try addInstallationValue(keyHash, account: account)
+            } else if kept?.count != SHA256.byteCount {
+                try updateInstallationValue(keyHash, account: account)
+            }
+        } catch {}
+    }
+
+    /// Among the keys under one tag: with a pin (`enrolled`, the SPKI hash a
+    /// confirmed register kept), the key it names and no other, since authn
+    /// accepts no other; with none, the one with the lowest SPKI hash,
+    /// whatever order they are listed in.
+    static func selectInstallationKey(_ candidates: [SecKey], enrolled: Data?) throws -> (key: SecKey, spki: Data) {
+        let described = try candidates.map { key -> (key: SecKey, spki: Data, hash: Data) in
+            let der = try Self.spki(of: key)
+            return (key, der, Data(SHA256.hash(data: der)))
         }
-        return key
+        let chosen: (key: SecKey, spki: Data, hash: Data)?
+        if let enrolled {
+            chosen = described.first(where: { $0.hash == enrolled })
+        } else {
+            chosen = described.min(by: { $0.hash.lexicographicallyPrecedes($1.hash) })
+        }
+        guard let chosen else { throw BindingError(message: "reading the installation key failed") }
+        return (chosen.key, chosen.spki)
     }
 
-    /// The installation's SPKI, standard base64.
-    private func publicKey(installationId: String) throws -> String {
-        #if DEBUG
-        if let testCredentials { return try testCredentials.publicKey(installationId: installationId) }
-        #endif
-        let key = try signingKey(installationId: installationId)
+    /// The DER SubjectPublicKeyInfo of `key`'s public half.
+    private static func spki(of key: SecKey) throws -> Data {
         guard let pub = SecKeyCopyPublicKey(key), let raw = SecKeyCopyExternalRepresentation(pub, nil) as Data?,
               raw.count == 65
         else {
             throw BindingError(message: "reading the installation key failed")
         }
-        return (Data(Self.spkiHeader) + raw).base64EncodedString()
+        return Data(spkiHeader) + raw
     }
 
     // The secret and its confirmation flag are one Keychain value. An update
@@ -1841,9 +1924,7 @@ final class PushBindingStore {
     }
 
     private static func signedRemoveMatches(_ remove: JournaledRemove, state: State, issuer: String) -> Bool {
-        let encoded = remove.stamp.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        let padding = String(repeating: "=", count: (4 - encoded.count % 4) % 4)
-        guard let bytes = Data(base64Encoded: encoded + padding), base64url(bytes) == remove.stamp,
+        guard let bytes = base64urlDecoded(remove.stamp),
               let stamp = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
               (stamp["v"] as? NSNumber)?.intValue == 1, stamp["kind"] as? String == "remove",
               stamp["origin"] as? String == issuer, stamp["installationId"] as? String == state.installationId,
@@ -1860,8 +1941,16 @@ final class PushBindingStore {
         return hash(secret)
     }
 
+    /// What an answer to `request` is settled against: the hash of the item it
+    /// presents, `candidate-` before it when a remove presents an item no
+    /// register had confirmed when it was sent, or a legacy marker. Read in
+    /// the same queue turn as `post` read the item.
     private func attemptMarker(_ request: URLRequest, key: String) -> String? {
-        if let hash = Self.requestSecretHash(request) { return hash }
+        if let hash = Self.requestSecretHash(request) {
+            guard key.hasPrefix("remove:"), let item = try? installationItem(create: false), !item.confirmed,
+                  Self.hash(item.secret) == hash else { return hash }
+            return "candidate-" + hash
+        }
         guard key.hasPrefix("remove:"), request.httpMethod == "POST",
               request.value(forHTTPHeaderField: "Authorization") == nil,
               request.value(forHTTPHeaderField: "x-push-installation-secret") == nil,
@@ -1913,7 +2002,9 @@ final class PushBindingStore {
                   request.value(forHTTPHeaderField: "x-push-installation-secret") == nil,
                   url.path == "/api/v3/user/push-tokens/remove" else { return nil }
         } else {
-            guard let origin = try? resolvedOrigin(), Self.requestSecretHash(request) == attempt,
+            let presented = key.hasPrefix("remove:") && attempt.hasPrefix("candidate-")
+                ? String(attempt.dropFirst("candidate-".count)) : attempt
+            guard let origin = try? resolvedOrigin(), Self.requestSecretHash(request) == presented,
                   url.absoluteString == origin + (key.hasPrefix("remove:")
                     ? "/api/v3/user/push-tokens/remove" : "/api/v3/user/push-tokens/preferences") else { return nil }
         }
@@ -1960,64 +2051,83 @@ final class PushBindingStore {
     }
     #endif
 
+    /// The current item. A read the Keychain fails is never taken for loss: it
+    /// throws, and is tried again later. Only a value read back whole that is
+    /// not one this store writes (the flag byte, 0 or 1, then the 32-byte
+    /// secret) is unusable for good. A register (`create`) replaces it in
+    /// place, so it keeps its device-only protection, with a fresh unconfirmed
+    /// secret that the register carries to authn.
     private func installationItem(create: Bool) throws -> InstallationItem {
         let account = try installationItemAccount()
-        #if DEBUG
-        if let testCredentials {
-            if let data = try testCredentials.readInstallation(account: account) {
-                guard data.count == 33, data.first == 0 || data.first == 1 else {
-                    throw BindingError(message: "reading installation item failed")
-                }
-                return InstallationItem(secret: Data(data.dropFirst()), confirmed: data.first == 1)
-            }
-            guard create else { throw MissingInstallationItem() }
-            var bytes = [UInt8](repeating: 0, count: 32)
-            guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
-                throw BindingError(message: "creating installation item failed")
-            }
-            let item = InstallationItem(secret: Data(bytes), confirmed: false)
-            try testCredentials.addInstallation(account: account, value: Data([0]) + item.secret)
-            return item
+        let stored = try installationValue(account: account)
+        if let stored, stored.count == 33, stored.first == 0 || stored.first == 1 {
+            return InstallationItem(secret: Data(stored.dropFirst()), confirmed: stored.first == 1)
         }
+        guard create else {
+            if stored == nil { throw MissingInstallationItem() }
+            throw BindingError(message: "reading installation item failed")
+        }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            throw BindingError(message: "creating installation item failed")
+        }
+        let item = InstallationItem(secret: Data(bytes), confirmed: false)
+        if stored == nil {
+            try addInstallationValue(Data([0]) + item.secret, account: account)
+        } else {
+            try updateInstallationItem(item)
+        }
+        return item
+    }
+
+    /// The stored value, or nil when there is none.
+    private func installationValue(account: String) throws -> Data? {
+        #if DEBUG
+        if let testCredentials { return try testCredentials.readInstallation(account: account) }
         #endif
         var query = secretQuery(account: account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound && !create { throw MissingInstallationItem() }
-        if status == errSecItemNotFound && create {
-            var bytes = [UInt8](repeating: 0, count: 32)
-            guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
-                throw BindingError(message: "creating installation item failed")
-            }
-            let item = InstallationItem(secret: Data(bytes), confirmed: false)
-            var add = secretQuery(account: account)
-            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            add[kSecValueData as String] = Data([0]) + item.secret
-            guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else {
-                throw BindingError(message: "saving installation item failed")
-            }
-            return item
-        }
-        guard status == errSecSuccess, let data = result as? Data, data.count == 33,
-              data.first == 0 || data.first == 1 else {
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = result as? Data else {
             throw BindingError(message: "reading installation item failed")
         }
-        return InstallationItem(secret: Data(data.dropFirst()), confirmed: data.first == 1)
+        return data
+    }
+
+    /// Adds a new installation-scoped value; never replaces one.
+    private func addInstallationValue(_ value: Data, account: String) throws {
+        #if DEBUG
+        if let testCredentials {
+            try testCredentials.addInstallation(account: account, value: value)
+            return
+        }
+        #endif
+        var add = secretQuery(account: account)
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        add[kSecValueData as String] = value
+        guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else {
+            throw BindingError(message: "saving installation item failed")
+        }
     }
 
     private func updateInstallationItem(_ item: InstallationItem) throws {
-        let value = Data([item.confirmed ? 1 : 0]) + item.secret
+        try updateInstallationValue(Data([item.confirmed ? 1 : 0]) + item.secret, account: installationItemAccount())
+    }
+
+    /// Replaces an installation-scoped value in place, so the item keeps its
+    /// device-only protection.
+    private func updateInstallationValue(_ value: Data, account: String) throws {
         #if DEBUG
         if let testCredentials {
-            try testCredentials.updateInstallation(account: installationItemAccount(), value: value)
+            try testCredentials.updateInstallation(account: account, value: value)
             return
         }
         #endif
         let changes = [kSecValueData as String: value]
-        guard SecItemUpdate(secretQuery(account: try installationItemAccount()) as CFDictionary, changes as CFDictionary)
-                == errSecSuccess else {
+        guard SecItemUpdate(secretQuery(account: account) as CFDictionary, changes as CFDictionary) == errSecSuccess else {
             throw BindingError(message: "updating installation item failed")
         }
     }
@@ -2135,6 +2245,63 @@ final class PushBindingStore {
         #endif
         try data.write(to: try stateFile(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         loadedState = state
+    }
+}
+
+/// The installation keys in the Keychain: a Secure Enclave key on a device, a
+/// software key on the simulator, which has no Secure Enclave.
+final class KeychainPushBindingKeys: PushBindingKeys {
+    static func tag(installationId: String) -> Data {
+        Data("com.traycer.push-binding.key.\(installationId)".utf8)
+    }
+
+    func keys(installationId: String) throws -> [SecKey] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassKey,
+            kSecAttrApplicationTag as String: Self.tag(installationId: installationId),
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+            kSecReturnRef as String: true,
+        ]
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return [] }
+        // Any other failure says nothing of which keys exist: a key made now
+        // could sit beside the one authn enrolled.
+        guard status == errSecSuccess, let keys = result as? [SecKey] else {
+            throw PushBindingStore.BindingError(message: "reading the installation key failed")
+        }
+        return keys
+    }
+
+    /// On a device an enclave failure leaves the phone unbindable: boot
+    /// rejects and the login takes the released path.
+    func create(installationId: String) throws -> SecKey {
+        var privateAttributes: [String: Any] = [
+            kSecAttrIsPermanent as String: true,
+            kSecAttrApplicationTag as String: Self.tag(installationId: installationId),
+        ]
+        var attributes: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeySizeInBits as String: 256,
+        ]
+        #if targetEnvironment(simulator)
+            privateAttributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        #else
+            guard let access = SecAccessControlCreateWithFlags(
+                nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage, nil)
+            else {
+                throw PushBindingStore.BindingError(message: "creating the installation key failed")
+            }
+            privateAttributes[kSecAttrAccessControl as String] = access
+            attributes[kSecAttrTokenID as String] = kSecAttrTokenIDSecureEnclave
+        #endif
+        attributes[kSecPrivateKeyAttrs as String] = privateAttributes
+        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, nil) else {
+            throw PushBindingStore.BindingError(message: "creating the installation key failed")
+        }
+        return key
     }
 }
 

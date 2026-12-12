@@ -85,11 +85,16 @@ final class PushInstallationSecret {
         }
         if (bytes == null) return null;
         String id = new String(bytes, StandardCharsets.UTF_8);
-        if (!id.matches("[0-9a-f]{32}")) throw new PushBindingStore.BindingException("installation pointer is corrupt");
+        if (!id.matches("[0-9a-f]{32}")) throw new PushBindingStore.UnusableSecretException("installation pointer is corrupt");
         return id;
     }
 
-    /** A read failure never replaces the item or its wrapping key. */
+    /**
+     * Reading never replaces the item or its wrapping key.
+     * UnusableSecretException when the stored item can never be read: its
+     * pointer or plaintext is corrupt, its file or key is gone, or its bytes
+     * fail authentication. Any other BindingException when it may read later.
+     */
     Item read(String origin, String installationId) throws PushBindingStore.BindingException {
         LOCK.lock();
         try {
@@ -102,27 +107,22 @@ final class PushInstallationSecret {
             } catch (IOException error) {
                 throw new PushBindingStore.BindingException("installation item unavailable");
             }
-            if (bytes == null) throw new PushBindingStore.BindingException("installation item unavailable");
-            String plain;
-            try {
-                plain = keys.openInstallation(scope + "-" + id, new String(bytes, StandardCharsets.UTF_8));
-            } catch (PushBindingStore.UnusableSecretException error) {
-                throw new PushBindingStore.BindingException("installation item unavailable");
-            }
+            if (bytes == null) throw new PushBindingStore.UnusableSecretException("installation item is missing");
+            String plain = keys.openInstallation(installationId, scope + "-" + id, new String(bytes, StandardCharsets.UTF_8));
             try {
                 JSONObject value = new JSONObject(plain);
                 if (!origin.equals(value.optString("origin", null)) || !installationId.equals(value.optString("installationId", null))) {
-                    throw new PushBindingStore.BindingException("installation item belongs to another scope");
+                    throw new PushBindingStore.UnusableSecretException("installation item belongs to another scope");
                 }
                 String encoded = value.getString("secret");
                 byte[] secret = Base64.getUrlDecoder().decode(encoded);
                 if (secret.length != 32 || !Base64.getUrlEncoder().withoutPadding().encodeToString(secret).equals(encoded) ||
                     !(value.get("confirmed") instanceof Boolean)) {
-                    throw new PushBindingStore.BindingException("installation item is corrupt");
+                    throw new PushBindingStore.UnusableSecretException("installation item is corrupt");
                 }
                 return new Item(secret, value.getBoolean("confirmed"));
             } catch (JSONException | IllegalArgumentException error) {
-                throw new PushBindingStore.BindingException("installation item is corrupt");
+                throw new PushBindingStore.UnusableSecretException("installation item is corrupt");
             }
         } finally {
             LOCK.unlock();
@@ -135,8 +135,11 @@ final class PushInstallationSecret {
             Item current;
             try {
                 current = read(origin, installationId);
-            } catch (PushBindingStore.BindingException error) {
-                // Only authenticated registration may replace an unreadable item.
+            } catch (PushBindingStore.UnusableSecretException error) {
+                // Only an item that can never be read is replaced, and only by
+                // the authenticated register that presents its successor. Any
+                // other failure fails that register and keeps the item and its
+                // key for the next attempt.
                 current = null;
             }
             if (current != null) return current;

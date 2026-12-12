@@ -508,6 +508,1166 @@ final class PushBindingStoreTests: XCTestCase {
         XCTAssertEqual(removeCount(in: try stateSnapshot(store)), 0)
     }
 
+    func testValidLengthWrongHashEchoDoesNotConfirmRegistration() throws {
+        let fixture = try openRegisterFixture(suffix: "wrong-hash")
+        let held = try holdRegister(fixture)
+        let echoed = String(repeating: "a", count: 64)
+        XCTAssertNotEqual(echoed, try registrationSecretHash(held.request))
+
+        try settle(held, fixture, body: answer(
+            outcome: "applied", incarnation: fixture.incarnation, secretHash: echoed,
+            prefRevision: try registrationPrefRevision(held.request),
+            bindingRevision: try registrationBindingRevision(held.request)))
+
+        try assertRefused(held, fixture, itemBytes: held.originalItem)
+        try assertControlRegisterConfirms(fixture)
+    }
+
+    func testSupersededAnswerWithCorrectHashDoesNotConfirmRegistration() throws {
+        let fixture = try openRegisterFixture(suffix: "superseded-hash")
+        let held = try holdRegister(fixture)
+
+        try settle(held, fixture, body: answer(
+            outcome: "superseded", incarnation: fixture.incarnation, secretHash: held.secretHash,
+            prefRevision: try registrationPrefRevision(held.request),
+            bindingRevision: try registrationBindingRevision(held.request)))
+
+        try assertRefused(held, fixture, itemBytes: held.originalItem)
+        try assertControlRegisterConfirms(fixture)
+    }
+
+    func testHeldRegisterReplyAfterSecureItemReplacementDoesNotConfirmReplacement() throws {
+        let fixture = try openRegisterFixture(suffix: "replaced-item")
+        let held = try holdRegister(fixture)
+        let replacement = Data([0]) + Data(repeating: 7, count: 32)
+        try fixture.environment.credentials.updateInstallation(account: fixture.account, value: replacement)
+
+        try settle(held, fixture, body: answer(
+            outcome: "applied", incarnation: fixture.incarnation, secretHash: held.secretHash,
+            prefRevision: try registrationPrefRevision(held.request),
+            bindingRevision: try registrationBindingRevision(held.request)))
+
+        try assertRefused(held, fixture, itemBytes: replacement)
+        try assertControlRegisterConfirms(fixture)
+    }
+
+    // MARK: Bearerless remove on an unconfirmed candidate
+
+    func testRemoveOnUnconfirmedCandidateSettlesWhenAuthnHoldsTheLostRegister() throws {
+        for channel in RemoveChannel.allCases {
+            let (fixture, candidate) = try closeWithUnansweredCandidate("held-\(channel)")
+            let sent = try sendRemove(fixture, channel: channel)
+            try assertSentOnCandidate(sent, candidate, fixture)
+
+            sent.answer(200, try answer(
+                outcome: "applied", incarnation: fixture.incarnation, secretHash: candidate))
+
+            XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 0)
+            try assertItemUnconfirmed(fixture, hash: candidate)
+        }
+    }
+
+    func testRemoveOnUnconfirmedCandidateSettlesOnAHashlessTombstone() throws {
+        for channel in RemoveChannel.allCases {
+            let (fixture, candidate) = try closeWithUnansweredCandidate("tombstone-\(channel)")
+            let sent = try sendRemove(fixture, channel: channel)
+            try assertSentOnCandidate(sent, candidate, fixture)
+
+            sent.answer(200, try answer(outcome: "applied", incarnation: fixture.incarnation))
+
+            XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 0)
+            try assertItemUnconfirmed(fixture, hash: candidate)
+        }
+    }
+
+    func testRemoveOnUnconfirmedCandidateKeepsItsJournalWhenNothingIsEnrolled() throws {
+        for channel in RemoveChannel.allCases {
+            let (fixture, candidate) = try closeWithUnansweredCandidate("not-enrolled-\(channel)")
+            let sent = try sendRemove(fixture, channel: channel)
+            try assertSentOnCandidate(sent, candidate, fixture)
+            let before = fixture.environment.transport.backgroundCount
+
+            // The close followed a stamped register, so the row is replayed.
+            sent.answer(200, try answer(outcome: "not-enrolled", incarnation: fixture.incarnation))
+
+            try assertRetriedOnTheCandidate(fixture, channel: channel, since: before, candidate: candidate)
+        }
+    }
+
+    func testForbiddenRemoveOnTheSameUnconfirmedCandidateKeepsItsJournalAndRetries() throws {
+        for channel in RemoveChannel.allCases {
+            let (fixture, candidate) = try closeWithUnansweredCandidate("forbidden-\(channel)")
+            let sent = try sendRemove(fixture, channel: channel)
+            try assertSentOnCandidate(sent, candidate, fixture)
+            let before = fixture.environment.transport.backgroundCount
+
+            // An older installation with a different hash holds the row.
+            sent.answer(403, nil)
+
+            try assertRetriedOnTheCandidate(fixture, channel: channel, since: before, candidate: candidate)
+        }
+    }
+
+    func testForbiddenRemoveOnTheUnconfirmedCandidateSurvivesRelaunchAndSpendsItsBudget() throws {
+        let (fixture, candidate) = try closeWithUnansweredCandidate("budget")
+        let key = try removeKey(in: stateSnapshot(fixture.store), origin: fixture.environment.origin.value)
+        var sent = try sendRemove(fixture, channel: .background)
+        for attempt in 1...8 {
+            try assertSentOnCandidate(sent, candidate, fixture)
+            XCTAssertEqual(removeAttempts(in: try stateSnapshot(fixture.store)), attempt)
+            let before = fixture.environment.transport.backgroundCount
+            sent.answer(403, nil)
+            if attempt < 8 {
+                sent = try backgroundRemove(fixture, key: key, after: before)
+            } else {
+                XCTAssertEqual(fixture.environment.transport.backgroundCount, before)
+            }
+        }
+        fixture.store.testFlush(edge: false, viaBackground: true)
+        drain(fixture.store)
+        XCTAssertEqual(fixture.environment.transport.backgroundCount, 8)
+
+        // The spent budget and the journal row are on disk for a relaunch.
+        let restarted = fixture.environment.makeStore()
+        let persisted = try stateSnapshot(restarted)
+        XCTAssertEqual(removeCount(in: persisted), 1)
+        XCTAssertEqual(removeAttempts(in: persisted), 8)
+        let relaunched = RegisterFixture(
+            environment: fixture.environment, store: restarted, incarnation: fixture.incarnation,
+            generation: fixture.generation, account: fixture.account, bootId: fixture.bootId)
+        _ = try boot(restarted, origin: fixture.environment.origin.value)
+        XCTAssertEqual(removeAttempts(in: try stateSnapshot(restarted)), 0)
+
+        let resent = try sendRemove(relaunched, channel: .background)
+        try assertSentOnCandidate(resent, candidate, relaunched)
+        XCTAssertEqual(removeAttempts(in: try stateSnapshot(restarted)), 1)
+    }
+
+    func testForbiddenRemoveWhoseCandidateChangedInFlightIsHeldUntilANewConfirmedItem() throws {
+        let (fixture, candidate) = try closeWithUnansweredCandidate("changed")
+        let sent = try sendRemove(fixture, channel: .background)
+        try assertSentOnCandidate(sent, candidate, fixture)
+        let required = RequiredCounter(fixture.store)
+        let replacementSecret = Data(repeating: 9, count: 32)
+        let replacement = Data([0]) + replacementSecret
+        try fixture.environment.credentials.updateInstallation(account: fixture.account, value: replacement)
+        let before = fixture.environment.transport.backgroundCount
+
+        sent.answer(403, nil)
+
+        XCTAssertGreaterThanOrEqual(required.count, 1)
+        XCTAssertEqual(fixture.environment.transport.backgroundCount, before)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+        XCTAssertEqual(try fixture.environment.credentials.readInstallation(account: fixture.account), replacement)
+
+        // The close-time foreground copy is still unanswered and in flight.
+        let stale = try XCTUnwrap(fixture.environment.transport.waitForUnansweredForegroundRequest(
+            path: "/api/v3/user/push-tokens/remove"))
+        fixture.environment.transport.failForeground(at: stale.index)
+        drain(fixture.store)
+        try fixture.environment.credentials.updateInstallation(
+            account: fixture.account, value: Data([1]) + replacementSecret)
+        let resent = try sendRemove(fixture, channel: .foreground)
+        try assertSentOnCandidate(resent, sha256Hex(replacementSecret), fixture)
+        resent.answer(200, try answer(outcome: "applied", incarnation: fixture.incarnation))
+        XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 0)
+    }
+
+    /// A refused remove is never dropped: a confirmed item's bearerless 403
+    /// unconfirms the item, clears pending registers, wakes registration and
+    /// keeps the journal row.
+    func testForbiddenRemoveOnAConfirmedItemStillHoldsRegistrationAndUnconfirmsIt() throws {
+        let fixture = try openRegisterFixture(suffix: "confirmed-403")
+        _ = try registerAndConfirm(
+            store: fixture.store, environment: fixture.environment, incarnation: fixture.incarnation,
+            generation: fixture.generation, bearer: "synthetic-bearer")
+        let confirmed = try fixture.environment.credentials.installationSecretHash(account: fixture.account)
+        try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+        drain(fixture.store)
+        let sent = try sendRemove(fixture, channel: .foreground)
+        try assertSentOnCandidate(sent, confirmed, fixture)
+        let required = RequiredCounter(fixture.store)
+
+        sent.answer(403, nil)
+
+        XCTAssertGreaterThanOrEqual(required.count, 1)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+        try assertItemUnconfirmed(fixture, hash: confirmed)
+    }
+
+    func testHeldConfirmedItemRemoveStaysJournaledAndResumesOnlyWithAUsableCredential() throws {
+        let fixture = try openRegisterFixture(suffix: "confirmed-403-held")
+        _ = try registerAndConfirm(
+            store: fixture.store, environment: fixture.environment, incarnation: fixture.incarnation,
+            generation: fixture.generation, bearer: "synthetic-bearer")
+        let confirmed = try fixture.environment.credentials.installationSecretHash(account: fixture.account)
+        let secret = Data(try XCTUnwrap(
+            try fixture.environment.credentials.readInstallation(account: fixture.account)).dropFirst())
+        try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+        drain(fixture.store)
+        try sendRemove(fixture, channel: .foreground).answer(403, nil)
+        let transport = fixture.environment.transport
+        let foreground = transport.foregroundCount
+        let background = transport.backgroundCount
+
+        // Held: neither session sends, and no copy was queued by the refusal.
+        fixture.store.testFlush(edge: true, viaBackground: false)
+        fixture.store.testFlush(edge: true, viaBackground: true)
+        drain(fixture.store)
+        XCTAssertEqual(transport.foregroundCount, foreground)
+        XCTAssertEqual(transport.backgroundCount, background)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.environment.makeStore())), 1)
+
+        // A confirmed item again is the usable credential; a relaunch resumes.
+        try fixture.environment.credentials.updateInstallation(
+            account: fixture.account, value: Data([1]) + secret)
+        let restarted = fixture.environment.makeStore()
+        _ = try boot(restarted, origin: fixture.environment.origin.value)
+        let relaunched = RegisterFixture(
+            environment: fixture.environment, store: restarted, incarnation: fixture.incarnation,
+            generation: fixture.generation, account: fixture.account, bootId: fixture.bootId)
+        let resumed = try sendRemove(relaunched, channel: .foreground)
+        try assertSentOnCandidate(resumed, confirmed, relaunched)
+        resumed.answer(200, try answer(outcome: "applied", incarnation: fixture.incarnation))
+        XCTAssertEqual(removeCount(in: try stateSnapshot(restarted)), 0)
+    }
+
+    func testTerminalRemoveStatusesSettleTheCandidateRowButUnauthorizedIsRetained() throws {
+        for channel in RemoveChannel.allCases {
+            for status in [400, 409, 413, 415] {
+                let (fixture, candidate) = try closeWithUnansweredCandidate("terminal-\(status)-\(channel)")
+                let sent = try sendRemove(fixture, channel: channel)
+                try assertSentOnCandidate(sent, candidate, fixture)
+                let before = fixture.environment.transport.backgroundCount
+
+                sent.answer(status, nil)
+
+                XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 0, "\(status) \(channel)")
+                XCTAssertEqual(fixture.environment.transport.backgroundCount, before, "\(status) \(channel)")
+            }
+            let (fixture, candidate) = try closeWithUnansweredCandidate("unauthorized-\(channel)")
+            let sent = try sendRemove(fixture, channel: channel)
+            let before = fixture.environment.transport.backgroundCount
+
+            sent.answer(401, nil)
+
+            try assertRetriedOnTheCandidate(fixture, channel: channel, since: before, candidate: candidate)
+        }
+    }
+
+    func testLateForbiddenFromAnUnconfirmedAttemptAfterConfirmationIsStaleAndRekicksTheRemove() throws {
+        for channel in RemoveChannel.allCases {
+            let (fixture, candidate) = try closeWithUnansweredCandidate("late-403-\(channel)")
+            let key = try removeKey(in: stateSnapshot(fixture.store), origin: fixture.environment.origin.value)
+            let sent = try sendRemove(fixture, channel: channel)
+            try assertSentOnCandidate(sent, candidate, fixture)
+            let attemptsAtSend = try XCTUnwrap(removeAttempts(in: try stateSnapshot(fixture.store)))
+            let item = try XCTUnwrap(try fixture.environment.credentials.readInstallation(account: fixture.account))
+            // The same secret is confirmed while the attempt is on the wire.
+            let confirmed = Data([1]) + Data(item.dropFirst())
+            try fixture.environment.credentials.updateInstallation(account: fixture.account, value: confirmed)
+            let required = RequiredCounter(fixture.store)
+            let transport = fixture.environment.transport
+            let foreground = transport.foregroundCount
+            let background = transport.backgroundCount
+
+            sent.answer(403, nil)
+
+            XCTAssertEqual(try fixture.environment.credentials.readInstallation(account: fixture.account), confirmed)
+            XCTAssertEqual(required.count, 0)
+            let state = try stateSnapshot(fixture.store)
+            XCTAssertEqual(removeCount(in: state), 1)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(removeAttempts(in: state)), attemptsAtSend)
+            let rekick = try awaitRemoveRequest(fixture, key: key, foreground: foreground, background: background)
+            XCTAssertNil(rekick.value(forHTTPHeaderField: "Authorization"))
+            let header = try XCTUnwrap(rekick.value(forHTTPHeaderField: "x-push-installation-secret"))
+            XCTAssertEqual(try secretHeaderHash(header), candidate)
+        }
+    }
+
+    /// With a usable installation secret the refused bearer is released, never
+    /// reused, and the signed remove goes on bearerless and settles the row.
+    func testAuthenticatedForbiddenRemoveReleasesTheBearerAndSettlesBearerless() throws {
+        let (environment, store, account, key, authenticated) = try keptBearerRemoveFixture("kept-403-auth")
+        let confirmed = try environment.credentials.installationSecretHash(account: account)
+        let bearerAccount = try keptBearerAccount(store)
+        XCTAssertNotNil(environment.credentials.readBearer(account: bearerAccount))
+        let background = environment.transport.backgroundCount
+
+        environment.transport.completeForeground(at: authenticated.index, status: 403, body: nil)
+        drain(store)
+
+        XCTAssertNil(environment.credentials.readBearer(account: bearerAccount))
+        let released = try stateSnapshot(store)
+        XCTAssertEqual(removeCount(in: released), 1)
+        XCTAssertNil((released["removes"] as? [[String: Any]])?.first?["bearerAccount"])
+        let bearerless = try XCTUnwrap(environment.transport.waitForBackgroundRequest(after: background, key: key))
+        XCTAssertNil(bearerless.record.request.value(forHTTPHeaderField: "Authorization"))
+        let header = try XCTUnwrap(bearerless.record.request.value(forHTTPHeaderField: "x-push-installation-secret"))
+        XCTAssertEqual(try secretHeaderHash(header), confirmed)
+
+        store.testDeliverBackground(
+            description: bearerless.record.task.taskDescription, request: bearerless.record.request,
+            responseURL: bearerless.record.request.url, status: 200,
+            body: try answer(outcome: "applied", incarnation: 1))
+        drain(store)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(store)), 0)
+    }
+
+    /// Without any usable installation secret nothing is released into nothing:
+    /// the bearer and the journal stay.
+    func testAuthenticatedForbiddenRemoveWithoutAUsableSecretKeepsTheBearerAndJournal() throws {
+        let (environment, store, account, key, authenticated) = try keptBearerRemoveFixture("kept-403-nosecret")
+        let bearerAccount = try keptBearerAccount(store)
+        environment.credentials.removeInstallation(account: account)
+        let background = environment.transport.backgroundCount
+
+        environment.transport.completeForeground(at: authenticated.index, status: 403, body: nil)
+        drain(store)
+
+        XCTAssertNotNil(environment.credentials.readBearer(account: bearerAccount))
+        let state = try stateSnapshot(store)
+        XCTAssertEqual(removeCount(in: state), 1)
+        XCTAssertNotNil((state["removes"] as? [[String: Any]])?.first?["bearerAccount"])
+        XCTAssertNil(environment.transport.waitForBackgroundRequest(after: background, key: key, timeout: 0.3))
+    }
+
+    private func keptBearerAccount(_ store: PushBindingStore) throws -> String {
+        let removes = try XCTUnwrap(try stateSnapshot(store)["removes"] as? [[String: Any]])
+        return try XCTUnwrap(removes.first?["bearerAccount"] as? String)
+    }
+
+    func testBearerlessForbiddenRemoveOnARowThatKeepsABearerKeepsItAndDoesNotResetTheItem() throws {
+        let (environment, store, account, key, _) = try keptBearerRemoveFixture("kept-403-bearerless")
+        let start = environment.transport.backgroundCount
+        store.testFlush(edge: false, viaBackground: true)
+        drain(store)
+        let bearerless = try XCTUnwrap(environment.transport.waitForBackgroundRequest(after: start, key: key))
+
+        store.testDeliverBackground(
+            description: bearerless.record.task.taskDescription, request: bearerless.record.request,
+            responseURL: bearerless.record.request.url, status: 403, body: nil)
+        drain(store)
+
+        let state = try stateSnapshot(store)
+        XCTAssertEqual(removeCount(in: state), 1)
+        XCTAssertNotNil((state["removes"] as? [[String: Any]])?.first?["bearerAccount"])
+        XCTAssertEqual(try environment.credentials.readInstallation(account: account)?.first, 1)
+    }
+
+    private func keptBearerRemoveFixture(_ suffix: String) throws -> (
+        TestEnvironment, PushBindingStore, String, String, (index: Int, request: URLRequest, task: MemoryPushBindingTask)
+    ) {
+        let environment = TestEnvironment(origin: currentOrigin)
+        let (store, bootId) = try bootStore(environment)
+        let generation = try providerToken("provider-\(suffix)", store: store)
+        let incarnation = try openLogin(
+            store: store, bootId: bootId, commitSeq: 1, userId: "user-\(suffix)", familyId: "family-\(suffix)")
+        try store.testOnQueue { store in
+            _ = try store.stageCleanup(
+                userId: "user-\(suffix)", familyId: "family-\(suffix)", bearer: "synthetic-bearer-\(suffix)")
+        }
+        _ = try registerAndConfirm(
+            store: store, environment: environment, incarnation: incarnation, generation: generation,
+            bearer: "synthetic-bearer-\(suffix)")
+        let account = try installationAccount(store: store, origin: currentOrigin)
+        try closeLogin(store: store, bootId: bootId, commitSeq: 2)
+        let authenticated = try XCTUnwrap(environment.transport.waitForForegroundRequest(
+            after: 0, path: "/api/v3/user/push-tokens/remove"))
+        XCTAssertTrue(authenticated.request.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Bearer ") == true)
+        let key = try removeKey(in: stateSnapshot(store), origin: currentOrigin)
+        return (environment, store, account, key, authenticated)
+    }
+
+    /// The next remove copy, on either session, after a stale answer.
+    private func awaitRemoveRequest(
+        _ fixture: RegisterFixture, key: String, foreground: Int, background: Int
+    ) throws -> URLRequest {
+        let transport = fixture.environment.transport
+        for _ in 0..<6 {
+            if let copy = transport.waitForBackgroundRequest(after: background, key: key, timeout: 0.5) {
+                return copy.record.request
+            }
+            if let copy = transport.waitForForegroundRequest(
+                after: foreground, path: "/api/v3/user/push-tokens/remove", timeout: 0.5) {
+                return copy.request
+            }
+        }
+        XCTFail("no remove copy was re-kicked")
+        throw NSError(domain: "test-rekick", code: 1)
+    }
+
+    func testUnconfirmedCandidateStillHoldsPreferenceWrites() throws {
+        let fixture = try openRegisterFixture(suffix: "prefs-held")
+        let held = try holdRegister(fixture)
+        fixture.environment.transport.failForeground(at: held.index)
+        wait(for: [held.completion], timeout: 3)
+        drain(fixture.store)
+        try fixture.store.testOnQueue { store in
+            _ = try store.edit(incarnation: fixture.incarnation, userId: "user-prefs-held", set: ["done"])
+        }
+        let start = fixture.environment.transport.foregroundCount
+
+        fixture.store.testFlush(edge: true, viaBackground: false)
+        drain(fixture.store)
+
+        XCTAssertNil(fixture.environment.transport.waitForForegroundRequest(
+            after: start, path: "/api/v3/user/push-tokens/preferences", timeout: 0.3))
+        try assertItemUnconfirmed(fixture, hash: held.secretHash)
+    }
+
+    // MARK: Installation item reads
+
+    func testTransientKeychainReadFailureKeepsTheItemAndALaterReadSucceeds() throws {
+        let (fixture, candidate) = try openFixtureWithUnansweredCandidate("transient-read")
+        let before = try XCTUnwrap(try fixture.environment.credentials.readInstallation(account: fixture.account))
+        let start = fixture.environment.transport.foregroundCount
+
+        fixture.environment.credentials.failingReads = 1
+        let failed = registerResult(fixture)
+
+        guard case .failure? = failed else { return XCTFail("a failed read must fail the register") }
+        XCTAssertEqual(
+            try fixture.environment.credentials.readInstallation(account: fixture.account), before)
+        XCTAssertEqual(fixture.environment.transport.foregroundCount, start)
+
+        let request = try registerAndConfirm(
+            store: fixture.store, environment: fixture.environment, incarnation: fixture.incarnation,
+            generation: fixture.generation, bearer: "synthetic-bearer")
+        XCTAssertEqual(try registrationSecretHash(request), candidate)
+        XCTAssertTrue(try installationItemIsConfirmed(fixture.environment.credentials, account: fixture.account))
+    }
+
+    func testMissingInstallationItemIsCreatedForTheRegister() throws {
+        let fixture = try openRegisterFixture(suffix: "missing-item")
+        XCTAssertNil(try fixture.environment.credentials.readInstallation(account: fixture.account))
+
+        let held = try holdRegister(fixture)
+
+        let created = try XCTUnwrap(try fixture.environment.credentials.readInstallation(account: fixture.account))
+        XCTAssertEqual(created.count, 33)
+        XCTAssertEqual(created.first, 0)
+        XCTAssertEqual(sha256Hex(Data(created.dropFirst())), held.secretHash)
+        fixture.environment.transport.failForeground(at: held.index)
+        wait(for: [held.completion], timeout: 3)
+    }
+
+    func testMalformedInstallationItemIsReplacedAndTheRegisterGoesOnTheReplacement() throws {
+        let malformed: [(String, Data)] = [
+            ("short", Data([0]) + Data(repeating: 3, count: 31)),
+            ("long", Data([0]) + Data(repeating: 3, count: 33)),
+            ("flag", Data([2]) + Data(repeating: 3, count: 32)),
+            ("empty", Data()),
+        ]
+        for (name, bytes) in malformed {
+            let fixture = try openRegisterFixture(suffix: "malformed-\(name)")
+            try fixture.environment.credentials.addInstallation(account: fixture.account, value: bytes)
+
+            let held = try holdRegister(fixture)
+
+            let item = try XCTUnwrap(try fixture.environment.credentials.readInstallation(account: fixture.account))
+            XCTAssertNotEqual(item, bytes, name)
+            XCTAssertEqual(item.count, 33, name)
+            XCTAssertEqual(item.first, 0, name)
+            XCTAssertEqual(sha256Hex(Data(item.dropFirst())), held.secretHash, name)
+            XCTAssertNotEqual(held.secretHash, sha256Hex(Data(bytes.dropFirst())), name)
+            fixture.environment.transport.failForeground(at: held.index)
+            wait(for: [held.completion], timeout: 3)
+        }
+    }
+
+    func testReplacedItemWithAFailedRegisterLeavesADurableRemoveOnTheReplacement() throws {
+        let fixture = try openRegisterFixture(suffix: "replaced-failed")
+        try fixture.environment.credentials.addInstallation(
+            account: fixture.account, value: Data([2]) + Data(repeating: 3, count: 32))
+        let held = try holdRegister(fixture)
+        fixture.environment.transport.failForeground(at: held.index)
+        wait(for: [held.completion], timeout: 3)
+        drain(fixture.store)
+        try assertItemUnconfirmed(fixture, hash: held.secretHash)
+
+        try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+        drain(fixture.store)
+
+        XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.environment.makeStore())), 1)
+        let sent = try sendRemove(fixture, channel: .background)
+        try assertSentOnCandidate(sent, held.secretHash, fixture)
+    }
+
+    private func openFixtureWithUnansweredCandidate(_ suffix: String) throws -> (RegisterFixture, String) {
+        let fixture = try openRegisterFixture(suffix: suffix)
+        let held = try holdRegister(fixture)
+        fixture.environment.transport.failForeground(at: held.index)
+        wait(for: [held.completion], timeout: 3)
+        drain(fixture.store)
+        try assertItemUnconfirmed(fixture, hash: held.secretHash)
+        return (fixture, held.secretHash)
+    }
+
+    private func registerResult(_ fixture: RegisterFixture) -> Result<[String: Any], PushBindingStore.BindingError>? {
+        let outcome = RegisterOutcome()
+        let completion = expectation(description: "native register completion")
+        fixture.store.testRegister(
+            incarnation: fixture.incarnation, generation: fixture.generation, bearer: "synthetic-bearer"
+        ) {
+            outcome.result = $0
+            completion.fulfill()
+        }
+        wait(for: [completion], timeout: 3)
+        drain(fixture.store)
+        return outcome.result
+    }
+
+    // MARK: Installation key selection and pin
+
+    func testSelectionPrefersTheEnrolledHashThenTheLowestHashInAnyOrder() throws {
+        let keys = try (0..<3).map { _ in try makeSoftwareKey() }
+            .sorted { try keyHash(of: $0).lexicographicallyPrecedes(try keyHash(of: $1)) }
+        let (lowest, middle, highest) = (keys[0], keys[1], keys[2])
+        for order in [keys, Array(keys.reversed()), [middle, highest, lowest]] {
+            let enrolled = try PushBindingStore.selectInstallationKey(order, enrolled: try keyHash(of: highest))
+            XCTAssertEqual(enrolled.spki, try spkiDER(of: highest))
+            let none = try PushBindingStore.selectInstallationKey(order, enrolled: nil)
+            XCTAssertEqual(none.spki, try spkiDER(of: lowest))
+        }
+    }
+
+    func testSelectionRefusesAPinThatNamesNoListedKeyInsteadOfFallingBack() throws {
+        let keys = try (0..<2).map { _ in try makeSoftwareKey() }
+
+        XCTAssertThrowsError(try PushBindingStore.selectInstallationKey(
+            keys, enrolled: Data(SHA256.hash(data: Data("no such key".utf8)))))
+    }
+
+    func testSelectionFailsWhenAnyListedCandidateIsUnreadable() throws {
+        let usable = try makeSoftwareKey()
+        let notP256 = try makeSoftwareKey(bits: 384)
+
+        XCTAssertThrowsError(try PushBindingStore.selectInstallationKey([usable, notP256], enrolled: nil))
+        XCTAssertThrowsError(try PushBindingStore.selectInstallationKey(
+            [notP256, usable], enrolled: try keyHash(of: usable)))
+        XCTAssertThrowsError(try PushBindingStore.selectInstallationKey([], enrolled: nil))
+    }
+
+    func testRegisterAndJournaledRemoveAreSignedByTheSameKeyAndVerifyUnderTheAdvertisedKey() throws {
+        let fixture = try openRegisterFixture(suffix: "same-key")
+        let installationId = try installationId(fixture)
+        let keys = try (0..<2).map { _ in try makeSoftwareKey() }
+            .sorted { try keyHash(of: $0).lexicographicallyPrecedes(try keyHash(of: $1)) }
+        // Listed highest first: the choice must not follow the listing.
+        keys.reversed().forEach { fixture.environment.keys.add($0, installationId: installationId) }
+        let held = try holdRegister(fixture)
+        fixture.environment.transport.failForeground(at: held.index)
+        wait(for: [held.completion], timeout: 3)
+        drain(fixture.store)
+        try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+        drain(fixture.store)
+
+        let remove = try sendRemove(fixture, channel: .foreground)
+
+        let registerBinding = try binding(of: held.request)
+        let removeBinding = try binding(of: remove.request)
+        let expected = try spkiDER(of: keys[0]).base64EncodedString()
+        XCTAssertEqual(registerBinding["publicKey"] as? String, expected)
+        XCTAssertEqual(removeBinding["publicKey"] as? String, expected)
+        XCTAssertTrue(try signatureVerifies(registerBinding))
+        XCTAssertTrue(try signatureVerifies(removeBinding))
+        XCTAssertEqual(fixture.environment.keys.createCount, 0)
+    }
+
+    func testJournaledRemoveIsSignedAgainNowNotWithTheSignatureStoredAtTheClose() throws {
+        let (closed, candidate) = try closeWithUnansweredCandidate("resign")
+        let environment = closed.environment
+        let transport = environment.transport
+        let closeCopy = try XCTUnwrap(transport.waitForUnansweredForegroundRequest(
+            path: "/api/v3/user/push-tokens/remove"))
+        transport.failForeground(at: closeCopy.index)
+        drain(closed.store)
+        let journaled = try XCTUnwrap(
+            (try stateSnapshot(closed.store)["removes"] as? [[String: Any]])?.first)
+        let stamp = try XCTUnwrap(journaled["stamp"] as? String)
+        let stored = try XCTUnwrap(journaled["signature"] as? String)
+
+        // A well-formed signature over the same stamp by a key the installation does not use:
+        // anything the store sent from the journaled field would carry it.
+        let foreign = try makeSoftwareKey()
+        var signError: Unmanaged<CFError>?
+        let foreignSignature = try XCTUnwrap(SecKeyCreateSignature(
+            foreign, .ecdsaSignatureMessageX962SHA256,
+            try XCTUnwrap(decodeBase64URL(stamp)) as CFData, &signError) as Data?)
+        let tampered = base64URL(foreignSignature)
+        XCTAssertNotEqual(tampered, stored)
+        try environment.state.replaceJournaledRemoveSignature(with: tampered)
+
+        // A relaunch reloads the tampered journal; the flush is the production request path.
+        let (store, bootId) = try bootStore(environment)
+        let fixture = RegisterFixture(
+            environment: environment, store: store, incarnation: closed.incarnation,
+            generation: closed.generation, account: closed.account, bootId: bootId)
+        XCTAssertEqual(
+            (try stateSnapshot(store)["removes"] as? [[String: Any]])?.first?["signature"] as? String, tampered)
+
+        let sent = try sendRemove(fixture, channel: .foreground)
+        let sentBinding = try binding(of: sent.request)
+
+        XCTAssertEqual(sentBinding["stamp"] as? String, stamp)
+        XCTAssertNotEqual(sentBinding["signature"] as? String, tampered)
+        XCTAssertTrue(try signatureVerifies(sentBinding))
+        var foreignBinding = sentBinding
+        foreignBinding["signature"] = tampered
+        XCTAssertFalse(try signatureVerifies(foreignBinding))
+        let advertised = try XCTUnwrap(sentBinding["publicKey"] as? String)
+        XCTAssertNotEqual(advertised, try spkiDER(of: foreign).base64EncodedString())
+
+        sent.answer(200, try answer(
+            outcome: "applied", incarnation: fixture.incarnation, secretHash: candidate))
+        XCTAssertEqual(removeCount(in: try stateSnapshot(store)), 0)
+    }
+
+    func testConfirmPinsTheKeyThatSignedTheConfirmingRequestAndTheRemoveKeepsUsingIt() throws {
+        let fixture = try openRegisterFixture(suffix: "pin-signer")
+        let installationId = try installationId(fixture)
+        let first = try makeSoftwareKey()
+        fixture.environment.keys.add(first, installationId: installationId)
+        let held = try holdRegister(fixture)
+        // A key that sorts lower appears before the answer arrives.
+        var lower = try makeSoftwareKey()
+        while !(try keyHash(of: lower).lexicographicallyPrecedes(try keyHash(of: first))) {
+            lower = try makeSoftwareKey()
+        }
+        fixture.environment.keys.add(lower, installationId: installationId)
+
+        try settle(held, fixture, body: answer(
+            outcome: "applied", incarnation: fixture.incarnation, secretHash: held.secretHash,
+            prefRevision: try registrationPrefRevision(held.request),
+            bindingRevision: try registrationBindingRevision(held.request)))
+
+        let pinAccount = try keyPinAccount(fixture)
+        let pin = try XCTUnwrap(try fixture.environment.credentials.readInstallation(account: pinAccount))
+        XCTAssertEqual(pin, try keyHash(of: first))
+        XCTAssertEqual(pin.count, 32)
+
+        try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+        drain(fixture.store)
+        let remove = try sendRemove(fixture, channel: .foreground)
+        let removeBinding = try binding(of: remove.request)
+        XCTAssertEqual(removeBinding["publicKey"] as? String, try spkiDER(of: first).base64EncodedString())
+        XCTAssertTrue(try signatureVerifies(removeBinding))
+
+        // The pin survives the unconfirm a 403 causes and is never rewritten.
+        remove.answer(403, nil)
+        XCTAssertEqual(try fixture.environment.credentials.readInstallation(account: pinAccount), pin)
+        XCTAssertEqual(fixture.environment.credentials.addedAccounts.filter { $0 == pinAccount }.count, 1)
+        XCTAssertFalse(fixture.environment.credentials.updatedAccounts.contains(pinAccount))
+    }
+
+    func testRefusedRegisterAnswersNeverWriteThePin() throws {
+        for (name, outcome, hashed) in [("wrong-hash", "applied", false), ("superseded", "superseded", true)] {
+            let fixture = try openRegisterFixture(suffix: "no-pin-\(name)")
+            let held = try holdRegister(fixture)
+
+            try settle(held, fixture, body: answer(
+                outcome: outcome, incarnation: fixture.incarnation,
+                secretHash: hashed ? held.secretHash : String(repeating: "a", count: 64),
+                prefRevision: try registrationPrefRevision(held.request),
+                bindingRevision: try registrationBindingRevision(held.request)))
+
+            XCTAssertNil(
+                try fixture.environment.credentials.readInstallation(account: try keyPinAccount(fixture)), name)
+            XCTAssertFalse(fixture.environment.credentials.addedAccounts.contains(try keyPinAccount(fixture)), name)
+        }
+    }
+
+    func testNoPinSelectsTheLowestHashAndTheFirstConfirmWritesIt() throws {
+        let fixture = try openRegisterFixture(suffix: "pin-absent")
+        let installationId = try installationId(fixture)
+        let keys = try (0..<2).map { _ in try makeSoftwareKey() }
+            .sorted { try keyHash(of: $0).lexicographicallyPrecedes(try keyHash(of: $1)) }
+        keys.reversed().forEach { fixture.environment.keys.add($0, installationId: installationId) }
+        let pinAccount = try keyPinAccount(fixture)
+        XCTAssertNil(try fixture.environment.credentials.readInstallation(account: pinAccount))
+        let held = try holdRegister(fixture)
+
+        XCTAssertEqual(
+            try binding(of: held.request)["publicKey"] as? String, try spkiDER(of: keys[0]).base64EncodedString())
+        try settle(held, fixture, body: answer(
+            outcome: "applied", incarnation: fixture.incarnation, secretHash: held.secretHash,
+            prefRevision: try registrationPrefRevision(held.request),
+            bindingRevision: try registrationBindingRevision(held.request)))
+
+        XCTAssertEqual(
+            try fixture.environment.credentials.readInstallation(account: pinAccount), try keyHash(of: keys[0]))
+    }
+
+    func testPinnedKeyMissingMakesSigningUnavailableAndTheRemoveIsRetainedUntilItReturns() throws {
+        let fixture = try openRegisterFixture(suffix: "pin-key-missing")
+        let installationId = try installationId(fixture)
+        let pinned = try makeSoftwareKey()
+        fixture.environment.keys.add(pinned, installationId: installationId)
+        let held = try holdRegister(fixture)
+        try settle(held, fixture, body: answer(
+            outcome: "applied", incarnation: fixture.incarnation, secretHash: held.secretHash,
+            prefRevision: try registrationPrefRevision(held.request),
+            bindingRevision: try registrationBindingRevision(held.request)))
+        try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+        drain(fixture.store)
+        let transport = fixture.environment.transport
+        // The close-time copy is failed, then the pinned key goes missing and another is listed.
+        let first = try XCTUnwrap(transport.waitForUnansweredForegroundRequest(
+            path: "/api/v3/user/push-tokens/remove"))
+        transport.failForeground(at: first.index)
+        drain(fixture.store)
+        fixture.environment.keys.remove(pinned, installationId: installationId)
+        fixture.environment.keys.add(try makeSoftwareKey(), installationId: installationId)
+        let foreground = transport.foregroundCount
+        let background = transport.backgroundCount
+
+        fixture.store.testFlush(edge: true, viaBackground: false)
+        fixture.store.testFlush(edge: true, viaBackground: true)
+        drain(fixture.store)
+
+        XCTAssertEqual(transport.foregroundCount, foreground)
+        XCTAssertEqual(transport.backgroundCount, background)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+        XCTAssertEqual(fixture.environment.keys.createCount, 0)
+
+        fixture.environment.keys.add(pinned, installationId: installationId)
+        let resumed = try sendRemove(fixture, channel: .foreground)
+        XCTAssertEqual(
+            try binding(of: resumed.request)["publicKey"] as? String, try spkiDER(of: pinned).base64EncodedString())
+    }
+
+    func testMalformedExistingPinSelectsTheLowestHashAndIsRepairedByTheConfirmedRegister() throws {
+        for (name, value) in [("short", Data(repeating: 7, count: 5)), ("long", Data(repeating: 7, count: 33)),
+                              ("empty", Data())] {
+            let fixture = try openRegisterFixture(suffix: "pin-malformed-\(name)")
+            let installationId = try installationId(fixture)
+            let keys = try (0..<2).map { _ in try makeSoftwareKey() }
+                .sorted { try keyHash(of: $0).lexicographicallyPrecedes(try keyHash(of: $1)) }
+            keys.reversed().forEach { fixture.environment.keys.add($0, installationId: installationId) }
+            let pinAccount = try keyPinAccount(fixture)
+            try fixture.environment.credentials.addInstallation(account: pinAccount, value: value)
+            let held = try holdRegister(fixture)
+            XCTAssertEqual(
+                try binding(of: held.request)["publicKey"] as? String,
+                try spkiDER(of: keys[0]).base64EncodedString(), name)
+            XCTAssertEqual(try fixture.environment.credentials.readInstallation(account: pinAccount), value, name)
+
+            try settle(held, fixture, body: answer(
+                outcome: "applied", incarnation: fixture.incarnation, secretHash: held.secretHash,
+                prefRevision: try registrationPrefRevision(held.request),
+                bindingRevision: try registrationBindingRevision(held.request)))
+
+            XCTAssertEqual(
+                try fixture.environment.credentials.readInstallation(account: pinAccount),
+                try keyHash(of: keys[0]), name)
+            XCTAssertEqual(fixture.environment.keys.createCount, 0, name)
+            XCTAssertEqual(fixture.environment.credentials.updatedAccounts.filter { $0 == pinAccount }.count, 1, name)
+            // Only the seed was added: the repair is an update, as SecItemAdd would refuse a duplicate.
+            XCTAssertEqual(fixture.environment.credentials.addedAccounts.filter { $0 == pinAccount }.count, 1, name)
+        }
+    }
+
+    func testWellFormedPinMatchingNoKeyFailsTheRegisterWithoutFallbackOrOverwrite() throws {
+        let fixture = try openRegisterFixture(suffix: "pin-no-match")
+        let installationId = try installationId(fixture)
+        fixture.environment.keys.add(try makeSoftwareKey(), installationId: installationId)
+        let pin = Data(SHA256.hash(data: Data("a deleted key".utf8)))
+        let pinAccount = try keyPinAccount(fixture)
+        try fixture.environment.credentials.addInstallation(account: pinAccount, value: pin)
+        let sent = fixture.environment.transport.foregroundCount
+        let updates = fixture.environment.credentials.updatedAccounts.count
+
+        let failed = registerResult(fixture)
+
+        guard case .failure? = failed else { return XCTFail("a pin that names no key must fail signing") }
+        XCTAssertEqual(fixture.environment.transport.foregroundCount, sent)
+        XCTAssertEqual(fixture.environment.keys.createCount, 0)
+        XCTAssertEqual(try fixture.environment.credentials.readInstallation(account: pinAccount), pin)
+        XCTAssertEqual(fixture.environment.credentials.updatedAccounts.count, updates)
+    }
+
+    func testDelayedConfirmationOfASecondRegisterByTheSameKeyLeavesTheWellFormedPinAlone() throws {
+        let fixture = try openRegisterFixture(suffix: "pin-delayed-same")
+        let installationId = try installationId(fixture)
+        let key = try makeSoftwareKey()
+        fixture.environment.keys.add(key, installationId: installationId)
+        let first = try holdRegister(fixture)
+        let second = try holdRegister(fixture)
+        let pinAccount = try keyPinAccount(fixture)
+
+        try settle(first, fixture, body: answer(
+            outcome: "applied", incarnation: fixture.incarnation, secretHash: first.secretHash,
+            prefRevision: try registrationPrefRevision(first.request),
+            bindingRevision: try registrationBindingRevision(first.request)))
+        let pin = try XCTUnwrap(try fixture.environment.credentials.readInstallation(account: pinAccount))
+        XCTAssertEqual(pin, try keyHash(of: key))
+        try settle(second, fixture, body: answer(
+            outcome: "replay", incarnation: fixture.incarnation, secretHash: second.secretHash,
+            prefRevision: try registrationPrefRevision(second.request),
+            bindingRevision: try registrationBindingRevision(second.request)))
+
+        XCTAssertEqual(try fixture.environment.credentials.readInstallation(account: pinAccount), pin)
+        XCTAssertEqual(fixture.environment.credentials.addedAccounts.filter { $0 == pinAccount }.count, 1)
+        XCTAssertFalse(fixture.environment.credentials.updatedAccounts.contains(pinAccount))
+    }
+
+    /// Defensive only: a conforming authn would not apply two registers that
+    /// carry different keys for one installation. This fake does, to show the
+    /// store still never rewrites a well-formed pin if a delayed answer for a
+    /// request signed by another key arrives.
+    func testDefensivelyADelayedConfirmationFromAnotherKeyNeverOverwritesTheWellFormedPin() throws {
+        let fixture = try openRegisterFixture(suffix: "pin-delayed-other")
+        let installationId = try installationId(fixture)
+        let firstKey = try makeSoftwareKey()
+        fixture.environment.keys.add(firstKey, installationId: installationId)
+        let first = try holdRegister(fixture)
+        var lower = try makeSoftwareKey()
+        while !(try keyHash(of: lower).lexicographicallyPrecedes(try keyHash(of: firstKey))) {
+            lower = try makeSoftwareKey()
+        }
+        fixture.environment.keys.add(lower, installationId: installationId)
+        let second = try holdRegister(fixture)
+        XCTAssertEqual(
+            try binding(of: second.request)["publicKey"] as? String, try spkiDER(of: lower).base64EncodedString())
+        let pinAccount = try keyPinAccount(fixture)
+
+        try settle(first, fixture, body: answer(
+            outcome: "applied", incarnation: fixture.incarnation, secretHash: first.secretHash,
+            prefRevision: try registrationPrefRevision(first.request),
+            bindingRevision: try registrationBindingRevision(first.request)))
+        let pin = try XCTUnwrap(try fixture.environment.credentials.readInstallation(account: pinAccount))
+        XCTAssertEqual(pin, try keyHash(of: firstKey))
+        try settle(second, fixture, body: answer(
+            outcome: "applied", incarnation: fixture.incarnation, secretHash: second.secretHash,
+            prefRevision: try registrationPrefRevision(second.request),
+            bindingRevision: try registrationBindingRevision(second.request)))
+
+        XCTAssertEqual(try fixture.environment.credentials.readInstallation(account: pinAccount), pin)
+        XCTAssertFalse(fixture.environment.credentials.updatedAccounts.contains(pinAccount))
+    }
+
+    func testPinWriteFailureAfterAConfirmedRegisterLeavesTheConfirmationIntact() throws {
+        let fixture = try openRegisterFixture(suffix: "pin-add-fails")
+        let pinAccount = try keyPinAccount(fixture)
+        fixture.environment.credentials.failingAddAccounts = [pinAccount]
+        let held = try holdRegister(fixture)
+
+        try settle(held, fixture, body: answer(
+            outcome: "applied", incarnation: fixture.incarnation, secretHash: held.secretHash,
+            prefRevision: try registrationPrefRevision(held.request),
+            bindingRevision: try registrationBindingRevision(held.request)))
+
+        XCTAssertTrue(try installationItemIsConfirmed(fixture.environment.credentials, account: fixture.account))
+        XCTAssertNil(try fixture.environment.credentials.readInstallation(account: pinAccount))
+    }
+
+    func testTransientKeyListFailureCreatesNoKeyAndFailsTheRegisterUntouched() throws {
+        let fixture = try openRegisterFixture(suffix: "key-list-fails")
+        let installationId = try installationId(fixture)
+        let held = try holdRegister(fixture)
+        fixture.environment.transport.failForeground(at: held.index)
+        wait(for: [held.completion], timeout: 3)
+        drain(fixture.store)
+        let before = fixture.environment.keys.count(installationId: installationId)
+        let item = try XCTUnwrap(try fixture.environment.credentials.readInstallation(account: fixture.account))
+        let sent = fixture.environment.transport.foregroundCount
+
+        fixture.environment.keys.failingReads = 1
+        let failed = registerResult(fixture)
+
+        guard case .failure? = failed else { return XCTFail("an unreadable key list must fail the register") }
+        XCTAssertEqual(fixture.environment.keys.count(installationId: installationId), before)
+        XCTAssertEqual(fixture.environment.transport.foregroundCount, sent)
+        XCTAssertEqual(try fixture.environment.credentials.readInstallation(account: fixture.account), item)
+
+        let request = try registerAndConfirm(
+            store: fixture.store, environment: fixture.environment, incarnation: fixture.incarnation,
+            generation: fixture.generation, bearer: "synthetic-bearer")
+        XCTAssertEqual(
+            try binding(of: request)["publicKey"] as? String,
+            try binding(of: held.request)["publicKey"] as? String)
+    }
+
+    func testUnreadablePinFailsSigningWithoutFallingBackToAnotherKey() throws {
+        let fixture = try openRegisterFixture(suffix: "pin-unreadable")
+        let installationId = try installationId(fixture)
+        fixture.environment.keys.add(try makeSoftwareKey(), installationId: installationId)
+        fixture.environment.credentials.failingReadAccounts = [try keyPinAccount(fixture)]
+        let sent = fixture.environment.transport.foregroundCount
+
+        let failed = registerResult(fixture)
+
+        guard case .failure? = failed else { return XCTFail("an unreadable pin must fail the register") }
+        XCTAssertEqual(fixture.environment.transport.foregroundCount, sent)
+        XCTAssertEqual(fixture.environment.keys.createCount, 0)
+    }
+
+    // MARK: Register wire body and stale generation
+
+    func testRegisterWireBodyCarriesTheTokenAndMutedSetOfItsSignedStamp() throws {
+        let fixture = try openRegisterFixture(suffix: "wire-body")
+        try fixture.store.testOnQueue { store in
+            _ = try store.edit(incarnation: fixture.incarnation, userId: "user-wire-body", set: ["done"])
+        }
+        let held = try holdRegister(fixture)
+
+        let body = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: try XCTUnwrap(held.request.httpBody)) as? [String: Any])
+        let stamp = try registrationStamp(held.request)
+        XCTAssertEqual(body["token"] as? String, stamp["token"] as? String)
+        XCTAssertEqual(body["mutedSeverities"] as? [String], ["done"])
+        XCTAssertEqual(body["mutedSeverities"] as? [String], stamp["mutedSeverities"] as? [String])
+        fixture.environment.transport.failForeground(at: held.index)
+        wait(for: [held.completion], timeout: 3)
+    }
+
+    func testRegisterForAStaleGenerationIsRefusedAtStampTime() throws {
+        let fixture = try openRegisterFixture(suffix: "stale-generation")
+        _ = try providerToken("provider-rotated", store: fixture.store)
+        let sent = fixture.environment.transport.foregroundCount
+        let outcome = RegisterOutcome()
+        let completion = expectation(description: "native register completion")
+
+        fixture.store.testRegister(
+            incarnation: fixture.incarnation, generation: fixture.generation, bearer: "synthetic-bearer"
+        ) {
+            outcome.result = $0
+            completion.fulfill()
+        }
+        wait(for: [completion], timeout: 3)
+        drain(fixture.store)
+
+        guard case .success(let value)? = outcome.result else { return XCTFail("the register must settle") }
+        XCTAssertTrue(value["request"] is NSNull)
+        XCTAssertEqual(value["confirmed"] as? Bool, false)
+        XCTAssertEqual(fixture.environment.transport.foregroundCount, sent)
+    }
+
+    private func installationId(_ fixture: RegisterFixture) throws -> String {
+        try XCTUnwrap(try stateSnapshot(fixture.store)["installationId"] as? String)
+    }
+
+    private func keyPinAccount(_ fixture: RegisterFixture) throws -> String {
+        let origin = fixture.environment.origin.value
+        return "installation-key-v2-" + sha256Hex(Data("\(origin)\n\(try installationId(fixture))".utf8))
+    }
+
+    private func binding(of request: URLRequest) throws -> [String: Any] {
+        let body = try XCTUnwrap(request.httpBody)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        return try XCTUnwrap(object["binding"] as? [String: Any])
+    }
+
+    private func signatureVerifies(_ binding: [String: Any]) throws -> Bool {
+        let key = try P256.Signing.PublicKey(derRepresentation: try XCTUnwrap(
+            Data(base64Encoded: try XCTUnwrap(binding["publicKey"] as? String))))
+        let signature = try P256.Signing.ECDSASignature(derRepresentation: try XCTUnwrap(
+            decodeBase64URL(try XCTUnwrap(binding["signature"] as? String))))
+        let stamp = try XCTUnwrap(decodeBase64URL(try XCTUnwrap(binding["stamp"] as? String)))
+        return key.isValidSignature(signature, for: stamp)
+    }
+
+    private enum RemoveChannel: CaseIterable { case foreground, background }
+
+    private struct SentRemove {
+        let request: URLRequest
+        let marker: String?
+        let answer: (Int, Data?) -> Void
+    }
+
+    private final class RequiredCounter {
+        private let lock = NSLock()
+        private var value = 0
+
+        init(_ store: PushBindingStore) {
+            store.registrationRequired = { [self] in
+                lock.lock()
+                value += 1
+                lock.unlock()
+            }
+        }
+
+        var count: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
+    }
+
+    /// A register that never got an answer leaves its candidate unconfirmed,
+    /// then the login closes and journals its remove.
+    private func closeWithUnansweredCandidate(_ suffix: String) throws -> (RegisterFixture, String) {
+        let fixture = try openRegisterFixture(suffix: suffix)
+        let held = try holdRegister(fixture)
+        fixture.environment.transport.failForeground(at: held.index)
+        wait(for: [held.completion], timeout: 3)
+        drain(fixture.store)
+        guard case .success(let value)? = held.outcome.result else {
+            XCTFail("native registration did not complete")
+            return (fixture, held.secretHash)
+        }
+        XCTAssertEqual(value["confirmed"] as? Bool, false)
+        try assertItemUnconfirmed(fixture, hash: held.secretHash)
+        try closeLogin(store: fixture.store, bootId: fixture.bootId, commitSeq: 2)
+        drain(fixture.store)
+        XCTAssertEqual(removeCount(in: try stateSnapshot(fixture.store)), 1)
+        return (fixture, held.secretHash)
+    }
+
+    private func sendRemove(_ fixture: RegisterFixture, channel: RemoveChannel) throws -> SentRemove {
+        let transport = fixture.environment.transport
+        let store = fixture.store
+        switch channel {
+        case .foreground:
+            store.testFlush(edge: false, viaBackground: false)
+            drain(store)
+            let record = try XCTUnwrap(transport.waitForUnansweredForegroundRequest(
+                path: "/api/v3/user/push-tokens/remove"))
+            return SentRemove(request: record.request, marker: nil) { status, body in
+                transport.completeForeground(at: record.index, status: status, body: body)
+                self.drain(store)
+            }
+        case .background:
+            let key = try removeKey(in: stateSnapshot(store), origin: fixture.environment.origin.value)
+            let start = transport.backgroundCount
+            store.testFlush(edge: false, viaBackground: true)
+            drain(store)
+            return try backgroundRemove(fixture, key: key, after: start)
+        }
+    }
+
+    private func backgroundRemove(_ fixture: RegisterFixture, key: String, after start: Int) throws -> SentRemove {
+        let store = fixture.store
+        let attempt = try XCTUnwrap(fixture.environment.transport.waitForBackgroundRequest(after: start, key: key))
+        let record = attempt.record
+        return SentRemove(request: record.request, marker: taskAttemptMarker(record.task.taskDescription)) {
+            status, body in
+            store.testDeliverBackground(
+                description: record.task.taskDescription, request: record.request,
+                responseURL: record.request.url, status: status, body: body)
+            self.drain(store)
+        }
+    }
+
+    /// A retryable answer keeps the row and the item, and hands the next
+    /// charged background copy of the same candidate to the OS.
+    private func assertRetriedOnTheCandidate(
+        _ fixture: RegisterFixture, channel: RemoveChannel, since: Int, candidate: String
+    ) throws {
+        let state = try stateSnapshot(fixture.store)
+        XCTAssertEqual(removeCount(in: state), 1)
+        XCTAssertEqual(removeAttempts(in: state), channel == .background ? 2 : 1)
+        try assertItemUnconfirmed(fixture, hash: candidate)
+        let key = try removeKey(in: state, origin: fixture.environment.origin.value)
+        let retried = try backgroundRemove(fixture, key: key, after: since)
+        try assertSentOnCandidate(retried, candidate, fixture)
+    }
+
+    private func assertSentOnCandidate(_ sent: SentRemove, _ candidate: String, _ fixture: RegisterFixture) throws {
+        XCTAssertEqual(
+            sent.request.url?.absoluteString, "\(fixture.environment.origin.value)/api/v3/user/push-tokens/remove")
+        XCTAssertNil(sent.request.value(forHTTPHeaderField: "Authorization"))
+        let header = try XCTUnwrap(sent.request.value(forHTTPHeaderField: "x-push-installation-secret"))
+        XCTAssertEqual(try secretHeaderHash(header), candidate)
+        if let marker = sent.marker { XCTAssertTrue(marker.contains(candidate), marker) }
+    }
+
+    private func assertItemUnconfirmed(_ fixture: RegisterFixture, hash: String) throws {
+        let item = try XCTUnwrap(try fixture.environment.credentials.readInstallation(account: fixture.account))
+        XCTAssertEqual(item.first, 0)
+        XCTAssertEqual(sha256Hex(Data(item.dropFirst())), hash)
+    }
+
+    private func removeAttempts(in state: [String: Any]) -> Int? {
+        (state["removes"] as? [[String: Any]])?.first?["attempts"] as? Int
+    }
+
+    private final class RegisterOutcome {
+        var result: Result<[String: Any], PushBindingStore.BindingError>?
+    }
+
+    private struct RegisterFixture {
+        let environment: TestEnvironment
+        let store: PushBindingStore
+        let incarnation: Int64
+        let generation: Int64
+        let account: String
+        let bootId: String
+    }
+
+    private struct HeldRegister {
+        let index: Int
+        let request: URLRequest
+        let secretHash: String
+        let outcome: RegisterOutcome
+        let completion: XCTestExpectation
+        let foregroundCount: Int
+        let originalItem: Data
+    }
+
+    private func openRegisterFixture(suffix: String) throws -> RegisterFixture {
+        let environment = TestEnvironment(origin: currentOrigin)
+        let (store, bootId) = try bootStore(environment)
+        let generation = try providerToken("provider-\(suffix)", store: store)
+        let incarnation = try openLogin(
+            store: store, bootId: bootId, commitSeq: 1, userId: "user-\(suffix)", familyId: "family-\(suffix)")
+        let account = try installationAccount(store: store, origin: environment.origin.value)
+        return RegisterFixture(
+            environment: environment, store: store, incarnation: incarnation, generation: generation,
+            account: account, bootId: bootId)
+    }
+
+    private func holdRegister(_ fixture: RegisterFixture) throws -> HeldRegister {
+        let start = fixture.environment.transport.foregroundCount
+        let outcome = RegisterOutcome()
+        let completion = expectation(description: "native register completion")
+        fixture.store.testRegister(
+            incarnation: fixture.incarnation, generation: fixture.generation, bearer: "synthetic-bearer"
+        ) {
+            outcome.result = $0
+            completion.fulfill()
+        }
+        let record = try XCTUnwrap(fixture.environment.transport.waitForForegroundRequest(
+            after: start, path: "/api/v3/user/push-tokens"))
+        let item = try XCTUnwrap(try fixture.environment.credentials.readInstallation(account: fixture.account))
+        return HeldRegister(
+            index: record.index, request: record.request,
+            secretHash: try registrationSecretHash(record.request), outcome: outcome,
+            completion: completion, foregroundCount: fixture.environment.transport.foregroundCount,
+            originalItem: item)
+    }
+
+    private func settle(_ held: HeldRegister, _ fixture: RegisterFixture, body: Data) throws {
+        fixture.environment.transport.completeForeground(at: held.index, status: 200, body: body)
+        wait(for: [held.completion], timeout: 3)
+        drain(fixture.store)
+    }
+
+    /// The reply is refused by one guard alone: the incarnation, status and
+    /// identity are valid, the item is unconfirmed, and nothing follows it.
+    private func assertRefused(_ held: HeldRegister, _ fixture: RegisterFixture, itemBytes: Data) throws {
+        guard case .success(let value)? = held.outcome.result else {
+            return XCTFail("native registration did not complete")
+        }
+        XCTAssertEqual(value["confirmed"] as? Bool, false)
+        XCTAssertEqual(value["reopen"] as? Bool, false)
+        XCTAssertTrue(value["incarnation"] is NSNull)
+        XCTAssertEqual(
+            try fixture.environment.credentials.readInstallation(account: fixture.account), itemBytes)
+        XCTAssertEqual(itemBytes.first, 0)
+        XCTAssertEqual(fixture.environment.transport.foregroundCount, held.foregroundCount)
+    }
+
+    private func assertControlRegisterConfirms(_ fixture: RegisterFixture) throws {
+        _ = try registerAndConfirm(
+            store: fixture.store, environment: fixture.environment, incarnation: fixture.incarnation,
+            generation: fixture.generation, bearer: "synthetic-bearer")
+        XCTAssertTrue(try installationItemIsConfirmed(fixture.environment.credentials, account: fixture.account))
+    }
+
     private func bootStore(_ environment: TestEnvironment) throws -> (PushBindingStore, String) {
         let store = environment.makeStore()
         let bootId = try XCTUnwrap(try boot(store, origin: environment.origin.value)["bootId"] as? String)
@@ -706,6 +1866,7 @@ final class PushBindingStoreTests: XCTestCase {
 private final class TestEnvironment {
     let state = MemoryPushBindingState()
     let credentials = MemoryPushBindingCredentials()
+    let keys = MemoryPushBindingKeys()
     let transport = ControlledPushBindingTransport()
     let origin: MutablePushBindingOrigin
 
@@ -717,6 +1878,7 @@ private final class TestEnvironment {
         PushBindingStore(
             testState: state,
             testCredentials: credentials,
+            testKeys: keys,
             testOrigin: { self.origin.value },
             testTransport: transport)
     }
@@ -756,6 +1918,19 @@ private final class MemoryPushBindingState: PushBindingStateBacking {
         stored = data
     }
 
+    func replaceJournaledRemoveSignature(with signature: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let stored,
+              var state = try JSONSerialization.jsonObject(with: stored) as? [String: Any],
+              var removes = state["removes"] as? [[String: Any]], !removes.isEmpty else {
+            throw NSError(domain: "test-state-fixture", code: 2)
+        }
+        for index in removes.indices { removes[index]["signature"] = signature }
+        state["removes"] = removes
+        self.stored = try JSONSerialization.data(withJSONObject: state)
+    }
+
     func removeJournalOrigins() throws {
         lock.lock()
         defer { lock.unlock() }
@@ -770,25 +1945,112 @@ private final class MemoryPushBindingState: PushBindingStateBacking {
     }
 }
 
+private let testSpkiHeader = Data([
+    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01,
+    0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+])
+
+private func makeSoftwareKey(bits: Int = 256, type: CFString = kSecAttrKeyTypeECSECPrimeRandom) throws -> SecKey {
+    let attributes: [String: Any] = [kSecAttrKeyType as String: type, kSecAttrKeySizeInBits as String: bits]
+    var error: Unmanaged<CFError>?
+    guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
+        throw NSError(domain: "test-software-key", code: 1)
+    }
+    return key
+}
+
+/// The 91-byte SPKI of a P-256 key, as the store advertises it.
+private func spkiDER(of key: SecKey) throws -> Data {
+    guard let pub = SecKeyCopyPublicKey(key), let raw = SecKeyCopyExternalRepresentation(pub, nil) as Data? else {
+        throw NSError(domain: "test-software-key", code: 2)
+    }
+    return testSpkiHeader + raw
+}
+
+private func keyHash(of key: SecKey) throws -> Data {
+    Data(SHA256.hash(data: try spkiDER(of: key)))
+}
+
+/// Software keys under an installation's tag, listed in the order given.
+private final class MemoryPushBindingKeys: PushBindingKeys {
+    private let lock = NSRecursiveLock()
+    private var stored: [String: [SecKey]] = [:]
+    private(set) var createCount = 0
+    var failingReads = 0
+
+    func keys(installationId: String) throws -> [SecKey] {
+        lock.lock()
+        defer { lock.unlock() }
+        if failingReads > 0 {
+            failingReads -= 1
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed))
+        }
+        return stored[installationId] ?? []
+    }
+
+    func create(installationId: String) throws -> SecKey {
+        lock.lock()
+        defer { lock.unlock() }
+        createCount += 1
+        let key = try makeSoftwareKey()
+        stored[installationId, default: []].append(key)
+        return key
+    }
+
+    func add(_ key: SecKey, installationId: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        stored[installationId, default: []].append(key)
+    }
+
+    func remove(_ key: SecKey, installationId: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        stored[installationId]?.removeAll { $0 == key }
+    }
+
+    func count(installationId: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return stored[installationId]?.count ?? 0
+    }
+}
+
 private final class MemoryPushBindingCredentials: PushBindingCredentials {
     private let lock = NSRecursiveLock()
     private var installations: [String: Data] = [:]
     private var bearers: [String: String] = [:]
-    private var signingKeys: [String: P256.Signing.PrivateKey] = [:]
-    private let spkiPrefix = Data([
-        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01,
-        0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
-    ])
+    /// Reads that fail like a Keychain status error before the item is read.
+    var failingReads = 0
+    /// Accounts whose reads or adds fail like a Keychain status error.
+    var failingReadAccounts: Set<String> = []
+    var failingAddAccounts: Set<String> = []
+    private(set) var addedAccounts: [String] = []
+    private(set) var updatedAccounts: [String] = []
 
     func readInstallation(account: String) throws -> Data? {
         lock.lock()
         defer { lock.unlock() }
+        if failingReadAccounts.contains(account) {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed))
+        }
+        if failingReads > 0 {
+            failingReads -= 1
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed))
+        }
         return installations[account]
     }
 
     func addInstallation(account: String, value: Data) throws {
         lock.lock()
         defer { lock.unlock() }
+        if failingAddAccounts.contains(account) {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed))
+        }
+        guard installations[account] == nil else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecDuplicateItem))
+        }
+        addedAccounts.append(account)
         installations[account] = value
     }
 
@@ -798,23 +2060,8 @@ private final class MemoryPushBindingCredentials: PushBindingCredentials {
         guard installations[account] != nil else {
             throw NSError(domain: "test-installation-item", code: 1)
         }
+        updatedAccounts.append(account)
         installations[account] = value
-    }
-
-    func sign(installationId: String, bytes: Data) throws -> Data {
-        lock.lock()
-        defer { lock.unlock() }
-        let key = signingKeys[installationId] ?? P256.Signing.PrivateKey()
-        signingKeys[installationId] = key
-        return try key.signature(for: bytes).derRepresentation
-    }
-
-    func publicKey(installationId: String) throws -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        let key = signingKeys[installationId] ?? P256.Signing.PrivateKey()
-        signingKeys[installationId] = key
-        return (spkiPrefix + key.publicKey.x963Representation).base64EncodedString()
     }
 
     func putBearer(_ value: String, account: String) throws {
@@ -866,6 +2113,7 @@ private final class ControlledPushBindingTransport: PushBindingTransport {
     private let condition = NSCondition()
     private var nextTaskIdentifier = 1
     private var foregroundRecords: [ForegroundRecord] = []
+    private var answeredForeground: Set<Int> = []
     private var backgroundRecords: [BackgroundRecord] = []
 
     var foregroundCount: Int {
@@ -963,8 +2211,34 @@ private final class ControlledPushBindingTransport: PushBindingTransport {
         return parts.count == 4 ? String(parts[1]) : nil
     }
 
+    /// A request sent before the caller looked, that no answer has settled yet.
+    func waitForUnansweredForegroundRequest(path: String, timeout: TimeInterval = 3)
+        -> (index: Int, request: URLRequest, task: MemoryPushBindingTask)?
+    {
+        condition.lock()
+        defer { condition.unlock() }
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            if let index = foregroundRecords.indices.first(where: {
+                !answeredForeground.contains($0) && foregroundRecords[$0].request.url?.path == path
+            }) {
+                return (index, foregroundRecords[index].request, foregroundRecords[index].task)
+            }
+            if !condition.wait(until: deadline) { return nil }
+        }
+    }
+
+    func failForeground(at index: Int) {
+        condition.lock()
+        answeredForeground.insert(index)
+        let record = foregroundRecords[index]
+        condition.unlock()
+        record.completion(nil, nil, NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet))
+    }
+
     func completeForeground(at index: Int, status: Int, body: Data?) {
         condition.lock()
+        answeredForeground.insert(index)
         let record = foregroundRecords[index]
         condition.unlock()
         guard let url = record.request.url,

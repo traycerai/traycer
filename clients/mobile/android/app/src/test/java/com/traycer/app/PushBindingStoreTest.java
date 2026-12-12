@@ -13,11 +13,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
+import java.security.KeyFactory;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.MessageDigest;
+import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.ECGenParameterSpec;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -47,7 +50,7 @@ public class PushBindingStoreTest {
     private static final String SECRET_TEST_INSTALLATION_ID = "installation-id-test";
 
     /** A state file in memory; `failWrites` makes the next writes throw. */
-    private static final class MemoryDisk implements PushBindingStore.Disk {
+    static final class MemoryDisk implements PushBindingStore.Disk {
 
         byte[] bytes;
         int failWrites;
@@ -82,7 +85,7 @@ public class PushBindingStoreTest {
     }
 
     /** Each origin and installation identity gets an independent secure-item file. */
-    private static final class MemorySecretDisks implements PushInstallationSecret.DiskFactory {
+    static final class MemorySecretDisks implements PushInstallationSecret.DiskFactory {
 
         final Map<String, MemoryDisk> byScope = new HashMap<>();
         final Set<String> failedDeletions = new HashSet<>();
@@ -178,7 +181,7 @@ public class PushBindingStoreTest {
     /** A software P-256 key; sealing is a reversible tag; `openFailure` makes opening throw. */
     private static final class SoftwareKeys implements PushBindingStore.Keys {
 
-        private final KeyPair pair;
+        private KeyPair pair;
         private final Map<String, String> sealedValues = new HashMap<>();
         private int nextSealId;
         PushBindingStore.BindingException openFailure;
@@ -194,6 +197,17 @@ public class PushBindingStoreTest {
         Runnable duringNextSign;
 
         SoftwareKeys() {
+            try {
+                KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
+                generator.initialize(new ECGenParameterSpec("secp256r1"));
+                pair = generator.generateKeyPair();
+            } catch (GeneralSecurityException error) {
+                throw new IllegalStateException(error);
+            }
+        }
+
+        /** The installation key is replaced: signatures and the public key are the new pair's from now on. */
+        void rotate() {
             try {
                 KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
                 generator.initialize(new ECGenParameterSpec("secp256r1"));
@@ -243,7 +257,7 @@ public class PushBindingStoreTest {
         }
 
         @Override
-        public String openInstallation(String scope, String sealed) throws PushBindingStore.BindingException {
+        public String openInstallation(String installationId, String scope, String sealed) throws PushBindingStore.BindingException {
             if (installationOpenRuntimeFailure != null) {
                 try {
                     throw installationOpenRuntimeFailure;
@@ -1204,72 +1218,6 @@ public class PushBindingStoreTest {
     }
 
     @Test
-    public void bearerForbiddenRemoveUnconfirmsSameSecretUntilAuthenticatedRegisterThenRetries() throws Exception {
-        String bootId = signIn();
-        long generation = registerCurrentSecret();
-        PushInstallationSecret.Item before403 = currentInstallationSecret();
-        store.stageCleanup("user-a", "family-a", "synthetic-cleanup-bearer");
-        store.transition(bootId, 2, false, null, null);
-        Long[] opened = store.transition(bootId, 3, true, "user-b", "family-b");
-        assertEquals(Long.valueOf(2), opened[0]);
-        String sealedBearer = disk.json().getJSONArray("removes").getJSONObject(0).getString("bearer");
-        int[] required = {0};
-        store.setRegistrationRequired(() -> required[0]++);
-        transport.status = 403;
-
-        runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
-        assertEquals(2, transport.sent.size());
-        assertEquals("synthetic-cleanup-bearer", transport.sent.get(1).bearer);
-        assertNull(transport.sent.get(1).secret);
-        assertEquals(1, required[0]);
-        PushInstallationSecret.Item reset = currentInstallationSecret();
-        assertNotNull(reset);
-        assertFalse(reset.confirmed);
-        assertTrue(Arrays.equals(before403.secret, reset.secret));
-        JSONObject remove = disk.json().getJSONArray("removes").getJSONObject(0);
-        assertTrue(remove.has("bearer"));
-        assertEquals(1, remove.getInt("attempts"));
-        int schedulesBeforeRecovery = jobs.count(PushBindingStore.REMOVE_JOB_ID);
-
-        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
-        assertEquals(2, transport.sent.size());
-
-        transport.status = 200;
-        transport.duringNextPost = () -> {
-            try {
-                transport.answer = answer("applied", opened[0]);
-                transport.answer.put("installationSecretHash", currentInstallationSecret().hash());
-            } catch (Exception error) {
-                throw new AssertionError(error);
-            }
-        };
-        assertTrue(store.register(opened[0], generation, "synthetic-bearer").getBoolean("confirmed"));
-        assertTrue(Arrays.equals(before403.secret, currentInstallationSecret().secret));
-        assertTrue(currentInstallationSecret().confirmed);
-        assertTrue(jobs.count(PushBindingStore.REMOVE_JOB_ID) > schedulesBeforeRecovery);
-
-        transport.status = 200;
-        transport.answer = answer("applied");
-        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
-        assertEquals(4, transport.sent.size());
-        Request secretAttempt = transport.sent.get(3);
-        assertEquals(ORIGIN + "/api/v3/user/push-tokens/remove", secretAttempt.url);
-        assertNull(secretAttempt.bearer);
-        assertEquals(currentInstallationSecret().header(), secretAttempt.secret);
-        assertEquals(1, disk.json().getJSONArray("removes").length());
-        assertEquals(sealedBearer, disk.json().getJSONArray("removes").getJSONObject(0).getString("bearer"));
-
-        transport.answer = answer("applied");
-        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
-        assertEquals(5, transport.sent.size());
-        Request bearerAttempt = transport.sent.get(4);
-        assertEquals(ORIGIN + "/api/v3/user/push-tokens/remove", bearerAttempt.url);
-        assertEquals("synthetic-cleanup-bearer", bearerAttempt.bearer);
-        assertNull(bearerAttempt.secret);
-        assertEquals(0, disk.json().getJSONArray("removes").length());
-    }
-
-    @Test
     public void preparedRemoveBlockedByNew403GateDoesNotSpendAnUnsentAttempt() throws Exception {
         for (boolean oldIssuer : new boolean[] {false, true}) {
             setUp();
@@ -1295,53 +1243,6 @@ public class PushBindingStoreTest {
             assertEquals(1, disk.json().getJSONArray("removes").length());
             assertEquals(1, removeAttempts(0));
         }
-    }
-
-    @Test
-    public void registerResponseStartedBefore403CannotReconfirmOrReleaseRecovery() throws Exception {
-        String bootId = signIn();
-        long generation = registerCurrentSecret();
-        PushInstallationSecret.Item original = currentInstallationSecret();
-        store.stageCleanup("user-a", "family-a", "synthetic-cleanup-bearer");
-        store.transition(bootId, 2, false, null, null);
-        Long[] opened = store.transition(bootId, 3, true, "user-b", "family-b");
-        int[] required = {0};
-        store.setRegistrationRequired(() -> required[0]++);
-        transport.status = 200;
-        transport.duringNextPost = () -> {
-            try {
-                transport.status = 403;
-                assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
-                transport.status = 200;
-                transport.answer = answer("applied", opened[0]);
-                transport.answer.put("installationSecretHash", currentInstallationSecret().hash());
-            } catch (Exception error) {
-                throw new AssertionError(error);
-            }
-        };
-
-        JSONObject preRecoveryResponse = store.register(opened[0], generation, "synthetic-bearer");
-
-        assertFalse(preRecoveryResponse.getBoolean("confirmed"));
-        assertFalse(currentInstallationSecret().confirmed);
-        assertTrue(Arrays.equals(original.secret, currentInstallationSecret().secret));
-        assertEquals(2, required[0]);
-        assertEquals(1, disk.json().getJSONArray("removes").length());
-        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
-        int schedulesBeforeRecovery = jobs.count(PushBindingStore.REMOVE_JOB_ID);
-
-        transport.status = 200;
-        transport.duringNextPost = () -> {
-            try {
-                transport.answer = answer("applied", opened[0]);
-                transport.answer.put("installationSecretHash", currentInstallationSecret().hash());
-            } catch (Exception error) {
-                throw new AssertionError(error);
-            }
-        };
-        assertTrue(store.register(opened[0], generation, "synthetic-bearer").getBoolean("confirmed"));
-        assertTrue(currentInstallationSecret().confirmed);
-        assertTrue(jobs.count(PushBindingStore.REMOVE_JOB_ID) > schedulesBeforeRecovery);
     }
 
     @Test
@@ -1568,7 +1469,7 @@ public class PushBindingStoreTest {
     }
 
     @Test
-    public void exact403ForReplacementConfirmedItemSettlesDespiteAnOlderHeaderlessHold() throws Exception {
+    public void exact403ForReplacementConfirmedItemIsHeldNeverDroppedDespiteAnOlderHeaderlessHold() throws Exception {
         stageAndCloseUnauthenticatedCleanup();
         int[] required = {0};
         store.setRegistrationRequired(() -> required[0]++);
@@ -1596,7 +1497,6 @@ public class PushBindingStoreTest {
         PushInstallationSecret.Item replacement = secrets.getOrCreate(ORIGIN, installationId());
         assertFalse(Arrays.equals(first.secret, replacement.secret));
         assertTrue(secrets.confirm(ORIGIN, installationId(), replacement.hash(), replacement.hash()));
-        byte[] replacementBytes = currentSecretDisk().bytes.clone();
         transport.status = 403;
 
         assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
@@ -1604,10 +1504,11 @@ public class PushBindingStoreTest {
         assertEquals(2, transport.sent.size());
         assertNull(transport.sent.get(1).bearer);
         assertEquals(replacement.header(), transport.sent.get(1).secret);
-        assertTrue(currentInstallationSecret().confirmed);
-        assertTrue(Arrays.equals(replacementBytes, currentSecretDisk().bytes));
-        assertEquals(0, disk.json().getJSONArray("removes").length());
-        assertEquals(1, required[0]);
+        // A bearerless 403 on a confirmed item holds the journal; it never settles it.
+        assertFalse(currentInstallationSecret().confirmed);
+        assertTrue(Arrays.equals(replacement.secret, currentInstallationSecret().secret));
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+        assertEquals(2, required[0]);
     }
 
     @Test
@@ -1838,21 +1739,7 @@ public class PushBindingStoreTest {
     }
 
     @Test
-    public void anUnconfirmedOrUnreadableItemDoesNotQualifyForTheMissingItemProbe() throws Exception {
-        stageAndCloseUnauthenticatedCleanup();
-        PushInstallationSecret.Item unconfirmed = new PushInstallationSecret(secretDisks, keys)
-            .getOrCreate(ORIGIN, installationId());
-        int[] required = {0};
-        store.setRegistrationRequired(() -> required[0]++);
-
-        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
-
-        assertTrue(transport.sent.isEmpty());
-        assertTrue(required[0] >= 1);
-        assertFalse(unconfirmed.confirmed);
-        assertEquals(1, disk.json().getJSONArray("removes").length());
-
-        setUp();
+    public void anUnreadableItemDoesNotQualifyForTheMissingItemProbe() throws Exception {
         stageAndCloseUnauthenticatedCleanup();
         PushInstallationSecret.Item unreadable = new PushInstallationSecret(secretDisks, keys)
             .getOrCreate(ORIGIN, installationId());
@@ -1868,17 +1755,52 @@ public class PushBindingStoreTest {
     }
 
     @Test
-    public void aForbiddenResponseForTheCurrentConfirmedSecretSettlesTheRemove() throws Exception {
+    public void aForbiddenBearerlessRemoveOnTheConfirmedItemIsHeldNeverDroppedUntilARegisterRecovers() throws Exception {
         String bootId = signIn();
         registerCurrentSecret();
+        PushInstallationSecret.Item confirmed = currentInstallationSecret();
         store.transition(bootId, 2, false, null, null);
+        Long[] opened = store.transition(bootId, 3, true, "user-b", "family-b");
+        long generation = store.providerToken("token-2");
+        JSONObject pendingRegister = store.stampRegister(opened[0], generation);
+        int[] required = {0};
+        store.setRegistrationRequired(() -> required[0]++);
+        transport.sent.clear();
         transport.status = 403;
+
+        runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+
+        assertEquals(1, transport.sent.size());
+        assertSentOnTheCandidate(transport.sent.get(0), confirmed);
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+        assertEquals(1, removeAttempts());
+        PushInstallationSecret.Item unconfirmed = currentInstallationSecret();
+        assertFalse(unconfirmed.confirmed);
+        assertEquals(confirmed.hash(), unconfirmed.hash());
+        assertTrue(required[0] >= 1);
+
+        // Held: no credential exists, so nothing more goes.
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(1, transport.sent.size());
+
+        // The register stamped before the refusal can no longer confirm anything.
+        JSONObject late = answer("applied", opened[0]);
+        late.put("installationSecretHash", unconfirmed.hash());
+        Object[] lateAck = store.ack(pendingRegister.getString("requestId"), 200, PushBindingStore.Answer.of(late));
+        assertFalse((Boolean) lateAck[2]);
+        assertFalse(currentInstallationSecret().confirmed);
+
+        // A register stamped after it recovers, and the retained remove then settles.
+        JSONObject recovery = store.stampRegister(opened[0], generation);
+        JSONObject recovered = answer("applied", opened[0]);
+        recovered.put("installationSecretHash", unconfirmed.hash());
+        assertTrue((Boolean) store.ack(recovery.getString("requestId"), 200, PushBindingStore.Answer.of(recovered))[2]);
+        transport.status = 200;
+        transport.answer = answer("applied");
 
         assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
 
         assertEquals(2, transport.sent.size());
-        assertNull(transport.sent.get(1).bearer);
-        assertEquals(currentInstallationSecret().header(), transport.sent.get(1).secret);
         assertEquals(0, disk.json().getJSONArray("removes").length());
     }
 
@@ -2568,7 +2490,14 @@ public class PushBindingStoreTest {
         assertEquals(2, charged.size());
         assertEquals(Integer.valueOf(1), charged.get(0));
         assertEquals(Integer.valueOf(2), charged.get(1));
-        assertEquals(transport.sent.get(0).body, transport.sent.get(1).body);
+        // Each send is signed afresh by the current key: the stamp and key are the
+        // same, and the (randomized) ECDSA signature bytes need not be.
+        JSONObject first = new JSONObject(transport.sent.get(0).body).getJSONObject("binding");
+        JSONObject second = new JSONObject(transport.sent.get(1).body).getJSONObject("binding");
+        assertEquals(first.getString("stamp"), second.getString("stamp"));
+        assertEquals(first.getString("publicKey"), second.getString("publicKey"));
+        assertTrue(signedBy(first.getString("publicKey"), first));
+        assertTrue(signedBy(second.getString("publicKey"), second));
         assertEquals(0, disk.json().getJSONArray("removes").length());
     }
 
@@ -3352,7 +3281,7 @@ public class PushBindingStoreTest {
         MemoryDisk oldItem = secretDisks.forIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID);
         byte[] oldCiphertext = oldItem.bytes.clone();
 
-        keys.installationOpenFailure = new PushBindingStore.BindingException("synthetic unreadable existing item");
+        keys.installationOpenFailure = new PushBindingStore.UnusableSecretException("synthetic permanently unreadable existing item");
         pointer.failWrites = 1;
         assertThrows(PushBindingStore.BindingException.class, () -> secrets.getOrCreate(ORIGIN, SECRET_TEST_INSTALLATION_ID));
         assertTrue(Arrays.equals(oldPointer, pointer.bytes));
@@ -3615,7 +3544,8 @@ public class PushBindingStoreTest {
         Long[] opened = store.transition(bootId, 3, true, "user-b", "family-b");
         assertEquals(Long.valueOf(2), opened[0]);
 
-        keys.installationOpenFailure = new PushBindingStore.UnusableSecretException("synthetic invalidated key");
+        // The wrapping key is gone: the item can never be opened again.
+        keys.installationAliases.remove(storeItemAlias());
         transport.duringNextPost = null;
         JSONObject replacementRegister = store.register(2, generation, "synthetic-bearer");
 
@@ -3626,25 +3556,23 @@ public class PushBindingStoreTest {
         assertFalse(currentInstallationSecret().confirmed);
 
         byte[] oldPointerBytes = currentSecretPointer().bytes.clone();
-        String oldItemId = new String(oldPointerBytes, StandardCharsets.UTF_8);
-        PushInstallationSecret.Item beforeTransientRecovery = currentInstallationSecret();
+        byte[] oldItemBytes = currentSecretDisk().bytes.clone();
+        String oldAlias = secretDisks.scope(ORIGIN, installationId()) + "-" + new String(oldPointerBytes, StandardCharsets.UTF_8);
+        PushInstallationSecret.Item beforeTransient = currentInstallationSecret();
+        String stateBefore = disk.json().toString();
+        transport.sent.clear();
         keys.installationOpenFailure = new PushBindingStore.BindingException("synthetic transient keystore failure");
-        transport.duringNextPost = () -> {
-            try {
-                keys.installationOpenFailure = null;
-                transport.answer = answer("applied", 2);
-                transport.answer.put("installationSecretHash", currentInstallationSecret().hash());
-            } catch (Exception error) {
-                throw new AssertionError(error);
-            }
-        };
-        JSONObject transientRecovery = store.register(2, generation, "synthetic-bearer");
-        assertTrue(transientRecovery.getBoolean("confirmed"));
-        assertFalse(Arrays.equals(beforeTransientRecovery.secret, currentInstallationSecret().secret));
-        assertFalse(Arrays.equals(oldPointerBytes, currentSecretPointer().bytes));
-        String itemScope = secretDisks.scope(ORIGIN, installationId()) + "-" + oldItemId;
-        assertNull(secretDisks.byScope.get(itemScope));
-        assertFalse(keys.installationAliases.containsKey(itemScope));
+
+        // This attempt fails and writes nothing: no stamp, no request, no replacement.
+        assertThrows(PushBindingStore.BindingException.class, () -> store.register(2, generation, "synthetic-bearer"));
+
+        keys.installationOpenFailure = null;
+        assertTrue(transport.sent.isEmpty());
+        assertEquals(stateBefore, disk.json().toString());
+        assertTrue(Arrays.equals(oldPointerBytes, currentSecretPointer().bytes));
+        assertTrue(Arrays.equals(oldItemBytes, currentSecretDisk().bytes));
+        assertTrue(keys.installationAliases.containsKey(oldAlias));
+        assertTrue(Arrays.equals(beforeTransient.secret, currentInstallationSecret().secret));
         assertEquals(1, secretDisks.itemFiles(ORIGIN, installationId()));
         assertEquals(1, disk.json().getJSONArray("removes").length());
         assertTrue(disk.json().getJSONArray("removes").getJSONObject(0).has("bearer"));
@@ -3835,5 +3763,1002 @@ public class PushBindingStoreTest {
         assertThrows(PushBindingStore.BindingException.class,
             () -> store.boot("https://other.example.test", "android", "production"));
         assertTrue(Arrays.equals(beforeUntrustedBoot, disk.bytes));
+    }
+
+    // ------------------------------------- delayed register answers (stale)
+
+    private interface OnWire {
+        void run() throws Exception;
+    }
+
+    /** What the store held the moment a register answer was about to arrive. */
+    private static final class HeldAnswer {
+
+        JSONObject result;
+        String stateOnWire;
+        boolean secretConfirmedOnWire;
+        String secretHashOnWire;
+        int removeKicksOnWire;
+    }
+
+    /**
+     * A register for (incarnation, generation) whose 2xx "applied" answer
+     * arrives only after `onWire` changed the store or the secret item. The
+     * answer echoes what the request sent, as authn would for it.
+     */
+    private HeldAnswer registerAnsweredAfter(long incarnation, long generation, long answeredIncarnation, OnWire onWire) throws Exception {
+        HeldAnswer held = new HeldAnswer();
+        transport.duringNextPost = () -> {
+            try {
+                JSONObject sent = signedRegisterFields(transport.sent.get(transport.sent.size() - 1));
+                onWire.run();
+                held.stateOnWire = disk.json().toString();
+                PushInstallationSecret.Item item = currentInstallationSecret();
+                held.secretConfirmedOnWire = item.confirmed;
+                held.secretHashOnWire = item.hash();
+                held.removeKicksOnWire = jobs.count(PushBindingStore.REMOVE_JOB_ID);
+                JSONObject applied = answer("applied", answeredIncarnation);
+                applied.put("prefRevision", sent.getLong("prefRevision"));
+                applied.put("installationSecretHash", sent.getString("installationSecretHash"));
+                transport.answer = applied;
+            } catch (Exception error) {
+                throw new AssertionError(error);
+            }
+        };
+        held.result = store.register(incarnation, generation, "synthetic-bearer");
+        return held;
+    }
+
+    private static final class StaleSetup {
+
+        String bootId;
+        long incarnation;
+        long commit = 3;
+    }
+
+    /**
+     * user-b is signed in with a dirty edit whose one send was spent, and the
+     * earlier login's close is a durable remove with one spent send; the app
+     * stays stopped, so nothing resets either budget.
+     */
+    private StaleSetup dirtyLoginWithSpentBudgetAndDurableRemove() throws Exception {
+        StaleSetup setup = new StaleSetup();
+        setup.bootId = signIn();
+        store.stageCleanup("user-a", "family-a", "bearer-a");
+        store.transition(setup.bootId, 2, false, null, null);
+        setup.incarnation = store.transition(setup.bootId, 3, true, "user-b", "family-b")[0];
+        store.appStopped();
+        store.edit(setup.incarnation, "user-b", set("done"));
+        transport.status = 500;
+        assertTrue(runJob(store, PushBindingStore.PREFS_JOB_ID, jobs.last(PushBindingStore.PREFS_JOB_ID).snapshot));
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        transport.status = 200;
+        JSONObject state = disk.json();
+        assertEquals(1, state.getInt("prefsAttempts"));
+        assertEquals(1, state.getJSONArray("removes").getJSONObject(0).getInt("attempts"));
+        assertTrue(state.getJSONObject("users").getJSONObject("user-b").getBoolean("dirty"));
+        return setup;
+    }
+
+    /** The answer settled nothing, and the one thing it may do is ask for the durable remove again. */
+    private void assertStaleAnswerOnlyRekickedTheRemove(HeldAnswer held) throws Exception {
+        assertFalse(held.result.getBoolean("confirmed"));
+        assertFalse(held.result.getBoolean("reopen"));
+        assertEquals(held.stateOnWire, disk.json().toString());
+        PushInstallationSecret.Item item = currentInstallationSecret();
+        assertEquals(held.secretConfirmedOnWire, item.confirmed);
+        assertEquals(held.secretHashOnWire, item.hash());
+        assertTrue(jobs.count(PushBindingStore.REMOVE_JOB_ID) > held.removeKicksOnWire);
+    }
+
+    @Test
+    public void aRegisterAnswerArrivingAfterTheSameAccountClosedAndReopenedSettlesNothingAndRekicksTheRemove() throws Exception {
+        StaleSetup setup = dirtyLoginWithSpentBudgetAndDurableRemove();
+        long generation = store.providerToken("token-b");
+
+        HeldAnswer held = registerAnsweredAfter(setup.incarnation, generation, setup.incarnation, () -> {
+            store.transition(setup.bootId, 4, false, null, null);
+            assertEquals(Long.valueOf(setup.incarnation + 1), store.transition(setup.bootId, 5, true, "user-b", "family-b")[0]);
+        });
+
+        assertStaleAnswerOnlyRekickedTheRemove(held);
+        assertEquals(setup.incarnation + 1, disk.json().getJSONObject("active").getLong("incarnation"));
+        assertEquals(2, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void aRegisterAnswerArrivingAfterAnotherAccountOpenedSettlesNothingAndRekicksTheRemove() throws Exception {
+        StaleSetup setup = dirtyLoginWithSpentBudgetAndDurableRemove();
+        long generation = store.providerToken("token-b");
+
+        HeldAnswer held = registerAnsweredAfter(setup.incarnation, generation, setup.incarnation, () -> {
+            store.transition(setup.bootId, 4, false, null, null);
+            store.transition(setup.bootId, 5, true, "user-c", "family-c");
+        });
+
+        assertStaleAnswerOnlyRekickedTheRemove(held);
+        assertEquals("user-c", disk.json().getJSONObject("active").getString("userId"));
+        assertTrue(disk.json().getJSONObject("users").getJSONObject("user-b").getBoolean("dirty"));
+    }
+
+    @Test
+    public void aRegisterAnswerForARotatedProviderTokenSettlesNothingAndTheCurrentGenerationStillConfirms() throws Exception {
+        StaleSetup setup = dirtyLoginWithSpentBudgetAndDurableRemove();
+        long generation = store.providerToken("token-b");
+        long[] rotated = new long[1];
+
+        HeldAnswer held = registerAnsweredAfter(setup.incarnation, generation, setup.incarnation, () -> {
+            rotated[0] = store.providerToken("token-b-rotated");
+        });
+
+        assertEquals(generation + 1, rotated[0]);
+        assertStaleAnswerOnlyRekickedTheRemove(held);
+        assertEquals(setup.incarnation, disk.json().getJSONObject("active").getLong("incarnation"));
+
+        HeldAnswer current = registerAnsweredAfter(setup.incarnation, rotated[0], setup.incarnation, () -> {});
+
+        assertTrue(current.result.getBoolean("confirmed"));
+        JSONObject state = disk.json();
+        assertFalse(state.getJSONObject("users").getJSONObject("user-b").getBoolean("dirty"));
+        assertEquals(0, state.getInt("prefsAttempts"));
+        assertEquals(0, state.getJSONArray("removes").getJSONObject(0).getInt("attempts"));
+    }
+
+    @Test
+    public void aRegisterAnswerForAReplacedInstallationSecretSettlesNothingAndRekicksTheRemove() throws Exception {
+        StaleSetup setup = dirtyLoginWithSpentBudgetAndDurableRemove();
+        long generation = store.providerToken("token-b");
+        String[] sentHash = new String[1];
+
+        HeldAnswer held = registerAnsweredAfter(setup.incarnation, generation, setup.incarnation, () -> {
+            sentHash[0] = signedRegisterFields(transport.sent.get(transport.sent.size() - 1)).getString("installationSecretHash");
+            currentSecretPointer().bytes = null;
+            new PushInstallationSecret(secretDisks, keys).getOrCreate(ORIGIN, installationId());
+        });
+
+        assertFalse(sentHash[0].equals(held.secretHashOnWire));
+        assertFalse(held.secretConfirmedOnWire);
+        assertStaleAnswerOnlyRekickedTheRemove(held);
+    }
+
+    @Test
+    public void aLegacyClosedAnswerForARotatedProviderTokenDoesNotReopenTheIncarnation() throws Exception {
+        StaleSetup setup = dirtyLoginWithSpentBudgetAndDurableRemove();
+        long generation = store.providerToken("token-b");
+        transport.duringNextPost = () -> {
+            try {
+                store.providerToken("token-b-rotated");
+                JSONObject closed = answer("closed", setup.incarnation);
+                closed.put("closedReason", "legacy");
+                transport.answer = closed;
+            } catch (Exception error) {
+                throw new AssertionError(error);
+            }
+        };
+        JSONObject result = store.register(setup.incarnation, generation, "synthetic-bearer");
+        JSONObject state = disk.json();
+
+        assertFalse(result.getBoolean("reopen"));
+        assertFalse(result.getBoolean("confirmed"));
+        assertEquals(setup.incarnation, state.getJSONObject("active").getLong("incarnation"));
+        assertEquals(setup.incarnation, state.getLong("incarnations"));
+        assertEquals(1, state.getInt("prefsAttempts"));
+    }
+
+    @Test
+    public void aCurrentRegisterAnswerConfirmsClearsTheEditResetsTheBudgetAndRekicksTheRemove() throws Exception {
+        StaleSetup setup = dirtyLoginWithSpentBudgetAndDurableRemove();
+        long generation = store.providerToken("token-b");
+
+        HeldAnswer held = registerAnsweredAfter(setup.incarnation, generation, setup.incarnation, () -> {});
+
+        assertTrue(held.result.getBoolean("confirmed"));
+        JSONObject state = disk.json();
+        assertFalse(state.getJSONObject("users").getJSONObject("user-b").getBoolean("dirty"));
+        assertEquals(0, state.getInt("prefsAttempts"));
+        assertEquals(0, state.getJSONArray("removes").getJSONObject(0).getInt("attempts"));
+        assertTrue(currentInstallationSecret().confirmed);
+        assertTrue(jobs.count(PushBindingStore.REMOVE_JOB_ID) > held.removeKicksOnWire);
+    }
+
+    // ------------------- remove presenting a candidate no register confirmed
+
+    /**
+     * A register whose answer never came leaves the candidate item unconfirmed;
+     * the login then closes with no cleanup bearer, so its remove can go only
+     * on the candidate.
+     */
+    private PushInstallationSecret.Item closeWithAnUnansweredRegisterCandidate() throws Exception {
+        return closeWithAnUnansweredRegisterCandidate(false);
+    }
+
+    private PushInstallationSecret.Item closeWithAnUnansweredRegisterCandidate(boolean keepBearer) throws Exception {
+        String bootId = signIn();
+        long generation = store.providerToken("token-lost");
+        transport.status = 0;
+        assertFalse(store.register(1, generation, "synthetic-bearer").getBoolean("confirmed"));
+        PushInstallationSecret.Item candidate = currentInstallationSecret();
+        assertNotNull(candidate);
+        assertFalse(candidate.confirmed);
+        if (keepBearer) store.stageCleanup("user-a", "family-a", "synthetic-cleanup-bearer");
+        store.transition(bootId, 2, false, null, null);
+        JSONArray removes = disk.json().getJSONArray("removes");
+        assertEquals(1, removes.length());
+        assertEquals(keepBearer, removes.getJSONObject(0).has("bearer"));
+        transport.sent.clear();
+        transport.status = 200;
+        return candidate;
+    }
+
+    private int removeAttempts() throws Exception {
+        return disk.json().getJSONArray("removes").getJSONObject(0).getInt("attempts");
+    }
+
+    private void assertSentOnTheCandidate(Request request, PushInstallationSecret.Item candidate) {
+        assertEquals(ORIGIN + "/api/v3/user/push-tokens/remove", request.url);
+        assertNull(request.bearer);
+        assertEquals(candidate.header(), request.secret);
+    }
+
+    @Test
+    public void aRemoveGoesOnAnUnconfirmedCandidateAndSettlesWhenAuthnHoldsItFromTheLostRegister() throws Exception {
+        PushInstallationSecret.Item candidate = closeWithAnUnansweredRegisterCandidate();
+        transport.answer = answer("applied");
+        transport.answer.put("installationSecretHash", candidate.hash());
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(1, transport.sent.size());
+        assertSentOnTheCandidate(transport.sent.get(0), candidate);
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+        assertFalse(currentInstallationSecret().confirmed);
+    }
+
+    @Test
+    public void aRemoveOnAnUnconfirmedCandidateSettlesOnATombstoneOfAPreviousHashlessInstallation() throws Exception {
+        PushInstallationSecret.Item candidate = closeWithAnUnansweredRegisterCandidate();
+        transport.answer = answer("applied");
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertSentOnTheCandidate(transport.sent.get(0), candidate);
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+        assertFalse(currentInstallationSecret().confirmed);
+    }
+
+    @Test
+    public void aRemoveOnAnUnconfirmedCandidateKeepsItsJournalWhenNoInstallationIsEnrolled() throws Exception {
+        PushInstallationSecret.Item candidate = closeWithAnUnansweredRegisterCandidate();
+        transport.answer = answer("not-enrolled");
+
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertSentOnTheCandidate(transport.sent.get(0), candidate);
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+        assertEquals(1, removeAttempts());
+        assertEquals(candidate.hash(), currentInstallationSecret().hash());
+    }
+
+    @Test
+    public void aForbiddenRemoveOnTheSameUnconfirmedCandidateTriggersNoRecoveryAndSpendsItsBudgetAcrossRestarts() throws Exception {
+        PushInstallationSecret.Item candidate = closeWithAnUnansweredRegisterCandidate();
+        transport.status = 403;
+
+        for (int attempt = 1; attempt <= 8; attempt++) {
+            // Each run sends again: a 403 on the same candidate holds nothing back.
+            assertEquals(attempt < 8, runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+            assertEquals(attempt, transport.sent.size());
+            assertEquals(attempt, removeAttempts());
+        }
+        for (Request request : transport.sent) assertSentOnTheCandidate(request, candidate);
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+        PushInstallationSecret.Item after = currentInstallationSecret();
+        assertEquals(candidate.hash(), after.hash());
+        assertFalse(after.confirmed);
+
+        // The spent budget is on disk: a restarted process sends nothing more.
+        RecordingJobs restartedJobs = new RecordingJobs();
+        PushBindingStore restarted = restart(restartedJobs);
+        assertFalse(runJob(restarted, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(8, transport.sent.size());
+        assertEquals(8, removeAttempts());
+
+        // A later start replenishes it and schedules the journaled remove.
+        restarted.boot(ORIGIN, "android", "production");
+        assertEquals(1, restartedJobs.count(PushBindingStore.REMOVE_JOB_ID));
+        assertEquals(0, removeAttempts());
+        assertTrue(runJob(restarted, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(9, transport.sent.size());
+        assertEquals(1, removeAttempts());
+    }
+
+    @Test
+    public void aForbiddenRemoveWhoseCandidateChangedWhileInFlightIsHeldUntilANewConfirmedItem() throws Exception {
+        closeWithAnUnansweredRegisterCandidate();
+        int[] required = {0};
+        store.setRegistrationRequired(() -> required[0]++);
+        PushInstallationSecret.Item[] replacement = new PushInstallationSecret.Item[1];
+        transport.status = 403;
+        transport.duringNextPost = () -> {
+            try {
+                currentSecretPointer().bytes = null;
+                replacement[0] = new PushInstallationSecret(secretDisks, keys).getOrCreate(ORIGIN, installationId());
+                required[0] = 0;
+            } catch (Exception error) {
+                throw new AssertionError(error);
+            }
+        };
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(1, transport.sent.size());
+        assertTrue(required[0] >= 1);
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+        assertFalse(currentInstallationSecret().confirmed);
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(1, transport.sent.size());
+
+        String hash = replacement[0].hash();
+        assertTrue(new PushInstallationSecret(secretDisks, keys).confirm(ORIGIN, installationId(), hash, hash));
+        transport.status = 200;
+        transport.answer = answer("applied");
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(2, transport.sent.size());
+        assertEquals(replacement[0].header(), transport.sent.get(1).secret);
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void anUnconfirmedCandidateStillHoldsPreferenceWrites() throws Exception {
+        signIn();
+        long generation = store.providerToken("token-lost");
+        transport.status = 0;
+        store.register(1, generation, "synthetic-bearer");
+        assertFalse(currentInstallationSecret().confirmed);
+        store.appStopped();
+        store.edit(1, "user-a", set("done"));
+        Job job = jobs.last(PushBindingStore.PREFS_JOB_ID);
+        transport.sent.clear();
+        transport.status = 200;
+        transport.answer = answer("applied");
+
+        assertFalse(store.runJob(PushBindingStore.PREFS_JOB_ID, job.snapshot, store.startRun("prefs run")));
+
+        assertTrue(transport.sent.isEmpty());
+        JSONObject state = disk.json();
+        assertEquals(0, state.getInt("prefsAttempts"));
+        assertTrue(state.getJSONObject("users").getJSONObject("user-a").getBoolean("dirty"));
+    }
+
+    @Test
+    public void aRemoveOnAConfirmedItemStillGoesOnItsSecretAlone() throws Exception {
+        String bootId = signIn();
+        registerCurrentSecret();
+        PushInstallationSecret.Item confirmed = currentInstallationSecret();
+        store.transition(bootId, 2, false, null, null);
+        transport.sent.clear();
+        transport.answer = answer("applied");
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(1, transport.sent.size());
+        assertSentOnTheCandidate(transport.sent.get(0), confirmed);
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void aRegisterRefusedBeforeItsBodyIsWrittenDispatchesNoBody() throws Exception {
+        List<String> bodies = new ArrayList<>();
+        long[] rotateBeforeStart = {0};
+        store = new PushBindingStore(disk, keys, jobs, new PushBindingStore.Transport() {
+            @Override
+            public int post(String url, String bearer, String secret, String body, JSONObject[] out) {
+                bodies.add(body);
+                out[0] = null;
+                return 0;
+            }
+
+            @Override
+            public int post(String url, String bearer, String secret, String body, PushBindingStore.Start start, JSONObject[] out) {
+                if (rotateBeforeStart[0] != 0) {
+                    try {
+                        store.providerToken("token-rotated-before-body");
+                    } catch (PushBindingStore.BindingException error) {
+                        throw new AssertionError(error);
+                    }
+                }
+                return start.begin() ? post(url, bearer, secret, body, out) : 0;
+            }
+        }, new PushInstallationSecret(secretDisks, keys), ORIGIN, false);
+        signIn();
+        long generation = store.providerToken("token-1");
+
+        rotateBeforeStart[0] = 1;
+        JSONObject refused = store.register(1, generation, "synthetic-bearer");
+
+        assertTrue(bodies.isEmpty());
+        assertTrue(refused.isNull("request"));
+        assertTrue(refused.isNull("result"));
+        assertFalse(refused.getBoolean("confirmed"));
+        assertFalse(refused.getBoolean("reopen"));
+        assertTrue(refused.isNull("incarnation"));
+
+        rotateBeforeStart[0] = 0;
+        store.register(1, generation + 1, "synthetic-bearer");
+
+        assertEquals(1, bodies.size());
+    }
+
+    @Test
+    public void aPermanentlyUnopenableBearerIsDroppedAndTheUnconfirmedCandidateGoesAtTheTrustedUrl() throws Exception {
+        PushInstallationSecret.Item candidate = closeWithAnUnansweredRegisterCandidate(true);
+        keys.openFailure = new PushBindingStore.UnusableSecretException("key gone");
+        transport.status = 403;
+
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(1, transport.sent.size());
+        assertSentOnTheCandidate(transport.sent.get(0), candidate);
+        JSONObject remove = disk.json().getJSONArray("removes").getJSONObject(0);
+        assertFalse(remove.has("bearer"));
+        assertEquals(1, remove.getInt("attempts"));
+        assertFalse(currentInstallationSecret().confirmed);
+        assertEquals(candidate.hash(), currentInstallationSecret().hash());
+
+        transport.status = 200;
+        transport.answer = answer("applied");
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertSentOnTheCandidate(transport.sent.get(1), candidate);
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void aTemporarilyUnopenableBearerSendsNothingOnAnUnconfirmedCandidate() throws Exception {
+        closeWithAnUnansweredRegisterCandidate(true);
+        keys.openFailure = new PushBindingStore.BindingException("keystore busy");
+        transport.answer = answer("applied");
+
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertTrue(transport.sent.isEmpty());
+        JSONObject remove = disk.json().getJSONArray("removes").getJSONObject(0);
+        assertTrue(remove.has("bearer"));
+        assertEquals(0, remove.getInt("attempts"));
+    }
+
+    // ------------------------ installation item: transient vs permanent read
+
+    private String storeItemAlias() throws Exception {
+        return secretDisks.scope(ORIGIN, installationId()) + "-" + new String(currentSecretPointer().bytes, StandardCharsets.UTF_8);
+    }
+
+    private String currentItemAlias() throws Exception {
+        return secretDisks.scope(ORIGIN, SECRET_TEST_INSTALLATION_ID) + "-" +
+            new String(secretDisks.pointerForIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID).bytes, StandardCharsets.UTF_8);
+    }
+
+    /** `fail` makes the confirmed item unreadable for now; `recover` undoes exactly that. */
+    private void assertATransientReadFailureLeavesTheItemAndItsKeyIntact(OnWire fail, OnWire recover) throws Exception {
+        PushInstallationSecret secrets = new PushInstallationSecret(secretDisks, keys);
+        PushInstallationSecret.Item original = secrets.getOrCreate(ORIGIN, SECRET_TEST_INSTALLATION_ID);
+        assertTrue(secrets.confirm(ORIGIN, SECRET_TEST_INSTALLATION_ID, original.hash(), original.hash()));
+        byte[] pointerBefore = secretDisks.pointerForIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID).bytes.clone();
+        byte[] ciphertextBefore = secretDisks.forIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID).bytes.clone();
+        String alias = currentItemAlias();
+        fail.run();
+
+        // This attempt fails: it neither replaces the item nor hands one back.
+        assertThrows(PushBindingStore.BindingException.class, () -> secrets.getOrCreate(ORIGIN, SECRET_TEST_INSTALLATION_ID));
+        recover.run();
+
+        assertTrue(Arrays.equals(pointerBefore, secretDisks.pointerForIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID).bytes));
+        assertTrue(Arrays.equals(ciphertextBefore, secretDisks.forIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID).bytes));
+        assertTrue(keys.installationAliases.containsKey(alias));
+        assertEquals(1, secretDisks.itemFiles(ORIGIN, SECRET_TEST_INSTALLATION_ID));
+        PushInstallationSecret.Item later = secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID);
+        assertTrue(Arrays.equals(original.secret, later.secret));
+        assertTrue(later.confirmed);
+    }
+
+    @Test
+    public void aTemporaryKeystoreFailureNeverReplacesTheInstallationItem() throws Exception {
+        assertATransientReadFailureLeavesTheItemAndItsKeyIntact(
+            () -> keys.installationOpenFailure = new PushBindingStore.BindingException("synthetic temporary Keystore failure"),
+            () -> keys.installationOpenFailure = null
+        );
+    }
+
+    @Test
+    public void aProviderRuntimeFailureNeverReplacesTheInstallationItem() throws Exception {
+        assertATransientReadFailureLeavesTheItemAndItsKeyIntact(
+            () -> keys.installationOpenRuntimeFailure = new java.security.ProviderException("synthetic provider unavailable"),
+            () -> keys.installationOpenRuntimeFailure = null
+        );
+    }
+
+    @Test
+    public void anItemFileReadFailureNeverReplacesTheInstallationItem() throws Exception {
+        assertATransientReadFailureLeavesTheItemAndItsKeyIntact(
+            () -> secretDisks.forIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID).failReads = 1,
+            () -> secretDisks.forIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID).failReads = 0
+        );
+    }
+
+    @Test
+    public void aPointerReadFailureNeverReplacesTheInstallationItem() throws Exception {
+        assertATransientReadFailureLeavesTheItemAndItsKeyIntact(
+            () -> secretDisks.pointerForIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID).failReads = 1,
+            () -> secretDisks.pointerForIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID).failReads = 0
+        );
+    }
+
+    @Test
+    public void anAbsentInstallationItemIsCreatedUnconfirmedOnceAndReused() throws Exception {
+        PushInstallationSecret secrets = new PushInstallationSecret(secretDisks, keys);
+        assertNull(secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID));
+
+        PushInstallationSecret.Item created = secrets.getOrCreate(ORIGIN, SECRET_TEST_INSTALLATION_ID);
+
+        assertFalse(created.confirmed);
+        assertEquals(1, secretDisks.itemFiles(ORIGIN, SECRET_TEST_INSTALLATION_ID));
+        assertTrue(keys.installationAliases.containsKey(currentItemAlias()));
+        assertTrue(Arrays.equals(created.secret, secrets.getOrCreate(ORIGIN, SECRET_TEST_INSTALLATION_ID).secret));
+        assertEquals(1, secretDisks.itemFiles(ORIGIN, SECRET_TEST_INSTALLATION_ID));
+    }
+
+    /** `ruin` makes the confirmed item permanently unusable; the replacement must be a fresh, unconfirmed pair. */
+    private void assertAPermanentlyUnusableItemIsReplacedByAFreshPair(OnWire ruin) throws Exception {
+        PushInstallationSecret secrets = new PushInstallationSecret(secretDisks, keys);
+        PushInstallationSecret.Item original = secrets.getOrCreate(ORIGIN, SECRET_TEST_INSTALLATION_ID);
+        assertTrue(secrets.confirm(ORIGIN, SECRET_TEST_INSTALLATION_ID, original.hash(), original.hash()));
+        byte[] pointerBefore = secretDisks.pointerForIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID).bytes.clone();
+        String oldAlias = currentItemAlias();
+        ruin.run();
+
+        PushInstallationSecret.Item replacement = secrets.getOrCreate(ORIGIN, SECRET_TEST_INSTALLATION_ID);
+        keys.installationOpenPlaintext = null;
+
+        assertFalse(replacement.confirmed);
+        assertFalse(Arrays.equals(original.secret, replacement.secret));
+        assertFalse(Arrays.equals(pointerBefore, secretDisks.pointerForIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID).bytes));
+        assertNull(secretDisks.byScope.get(oldAlias));
+        assertFalse(keys.installationAliases.containsKey(oldAlias));
+        assertEquals(1, secretDisks.itemFiles(ORIGIN, SECRET_TEST_INSTALLATION_ID));
+        assertTrue(Arrays.equals(replacement.secret, secrets.read(ORIGIN, SECRET_TEST_INSTALLATION_ID).secret));
+    }
+
+    @Test
+    public void aMissingWrappingKeyReplacesTheInstallationItem() throws Exception {
+        assertAPermanentlyUnusableItemIsReplacedByAFreshPair(() -> keys.installationAliases.remove(currentItemAlias()));
+    }
+
+    @Test
+    public void ciphertextThatFailsAuthenticationReplacesTheInstallationItem() throws Exception {
+        assertAPermanentlyUnusableItemIsReplacedByAFreshPair(() ->
+            secretDisks.forIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID).bytes = "sealed:never-issued".getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
+    @Test
+    public void aReadableItemWhoseSecretIsTheWrongLengthReplacesTheInstallationItem() throws Exception {
+        assertAPermanentlyUnusableItemIsReplacedByAFreshPair(() -> {
+            JSONObject short31 = new JSONObject();
+            short31.put("origin", ORIGIN);
+            short31.put("installationId", SECRET_TEST_INSTALLATION_ID);
+            short31.put("secret", Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[31]));
+            short31.put("confirmed", true);
+            keys.installationOpenPlaintext = short31.toString();
+        });
+    }
+
+    @Test
+    public void aReplacedItemWhoseRegistrationFailedLeavesTheEarlierRemoveDurableAndSendable() throws Exception {
+        String bootId = signIn();
+        registerCurrentSecret();
+        PushInstallationSecret.Item confirmed = currentInstallationSecret();
+        store.transition(bootId, 2, false, null, null);
+        Long[] opened = store.transition(bootId, 3, true, "user-b", "family-b");
+        long generation = store.providerToken("token-2");
+        keys.installationAliases.remove(storeItemAlias());
+        transport.duringNextPost = null;
+        transport.status = 0;
+
+        JSONObject failed = store.register(opened[0], generation, "synthetic-bearer");
+
+        assertFalse(failed.getBoolean("confirmed"));
+        PushInstallationSecret.Item replacement = currentInstallationSecret();
+        assertFalse(replacement.confirmed);
+        assertFalse(Arrays.equals(confirmed.secret, replacement.secret));
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+        transport.sent.clear();
+        transport.status = 403;
+
+        assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(1, transport.sent.size());
+        assertSentOnTheCandidate(transport.sent.get(0), replacement);
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+        transport.status = 200;
+        transport.answer = answer("applied");
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void aRemoveOnAnUnconfirmedCandidateSettlesOnTheTerminalStatusesAndRetainsOnTheOthers() throws Exception {
+        for (int status : new int[] {400, 409, 413, 415}) {
+            setUp();
+            PushInstallationSecret.Item candidate = closeWithAnUnansweredRegisterCandidate();
+            transport.status = status;
+
+            assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+            assertEquals(1, transport.sent.size());
+            assertSentOnTheCandidate(transport.sent.get(0), candidate);
+            assertEquals(0, disk.json().getJSONArray("removes").length());
+        }
+        for (int status : new int[] {401, 403}) {
+            setUp();
+            PushInstallationSecret.Item candidate = closeWithAnUnansweredRegisterCandidate();
+            transport.status = status;
+
+            assertTrue(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+            assertSentOnTheCandidate(transport.sent.get(0), candidate);
+            assertEquals(1, disk.json().getJSONArray("removes").length());
+            assertEquals(1, removeAttempts());
+        }
+    }
+
+    @Test
+    public void aForbiddenAnswerForAnAttemptMadeUnconfirmedIsStaleOnceTheSameCandidateIsConfirmed() throws Exception {
+        PushInstallationSecret.Item candidate = closeWithAnUnansweredRegisterCandidate();
+        int[] required = {0};
+        int[] kicksOnWire = {0};
+        store.setRegistrationRequired(() -> required[0]++);
+        transport.status = 403;
+        transport.duringNextPost = () -> {
+            try {
+                assertTrue(new PushInstallationSecret(secretDisks, keys)
+                    .confirm(ORIGIN, installationId(), candidate.hash(), candidate.hash()));
+                required[0] = 0;
+                kicksOnWire[0] = jobs.count(PushBindingStore.REMOVE_JOB_ID);
+            } catch (Exception error) {
+                throw new AssertionError(error);
+            }
+        };
+
+        runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+
+        assertEquals(1, transport.sent.size());
+        assertSentOnTheCandidate(transport.sent.get(0), candidate);
+        PushInstallationSecret.Item current = currentInstallationSecret();
+        assertTrue(current.confirmed);
+        assertEquals(candidate.hash(), current.hash());
+        assertEquals(0, required[0]);
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+        assertEquals(1, removeAttempts());
+        assertTrue(jobs.count(PushBindingStore.REMOVE_JOB_ID) > kicksOnWire[0]);
+
+        // No recovery was entered: the retained remove goes again on the confirmed item.
+        transport.status = 200;
+        transport.answer = answer("applied");
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(2, transport.sent.size());
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void aForbiddenAuthenticatedRemoveReleasesItsBearerOnlyWhenAUsableSecretCanFollow() throws Exception {
+        String bootId = signIn();
+        registerCurrentSecret();
+        PushInstallationSecret.Item usable = currentInstallationSecret();
+        store.stageCleanup("user-a", "family-a", "synthetic-cleanup-bearer");
+        store.transition(bootId, 2, false, null, null);
+        transport.sent.clear();
+        transport.status = 403;
+
+        int[] required = {0};
+        store.setRegistrationRequired(() -> required[0]++);
+
+        runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+
+        assertEquals(1, transport.sent.size());
+        assertEquals("synthetic-cleanup-bearer", transport.sent.get(0).bearer);
+        assertFalse(disk.json().getJSONArray("removes").getJSONObject(0).has("bearer"));
+        assertTrue(currentInstallationSecret().confirmed);
+        assertEquals(0, required[0]);
+        transport.status = 200;
+        transport.answer = answer("applied");
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(2, transport.sent.size());
+        assertNull(transport.sent.get(1).bearer);
+        assertEquals(usable.header(), transport.sent.get(1).secret);
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void aForbiddenAuthenticatedRemoveKeepsItsBearerAndJournalWhenNoUsableSecretExists() throws Exception {
+        String bootId = signIn();
+        long generation = store.providerToken("token-1");
+        store.stageCleanup("user-a", "family-a", "bearer-a");
+        Long[] opened = store.transition(bootId, 2, false, null, null);
+        opened = store.transition(bootId, 3, true, "user-b", "family-b");
+        assertNull(currentInstallationSecret());
+        int[] required = {0};
+        store.setRegistrationRequired(() -> required[0]++);
+        transport.status = 403;
+
+        runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+
+        assertEquals("bearer-a", transport.sent.get(0).bearer);
+        assertTrue(disk.json().getJSONArray("removes").getJSONObject(0).has("bearer"));
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+        assertTrue(required[0] >= 1);
+
+        // Nothing is released into nothing: it is held until a register recovers.
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+        assertEquals(1, transport.sent.size());
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+
+        long incarnation = opened[0];
+        transport.status = 200;
+        transport.duringNextPost = () -> {
+            try {
+                transport.answer = answer("applied", incarnation);
+                transport.answer.put("installationSecretHash", currentInstallationSecret().hash());
+            } catch (Exception error) {
+                throw new AssertionError(error);
+            }
+        };
+        assertTrue(store.register(incarnation, generation, "synthetic-bearer").getBoolean("confirmed"));
+        transport.answer = answer("applied");
+        transport.duringNextPost = null;
+        transport.sent.clear();
+
+        // The bearerless attempt cannot settle a row that still holds its bearer.
+        runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+        assertNull(transport.sent.get(0).bearer);
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+
+        runJob(store, PushBindingStore.REMOVE_JOB_ID, null);
+
+        assertEquals("bearer-a", transport.sent.get(1).bearer);
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void aPointerNamingAnAbsentItemFileReplacesTheInstallationItem() throws Exception {
+        assertAPermanentlyUnusableItemIsReplacedByAFreshPair(
+            () -> secretDisks.forIdentity(ORIGIN, SECRET_TEST_INSTALLATION_ID).bytes = null
+        );
+    }
+
+    @Test
+    public void aReadableItemWhoseConfirmedFlagIsNotABooleanReplacesTheInstallationItem() throws Exception {
+        assertAPermanentlyUnusableItemIsReplacedByAFreshPair(() -> {
+            JSONObject notBoolean = new JSONObject();
+            notBoolean.put("origin", ORIGIN);
+            notBoolean.put("installationId", SECRET_TEST_INSTALLATION_ID);
+            notBoolean.put("secret", Base64.getUrlEncoder().withoutPadding().encodeToString(new byte[32]));
+            notBoolean.put("confirmed", "yes");
+            keys.installationOpenPlaintext = notBoolean.toString();
+        });
+    }
+
+    @Test
+    public void aTransientFailureOpeningTheItemAtAnswerTimeRethrowsAfterRekickingTheRemove() throws Exception {
+        StaleSetup setup = dirtyLoginWithSpentBudgetAndDurableRemove();
+        long generation = store.providerToken("token-b");
+        int[] kicksOnWire = {0};
+        String[] stateOnWire = new String[1];
+        transport.duringNextPost = () -> {
+            try {
+                JSONObject sent = signedRegisterFields(transport.sent.get(transport.sent.size() - 1));
+                JSONObject applied = answer("applied", setup.incarnation);
+                applied.put("prefRevision", sent.getLong("prefRevision"));
+                applied.put("installationSecretHash", sent.getString("installationSecretHash"));
+                transport.answer = applied;
+                keys.installationOpenFailure = new PushBindingStore.BindingException("synthetic transient keystore failure");
+                stateOnWire[0] = disk.json().toString();
+                kicksOnWire[0] = jobs.count(PushBindingStore.REMOVE_JOB_ID);
+            } catch (Exception error) {
+                throw new AssertionError(error);
+            }
+        };
+
+        assertThrows(PushBindingStore.BindingException.class, () -> store.register(setup.incarnation, generation, "synthetic-bearer"));
+
+        keys.installationOpenFailure = null;
+        assertEquals(stateOnWire[0], disk.json().toString());
+        assertTrue(jobs.count(PushBindingStore.REMOVE_JOB_ID) > kicksOnWire[0]);
+    }
+
+    private static boolean signedBy(String publicKey, JSONObject envelope) throws Exception {
+        PublicKey key = KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(publicKey)));
+        Signature verifier = Signature.getInstance("SHA256withECDSA");
+        verifier.initVerify(key);
+        verifier.update(Base64.getUrlDecoder().decode(envelope.getString("stamp")));
+        return verifier.verify(Base64.getUrlDecoder().decode(envelope.getString("signature")));
+    }
+
+    @Test
+    public void aRemoveJournaledBeforeEnrollmentIsSignedByTheCurrentKeyAndSettlesOnceTheKeyIsReplaced() throws Exception {
+        String bootId = signIn();
+        store.transition(bootId, 2, false, null, null);
+        JSONObject journaled = disk.json().getJSONArray("removes").getJSONObject(0);
+        String stamp = journaled.getString("stamp");
+        String keyX = keys.publicKey(installationId());
+        // What a build that signs at close would send: valid under X over the stamp.
+        assertTrue(signedBy(keyX, journaled));
+
+        keys.rotate();
+        String keyY = keys.publicKey(installationId());
+        assertFalse(keyX.equals(keyY));
+        Long[] opened = store.transition(bootId, 3, true, "user-b", "family-b");
+        long generation = store.providerToken("token-b");
+        transport.duringNextPost = () -> {
+            try {
+                transport.answer = answer("applied", opened[0]);
+                transport.answer.put("installationSecretHash", currentInstallationSecret().hash());
+            } catch (Exception error) {
+                throw new AssertionError(error);
+            }
+        };
+        assertTrue(store.register(opened[0], generation, "synthetic-bearer").getBoolean("confirmed"));
+        JSONObject registerBinding = new JSONObject(transport.sent.get(0).body).getJSONObject("binding");
+        assertEquals(keyY, registerBinding.getString("publicKey"));
+        assertTrue(signedBy(keyY, registerBinding));
+        int[] required = {0};
+        store.setRegistrationRequired(() -> required[0]++);
+        transport.sent.clear();
+        transport.duringNextPost = null;
+        transport.answer = answer("applied");
+
+        assertFalse(runJob(store, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(1, transport.sent.size());
+        JSONObject binding = new JSONObject(transport.sent.get(0).body).getJSONObject("binding");
+        assertEquals(stamp, binding.getString("stamp"));
+        assertEquals(keyY, binding.getString("publicKey"));
+        assertTrue(signedBy(keyY, binding));
+        assertFalse(signedBy(keyX, binding));
+        assertFalse(signedBy(keyY, journaled));
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+        assertEquals(0, required[0]);
+    }
+
+    @Test
+    public void theRegisterWireBodyCarriesTheTokenAndMutedSetTheStampSigned() throws Exception {
+        signIn();
+        store.edit(1, "user-a", set("info", "done"));
+        long generation = store.providerToken("token-on-the-wire");
+        transport.status = 0;
+
+        store.register(1, generation, "synthetic-bearer");
+
+        assertEquals(1, transport.sent.size());
+        JSONObject wire = new JSONObject(transport.sent.get(0).body);
+        JSONObject stamped = signedRegisterFields(transport.sent.get(0));
+        assertEquals("token-on-the-wire", stamped.getString("token"));
+        assertEquals(stamped.getString("token"), wire.getString("token"));
+        assertEquals(set("info", "done").toString(), stamped.getJSONArray("mutedSeverities").toString());
+        assertEquals(stamped.getJSONArray("mutedSeverities").toString(), wire.getJSONArray("mutedSeverities").toString());
+        assertEquals(stamped.getString("platform"), wire.getString("platform"));
+        assertEquals(stamped.getString("environment"), wire.getString("environment"));
+    }
+
+    /** Runs `beforeStart` once the connection is notionally up, then asks `start` as a real transport does. */
+    private static final class StartHookTransport implements PushBindingStore.Transport {
+
+        final List<String> bodies = new ArrayList<>();
+        OnWire beforeStart;
+
+        @Override
+        public int post(String url, String bearer, String secret, String body, JSONObject[] out) {
+            bodies.add(body);
+            return 0;
+        }
+
+        @Override
+        public int post(String url, String bearer, String secret, String body, PushBindingStore.Start start, JSONObject[] out) {
+            try {
+                if (beforeStart != null) beforeStart.run();
+            } catch (Exception error) {
+                throw new AssertionError(error);
+            }
+            return start.begin() ? post(url, bearer, secret, body, out) : 0;
+        }
+    }
+
+    @Test
+    public void aRegisterWhoseLoginClosedBeforeItsBodyIsWrittenDispatchesNoBody() throws Exception {
+        StartHookTransport hook = new StartHookTransport();
+        store = new PushBindingStore(disk, keys, jobs, hook, new PushInstallationSecret(secretDisks, keys), ORIGIN, false);
+        String bootId = signIn();
+        long generation = store.providerToken("token-1");
+        hook.beforeStart = () -> store.transition(bootId, 2, false, null, null);
+
+        JSONObject refused = store.register(1, generation, "synthetic-bearer");
+
+        assertTrue(hook.bodies.isEmpty());
+        assertTrue(refused.isNull("request"));
+        assertTrue(refused.isNull("result"));
+        assertFalse(refused.getBoolean("confirmed"));
+        assertFalse(refused.getBoolean("reopen"));
+        assertTrue(refused.isNull("incarnation"));
+        assertTrue(disk.json().isNull("active"));
+        assertEquals(1, disk.json().getJSONArray("removes").length());
+    }
+
+    private void editJournaledRow(String field, Object value) throws Exception {
+        JSONObject state = disk.json();
+        state.getJSONArray("removes").getJSONObject(0).put(field, value);
+        disk.bytes = state.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private String stampWith(String field, Object value) throws Exception {
+        String stamp = disk.json().getJSONArray("removes").getJSONObject(0).getString("stamp");
+        JSONObject fields = new JSONObject(new String(Base64.getUrlDecoder().decode(stamp), StandardCharsets.UTF_8));
+        fields.put(field, value);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(fields.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    public void aStoredRemoveSignatureIsNeverSentAndTheCurrentKeySignsEachSend() throws Exception {
+        String bootId = signIn();
+        store.transition(bootId, 2, false, null, null);
+        JSONObject row = disk.json().getJSONArray("removes").getJSONObject(0);
+        String keyNow = keys.publicKey(installationId());
+        assertTrue(signedBy(keyNow, row));
+        editJournaledRow("signature", "AA");
+        PushBindingStore restarted = restart(new RecordingJobs());
+        transport.answer = answer("applied");
+
+        assertFalse(runJob(restarted, PushBindingStore.REMOVE_JOB_ID, null));
+
+        assertEquals(1, transport.sent.size());
+        JSONObject binding = new JSONObject(transport.sent.get(0).body).getJSONObject("binding");
+        assertEquals(row.getString("stamp"), binding.getString("stamp"));
+        assertEquals(keyNow, binding.getString("publicKey"));
+        assertTrue(signedBy(keyNow, binding));
+        assertEquals(0, disk.json().getJSONArray("removes").length());
+    }
+
+    @Test
+    public void aJournaledRemoveWhoseStampIsNotItsOwnIsNeitherSignedNorSentNorCharged() throws Exception {
+        String[] fields = {"kind", "revision", "incarnation", "origin", "installationId"};
+        for (String field : fields) {
+            setUp();
+            String bootId = signIn();
+            store.transition(bootId, 2, false, null, null);
+            JSONObject row = disk.json().getJSONArray("removes").getJSONObject(0);
+            Object other;
+            if (field.equals("kind")) other = "register";
+            else if (field.equals("revision")) other = row.getLong("revision") + 1;
+            else if (field.equals("incarnation")) other = row.getLong("incarnation") + 1;
+            else other = "other-" + field;
+            editJournaledRow("stamp", stampWith(field, other));
+            boolean[] signed = {false};
+            keys.duringNextSign = () -> signed[0] = true;
+            PushBindingStore restarted = restart(new RecordingJobs());
+
+            runJob(restarted, PushBindingStore.REMOVE_JOB_ID, null);
+
+            assertTrue(field, transport.sent.isEmpty());
+            assertFalse(field, signed[0]);
+            assertEquals(field, 1, disk.json().getJSONArray("removes").length());
+            assertEquals(field, 0, removeAttempts());
+        }
     }
 }
