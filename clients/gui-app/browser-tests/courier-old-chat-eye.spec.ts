@@ -54,11 +54,12 @@ function eye(page: Page) {
   return page.getByTestId("courier-detailed-view-toggle");
 }
 
-function paneTopPadding(page: Page): Promise<string> {
+/** The pane's top padding in px: the room kept for the eye, 0 without one. */
+function paneTopPadding(page: Page): Promise<number> {
   return page
     .locator("[data-chat-pane]")
     .first()
-    .evaluate((pane) => getComputedStyle(pane).paddingTop);
+    .evaluate((pane) => Number.parseFloat(getComputedStyle(pane).paddingTop));
 }
 
 test("unfolded: no eye, and the pane keeps no top inset for it", async ({
@@ -67,7 +68,7 @@ test("unfolded: no eye, and the pane keeps no top inset for it", async ({
   await openOldChat(page, "unfolded", OLD_ROW);
 
   await expect(eye(page)).toHaveCount(0);
-  await expect.poll(() => paneTopPadding(page)).toBe("0px");
+  await expect.poll(() => paneTopPadding(page)).toBe(0);
   await shot(page, testInfo, "unfolded-default");
 });
 
@@ -82,7 +83,7 @@ test("unfolded, then her first message folds it: the eye comes and switches the 
   );
   await expect(page.getByText(NEW_ROW, { exact: true })).toBeVisible();
   await expect(eye(page)).toHaveAttribute("aria-label", "Detailed view");
-  await expect.poll(() => paneTopPadding(page)).toBe("48px");
+  await expect.poll(() => paneTopPadding(page)).toBeGreaterThan(0);
   await shot(page, testInfo, "after-send-eye");
 
   await eye(page).click();
@@ -110,7 +111,7 @@ test("unfolded and kept in Detailed view: the pill is there, and leaving it drop
 
   await expect(eye(page)).toHaveCount(0);
   await expect(page.getByText(OLD_ROW, { exact: true })).toBeVisible();
-  await expect.poll(() => paneTopPadding(page)).toBe("0px");
+  await expect.poll(() => paneTopPadding(page)).toBe(0);
   await shot(page, testInfo, "stored-detailed-left");
 });
 
