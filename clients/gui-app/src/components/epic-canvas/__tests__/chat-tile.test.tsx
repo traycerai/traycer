@@ -17720,7 +17720,9 @@ describe("<ChatTile />", () => {
       });
       await settleLegendList();
 
-      expect(screen.getByText("Historical hello")).not.toBeNull();
+      expect(
+        document.querySelector('[data-message-id="person-row"]'),
+      ).not.toBeNull();
       expect(screen.queryByTestId("chat-greeting-intro")).toBeNull();
       expect(recordedMode()).toBe("fixed");
     });
