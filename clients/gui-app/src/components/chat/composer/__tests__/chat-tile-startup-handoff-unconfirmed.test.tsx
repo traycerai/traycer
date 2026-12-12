@@ -1,7 +1,8 @@
 /**
- * Text typed before the chat's host answers that is not admitted: a refused
- * chat, a new window, a hidden pane and an owned agent chat whose message box
- * closes. Setup: `chat-tile-startup-handoff-test-support.tsx`.
+ * Text typed before the chat's host answers: discarded when access is refused,
+ * not carried into a new window or out of an owned agent chat whose message
+ * box closes, and kept mounted while its confirmed pane is hidden. Setup:
+ * `chat-tile-startup-handoff-test-support.tsx`.
  */
 import {
   answers,
