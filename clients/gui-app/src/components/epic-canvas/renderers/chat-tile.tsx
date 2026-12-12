@@ -2159,8 +2159,11 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   // A string, so the working line re-renders when the step changes and not
   // on every token the rows take.
   const courierDoing = useMemo(
-    () => (courierSkin ? courierBotDoing(view.messages) : "working"),
-    [courierSkin, view.messages],
+    () =>
+      courierSkin
+        ? courierBotDoing(view.messages, view.activeTurnId)
+        : "working",
+    [courierSkin, view.messages, view.activeTurnId],
   );
   const hostId = useTabHostId();
   // The BUILD, not just the id: a host can be upgraded in place under the same

@@ -1,6 +1,11 @@
 import { activityToolKind } from "@traycer/protocol/host/agent/gui/activity-step-label";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import type { ChatMessage, MessageSegment } from "@/stores/composer/chat-store";
+import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type {
+  ChatMessage,
+  MessageSegment,
+  ToolSegment,
+} from "@/stores/composer/chat-store";
 
 /**
  * What a bot is doing in its running turn, as its working line names it: the
@@ -24,59 +29,112 @@ export type CourierBotDoing =
   | "working";
 
 /**
- * Read off the rows the Detailed view draws: the turn's row is the last
- * assistant row still running, as that view's working indicator finds it, and
- * the step is its latest top-level segment still in flight. A subagent's own
- * steps are its own, so a native subagent counts as one step of the bot's.
+ * Read off the rows the Detailed view draws: the running turn's rows, the
+ * last assistant row still running and, where a steer split the turn, its
+ * earlier slices (matched by their turn key, as the pinned todo matches them).
+ * The step is the latest top-level segment still in flight across them, so a
+ * command still running in an earlier slice is not lost behind a later one
+ * that has nothing in flight. A subagent's own steps are folded into its
+ * segment, so a native subagent counts as one step of the bot's.
  */
 export function courierBotDoing(
   messages: ReadonlyArray<ChatMessage>,
+  activeTurnId: string | null,
 ): CourierBotDoing {
-  const row = messages.findLast(
-    (message) => message.role === "assistant" && message.runState !== null,
-  );
-  if (row === undefined) return "working";
-  if (row.runState === "stopping") return "stopping";
+  let running: ChatMessage | null = null;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const row = messages[index];
+    if (row.role !== "assistant") continue;
+    if (running === null && row.runState !== null) running = row;
+    if (running === null) continue;
+    if (!inRunningTurn(row, activeTurnId)) break;
+    const doing = rowDoing(row);
+    if (doing !== null) {
+      return running.runState === "stopping" ? "stopping" : doing;
+    }
+  }
+  if (running === null) return "working";
+  return running.runState === "stopping" ? "stopping" : "working";
+}
+
+function inRunningTurn(row: ChatMessage, activeTurnId: string | null): boolean {
+  if (row.runState !== null) return true;
+  return activeTurnId !== null && assistantRowTurnKey(row.id) === activeTurnId;
+}
+
+/** The latest step still in flight in one row, or `null`. */
+function rowDoing(row: ChatMessage): CourierBotDoing | null {
   for (let index = row.segments.length - 1; index >= 0; index--) {
-    const segment = row.segments[index];
-    if (segment === undefined) continue;
-    const doing = segmentDoing(segment);
+    const doing = segmentDoing(row.segments[index]);
     if (doing !== null) return doing;
   }
-  return "working";
+  return null;
 }
+
+/**
+ * The step each kind of segment stands for while it is in flight, `null` for
+ * one that is never the bot's step: a request waiting on the person (the
+ * line gives way to its card then), a record of something done, or chrome.
+ * Every kind the rows carry is named, so a new kind is a type error here
+ * until it is given a step or none. Tool calls and provider notices read more
+ * than their kind, in {@link segmentDoing}.
+ */
+const STEP_OF_KIND: Readonly<
+  Record<
+    Exclude<MessageSegment["kind"], "tool" | "provider_notice">,
+    CourierBotDoing | null
+  >
+> = {
+  // The bot's own prose and plans are never shown in the bots view, so
+  // writing them is part of its thinking as far as the person can see.
+  text: "thinking",
+  reasoning: "thinking",
+  plan: "thinking",
+  // An edit's tool call gives way to its file change in the rows.
+  file_change: "editing",
+  file_change_group: "editing",
+  command: "runningCommand",
+  subagent: "runningSubagent",
+  compaction: "compacting",
+  approval: null,
+  interview: null,
+  artifact_operation: null,
+  todo: null,
+  error: null,
+  autonomous_resume: null,
+  "forked-chat-link": null,
+  "auto-judge-unattended-denial": null,
+  "auto-judge-notice": null,
+  "imported-chat-marker": null,
+  "setup-card": null,
+};
 
 /** The step a segment still in flight stands for, or `null` for one that is not. */
 function segmentDoing(segment: MessageSegment): CourierBotDoing | null {
-  switch (segment.kind) {
-    // The bot's own prose is never shown in the bots view, so writing it is
-    // part of its thinking as far as the person can see.
-    case "reasoning":
-    case "text":
-      return segment.isStreaming ? "thinking" : null;
-    case "command":
-      return segment.isStreaming ? "runningCommand" : null;
-    case "subagent":
-      return segment.isStreaming ? "runningSubagent" : null;
-    case "compaction":
-      return segment.status === "streaming" ? "compacting" : null;
-    case "provider_notice":
-      return segment.status === "streaming" && segment.presentation === "retry"
-        ? "retrying"
-        : null;
-    case "tool": {
-      if (!segment.isStreaming) return null;
-      const send = segment.agentMessageSend;
-      if (send !== null) {
-        return send.receiverAgentId === COURIER_PERSON_RECIPIENT
-          ? "writingToYou"
-          : "messagingWorker";
-      }
-      return toolDoing(segment.toolName);
-    }
-    default:
-      return null;
+  if (!inFlight(segment)) return null;
+  if (segment.kind === "tool") return toolCallDoing(segment);
+  if (segment.kind === "provider_notice") {
+    return segment.presentation === "retry" ? "retrying" : null;
   }
+  return STEP_OF_KIND[segment.kind];
+}
+
+function inFlight(segment: MessageSegment): boolean {
+  if (segment.kind === "file_change_group") {
+    return segment.files.some((file) => file.isStreaming);
+  }
+  if (segment.kind === "compaction" || segment.kind === "provider_notice") {
+    return segment.status === "streaming";
+  }
+  return "isStreaming" in segment && segment.isStreaming;
+}
+
+function toolCallDoing(segment: ToolSegment): CourierBotDoing {
+  const send = segment.agentMessageSend;
+  if (send === null) return toolDoing(segment.toolName);
+  return send.receiverAgentId === COURIER_PERSON_RECIPIENT
+    ? "writingToYou"
+    : "messagingWorker";
 }
 
 /** A tool call's step, by the kind the Detailed view's labels give its tool. */
