@@ -29,6 +29,7 @@ import {
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { useActiveEpicHandle } from "@/lib/commands/sources/open/use-active-epic-projection";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useEpicsWorkingCounts } from "@/stores/agent-activity-store";
 import type {
@@ -457,7 +458,9 @@ function TaskListCategoryRows(props: {
         ) : null}
         {explainsInHeading ? (
           <TooltipWrapper
-            label={EXPLAIN_FACTORIES_LABEL}
+            // No label where nothing hovers: it would only open when the
+            // explainer hands focus back to the ? after a tap.
+            label={isMobileApp() ? null : EXPLAIN_FACTORIES_LABEL}
             side="bottom"
             sideOffset={undefined}
             align={undefined}
