@@ -1,8 +1,14 @@
-import type { CSSProperties, ReactNode } from "react";
+import { use, type CSSProperties, type ReactNode } from "react";
+import {
+  NavigationHighlightStoreContext,
+  type ChatNavigationHighlightTarget,
+  type NavigationHighlightStore,
+} from "@/components/chat/chat-navigation-highlight";
 import {
   useChatQuoteJump,
   useReplyQuoteLanding,
 } from "@/components/chat/chat-quote-jump";
+import type { ChatTranscriptJumpTarget } from "@/stores/chats/chat-transcript-jump-store";
 import type { ReplyQuoteTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
 import { useCourierBubbleQuoteColor } from "@/components/courier/use-courier-quote-color";
 import { cn } from "@/lib/utils";
@@ -46,6 +52,7 @@ export function CourierQuoteStrip(props: {
   const quoteColor = useCourierBubbleQuoteColor();
   const quoteJump = useChatQuoteJump();
   const landing = useReplyQuoteLanding(quoteJump, target);
+  const highlights = use(NavigationHighlightStoreContext);
   // The hidden separator keeps the author and the text two words apart when
   // the strip is read as one name.
   const content = (
@@ -80,10 +87,16 @@ export function CourierQuoteStrip(props: {
       type="button"
       data-testid="courier-bubble-quote"
       onClick={(event) => {
+        const scroller = event.currentTarget.closest(SCROLLER);
         // The jump takes the reader away from this bubble, and the list
         // later moves the row that holds it; a strip still focused there is
         // scrolled back into view by the browser, undoing the jump.
         event.currentTarget.blur();
+        // A press from the keyboard (no pointer, so no click count) carries
+        // focus on to the bubble it lands on, where the next Tab continues.
+        if (event.detail === 0 && scroller !== null) {
+          focusOnLanding(highlights, landing, scroller);
+        }
         quoteJump.jump(landing);
       }}
       style={style}
@@ -93,4 +106,70 @@ export function CourierQuoteStrip(props: {
       <span className="sr-only">, go to message</span>
     </button>
   );
+}
+
+const SCROLLER = '[data-testid="chat-messages-scroll"]';
+
+/** How long a jump may take to land before its focus is given up. */
+const LANDING_TIMEOUT_MS = 5000;
+
+/**
+ * Once the jump to `landing` has landed, which the transcript's highlight
+ * names, focuses the bubble it landed on without scrolling, unless the reader
+ * has put focus somewhere else meanwhile. A bubble shows that it holds focus
+ * the way a tapped one does.
+ */
+function focusOnLanding(
+  highlights: NavigationHighlightStore,
+  landing: ChatTranscriptJumpTarget,
+  scroller: Element,
+): void {
+  let done = false;
+  const finish = (): void => {
+    done = true;
+    unsubscribe();
+    window.clearTimeout(timeout);
+  };
+  const tryFocus = (): void => {
+    const highlighted = highlights.getSnapshot();
+    if (done || highlighted === null || !lands(landing, highlighted)) return;
+    finish();
+    // After the frame the highlight renders in, so the bubble is mounted.
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return;
+      landedBubble(scroller, highlighted)?.focus({ preventScroll: true });
+    });
+  };
+  const unsubscribe = highlights.subscribe(tryFocus);
+  const timeout = window.setTimeout(finish, LANDING_TIMEOUT_MS);
+}
+
+function lands(
+  landing: ChatTranscriptJumpTarget,
+  highlighted: ChatNavigationHighlightTarget,
+): boolean {
+  switch (landing.kind) {
+    case "message":
+      return highlighted.messageId === landing.messageId;
+    case "block":
+      return highlighted.blockId === landing.blockId;
+    default:
+      return false;
+  }
+}
+
+/** The bubble the highlight names: the block's own, else the row's first. */
+function landedBubble(
+  scroller: Element,
+  highlighted: ChatNavigationHighlightTarget,
+): HTMLElement | null {
+  const root =
+    highlighted.blockId === null
+      ? scroller.querySelector(
+          `[data-message-id="${CSS.escape(highlighted.messageId)}"]`,
+        )
+      : scroller.querySelector(
+          `[data-block-id="${CSS.escape(highlighted.blockId)}"]`,
+        );
+  return root?.querySelector<HTMLElement>('[tabindex="-1"]') ?? null;
 }
