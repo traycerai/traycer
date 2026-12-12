@@ -15,8 +15,6 @@ import {
   epicCreateChatUpgradeV14ToV15,
   epicCreateChatV16,
   epicCreateChatUpgradeV15ToV16,
-  epicCreateChatV17,
-  epicCreateChatUpgradeV16ToV17,
   epicUpdateChatRunSettingsV12,
   epicUpdateChatRunSettingsV13,
   epicUpdateChatRunSettingsUpgradeV11ToV12,
@@ -10117,7 +10115,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.createChat": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 7,
+      latestMinor: 6,
       versions: {
         0: {
           contract: epicCreateChatV10,
@@ -10166,13 +10164,6 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         6: {
           contract: epicCreateChatV16,
           upgradeFromPreviousVersion: epicCreateChatUpgradeV15ToV16,
-        },
-        // v1.7: `greeting`, which asks the host to start a new bot's greeting
-        // turn, and `greetingStarted` in the answer. A `@1.6` host strips the
-        // key and starts nothing; the app then shows its fixed greeting.
-        7: {
-          contract: epicCreateChatV17,
-          upgradeFromPreviousVersion: epicCreateChatUpgradeV16ToV17,
         },
       },
       downgradePathsFromLatest: {},
