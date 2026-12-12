@@ -92,10 +92,13 @@ function LazySidebarHover(props: {
       {...(!mounted ? { "data-state": "closed" } : {})}
       onPointerEnter={beginHover}
       onPointerMove={beginHover}
-      onPointerLeave={() => {
+      onPointerLeave={(event) => {
         cancelPendingHover();
         hoverRef.current = "outside";
-        pointerFocusedRef.current = false;
+        // A finger leaves as it lifts, before the focus its tap gives the
+        // button: that focus is still the press's, and mounting on it would
+        // replace the button before its click.
+        if (event.pointerType !== "touch") pointerFocusedRef.current = false;
       }}
       onPointerDown={() => {
         cancelPendingHover();
