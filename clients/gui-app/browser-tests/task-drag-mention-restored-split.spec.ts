@@ -103,56 +103,64 @@ async function confirmRestore(page: Page): Promise<void> {
   await nextFrames(page, 3);
 }
 
-test("Release helper's tab dropped on the unfocused, pending Build runner box is kept once the restore settles", async ({
-  page,
-}, testInfo) => {
-  await open(page);
-  await focusReleaseHelper(page);
+for (const focusedFirst of [false, true]) {
+  test(`Release helper's tab dropped on the ${focusedFirst ? "focused" : "unfocused"}, pending Build runner box is kept once the restore settles`, async ({
+    page,
+  }, testInfo) => {
+    await open(page);
+    if (focusedFirst) {
+      await box(page, RUNNER_TILE_ID).click();
+    } else {
+      await focusReleaseHelper(page);
+    }
 
-  const start = await centreOf(tab(page, "release"));
-  await page.mouse.move(start.x, start.y);
-  await page.mouse.down();
-  await page.mouse.move(start.x + 16, start.y + 6, { steps: 4 });
-  const end = await centreOf(box(page, RUNNER_TILE_ID));
-  await page.mouse.move(end.x, end.y, { steps: 12 });
-  await nextFrames(page, 2);
-  await expect(page.getByText("Drop to attach")).toBeVisible();
-  await screenshot(page, testInfo, "restored-split-tab-over-box");
-  await page.mouse.up();
+    const start = await centreOf(tab(page, "release"));
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 16, start.y + 6, { steps: 4 });
+    const end = await centreOf(box(page, RUNNER_TILE_ID));
+    await page.mouse.move(end.x, end.y, { steps: 12 });
+    await nextFrames(page, 2);
+    await expect(page.getByText("Drop to attach")).toBeVisible();
+    await screenshot(page, testInfo, "restored-split-tab-over-box");
+    await page.mouse.up();
 
-  await expect.poll(() => editorText(page, RUNNER_TILE_ID)).toBe(BOT_NAME);
-  // The box took the focus with the edit: it was not left to a later frame.
-  expect(await page.evaluate(() => window.__taskDragProbe?.focusedTile())).toBe(
-    RUNNER_TILE_ID,
-  );
+    await expect.poll(() => editorText(page, RUNNER_TILE_ID)).toBe(BOT_NAME);
+    // The box took the focus with the edit: it was not left to a later frame.
+    expect(
+      await page.evaluate(() => window.__taskDragProbe?.focusedTile()),
+    ).toBe(RUNNER_TILE_ID);
 
-  await confirmRestore(page);
+    await confirmRestore(page);
 
-  await page.waitForTimeout(1500);
-  console.log(
-    "VERDICT",
-    await page
-      .locator('[data-testid="restore-verdict"]')
-      .evaluateAll((all) =>
-        all.map((el) => ({ ...(el instanceof HTMLElement ? el.dataset : {}) })),
-      ),
-    JSON.stringify(await draftOf(page, OTHER_BOT_ID)),
-  );
-  await expect
-    .poll(() => draftOf(page, OTHER_BOT_ID))
-    .toMatchObject([{ contextType: "chat", key: BOT_ID }]);
-  expect(await draftOf(page, OTHER_BOT_ID)).toHaveLength(1);
-  expect(await editorText(page, RUNNER_TILE_ID)).toBe(BOT_NAME);
-  expect(await draftOf(page, BOT_ID)).toEqual([]);
-  expect(await editorText(page, RELEASE_TILE_ID)).toBe("");
-  await screenshot(page, testInfo, "restored-split-tab-dropped-confirmed");
+    await page.waitForTimeout(1500);
+    console.log(
+      "VERDICT",
+      await page
+        .locator('[data-testid="restore-verdict"]')
+        .evaluateAll((all) =>
+          all.map((el) => ({
+            ...(el instanceof HTMLElement ? el.dataset : {}),
+          })),
+        ),
+      JSON.stringify(await draftOf(page, OTHER_BOT_ID)),
+    );
+    await expect
+      .poll(() => draftOf(page, OTHER_BOT_ID))
+      .toMatchObject([{ contextType: "chat", key: BOT_ID }]);
+    expect(await draftOf(page, OTHER_BOT_ID)).toHaveLength(1);
+    expect(await editorText(page, RUNNER_TILE_ID)).toBe(BOT_NAME);
+    expect(await draftOf(page, BOT_ID)).toEqual([]);
+    expect(await editorText(page, RELEASE_TILE_ID)).toBe("");
+    await screenshot(page, testInfo, "restored-split-tab-dropped-confirmed");
 
-  // The page loads again: the saved draft brings the one chip back.
-  await page.reload();
-  await page.waitForFunction(() => window.__taskDragProbe?.ready === true);
-  await expect(box(page, RUNNER_TILE_ID)).toBeVisible();
-  await expect.poll(() => editorText(page, RUNNER_TILE_ID)).toBe(BOT_NAME);
-  expect(await draftOf(page, OTHER_BOT_ID)).toHaveLength(1);
-  expect(await draftOf(page, BOT_ID)).toEqual([]);
-  await screenshot(page, testInfo, "restored-split-tab-after-reload");
-});
+    // The page loads again: the saved draft brings the one chip back.
+    await page.reload();
+    await page.waitForFunction(() => window.__taskDragProbe?.ready === true);
+    await expect(box(page, RUNNER_TILE_ID)).toBeVisible();
+    await expect.poll(() => editorText(page, RUNNER_TILE_ID)).toBe(BOT_NAME);
+    expect(await draftOf(page, OTHER_BOT_ID)).toHaveLength(1);
+    expect(await draftOf(page, BOT_ID)).toEqual([]);
+    await screenshot(page, testInfo, "restored-split-tab-after-reload");
+  });
+}
