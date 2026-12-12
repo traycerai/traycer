@@ -44,6 +44,7 @@ import { ChatEmptyState } from "@/components/chat/chat-empty-state";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import { CourierPullRequestCard } from "@/components/courier/courier-cards";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
+import { CourierRowAuthor } from "@/components/courier/courier-row-author";
 import {
   CourierSkinContext,
   useCourierSkin,
@@ -1428,13 +1429,15 @@ function CourierTimelineRow({
         <CourierPullRequestCardList cards={cards.above} className="pb-4.5" />
       )}
       {marks.unreadFrom === rowKey ? <CourierNewDivider /> : null}
-      <ChatMessage
-        message={message}
-        actions={actions}
-        backgroundToolBlockIds={share.backgroundToolBlockIds}
-        nextStepActions={share.nextStepActions}
-        part={part}
-      />
+      <CourierRowAuthor rowKey={rowKey} message={message} marks={marks}>
+        <ChatMessage
+          message={message}
+          actions={actions}
+          backgroundToolBlockIds={share.backgroundToolBlockIds}
+          nextStepActions={share.nextStepActions}
+          part={part}
+        />
+      </CourierRowAuthor>
       {cards.below === null ? null : (
         <CourierPullRequestCardList cards={cards.below} className="pt-2" />
       )}

@@ -78,6 +78,7 @@ import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { cn } from "@/lib/utils";
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
+import { useCourierOtherPerson } from "@/components/courier/courier-other-person";
 import {
   BubbleActionButton,
   CourierBubbleActions,
@@ -750,6 +751,7 @@ function UserMessageDisplayView({
   const [isOverflowing, setIsOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const courierSkin = useCourierSkin();
+  const otherPerson = useCourierOtherPerson();
   const quoteColor = useCourierBubbleQuoteColor();
   const waitingFor = useStatusWaitingFor();
 
@@ -819,10 +821,7 @@ function UserMessageDisplayView({
 
   return (
     <div
-      className={cn(
-        "group/user-message flex min-w-0 w-full flex-col items-end",
-        courierSkin && "group/courier-bubble",
-      )}
+      className={userMessageColumnClass(courierSkin, otherPerson)}
       data-user-message-display=""
     >
       {visibleSteerBadge !== null ? (
@@ -915,6 +914,22 @@ function UserMessageDisplayView({
         />
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The column a person's message stands in: at the end, or at the start for
+ * another person's in a bot's conversation, where a bubble is its own hover
+ * group.
+ */
+function userMessageColumnClass(
+  courierSkin: boolean,
+  otherPerson: boolean,
+): string {
+  return cn(
+    "group/user-message flex min-w-0 w-full flex-col",
+    otherPerson ? "items-start" : "items-end",
+    courierSkin && "group/courier-bubble",
   );
 }
 
@@ -1032,6 +1047,7 @@ function UserMessageCourierLine(props: UserMessageCourierInput): ReactNode {
 
 function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
   const scope = useCourierChatScope();
+  const otherPerson = useCourierOtherPerson();
   const { copied, onCopy } = useUserMessageCopy(
     props.copyText,
     props.structuredContent,
@@ -1044,17 +1060,22 @@ function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
   return (
     <>
       {scope === null ? null : (
-        <div className="mt-2 flex max-w-[86%] min-w-0 self-end empty:hidden">
+        <div
+          className={cn(
+            "mt-2 flex max-w-[86%] min-w-0 empty:hidden",
+            otherPerson ? "self-start" : "self-end",
+          )}
+        >
           <CourierThreadChip
             scope={scope}
             anchorId={props.messageId}
             anchorText={props.copyText}
-            align="end"
+            align={otherPerson ? "start" : "end"}
           />
         </div>
       )}
       <CourierBubbleLine
-        align="end"
+        align={otherPerson ? "start" : "end"}
         actions={userMessageCourierLineActions(scope, props, more)}
       />
     </>
