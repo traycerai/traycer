@@ -3283,6 +3283,112 @@ recheckReaderAnchor(ctx);`,
       expect(adjustments).toEqual([-50]);
     });
 
+    it.each([
+      "active",
+      "after-unverified",
+      "after-verification",
+      "before-fold",
+      "after-fold",
+      "unlocked",
+    ])(
+      `${file} retains compatible folded width with lock timing %s`,
+      (timing) => {
+        const { apply, update, prepare, adjustments, state, lock, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        const row = ctx.viewRefs.get(1)?.current;
+        if (!row) throw new Error("missing reader row");
+        row.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: state.positions[7] - 780, height: 240 });
+        const scroller = document.createElement("div");
+        scroller.scrollTop = 780;
+        scroller.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: 0, height: 400, width: 600 });
+        Object.assign(state, {
+          scroll: 780,
+          refScroller: {
+            current: {
+              getScrollableNode: () => scroller,
+              getCurrentScrollOffset: () => scroller.scrollTop,
+            },
+          },
+        });
+        if (timing !== "active")
+          Object.assign(state, { mvcpAnchorLock: undefined });
+        apply(ctx, "r7", 400, undefined);
+        if (timing === "after-unverified")
+          Object.assign(state, { mvcpAnchorLock: lock });
+        apply(ctx, "r7", 400, 600);
+        if (timing === "after-verification")
+          Object.assign(state, { mvcpAnchorLock: lock });
+        apply(ctx, "r7", 400, 600.375);
+        if (timing === "before-fold")
+          Object.assign(state, { mvcpAnchorLock: lock });
+        update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        if (timing === "after-fold")
+          Object.assign(state, { mvcpAnchorLock: lock });
+        apply(ctx, "r7", 240, 599.625);
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        state.positions[7] = 550;
+        state.positions[8] = 790;
+        pass?.();
+        expect(adjustments).toEqual([-50]);
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([-50]);
+      },
+    );
+
+    it.each([
+      { initialUnverified: true, fold: "before-confirmation" },
+      { initialUnverified: true, fold: "after-confirmation" },
+      { initialUnverified: false, fold: "before-confirmation" },
+      { initialUnverified: false, fold: "after-confirmation" },
+    ])(
+      `${file} handles first verified width 600.375 with unverified $initialUnverified and fold $fold`,
+      ({ initialUnverified, fold }) => {
+        const { apply, update, prepare, adjustments, state, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        const row = ctx.viewRefs.get(1)?.current;
+        if (!row) throw new Error("missing reader row");
+        row.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: state.positions[7] - 780, height: 240 });
+        const scroller = document.createElement("div");
+        scroller.scrollTop = 780;
+        scroller.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: 0, height: 400, width: 600 });
+        Object.assign(state, {
+          scroll: 780,
+          refScroller: {
+            current: {
+              getScrollableNode: () => scroller,
+              getCurrentScrollOffset: () => scroller.scrollTop,
+            },
+          },
+        });
+        apply(ctx, "r7", 400, initialUnverified ? undefined : 600.375);
+        if (fold === "before-confirmation")
+          update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        apply(ctx, "r7", 400, 600.375);
+        if (fold === "after-confirmation")
+          update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        apply(ctx, "r7", 240, 600.75);
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        state.positions[7] = 550;
+        state.positions[8] = 790;
+        pass?.();
+        expect(adjustments).toEqual([-290]);
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([-290]);
+      },
+    );
+
     it(`${file} selects the saved row using unreported native scroll`, () => {
       const { prepare, adjustments } = loadPrepareEdgePass(
         readFileSync(join(packageDir, file), "utf8"),
