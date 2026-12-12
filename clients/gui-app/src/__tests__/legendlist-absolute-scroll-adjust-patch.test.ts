@@ -1384,6 +1384,34 @@ function loadDataChangeEffect(
   };
 }
 
+function releaseConnectedReader(
+  source: string,
+  ctx: object,
+  onPass: () => void,
+): void {
+  const body = [
+    "getId",
+    "findPositionIndexAtOrBeforeOffset",
+    "findEdgeContainer",
+    "findEdgeElement",
+    "findEdgeChild",
+    "isEdgeAnchorUnderReader",
+    "releaseAnchorLockForReaderScroll",
+  ]
+    .map((name) => sliceFunction(source, name))
+    .join("\n");
+  const release: unknown = runInNewContext(`(function (calculateItemsInView) {
+    const peek$ = () => undefined;
+    const getStartOffsetAdjustment = () => 0;
+    ${body}
+    return releaseAnchorLockForReaderScroll;
+  })`);
+  if (typeof release !== "function") throw new Error("no release factory");
+  const run: unknown = Reflect.apply(release, undefined, [onPass]);
+  if (typeof run !== "function") throw new Error("no release");
+  Reflect.apply(run, undefined, [ctx, 800, 50]);
+}
+
 function widthReflowFixture(source: string) {
   const { apply } = loadApplyItemSize(source);
   const update = loadUpdateItemPositions(source);
@@ -2625,6 +2653,86 @@ recheckReaderAnchor(ctx);`,
         pass?.();
         expect(adjustments).toEqual([adjustment]);
         if (incompatible) expect(retained).toBeUndefined();
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([adjustment]);
+      },
+    );
+
+    it(`${file} keeps connected reader movement through incompatible width and reader handoff`, () => {
+      const source = readFileSync(join(packageDir, file), "utf8");
+      const { apply, prepare, adjustments, state, edgeAnchor, ctx } =
+        widthReflowFixture(source);
+      const row = ctx.viewRefs.get(1)?.current;
+      if (!row) throw new Error("missing reader row");
+      const node = edgeAnchor.node;
+      node.textContent = "old";
+      row.append(node);
+      document.body.append(row);
+      row.getBoundingClientRect = () =>
+        DOMRect.fromRect({ y: -100, height: 240 });
+      node.getBoundingClientRect = () =>
+        DOMRect.fromRect({ y: -35, height: 80 });
+      edgeAnchor.offset = 100;
+      Object.assign(state, {
+        props: { ...state.props, keyExtractor: (item: string) => item },
+        sizes: new Map(),
+        scroll: 800,
+        mvcpDeferredBaseline: new Map([["r7", 700]]),
+        mvcpDeferredBaselineNearCount: 1,
+        mvcpDeferredReplaced: undefined,
+        mvcpDeferredFirstMeasured: undefined,
+        scheduledWork: { has: () => true, cancel: () => undefined },
+      });
+      try {
+        apply(ctx, "r7", 240, 900);
+        apply(ctx, "r7", 240, 1000);
+        const priorAfterInvalidation = state.remeasuredKeys?.get("r7");
+        releaseConnectedReader(source, ctx, () => {
+          const pass = prepare(ctx);
+          expect(pass).toBeDefined();
+          state.positions[7] = 600;
+          pass?.();
+        });
+        expect(adjustments).toEqual([-135]);
+        expect(priorAfterInvalidation).toMatchObject({
+          extent: 380,
+          cross: 600,
+        });
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([-135]);
+      } finally {
+        row.remove();
+      }
+    });
+
+    it.each([
+      { beforeLayout: true, incompatible: false, adjustment: -100 },
+      { beforeLayout: false, incompatible: false, adjustment: -100 },
+      { beforeLayout: true, incompatible: true, adjustment: -250 },
+      { beforeLayout: false, incompatible: true, adjustment: -240 },
+    ])(
+      `${file} handles changed-height late-lock confirmation before layout $beforeLayout, incompatible $incompatible`,
+      ({ beforeLayout, incompatible, adjustment }) => {
+        const { apply, update, prepare, adjustments, state, lock, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        Object.assign(state, { mvcpAnchorLock: undefined });
+        apply(ctx, "r7", 240, 900);
+        Object.assign(state, { mvcpAnchorLock: lock });
+        if (!beforeLayout) update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        apply(ctx, "r7", 230, incompatible ? 1000 : 900.375);
+        apply(ctx, "r7", 230, undefined);
+        apply(ctx, "r7", 230, 899.625);
+        if (beforeLayout) update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        pass?.();
+        expect(adjustments).toEqual([adjustment]);
         expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
         const nextPass = prepare(ctx);
         expect(nextPass).toBeDefined();
