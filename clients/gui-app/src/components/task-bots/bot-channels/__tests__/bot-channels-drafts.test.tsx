@@ -1,8 +1,10 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
+import type { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   BOT,
+  BUSY,
   DISABLED_SLACK,
   EDITABLE,
   ENABLED_SLACK,
@@ -354,10 +356,10 @@ describe("a taken handle", () => {
 });
 
 describe("a write that lost to a newer one", () => {
-  it("reports the channels field failed and shows the stored row instead of the held edit", async () => {
+  it("keeps the person's picks on the row read again, drops the edit of a row another writer removed, and sends the fresh version on the next Save", async () => {
     const server = createServer({
       channels: [ENABLED_SLACK],
-      bindings: [MENTION_ONLY],
+      bindings: [MENTION_ONLY, BUSY],
       bindingUpdateFailure: { kind: "stale" },
     });
     const user = userEvent.setup();
@@ -365,12 +367,14 @@ describe("a write that lost to a newer one", () => {
 
     await screen.findByText("general");
     await user.click(nth(checkboxes("Every message"), 0));
+    await user.click(nth(checkboxes("Mention"), 1));
     expect(pendingFields()).toBe("Channels");
     server.state.bindings = [
       {
         ...MENTION_ONLY,
         triggers: [
           { kind: "thread_reply", parameters: {} },
+          { kind: "mention", parameters: {} },
           { kind: "reaction", parameters: { emoji: "eyes" } },
         ],
         updatedAt: LATER,
@@ -384,12 +388,42 @@ describe("a write that lost to a newer one", () => {
     await waitFor(() => {
       expect(isChecked(nth(checkboxes("Emoji"), 0))).toBe(true);
     });
-    expect(isChecked(nth(checkboxes("Mention"), 0))).toBe(false);
-    expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(false);
-    expect(pendingFields()).toBe("");
+    expect(inputNamed("Emoji").value).toBe("eyes");
+    expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(true);
+    expect(isChecked(nth(checkboxes("Mention"), 0))).toBe(true);
+    expect(checkboxes("Mention")).toHaveLength(1);
+    expect(screen.queryByText("C9")).toBeNull();
+    expect(pendingFields()).toBe("Channels");
+    expect(buttonNamed("Save").disabled).toBe(false);
+
+    const sentBefore = server.requests.length;
+    server.state.bindingUpdateFailure = null;
+    await user.click(buttonNamed("Save"));
+
+    await waitFor(() => {
+      expect(saveResult()).toBe("Channels:true");
+    });
+    const writes = server.requests
+      .slice(sentBefore)
+      .filter((request) => !request.op.endsWith(".list"));
+    expect(writes).toEqual([
+      {
+        op: "bindings.update",
+        binding: {
+          ...MENTION_ONLY,
+          updatedAt: LATER,
+          triggers: [
+            { kind: "thread_reply", parameters: {} },
+            { kind: "mention", parameters: {} },
+            { kind: "every_message", parameters: {} },
+            { kind: "reaction", parameters: { emoji: "eyes" } },
+          ],
+        },
+      },
+    ]);
   });
 
-  it("reports the audience field failed and shows the stored audience instead of the held edit", async () => {
+  it("keeps the person's audience pick after a stale answer, and sends the fresh version on the next Save", async () => {
     const server = createServer({
       channels: [ENABLED_SLACK],
       audience: { audience: "environment", updatedAt: STAMP },
@@ -406,12 +440,27 @@ describe("a write that lost to a newer one", () => {
     await waitFor(() => {
       expect(saveResult()).toBe("Who can message:false");
     });
+    expect(
+      screen.getByRole("combobox", { name: "Who can message" }).textContent,
+    ).toContain("People with access to this bot");
+    expect(pendingFields()).toBe("Who can message");
+
+    server.state.audienceUpdateFailure = null;
+    await user.click(buttonNamed("Save"));
+
     await waitFor(() => {
-      expect(
-        screen.getByRole("combobox", { name: "Who can message" }).textContent,
-      ).toContain("Everyone in the environment");
+      expect(saveResult()).toBe("Who can message:true");
     });
-    expect(pendingFields()).toBe("");
+    expect(opsOf(server, "audience.update")).toEqual([
+      {
+        op: "audience.update",
+        write: { ...BOT, audience: "bot_access", updatedAt: STAMP },
+      },
+      {
+        op: "audience.update",
+        write: { ...BOT, audience: "bot_access", updatedAt: LATER },
+      },
+    ]);
   });
 });
 
@@ -449,8 +498,184 @@ describe("Save order", () => {
   });
 });
 
+/** Asks the app's cache to read one of the bot's connector reads again. */
+async function refetch(
+  queryClient: QueryClient,
+  read: "bindings" | "channels" | "audience",
+): Promise<void> {
+  await act(async () => {
+    await queryClient.invalidateQueries({
+      queryKey: ["bot-connector-settings", read],
+    });
+  });
+}
+
+describe("an edit held while its read is down", () => {
+  const enabled = { channels: [ENABLED_SLACK], bindings: [MENTION_ONLY] };
+
+  it("holds Save through a bindings outage, and sends the edit once Retry brings the rows back", async () => {
+    const server = createServer(enabled);
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+
+    await screen.findByText("general");
+    await user.click(nth(checkboxes("Every message"), 0));
+    expect(buttonNamed("Save").disabled).toBe(false);
+    server.state.bindingsFailure = { kind: "unavailable" };
+    await refetch(view.queryClient, "bindings");
+
+    await screen.findByText("list outage");
+    expect(buttonNamed("Save").disabled).toBe(true);
+    server.state.bindingsFailure = null;
+    await user.click(
+      within(screen.getByRole("group", { name: "Channels" })).getByRole(
+        "button",
+        { name: "Retry" },
+      ),
+    );
+
+    await screen.findByText("list ready");
+    expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(true);
+    expect(pendingFields()).toBe("Channels");
+    expect(buttonNamed("Save").disabled).toBe(false);
+    await user.click(buttonNamed("Save"));
+
+    await waitFor(() => {
+      expect(opsOf(server, "bindings.update")).toEqual([
+        {
+          op: "bindings.update",
+          binding: {
+            ...MENTION_ONLY,
+            triggers: [
+              { kind: "thread_reply", parameters: {} },
+              { kind: "mention", parameters: {} },
+              { kind: "every_message", parameters: {} },
+            ],
+          },
+        },
+      ]);
+    });
+  });
+
+  it("holds Save while the rows are read afresh, and the edit is still there when they answer", async () => {
+    const server = createServer(enabled);
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+
+    await screen.findByText("general");
+    await user.click(nth(checkboxes("Every message"), 0));
+    const gate = Promise.withResolvers<void>();
+    server.state.bindingsGate = gate.promise;
+    act(() => {
+      void view.queryClient.resetQueries({
+        queryKey: ["bot-connector-settings", "bindings"],
+      });
+    });
+
+    await screen.findByText("list pending");
+    expect(buttonNamed("Save").disabled).toBe(true);
+    gate.resolve();
+
+    await screen.findByText("list ready");
+    expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(true);
+    expect(pendingFields()).toBe("Channels");
+    expect(buttonNamed("Save").disabled).toBe(false);
+  });
+
+  it("holds Save through a channels outage, and sends the typed handle once Retry answers", async () => {
+    const server = createServer({ channels: [ENABLED_SLACK] });
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+
+    await sectionLoaded();
+    await user.clear(handleInput());
+    await user.type(handleInput(), "night-watch");
+    expect(pendingFields()).toBe("Handle");
+    server.state.channelsFailure = { kind: "unavailable" };
+    await refetch(view.queryClient, "channels");
+
+    await screen.findByText("channels failed");
+    expect(buttonNamed("Save").disabled).toBe(true);
+    server.state.channelsFailure = null;
+    await user.click(buttonNamed("Retry"));
+
+    await screen.findByText("channels loaded");
+    expect(handleInput().value).toBe("night-watch");
+    expect(buttonNamed("Save").disabled).toBe(false);
+    await user.click(buttonNamed("Save"));
+
+    await waitFor(() => {
+      expect(opsOf(server, "channels.update")).toEqual([
+        {
+          op: "channels.update",
+          write: {
+            ...BOT,
+            provider: "slack",
+            installKey: "T1",
+            enabled: true,
+            handle: "night-watch",
+          },
+        },
+      ]);
+    });
+  });
+
+  it("holds Save through an audience outage, and sends the pick once Retry under the select answers", async () => {
+    const server = createServer({ channels: [ENABLED_SLACK] });
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+
+    await chooseAudience(user, "Everyone in the environment");
+    expect(pendingFields()).toBe("Who can message");
+    server.state.audienceFailure = { kind: "unavailable" };
+    await refetch(view.queryClient, "audience");
+
+    await screen.findByText("Couldn't load Channels.");
+    expect(buttonNamed("Save").disabled).toBe(true);
+    expect(
+      within(screen.getByRole("region", { name: "Channels" })).getByRole(
+        "combobox",
+        { name: "Who can message" },
+      ).textContent,
+    ).toContain("Everyone in the environment");
+    server.state.audienceFailure = null;
+    await user.click(buttonNamed("Retry"));
+
+    await waitFor(() => {
+      expect(screen.queryByText("Couldn't load Channels.")).toBeNull();
+    });
+    expect(buttonNamed("Save").disabled).toBe(false);
+    await user.click(buttonNamed("Save"));
+
+    await waitFor(() => {
+      expect(opsOf(server, "audience.update")).toEqual([
+        {
+          op: "audience.update",
+          write: { ...BOT, audience: "environment", updatedAt: STAMP },
+        },
+      ]);
+    });
+  });
+
+  it("does not hold a handle edit for a bindings outage it does not rest on", async () => {
+    const server = createServer({
+      ...enabled,
+      bindingsFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    await screen.findByText("list outage");
+    await user.clear(handleInput());
+    await user.type(handleInput(), "night-watch");
+
+    expect(pendingFields()).toBe("Handle");
+    expect(buttonNamed("Save").disabled).toBe(false);
+  });
+});
+
 describe("a channels read in error", () => {
-  it("leaves nothing to write while it is refused, even for edits made before", async () => {
+  it("holds Save while it is refused, and the edit is still pending when it answers again", async () => {
     const server = createServer({
       channels: [ENABLED_SLACK],
       bindings: [MENTION_ONLY],
@@ -462,13 +687,17 @@ describe("a channels read in error", () => {
     await user.click(nth(checkboxes("Every message"), 0));
     expect(pendingFields()).toBe("Channels");
     server.state.channelsFailure = { kind: "forbidden" };
-    await act(async () => {
-      await view.queryClient.invalidateQueries({
-        queryKey: ["bot-connector-settings", "channels"],
-      });
-    });
+    await refetch(view.queryClient, "channels");
 
     await screen.findByText("channels failed");
+    expect(buttonNamed("Save").disabled).toBe(true);
     expect(pendingFields()).toBe("");
+    server.state.channelsFailure = null;
+    await refetch(view.queryClient, "channels");
+
+    await screen.findByText("channels loaded");
+    expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(true);
+    expect(pendingFields()).toBe("Channels");
+    expect(buttonNamed("Save").disabled).toBe(false);
   });
 });

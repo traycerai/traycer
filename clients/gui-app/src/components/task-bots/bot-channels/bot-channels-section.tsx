@@ -52,7 +52,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { BotConnectorSettingsError } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import { useBotChannelUpdateMutation } from "@/hooks/bot-connectors/use-bot-channel-update-mutation";
+import {
+  useBotChannelUpdateMutation,
+  type BotChannelUpdate,
+} from "@/hooks/bot-connectors/use-bot-channel-update-mutation";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 
 /**
@@ -168,6 +171,17 @@ function SlackTitle(): ReactNode {
   );
 }
 
+/** A Connect or Disconnect that failed for no reason Slack gave. */
+function ActionFailed(props: { readonly action: BotChannelUpdate }): ReactNode {
+  return (
+    <p className="text-ui-xs text-destructive">
+      {props.action.enabled
+        ? BOT_CHANNELS_COPY.connectFailed
+        : BOT_CHANNELS_COPY.disconnectFailed}
+    </p>
+  );
+}
+
 /** Slack is offered, but its install lives on the Connectors page. */
 function SlackNotConnectedRow(): ReactNode {
   return (
@@ -199,7 +213,8 @@ function SlackChannel(props: {
   const handle = handleOfInput(form.handleText);
   const updateRefusal = refusalOf(update.error);
   const refusal = updateRefusal ?? slack.refusal;
-  const failed = update.error !== null && updateRefusal === null;
+  const failedAction =
+    update.isError && updateRefusal === null ? update.variables : null;
   const pending = update.isPending;
   return (
     <div className="flex flex-col gap-3">
@@ -243,11 +258,7 @@ function SlackChannel(props: {
           {SLACK_REFUSAL_COPY[refusal]}
         </p>
       ) : null}
-      {failed ? (
-        <p className="text-ui-xs text-destructive">
-          {BOT_CHANNELS_COPY.connectFailed}
-        </p>
-      ) : null}
+      {failedAction === null ? null : <ActionFailed action={failedAction} />}
       <HandleField
         text={form.handleText}
         taken={updateRefusal === "handle_taken" || form.handleTaken}
@@ -513,7 +524,14 @@ function AudienceField(props: {
   const { form } = props;
   const labelId = useId();
   const value = form.audienceValue;
-  if (value === null) return null;
+  const failed =
+    form.audienceRead === "outage" ? (
+      <LoadFailed
+        fetching={form.audienceFetching}
+        onRetry={form.retryAudience}
+      />
+    ) : null;
+  if (value === null) return failed;
   return (
     <div className="flex flex-col gap-1.5">
       <span id={labelId} className="text-ui-sm font-medium text-foreground">
@@ -538,6 +556,7 @@ function AudienceField(props: {
           ))}
         </SelectContent>
       </Select>
+      {failed}
     </div>
   );
 }

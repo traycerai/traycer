@@ -8,6 +8,7 @@ import type {
 } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import type { ConnectorBotAudienceResponse } from "@traycer/protocol/environment/connector-bot-audience";
 import type {
+  BotChannelWrite,
   ConnectorBindingWrite,
   ConnectorBotKey,
   SlackBotChannel,
@@ -85,6 +86,7 @@ interface ServerState {
   channelUpdateFailure: BotConnectorSettingsFailure | null;
   bindingsFailure: BotConnectorSettingsFailure | null;
   bindingUpdateFailure: BotConnectorSettingsFailure | null;
+  audienceFailure: BotConnectorSettingsFailure | null;
   audienceUpdateFailure: BotConnectorSettingsFailure | null;
   /** Holds the bindings read until it settles. */
   bindingsGate: Promise<void> | null;
@@ -124,6 +126,25 @@ export interface Server {
   readonly client: BotConnectorSettingsClient;
 }
 
+/** Slack holds (or retires) the handle the write names, unless told to fail. */
+function answerChannelUpdate(
+  state: ServerState,
+  write: BotChannelWrite,
+): BotConnectorSettingsResult {
+  if (state.channelUpdateFailure !== null) return state.channelUpdateFailure;
+  const channel: SlackConnectedChannel = {
+    provider: "slack",
+    state: "connected",
+    installKey: write.installKey,
+    enabled: write.enabled,
+    handle: write.handle,
+    groupId: write.enabled ? "S1" : null,
+    refusal: null,
+  };
+  state.channels = [channel];
+  return { kind: "ok", answer: { op: "channels.update", channel } };
+}
+
 export function createServer(init: Partial<ServerState>): Server {
   const state: ServerState = {
     channels: [DISABLED_SLACK],
@@ -137,6 +158,7 @@ export function createServer(init: Partial<ServerState>): Server {
     channelUpdateFailure: null,
     bindingsFailure: null,
     bindingUpdateFailure: null,
+    audienceFailure: null,
     audienceUpdateFailure: null,
     bindingsGate: null,
     removeGate: null,
@@ -171,10 +193,12 @@ export function createServer(init: Partial<ServerState>): Server {
           },
         };
       case "audience.get":
-        return {
-          kind: "ok",
-          answer: { op: "audience.get", audience: state.audience },
-        };
+        return (
+          state.audienceFailure ?? {
+            kind: "ok",
+            answer: { op: "audience.get", audience: state.audience },
+          }
+        );
       case "audience.update":
         if (state.audienceUpdateFailure !== null) {
           return state.audienceUpdateFailure;
@@ -187,26 +211,8 @@ export function createServer(init: Partial<ServerState>): Server {
           kind: "ok",
           answer: { op: "audience.update", audience: state.audience },
         };
-      case "channels.update": {
-        if (state.channelUpdateFailure !== null) {
-          return state.channelUpdateFailure;
-        }
-        const { write } = request;
-        const channel: SlackConnectedChannel = {
-          provider: "slack",
-          state: "connected",
-          installKey: write.installKey,
-          enabled: write.enabled,
-          handle: write.handle,
-          groupId: write.enabled ? "S1" : null,
-          refusal: null,
-        };
-        state.channels = [channel];
-        return {
-          kind: "ok",
-          answer: { op: "channels.update", channel },
-        };
-      }
+      case "channels.update":
+        return answerChannelUpdate(state, request.write);
       case "bindings.create":
         state.bindings = [...state.bindings, request.binding];
         return {

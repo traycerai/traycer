@@ -230,13 +230,13 @@ describe("connecting Slack", () => {
     await screen.findByText("That handle is taken in Slack.");
     expect(handleInput().getAttribute("aria-invalid")).toBe("true");
     expect(handleInput().disabled).toBe(false);
-    expect(screen.queryByText("Couldn't reach Slack. Try again.")).toBeNull();
+    expect(screen.queryByText("Couldn't connect. Try again.")).toBeNull();
     await user.type(handleInput(), "2");
     expect(screen.queryByText("That handle is taken in Slack.")).toBeNull();
     expect(handleInput().value).toBe("triage-bot2");
   });
 
-  it("says Slack could not be reached when the call fails for any other reason", async () => {
+  it("says the connect failed when the call fails for any other reason", async () => {
     const server = createServer({
       channelUpdateFailure: { kind: "unavailable" },
     });
@@ -246,8 +246,25 @@ describe("connecting Slack", () => {
     await sectionLoaded();
     await user.click(buttonNamed("Connect"));
 
-    await screen.findByText("Couldn't reach Slack. Try again.");
+    await screen.findByText("Couldn't connect. Try again.");
     expect(screen.queryByText("Connected")).toBeNull();
+    expect(screen.queryByText("Couldn't disconnect. Try again.")).toBeNull();
+  });
+
+  it("says the disconnect failed, and stays connected", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      channelUpdateFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    await sectionLoaded();
+    await user.click(buttonNamed("Disconnect"));
+
+    await screen.findByText("Couldn't disconnect. Try again.");
+    expect(screen.getByText("Connected")).not.toBeNull();
+    expect(screen.queryByText("Couldn't connect. Try again.")).toBeNull();
   });
 
   it("locks Connect and the handle while Save runs or when the person cannot edit", async () => {
