@@ -35,9 +35,8 @@ const COURIER_WORKING_LINE_HOLD_MS = 600;
  * quieter "Waiting on N workers…". While workers run, a chip at the head of
  * the row's chips counts them and opens their list under the row, above the
  * box; Escape closes it. Each row of the list names the worker and what it is
- * doing, switches this chat to Detailed view, where the worker's work shows,
- * and, from a Stop shown while the row is hovered or holds focus, stops it
- * with everything it started.
+ * doing, and, from a Stop shown while the row is hovered or holds focus,
+ * stops it with everything it started.
  *
  * The line is not a live region: a screen reader is not told each step, and
  * reads the line where it stands.
