@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import type { HostSandboxResourcesResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import type { LineSeriesOption } from "echarts/charts";
 import { EChartsContainer } from "@/components/usage-analytics/echarts-container";
@@ -151,20 +151,35 @@ function option(
         width: 1.25,
       },
     });
-  if (metric.kept !== null)
+  if (metric.kept !== null) {
+    const kept = values(metric.kept, "avg");
+    const areas: Array<
+      [{ xAxis: number; yAxis: number }, { xAxis: number; yAxis: number }]
+    > = [];
+    for (let i = 0; i < kept.length; i++) {
+      const value = kept[i];
+      if (value === null) continue;
+      const start = i;
+      while (i + 1 < kept.length && kept[i + 1] === value) i++;
+      areas.push([
+        { xAxis: start, yAxis: 0 },
+        { xAxis: i + 1, yAxis: value },
+      ]);
+    }
     series.push({
-      ...line("Kept asleep", values(metric.kept, "avg"), keptColor),
-      data: values(metric.kept, "avg").flatMap((value, index) => [
-        [index, value],
-        [index + 1, value],
-        [index + 1, null],
-      ]),
+      ...line("Kept asleep", kept, keptColor),
       showSymbol: false,
       silent: true,
       tooltip: { show: false },
       lineStyle: { opacity: 0 },
-      areaStyle: { color: keptColor, opacity: 0.32 },
+      markArea: {
+        silent: true,
+        label: { show: false },
+        itemStyle: { color: keptColor, opacity: 0.32 },
+        data: areas,
+      },
     });
+  }
   if (metric.write !== null)
     series.push(line("Write", values(metric.write, "avg"), writeColor));
   return {
@@ -193,6 +208,9 @@ function option(
     },
     tooltip: {
       trigger: "axis",
+      confine: true,
+      extraCssText:
+        "max-width: 100%; box-sizing: border-box; white-space: normal; overflow-wrap: anywhere;",
       formatter: (params) => {
         if (Array.isArray(params) && params.length === 0) return "";
         const first = Array.isArray(params) ? params[0] : params;
@@ -311,12 +329,26 @@ function isEmpty(metric: Metric | null, data: Response | null): boolean {
   );
 }
 
+function missingUsed(metric: Metric, data: Response): boolean {
+  const used =
+    metric.write === null ? [metric.used] : [metric.used, metric.write];
+  return (
+    (data.asleep.length === 0 || data.asleep.some((asleep) => !asleep)) &&
+    used.every(
+      (series) =>
+        series.avg.every((value) => value === null) &&
+        (metric.write !== null || series.peak.every((value) => value === null)),
+    )
+  );
+}
+
 function ChartFrame(
   props: ResourceChartsProps & {
     readonly frame: Frame;
     readonly index: number;
   },
 ): ReactNode {
+  const overlayRef = useRef<HTMLDivElement | null>(null);
   const { data, frame } = props;
   const metric = frame.metric;
   let content: ReactNode;
@@ -334,12 +366,32 @@ function ChartFrame(
     content = "No resource data yet";
   else
     content = (
-      <EChartsContainer
-        option={option(data, metric, props.totals)}
-        className="h-[clamp(7rem,16vh,9rem)] w-full"
-        ariaLabel={`${frame.title} over time`}
-        testId={`resource-chart-${props.index}`}
-      />
+      <div className="relative">
+        <EChartsContainer
+          option={option(data, metric, props.totals)}
+          className="h-[clamp(7rem,16vh,9rem)] w-full"
+          ariaLabel={`${frame.title} over time`}
+          testId={`resource-chart-${props.index}`}
+          onGridRect={(rect) => {
+            const overlay = overlayRef.current;
+            if (overlay === null) return;
+            overlay.style.left = `${rect.x}px`;
+            overlay.style.top = `${rect.y}px`;
+            overlay.style.width = `${rect.width}px`;
+            overlay.style.height = `${rect.height}px`;
+          }}
+        />
+        {missingUsed(metric, data) ? (
+          <div
+            ref={overlayRef}
+            className="pointer-events-none absolute inset-0 flex items-center justify-center text-ui-xs text-muted-foreground"
+          >
+            <span className="bg-[var(--rc-surface,var(--background))] px-1">
+              No resource data yet
+            </span>
+          </div>
+        ) : null}
+      </div>
     );
   let caption: string | null = null;
   if (data?.grain === "hour") caption = "Hourly";
@@ -350,7 +402,7 @@ function ChartFrame(
     data === null ||
     isEmpty(metric, data);
   return (
-    <div className="min-w-0 space-y-1.5 rounded-lg border p-3">
+    <div className="min-w-0 space-y-1.5 rounded-lg border bg-[var(--rc-surface,var(--background))] p-3">
       <div className="flex justify-between text-ui-xs">
         <span className="font-medium">{frame.title}</span>
         <span className="text-muted-foreground">{frame.unit}</span>
