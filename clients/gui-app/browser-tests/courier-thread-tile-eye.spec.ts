@@ -46,6 +46,21 @@ async function checkThreadTile(page: Page): Promise<void> {
   );
 }
 
+/** Enter on the eye puts the pill in its place with the focus, Space gives the eye back. */
+async function checkKeyboardSwitch(page: Page): Promise<void> {
+  await openTile(page, true);
+  const control = page.locator(HEADER).locator(EYE);
+  await control.focus();
+
+  await page.keyboard.press("Enter");
+  await expect(control).toHaveAttribute("aria-pressed", "true");
+  await expect(control).toBeFocused();
+
+  await page.keyboard.press("Space");
+  await expect(control).toHaveAttribute("aria-pressed", "false");
+  await expect(control).toBeFocused();
+}
+
 test.describe("desktop", () => {
   test.use({
     colorScheme: "dark",
@@ -67,6 +82,12 @@ test.describe("desktop", () => {
     await expect(page.locator(EYE)).toHaveCount(1);
     await expect(page.locator(HEADER)).toHaveCount(0);
     await expect(page.locator(EYE)).toHaveClass(/absolute/);
+  });
+
+  test("the keyboard switches the view and keeps the focus on the eye", async ({
+    page,
+  }) => {
+    await checkKeyboardSwitch(page);
   });
 });
 
@@ -92,5 +113,11 @@ test.describe("phone 390 wide", () => {
 
     await expect(page.locator(EYE)).toHaveCount(1);
     await expect(page.locator(HEADER)).toHaveCount(0);
+  });
+
+  test("the keyboard switches the view and keeps the focus on the eye", async ({
+    page,
+  }) => {
+    await checkKeyboardSwitch(page);
   });
 });

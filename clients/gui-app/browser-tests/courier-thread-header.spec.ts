@@ -19,7 +19,7 @@ const ROW_PADDING_PX = 16;
 async function openHeader(
   page: Page,
   name: "long" | "short",
-  extra: string = "",
+  extra: string,
 ): Promise<void> {
   await page.goto(`${fixture("courier-thread-header")}?name=${name}${extra}`);
   await expect(page.locator(HEADER)).toBeVisible();
@@ -75,7 +75,7 @@ for (const width of [360, 390] as const) {
     test("a long bot name truncates and the eye stays on screen", async ({
       page,
     }) => {
-      await openHeader(page, "long");
+      await openHeader(page, "long", "");
       if (SHOTS_DIR !== undefined) {
         await page.screenshot({
           path: `${SHOTS_DIR}/fix3-${SIDE}-${String(width)}.png`,
@@ -112,11 +112,74 @@ for (const width of [360, 390] as const) {
   });
 }
 
+/** In a header 240px wide the pill is the round eye, pressed, with no words. */
+async function expectRoundPillInRow(page: Page): Promise<void> {
+  const pill = page.locator(HEADER).locator(EYE);
+  await expect(pill).toHaveAttribute("aria-label", "Leave detailed view");
+  await expect(pill).toHaveAttribute("aria-pressed", "true");
+  await expect(pill.getByText("Detailed view")).toBeHidden();
+  const header = await box(page.locator(HEADER));
+  const pillBox = await box(pill);
+  expect(pillBox.x + pillBox.width).toBeLessThanOrEqual(
+    header.x + header.width + 0.5,
+  );
+  expect(Math.abs(pillBox.width - 30)).toBeLessThanOrEqual(2);
+  expect((await box(titleOf(page))).width).toBeGreaterThan(0);
+  await expect(botButton(page)).toBeVisible();
+}
+
+for (const [label, viewport, touch] of [
+  ["desktop", { width: 1280, height: 800 }, false],
+  ["phone 390", { width: 390, height: 640 }, true],
+] as const) {
+  test.describe(`a 240px header on ${label}`, () => {
+    test.use({ viewport, isMobile: touch, hasTouch: touch });
+
+    test("the pill is the round eye, and the row keeps its title and bot", async ({
+      page,
+    }) => {
+      await openHeader(page, "long", "&detailed=1&width=240");
+      await expectRoundPillInRow(page);
+    });
+
+    test("the pill stays in the row at a root font size of 20px", async ({
+      page,
+    }) => {
+      await openHeader(page, "long", "&detailed=1&width=240");
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = "20px";
+      });
+      await nextFrames(page, 3);
+
+      const header = await box(page.locator(HEADER));
+      const pill = await box(page.locator(HEADER).locator(EYE));
+      expect(pill.x + pill.width).toBeLessThanOrEqual(
+        header.x + header.width + 0.5,
+      );
+    });
+  });
+}
+
+test.describe("phone 390 without a width", () => {
+  test.use({
+    viewport: { width: 390, height: 640 },
+    isMobile: true,
+    hasTouch: true,
+  });
+
+  test("the pill still shows its words", async ({ page }) => {
+    await openHeader(page, "long", "&detailed=1");
+    await expect(
+      page.locator(HEADER).locator(EYE).getByText("Detailed view"),
+    ).toBeVisible();
+  });
+});
+
 test.describe("desktop", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
   test("the eye sits at the row's right end", async ({ page }) => {
-    await openHeader(page, "short");
+    await openHeader(page, "short", "");
 
     await expectEyeInRow(page, 1280);
     const header = await box(page.locator(HEADER));
@@ -137,7 +200,7 @@ test.describe("desktop", () => {
   });
 
   test("the row is as tall with the eye as with the pill", async ({ page }) => {
-    await openHeader(page, "short");
+    await openHeader(page, "short", "");
     const withEye = (await box(page.locator(HEADER))).height;
     await openHeader(page, "short", "&detailed=1");
     const withPill = (await box(page.locator(HEADER))).height;

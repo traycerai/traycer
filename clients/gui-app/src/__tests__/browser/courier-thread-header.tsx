@@ -123,6 +123,10 @@ if (new URLSearchParams(window.location.search).get("detailed") === "1") {
   setCourierDetailedView("thread-header-thread", true);
 }
 
+/** `?width=240`: the header in a box that wide, as in a narrow split. */
+const WIDTH_PARAM = new URLSearchParams(window.location.search).get("width");
+const WIDTH = WIDTH_PARAM === null ? null : Number(WIDTH_PARAM);
+
 const REPLY = new URLSearchParams(window.location.search).get("reply") === "1";
 if (REPLY) {
   setCourierReply(
@@ -144,12 +148,15 @@ export function HeaderFixture(): ReactNode {
     >
       <EpicSessionContext value={SESSION}>
         <div className="flex h-safe-dvh w-full flex-col bg-background text-foreground">
-          <CourierThreadHeader
-            taskId={EPIC_ID}
-            chatId="thread-header-thread"
-            sessionHostId={HOST_ID}
-            hasMessages
-          />
+          <div style={WIDTH === null ? undefined : { width: `${WIDTH}px` }}>
+            <CourierThreadHeader
+              taskId={EPIC_ID}
+              chatId="thread-header-thread"
+              sessionHostId={HOST_ID}
+              owner={{ hostId: HOST_ID, userId: OWNER_ID }}
+              hasMessages
+            />
+          </div>
           {REPLY ? (
             <div className="p-4">
               <CourierReplyBar hostId={HOST_ID} chatId="thread-header-thread" />
