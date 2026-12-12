@@ -52,10 +52,16 @@ export interface NativeCaptureSource {
     ready: (supported: boolean) => void,
   ): void;
   enableTextField?(
-    report: (sample: BrowserFieldReaderSample) => void,
+    report: (
+      sample: BrowserFieldReaderSample,
+      observationGeneration: number,
+    ) => void,
     ready: (supported: boolean) => void,
   ): void;
-  setTextFieldObservation?(enabled: boolean): void;
+  setTextFieldObservation?(
+    enabled: boolean,
+    observationGeneration: number,
+  ): void;
   start(params: NativeCaptureParams, sink: NativeCaptureSourceSink): void;
   /** New parameters, and one fresh frame as soon as the guest can draw. */
   configure(params: NativeCaptureParams): void;

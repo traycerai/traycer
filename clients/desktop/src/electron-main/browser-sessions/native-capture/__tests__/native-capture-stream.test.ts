@@ -173,12 +173,16 @@ const start: NativeCaptureStart = {
 function setup(versionMinor: number) {
   const client = new RecordingClient(versionMinor);
   const events: string[] = [];
-  const fieldObservationModes: boolean[] = [];
+  const fieldObservationModes: Array<{
+    enabled: boolean;
+    observationGeneration: number;
+  }> = [];
   const handlers: NativeCaptureStreamHandlers = {
     onOpened: () => events.push("opened"),
     onTextFocusEnabled: () => events.push("text-focus-enabled"),
     onTextFieldEnabled: () => events.push("text-field-enabled"),
-    onTextFieldObservation: (enabled) => fieldObservationModes.push(enabled),
+    onTextFieldObservation: (enabled, observationGeneration) =>
+      fieldObservationModes.push({ enabled, observationGeneration }),
     onAck: (sequence) => events.push(`ack:${sequence}`),
     onConfigure: (value) => events.push(`configure:${value.quality}`),
     onEnded: (failed) => events.push(`ended:${failed}`),
@@ -299,16 +303,19 @@ describe("openNativeCaptureStream", () => {
       kind: "setTextFieldObservation",
       hasBinaryPayload: false,
       enabled: true,
+      observationGeneration: 9,
     });
     h.stream.sendTextFieldReady?.(true);
-    h.stream.sendTextField?.(fieldSample);
+    h.stream.sendTextField?.(fieldSample, 9);
 
     expect(h.events).toEqual([
       "text-focus-enabled",
       "text-field-enabled",
       "opened",
     ]);
-    expect(h.fieldObservationModes).toEqual([true]);
+    expect(h.fieldObservationModes).toEqual([
+      { enabled: true, observationGeneration: 9 },
+    ]);
     expect(
       h.client.session.sent.map(({ envelope }) => envelope),
     ).toContainEqual({
@@ -323,6 +330,7 @@ describe("openNativeCaptureStream", () => {
       kind: "textField",
       hasBinaryPayload: false,
       captureGeneration: 2,
+      observationGeneration: 9,
       ...fieldSample,
     });
   });
@@ -334,9 +342,10 @@ describe("openNativeCaptureStream", () => {
       kind: "setTextFieldObservation",
       hasBinaryPayload: false,
       enabled: true,
+      observationGeneration: 9,
     });
     h.stream.sendTextFieldReady?.(true);
-    h.stream.sendTextField?.(fieldSample);
+    h.stream.sendTextField?.(fieldSample, 9);
 
     expect(h.events).toEqual(["text-focus-enabled", "opened"]);
     expect(h.fieldObservationModes).toEqual([]);

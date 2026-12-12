@@ -18,13 +18,19 @@ import { isRecord } from "../guards";
 
 interface FieldSubscriber {
   enabled: boolean;
-  readonly sample: (sample: BrowserFieldReaderSample) => void;
+  readonly sample: (
+    sample: BrowserFieldReaderSample,
+    observationGeneration: number,
+  ) => void;
   readonly ready: (supported: boolean) => void;
   readonly failed: () => void;
   readySent: boolean;
   lastDocumentToken: string | null;
   lastSampleSeq: number;
   activation: number;
+  observationGeneration: number | null;
+  awaitingInitial: boolean;
+  held: BrowserFieldReaderSample | null;
 }
 
 interface ReaderStart {
@@ -34,7 +40,7 @@ interface ReaderStart {
 }
 
 export interface BrowserFieldSubscription {
-  setEnabled(enabled: boolean): void;
+  setEnabled(enabled: boolean, observationGeneration: number): void;
   release(): void;
 }
 
@@ -59,7 +65,10 @@ export class BrowserFieldObserver {
   constructor(private readonly session: BrowserDebugSession) {}
 
   subscribe(
-    sample: (sample: BrowserFieldReaderSample) => void,
+    sample: (
+      sample: BrowserFieldReaderSample,
+      observationGeneration: number,
+    ) => void,
     ready: (supported: boolean) => void,
     failed: () => void,
   ): BrowserFieldSubscription {
@@ -72,6 +81,9 @@ export class BrowserFieldObserver {
       lastDocumentToken: null,
       lastSampleSeq: -1,
       activation: 0,
+      observationGeneration: null,
+      awaitingInitial: false,
+      held: null,
     };
     this.subscribers.add(subscriber);
     if (this.lease === null) {
@@ -95,26 +107,41 @@ export class BrowserFieldObserver {
       this.schedule();
     }
     return {
-      setEnabled: (enabled) => {
+      setEnabled: (enabled, observationGeneration) => {
         if (!this.subscribers.has(subscriber)) return;
-        if (subscriber.enabled === enabled) {
+        if (
+          subscriber.enabled === enabled &&
+          (!enabled ||
+            subscriber.observationGeneration === observationGeneration)
+        ) {
           if (enabled) this.schedule();
           return;
         }
+        const hadEnabled = this.hasEnabledSubscriber();
         subscriber.enabled = enabled;
+        subscriber.observationGeneration = enabled
+          ? observationGeneration
+          : null;
         subscriber.activation += 1;
-        this.controlGeneration += 1;
-        this.signalInvalidated();
-        if (!enabled && !this.hasEnabledSubscriber()) this.stopCurrentReader();
-        this.schedule();
-      },
-      release: () => {
-        if (!this.subscribers.delete(subscriber)) return;
-        if (subscriber.enabled) {
+        subscriber.awaitingInitial = enabled;
+        subscriber.held = null;
+        const hasEnabled = this.hasEnabledSubscriber();
+        if (hadEnabled !== hasEnabled) {
           this.controlGeneration += 1;
           this.signalInvalidated();
         }
-        if (!this.hasEnabledSubscriber()) this.stopCurrentReader();
+        if (!hasEnabled) this.stopCurrentReader();
+        this.schedule();
+      },
+      release: () => {
+        const hadEnabled = this.hasEnabledSubscriber();
+        if (!this.subscribers.delete(subscriber)) return;
+        const hasEnabled = this.hasEnabledSubscriber();
+        if (hadEnabled !== hasEnabled) {
+          this.controlGeneration += 1;
+          this.signalInvalidated();
+        }
+        if (!hasEnabled) this.stopCurrentReader();
         if (this.subscribers.size === 0) {
           // A START can still be awaiting its reply. Its STOP is already sent;
           // do not let that reply hold final teardown indefinitely.
@@ -143,6 +170,12 @@ export class BrowserFieldObserver {
   }
 
   private reset(): void {
+    for (const subscriber of this.subscribers) {
+      if (subscriber.enabled) {
+        subscriber.awaitingInitial = true;
+        subscriber.held = null;
+      }
+    }
     this.context = null;
     this.contextAttachment = null;
     this.installed = false;
@@ -373,7 +406,7 @@ export class BrowserFieldObserver {
         this.subscribers.has(subscriber) &&
         subscriber.activation === activation
       )
-        this.deliver(subscriber, sample.data);
+        this.deliverRead(subscriber, sample.data);
     }
   }
 
@@ -470,6 +503,19 @@ export class BrowserFieldObserver {
         throw new Error("The field reader returned an invalid sample");
       return { outcome, sample: sample.data };
     };
+    if (operation.kind === "read") {
+      const snapshot = await result(
+        (await matches()) ? "applied" : "target-changed",
+      );
+      if (
+        snapshot.sample !== null &&
+        (snapshot.sample.documentToken !== identity.documentToken ||
+          snapshot.sample.targetToken !== identity.targetToken ||
+          snapshot.sample.mode !== "mirrored")
+      )
+        return { ...snapshot, outcome: "target-changed" };
+      return snapshot;
+    }
     if (cancelling) {
       if (!(await matches())) return result("target-changed");
       await this.session.sendCommand(
@@ -575,10 +621,55 @@ export class BrowserFieldObserver {
       );
       if (!parsed.success) return;
       for (const subscriber of this.subscribers)
-        this.deliver(subscriber, parsed.data);
+        this.deliverBinding(subscriber, parsed.data);
     } catch {
       // Invalid binding payloads do not become field observations.
     }
+  }
+
+  private deliverRead(
+    subscriber: FieldSubscriber,
+    sample: BrowserFieldReaderSample,
+  ): void {
+    const held = subscriber.held;
+    subscriber.held = null;
+    if (held !== null && held.documentToken !== sample.documentToken) {
+      // The order of samples from different documents is not comparable.
+      this.schedule();
+      return;
+    }
+    subscriber.awaitingInitial = false;
+    this.deliver(subscriber, sample);
+    if (held !== null && held.sampleSeq > sample.sampleSeq)
+      this.deliver(subscriber, held);
+  }
+
+  private deliverBinding(
+    subscriber: FieldSubscriber,
+    sample: BrowserFieldReaderSample,
+  ): void {
+    if (!subscriber.enabled) return;
+    if (
+      !subscriber.awaitingInitial &&
+      subscriber.lastDocumentToken !== null &&
+      subscriber.lastDocumentToken !== sample.documentToken
+    ) {
+      subscriber.awaitingInitial = true;
+      subscriber.held = sample;
+      this.schedule();
+      return;
+    }
+    if (subscriber.awaitingInitial) {
+      const held = subscriber.held;
+      if (
+        held === null ||
+        held.documentToken !== sample.documentToken ||
+        sample.sampleSeq > held.sampleSeq
+      )
+        subscriber.held = sample;
+      return;
+    }
+    this.deliver(subscriber, sample);
   }
 
   private deliver(
@@ -593,6 +684,7 @@ export class BrowserFieldObserver {
       return;
     subscriber.lastDocumentToken = sample.documentToken;
     subscriber.lastSampleSeq = sample.sampleSeq;
-    subscriber.sample(sample);
+    if (subscriber.observationGeneration !== null)
+      subscriber.sample(sample, subscriber.observationGeneration);
   }
 }

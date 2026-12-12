@@ -214,8 +214,8 @@ export class BrowserViewNativeCapture {
           () => source.fieldReaderFailed(),
         );
       },
-      setTextFieldObservation: (enabled) =>
-        fieldSubscription?.setEnabled(enabled),
+      setTextFieldObservation: (enabled, observationGeneration) =>
+        fieldSubscription?.setEnabled(enabled, observationGeneration),
       start: (params: NativeCaptureParams, sink: NativeCaptureSourceSink) => {
         if (started || stopped) return;
         started = true;

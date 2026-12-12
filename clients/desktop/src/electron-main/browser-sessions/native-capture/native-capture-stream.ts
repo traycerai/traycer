@@ -78,7 +78,10 @@ export function openNativeCaptureStream(
         version?.major === 1 &&
         version.minor >= NATIVE_CAPTURE_FIELD_MIRROR_MINOR
       )
-        handlers.onTextFieldObservation?.(frame.enabled);
+        handlers.onTextFieldObservation?.(
+          frame.enabled,
+          frame.observationGeneration,
+        );
       return;
     }
     if (frame.kind !== "configure") return;
@@ -163,7 +166,7 @@ export function openNativeCaptureStream(
         null,
       );
     },
-    sendTextField: (sample) => {
+    sendTextField: (sample, observationGeneration) => {
       const version = session.getNegotiatedSchemaVersion();
       if (
         ended ||
@@ -176,6 +179,7 @@ export function openNativeCaptureStream(
           kind: "textField",
           hasBinaryPayload: false,
           captureGeneration: start.captureGeneration,
+          observationGeneration,
           ...sample,
         },
         null,

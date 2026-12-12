@@ -48,7 +48,10 @@ export interface NativeCaptureStreamHandlers {
   readonly onOpened: () => void;
   readonly onTextFocusEnabled?: () => void;
   readonly onTextFieldEnabled?: () => void;
-  readonly onTextFieldObservation?: (enabled: boolean) => void;
+  readonly onTextFieldObservation?: (
+    enabled: boolean,
+    observationGeneration: number,
+  ) => void;
   readonly onAck: (sequence: number) => void;
   readonly onConfigure: (params: NativeCaptureParams) => void;
   /**
@@ -66,7 +69,10 @@ export interface NativeCaptureStream extends NativeCaptureOutput {
     observation: NativeCaptureFocusObservation | null,
   ) => void;
   readonly sendTextFieldReady?: (supported: boolean) => void;
-  readonly sendTextField?: (sample: BrowserFieldReaderSample) => void;
+  readonly sendTextField?: (
+    sample: BrowserFieldReaderSample,
+    observationGeneration: number,
+  ) => void;
 }
 
 export interface NativeCaptureCoordinatorDeps {
@@ -214,8 +220,9 @@ export class NativeCaptureCoordinator {
         }
         try {
           source.enableTextField(
-            (sample) => {
-              if (current()) active?.stream?.sendTextField?.(sample);
+            (sample, observationGeneration) => {
+              if (current())
+                active?.stream?.sendTextField?.(sample, observationGeneration);
             },
             (supported) => {
               if (current()) active?.stream?.sendTextFieldReady?.(supported);
@@ -225,8 +232,9 @@ export class NativeCaptureCoordinator {
           active?.stream?.sendTextFieldReady?.(false);
         }
       },
-      onTextFieldObservation: (enabled) => {
-        if (current()) source.setTextFieldObservation?.(enabled);
+      onTextFieldObservation: (enabled, observationGeneration) => {
+        if (current())
+          source.setTextFieldObservation?.(enabled, observationGeneration);
       },
       onOpened: () => {
         if (current()) producer.start();

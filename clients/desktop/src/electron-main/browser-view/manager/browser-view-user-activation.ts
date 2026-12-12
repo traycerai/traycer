@@ -126,6 +126,8 @@ export class BrowserViewUserActivation {
  */
 export function cdpCommandDrivesGuest(command: BrowserCdpCommand): boolean {
   switch (command.kind) {
+    case "cdpApplyTextEdit":
+      return command.operation.kind !== "read";
     case "cdpCaptureScreenshot":
     case "cdpGetFrameTree":
     case "cdpGetNavigationHistory":
