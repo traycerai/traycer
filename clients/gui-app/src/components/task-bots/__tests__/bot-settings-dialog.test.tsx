@@ -9,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -30,6 +31,10 @@ import {
   EpicSessionContext,
   EpicSessionHostClientContext,
 } from "@/lib/registries/epic-session-registry";
+import {
+  useAuthStore,
+  type AuthContextMetadata,
+} from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 
@@ -70,6 +75,7 @@ const BOT_ID = "bot-settings-bot";
 const OWNER_ID = "bot-settings-owner";
 
 const MANIFEST = {
+  "epic.getChatRunSettings": { major: 1, minor: 0, supportedMajors: [1] },
   "epic.setChatMemory": { major: 1, minor: 0, supportedMajors: [1] },
   "epic.getChatMemory": { major: 1, minor: 0, supportedMajors: [1] },
   "epic.setChatAppearance": { major: 1, minor: 0, supportedMajors: [1] },
@@ -83,7 +89,8 @@ interface Mounted {
   readonly renames: string[];
 }
 
-function mountDialog(): Mounted {
+function mountDialog(options: { readonly mascotWriteLands: boolean }): Mounted {
+  const { mascotWriteLands } = options;
   const hostId = mockLocalHostEntry.hostId;
   const requested: string[] = [];
   const renames: string[] = [];
@@ -107,8 +114,15 @@ function mountDialog(): Mounted {
         return new Promise<never>(() => undefined);
       },
       "epic.setChatMemory": record("epic.setChatMemory", { updated: true }),
+      // The dialog's own read of what the bot runs on, never answered so no
+      // model picker is drawn: it proves a read the dialog does make is seen
+      // by this host, so that no memory read is not just an unseen one.
+      "epic.getChatRunSettings": () => {
+        requested.push("epic.getChatRunSettings");
+        return new Promise<never>(() => undefined);
+      },
       "epic.setChatAppearance": record("epic.setChatAppearance", {
-        updated: true,
+        updated: mascotWriteLands,
       }),
       "epic.updateChatRunSettings": record("epic.updateChatRunSettings", {
         updated: true,
@@ -168,29 +182,42 @@ function mountDialog(): Mounted {
   return { requested, renames };
 }
 
-async function settle(): Promise<void> {
-  await act(async () => {
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 50);
-    });
-  });
-}
+let viewerBefore: AuthContextMetadata | null = null;
 
 beforeEach(() => {
   closeBotSettings();
+  // The old memory read needs a viewer: with none, it never ran, whether or not
+  // the dialog still asked for it. The bot's owner is the one looking.
+  viewerBefore = useAuthStore.getState().contextMetadata;
+  useAuthStore.setState({
+    contextMetadata: { userId: OWNER_ID, username: "Owner" },
+  });
+  vi.mocked(toast.error).mockClear();
+  vi.mocked(toast.warning).mockClear();
 });
 
 afterEach(() => {
   cleanup();
   closeBotSettings();
+  useAuthStore.setState({ contextMetadata: viewerBefore });
 });
 
-describe("a bot's settings dialog, on a host that supports the Memory methods", () => {
-  it("reads no memory and draws no Memory label, box or caption", async () => {
-    const mounted = mountDialog();
-    await screen.findByRole("dialog");
-    await settle();
+/** The dialog's own read of what the bot runs on: it is asked for once it opens. */
+async function opened(mounted: Mounted): Promise<void> {
+  await screen.findByRole("dialog");
+  await waitFor(() => {
+    expect(mounted.requested).toContain("epic.getChatRunSettings");
+  });
+}
 
+describe("a bot's settings dialog, on a host that supports the Memory methods", () => {
+  it("reads no memory, though it reads what the bot runs on, and draws no Memory label, box or caption", async () => {
+    const mounted = mountDialog({ mascotWriteLands: true });
+    await opened(mounted);
+
+    // The positive control above is a read the dialog does make: the host
+    // sees reads from this dialog, and no memory is among them.
+    expect(mounted.requested).toContain("epic.getChatRunSettings");
     expect(mounted.requested).not.toContain("epic.getChatMemory");
     expect(screen.queryByText(/memory/i)).toBeNull();
     expect(screen.queryByLabelText(/memory/i)).toBeNull();
@@ -202,9 +229,9 @@ describe("a bot's settings dialog, on a host that supports the Memory methods", 
   });
 
   it("holds Name, Mascot, Runs on and Slack, in that order, and no other field", async () => {
-    mountDialog();
-    const dialog = await screen.findByRole("dialog");
-    await settle();
+    const mounted = mountDialog({ mascotWriteLands: true });
+    await opened(mounted);
+    const dialog = screen.getByRole("dialog");
 
     // A field's heading is its label, or the caption above its controls.
     const headings = Array.from(
@@ -215,7 +242,7 @@ describe("a bot's settings dialog, on a host that supports the Memory methods", 
   });
 
   it("enables Save at once, with no read to wait on", async () => {
-    mountDialog();
+    mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
 
     const save = screen.getByRole("button", { name: "Save" });
@@ -223,11 +250,7 @@ describe("a bot's settings dialog, on a host that supports the Memory methods", 
     expect(save.hasAttribute("disabled")).toBe(false);
   });
 
-  it("saves an edited name and mascot, and never a memory", async () => {
-    const mounted = mountDialog();
-    await screen.findByRole("dialog");
-    await settle();
-
+  function editNameAndMascot(): void {
     fireEvent.change(screen.getByLabelText("Name"), {
       target: { value: "Release captain" },
     });
@@ -237,20 +260,45 @@ describe("a bot's settings dialog, on a host that supports the Memory methods", 
       .find((button) => button.getAttribute("aria-pressed") === "false");
     if (swatch === undefined) throw new Error("no other mascot colour");
     fireEvent.click(swatch);
-    await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
-      ).toBe(false);
-    });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  }
 
+  it("saves an edited name and mascot: the dialog closes once both land, with no memory request and no error toast", async () => {
+    const mounted = mountDialog({ mascotWriteLands: true });
+    await opened(mounted);
+
+    editNameAndMascot();
+
+    // The dialog closes only when every write has landed.
     await waitFor(() => {
-      expect(mounted.requested).toContain("epic.renameChat");
+      expect(screen.queryByRole("dialog")).toBeNull();
     });
     expect(mounted.renames).toEqual(["Release captain"]);
-    expect(mounted.requested).toContain("epic.setChatAppearance");
+    const writes = mounted.requested.filter(
+      (method) => method !== "epic.getChatRunSettings",
+    );
+    expect([...writes].sort()).toEqual([
+      "epic.renameChat",
+      "epic.setChatAppearance",
+    ]);
     expect(mounted.requested).not.toContain("epic.setChatMemory");
     expect(mounted.requested).not.toContain("epic.getChatMemory");
+    expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
+    expect(vi.mocked(toast.warning)).not.toHaveBeenCalled();
+  });
+
+  it("stays open and says the mascot was not saved when the host does not apply it", async () => {
+    const mounted = mountDialog({ mascotWriteLands: false });
+    await opened(mounted);
+
+    editNameAndMascot();
+
+    expect(
+      await screen.findByText("Couldn't save Mascot. Save again to retry."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    expect(mounted.requested).toContain("epic.setChatAppearance");
+    expect(mounted.requested).not.toContain("epic.setChatMemory");
   });
 });
 
