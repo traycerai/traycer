@@ -20,7 +20,6 @@ import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { TranscriptOpening } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { useChatGreeting } from "@/stores/task-bots/chat-greeting-store";
-import { BotMascot } from "./bot-mascot";
 import { DrawnGreetingAtContext } from "./drawn-greeting-context";
 import { FactoryBadge } from "./factory-badge";
 import {
