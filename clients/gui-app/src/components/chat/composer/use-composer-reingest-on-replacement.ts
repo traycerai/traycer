@@ -44,18 +44,24 @@ import {
 export function useComposerReingestOnReplacement(args: {
   readonly address: ChatDraftAddress;
   readonly editorReadyTick: number;
+  readonly enabled?: boolean;
   readonly reingestPendingImages: () => void;
 }): void {
-  const { address, editorReadyTick, reingestPendingImages } = args;
+  const {
+    address,
+    editorReadyTick,
+    reingestPendingImages,
+    enabled = true,
+  } = args;
   const draftResetEpoch = useComposerDraftStore(
     (state) => selectComposerDraft(state.drafts, address)?.resetEpoch ?? 0,
   );
   const reingestedKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (editorReadyTick === 0) return;
+    if (!enabled || editorReadyTick === 0) return;
     const key = `${String(editorReadyTick)}:${String(draftResetEpoch)}`;
     if (reingestedKeyRef.current === key) return;
     reingestedKeyRef.current = key;
     reingestPendingImages();
-  }, [draftResetEpoch, editorReadyTick, reingestPendingImages]);
+  }, [draftResetEpoch, editorReadyTick, enabled, reingestPendingImages]);
 }

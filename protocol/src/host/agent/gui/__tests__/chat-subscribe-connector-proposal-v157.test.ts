@@ -5,11 +5,16 @@ import { runtimeEventSchema } from "@traycer/protocol/host/agent/gui/agent-runti
 import {
   chatSubscribeV155,
   chatSubscribeV156,
+  chatSubscribeV157,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
+  CHAT_SUBSCRIBE_RETIREMENT_HOLD_MINOR,
   projectChatServerFrameForVersion,
   type ProjectedChatSubscribeServerFrame,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
+import { selectStreamSubscribeVersion } from "@traycer/protocol/host-transport/remote/stream-codec";
 import type { ChatEvent } from "@traycer/protocol/persistence/epic/chat-events";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import type { ToolCallPersonReaction } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -253,16 +258,26 @@ function blocksAndEvents(frame: unknown): {
   };
 }
 
-describe("chat.subscribe@1.56 connector proposal compatibility", () => {
-  it("registers the 1.56 contract above frozen 1.55", () => {
-    const line = hostStreamRpcRegistry["chat.subscribe"][1];
-    expect(line.latestMinor).toBe(56);
-    expect(line.versions[56].contract).toBe(chatSubscribeV156);
+describe("chat.subscribe@1.57 connector proposal compatibility", () => {
+  const line = hostStreamRpcRegistry["chat.subscribe"][1];
+  const hostVersion = { major: 1, minor: line.latestMinor } as const;
+
+  it("keeps retirement hold, external messages, and proposals on distinct consecutive lines", () => {
+    expect([
+      CHAT_SUBSCRIBE_RETIREMENT_HOLD_MINOR,
+      CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
+      CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+    ]).toEqual([55, 56, 57]);
+    expect(line.latestMinor).toBe(57);
     expect(line.versions[55].contract).toBe(chatSubscribeV155);
+    expect(line.versions[56].contract).toBe(chatSubscribeV156);
+    expect(line.versions[57].contract).toBe(chatSubscribeV157);
+    expect(chatSubscribeV155.schemaVersion).toEqual({ major: 1, minor: 55 });
     expect(chatSubscribeV156.schemaVersion).toEqual({ major: 1, minor: 56 });
+    expect(chatSubscribeV157.schemaVersion).toEqual({ major: 1, minor: 57 });
   });
 
-  it("parses the live completion and transcript copies on 1.56", () => {
+  it("parses live completion and transcript copies on 1.57", () => {
     const frames = [
       liveProposalFrame(),
       transcriptFrame("snapshot"),
@@ -270,7 +285,11 @@ describe("chat.subscribe@1.56 connector proposal compatibility", () => {
     ];
 
     for (const frame of frames) {
-      const parsed = chatSubscribeV156.serverFrameSchema.parse(frame);
+      const projected = projectChatServerFrameForVersion(
+        frame,
+        chatSubscribeV157.schemaVersion,
+      );
+      const parsed = chatSubscribeV157.serverFrameSchema.parse(projected);
       if (frame.kind === "blockDelta") {
         expect(
           asRecord(asRecord(parsed, "live frame").event, "event")
@@ -286,31 +305,80 @@ describe("chat.subscribe@1.56 connector proposal compatibility", () => {
   });
 
   it.each([
-    ["live completion", liveProposalFrame()],
-    ["snapshot tail", transcriptFrame("snapshot")],
-    ["range row", transcriptFrame("range")],
-  ] as const)(
-    "strips only the proposal for 1.55 from a %s",
-    (_label, frame) => {
-      const projected = projectChatServerFrameForVersion(frame, {
-        major: 1,
-        minor: 55,
-      });
-      const parsed = chatSubscribeV155.serverFrameSchema.parse(projected);
+    {
+      label: "1.55 retirement-hold peer",
+      version: chatSubscribeV155.schemaVersion,
+      contract: chatSubscribeV155,
+      hasExternalReply: false,
+      hasProposal: false,
+    },
+    {
+      label: "1.56 external-message peer",
+      version: chatSubscribeV156.schemaVersion,
+      contract: chatSubscribeV156,
+      hasExternalReply: true,
+      hasProposal: false,
+    },
+    {
+      label: "1.57 proposal peer",
+      version: chatSubscribeV157.schemaVersion,
+      contract: chatSubscribeV157,
+      hasExternalReply: true,
+      hasProposal: true,
+    },
+  ] as const)("negotiates and projects for $label", (peer) => {
+    const negotiated = selectStreamSubscribeVersion(hostVersion, peer.version);
+    expect(negotiated).toEqual(peer.version);
 
+    for (const frame of [
+      liveProposalFrame(),
+      transcriptFrame("snapshot"),
+      transcriptFrame("range"),
+    ]) {
+      const projected = projectChatServerFrameForVersion(frame, negotiated);
       if (frame.kind === "blockDelta") {
-        const event = asRecord(
-          asRecord(parsed, "legacy live frame").event,
-          "event",
+        const rawEvent = asRecord(
+          asRecord(projected, "projected frame").event,
+          "projected event",
         );
-        expect(Object.hasOwn(event, "connectorProposal")).toBe(false);
-        expect(event.toolName).toBe("traycer_propose_connector");
-        return;
+        expect(Object.hasOwn(rawEvent, "connectorProposal")).toBe(
+          peer.hasProposal,
+        );
+        const parsed = peer.contract.serverFrameSchema.parse(projected);
+        const parsedEvent = asRecord(
+          asRecord(parsed, "parsed frame").event,
+          "parsed event",
+        );
+        expect(Object.hasOwn(parsedEvent, "connectorProposal")).toBe(
+          peer.hasProposal,
+        );
+        expect(parsedEvent.toolName).toBe("traycer_propose_connector");
+        continue;
       }
 
+      const rawBlocks = blocksAndEvents(projected).blocks.map((block) =>
+        asRecord(block, "projected block"),
+      );
+      const rawProposal = rawBlocks.find(
+        (block) => block.blockId === "proposal-call-1",
+      );
+      const rawExternalReply = rawBlocks.find(
+        (block) => block.blockId === "external-reply-call-1",
+      );
+      if (rawProposal === undefined || rawExternalReply === undefined) {
+        throw new Error("expected proposal and external-reply blocks");
+      }
+      expect(Object.hasOwn(rawProposal, "connectorProposal")).toBe(
+        peer.hasProposal,
+      );
+      expect(Object.hasOwn(rawExternalReply, "externalReply")).toBe(
+        peer.hasExternalReply,
+      );
+
+      const parsed = peer.contract.serverFrameSchema.parse(projected);
       const { blocks, events } = blocksAndEvents(parsed);
       const parsedBlocks = blocks.map((block) =>
-        asRecord(block, "legacy block"),
+        asRecord(block, "parsed block"),
       );
       const proposalBlock = parsedBlocks.find(
         (block) => block.blockId === "proposal-call-1",
@@ -332,13 +400,17 @@ describe("chat.subscribe@1.56 connector proposal compatibility", () => {
       ) {
         throw new Error("expected every transcript tool call");
       }
-      expect(Object.hasOwn(proposalBlock, "connectorProposal")).toBe(false);
+      expect(Object.hasOwn(proposalBlock, "connectorProposal")).toBe(
+        peer.hasProposal,
+      );
+      expect(Object.hasOwn(externalReplyBlock, "externalReply")).toBe(
+        peer.hasExternalReply,
+      );
       expect(reactionBlock.personReaction).toEqual(REACTION);
       expect(requestBlock.request).toEqual(REQUEST);
-      expect(externalReplyBlock.externalReply).toEqual(EXTERNAL_REPLY);
       expect(events).toEqual([REQUEST_OPENED]);
-    },
-  );
+    }
+  });
 
   it("updates a completed tool call's stamp and retains it when a later event omits it", () => {
     const completed = runtimeEventSchema.parse({

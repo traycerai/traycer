@@ -1,3 +1,11 @@
+import {
+  CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
+  CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+} from "./chat-subscribe-connector-minors";
+export {
+  CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
+  CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+} from "./chat-subscribe-connector-minors";
 /**
  * Version-aware projections for the `chat.subscribe` stream that both ends
  * need and neither owns alone.
@@ -1092,10 +1100,8 @@ function projectPreSlackMessageFrame(
 }
 
 /**
- * External messages first ride chat.subscribe 1.55. This minor is unreleased:
- * if main takes 1.55 first, renumber this line above it and move this threshold.
+ * External messages and reply stamps first ride chat.subscribe 1.56.
  */
-export const CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR = 55;
 
 function projectExternalPayload(value: unknown): unknown {
   if (!isRecord(value) || value.kind !== "external") return value;
@@ -1892,7 +1898,6 @@ export function chatSubscribeSupportsPersonReaction(
     negotiated.minor >= CHAT_SUBSCRIBE_PERSON_REACTION_MINOR
   );
 }
-
 export function chatSubscribeSupportsPersonWrite(
   negotiated: SchemaVersion | null,
 ): boolean {
@@ -1910,6 +1915,18 @@ export function chatSubscribeSupportsPersonWrite(
  * events below it.
  */
 export const CHAT_SUBSCRIBE_REQUEST_MINOR = 54;
+
+export const CHAT_SUBSCRIBE_RETIREMENT_HOLD_MINOR = 55;
+
+export function chatSubscribeSupportsRetirementHold(
+  negotiated: SchemaVersion | null,
+): boolean {
+  return (
+    negotiated !== null &&
+    negotiated.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_RETIREMENT_HOLD_MINOR
+  );
+}
 
 export const CHAT_SUBSCRIBE_ULTRACODE_MINOR = 41;
 
@@ -2290,7 +2307,11 @@ function projectConnectorProposalFrame(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
 ): ProjectedChatSubscribeServerFrame {
-  if (negotiated?.major === 1 && negotiated.minor >= 56) return frame;
+  if (
+    negotiated?.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR
+  )
+    return frame;
   if (
     frame.kind === "blockDelta" &&
     isRecord(frame.event) &&

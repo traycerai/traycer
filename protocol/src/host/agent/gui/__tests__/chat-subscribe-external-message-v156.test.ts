@@ -11,14 +11,19 @@ import {
   chatSubscribeV153,
   chatSubscribeV154,
   chatSubscribeV155,
+  chatSubscribeV156,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   projectChatServerFrameForVersion,
   type ProjectedChatSubscribeServerFrame,
 } from "../chat-frame-compat";
 
-const EXTERNAL_AWARE: SchemaVersion = { major: 1, minor: 55 };
-const PRE_EXTERNAL_REPLY: SchemaVersion = { major: 1, minor: 54 };
+const EXTERNAL_AWARE: SchemaVersion = {
+  major: 1,
+  minor: CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
+};
+const PRE_EXTERNAL_REPLY: SchemaVersion = chatSubscribeV155.schemaVersion;
 const DOWNGRADED_VERSIONS = [
   {
     label: "1.42",
@@ -44,6 +49,11 @@ const DOWNGRADED_VERSIONS = [
     label: "1.54",
     negotiated: { major: 1, minor: 54 } as const,
     contract: chatSubscribeV154,
+  },
+  {
+    label: "1.55",
+    negotiated: chatSubscribeV155.schemaVersion,
+    contract: chatSubscribeV155,
   },
 ] as const;
 
@@ -520,15 +530,16 @@ describe("chat.subscribe external user message compatibility", () => {
         REQUEST_OPENED_EVENT,
       ]),
     ],
-  ])("preserves a request event in a 1.54 %s projection", (_label, frame) => {
-    expect(chatSubscribeV155.serverFrameSchema.safeParse(frame).success).toBe(
+  ])("preserves a request event in a 1.55 %s projection", (_label, frame) => {
+    expect(chatSubscribeV156.serverFrameSchema.safeParse(frame).success).toBe(
       true,
     );
     const projected = projectChatServerFrameForVersion(
       frame,
       PRE_EXTERNAL_REPLY,
     );
-    const parsed = chatSubscribeV154.serverFrameSchema.parse(projected);
+    expect(messageOfFrame(projected)).toEqual(degraded("Priya"));
+    const parsed = chatSubscribeV155.serverFrameSchema.parse(projected);
 
     expect(messageOfFrame(parsed)).toEqual(degraded("Priya"));
     expect(transcriptEventsOfFrame(parsed)).toEqual([REQUEST_OPENED_EVENT]);
@@ -549,7 +560,7 @@ describe("chat.subscribe external user message compatibility", () => {
           ? queueMessageOfFrame(projected)
           : messageOfFrame(projected);
       expect(message).toEqual(externalPayload("Priya", true, true));
-      expect(chatSubscribeV155.serverFrameSchema.safeParse(frame).success).toBe(
+      expect(chatSubscribeV156.serverFrameSchema.safeParse(frame).success).toBe(
         true,
       );
     }
@@ -564,7 +575,7 @@ describe("chat.subscribe external user message compatibility", () => {
     ];
 
     for (const frame of frames) {
-      expect(chatSubscribeV155.serverFrameSchema.safeParse(frame).success).toBe(
+      expect(chatSubscribeV156.serverFrameSchema.safeParse(frame).success).toBe(
         true,
       );
       const projected = projectChatServerFrameForVersion(frame, EXTERNAL_AWARE);
@@ -576,7 +587,7 @@ describe("chat.subscribe external user message compatibility", () => {
     }
   });
 
-  it("projects unavailable attachment nodes as plain name-unavailable text for 1.54", () => {
+  it("projects unavailable attachment nodes as plain name-unavailable text for 1.55", () => {
     const current = externalPayloadWithUnavailableAttachment();
     const projected = projectChatServerFrameForVersion(
       messageAcceptedFrame(current),
@@ -593,7 +604,7 @@ describe("chat.subscribe external user message compatibility", () => {
     expect(legacy.kind).toBe("user");
   });
 
-  it("keeps adjacent unavailable attachments separately readable for 1.54", () => {
+  it("keeps adjacent unavailable attachments separately readable for 1.55", () => {
     const current = {
       ...externalPayload("Priya", false, true),
       content: {
@@ -666,9 +677,9 @@ describe("chat.subscribe external user message compatibility", () => {
     ).toBe(false);
   });
 
-  it("makes the released 1.54 schema reject the new payload before projection", () => {
+  it("makes the released 1.55 schema reject the new payload before projection", () => {
     expect(
-      chatSubscribeV154.serverFrameSchema.safeParse(
+      chatSubscribeV155.serverFrameSchema.safeParse(
         messageAcceptedFrame(externalPayload("Priya", false, true)),
       ).success,
     ).toBe(false);
@@ -769,7 +780,7 @@ describe("chat.subscribe external user message compatibility", () => {
             rangeFrame(payload),
           ]) {
             expect(
-              chatSubscribeV155.serverFrameSchema.safeParse(frame).success,
+              chatSubscribeV156.serverFrameSchema.safeParse(frame).success,
             ).toBe(true);
           }
         }
@@ -808,20 +819,21 @@ describe("chat.subscribe external user message compatibility", () => {
   );
 });
 
-describe("chat.subscribe@1.55 external reply status", () => {
+describe("chat.subscribe@1.56 external reply status", () => {
   it.each([
     ["snapshot tail", externalReplySnapshotFrame],
     ["transcript range", externalReplyRangeFrame],
   ])("retains the saved send status in a reconnect's %s", (_label, frameOf) => {
     const frame = frameOf(EXTERNAL_REPLY);
-    const current = chatSubscribeV155.serverFrameSchema.parse(frame);
+    const current = chatSubscribeV156.serverFrameSchema.parse(frame);
     expect(externalReplyFromTranscript(current)).toEqual(EXTERNAL_REPLY);
 
     const legacyFrame = projectChatServerFrameForVersion(
       frame,
       PRE_EXTERNAL_REPLY,
     );
-    const legacy = chatSubscribeV154.serverFrameSchema.parse(legacyFrame);
+    expect(externalReplyFromTranscript(legacyFrame)).toBeUndefined();
+    const legacy = chatSubscribeV155.serverFrameSchema.parse(legacyFrame);
     expect(externalReplyFromTranscript(legacy)).toBeUndefined();
     const legacyRecord = asRecord(legacy, "legacy frame");
     const transcript =
@@ -835,9 +847,9 @@ describe("chat.subscribe@1.55 external reply status", () => {
     expect(asRecord(row, "assistant row").messageId).toBe("assistant-reply-1");
   });
 
-  it("retains a text-block status for current peers and strips only the stamp for @1.54", () => {
+  it("retains a text-block status for current peers and strips only the stamp for @1.55", () => {
     const frame = externalReplyTextRangeFrame(EXTERNAL_REPLY);
-    const current = chatSubscribeV155.serverFrameSchema.parse(frame);
+    const current = chatSubscribeV156.serverFrameSchema.parse(frame);
     const currentRange = asRecord(current, "current frame").range;
     const [currentRow] = asArray(
       asRecord(currentRange, "current range").messages,
@@ -851,9 +863,23 @@ describe("chat.subscribe@1.55 external reply status", () => {
       EXTERNAL_REPLY,
     );
 
-    const legacy = chatSubscribeV154.serverFrameSchema.parse(
-      projectChatServerFrameForVersion(frame, PRE_EXTERNAL_REPLY),
+    const legacyFrame = projectChatServerFrameForVersion(
+      frame,
+      PRE_EXTERNAL_REPLY,
     );
+    const [rawLegacyRow] = asArray(
+      asRecord(asRecord(legacyFrame, "legacy frame").range, "legacy range")
+        .messages,
+      "legacy messages",
+    );
+    const [rawLegacyBlock] = asArray(
+      asRecord(rawLegacyRow, "legacy row").blocks,
+      "legacy blocks",
+    );
+    expect(asRecord(rawLegacyBlock, "legacy text block")).not.toHaveProperty(
+      "externalReply",
+    );
+    const legacy = chatSubscribeV155.serverFrameSchema.parse(legacyFrame);
     const legacyRange = asRecord(legacy, "legacy frame").range;
     const [legacyRow] = asArray(
       asRecord(legacyRange, "legacy range").messages,
@@ -873,7 +899,7 @@ describe("chat.subscribe@1.55 external reply status", () => {
   });
 
   it("keeps the stamp on tool_call.completed for live delivery and in the accumulated block", () => {
-    const currentFrame = chatSubscribeV155.serverFrameSchema.parse(
+    const currentFrame = chatSubscribeV156.serverFrameSchema.parse(
       externalReplyCompletedFrame(EXTERNAL_REPLY),
     );
     expect(
@@ -885,7 +911,10 @@ describe("chat.subscribe@1.55 external reply status", () => {
       externalReplyCompletedFrame(EXTERNAL_REPLY),
       PRE_EXTERNAL_REPLY,
     );
-    const legacy = chatSubscribeV154.serverFrameSchema.parse(legacyFrame);
+    expect(
+      asRecord(asRecord(legacyFrame, "legacy frame").event, "event"),
+    ).not.toHaveProperty("externalReply");
+    const legacy = chatSubscribeV155.serverFrameSchema.parse(legacyFrame);
     expect(
       asRecord(asRecord(legacy, "legacy frame").event, "event").externalReply,
     ).toBeUndefined();
