@@ -134,6 +134,37 @@ async function advance(ms: number): Promise<void> {
 }
 
 describe("sandbox resource refresh", () => {
+  it.each([
+    ["America/Los_Angeles", "2026-12-12T12:00:00Z", "2026-12-06T08:00:00Z"],
+    ["Australia/Sydney", "2025-04-12T12:00:00Z", "2025-04-05T13:00:00Z"],
+    ["Asia/Beirut", "2025-04-05T12:00:00Z", "2025-03-29T22:00:00Z"],
+  ])("starts the calendar window in %s", async (zone, now, start) => {
+    vi.setSystemTime(new Date(now));
+    const handler = vi
+      .fn<
+        (
+          request: HostSandboxResourcesRequest,
+        ) => Promise<HostSandboxResourcesResponse>
+      >()
+      .mockResolvedValue(answer);
+    const { requester, wrapper, settle } = fixture(handler);
+    renderHook(
+      () =>
+        useSandboxResourcesQuery({
+          client: requester,
+          scope: { kind: "owner", owner: { kind: "mine" } },
+          window: { kind: "calendar", days: 7 },
+          timezone: zone,
+          enabled: true,
+        }),
+      { wrapper },
+    );
+    await settle(1);
+    expect(handler.mock.calls[0][0]).toMatchObject({
+      timezone: zone,
+      fromAtMs: Date.parse(start),
+    });
+  });
   it("counts failures and waits five minutes despite visibility and focus changes", async () => {
     const handler = vi
       .fn<
