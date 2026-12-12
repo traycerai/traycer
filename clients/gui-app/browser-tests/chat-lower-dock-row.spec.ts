@@ -724,6 +724,43 @@ test.describe("at a phone's width, 390 by 844", () => {
   });
 });
 
+test.describe("at a phone's width, with a dock list open", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  for (const section of ["filesChanged", "background"] as const) {
+    test(`the status keeps room for its first word and every chip stays in view with ${section} open`, async ({
+      page,
+    }) => {
+      await open(page, {
+        working: "waiting",
+        chips: "many",
+        agents: 13,
+      });
+      await page.locator(`[data-testid="chat-dock-chip-${section}"]`).click();
+      await nextFrames(page, 6);
+
+      const room = await workingLine(page)
+        .locator(".truncate")
+        .evaluate((text) => text.clientWidth);
+      expect(
+        room,
+        "the status text is wide enough to read its first word",
+      ).toBeGreaterThanOrEqual(40);
+      const chips = await chipBoxes(page);
+      expect(chips.length).toBeGreaterThan(2);
+      for (const chip of chips) {
+        expect(chip.width).toBeGreaterThan(0);
+        expect(chip.x).toBeGreaterThanOrEqual(0);
+        expect(right(chip)).toBeLessThanOrEqual(390);
+      }
+      expect(
+        (await boxOf(workingLine(page))).width,
+        "the status box itself",
+      ).toBeGreaterThanOrEqual(room);
+    });
+  }
+});
+
 test.describe("outside the bots view, in Detailed view", () => {
   test("the chips keep their own row at the left, on the dock's own band, which the pointer does not pass through", async ({
     page,
