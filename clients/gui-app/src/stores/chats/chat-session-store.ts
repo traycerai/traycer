@@ -15090,6 +15090,25 @@ export function unconfirmedSendActionIdsOf(
 }
 
 /**
+ * The message ids of this device's sends the host has acknowledged: the host
+ * has each one, in its queue or on its way into a turn, so its optimistic row
+ * is no longer on its way.
+ */
+export function acceptedSendMessageIds(
+  acceptedActions: ChatSessionState["acceptedActions"],
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const action of Object.values(acceptedActions)) {
+    if (action.action === "send" && action.messageId !== null) {
+      ids.add(action.messageId);
+    }
+  }
+  return ids.size === 0 ? EMPTY_ACCEPTED_SEND_MESSAGE_IDS : ids;
+}
+
+const EMPTY_ACCEPTED_SEND_MESSAGE_IDS: ReadonlySet<string> = new Set();
+
+/**
  * Settle the cancel restorations whose acks died with an old connection.
  *
  * Scoped to SWEPT ids only. An entry whose cancel is still pending on the

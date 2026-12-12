@@ -8,14 +8,15 @@ import type { ChatMessageUserActions } from "./chat-message";
 
 /**
  * Where a user row is on its way to the model, until the model has it:
- * - `sending`: a local copy the host does not have yet.
+ * - `sending`: this device's copy of a send the host has not acknowledged.
  * - `waiting`: the host has it and the bot has not taken it - a message in
- *   the host's queue, or an opening the host has accepted and not prepared.
+ *   the host's queue, a send it has acknowledged, or an opening it has
+ *   accepted and not prepared.
  * - `setting-up`: the host is preparing the opening's turn.
  *
- * Only forward: once the host has a row it never reads `sending` again,
- * because the local copy is not drawn while the host's queue or transcript
- * has its id.
+ * Only forward: once the host has a row it never reads `sending` again. The
+ * local copy is not drawn while the host's queue or transcript has its id,
+ * and reads `waiting` from the host's acknowledgement.
  */
 export type UserRowStatus = "sending" | "waiting" | "setting-up";
 

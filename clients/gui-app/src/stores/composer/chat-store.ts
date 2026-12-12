@@ -819,9 +819,10 @@ export interface FoldedBackgroundEvent {
 }
 
 /**
- * The `statusLabel` of a person's message the host holds in its queue for a
- * turn to take: sent while a turn ran, waiting for a safe point in it or for
- * the next turn. A local copy the host does not have yet says "Sending".
+ * The `statusLabel` of a person's message the host has and no turn has taken
+ * yet: in the host's queue, waiting for a safe point in a running turn or for
+ * the next one, or a send of this device's the host has acknowledged. A copy
+ * the host has not acknowledged yet says "Sending".
  */
 export const WAITING_STATUS_LABEL = "Sent";
 

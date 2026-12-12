@@ -113,6 +113,7 @@ import type {
   ToolSegment,
 } from "@/stores/composer/chat-store";
 import { WAITING_STATUS_LABEL } from "@/stores/composer/chat-store";
+import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 import type { AgentSenderDisplay } from "@/lib/chat/sender-display";
 import { manualRungAnchorSegmentId } from "@/stores/chats/manual-rung-anchor";
 import { routingSettledNoticeSegmentId } from "@/stores/chats/routing-settled-notice";
@@ -224,6 +225,12 @@ export interface RenderedMessagesInput {
    * transcript does not draw it. Absent means this caller has no queue.
    */
   readonly queuedPromptMessageIds?: ReadonlySet<string>;
+  /**
+   * Ids of this device's sends the host has acknowledged. Their optimistic
+   * rows are no longer on their way: they read as waiting for the bot until
+   * the host's queue or transcript has the message. Absent: none.
+   */
+  readonly hostAcceptedSendIds?: ReadonlySet<string>;
   /**
    * In a bot's or a thread's chat, the person's messages sent while a turn
    * ran and not delivered yet (`splitWaitingPersonSends`): each is drawn as a
@@ -671,6 +678,7 @@ const NO_DEDUPLICATED_IMAGE_TARGETS: ReadonlyMap<
 > = new Map();
 const NO_STEERED_IDS: ReadonlySet<string> = new Set();
 const NO_QUEUED_PROMPT_IDS: ReadonlySet<string> = new Set();
+const NO_ACCEPTED_SEND_IDS: ReadonlySet<string> = new Set();
 const NO_WAITING_SENDS: ReadonlyArray<OpenChatQueuedPromptItem> = [];
 const NO_PENDING_APPROVALS: ReadonlyArray<ChatApprovalState> = [];
 const NO_PENDING_FILE_EDIT_APPROVALS: ReadonlyArray<ChatFileEditApprovalState> =
@@ -1280,6 +1288,7 @@ export function useRenderedMessages(
   const queuedPromptMessageIds =
     input.queuedPromptMessageIds ?? NO_QUEUED_PROMPT_IDS;
   const waitingPersonSends = input.waitingPersonSends ?? NO_WAITING_SENDS;
+  const hostAcceptedSendIds = input.hostAcceptedSendIds ?? NO_ACCEPTED_SEND_IDS;
   const withdrawnMessageId = input.withdrawnMessageId;
   const turnPauseAccounting = useMemo(
     () =>
@@ -1561,16 +1570,20 @@ export function useRenderedMessages(
   const pending = useMemo(
     () =>
       input.pendingUserMessages.map((message) =>
-        renderPendingUserMessage(message, displayContext),
+        renderPendingUserMessage(
+          message,
+          hostAcceptedSendIds.has(message.messageId),
+          displayContext,
+        ),
       ),
-    [input.pendingUserMessages, displayContext],
+    [input.pendingUserMessages, hostAcceptedSendIds, displayContext],
   );
   const waiting = useMemo(
     () =>
       waitingPersonSends.flatMap((item) =>
-        renderWaitingPersonSend(item, displayContext),
+        renderWaitingPersonSend(item, hostAcceptedSendIds, displayContext),
       ),
-    [waitingPersonSends, displayContext],
+    [waitingPersonSends, hostAcceptedSendIds, displayContext],
   );
 
   const live = useMemo(
@@ -4212,21 +4225,34 @@ function senderUserIdField(
   return userId === null ? {} : { senderUserId: userId };
 }
 
+/**
+ * This device's copy of a send: "Sending" until the host acknowledges it,
+ * then waiting for the bot like the host's own queued copy, so the row never
+ * goes back to "Sending" in the frame between the host's queue letting the
+ * message go and its transcript storing it.
+ */
 function renderPendingUserMessage(
   message: PendingUserMessage,
+  hostAccepted: boolean,
   ctx: RenderedMessagesDisplayContext,
 ): ChatMessageModel {
-  return renderUnstoredUserRow(message, "Sending", ctx);
+  return renderUnstoredUserRow(
+    message,
+    hostAccepted ? WAITING_STATUS_LABEL : "Sending",
+    ctx,
+  );
 }
 
 /**
  * A person's message sent while a turn ran and not delivered yet, drawn as
- * the sent message it is: the host has it, so its label says it waits for the
- * bot, not that it is on its way. None for a payload that is not a typed
+ * the sent message it is. Once the host has it - its own queue item, or this
+ * device's queue echo of a send it has acknowledged - its label says it waits
+ * for the bot; until then, "Sending". None for a payload that is not a typed
  * message.
  */
 function renderWaitingPersonSend(
   item: OpenChatQueuedPromptItem,
+  hostAcceptedSendIds: ReadonlySet<string>,
   ctx: RenderedMessagesDisplayContext,
 ): ChatMessageModel[] {
   const message = item.message;
@@ -4244,7 +4270,9 @@ function renderWaitingPersonSend(
         timestamp: item.createdAt,
         sender: item.sender,
       },
-      WAITING_STATUS_LABEL,
+      isOptimisticQueuedItem(item) && !hostAcceptedSendIds.has(item.messageId)
+        ? "Sending"
+        : WAITING_STATUS_LABEL,
       ctx,
     ),
   ];
