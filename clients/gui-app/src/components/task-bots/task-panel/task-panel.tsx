@@ -115,7 +115,7 @@ import {
 
 const TAB_LABELS: Readonly<Record<TaskPanelTab, string>> = {
   bots: "Bots",
-  agents: "Agents",
+  agents: "Workers",
   artifacts: "Artifacts",
   skills: "Skills",
   threads: "Threads",

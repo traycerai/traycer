@@ -276,7 +276,7 @@ export interface ChatLowerAccessState {
 
 /** What stands where an agent's message box would be. */
 export const AGENT_CHAT_NOTICE =
-  "Agents take their work from their bot. Message the bot instead.";
+  "Workers take their work from their bot. Message the bot instead.";
 
 /**
  * Why the composer's send is blocked, for the send button's tooltip. `canAct`
