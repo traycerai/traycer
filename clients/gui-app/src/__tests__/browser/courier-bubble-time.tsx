@@ -147,6 +147,7 @@ const SETTLED_ROWS: ReadonlyArray<ChatMessage> = [
       "table",
       "| Suite | Before | After |\n| --- | --- | --- |\n| unit | 60s | 30s |\n| browser | 90s | 30s |",
     ],
+    ["quote", "The report says:\n\n> Nothing runs slower than before."],
   ]),
   person(
     5,

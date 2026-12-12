@@ -13,6 +13,7 @@ declare global {
     __bubbleTime?: {
       readonly ready: true;
       readonly accept: () => void;
+      readonly setLastText: (text: string) => void;
     };
   }
 }
@@ -28,7 +29,7 @@ async function open(page: Page, query: string): Promise<void> {
   await page.waitForFunction(() => window.__bubbleTime?.ready === true);
   await expect(page.getByText("Sure, on it.")).toBeVisible();
   await expect(page.getByText("A short note")).toBeVisible();
-  await nextFrames(page, 3);
+  await page.evaluate(() => document.fonts.ready);
 }
 
 async function boxOf(target: Locator): Promise<Box> {
@@ -44,6 +45,33 @@ async function boxOf(target: Locator): Promise<Box> {
 /** The bot's bubble that holds `text`. */
 function bubbleHolding(page: Page, text: string): Locator {
   return page.locator("[data-courier-bubble]").filter({ hasText: text });
+}
+
+/**
+ * The rows' heights once the list has measured them: read a frame at a time
+ * until five frames in a row agree, so a row still being measured is not
+ * taken for one that moved.
+ */
+function settledRowHeights(page: Page): Promise<ReadonlyArray<number>> {
+  return page.evaluate(async () => {
+    const read = (): ReadonlyArray<number> =>
+      [...document.querySelectorAll("[data-row-key]")].map(
+        (row) => row.getBoundingClientRect().height,
+      );
+    let previous = read();
+    for (let agreeing = 0, frames = 0; agreeing < 5; frames += 1) {
+      if (frames > 300) throw new Error("the rows never settled");
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          resolve();
+        });
+      });
+      const now = read();
+      agreeing = now.join() === previous.join() ? agreeing + 1 : 0;
+      previous = now;
+    }
+    return previous;
+  });
 }
 
 function rowHeights(page: Page): Promise<ReadonlyArray<number>> {
@@ -71,31 +99,26 @@ for (const { name, use } of VIEWPORTS) {
   test.describe(name, () => {
     test.use(use);
 
-    test("every bubble has a stamp holding a <time datetime>", async ({
+    test("every bubble has a stamp holding a <time datetime>, the sending one its status", async ({
       page,
     }) => {
       await open(page, "");
 
-      // Every bubble, the person's and the bot's, holds one stamp frame.
-      const bubbles = page
-        .locator("[data-courier-stamp-frame]")
-        .filter({ hasNotText: "A short note" });
-      const count = await bubbles.count();
-      expect(count).toBeGreaterThan(0);
-      for (let index = 0; index < count; index += 1) {
-        const time = bubbles
-          .nth(index)
-          .getByTestId("courier-bubble-stamp")
-          .locator("time");
+      // Counted by what makes a bubble, not by the stamp's own marks: the
+      // bot's, and the person's.
+      const bubbles = await page
+        .locator("[data-courier-bubble], [data-user-message-display]")
+        .count();
+      expect(bubbles).toBeGreaterThan(1);
+      const stamps = page.getByTestId("courier-bubble-stamp");
+      await expect(stamps).toHaveCount(bubbles);
+      await expect(stamps.locator("time")).toHaveCount(bubbles - 1);
+      for (const time of await stamps.locator("time").all()) {
         await expect(time).toHaveAttribute("datetime", /^\d{4}-\d\d-\d\dT/);
       }
       // The last message is not accepted, so its stamp reads its status.
-      await expect(
-        page
-          .locator("[data-courier-stamp-frame]")
-          .filter({ hasText: "A short note" })
-          .getByTestId("courier-bubble-stamp"),
-      ).toHaveText("Sending…");
+      await expect(stamps.last()).toHaveText("Sending…");
+      await expect(stamps.last().locator("time")).toHaveCount(0);
     });
 
     test("a short bubble keeps its time on the text's line", async ({
@@ -162,6 +185,7 @@ for (const { name, use } of VIEWPORTS) {
     }) => {
       await open(page, "");
       const last = page.locator("[data-row-key]").last();
+      await settledRowHeights(page);
       const before = (await boxOf(last)).height;
 
       await page.evaluate(() => {
@@ -190,7 +214,7 @@ test.describe("desktop hover", () => {
 
   test("no row changes height when a bubble is hovered", async ({ page }) => {
     await open(page, "");
-    const before = await rowHeights(page);
+    const before = await settledRowHeights(page);
     const row = page
       .locator("[data-row-key]")
       .filter({ hasText: "Sure, on it." });
@@ -203,5 +227,226 @@ test.describe("desktop hover", () => {
     await nextFrames(page, 3);
 
     expect(await rowHeights(page)).toEqual(before);
+  });
+});
+
+/** A sentence repeated and cut to a length, so one more character moves the wrap. */
+const SENTENCE =
+  "The build runs the unit suite and then the browser suite once each, and the report lists anything slower than before. ";
+
+interface Settling {
+  readonly length: number;
+  readonly flips: number;
+  readonly heightChanges: number;
+}
+
+/**
+ * For each length from `from` to `to`, gives the last message that text and
+ * watches its row for a few frames, counting how often Show more comes or
+ * goes and how often the row's height changes. Run in one `evaluate`, a frame
+ * at a time, so a long sweep stays inside the test's budget.
+ */
+function unsettledLengths(
+  page: Page,
+  range: { readonly from: number; readonly to: number },
+): Promise<ReadonlyArray<Settling>> {
+  return page.evaluate(
+    async ({ from, to, sentence, frames }) => {
+      const frame = (): Promise<void> =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() => {
+            resolve();
+          });
+        });
+      const rows = document.querySelectorAll("[data-row-key]");
+      const last = rows[rows.length - 1];
+      if (last === undefined) throw new Error("no row");
+      const unsettled: Settling[] = [];
+      for (let length = from; length <= to; length += 1) {
+        window.__bubbleTime?.setLastText(
+          sentence
+            .repeat(Math.ceil(length / sentence.length) + 1)
+            .slice(0, length)
+            .trimEnd(),
+        );
+        await frame();
+        await frame();
+        let toggle = last.querySelector("button[aria-expanded]") !== null;
+        let height = last.getBoundingClientRect().height;
+        let flips = 0;
+        let heightChanges = 0;
+        for (let seen = 0; seen < frames; seen += 1) {
+          await frame();
+          const now = last.querySelector("button[aria-expanded]") !== null;
+          const nowHeight = last.getBoundingClientRect().height;
+          if (now !== toggle) flips += 1;
+          if (nowHeight !== height) heightChanges += 1;
+          toggle = now;
+          height = nowHeight;
+        }
+        if (flips > 0 || heightChanges > 0) {
+          unsettled.push({ length, flips, heightChanges });
+        }
+      }
+      return unsettled;
+    },
+    { ...range, sentence: SENTENCE, frames: 10 },
+  );
+}
+
+// A person's message just under the clamp's height used to flip Show more on
+// and off every frame, because the room kept for the time depended on it.
+const CLAMP_BANDS = [
+  {
+    name: "phone 390 wide",
+    use: {
+      viewport: { width: 390, height: 900 },
+      isMobile: true,
+      hasTouch: true,
+      deviceScaleFactor: 1,
+    },
+    range: { from: 174, to: 190 },
+  },
+  {
+    name: "desktop 1000 wide",
+    use: { viewport: { width: 1000, height: 900 } },
+    range: { from: 430, to: 448 },
+  },
+] as const;
+
+for (const { name, use, range } of CLAMP_BANDS) {
+  test.describe(`${name}, a message around the clamp`, () => {
+    test.use(use);
+
+    test("neither flips Show more nor moves its row, accepted", async ({
+      page,
+    }) => {
+      await open(page, "");
+      await page.evaluate(() => {
+        window.__bubbleTime?.accept();
+      });
+      await expect(page.getByText("Sending…")).toHaveCount(0);
+
+      expect(await unsettledLengths(page, range)).toEqual([]);
+    });
+  });
+}
+
+/**
+ * The height of the last row for each length from `from` to `to`, once the
+ * frame after the text lands has settled it.
+ */
+function lastRowHeights(
+  page: Page,
+  range: { readonly from: number; readonly to: number },
+): Promise<ReadonlyArray<number>> {
+  return page.evaluate(
+    async ({ from, to, sentence }) => {
+      const frame = (): Promise<void> =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() => {
+            resolve();
+          });
+        });
+      const rows = document.querySelectorAll("[data-row-key]");
+      const last = rows[rows.length - 1];
+      if (last === undefined) throw new Error("no row");
+      const heights: number[] = [];
+      const textOf = (length: number): string =>
+        sentence
+          .repeat(Math.ceil(length / sentence.length) + 1)
+          .slice(0, length)
+          .trimEnd();
+      // The first text of a sweep lands over whatever the row held before.
+      window.__bubbleTime?.setLastText(textOf(from));
+      for (let seen = 0; seen < 4; seen += 1) await frame();
+      for (let length = from; length <= to; length += 1) {
+        window.__bubbleTime?.setLastText(textOf(length));
+        await frame();
+        heights.push(last.getBoundingClientRect().height);
+      }
+      return heights;
+    },
+    { ...range, sentence: SENTENCE },
+  );
+}
+
+// While a status shows, the text keeps room for the time that replaces it, so
+// a message the host accepts does not change height, whatever its length wraps
+// to, whatever the status and whatever the clock's width.
+const ACCEPT_CASES = [
+  { name: "Sending", query: "", status: "Sending…", locale: "en-US" },
+  {
+    name: "Setting up",
+    query: "?status=Setting%20up",
+    status: "Setting up…",
+    locale: "en-US",
+  },
+  {
+    name: "Sending, a 24-hour clock",
+    query: "",
+    status: "Sending…",
+    locale: "de-DE",
+  },
+] as const;
+
+for (const { name, query, status, locale } of ACCEPT_CASES) {
+  test.describe(`phone 390 wide, ${name}`, () => {
+    test.use({
+      viewport: { width: 390, height: 900 },
+      isMobile: true,
+      hasTouch: true,
+      deviceScaleFactor: 1,
+      locale,
+    });
+
+    test("the last row has the same height at every length once the host accepts the message", async ({
+      page,
+    }) => {
+      await open(page, query);
+      await expect(page.getByText(status)).toBeVisible();
+      const range = { from: 10, to: 200 };
+      const sending = await lastRowHeights(page, range);
+
+      await page.evaluate(() => {
+        window.__bubbleTime?.accept();
+      });
+      await expect(page.getByText(status)).toHaveCount(0);
+      const accepted = await lastRowHeights(page, range);
+
+      const moved = sending.flatMap((before, index) =>
+        before === accepted[index]
+          ? []
+          : [{ length: range.from + index, before, after: accepted[index] }],
+      );
+      expect(moved).toEqual([]);
+    });
+  });
+}
+
+test.describe("desktop, a bubble ending on a quote", () => {
+  test.use({ viewport: { width: 1280, height: 900 } });
+
+  test("keeps its quote's closing mark and puts its time on a line after the quote", async ({
+    page,
+  }) => {
+    await open(page, "");
+    const bubble = bubbleHolding(page, "Nothing runs slower than before.");
+    await bubble.scrollIntoViewIfNeeded();
+
+    const read = await bubble.evaluate((node) => {
+      const paragraph = node.querySelector("blockquote p");
+      const stamp = node.querySelector("[data-testid=courier-bubble-stamp]");
+      if (!paragraph || !stamp) throw new Error("no quote");
+      const text = document.createRange();
+      text.selectNodeContents(paragraph);
+      return {
+        after: getComputedStyle(paragraph, "::after").content,
+        textBottom: text.getBoundingClientRect().bottom,
+        stampTop: stamp.getBoundingClientRect().top,
+      };
+    });
+    expect(read.after).toBe("close-quote");
+    expect(read.stampTop).toBeGreaterThanOrEqual(read.textBottom);
   });
 });

@@ -3049,7 +3049,14 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     );
 
     screen.getByText("Sending…");
-    expect(document.querySelector(".opacity-55")).not.toBeNull();
+    // The message is drawn fainter, the status beside it is not.
+    const faded = document.querySelector(".opacity-55");
+    expect(faded?.contains(screen.getByText("Investigate this failure."))).toBe(
+      true,
+    );
+    expect(faded?.contains(screen.getByTestId("courier-bubble-stamp"))).toBe(
+      false,
+    );
     expect(screen.queryByRole("button", { name: "Reply" })).toBeNull();
     expectCopyTextButtonOnly();
   });
