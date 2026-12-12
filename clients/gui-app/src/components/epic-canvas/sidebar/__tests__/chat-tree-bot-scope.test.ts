@@ -3,7 +3,15 @@ import { EMPTY_NOTIFICATION_INDICATOR_STATE } from "@/stores/notifications/notif
 import {
   chatIsWorking,
   chatTreeBots,
+  chatTreeFrontAnchor,
+  chatTreeFrontOf,
+  localBotOfChat,
+  shownTreeBot,
+  type ChatTreeBots,
+  type ChatTreeFront,
 } from "@/components/epic-canvas/sidebar/chat-tree-bot-scope";
+import { TILE_KIND_PUBLISHED_CHAT } from "@/stores/epics/canvas/tile-kinds";
+import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -90,10 +98,12 @@ function cloudRow(
 
 function botsOf(
   overrides: Partial<Parameters<typeof chatTreeBots>[0]>,
-): ReturnType<typeof chatTreeBots> {
+): ChatTreeBots {
   return chatTreeBots({
     tree: TREE,
     rootIds: TREE.rootIds,
+    visibleIds: null,
+    visibleIds: null,
     cloudChats: [],
     kindOf,
     appearanceOf: () => null,
@@ -103,7 +113,11 @@ function botsOf(
   });
 }
 
-function summary(bots: ReturnType<typeof chatTreeBots>) {
+function local(chatId: string): ChatTreeFront {
+  return { kind: "local", chatId };
+}
+
+function summary(bots: ChatTreeBots) {
   return bots.options.map((option) => [option.key, option.label, option.count]);
 }
 
@@ -134,18 +148,18 @@ describe("chatTreeBots", () => {
 
   it("follows a worker to its nearest bot, and a bot to itself", () => {
     const bots = botsOf({});
-    expect(bots.botOfChat("iw")).toBe("inner");
-    expect(bots.botOfChat("inner")).toBe("inner");
-    expect(bots.botOfChat("w3")).toBe("botB");
-    expect(bots.botOfChat("t1")).toBe("botA");
-    expect(bots.botOfChat("deep")).toBe("botA");
+    expect(bots.botOfFront(local("iw"))).toBe("inner");
+    expect(bots.botOfFront(local("inner"))).toBe("inner");
+    expect(bots.botOfFront(local("w3"))).toBe("botB");
+    expect(bots.botOfFront(local("t1"))).toBe("botA");
+    expect(bots.botOfFront(local("deep"))).toBe("botA");
   });
 
   it("belongs a chat under no bot, no chat and a chat the tree lacks to no bot", () => {
     const bots = botsOf({});
-    expect(bots.botOfChat("loose")).toBeNull();
-    expect(bots.botOfChat(null)).toBeNull();
-    expect(bots.botOfChat("ghost")).toBeNull();
+    expect(bots.botOfFront(local("loose"))).toBeNull();
+    expect(bots.botOfFront(null)).toBeNull();
+    expect(bots.botOfFront(local("ghost"))).toBeNull();
   });
 
   it("counts loose workers in All bots, and not threads", () => {
@@ -188,8 +202,18 @@ describe("chatTreeBots", () => {
       "cw1",
       "cth",
     ]);
-    expect(bots.botOfChat("cw1")).toBe(key);
-    expect(bots.botOfChat("cstray")).toBeNull();
+    expect(
+      bots.botOfFront({
+        kind: "cloud",
+        rowKey: cloudChatRowKey(cloudRow("cw1", "cbot", "agent").identity),
+      }),
+    ).toBe(key);
+    expect(
+      bots.botOfFront({
+        kind: "cloud",
+        rowKey: cloudChatRowKey(cloudRow("cstray", null, "agent").identity),
+      }),
+    ).toBeNull();
   });
 
   it("gives each bot its mascot, and All bots none", () => {
@@ -206,5 +230,207 @@ describe("chatTreeBots", () => {
       chatId: "botB",
       appearance: null,
     });
+  });
+});
+
+describe("chatTreeBots after the tree's Ownership filter", () => {
+  it("counts and lists only the chats the filter keeps, bots included", () => {
+    const bots = botsOf({
+      visibleIds: new Set(["botB", "w3", "loose"]),
+    });
+    expect(summary(bots)).toEqual([
+      [null, "All bots", 2],
+      ["botB", "TITLE BOTB", 1],
+    ]);
+    expect(bots.botOfFront(local("w1"))).toBeNull();
+  });
+});
+
+describe("localBotOfChat", () => {
+  it("is the chat itself for a bot, and the nearest bot above for a worker, a nested bot's included", () => {
+    expect(localBotOfChat(TREE, kindOf, "botA")).toBe("botA");
+    expect(localBotOfChat(TREE, kindOf, "deep")).toBe("botA");
+    expect(localBotOfChat(TREE, kindOf, "iw")).toBe("inner");
+    expect(localBotOfChat(TREE, kindOf, "w3")).toBe("botB");
+  });
+
+  it("is null for a chat under no bot, no chat and a chat the tree lacks", () => {
+    expect(localBotOfChat(TREE, kindOf, "loose")).toBeNull();
+    expect(localBotOfChat(TREE, kindOf, null)).toBeNull();
+    expect(localBotOfChat(TREE, kindOf, "ghost")).toBeNull();
+  });
+});
+
+function published(chatId: string, ownerUserId: string) {
+  return {
+    id: `published-${chatId}-${ownerUserId}`,
+    instanceId: `tile-${chatId}-${ownerUserId}`,
+    type: TILE_KIND_PUBLISHED_CHAT,
+    name: chatId,
+    hostId: "host-a",
+    taskId: "task-1",
+    chatId,
+    ownerUserId,
+    ownerHostId: "host-b",
+  } as const;
+}
+
+describe("chatTreeFrontOf", () => {
+  const ownerOf = (chatId: string): string | undefined =>
+    chatId === "w1" ? "me" : undefined;
+
+  it("is no chat for no tile and for a tile that is no chat", () => {
+    expect(chatTreeFrontOf(null, ownerOf)).toBeNull();
+  });
+
+  it("is the local row of a chat tile", () => {
+    const ref = makeOpenableNodeRef({
+      id: "w1",
+      instanceId: "t",
+      type: "chat",
+      name: "w1",
+      hostId: "host-a",
+    });
+    expect(chatTreeFrontOf(ref, ownerOf)).toEqual(local("w1"));
+  });
+
+  it("takes a published copy of a local chat with the same owner as that local row", () => {
+    expect(chatTreeFrontOf(published("w1", "me"), ownerOf)).toEqual(
+      local("w1"),
+    );
+  });
+
+  it("takes another owner's published chat of the same id as that owner's cloud row, not as the local one", () => {
+    const front = chatTreeFrontOf(published("w1", "teammate"), ownerOf);
+    expect(front).toEqual({
+      kind: "cloud",
+      rowKey: cloudChatRowKey({
+        taskId: "task-1",
+        ownerUserId: "teammate",
+        chatId: "w1",
+      }),
+    });
+  });
+
+  it("tells two teammates sharing a chat id apart", () => {
+    const first = chatTreeFrontOf(published("shared", "ann"), ownerOf);
+    const second = chatTreeFrontOf(published("shared", "bo"), ownerOf);
+    expect(first).not.toEqual(second);
+    const annBot = cloudRow("annbot", null, "bot");
+    const row = (owner: string) => ({
+      ...cloudRow("shared", null, "agent"),
+      identity: { taskId: "task-1", ownerUserId: owner, chatId: "shared" },
+    });
+    const bots = botsOf({
+      cloudChats: [
+        { ...annBot, identity: { ...annBot.identity, ownerUserId: "ann" } },
+        {
+          ...cloudRow("shared", "annbot", "agent"),
+          identity: { taskId: "task-1", ownerUserId: "ann", chatId: "shared" },
+        },
+        row("bo"),
+      ],
+    });
+    expect(first).not.toBeNull();
+    expect(bots.botOfFront(first)).toBe(
+      cloudChatRowKey({
+        taskId: "task-1",
+        ownerUserId: "ann",
+        chatId: "annbot",
+      }),
+    );
+    expect(bots.botOfFront(second)).toBeNull();
+  });
+});
+
+describe("chatTreeFrontAnchor", () => {
+  it("is the local bot of a local chat in front, and the row key of a cloud one", () => {
+    expect(chatTreeFrontAnchor(local("deep"), TREE, kindOf)).toBe("botA");
+    expect(chatTreeFrontAnchor(local("iw"), TREE, kindOf)).toBe("inner");
+    expect(chatTreeFrontAnchor(local("loose"), TREE, kindOf)).toBeNull();
+    expect(chatTreeFrontAnchor(null, TREE, kindOf)).toBeNull();
+    expect(
+      chatTreeFrontAnchor({ kind: "cloud", rowKey: "row-key" }, TREE, kindOf),
+    ).toBe("row-key");
+  });
+});
+
+describe("shownTreeBot", () => {
+  const botKeys = new Set(["botA", "botB"]);
+
+  it("holds the pick while the anchor still matches what is in front", () => {
+    expect(
+      shownTreeBot({
+        pick: { bot: "botB", anchor: "botA" },
+        anchor: "botA",
+        frontBot: "botA",
+        botKeys,
+      }),
+    ).toBe("botB");
+    expect(
+      shownTreeBot({
+        pick: { bot: null, anchor: "botA" },
+        anchor: "botA",
+        frontBot: "botA",
+        botKeys,
+      }),
+    ).toBeNull();
+  });
+
+  it("falls to the bot in front when the anchor differs", () => {
+    expect(
+      shownTreeBot({
+        pick: { bot: "botB", anchor: "botA" },
+        anchor: "botB",
+        frontBot: "botB",
+        botKeys,
+      }),
+    ).toBe("botB");
+    expect(
+      shownTreeBot({
+        pick: { bot: null, anchor: "botA" },
+        anchor: "botB",
+        frontBot: "botB",
+        botKeys,
+      }),
+    ).toBe("botB");
+  });
+
+  it("holds a pick made on a bot again when that bot comes back to the front", () => {
+    const pick = { bot: null, anchor: "botA" };
+    expect(
+      shownTreeBot({ pick, anchor: "botB", frontBot: "botB", botKeys }),
+    ).toBe("botB");
+    expect(
+      shownTreeBot({ pick, anchor: "botA", frontBot: "botA", botKeys }),
+    ).toBeNull();
+  });
+
+  it("falls to the front bot, or every bot, when the picked bot is not listed", () => {
+    expect(
+      shownTreeBot({
+        pick: { bot: "gone", anchor: "botA" },
+        anchor: "botA",
+        frontBot: "botA",
+        botKeys,
+      }),
+    ).toBe("botA");
+    expect(
+      shownTreeBot({
+        pick: { bot: "gone", anchor: null },
+        anchor: null,
+        frontBot: null,
+        botKeys,
+      }),
+    ).toBeNull();
+  });
+
+  it("shows the front bot with no pick, and every bot when nothing listed is in front", () => {
+    expect(
+      shownTreeBot({ pick: null, anchor: "botB", frontBot: "botB", botKeys }),
+    ).toBe("botB");
+    expect(
+      shownTreeBot({ pick: null, anchor: null, frontBot: "unlisted", botKeys }),
+    ).toBeNull();
   });
 });
