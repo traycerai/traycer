@@ -271,7 +271,7 @@ export function NotificationRow(props: NotificationRowProps): ReactNode {
         className="flex size-6 shrink-0 items-center justify-center"
       >
         <NotificationChatMark
-          chat={notificationChatOf(row.payload)}
+          chat={notificationChatOf(row.payload, row.chatSender ?? null)}
           className="size-4"
           badge={
             <NotificationMarkBadge>

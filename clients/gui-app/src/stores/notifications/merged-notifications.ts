@@ -123,8 +123,10 @@ import {
 import { useCountedNotificationSeverities } from "@/stores/notifications/counted-notification-severities-store";
 import {
   formatHostNotificationPresentation,
+  parseHostNotificationChatSender,
   parseKnownHostNotificationPayloadForKind,
   type HostNotificationAgentRequestPayload,
+  type HostNotificationChatSender,
   type HostNotificationChatStoppedPayload,
   type HostNotificationKnownPayload,
   type HostNotificationOutcome,
@@ -177,6 +179,11 @@ export interface MergedNotificationRow {
   readonly requestKind?:
     | HostNotificationAgentRequestPayload["requestKind"]
     | null;
+  /** Who a chat's row is from, as its host wrote it when the row was made:
+   * the chat's kind and its bot. Absent or `null` on a row that carries none
+   * (an older host, a chat whose kind was never stated) and on every row that
+   * is not about a chat. */
+  readonly chatSender?: HostNotificationChatSender | null;
   readonly hostKind: HostNotificationFeedEntry["kind"] | null;
   readonly appLocalKind: AppLocalNotificationEntry["kind"] | null;
   readonly globalEntry: NotificationEntry | null;
@@ -2955,6 +2962,7 @@ function rowFromHostEntryForOrigin(
     agentSurface: agentSurfaceFromHostEntry(entry),
     secrets: secretsNotificationDetail(entry.kind, entry.payload),
     requestKind: requestKindOfHostEntry(entry),
+    chatSender: chatSenderOfHostEntry(entry),
     hostKind: entry.kind,
     appLocalKind: null,
     globalEntry: null,
@@ -3044,6 +3052,7 @@ export function rowFromCloudFeedRow(
     agentSurface: agentSurfaceFromHostEntry(row.entry),
     secrets: secretsNotificationDetail(row.entry.kind, row.entry.payload),
     requestKind: requestKindOfHostEntry(row.entry),
+    chatSender: chatSenderOfHostEntry(row.entry),
     hostKind: row.entry.kind,
     appLocalKind: null,
     globalEntry: null,
@@ -3202,6 +3211,15 @@ function requestKindOfHostEntry(
     entry.payload,
   );
   return known?.kind === "agent_request" ? known.requestKind : null;
+}
+
+/** The row's sender; a terminal agent's row is not a chat's and has none. */
+function chatSenderOfHostEntry(
+  entry: HostNotificationFeedEntry,
+): HostNotificationChatSender | null {
+  return agentSurfaceFromHostEntry(entry) === "tui"
+    ? null
+    : parseHostNotificationChatSender(entry.payload);
 }
 
 function agentSurfaceFromHostEntry(

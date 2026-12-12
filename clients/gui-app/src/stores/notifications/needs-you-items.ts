@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import {
+  hostNotificationSenderContext,
   parseKnownHostNotificationPayloadForKind,
   type HostNotificationCloudEntryV210,
   type HostNotificationsCloudFeedRowV110,
@@ -180,7 +181,9 @@ export function selectNeedsYouItems(
  * with the titles of that moment, so a chat titled after it asked (the usual
  * case: titles are generated from the first prompt) would otherwise stay
  * "Untitled agent". An agent's name that only repeats its task's is dropped:
- * the task already says it.
+ * the task already says it. A row that says who it is from names its chat as
+ * the row's body does: the bot, the thread with its bot, or the worker, with
+ * "Bot", "Thread" or "Worker" for one with no name of its own.
  */
 export function withLiveTitles(
   item: NeedsYouItem,
@@ -189,11 +192,23 @@ export function withLiveTitles(
 ): NeedsYouItem {
   const taskTitle = liveTask ?? item.taskTitle;
   const name = liveAgent === null ? item.agentTitle : liveAgent.title;
-  // The line sits right under its task's title: it never repeats the task.
-  const agentTitle = name === taskTitle ? null : name;
+  const agentTitle = itemChatName(item, name, taskTitle);
   return taskTitle === item.taskTitle && agentTitle === item.agentTitle
     ? item
     : { ...item, taskTitle, agentTitle };
+}
+
+function itemChatName(
+  item: NeedsYouItem,
+  name: string | null,
+  taskTitle: string,
+): string | null {
+  const sender = item.row.chatSender ?? null;
+  if (sender !== null) {
+    return hostNotificationSenderContext(sender, name, taskTitle);
+  }
+  // The line sits right under its task's title: it never repeats the task.
+  return name === taskTitle ? null : name;
 }
 
 /**
