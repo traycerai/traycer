@@ -630,7 +630,11 @@ describe("optional-method capability negotiation", () => {
   });
 
   it("keeps released agent.create majors frozen and advertises v3.0", () => {
-    expect(RELEASED_FLOOR_METHOD_NAMES).toContain("agent.create");
+    // `agent.create` left the floor at epoch 5 and now degrades per call.
+    expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain("agent.create");
+    expect(hostRpcRegistry["agent.create"].degrade).toEqual({
+      kind: "unsupported",
+    });
     expect(
       hostRpcRegistry["agent.create"][1].versions[0].contract.schemaVersion,
     ).toEqual({ major: 1, minor: 0 });

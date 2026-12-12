@@ -4,13 +4,13 @@ import { cliIdentityCommand } from "../cli-identity";
 import { makeCtx } from "./command-test-helpers";
 
 describe("traycer cli identity", () => {
-  it("returns the epoch-4 identity the CLI declares on its connections", async () => {
+  it("returns the epoch-5 identity the CLI declares on its connections", async () => {
     const result = await cliIdentityCommand(makeCtx());
     expect(result).toMatchObject({
       exitCode: 0,
       data: {
         kind: "cli",
-        compatibilityEpoch: 4,
+        compatibilityEpoch: 5,
         appVersion: CLI_CLIENT_IDENTITY.appVersion,
       },
     });

@@ -770,10 +770,17 @@ function applySilenceFloor(
   methods: ReadonlyArray<"host.status" | "worktree.getBinding">,
 ): void {
   const floor: Record<string, { major: number; minor: number }> = {};
+  const optional: Record<string, { major: number; minor: number }> = {};
   for (const method of methods) {
-    floor[method] = { major: 1, minor: 0 };
+    // The session derives its floor from the released floor, which is
+    // `host.status` alone; every other method rides the optional channel.
+    (method === "host.status" ? floor : optional)[method] = {
+      major: 1,
+      minor: 0,
+    };
   }
   relay.floorRpcManifest = floor;
+  relay.optionalRpcManifest = optional;
 }
 
 function hostStatusRequests(relay: FakeRelayHost): typeof relay.unaryRequests {

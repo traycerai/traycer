@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { hostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import {
+  hostRpcRegistry,
+  hostStreamRpcRegistry,
+} from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   workspaceSubscribeFileListClientFrameSchema,
@@ -184,6 +187,8 @@ describe("workspace.subscribeFileList@1.0 registry membership", () => {
     expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(
       "workspace.subscribeFileList",
     );
-    expect(RELEASED_FLOOR_METHOD_NAMES).toContain("workspace.listFileTree");
+    // The fallback target is a registered unary method; it left the floor with
+    // every other non-status method, so a host without it answers per call.
+    expect(hostRpcRegistry["workspace.listFileTree"]).toBeDefined();
   });
 });
