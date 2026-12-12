@@ -17,6 +17,10 @@ import {
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
+import { startSideChat } from "@/lib/commands/actions/start-side-chat";
+import { openAskedThread } from "@/lib/bots-in-tasks/start-thread";
+import { closeTaskTile } from "@/lib/bots-in-tasks/open-task-pane";
+import type { CreateChatMutationInput } from "@/hooks/epic/use-epic-chat-mutations";
 import { useInitialChatHandoff } from "@/components/epic-canvas/hooks/use-initial-chat-handoff";
 import { paneTabRefs } from "@/stores/epics/canvas/actions";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
@@ -94,6 +98,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 vi.mock("@/lib/host/runtime", () => ({
+  getHostBindingSnapshot: () => null,
   useHostClient: () => ({
     request: testState.request,
     getActiveHostId: () => HOST_ID,
@@ -217,10 +222,10 @@ function registerPendingHandoffCreatedAt(createdAt: number): void {
   });
 }
 
-function seedDocWithChat(doc: Y.Doc): void {
+function seedDocWithChat(doc: Y.Doc, chatId: string = CHAT_ID): void {
   const epic = doc.getMap("epic");
   const chat = new Y.Map<unknown>();
-  chat.set("id", CHAT_ID);
+  chat.set("id", chatId);
   chat.set("userId", USER_ID);
   chat.set("title", "New chat");
   chat.set("parentId", null);
@@ -229,7 +234,7 @@ function seedDocWithChat(doc: Y.Doc): void {
   chat.set("type", "gui");
   chat.set("messages", new Y.Array());
   const chats = new Y.Map<unknown>();
-  chats.set(CHAT_ID, chat);
+  chats.set(chatId, chat);
   epic.set("title", "New Epic");
   epic.set("artifacts", new Y.Map());
   epic.set("chats", chats);
@@ -781,6 +786,92 @@ describe("initial chat handoff route coordinator", () => {
     expect(canvasChatTabs().filter((tab) => tab.id === CHAT_ID)).toHaveLength(
       1,
     );
+
+    queryClient.clear();
+  });
+  it("a /btw thread closed while it is being made stays closed when it arrives", async () => {
+    const queryClient = renderWithProviders(
+      <TestEpicSessionTab epicId={EPIC_ID} tabId={EPIC_ID}>
+        <EpicSessionGate fallback={null}>
+          <CoordinatorOnly epicId={EPIC_ID} tabId={EPIC_ID} />
+        </EpicSessionGate>
+      </TestEpicSessionTab>,
+    );
+    if (callbacks === null) throw new Error("expected epic callbacks");
+    const epicCallbacks = callbacks;
+    act(() => {
+      epicCallbacks.onConnectionStatus("open", null, true, null);
+      epicCallbacks.onSnapshot(
+        makeMeta("owner"),
+        Y.encodeStateAsUpdate(new Y.Doc()),
+      );
+    });
+
+    // The real action asks the question in a new thread of a bot, and opens
+    // the thread where threads open, as the tile does.
+    let created: CreateChatMutationInput | null = null;
+    startSideChat({
+      epicId: EPIC_ID,
+      tabId: EPIC_ID,
+      hostId: HOST_ID,
+      userId: USER_ID,
+      sourceChatId: "bot-1",
+      sourceChatTitle: "",
+      sourceOwnerUserId: null,
+      command: "btw",
+      content: HANDOFF_CONTENT,
+      settings: HANDOFF_SETTINGS,
+      accountContext: { type: "PERSONAL" },
+      worktreeIntent: null,
+      placement: null,
+      createChat: (request) => {
+        created = request;
+      },
+      onHistoryUnavailable: () => undefined,
+      thread: {
+        botChatId: "bot-1",
+        open: (chatId) => {
+          openAskedThread({
+            taskId: EPIC_ID,
+            chatId,
+            hostId: HOST_ID,
+            ownerUserId: USER_ID,
+          });
+        },
+      },
+    });
+    if (created === null) throw new Error("expected the create");
+    const threadId = (created as CreateChatMutationInput).chatId;
+    const threadTabs = (): string[] =>
+      canvasChatTabs().flatMap((tab) => (tab.id === threadId ? [tab.id] : []));
+    expect(threadTabs()).toEqual([threadId]);
+
+    // The handoff sees the thread's tab already open, and the person closes it.
+    await waitFor(() => {
+      expect(
+        useEpicCanvasStore.getState().pendingCreateArtifactIds.has(threadId),
+      ).toBe(true);
+    });
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[EPIC_ID];
+    const instanceId = Object.entries(canvas.tilesByInstanceId).find(
+      ([, ref]) => ref?.id === threadId,
+    )?.[0];
+    if (instanceId === undefined) throw new Error("expected the thread's tab");
+    act(() => {
+      closeTaskTile(EPIC_ID, EPIC_ID, instanceId);
+    });
+    expect(threadTabs()).toEqual([]);
+
+    // The thread arrives in the task: it is not opened again anywhere.
+    const donor = new Y.Doc();
+    seedDocWithChat(donor, threadId);
+    act(() => {
+      epicCallbacks.onSnapshot(makeMeta("owner"), Y.encodeStateAsUpdate(donor));
+    });
+    await waitFor(() => {
+      expect(handoffStatus()).toBe("waitingChat");
+    });
+    expect(threadTabs()).toEqual([]);
 
     queryClient.clear();
   });
