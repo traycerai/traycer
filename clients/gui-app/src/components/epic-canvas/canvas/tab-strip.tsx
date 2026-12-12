@@ -17,6 +17,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
@@ -64,6 +65,7 @@ import {
 } from "@/components/task-bots/task-panel/task-panel-open";
 import { useCourierViewSwitchOffered } from "@/components/courier/use-courier-chat";
 import { useCourierThreadSummary } from "@/stores/courier/courier-thread-summary-store";
+import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import {
   setCourierDetailedView,
   useCourierDetailedView,
@@ -733,8 +735,9 @@ function TaskPaneMoreMenu(props: {
  * Switches the bot's chat or the thread in front between its conversation and
  * Detailed view, as the eye in the chat does; none for any other chat, nor
  * where the eye is not offered (`useCourierViewSwitchOffered`), nor for a new
- * thread nothing has been written in yet. `onSwitched` runs after the switch,
- * for a menu drawn over the chat that should get out of its way.
+ * bot or a new thread nothing has been written in yet. `onSwitched` runs
+ * after the switch, for a menu drawn over the chat that should get out of
+ * its way.
  */
 export function DetailedViewMenuItem(props: {
   readonly chat: ActiveChatTile;
@@ -743,8 +746,9 @@ export function DetailedViewMenuItem(props: {
   const { chatId } = props.chat;
   const offered = useCourierViewSwitchOffered(chatId);
   const detailed = useCourierDetailedView(chatId);
-  const blank = useIsBlankNewThread(props.chat);
-  if (!offered || blank) return null;
+  const blankThread = useIsBlankNewThread(props.chat);
+  const emptyBot = useIsEmptyBotChat(props.chat);
+  if (!offered || blankThread || emptyBot) return null;
   return (
     <DropdownMenuItem
       onSelect={() => {
@@ -777,6 +781,40 @@ function useIsBlankNewThread(chat: ActiveChatTile): boolean {
     chatId: chat.chatId,
   });
   return threadHostId !== null && summary !== null && !summary.hasHistory;
+}
+
+const NO_SESSION_SUBSCRIBE = (): (() => void) => () => {};
+
+/**
+ * Whether the chat is a bot's, not a thread, and the session its tile holds
+ * has loaded a transcript with no row in it: the rule the eye draws by.
+ * `false` while nothing is loaded, and with no session open here.
+ */
+function useIsEmptyBotChat(chat: ActiveChatTile): boolean {
+  const epicId = useMaybeEpicStore((s) => s.epicId, null);
+  const botChat = useMaybeEpicStore(
+    (s) =>
+      Object.hasOwn(s.chats.byId, chat.chatId) &&
+      s.chats.byId[chat.chatId].threadOf === undefined,
+    false,
+  );
+  const handle = useExistingChatSessionHandle(
+    epicId ?? "",
+    chat.chatId,
+    botChat && epicId !== null ? chat.hostId : null,
+  );
+  return useSyncExternalStore(
+    handle === null ? NO_SESSION_SUBSCRIBE : handle.store.subscribe,
+    () => {
+      if (handle === null) return false;
+      const session = handle.store.getState();
+      return (
+        session.snapshotLoaded &&
+        session.messages.length === 0 &&
+        session.transcriptWindow.rowCount === 0
+      );
+    },
+  );
 }
 
 interface TabItemProps {
