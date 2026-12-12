@@ -11,7 +11,7 @@ import {
 } from "@/stores/task-bots/task-panel-store";
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import { useAddFolderAction } from "./task-panel-sections";
-import { TaskRailBotsContext, type TaskRailBots } from "./task-rail-bodies";
+import { TaskRailBotsContext, type TaskRailBots } from "./use-task-rail-bots";
 import {
   TeammateTaskBotsContext,
   useTeammateTaskBots,
