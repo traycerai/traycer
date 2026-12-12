@@ -3621,8 +3621,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         ({ key, captureKey, reading, offsetInRow, screenOffset }) => ({
           key,
           captureKey,
+          retainOnReplacement: reading?.holdRowTop === true,
           node:
-            reading === null
+            reading === null || reading.holdRowTop
               ? null
               : () =>
                   resolveReaderAnchorNode(
