@@ -41,7 +41,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 
 export interface NewRowFacts {
   readonly configuration: StageConfiguration;
-  /** `null` before the catalogue answers, or when it offers no shape. */
+  readonly defaultsPending: boolean;
+  /** `null` while reads are pending or when no shape is available. */
   readonly shape: StageShape | null;
   /** What the shape grows to; `null` for a fixed shape. */
   readonly grows: SandboxGrowth | null;
@@ -56,17 +57,18 @@ interface NewSandboxRowInputs {
   readonly catalogue: SandboxCatalogue | null;
   readonly defaults: (
     configurationKey: string,
-  ) => SandboxConfigurationDefaults | null;
+  ) => SandboxConfigurationDefaults | null | undefined;
 }
 
 export function useNewSandboxRowInputs(
   enabled: boolean,
+  defaultsStarted: boolean | undefined,
 ): NewSandboxRowInputs & {
   readonly catalogueState: "loading" | "error" | null;
 } {
   const user = useAuthUser().data ?? null;
   const query = useSandboxCatalogue(enabled);
-  const defaults = useSandboxDefaultsLookup(enabled);
+  const defaults = useSandboxDefaultsLookup(enabled, defaultsStarted);
   return {
     user,
     catalogue: query.data ?? null,
@@ -106,37 +108,32 @@ export function useSandboxCatalogueReader(): () => SandboxCatalogue | null {
   };
 }
 
-function newRowShape(
-  input: NewSandboxRowInputs,
-  configuration: StageConfiguration,
-): StageShape | null {
-  return input.catalogue === null
-    ? null
-    : configurationStageShape(
-        input.catalogue,
-        input.defaults(stageConfigurationKey(configuration)),
-      );
-}
-
 export function newRowFacts(
   input: NewSandboxRowInputs & {
     readonly teamBalanceMc: TeamBalanceMc;
   },
 ): readonly NewRowFacts[] {
   return stageConfigurations(input.user).map((configuration) => {
-    const shape = newRowShape(input, configuration);
+    const defaults = input.defaults(stageConfigurationKey(configuration));
+    const defaultsPending = defaults === undefined;
+    const shape =
+      input.catalogue === null || defaultsPending
+        ? null
+        : configurationStageShape(input.catalogue, defaults);
     const price =
       input.catalogue === null || shape === null
         ? null
         : stagePrice(input.catalogue, shape);
     return {
       configuration,
+      defaultsPending,
       shape,
       grows:
         input.catalogue === null || shape === null
           ? null
           : stageGrowth(input.catalogue, shape),
-      uncreatable: input.catalogue !== null && shape === null,
+      uncreatable:
+        !defaultsPending && input.catalogue !== null && shape === null,
       price,
       needsCredits: stageNeedsCredits(
         stageBalanceMc(input.user, configuration, input.teamBalanceMc),
@@ -158,16 +155,17 @@ export function newRowPresentation(
 ): HostSwitcherNewRow {
   const copy = stageConfigurationCopy(facts.configuration);
   const head = newSandboxRowLabel(copy);
-  if (catalogueState !== null) {
+  if (facts.defaultsPending || catalogueState !== null) {
+    const loading = facts.defaultsPending || catalogueState === "loading";
     return {
       configurationKey: stageConfigurationKey(facts.configuration),
       label: head,
-      subLine:
-        catalogueState === "loading"
-          ? "Loading sizes and regions…"
-          : SANDBOX_SIZES_NOT_LOADED,
+      subLine: loading
+        ? "Loading sizes and regions…"
+        : SANDBOX_SIZES_NOT_LOADED,
       configuration: copy,
-      disabled: catalogueState === "loading",
+      disabled: loading,
+      ...(facts.defaultsPending ? { defaultsPending: true } : {}),
     };
   }
   if (facts.uncreatable) {

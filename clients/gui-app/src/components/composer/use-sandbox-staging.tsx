@@ -246,6 +246,7 @@ export function useSandboxStaging(input: {
   readonly memoryHostId: string | null;
   readonly hosts: readonly HostScopeOption[];
   readonly forkOnNew: ((target: NewStagedSandboxTarget) => void) | null;
+  readonly sandboxDefaultsStarted?: boolean | undefined;
 }): SandboxStaging | null {
   const { forkOnNew } = input;
   const { memoryHostId } = input;
@@ -255,6 +256,7 @@ export function useSandboxStaging(input: {
   const task = surface === null ? null : surface.task;
   const viewerUserId = useCloudChatViewerId();
   const teamBalanceMc = useTeamBundleBalances();
+  const sheetKey = useShapeSheetStore((s) => s.openFor[surfaceKey] ?? null);
   // Neither read without a surface: nothing prices or shapes a stage.
   const reads = surface !== null;
   const {
@@ -262,7 +264,7 @@ export function useSandboxStaging(input: {
     catalogue,
     catalogueState,
     defaults: defaultsFor,
-  } = useNewSandboxRowInputs(reads);
+  } = useNewSandboxRowInputs(reads, input.sandboxDefaultsStarted);
   const computers = useMemo(
     () => (reads ? input.hosts.filter(isEnvironmentComputer) : []),
     [input.hosts, reads],
@@ -274,7 +276,6 @@ export function useSandboxStaging(input: {
   );
   const stage = useStagedSandbox(surfaceKey);
   const { openSettings } = useSystemTabModalActions();
-  const sheetKey = useShapeSheetStore((s) => s.openFor[surfaceKey] ?? null);
   const setSheetKey = useCallback(
     (configurationKey: string | null): void => {
       setShapeSheet(surfaceKey, configurationKey);
@@ -379,6 +380,7 @@ export function useSandboxStaging(input: {
 
   const stageNew = useCallback(
     (facts: NewRowFacts): boolean => {
+      if (facts.defaultsPending) return false;
       if (facts.shape === null || catalogue === null) {
         if (catalogueState === "error") {
           setSheetKey(stageConfigurationKey(facts.configuration));
@@ -587,14 +589,17 @@ export function useSandboxStaging(input: {
   const stagedNewTarget =
     sheetFacts === null ? null : stagedNewTargetOf(stage, sheetKey);
   const sheet =
-    sheetFacts === null ? null : (
+    sheetFacts === null ||
+    (sheetFacts.defaultsPending && stagedNewTarget === null) ? null : (
       <SandboxShapeSheet
         open
         onOpenChange={(open) => {
           if (!open) setSheetKey(null);
         }}
         configuration={sheetFacts.configuration}
-        defaults={defaultsFor(stageConfigurationKey(sheetFacts.configuration))}
+        defaults={
+          defaultsFor(stageConfigurationKey(sheetFacts.configuration)) ?? null
+        }
         initialShape={
           stagedNewTarget === null
             ? rememberedSandboxShape(
@@ -678,6 +683,7 @@ function stagedNewFacts(
   const price = stagePrice(catalogue, target.shape);
   return {
     configuration: target.configuration,
+    defaultsPending: false,
     shape: target.shape,
     grows: stageGrowth(catalogue, target.shape),
     uncreatable: false,

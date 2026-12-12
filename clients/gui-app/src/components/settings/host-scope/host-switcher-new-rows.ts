@@ -2,6 +2,7 @@ import type { SandboxConfigurationCopy } from "@/lib/sandboxes/sandbox-strings";
 
 /** One New sandbox row: a configuration a new sandbox can be staged in. */
 export interface HostSwitcherNewRow {
+  readonly defaultsPending?: boolean;
   /** `personal` or the team id. */
   readonly configurationKey: string;
   /** `New Acme sandbox`, or `New Acme sandbox · needs credits`. */

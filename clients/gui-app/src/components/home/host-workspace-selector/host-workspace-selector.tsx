@@ -4,6 +4,7 @@ import {
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { useLandingDraftSandboxSurfaceKey } from "@/hooks/sandboxes/use-landing-draft-sandbox-surface-key";
+import { useSurfaceActivity } from "@/components/home/composer/surface-activity-hooks";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import {
   firstTaskImports,
@@ -563,11 +564,32 @@ export function ActiveHostWorkspaceControls(
     localHost: hostOptions.localHost,
     surface: props.stagingKey.surface,
   });
+  const deferSandboxDefaults =
+    props.layout === "inline" &&
+    props.stagingKey.surface === "landing" &&
+    props.sandboxStaging !== null;
+  const active = useSurfaceActivity();
+  const [sandboxDefaultsStarted, setSandboxDefaultsStarted] = useState(false);
+  useEffect(() => {
+    if (!deferSandboxDefaults || !active || sandboxDefaultsStarted) return;
+    // Let the active draft editor draw before enrolling the defaults reads.
+    let afterPaint: number | undefined;
+    const beforePaint = requestAnimationFrame(() => {
+      afterPaint = requestAnimationFrame(() => setSandboxDefaultsStarted(true));
+    });
+    return () => {
+      cancelAnimationFrame(beforePaint);
+      if (afterPaint !== undefined) cancelAnimationFrame(afterPaint);
+    };
+  }, [active, deferSandboxDefaults, sandboxDefaultsStarted]);
   const staging = useSandboxStaging({
     surface: props.sandboxStaging,
     memoryHostId: activeHostId,
     hosts: hostOptions.hosts,
     forkOnNew: null,
+    sandboxDefaultsStarted: deferSandboxDefaults
+      ? sandboxDefaultsStarted
+      : undefined,
   });
   const visibleHostOptions = hostPickerOptionsForScope(
     props.hostScope,

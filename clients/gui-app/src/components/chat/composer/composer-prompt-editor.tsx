@@ -830,7 +830,12 @@ function ComposerPromptEditorImpl(props: ComposerPromptEditorProps) {
     // focus paths (tapping the composer, restoring a draft, editing a message)
     // still do.
     if (isMobileApp()) return;
-    if (editor.isFocused) return;
+    if (editor.isFocused) {
+      // A layout effect or user gesture may already have focused the editor.
+      // Its live caret owns subsequent activations.
+      initialAutofocusSelectionPreparedRef.current = true;
+      return;
+    }
     if (paneActivationFocusIntent.shouldYieldAutoFocus()) return;
     const focusScope = editor.view.dom.closest(
       "[data-primary-focus-scope='true']",

@@ -11,6 +11,7 @@ import {
   type ComposerCommit,
 } from "./landing-draft-surface-test-mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useLayoutEffect } from "react";
 import {
   act,
   cleanup,
@@ -86,6 +87,17 @@ const noPaneFocusIntent: PaneActivationFocusIntent = {
   mark: () => undefined,
   shouldYieldAutoFocus: () => false,
 };
+
+function LayoutFocusCapture({
+  capture,
+}: {
+  readonly capture: (activeElement: Element | null) => void;
+}) {
+  useLayoutEffect(() => {
+    capture(document.activeElement);
+  });
+  return null;
+}
 
 beforeEach(() => {
   surfaceMocks.tabActivity = { visible: true, focused: true };
@@ -290,6 +302,7 @@ describe("where focus goes as the surface comes and goes", () => {
   }
 
   function renderLandingFocusHarness(focusIntent: PaneActivationFocusIntent) {
+    const layoutFocus = { current: null as Element | null };
     const tree = () => (
       <PrimaryFocusCoordinatorProvider>
         <button type="button" data-testid="other-tab-control">
@@ -298,11 +311,16 @@ describe("where focus goes as the surface comes and goes", () => {
         <PaneActivationFocusIntentContext.Provider value={focusIntent}>
           <BoundLandingSurface />
         </PaneActivationFocusIntentContext.Provider>
+        <LayoutFocusCapture
+          capture={(activeElement) => {
+            layoutFocus.current = activeElement;
+          }}
+        />
         <LandingTerminalHost />
       </PrimaryFocusCoordinatorProvider>
     );
     const view = render(tree());
-    return { tree, view };
+    return { tree, view, layoutFocus };
   }
 
   it("restores terminal focus through the real landing portal after tab reactivation", async () => {
@@ -370,6 +388,66 @@ describe("where focus goes as the surface comes and goes", () => {
 
     unregisterInactive();
     inactiveComposer.remove();
+  });
+
+  it("focuses the registered landing editor in the activation commit", () => {
+    surfaceMocks.tabActivity = { visible: true, focused: false };
+    const { tree, view, layoutFocus } =
+      renderLandingFocusHarness(noPaneFocusIntent);
+    const submit = screen.getByTestId("landing-submit");
+    const otherTab = screen.getByTestId("other-tab-control");
+    otherTab.focus();
+    expect(document.activeElement).toBe(otherTab);
+
+    // The landing surface is reactivated by navigation. Its layout commit
+    // must return focus to the editor before any passive effects run.
+    surfaceMocks.tabActivity = { visible: true, focused: true };
+    view.rerender(tree());
+
+    // rerender() flushes passive effects inside act; this sibling layout
+    // effect records the active element at the commit boundary itself.
+    expect(layoutFocus.current).toBe(submit);
+    expect(document.activeElement).toBe(submit);
+  });
+
+  it("keeps saved nonempty draft focus restoration in the passive phase", () => {
+    const draftId = "saved-draft-focus-test";
+    useLandingDraftStore.getState().createDraftWithId(draftId, null);
+    useLandingDraftStore.setState((state) => ({
+      drafts: state.drafts.map((draft) =>
+        draft.id === draftId
+          ? {
+              ...draft,
+              content: {
+                type: "doc",
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [{ type: "text", text: "saved prompt" }],
+                  },
+                ],
+              },
+              selection: { from: 4, to: 4 },
+            }
+          : draft,
+      ),
+    }));
+
+    surfaceMocks.tabActivity = { visible: true, focused: false };
+    const { tree, view, layoutFocus } =
+      renderLandingFocusHarness(noPaneFocusIntent);
+    const submit = screen.getByTestId("landing-submit");
+    const otherTab = screen.getByTestId("other-tab-control");
+    otherTab.focus();
+    expect(document.activeElement).toBe(otherTab);
+
+    surfaceMocks.tabActivity = { visible: true, focused: true };
+    view.rerender(tree());
+
+    // A restored draft with content/caret keeps the prior passive restoration
+    // timing; only a blank landing draft takes focus in the layout phase.
+    expect(layoutFocus.current).toBe(otherTab);
+    expect(document.activeElement).toBe(submit);
   });
 
   // The installed mobile app's rule: only a gesture may raise the software

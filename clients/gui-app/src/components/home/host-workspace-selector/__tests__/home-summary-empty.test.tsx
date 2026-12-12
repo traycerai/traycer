@@ -18,7 +18,9 @@ import {
 } from "../host-workspace-selector";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import type { WorktreeWorkspaceSummaryV15 } from "@traycer/protocol/host/worktree-schemas";
+import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type { JsonContent } from "@traycer/protocol/common/registry";
+import type { SandboxConfigurationDefaults } from "@traycer-clients/shared/sandboxes/sandbox-stage-shape";
 import type { ResolvedFolder } from "@/lib/workspace/resolved-folder";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -43,6 +45,7 @@ import {
   readStagedSandbox,
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
+import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import {
@@ -131,6 +134,9 @@ const mocks = vi.hoisted(() => {
       isLoading: false,
     },
   };
+  const sandboxCatalogue: { current: SandboxCatalogue | null } = {
+    current: null,
+  };
   const negotiatedVersion: {
     current: { readonly major: number; readonly minor: number } | null;
   } = { current: null };
@@ -155,6 +161,7 @@ const mocks = vi.hoisted(() => {
     hostClient,
     resolvedWorkspace,
     summariesQuery,
+    sandboxCatalogue,
     negotiatedVersion,
     recentsQuery,
     effectiveHostListeners,
@@ -250,8 +257,81 @@ vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: null }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
-  useSandboxCatalogue: () => ({ data: undefined }),
+  useSandboxCatalogue: () => ({
+    data: mocks.sandboxCatalogue.current ?? undefined,
+    isPending: mocks.sandboxCatalogue.current === null,
+    isError: false,
+  }),
 }));
+const sandboxDefaultsLookup = vi.hoisted(() =>
+  vi.fn((_enabled: boolean, _started: boolean | undefined) => null),
+);
+const sandboxDefaultsCache = vi.hoisted(() => ({
+  byViewer: {} as Record<
+    string,
+    Record<string, SandboxConfigurationDefaults | undefined>
+  >,
+  state: "resolved" as "resolved" | "pending",
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
+  useSandboxDefaultsLookup: (
+    enabled: boolean,
+    started: boolean | undefined,
+  ) => {
+    sandboxDefaultsLookup(enabled, started);
+    const viewerId = useAuthStore.getState().contextMetadata?.userId ?? "";
+    return (configurationKey: string) => {
+      const cached =
+        sandboxDefaultsCache.byViewer[viewerId]?.[configurationKey];
+      if (cached !== undefined) return cached;
+      if (
+        enabled &&
+        started !== undefined &&
+        sandboxDefaultsCache.state === "pending"
+      ) {
+        return undefined;
+      }
+      return null;
+    };
+  },
+}));
+
+const PICKER_CATALOGUE = {
+  providers: [
+    {
+      provider: "firecracker",
+      os: ["linux"],
+      shape: {
+        cpuMin: 1,
+        cpuMax: 16,
+        cpuStep: 1,
+        memoryPerCpuMinMb: 1024,
+        memoryPerCpuMaxMb: 8192,
+        memoryMinMb: 1024,
+        memoryMaxMb: 65536,
+        memoryStepMb: 512,
+        diskMinMb: 10240,
+        diskMaxMb: 102400,
+        diskDefaultMb: 20480,
+      },
+      suspendFidelity: "memory",
+      stoppedStorage: "snapshot",
+      wakeClass: "resume",
+      shapes: null,
+      dockerInGuest: true,
+      creatable: true,
+      notCreatableReason: null,
+      regions: [
+        {
+          id: "us-east",
+          label: "US East",
+          fromPriceMcPerHour: { awakeMc: 120, suspendedMc: 4, stoppedMc: 2 },
+          pricing: null,
+        },
+      ],
+    },
+  ],
+} satisfies SandboxCatalogue;
 
 vi.mock("@/components/ui/select", () => ({
   Select: (props: { readonly children: ReactNode }) => (
@@ -299,7 +379,11 @@ vi.mock("@/lib/host", () => {
   >;
   return {
     useHostBinding: () => ({
-      directory: { selectById: mocks.selectHost, ...reads },
+      directory: {
+        selectById: mocks.selectHost,
+        refresh: () => undefined,
+        ...reads,
+      },
     }),
     useHostClient: () => mocks.hostClient.current,
     // The SPINE, a separate export.
@@ -718,6 +802,12 @@ function successfulRecentRecordResponse(): unknown {
 
 describe("landing workspace summary empty state", () => {
   beforeEach(() => {
+    sandboxDefaultsLookup.mockClear();
+    sandboxDefaultsCache.byViewer = {};
+    sandboxDefaultsCache.state = "resolved";
+    useStagedSandboxStore.setState({ bySurface: {} });
+    useSurfaceHostSelectionStore.setState({ selections: {} });
+    mocks.sandboxCatalogue.current = null;
     // The submit this suite drives is an epic create, admitted for a session
     // holding a cloud verdict (an unverified one needs the host's local-first
     // line, which this suite does not model).
@@ -767,8 +857,200 @@ describe("landing workspace summary empty state", () => {
     });
   });
 
+  it("does not start defaults reads when the landing picker opens before its deferred frame", () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <HostWorkspaceSelector
+            surface={{ kind: "home", draftId: null }}
+            disabled={false}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(sandboxDefaultsLookup).toHaveBeenLastCalledWith(true, false);
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    expect(screen.queryByTestId("settings-host-switcher-list")).not.toBeNull();
+    expect(sandboxDefaultsLookup).toHaveBeenLastCalledWith(true, false);
+    fireEvent.keyDown(document, {
+      key: "Escape",
+    });
+    expect(sandboxDefaultsLookup).toHaveBeenLastCalledWith(true, false);
+  });
+
+  it("keeps an unresolved New sandbox unselectable until deferred defaults resolve", () => {
+    sandboxDefaultsCache.state = "pending";
+    mocks.sandboxCatalogue.current = PICKER_CATALOGUE;
+    const frameCallbacks: FrameRequestCallback[] = [];
+    const requestFrame = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((callback) => {
+        frameCallbacks.push(callback);
+        return frameCallbacks.length;
+      });
+    const cancelFrame = vi
+      .spyOn(window, "cancelAnimationFrame")
+      .mockImplementation(() => undefined);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const tree = () => (
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <HostWorkspaceSelector
+            surface={{ kind: "home", draftId: null }}
+            disabled={false}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>
+    );
+    const view = render(tree());
+    const beforeReads = () =>
+      sandboxDefaultsLookup.mock.calls.some(
+        ([enabled, started]) => enabled && started !== false,
+      );
+
+    expect(beforeReads()).toBe(false);
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    const row = screen.getByTestId("host-switcher-new-sandbox-personal");
+    const gear = screen.getByTestId("host-switcher-new-sandbox-gear-personal");
+    expect(row.textContent).toContain("Loading sizes and regions…");
+    expect((gear as HTMLButtonElement).disabled).toBe(true);
+    expect(row.getAttribute("aria-disabled")).toBe("true");
+    expect(beforeReads()).toBe(false);
+
+    fireEvent.click(row);
+    fireEvent.click(gear);
+    expect(readStagedSandbox("landing:window-test")).toBeNull();
+    expect(screen.queryByTestId("sandbox-shape-sheet")).toBeNull();
+    expect(useSurfaceHostSelectionStore.getState().selections).toEqual({});
+    expect(beforeReads()).toBe(false);
+
+    const flushFrame = (): void => {
+      const callbacks = frameCallbacks.splice(0);
+      expect(callbacks.length).toBeGreaterThan(0);
+      act(() => {
+        callbacks.forEach((callback) => callback(0));
+      });
+    };
+    flushFrame();
+    expect(beforeReads()).toBe(false);
+    flushFrame();
+    expect(
+      sandboxDefaultsLookup.mock.calls.some(
+        ([enabled, started]) => enabled && started === true,
+      ),
+    ).toBe(true);
+    if (screen.queryByTestId("host-switcher-new-sandbox-personal") === null) {
+      fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    }
+    expect(
+      screen.getByTestId("host-switcher-new-sandbox-personal").textContent,
+    ).toContain("Loading sizes and regions…");
+
+    sandboxDefaultsCache.state = "resolved";
+    sandboxDefaultsCache.byViewer["user-landing"] = {
+      personal: {
+        os: "linux",
+        cpus: 4,
+        memoryMb: 8192,
+        diskMb: 20480,
+        idleMinutes: 45,
+        restingMinutes: 10_080,
+      },
+    };
+    view.rerender(tree());
+
+    const resolvedRow = screen.getByTestId(
+      "host-switcher-new-sandbox-personal",
+    );
+    expect(resolvedRow.textContent).toContain("Linux · 4 vCPU · 8 GB");
+    expect(readStagedSandbox("landing:window-test")).toBeNull();
+
+    fireEvent.click(resolvedRow);
+    expect(readStagedSandbox("landing:window-test")?.target).toMatchObject({
+      kind: "new",
+      shape: { cpus: 4, memoryMb: 8192 },
+    });
+
+    requestFrame.mockRestore();
+    cancelFrame.mockRestore();
+  });
+
+  it.each([
+    {
+      state: "viewer-cached defaults",
+      defaults: {
+        os: "linux",
+        cpus: 4,
+        memoryMb: 8192,
+        diskMb: 20480,
+        idleMinutes: 45,
+        restingMinutes: 10_080,
+      } satisfies SandboxConfigurationDefaults,
+      expectedShape: "Linux · 4 vCPU · 8 GB",
+    },
+    {
+      state: "resolved unset defaults",
+      defaults: null,
+      expectedShape: "Linux · 2 vCPU · 4 GB",
+    },
+    {
+      state: "resolved failed defaults",
+      defaults: null,
+      expectedShape: "Linux · 2 vCPU · 4 GB",
+    },
+  ])(
+    "shows the $state shape on the picker's first open render",
+    ({ defaults, expectedShape }) => {
+      mocks.sandboxCatalogue.current = PICKER_CATALOGUE;
+      sandboxDefaultsCache.state = "resolved";
+      if (defaults !== null) {
+        sandboxDefaultsCache.byViewer["user-landing"] = {
+          personal: defaults,
+        };
+        // A different viewer's cache must not supply this picker's shape.
+        sandboxDefaultsCache.byViewer["another-viewer"] = {
+          personal: {
+            ...defaults,
+            cpus: 8,
+            memoryMb: 16_384,
+          },
+        };
+      }
+
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider>
+            <HostWorkspaceSelector
+              surface={{ kind: "home", draftId: null }}
+              disabled={false}
+            />
+          </TooltipProvider>
+        </QueryClientProvider>,
+      );
+
+      expect(sandboxDefaultsLookup).toHaveBeenLastCalledWith(true, false);
+      fireEvent.click(screen.getByTestId("settings-host-switcher"));
+
+      const row = screen.getByTestId("host-switcher-new-sandbox-personal");
+      expect(sandboxDefaultsLookup).toHaveBeenLastCalledWith(true, false);
+      expect(row.textContent).toContain(expectedShape);
+      expect(screen.getByTestId("settings-host-switcher-list")).toBeTruthy();
+    },
+  );
+
   afterEach(() => {
     cleanup();
+    useStagedSandboxStore.setState({ bySurface: {} });
+    useSurfaceHostSelectionStore.setState({ selections: {} });
     useAuthStore.getState().setSignedOut();
     useInitialChatHandoffStore.getState().resetForTests();
     useComposerRunSettingsStore.getState().resetForTests();

@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { FirstTaskLandingGuide } from "@/components/onboarding/first-task-guide";
 import { useRouterState } from "@tanstack/react-router";
 import {
@@ -17,7 +24,11 @@ import { useHostReadinessController } from "@/components/layout/host-readiness-c
 import { useTabSurfaceActivity } from "@/components/layout/tab-surface-activity-hooks";
 import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
 import { useDraftSurfaceId } from "@/providers/draft-surface-hooks";
-import { useLandingDraftShell } from "@/stores/home/landing-draft-store";
+import {
+  EMPTY_LANDING_DRAFT_CONTENT,
+  useLandingDraftShell,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { LandingTerminalPaneAnchor } from "@/components/home/terminal-panel/landing-terminal-host";
 import "./home-touch-targets.css";
 import { isMobileApp } from "@/lib/mobile-app";
@@ -27,6 +38,12 @@ import {
 } from "@/components/home/landing-surface-focus-restore";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import { registerSurfaceFocusRestore } from "@/lib/focus/surface-focus-restore";
+import { focusRegisteredActiveComposer } from "@/lib/composer/composer-focus-registry";
+import {
+  landingPanelLayoutFor,
+  UNBOUND_LANDING_PAGE_ID,
+  useLandingPanelStore,
+} from "@/stores/home/landing-panel-store";
 import { LandingAppearanceWallpaper } from "@/components/home/landing-appearance-wallpaper";
 import { cn } from "@/lib/utils";
 import { LandingVisibleDraftImagePrefetch } from "./visible-draft-image-prefetch";
@@ -75,7 +92,7 @@ export function LandingDraftSurface() {
 
   useComposerFocusPoint(appearanceSurfaceRef, composerMountId);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const surface = surfaceRef.current;
     if (surface === null) return;
     const rememberFocusedElement = (event: globalThis.FocusEvent): void => {
@@ -96,6 +113,36 @@ export function LandingDraftSurface() {
     return () =>
       document.removeEventListener("focus", rememberFocusedElement, true);
   }, []);
+
+  useLayoutEffect(() => {
+    if (
+      !surfaceEffectivelyFocused ||
+      previouslyEffectivelyFocusedRef.current ||
+      focusRestorationTargetRef.current !== null ||
+      isMobileApp() ||
+      paneActivationFocusIntent.shouldYieldAutoFocus()
+    ) {
+      return;
+    }
+    const panel = landingPanelLayoutFor(
+      useLandingPanelStore.getState(),
+      draftId ?? UNBOUND_LANDING_PAGE_ID,
+    );
+    if (panel.panelOpen) return;
+    const draft = useLandingDraftStore
+      .getState()
+      .drafts.find((row) => row.id === draftId);
+    if (
+      draftId !== null &&
+      (draft?.content !== EMPTY_LANDING_DRAFT_CONTENT ||
+        draft.selection !== null)
+    ) {
+      return;
+    }
+    // An empty draft can take input as soon as its editor registers. Drafts
+    // with a caret or terminal keep the regular focus restoration below.
+    focusRegisteredActiveComposer();
+  }, [draftId, paneActivationFocusIntent, surfaceEffectivelyFocused]);
 
   useEffect(() => {
     const newlyFocused =

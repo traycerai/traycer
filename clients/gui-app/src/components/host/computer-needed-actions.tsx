@@ -244,7 +244,7 @@ function StartSandbox(
   const catalogueQuery = useSandboxCatalogue(true);
   const catalogue = catalogueQuery.data ?? null;
   const catalogueState = catalogueStateOf(catalogueQuery);
-  const defaults = useSandboxDefaultsLookup(true);
+  const defaults = useSandboxDefaultsLookup(true, undefined);
   const attach = useEpicAttachEnvironment(null, "pool-sandbox");
   const { makeActiveWithWakeNotice } = useMakeActiveHost([]);
   const openTransport = useDurableStreamTransportFactory();

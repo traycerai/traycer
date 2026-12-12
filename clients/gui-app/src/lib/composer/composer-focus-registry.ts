@@ -23,12 +23,10 @@ const entries = new Set<Entry>();
  * Joins the composer focus registry.
  *
  * `isActive` is a RENDER-TIME claim, and selection can run while it is one
- * commit stale: a surface that becomes focused restores its focus in a passive
- * effect, which is early enough that a background surface's own re-render (and
- * therefore its re-registration) has not happened yet. `isSurfaceFocusedNow` is
- * the live half of the same question - `usePaneFocusProbe()`, which reads its
- * pane's already-committed `data-pane-focused` attribute - so selection can
- * verify the claim instead of trusting it. Registering an owner that cannot
+ * commit stale: a surface can restore focus before a background surface has
+ * re-rendered and re-registered. `isSurfaceFocusedNow` uses
+ * `usePaneFocusProbe()` to verify the claim against the pane's committed
+ * `data-pane-focused` attribute. Registering an owner that cannot
  * currently hold focus is not an error; being SELECTED while it cannot is,
  * because focusing it pulls the tab it lives in back to the foreground.
  */

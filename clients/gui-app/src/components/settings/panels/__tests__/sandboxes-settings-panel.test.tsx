@@ -1036,7 +1036,7 @@ describe("<SandboxesSettingsPanel />", () => {
       // A composer keeps every configuration's defaults read, so a switch
       // finds the other one's already answered.
       function ComposerDefaultsReader(): null {
-        useSandboxDefaultsLookup(true);
+        useSandboxDefaultsLookup(true, undefined);
         return null;
       }
       renderUi(

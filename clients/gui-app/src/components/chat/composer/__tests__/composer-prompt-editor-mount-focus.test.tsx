@@ -7,7 +7,13 @@
  * re-activate that partner's surface. A composer that turns inactive does not
  * take focus back from the request it was focused for.
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -17,9 +23,11 @@ import {
 } from "@/components/epic-canvas/pane-activation";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
 import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
+import { focusActiveComposer } from "@/lib/composer/composer-focus-registry";
 import { PrimaryFocusCoordinatorProvider } from "@/lib/focus/primary-focus-coordinator-provider";
 import { ComposerPromptEditor } from "../composer-prompt-editor";
 import { createComposerPickerStore } from "../picker/composer-picker-store";
+import { editableIn, editorOf, typeInto } from "./composer-editor-dom-support";
 
 afterEach(() => {
   cleanup();
@@ -46,6 +54,17 @@ function Surface(props: {
       </div>
     </PaneActivationFocusIntentContext.Provider>
   );
+}
+
+function ParentLayoutFocus({
+  children,
+}: {
+  readonly children: ReactNode;
+}): ReactNode {
+  useLayoutEffect(() => {
+    focusActiveComposer();
+  }, []);
+  return children;
 }
 
 function Editor(props: {
@@ -90,6 +109,50 @@ function focusedEditorLabel(): string | null {
 }
 
 describe("a composer that mounts active in a focused surface", () => {
+  it("keeps edited text and a live caret when a parent layout focus is followed by reactivation", () => {
+    const tree = (focused: boolean) => (
+      <PrimaryFocusCoordinatorProvider>
+        <ParentLayoutFocus>
+          <Surface focused={focused} activate={() => undefined}>
+            <Editor label="new" isActive={focused} />
+          </Surface>
+        </ParentLayoutFocus>
+        <button type="button" data-testid="away-control">
+          Away
+        </button>
+      </PrimaryFocusCoordinatorProvider>
+    );
+    const { container, rerender } = render(tree(true));
+    const input = editableIn(container);
+    const editor = editorOf(input);
+
+    // The parent layout effect runs after the editor registers and focuses it
+    // through the same registry used by real landing surfaces.
+    expect(focusedEditorLabel()).toBe("new");
+
+    typeInto(input, "alpha beta");
+    act(() => {
+      editor.commands.setTextSelection(6);
+    });
+    const textBeforeBlur = editor.getText();
+    const caretBeforeBlur = editor.state.selection.from;
+    expect(textBeforeBlur).toBe("alpha beta");
+    expect(caretBeforeBlur).toBe(6);
+
+    screen.getByTestId("away-control").focus();
+    rerender(tree(false));
+    expect(document.activeElement).toBe(screen.getByTestId("away-control"));
+
+    rerender(tree(true));
+
+    expect(editableIn(container)).toBe(input);
+    expect(editorOf(input)).toBe(editor);
+    expect(editor.getText()).toBe(textBeforeBlur);
+    expect(editor.state.selection.from).toBe(caretBeforeBlur);
+    expect(editor.state.selection.to).toBe(caretBeforeBlur);
+    expect(focusedEditorLabel()).toBe("new");
+  });
+
   it("holds focus after the commit that mounts its surface boundary", () => {
     render(
       <PrimaryFocusCoordinatorProvider>

@@ -11,10 +11,14 @@ import { useCallback, useMemo } from "react";
 import {
   queryOptions,
   useQueries,
+  useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
+import type {
+  EnvironmentDescriptorV11,
+  EnvironmentListResponseV11,
+} from "@traycer/protocol/host/environment/contracts";
 import {
   configurationRoleOf,
   type ConfigurationRole,
@@ -126,7 +130,12 @@ export interface SandboxDefaultsEnvironment {
 export function useSandboxDefaultsEnvironments(
   enabled: boolean,
 ): ReadonlyMap<string, SandboxDefaultsEnvironment> {
-  const list = useEnvironmentListQuery(enabled);
+  return useSandboxDefaultsEnvironmentMap(useEnvironmentListQuery(enabled));
+}
+
+function useSandboxDefaultsEnvironmentMap(
+  list: UseQueryResult<EnvironmentListResponseV11, HostRpcError>,
+): ReadonlyMap<string, SandboxDefaultsEnvironment> {
   const listFailed = list.isError;
   return useMemo(
     () =>
@@ -175,30 +184,71 @@ export function useConfigurationSandboxDefaults(configurationKey: string): {
 }
 
 /**
- * Every configuration's defaults as a lookup by `personal` or team id: `null`
- * while unread, unset or unreadable, so a create takes the built-in defaults. `enabled`
- * false reads nothing (a picker that stages nothing).
+ * Deferred readers distinguish an unfinished first read from unset or failed
+ * defaults. They can still use the viewer's cache before mounting observers.
  */
 export function useSandboxDefaultsLookup(
   enabled: boolean,
-): (configurationKey: string) => SandboxConfigurationDefaults | null {
-  const environments = useSandboxDefaultsEnvironments(enabled);
+  started: undefined,
+): (configurationKey: string) => SandboxConfigurationDefaults | null;
+export function useSandboxDefaultsLookup(
+  enabled: boolean,
+  started: boolean | undefined,
+): (
+  configurationKey: string,
+) => SandboxConfigurationDefaults | null | undefined;
+export function useSandboxDefaultsLookup(
+  enabled: boolean,
+  started: boolean | undefined,
+): (
+  configurationKey: string,
+) => SandboxConfigurationDefaults | null | undefined {
+  const observing = enabled && started !== false;
+  const list = useEnvironmentListQuery(observing);
+  const environments = useSandboxDefaultsEnvironmentMap(list);
+  const queryClient = useQueryClient();
+  const viewerId = useCloudChatViewerId();
   const reads = useSandboxDefaults(
-    enabled
+    observing
       ? [...environments.values()].map((entry) => entry.environmentId)
       : [],
   );
+  const waiting =
+    enabled && started !== undefined && (!started || list.isEnabled);
+  const directoryPending = list.isPending && list.errorUpdatedAt === 0;
   return useCallback(
-    (configurationKey: string): SandboxConfigurationDefaults | null => {
+    (configurationKey: string) => {
       const environment = environments.get(configurationKey);
-      const read =
-        environment === undefined
-          ? undefined
-          : reads.get(environment.environmentId);
-      return read !== undefined && read.kind === "ready"
-        ? read.value.defaults
-        : null;
+      if (environment === undefined) {
+        return waiting && directoryPending ? undefined : null;
+      }
+      const read = reads.get(environment.environmentId);
+      if (read?.kind === "ready") return read.value.defaults;
+      if (waiting && (!started || read?.kind === "pending")) {
+        const { queryKey } = environmentCloudQuery(
+          METHOD,
+          { environmentId: environment.environmentId },
+          viewerId,
+          [],
+        );
+        const cached =
+          queryClient.getQueryState<ConfigurationSandboxDefaults>(queryKey);
+        if (cached === undefined) return undefined;
+        if (cached.status === "error") return null;
+        if (cached.data !== undefined) return cached.data.defaults;
+        // A retry of a failed read retains the existing fallback behavior.
+        return cached.errorUpdatedAt ? null : undefined;
+      }
+      return null;
     },
-    [environments, reads],
+    [
+      directoryPending,
+      environments,
+      queryClient,
+      reads,
+      started,
+      viewerId,
+      waiting,
+    ],
   );
 }

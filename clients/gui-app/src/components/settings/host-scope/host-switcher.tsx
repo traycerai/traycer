@@ -1154,6 +1154,7 @@ function HostSwitcherNewSandboxRow(props: {
         size="icon-xs"
         aria-label={`Shape of ${row.label}`}
         data-testid={`host-switcher-new-sandbox-gear-${row.configurationKey}`}
+        disabled={row.defaultsPending}
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => {
           event.stopPropagation();
