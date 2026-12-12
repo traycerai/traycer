@@ -118,4 +118,5 @@ export function isBotConnectorRead(
 
 export const botConnectorMutationKeys = {
   updateChannel: () => ["bot-connector-settings.updateChannel"] as const,
+  claimTelegram: () => ["bot-connector-settings.claimTelegram"] as const,
 };

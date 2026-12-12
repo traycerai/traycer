@@ -2,9 +2,13 @@ import { useId, useState, type ReactNode } from "react";
 import { Hash } from "lucide-react";
 import { connectorBotAudienceSchema } from "@traycer/protocol/environment/connector-bot-audience";
 import type {
+  BotChannel,
+  BotChannelProvider,
+  ConnectedBotChannel,
   SlackChannelRefusal,
   SlackConnectedChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import {
   AUDIENCE_LABELS,
   BOT_CHANNELS_COPY,
@@ -22,6 +26,7 @@ import type {
   SlackChannelRow,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { SlackMark } from "@/components/icons/slack-mark";
+import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -56,12 +61,14 @@ import {
   useBotChannelUpdateMutation,
   type BotChannelUpdate,
 } from "@/hooks/bot-connectors/use-bot-channel-update-mutation";
+import { useChannelScopeOptionsQuery } from "@/hooks/bot-connectors/use-channel-scope-options-query";
+import { useTelegramClaimMutation } from "@/hooks/bot-connectors/use-telegram-claim-mutation";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 
 /**
- * Where people talk to the bot. Drawn only when the server offers a channel
- * service for it; a read the server refused draws nothing, and an outage
- * says so with a retry.
+ * Where people talk to the bot: one row per chat platform the server offers
+ * it, in the server's order. Drawn only when the server offers one; a read
+ * the server refused draws nothing, and an outage says so with a retry.
  */
 export function BotChannelsSection(props: {
   readonly form: BotChannelsForm;
@@ -94,18 +101,40 @@ export function BotChannelsSection(props: {
       </SectionFrame>
     );
   }
-  const entry = channels.data.at(0);
-  if (entry === undefined) return null;
+  if (channels.data.length === 0) return null;
   const locked = !form.canEdit || props.disabled;
   return (
     <SectionFrame headingId={headingId}>
-      {entry.state === "not_connected" ? (
-        <SlackNotConnectedRow />
-      ) : (
-        <SlackChannel form={form} slack={entry} locked={locked} />
-      )}
+      {channels.data.map((entry) => (
+        <ChannelEntry
+          key={entry.provider}
+          form={form}
+          entry={entry}
+          locked={locked}
+        />
+      ))}
       <AudienceField form={form} locked={locked} />
     </SectionFrame>
+  );
+}
+
+function ChannelEntry(props: {
+  readonly form: BotChannelsForm;
+  readonly entry: BotChannel;
+  readonly locked: boolean;
+}): ReactNode {
+  const { form, entry, locked } = props;
+  if (entry.state === "not_connected") {
+    return entry.provider === "telegram" ? (
+      <TelegramNotConnectedRow form={form} locked={locked} />
+    ) : (
+      <NotConnectedRow provider={entry.provider} />
+    );
+  }
+  return entry.provider === "slack" ? (
+    <SlackChannel form={form} slack={entry} locked={locked} />
+  ) : (
+    <InstallChannel form={form} channel={entry} locked={locked} />
   );
 }
 
@@ -162,13 +191,39 @@ function LoadFailed(props: {
   );
 }
 
-function SlackTitle(): ReactNode {
+function ChannelTitle(props: {
+  readonly provider: BotChannelProvider;
+}): ReactNode {
   return (
     <span className="flex items-center gap-2 text-ui-sm font-medium text-foreground">
-      <SlackMark className="size-3.5" />
-      {BOT_CHANNELS_COPY.slack}
+      {props.provider === "slack" ? (
+        <SlackMark className="size-3.5" />
+      ) : (
+        <span aria-hidden className="contents">
+          <ExternalProviderMark provider={props.provider} />
+        </span>
+      )}
+      {connectorProviderLabel(props.provider)}
     </span>
   );
+}
+
+function ConnectedLabel(): ReactNode {
+  return (
+    <span className="text-ui-sm text-muted-foreground">
+      {BOT_CHANNELS_COPY.connected}
+    </span>
+  );
+}
+
+function PressSpinner(props: { readonly pending: boolean }): ReactNode {
+  return props.pending ? (
+    <AgentSpinningDots
+      className="ml-1"
+      testId={undefined}
+      variant={undefined}
+    />
+  ) : null;
 }
 
 /** A Connect or Disconnect that failed for no reason Slack gave. */
@@ -182,11 +237,13 @@ function ActionFailed(props: { readonly action: BotChannelUpdate }): ReactNode {
   );
 }
 
-/** Slack is offered, but its install lives on the Connectors page. */
-function SlackNotConnectedRow(): ReactNode {
+/** The platform is offered, but its install lives on the Connectors page. */
+function NotConnectedRow(props: {
+  readonly provider: BotChannelProvider;
+}): ReactNode {
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <SlackTitle />
+      <ChannelTitle provider={props.provider} />
       <span className="text-ui-sm text-muted-foreground">
         {BOT_CHANNELS_COPY.notConnected}
       </span>
@@ -199,6 +256,203 @@ function SlackNotConnectedRow(): ReactNode {
         {BOT_CHANNELS_COPY.connectors}
       </Button>
     </div>
+  );
+}
+
+/**
+ * Telegram has no install on the Connectors page: Connect has Telegram make
+ * this bot its own Telegram bot, which the person confirms in Telegram.
+ */
+function TelegramNotConnectedRow(props: {
+  readonly form: BotChannelsForm;
+  readonly locked: boolean;
+}): ReactNode {
+  const { form } = props;
+  const claim = useTelegramClaimMutation(form.bot, form.pressTelegram);
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <ChannelTitle provider="telegram" />
+        <span className="text-ui-sm text-muted-foreground">
+          {BOT_CHANNELS_COPY.notConnected}
+        </span>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          className="ml-auto"
+          disabled={props.locked || claim.isPending}
+          onClick={() => claim.mutate()}
+        >
+          {BOT_CHANNELS_COPY.connect}
+          <PressSpinner pending={claim.isPending} />
+        </Button>
+      </div>
+      {claim.isError ? (
+        <p className="text-ui-xs text-destructive">
+          {BOT_CHANNELS_COPY.connectFailed}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Discord, Teams, or this bot's own Telegram bot: Connect and Disconnect
+ * turn the bot on and off there. A Discord or Teams Connect names the one
+ * channel the bot answers in; Telegram shows the bot's @username.
+ */
+function InstallChannel(props: {
+  readonly form: BotChannelsForm;
+  readonly channel: Exclude<ConnectedBotChannel, SlackConnectedChannel>;
+  readonly locked: boolean;
+}): ReactNode {
+  const { form, channel, locked } = props;
+  const update = useBotChannelUpdateMutation(form.bot, null);
+  const pending = update.isPending;
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <ChannelTitle provider={channel.provider} />
+        {channel.enabled ? <ConnectedLabel /> : null}
+        {channel.provider === "telegram" ? (
+          <span className="min-w-0 truncate text-ui-sm text-muted-foreground">
+            @{channel.handle}
+          </span>
+        ) : null}
+        {!channel.enabled && channel.provider !== "telegram" ? (
+          <ScopedConnect
+            form={form}
+            provider={channel.provider}
+            installKey={channel.installKey}
+            disabled={locked || pending}
+            pending={pending}
+            onPick={(teamKey, scopeKey) => {
+              if (channel.provider === "discord") {
+                update.mutate({
+                  provider: "discord",
+                  installKey: channel.installKey,
+                  enabled: true,
+                  scopeKey,
+                });
+              } else if (teamKey !== null) {
+                update.mutate({
+                  provider: "teams",
+                  installKey: channel.installKey,
+                  enabled: true,
+                  teamKey,
+                  scopeKey,
+                });
+              }
+            }}
+          />
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="ml-auto"
+            disabled={locked || pending}
+            onClick={() =>
+              update.mutate({
+                provider: channel.provider,
+                installKey: channel.installKey,
+                enabled: !channel.enabled,
+              })
+            }
+          >
+            {channel.enabled
+              ? BOT_CHANNELS_COPY.disconnect
+              : BOT_CHANNELS_COPY.connect}
+            <PressSpinner pending={pending} />
+          </Button>
+        )}
+      </div>
+      {update.isError ? <ActionFailed action={update.variables} /> : null}
+    </div>
+  );
+}
+
+/**
+ * Connect for Discord or Teams: opens the channels the bot may answer in
+ * (under each Teams team), read when opened; picking one connects it there.
+ */
+function ScopedConnect(props: {
+  readonly form: BotChannelsForm;
+  readonly provider: "discord" | "teams";
+  readonly installKey: string;
+  readonly disabled: boolean;
+  readonly pending: boolean;
+  readonly onPick: (teamKey: string | null, scopeKey: string) => void;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const options = useChannelScopeOptionsQuery(props.form.bot, {
+    provider: props.provider,
+    installKey: props.installKey,
+    open,
+  });
+  const groups = (options.data ?? []).filter(
+    (group) => group.channels.length > 0,
+  );
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          className="ml-auto"
+          disabled={props.disabled}
+        >
+          {BOT_CHANNELS_COPY.connect}
+          <PressSpinner pending={props.pending} />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end">
+        {options.isError ? (
+          <LoadFailed
+            fetching={options.isFetching}
+            onRetry={() => void options.refetch()}
+          />
+        ) : null}
+        {options.isPending ? (
+          <AgentSpinningDots
+            className={undefined}
+            testId={undefined}
+            variant={undefined}
+          />
+        ) : null}
+        {options.isSuccess ? (
+          <Command variant="embedded" selection="flat">
+            <CommandList>
+              {groups.map((group) => (
+                <CommandGroup
+                  key={group.team === null ? "" : group.team.key}
+                  heading={group.team?.label}
+                >
+                  {group.channels.map((option) => (
+                    <CommandItem
+                      key={option.key}
+                      value={`${group.team?.label ?? ""} ${option.label} ${option.key}`}
+                      onSelect={() => {
+                        setOpen(false);
+                        props.onPick(
+                          group.team === null ? null : group.team.key,
+                          option.key,
+                        );
+                      }}
+                    >
+                      <Hash className="size-3.5" aria-hidden />
+                      <span className="truncate">{option.label}</span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              ))}
+            </CommandList>
+          </Command>
+        ) : null}
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -219,12 +473,8 @@ function SlackChannel(props: {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <SlackTitle />
-        {slack.enabled ? (
-          <span className="text-ui-sm text-muted-foreground">
-            {BOT_CHANNELS_COPY.connected}
-          </span>
-        ) : null}
+        <ChannelTitle provider="slack" />
+        {slack.enabled ? <ConnectedLabel /> : null}
         <Button
           type="button"
           variant="outline"
@@ -236,21 +486,25 @@ function SlackChannel(props: {
           onClick={() =>
             update.mutate(
               slack.enabled
-                ? { installKey: slack.installKey, enabled: false, handle: null }
-                : { installKey: slack.installKey, enabled: true, handle },
+                ? {
+                    provider: "slack",
+                    installKey: slack.installKey,
+                    enabled: false,
+                    handle: null,
+                  }
+                : {
+                    provider: "slack",
+                    installKey: slack.installKey,
+                    enabled: true,
+                    handle,
+                  },
             )
           }
         >
           {slack.enabled
             ? BOT_CHANNELS_COPY.disconnect
             : BOT_CHANNELS_COPY.connect}
-          {pending ? (
-            <AgentSpinningDots
-              className="ml-1"
-              testId={undefined}
-              variant={undefined}
-            />
-          ) : null}
+          <PressSpinner pending={pending} />
         </Button>
       </div>
       {refusal !== null && refusal !== "handle_taken" ? (

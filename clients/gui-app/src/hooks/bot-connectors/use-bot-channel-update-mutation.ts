@@ -4,9 +4,10 @@ import {
   type UseMutationResult,
 } from "@tanstack/react-query";
 import type {
+  BotChannel,
+  BotChannelWrite,
+  ConnectedBotChannel,
   ConnectorBotKey,
-  SlackBotChannel,
-  SlackConnectedChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   BotConnectorSettingsError,
@@ -26,11 +27,24 @@ import {
   botConnectorQueryKeys,
 } from "@/lib/query-keys";
 
-/** Enabling or renaming names the handle; disabling retires it with null. */
-export interface BotChannelUpdate {
-  readonly installKey: string;
-  readonly enabled: boolean;
-  readonly handle: string | null;
+type WithoutBot<T> = T extends unknown ? Omit<T, keyof ConnectorBotKey> : never;
+
+/**
+ * Turning the bot on or off for a platform's install. For Slack, enabling
+ * or renaming names the handle and disabling retires it with null; enabling
+ * Discord or Teams names the channel the bot answers in.
+ */
+export type BotChannelUpdate = WithoutBot<BotChannelWrite>;
+
+/** The list with `channel` in its platform's place; other platforms keep theirs. */
+export function withChannel(
+  channels: ReadonlyArray<BotChannel> | undefined,
+  channel: ConnectedBotChannel,
+): ReadonlyArray<BotChannel> {
+  if (channels === undefined) return [channel];
+  return channels.map((current) =>
+    current.provider === channel.provider ? channel : current,
+  );
 }
 
 /** Everything a press runs under, taken when it is pressed. */
@@ -40,27 +54,28 @@ interface PressedChannelUpdate {
   readonly drawn: BotConnectorSignIn;
   readonly origin: BotConnectorSignIn;
   readonly bot: ConnectorBotKey;
-  /** What a Connect runs before Slack holds the handle; null for none. */
+  /** What a Slack Connect runs before Slack holds the handle; null for none. */
   readonly picture: (() => Promise<boolean>) | null;
 }
 
 /**
- * `PUT /api/connector-bindings/channels`: answers only once Slack holds the
- * handle, or has retired it. A refusal leaves the channel as it was. A press
+ * `PUT /api/connector-bindings/channels`: answers only once the platform
+ * holds the bot (for Slack, the handle), or has dropped it. A refusal leaves
+ * the channel as it was. A press
  * runs wholly under the client, sign-in and bot it was pressed for: its call
  * and its answer's place in the read come from that press, whatever the
- * section shows by the time it answers. A Connect first settles the bot's
- * picture, and fails, enabling nothing, if that does not land.
+ * section shows by the time it answers. A Slack Connect first settles the
+ * bot's picture, and fails, enabling nothing, if that does not land.
  */
 export function useBotChannelUpdateMutation(
   bot: ConnectorBotKey,
-  /** What a Connect runs before Slack holds the handle; null for none. */
+  /** What a Slack Connect runs before Slack holds the handle; null for none. */
   connectPicture: (() => Promise<boolean>) | null,
-): UseMutationResult<SlackConnectedChannel, Error, BotChannelUpdate> {
+): UseMutationResult<ConnectedBotChannel, Error, BotChannelUpdate> {
   const viewer = useBotConnectorViewer();
   const queryClient = useQueryClient();
   return usePressCapturedMutation<
-    SlackConnectedChannel,
+    ConnectedBotChannel,
     Error,
     BotChannelUpdate,
     PressedChannelUpdate
@@ -77,7 +92,8 @@ export function useBotChannelUpdateMutation(
         drawn,
         origin,
         bot,
-        picture: update.enabled ? connectPicture : null,
+        picture:
+          update.enabled && update.provider === "slack" ? connectPicture : null,
       };
     },
     {
@@ -90,7 +106,7 @@ export function useBotChannelUpdateMutation(
 async function sendChannelUpdate(
   update: BotChannelUpdate,
   pressed: PressedChannelUpdate,
-): Promise<SlackConnectedChannel> {
+): Promise<ConnectedBotChannel> {
   const { queryClient, client, bot } = pressed;
   const scope = { client, signIn: pressed.drawn };
   const key = botConnectorQueryKeys.channels(scope, bot);
@@ -106,19 +122,12 @@ async function sendChannelUpdate(
   try {
     const { channel } = await sendBotConnectorCall(
       client,
-      {
-        op: "channels.update",
-        write: {
-          ...bot,
-          provider: "slack",
-          installKey: update.installKey,
-          enabled: update.enabled,
-          handle: update.handle,
-        },
-      },
+      { op: "channels.update", write: channelWriteOf(bot, update) },
       pressed.origin,
     );
-    queryClient.setQueryData<ReadonlyArray<SlackBotChannel>>(key, [channel]);
+    queryClient.setQueryData<ReadonlyArray<BotChannel>>(key, (current) =>
+      withChannel(current, channel),
+    );
     await refreshEveryRead();
     return channel;
   } catch (error: unknown) {
@@ -132,4 +141,11 @@ async function sendChannelUpdate(
     }
     throw error;
   }
+}
+
+function channelWriteOf(
+  bot: ConnectorBotKey,
+  update: BotChannelUpdate,
+): BotChannelWrite {
+  return { ...bot, ...update };
 }

@@ -9,9 +9,9 @@ import type {
   ConnectorBotAudienceResponse,
 } from "@traycer/protocol/environment/connector-bot-audience";
 import type {
+  BotChannel,
   ConnectorBindingRead,
   ConnectorBotKey,
-  SlackBotChannel,
   SlackConnectedChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
@@ -34,6 +34,7 @@ import {
   type SavedBotLook,
 } from "@/hooks/bot-connectors/bot-picture-upload";
 import { useBotAudienceQuery } from "@/hooks/bot-connectors/use-bot-audience-query";
+import { withChannel } from "@/hooks/bot-connectors/use-bot-channel-update-mutation";
 import { useBotChannelsQuery } from "@/hooks/bot-connectors/use-bot-channels-query";
 import { useBotPictureQuery } from "@/hooks/bot-connectors/use-bot-picture-query";
 import { useSlackChannelBindingsQuery } from "@/hooks/bot-connectors/use-slack-channel-bindings-query";
@@ -118,9 +119,15 @@ interface Draft {
 export interface BotChannelsForm {
   readonly bot: ConnectorBotKey;
   readonly canEdit: boolean;
-  readonly channels: UseQueryResult<ReadonlyArray<SlackBotChannel>>;
+  readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
   /** The connected Slack install, when the server reported one. */
   readonly slack: SlackConnectedChannel | null;
+  /**
+   * Telegram's Connect was pressed in this window for this bot and sign-in:
+   * the channels read is sent again every few seconds until Telegram reads
+   * connected, or the settings close.
+   */
+  readonly pressTelegram: () => void;
   readonly options: UseQueryResult<SlackChannelOptions>;
   /** The handle field's text: the person's edit, else Slack's, else the prefill. */
   readonly handleText: string;
@@ -199,7 +206,9 @@ export function useBotChannelsForm(args: {
   const viewer = useBotConnectorViewer();
   const canEdit = mayEdit(args.canEdit, viewer);
   const queryClient = useQueryClient();
-  const channels = useBotChannelsQuery(bot);
+  const stamp = draftStamp(bot, viewer);
+  const [telegramPressed, setTelegramPressed] = useState<string | null>(null);
+  const channels = useBotChannelsQuery(bot, telegramPressed === stamp);
   const slack = connectedSlack(channels.data);
   const installKey = slack === null ? null : slack.installKey;
   const bindings = useSlackChannelBindingsQuery(bot, installKey !== null);
@@ -216,7 +225,6 @@ export function useBotChannelsForm(args: {
     offered,
   });
 
-  const stamp = draftStamp(bot, viewer);
   const { client } = viewer;
   const owns = (candidate: Draft): boolean =>
     candidate.stamp === stamp && candidate.client === client;
@@ -274,6 +282,7 @@ export function useBotChannelsForm(args: {
     canEdit,
     channels,
     slack,
+    pressTelegram: () => setTelegramPressed(stamp),
     options,
     handleText: handle.text,
     setHandleText: (text) =>
@@ -331,7 +340,7 @@ function useBotPictures(args: {
   readonly saved: SavedBotLook;
   readonly viewer: BotConnectorViewer;
   readonly canEdit: boolean;
-  readonly channels: UseQueryResult<ReadonlyArray<SlackBotChannel>>;
+  readonly channels: UseQueryResult<ReadonlyArray<BotChannel>>;
   /** The connected Slack the last channels answer named. */
   readonly slack: SlackConnectedChannel | null;
   /** The server offers the bot a chat platform. */
@@ -355,7 +364,7 @@ function useBotPictures(args: {
       return null;
     }
     const now = connectedSlack(
-      queryClient.getQueryData<ReadonlyArray<SlackBotChannel>>(channelsKey),
+      queryClient.getQueryData<ReadonlyArray<BotChannel>>(channelsKey),
     );
     return now !== null && now.enabled;
   };
@@ -527,10 +536,14 @@ function editsAwaitingReads(args: {
 
 /** The one connected Slack install the list names; null for any other answer. */
 function connectedSlack(
-  channels: ReadonlyArray<SlackBotChannel> | undefined,
+  channels: ReadonlyArray<BotChannel> | undefined,
 ): SlackConnectedChannel | null {
-  const entry = channels === undefined ? undefined : channels.at(0);
-  return entry !== undefined && entry.state === "connected" ? entry : null;
+  for (const entry of channels ?? []) {
+    if (entry.provider === "slack" && entry.state === "connected") {
+      return entry;
+    }
+  }
+  return null;
 }
 
 function readStatusOf(read: UseQueryResult): ReadStatus {
@@ -694,9 +707,9 @@ async function writeHandle(
       },
       origin,
     );
-    queryClient.setQueryData<ReadonlyArray<SlackBotChannel>>(
+    queryClient.setQueryData<ReadonlyArray<BotChannel>>(
       channelsKey(context),
-      [answer.channel],
+      (current) => withChannel(current, answer.channel),
     );
     context.update((current) => ({
       ...current,
@@ -719,11 +732,13 @@ async function writeHandle(
       context.update((current) => ({ ...current, refusedRename: handle }));
     }
     // Nothing changed in Slack; the refusal is shown on the channel.
-    queryClient.setQueryData<ReadonlyArray<SlackBotChannel>>(
+    queryClient.setQueryData<ReadonlyArray<BotChannel>>(
       channelsKey(context),
       (current) =>
         current?.map((channel) =>
-          channel.state === "connected" && channel.installKey === installKey
+          channel.provider === "slack" &&
+          channel.state === "connected" &&
+          channel.installKey === installKey
             ? { ...channel, refusal }
             : channel,
         ),

@@ -16,6 +16,7 @@ import {
   botChannelRefusalBodySchema,
   botChannelWriteSchema,
   botChannelsResponseReaderSchema,
+  botTelegramClaimAnswerReaderSchema,
   connectorBindingAnswerReaderSchema,
   connectorBindingListResponseReaderSchema,
   connectorBindingOptionsQuerySchema,
@@ -26,9 +27,9 @@ import {
   type ConnectorBindingOptionsResponse,
   type ConnectorBindingRead,
   type ConnectorBotKey,
-  type SlackBotChannel,
+  type BotChannel,
+  type ConnectedBotChannel,
   type SlackChannelRefusal,
-  type SlackConnectedChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   connectorBotPicturePendingReaderSchema,
@@ -82,6 +83,10 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
     write: botChannelWriteSchema,
   }),
   z.strictObject({
+    op: z.literal("channels.claim"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
     op: z.literal("audience.get"),
     bot: connectorBotAudienceQuerySchema,
   }),
@@ -131,11 +136,15 @@ export type BotConnectorSettingsAnswer =
   | { readonly op: "bindings.remove" }
   | {
       readonly op: "channels.list";
-      readonly channels: ReadonlyArray<SlackBotChannel>;
+      readonly channels: ReadonlyArray<BotChannel>;
     }
   | {
       readonly op: "channels.update";
-      readonly channel: SlackConnectedChannel;
+      readonly channel: ConnectedBotChannel;
+    }
+  | {
+      readonly op: "channels.claim";
+      readonly url: string;
     }
   | {
       readonly op: "audience.get";
@@ -169,7 +178,8 @@ export type BotConnectorSettingsAnswer =
  *  - `not_found`        — the bot is not visible or editable to this person, or
  *                         the server serves no such route (404).
  *  - `stale`            — a versioned write lost to a newer one; read again (409).
- *  - `channel_refused`  — Slack refused the handle for a known reason (409).
+ *  - `channel_refused`  — Slack refused the handle for a known reason (409 on
+ *                         a Slack channel write).
  *  - `not_connected`    — the install a channel write named is gone or no
  *                         longer the environment's current one (409).
  *  - `invalid`          — the server will not take this picture: not a PNG it
@@ -277,6 +287,14 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.write,
       };
+    case "channels.claim":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "channels/telegram/claim",
+        query: null,
+        body: request.bot,
+      };
     case "audience.get":
       return {
         root: "connector-bindings",
@@ -369,10 +387,15 @@ function answerOf(
     case "channels.update": {
       const parsed = botChannelAnswerReaderSchema.safeParse(body);
       return parsed.success &&
+        parsed.data.channel.provider === request.write.provider &&
         parsed.data.channel.installKey === request.write.installKey &&
         parsed.data.channel.enabled === request.write.enabled
         ? { op: request.op, channel: parsed.data.channel }
         : null;
+    }
+    case "channels.claim": {
+      const parsed = botTelegramClaimAnswerReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, url: parsed.data.url } : null;
     }
     case "audience.get":
     case "audience.update": {
@@ -430,13 +453,20 @@ function parsedText(text: string | null): unknown {
   }
 }
 
-function conflictOf(body: unknown): BotConnectorSettingsFailure {
+function conflictOf(
+  request: BotConnectorSettingsRequest,
+  body: unknown,
+): BotConnectorSettingsFailure {
   if (staleBodySchema.safeParse(body).success) return { kind: "stale" };
   if (notConnectedBodySchema.safeParse(body).success) {
     return { kind: "not_connected" };
   }
   const refusal = botChannelRefusalBodySchema.safeParse(body);
-  if (refusal.success) {
+  if (
+    refusal.success &&
+    request.op === "channels.update" &&
+    request.write.provider === "slack"
+  ) {
     return { kind: "channel_refused", code: refusal.data.code };
   }
   return { kind: "unavailable" };
@@ -462,7 +492,7 @@ function failureOf(
     case 404:
       return { kind: "not_found" };
     case 409:
-      return conflictOf(body);
+      return conflictOf(request, body);
     default:
       return { kind: "unavailable" };
   }
