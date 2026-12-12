@@ -629,7 +629,7 @@ describe("a bot's Delete bot", () => {
     expect(mounted.deletes).toEqual([]);
   });
 
-  it("is off when the only other bot is a provisional stand-in", async () => {
+  it("turns Archive and Delete off, with the task's last-bot note, when the only other bot is a provisional stand-in", async () => {
     const mounted = mountScenario(scenarioOf(ownFamily, {}));
     act(() => {
       mounted.store.setState((state) => ({
@@ -641,7 +641,15 @@ describe("a bot's Delete bot", () => {
     });
     await screen.findByRole("dialog");
 
-    expectDeleteBotOff("Delete bot: A task needs at least one bot.");
+    const note = "A task needs at least one bot.";
+    expectDeleteBotOff(note);
+    const archive = screen.getByRole("button", { name: "Archive bot" });
+    expect(archive.hasAttribute("disabled")).toBe(true);
+    expect(archive.getAttribute("aria-describedby")).toBe(
+      screen.getByText(note).id,
+    );
+    fireEvent.click(archive);
+    expect(mounted.requested).toEqual([]);
   });
 
   it("stops before the thread when the only other bot is archived while the worker's delete is in flight", async () => {
