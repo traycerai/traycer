@@ -353,7 +353,10 @@ describe("credentials mutation store", () => {
       // RELAUNCH: a brand-new store over the same files (the app restarted
       // after a failed delete). Suppression holds from the persisted record,
       // and the startup drain completes the delete before anything adopts.
-      const relaunched = makeStore(refreshStub(rotateOk).fn);
+      const relaunched = makeStoreWaiting(
+        refreshStub(rotateOk).fn,
+        PRODUCTION_LOCK_WAIT_MS,
+      );
       expect(await relaunched.read()).toBeNull();
       expect(await relaunched.drainQuarantine(null)).toBe(true);
       expect(await readCredentialsFile(credentialsPath)).toBeNull();
