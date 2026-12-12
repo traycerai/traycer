@@ -456,7 +456,11 @@ const phone = vi.hoisted(() => ({ viewport: false }));
 vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>();
-  return { ...actual, isMobileViewport: () => phone.viewport };
+  return {
+    ...actual,
+    isMobileViewport: () => phone.viewport,
+    useIsMobileViewport: () => phone.viewport,
+  };
 });
 
 /** Where a new task starts, as the app shell's `NewTaskActionHost` publishes it. */
@@ -4112,6 +4116,30 @@ describe("<SideTabStrip />", () => {
       expect(useLeftPanelStore.getState().activePanelIdByTabId["e-alpha"]).toBe(
         "artifacts",
       );
+    });
+  });
+
+  describe("the task list's panel toggle in a narrow window that keeps its menu row", () => {
+    afterEach(() => {
+      phone.viewport = false;
+      useMobileTaskPanelStore.setState({ openTabId: null });
+      useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
+    });
+
+    it("opens the phone task panel on the task's bots while the panel is collapsed, with no drawer", async () => {
+      phone.viewport = true;
+      openEpicTabs(["Alpha", "Beta"]);
+      useEpicCanvasStore.setState({ activeTabId: "e-alpha" });
+      useLeftPanelStore
+        .getState()
+        .setActivePanelIdAndExpand("e-alpha", "artifacts");
+      useLeftPanelStore.getState().setMainCollapsed("e-alpha", true);
+      await renderStrip("/elsewhere", LEFT_STRIP);
+
+      fireEvent.click(screen.getByTestId("task-row-panel-toggle"));
+
+      expect(useMobileTaskPanelStore.getState().openTabId).toBe("e-alpha");
+      expect(useTaskPanelStore.getState().viewByTabId["e-alpha"]).toBe("bots");
     });
   });
 

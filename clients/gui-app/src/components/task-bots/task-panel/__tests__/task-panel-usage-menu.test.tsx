@@ -10,7 +10,7 @@ import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transp
 import { EpicShell } from "@/components/epic-canvas/epic-shell";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
-import { TaskPanel } from "../task-panel";
+import { TaskPanel, TaskPanelMoreMenu } from "../task-panel";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TestEpicSessionTab } from "@/lib/registries/test-support/test-epic-session-tab";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -41,6 +41,21 @@ import {
  * The real task panel and the real shell over one real session; only the
  * canvas under the shell is a stub.
  */
+
+// Whether the open task offers "Make this task a factory": its listing and its
+// computer's support are what the real offer reads; the menu only asks.
+const factory = vi.hoisted(() => ({ offered: false }));
+
+vi.mock("@/components/task-bots/factory-offer-dialog", async () => {
+  const { DropdownMenuItem } = await import("@/components/ui/dropdown-menu");
+  return {
+    useFactoryOfferShown: () => factory.offered,
+    FactoryMenuItem: () =>
+      factory.offered ? (
+        <DropdownMenuItem>Make this task a factory</DropdownMenuItem>
+      ) : null,
+  };
+});
 
 vi.mock("@/components/epic-canvas/chat-stream-prewarm", () => ({
   ChatStreamPrewarm: () => null,
@@ -330,6 +345,7 @@ beforeEach(() => {
   __getOpenEpicRegistryForTests().disposeAll();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   clearSandboxUsage();
+  factory.offered = false;
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
   useLeftPanelStore.setState({
     activePanelIdByTabId: {},
@@ -476,5 +492,57 @@ describe("the task panel's More menu, Show archived bots on the desktop", () => 
     await screen.findByTestId("epic-usage-menu-item");
 
     expect(screen.queryByText("Show archived bots")).toBeNull();
+  });
+});
+
+describe("the column's task menu, its separators", () => {
+  async function openColumnMenu(): Promise<HTMLElement> {
+    const controlled = installControlledFactory();
+    renderTask(
+      <>
+        <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />
+        <EpicSessionGate fallback={null}>
+          <EpicViewTabContext.Provider value={TAB_ID}>
+            <TaskPanelMoreMenu
+              epicId={EPIC_ID}
+              tabId={TAB_ID}
+              moreRegion={null}
+            />
+          </EpicViewTabContext.Provider>
+        </EpicSessionGate>
+      </>,
+    );
+    await liveSession(controlled);
+    await userEvent.setup().click(await screen.findByTestId("task-panel-more"));
+    return screen.findByRole("menu");
+  }
+
+  function separatorsInARow(menu: HTMLElement): number {
+    const items = Array.from(menu.children);
+    return items.filter(
+      (item, index) =>
+        item.getAttribute("role") === "separator" &&
+        items[index - 1]?.getAttribute("role") === "separator",
+    ).length;
+  }
+
+  it("draws no two separators in a row where the desktop offers no views and no factory", async () => {
+    const menu = await openColumnMenu();
+
+    expect(menu.querySelectorAll('[role="separator"]').length).toBeGreaterThan(
+      0,
+    );
+    expect(separatorsInARow(menu)).toBe(0);
+    expect(screen.queryByText("Make this task a factory")).toBeNull();
+  });
+
+  it("draws a separator before the factory item when the task offers one", async () => {
+    factory.offered = true;
+    const menu = await openColumnMenu();
+
+    const item = await screen.findByText("Make this task a factory");
+    const row = item.closest('[role="menuitem"]');
+    expect(row?.previousElementSibling?.getAttribute("role")).toBe("separator");
+    expect(separatorsInARow(menu)).toBe(0);
   });
 });

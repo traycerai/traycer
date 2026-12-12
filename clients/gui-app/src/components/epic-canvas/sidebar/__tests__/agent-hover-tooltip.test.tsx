@@ -113,6 +113,13 @@ const h = vi.hoisted(() => {
   return state;
 });
 
+const viewport = vi.hoisted(() => ({ phone: false }));
+vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
+  useIsMobileViewport: () => viewport.phone,
+  isMobileViewport: () => viewport.phone,
+}));
+
 vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
   useSandboxList: () => ({ data: { sandboxes: h.sandboxes } }),
 }));
@@ -364,6 +371,7 @@ afterEach(() => {
     "agent-3": { id: "agent-3", hostId: "host-sbx", title: "Creator" },
   };
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
+  viewport.phone = false;
 });
 
 /**
@@ -864,6 +872,44 @@ describe("AgentHoverTooltip host section", () => {
     await userEvent.click(screen.getByRole("button", { name: "Files" }));
 
     expect(h.setPanel).toHaveBeenCalledWith("tab-1", "file-tree");
+  });
+
+  describe("a task-only host's task files button, by the Artifacts panel", () => {
+    async function renderTaskOnlyHost(): Promise<void> {
+      h.taskHosts = tasksView(taskHostRow({}));
+      renderAgent({
+        hostId: "host-t",
+        ownerKind: "chat",
+        ownerHostUnreachable: false,
+      });
+      await userEvent.hover(screen.getByRole("button", { name: "Reviewer" }));
+      await screen.findByRole("dialog", { name: "Reviewer" });
+    }
+
+    it("is offered while Artifacts shows", async () => {
+      await renderTaskOnlyHost();
+
+      expect(screen.getByRole("button", { name: TASK_FILES })).toBeDefined();
+    });
+
+    it("is left out on the desktop while Artifacts is switched off", async () => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("railArtifacts", { shown: "hidden" });
+      await renderTaskOnlyHost();
+
+      expect(screen.queryByRole("button", { name: TASK_FILES })).toBeNull();
+    });
+
+    it("stays on the phone, whose drawer offers Artifacts whatever the rail says", async () => {
+      viewport.phone = true;
+      useLayoutStore
+        .getState()
+        .setRegionValues("railArtifacts", { shown: "hidden" });
+      await renderTaskOnlyHost();
+
+      expect(screen.getByRole("button", { name: TASK_FILES })).toBeDefined();
+    });
   });
 
   describe("with File Tree off", () => {
