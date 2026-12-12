@@ -48,17 +48,17 @@ interface LocalSendInput {
 }
 
 export function unacceptedLocalSend(input: LocalSendInput): ChatMessage {
-  return localSend(input, new Set());
+  return localSend(input, false);
 }
 
 /** The same send once the host has acknowledged it: waiting for the bot. */
 export function acceptedLocalSend(input: LocalSendInput): ChatMessage {
-  return localSend(input, new Set([input.messageId]));
+  return localSend(input, true);
 }
 
 function localSend(
   input: LocalSendInput,
-  hostAcceptedSendIds: ReadonlySet<string>,
+  hostAcknowledged: boolean,
 ): ChatMessage {
   const content: JsonContent = {
     type: "doc",
@@ -78,13 +78,13 @@ function localSend(
     timestamp: input.timestamp,
     restore: { content, browserAnnotations: [] },
     restoreWorktreeIntent: null,
+    hostAcknowledged,
   };
   const value: RenderedMessagesInput = {
     messages: [],
     events: [],
     rowContext: {},
     pendingUserMessages: [pending],
-    hostAcceptedSendIds,
     withdrawnMessageId: null,
     liveAssistantMessage: null,
     activeTurn: null,

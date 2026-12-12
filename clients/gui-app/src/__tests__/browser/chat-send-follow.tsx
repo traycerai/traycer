@@ -83,9 +83,9 @@ import {
   resolvedTurnStatus,
 } from "@/stores/chats/chat-run-activity";
 import {
-  acceptedSendMessageIds,
   createChatSessionStore,
   projectQueueWithPendingCancellations,
+  unansweredActionIds,
 } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
@@ -1070,9 +1070,9 @@ export function Fixture(): ReactElement {
   );
   const queue = queueWithoutPersistedPrompts(queueSplit.panel, state.messages);
   const queuedPromptIds = queuedPromptMessageIds(state.queue.items);
-  const hostAcceptedSendIds = useMemo(
-    () => acceptedSendMessageIds(state.acceptedActions),
-    [state.acceptedActions],
+  const unansweredSendIds = useMemo(
+    () => unansweredActionIds(state.pendingActions, state.hashOnlyRecoveries),
+    [state.pendingActions, state.hashOnlyRecoveries],
   );
   const rendered = useRenderedMessages(
     {
@@ -1084,7 +1084,7 @@ export function Fixture(): ReactElement {
       pendingTurn: state.pendingTurn,
       turnObservedAt: state.turnObservedAt,
       queuedPromptMessageIds: queuedPromptIds,
-      hostAcceptedSendIds,
+      unansweredSendIds,
       waitingPersonSends: queueSplit.waiting,
       withdrawnMessageId: null,
       liveAssistantMessage: state.liveAssistantMessage,

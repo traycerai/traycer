@@ -2856,6 +2856,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
     hostId: TAB_HOST_ID,
     botChatId: "bot-1",
     botName: "Deploy bot",
+    botTitle: "Deploy bot",
     canCreateThread: false,
   };
 

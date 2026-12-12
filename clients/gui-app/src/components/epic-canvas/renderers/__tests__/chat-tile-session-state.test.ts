@@ -1238,6 +1238,7 @@ describe("canModifyChatMessages", () => {
     timestamp: 0,
     restore: { content: CONTENT, browserAnnotations: [] },
     restoreWorktreeIntent: null,
+    hostAcknowledged: false,
   };
 
   function gateState(
@@ -1743,6 +1744,7 @@ function pendingUserMessage(clientActionId: string): PendingUserMessage {
     deliveryPolicy: null,
     restore: { content: CONTENT, browserAnnotations: [] },
     restoreWorktreeIntent: null,
+    hostAcknowledged: false,
   };
 }
 

@@ -328,7 +328,12 @@ describe("a person's waiting message, in a bot's or a thread's chat", () => {
   });
 });
 
-function pendingSend(clientActionId: string, messageId: string, text: string) {
+function pendingSend(
+  clientActionId: string,
+  messageId: string,
+  text: string,
+  hostAcknowledged: boolean,
+) {
   const pending: PendingUserMessage = {
     clientActionId,
     messageId,
@@ -341,6 +346,7 @@ function pendingSend(clientActionId: string, messageId: string, text: string) {
     timestamp: 3000,
     restore: { content: content(text), browserAnnotations: [] },
     restoreWorktreeIntent: null,
+    hostAcknowledged,
   };
   return pending;
 }
@@ -362,14 +368,19 @@ describe("a person's own send, from this device to the host to the bot", () => {
     queueItemId: optimisticQueuedItemId("action-1"),
   });
 
-  it("reads Sending as this device's queue echo until the host has acknowledged it, then Sent", () => {
-    const view = render(inputWith({ waitingPersonSends: [ECHO] }));
+  it("reads Sending as this device's queue echo while its action is unanswered, then Sent", () => {
+    const view = render(
+      inputWith({
+        waitingPersonSends: [ECHO],
+        unansweredSendIds: new Set(["action-1"]),
+      }),
+    );
     expect(statusOf(view.result.current, "message-waiting")).toBe("Sending");
 
     view.rerender({
       current: inputWith({
         waitingPersonSends: [ECHO],
-        hostAcceptedSendIds: new Set(["message-waiting"]),
+        unansweredSendIds: new Set(),
       }),
     });
     expect(statusOf(view.result.current, "message-waiting")).toBe("Sent");
@@ -387,27 +398,34 @@ describe("a person's own send, from this device to the host to the bot", () => {
   });
 
   it("reads Sending as the local copy until the host has acknowledged it, then Sent", () => {
-    const pending = pendingSend("action-1", "message-pending", "on its way");
+    const pending = pendingSend(
+      "action-1",
+      "message-pending",
+      "on its way",
+      false,
+    );
     const view = render(inputWith({ pendingUserMessages: [pending] }));
     expect(statusOf(view.result.current, "message-pending")).toBe("Sending");
 
     view.rerender({
       current: inputWith({
-        pendingUserMessages: [pending],
-        hostAcceptedSendIds: new Set(["message-pending"]),
+        pendingUserMessages: [{ ...pending, hostAcknowledged: true }],
       }),
     });
     expect(statusOf(view.result.current, "message-pending")).toBe("Sent");
   });
 
   it("never goes back to Sending between the host's queue letting the message go and its transcript storing it", () => {
-    const pending = pendingSend("action-1", "message-pending", "on its way");
-    const accepted = new Set(["message-pending"]);
+    const pending = pendingSend(
+      "action-1",
+      "message-pending",
+      "on its way",
+      true,
+    );
     const queued = waiting("message-pending", "on its way", 3000, {});
     const view = render(
       inputWith({
         pendingUserMessages: [pending],
-        hostAcceptedSendIds: accepted,
         waitingPersonSends: [queued],
         queuedPromptMessageIds: new Set(["message-pending"]),
       }),
@@ -421,7 +439,6 @@ describe("a person's own send, from this device to the host to the bot", () => {
     view.rerender({
       current: inputWith({
         pendingUserMessages: [pending],
-        hostAcceptedSendIds: accepted,
       }),
     });
     expect(rowsOf()).toHaveLength(1);
@@ -436,7 +453,6 @@ describe("a person's own send, from this device to the host to the bot", () => {
           userMessage("message-pending", "on its way", 3000),
         ],
         pendingUserMessages: [pending],
-        hostAcceptedSendIds: accepted,
       }),
     });
     expect(rowsOf()).toHaveLength(1);
