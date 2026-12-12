@@ -48,6 +48,7 @@ import type { SkillsMutateData } from "@/hooks/providers/native-response-map";
 import { useProvidersSkillsList } from "@/hooks/providers/use-providers-skills-list-query";
 import { useProvidersSkillsMutate } from "@/hooks/providers/use-providers-skills-mutate-mutation";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 import { SETTINGS_ROW_STACK } from "@/components/settings/settings-row-layout";
 import { cn } from "@/lib/utils";
 import { fileContentRevision } from "@/lib/workspace/file-content-revision";
@@ -152,7 +153,11 @@ function ProviderSkillsTabBody({
   const activeAccount = accountSelection?.account ?? null;
   const accountReady = !requiresAccount || activeAccount !== null;
   const source = useConfigurationSource();
-  const canEdit = useCanEditConfiguration();
+  const canEditConfiguration = useCanEditConfiguration();
+  // On Personal the tab only lists the computer's skills: it offers no write
+  // and draws no line about one. A computer's own row keeps every write.
+  const listOnly = useEnvironmentPick().kind === "personal";
+  const canEdit = canEditConfiguration && !listOnly;
   const team = source.kind === "pool";
   const scopeState = useProviderNativeScope(
     team ? ["global"] : caps.actionScopes.list,
@@ -632,9 +637,10 @@ function ProviderSkillsTabBody({
           context={accountContext}
           selection={accountSelection}
           surfaceLabel="skills"
+          listOnly={listOnly}
         />
       ) : null}
-      {accountReadOnly ? (
+      {accountReadOnly && !listOnly ? (
         <div
           role="note"
           data-testid="antigravity-server-skills-read-only-notice"
@@ -711,6 +717,7 @@ function ProviderSkillsTabBody({
 
       <SkillsListBody
         markTarget={{ entryKind: "skills", providerId, scope: effectiveScope }}
+        listOnly={listOnly}
         hostRunsEnvironments={environment.hostRunsEnvironments}
         providerLabel={providerLabel}
         projectNeedsWorkspace={projectNeedsWorkspace}
@@ -987,6 +994,7 @@ function SkillUpdateConfirm({
 
 function SkillsListBody({
   markTarget,
+  listOnly,
   hostRunsEnvironments,
   providerLabel,
   projectNeedsWorkspace,
@@ -1006,6 +1014,8 @@ function SkillsListBody({
   onOpenSkill,
 }: {
   readonly markTarget: PersonalMarkTarget;
+  /** Draws no line about adding or managing skills. */
+  readonly listOnly: boolean;
   /** The host only reads a shared folder's skills: they offer the promote. */
   readonly hostRunsEnvironments: boolean | null;
   readonly providerLabel: string;
@@ -1031,11 +1041,13 @@ function SkillsListBody({
         <div className="text-ui-sm font-medium text-foreground">
           {workspacesLoading ? "Resolving folders…" : "Select a folder"}
         </div>
-        <p className="text-ui-xs text-muted-foreground">
-          {workspacesLoading
-            ? "Resolving folders on this host."
-            : "Choose a project folder above to manage project-scoped skills on this host."}
-        </p>
+        {listOnly && !workspacesLoading ? null : (
+          <p className="text-ui-xs text-muted-foreground">
+            {workspacesLoading
+              ? "Resolving folders on this host."
+              : "Choose a project folder above to manage project-scoped skills on this host."}
+          </p>
+        )}
       </div>
     );
   }
@@ -1069,6 +1081,7 @@ function SkillsListBody({
     return (
       <SkillsEmptyState
         canAuthor={canAuthor}
+        listOnly={listOnly}
         disabled={disabled}
         onOpenComposer={onOpenComposer}
       />
@@ -1121,10 +1134,12 @@ function SkillsListBody({
  */
 function SkillsEmptyState({
   canAuthor,
+  listOnly,
   disabled,
   onOpenComposer,
 }: {
   readonly canAuthor: boolean;
+  readonly listOnly: boolean;
   readonly disabled: boolean;
   readonly onOpenComposer: () => void;
 }): ReactNode {
@@ -1155,7 +1170,8 @@ function SkillsEmptyState({
           <Plus className="size-3.5" />
           Add a skill
         </Button>
-      ) : (
+      ) : null}
+      {canAuthor || listOnly ? null : (
         <p className="max-w-prose text-ui-xs text-muted-foreground">
           This provider reads skills but can&apos;t add them from Traycer. Put a
           skill folder in its skills directory and it will appear here.
