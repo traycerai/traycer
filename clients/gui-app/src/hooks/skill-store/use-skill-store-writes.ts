@@ -18,6 +18,7 @@ import { skillStoreMutationKeys, skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   skillName,
   type ListedSkill,
+  type SkillWithCopy,
   type SkillWritten,
   type WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -41,12 +42,6 @@ interface SkillWrite {
   /** What the app says once it is written; null for an answer this write cannot give. */
   readonly notice: (answer: SkillWritten) => string | null;
 }
-
-/**
- * Sent only by Remove and Restore. The store checks the reviewer inside the
- * write, and refuses before it changes anything when this person no longer is.
- */
-const REQUIRE_REVIEWER = { requireReviewer: true } as const;
 
 /**
  * Every action on the page goes through here, so each says that it worked or
@@ -146,16 +141,6 @@ export function useSkillWriteOnItsWay(skillId: string | null): boolean {
   );
 }
 
-/** A plain write's notice, for the answer a plain write gives once it is made. */
-function madeNotice(notice: string): (answer: SkillWritten) => string | null {
-  return (answer) =>
-    answer.outcome === "live" ||
-    answer.outcome === "live_here" ||
-    answer.outcome === "waiting"
-      ? notice
-      : null;
-}
-
 /** Frozen on (`true`) or off. Offered to the skill's reviewer, also while a change waits. */
 export function useSkillFreeze(
   environmentId: string,
@@ -200,55 +185,85 @@ function unfrozenNotice(answer: SkillWritten): string | null {
 }
 
 /**
- * A skill its reviewer may change directly, by Remove or Restore this
- * version. Each moves only the shared copy, so it is offered only on a skill
- * that has one and has nothing waiting: the reviewer settles a waiting change
- * first, with Review (design ruling 9.1).
+ * A skill anyone admitted may change by Remove or Restore this version, as
+ * they could through an agent; the store decides whether the change waits.
+ * Neither is offered while a change this person can see waits: the reviewer
+ * settles it first with Review (design ruling 9.1), and a member has View.
+ * `base` is the version the store starts the change from, as the list on
+ * screen names it, so whatever changed since is answered as stale.
  */
 export interface ChangeableSkill {
   readonly skillId: string;
   readonly name: string;
-  readonly shared: string;
+  readonly base: string;
 }
 
-/** The skill as Remove and Restore this version take it, or null where neither is offered. */
-export function changeableSkill(skill: ListedSkill): ChangeableSkill | null {
-  if (!skill.reviewer || skill.shared === null || skill.waiting.length > 0)
-    return null;
-  return {
-    skillId: skill.skillId,
-    name: skillName(skill),
-    shared: skill.shared,
+/**
+ * The skill as Remove and Restore this version take it, or null where neither
+ * is offered. The reviewer acts directly, on the shared version. Anyone else
+ * starts from the version their environment holds, which is the copy in use
+ * there. On a frozen skill that copy is the shared one, so an environment
+ * holding its own version with the same content is answered as stale, and
+ * nothing is written.
+ */
+export function changeableSkill(skill: SkillWithCopy): ChangeableSkill | null {
+  const base = skill.reviewer ? skill.shared : skill.inUse.version;
+  if (base === null || skill.waiting.length > 0) return null;
+  return { skillId: skill.skillId, name: skillName(skill), base };
+}
+
+/**
+ * Remove's and Restore's notice: what the store did with the change, which
+ * the confirmation could only expect. `live_here` took effect on these
+ * computers and waits for the others.
+ */
+function changedNotice(
+  done: "Removed" | "Restored",
+): (answer: SkillWritten) => string | null {
+  return (answer) => {
+    switch (answer.outcome) {
+      case "live":
+        return done;
+      case "live_here":
+        return `${done}. Sent for approval.`;
+      case "waiting":
+        return "Sent for approval";
+      case "frozen":
+      case "unfrozen":
+        return null;
+    }
   };
 }
 
-/** Remove: the skill goes to Deleted. */
+/**
+ * Remove, on top of `base`: agents here stop using the skill, at once or once
+ * an admin accepts. The base is sent as the caller asked, not read at send.
+ */
 export function useSkillRemove(
   environmentId: string,
-  skill: ChangeableSkill,
-): UseMutationResult<SkillWriteResult, Error, void> {
+  skill: { readonly skillId: string; readonly name: string },
+): UseMutationResult<SkillWriteResult, Error, string> {
   return useSkillStoreWrite(
     environmentId,
     skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "remove"),
-    () => ({
+    (base: string) => ({
       operation: {
         kind: "delete",
         skillId: skill.skillId,
-        base: skill.shared,
+        base,
         reason: "Removed",
-        ...REQUIRE_REVIEWER,
       },
       failure: `Couldn't remove ${skill.name}.`,
-      notice: madeNotice("Removed"),
+      notice: changedNotice("Removed"),
     }),
   );
 }
 
 /**
  * A restore: `version`'s content becomes a new version on top of `base`.
- * History restores an old version on top of the shared copy; Deleted brings a
- * removed skill back on top of its removal.
+ * History restores an old version on top of the changeable skill's base;
+ * Deleted brings a removed skill back on top of its removal.
  */
 export interface SkillRestore {
   readonly base: string;
@@ -271,10 +286,9 @@ export function useSkillRestore(
         base: restore.base,
         version: restore.version,
         reason: "Restored",
-        ...REQUIRE_REVIEWER,
       },
       failure: `Couldn't restore ${skill.name}.`,
-      notice: madeNotice("Restored"),
+      notice: changedNotice("Restored"),
     }),
   );
 }
@@ -311,7 +325,11 @@ export function useSkillSettle(
         failure: accept
           ? "Couldn't accept the change."
           : "Couldn't decline the change.",
-        notice: madeNotice(accept ? "Accepted" : "Declined"),
+        // A settling takes effect everywhere at once: `live` is its one success.
+        notice: (answer) => {
+          if (answer.outcome !== "live") return null;
+          return accept ? "Accepted" : "Declined";
+        },
       };
     },
   );

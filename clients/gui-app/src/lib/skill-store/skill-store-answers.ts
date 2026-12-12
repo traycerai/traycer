@@ -70,7 +70,7 @@ const listedSkillFields = {
   skillId: z.string(),
   owner: ownerSchema,
   frozen: z.boolean(),
-  /** This person may freeze, remove, restore and settle it: the one flag every control follows. */
+  /** This person may freeze it and settle what waits on it. Remove and Restore are anyone's; the store decides whether they wait. */
   reviewer: z.boolean(),
   /** The shared version, the base of every write; null while nothing of the skill is shared. */
   shared: z.string().nullable(),

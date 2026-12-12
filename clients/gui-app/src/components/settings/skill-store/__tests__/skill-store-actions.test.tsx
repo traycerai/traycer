@@ -298,7 +298,6 @@ describe("removing and restoring", () => {
         skillId: "notes",
         base: "v1",
         reason: "Removed",
-        requireReviewer: true,
       },
     ]);
     await waitFor(() => {
@@ -389,7 +388,6 @@ describe("removing and restoring", () => {
         base: "g1",
         version: "v1",
         reason: "Restored",
-        requireReviewer: true,
       },
     ]);
     expect(await screen.findByText("Nothing deleted.")).toBeTruthy();

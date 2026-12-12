@@ -39,7 +39,7 @@ import {
 import { InfoTip } from "./info-tip";
 import {
   FROZEN_SWITCH_TOOLTIP,
-  REMOVE_DESCRIPTION,
+  removeDescription,
   removeTitle,
   waitingLine,
 } from "./skill-dialog-words";
@@ -62,9 +62,8 @@ function focusPanelRatherThanPlaceChip(event: Event): void {
 }
 
 /**
- * One skill over the list: its files and its History, and for its reviewer
- * the Frozen switch and Remove. Every control follows the skill's `reviewer`
- * flag alone.
+ * One skill over the list: its files and its History, Remove for anyone
+ * admitted, and for its reviewer the Frozen switch.
  */
 export function SkillDialog(props: {
   readonly environmentId: string;
@@ -158,8 +157,7 @@ function SkillHeader(props: {
   readonly skill: SkillWithCopy;
   readonly onClose: () => void;
 }): ReactNode {
-  // Remove moves only the shared copy, so it waits until nothing is waiting;
-  // the menu holds nothing else, so it is not drawn meanwhile.
+  // The menu holds only Remove, so it is not drawn while Remove is not offered.
   const changeable = changeableSkill(props.skill);
   return (
     <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-3 ps-4 pe-3">
@@ -189,6 +187,7 @@ function SkillHeader(props: {
           <RemoveMenu
             environmentId={props.environmentId}
             skill={changeable}
+            description={removeDescription(props.skill)}
             onRemoved={props.onClose}
           />
         )}
@@ -236,9 +235,13 @@ function FrozenSwitch(props: {
 function RemoveMenu(props: {
   readonly environmentId: string;
   readonly skill: ChangeableSkill;
+  readonly description: string;
   readonly onRemoved: () => void;
 }): ReactNode {
-  const [confirming, setConfirming] = useState(false);
+  // The base the question was asked on, held while it is open: a reread can
+  // move the list's base, and the confirmation must not remove a version it
+  // did not show. The store answers that base as stale instead.
+  const [askedBase, setAskedBase] = useState<string | null>(null);
   const remove = useSkillRemove(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   return (
@@ -261,31 +264,35 @@ function RemoveMenu(props: {
           <DropdownMenuItem
             variant="destructive"
             disabled={writing}
-            onSelect={() => setConfirming(true)}
+            onSelect={() => setAskedBase(props.skill.base)}
           >
             Remove
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <ConfirmDestructiveDialog
-        open={confirming}
-        onOpenChange={setConfirming}
+        open={askedBase !== null}
+        onOpenChange={(open) => {
+          if (!open) setAskedBase(null);
+        }}
         title={removeTitle(props.skill.name)}
-        description={REMOVE_DESCRIPTION}
+        description={props.description}
         cascadeSummary={null}
         actionLabel="Remove"
         isPending={remove.isPending}
         blockedReason={null}
-        onConfirm={() =>
-          remove.mutate(undefined, {
-            // Removed, the skill leaves the list and the page lets it go; too
-            // late, only the question closes.
+        onConfirm={() => {
+          if (askedBase === null) return;
+          remove.mutate(askedBase, {
+            // Written, the skill closes: removed here, it leaves the list and
+            // the page lets it go; sent for approval, its line is in the
+            // strip. Too late, only the question closes.
             onSuccess: (result) => {
               if (result.kind === "written") props.onRemoved();
-              else setConfirming(false);
+              else setAskedBase(null);
             },
-          })
-        }
+          });
+        }}
       />
     </>
   );
