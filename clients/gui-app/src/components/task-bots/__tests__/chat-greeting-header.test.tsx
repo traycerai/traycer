@@ -20,6 +20,7 @@ function renderGreeting(hidden: boolean): void {
     chatId: CHAT_ID,
     taskId: "task-greeting-header",
     script: "task",
+    mode: "fixed",
     at: GREETED_AT,
     opensInTabId: null,
   });

@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { ChevronDown, ChevronRight, CircleHelp, Plus } from "lucide-react";
+import { useShallow } from "zustand/react/shallow";
 import { useActiveHeaderTab } from "@/components/epic-canvas/dnd/dnd-store";
 import { VERTICAL_STRIP_AXIS } from "@/components/epic-canvas/dnd/strip-axis";
 import { useOpenIntroDrafts } from "@/components/task-bots/intro-drafts";
@@ -26,10 +27,12 @@ import {
   type TaskChatCensus,
 } from "@/lib/bots-in-tasks";
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
-import { useActiveEpicHandle } from "@/lib/commands/sources/open/use-active-epic-projection";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { reconcileStoreSubscriptions } from "@/lib/registries/reconcile-store-subscriptions";
 import { cn } from "@/lib/utils";
 import { useEpicsWorkingCounts } from "@/stores/agent-activity-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type {
   ChatProjection,
   ChatsSlice,
@@ -180,27 +183,15 @@ export function TaskList(props: {
   });
   const needsYouPrompts = useNeedsYouPrompts();
   const activeEpicId = useActiveEpicId();
-  const selectedAncestry = useTaskAncestry(activeEpicId);
+  const ancestries = useOpenTaskAncestries(openEpicIds);
   const needsYou = useMemo(
-    () => needsYouConversationsByEpic(needsYouPrompts, selectedAncestry),
-    [needsYouPrompts, selectedAncestry],
-  );
-  const workingLookups = useMemo(
-    () =>
-      new Map(
-        openEpicIds.map((epicId) => [
-          epicId,
-          conversationLookupOf(epicId, selectedAncestry),
-        ]),
-      ),
-    [openEpicIds, selectedAncestry],
+    () => needsYouConversationsByEpic(needsYouPrompts, ancestries),
+    [needsYouPrompts, ancestries],
   );
   const workingCounts = useEpicsWorkingCounts(
     openEpicIds,
-    (epicId, agentId) => {
-      const lookup = workingLookups.get(epicId);
-      return lookup === undefined || placeOf(agentId, lookup).kind !== "hidden";
-    },
+    (epicId, agentId) =>
+      placeOf(agentId, ancestries.get(epicId)).kind !== "hidden",
   );
   const workingById = useMemo(() => {
     const map = new Map<string, number>();
@@ -780,7 +771,6 @@ function TaskListRowItem(props: {
 
 /** A task's chats: what a request's conversation is found from. */
 interface TaskAncestry {
-  readonly epicId: string;
   readonly chats: ChatsSlice;
   /** Whether the task's chat list has answered, so a chat it lacks is not one of its own. */
   readonly chatsListed: boolean;
@@ -788,35 +778,92 @@ interface TaskAncestry {
   readonly census: TaskChatCensus;
 }
 
-/** The selected task's ancestry, kept current as its chats change. */
-function useTaskAncestry(epicId: string | null): TaskAncestry | null {
-  const handle = useActiveEpicHandle(epicId);
-  const subscribe = useCallback(
-    (onChange: () => void): (() => void) =>
-      handle === null ? () => undefined : handle.store.subscribe(onChange),
-    [handle],
-  );
-  const chats = useSyncExternalStore(
-    subscribe,
-    () => handle?.store.getState().chats ?? null,
-    () => null,
-  );
-  const chatsListed = useSyncExternalStore(
-    subscribe,
-    () => handle?.store.getState().chatRecordListAuthoritative ?? false,
-    () => false,
-  );
-  const census = useSyncExternalStore(
-    subscribe,
-    () => (handle === null ? null : taskChatCensus(handle.store.getState())),
-    () => null,
-  );
-  return useMemo(
+interface CachedTaskAncestry {
+  readonly artifactIds: ReadonlyArray<string>;
+  readonly deletedArtifactIds: ReadonlyArray<string>;
+  readonly migrationResult: ChatMigrationResult | null;
+  readonly ancestry: TaskAncestry;
+}
+
+type TaskAncestries = ReadonlyMap<string, TaskAncestry>;
+
+const EMPTY_TASK_ANCESTRIES: TaskAncestries = new Map();
+// Open tasks can share the same empty chat list. Keep each session's
+// snapshot stable even when another task has different ancestry.
+const ancestryByHandle = new WeakMap<OpenEpicStoreHandle, CachedTaskAncestry>();
+
+function readTaskAncestry(handle: OpenEpicStoreHandle): TaskAncestry {
+  const state = handle.store.getState();
+  const cached = ancestryByHandle.get(handle);
+  if (
+    cached !== undefined &&
+    cached.ancestry.chats === state.chats &&
+    cached.ancestry.chatsListed === state.chatRecordListAuthoritative &&
+    cached.artifactIds === state.artifacts.allIds &&
+    cached.deletedArtifactIds === state.deletedArtifacts.allIds &&
+    cached.migrationResult === state.chatMigration.result
+  ) {
+    return cached.ancestry;
+  }
+  const ancestry: TaskAncestry = {
+    chats: state.chats,
+    chatsListed: state.chatRecordListAuthoritative,
+    census: taskChatCensus(state),
+  };
+  ancestryByHandle.set(handle, {
+    artifactIds: state.artifacts.allIds,
+    deletedArtifactIds: state.deletedArtifacts.allIds,
+    migrationResult: state.chatMigration.result,
+    ancestry,
+  });
+  return ancestry;
+}
+
+/** Keep counts current when a task's records and migration result arrive separately. */
+function useOpenTaskAncestries(epicIds: ReadonlyArray<string>): TaskAncestries {
+  const registry = getOpenEpicRegistry();
+  const readHandles = useCallback(
     () =>
-      epicId === null || chats === null || census === null
-        ? null
-        : { epicId, chats, chatsListed, census },
-    [census, chats, chatsListed, epicId],
+      epicIds.flatMap((epicId) => {
+        const handle = registry.peek(epicId);
+        return handle === null ? [] : [handle];
+      }),
+    [epicIds, registry],
+  );
+  const subscribe = useCallback(
+    (onChange: () => void): (() => void) => {
+      const subscriptions = new Map<OpenEpicStoreHandle, () => void>();
+      const resync = (): void => {
+        reconcileStoreSubscriptions(readHandles(), subscriptions, (handle) => {
+          let previous = readTaskAncestry(handle);
+          return handle.store.subscribe(() => {
+            const ancestry = readTaskAncestry(handle);
+            if (ancestry === previous) return;
+            previous = ancestry;
+            onChange();
+          });
+        });
+        onChange();
+      };
+      const stopRegistry = registry.subscribe(resync);
+      resync();
+      return () => {
+        stopRegistry();
+        for (const stop of subscriptions.values()) stop();
+      };
+    },
+    [readHandles, registry],
+  );
+  const readAncestries = useShallow(
+    (handles: ReadonlyArray<OpenEpicStoreHandle>): TaskAncestries =>
+      new Map(
+        handles.map((handle) => [handle.epicId, readTaskAncestry(handle)]),
+      ),
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => readAncestries(readHandles()),
+    () => EMPTY_TASK_ANCESTRIES,
   );
 }
 
@@ -832,7 +879,7 @@ function useTaskAncestry(epicId: string | null): TaskAncestry | null {
  */
 function needsYouConversationsByEpic(
   prompts: ReadonlyArray<NeedsYouPrompt>,
-  selected: TaskAncestry | null,
+  ancestries: TaskAncestries,
 ): {
   readonly counts: ReadonlyMap<string, number>;
   readonly uncounted: ReadonlySet<string>;
@@ -846,14 +893,14 @@ function needsYouConversationsByEpic(
   const counts = new Map<string, number>();
   const uncounted = new Set<string>();
   for (const [epicId, group] of byEpic) {
-    const lookup = conversationLookupOf(epicId, selected);
+    const ancestry = ancestries.get(epicId);
     const conversations = new Set<string>();
     group.forEach((prompt, index) => {
       if (prompt.chatId === null) {
         conversations.add(`request:${String(index)}`);
         return;
       }
-      const place = placeOf(prompt.chatId, lookup);
+      const place = placeOf(prompt.chatId, ancestry);
       if (place.kind === "conversation") conversations.add(place.id);
       if (place.kind === "unplaced") conversations.add(UNPLACED_CONVERSATION);
     });
@@ -878,11 +925,16 @@ const UNPLACED: ChatPlace = { kind: "unplaced" };
 /** The conversation every unplaced request counts toward, in one task. */
 const UNPLACED_CONVERSATION = "unplaced";
 
-function placeOf(chatId: string, lookup: ConversationLookup): ChatPlace {
-  const { ancestry, census } = lookup;
-  if (ancestry === null || census === null) return UNPLACED;
-  const id = conversationOf(chatId, ancestry, census);
-  const chats = ancestry.chats.byId;
+function placeOf(
+  chatId: string,
+  ancestry: TaskAncestry | undefined,
+): ChatPlace {
+  if (ancestry === undefined) return UNPLACED;
+  const {
+    chats: { byId: chats },
+    census,
+  } = ancestry;
+  const id = conversationOf(chatId, chats, census);
   if (Object.hasOwn(chats, id)) {
     return isListedConversation(chats[id], chats, census)
       ? { kind: "conversation", id }
@@ -912,36 +964,6 @@ function isListedBot(chat: ChatProjection, census: TaskChatCensus): boolean {
   return botsForPane([classifiableChat(chat)], census).length > 0;
 }
 
-/** What finds a chat's conversation in a task: nothing where the task is not open. */
-interface ConversationLookup {
-  readonly ancestry: TaskAncestry | null;
-  readonly census: TaskChatCensus | null;
-}
-
-function conversationLookupOf(
-  epicId: string,
-  selected: TaskAncestry | null,
-): ConversationLookup {
-  const ancestry =
-    selected !== null && selected.epicId === epicId
-      ? selected
-      : openTaskAncestry(epicId);
-  if (ancestry === null) return { ancestry: null, census: null };
-  return { ancestry, census: ancestry.census };
-}
-
-function openTaskAncestry(epicId: string): TaskAncestry | null {
-  const handle = getOpenEpicRegistry().peek(epicId);
-  if (handle === null) return null;
-  const state = handle.store.getState();
-  return {
-    epicId,
-    chats: state.chats,
-    chatsListed: state.chatRecordListAuthoritative,
-    census: taskChatCensus(state),
-  };
-}
-
 /**
  * The bot or thread a chat belongs to, by the panel's own classification:
  * an agent's chat answers to its parent, up to the first chat that is not an
@@ -950,11 +972,9 @@ function openTaskAncestry(epicId: string): TaskAncestry | null {
  */
 function conversationOf(
   chatId: string,
-  ancestry: TaskAncestry | null,
-  census: TaskChatCensus | null,
+  chats: ChatsSlice["byId"],
+  census: TaskChatCensus,
 ): string {
-  if (ancestry === null || census === null) return chatId;
-  const chats = ancestry.chats.byId;
   const seen = new Set<string>();
   let id = chatId;
   while (!seen.has(id)) {

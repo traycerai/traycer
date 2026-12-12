@@ -2074,7 +2074,7 @@ describe("useEpicRouteSynchronization", () => {
     /**
      * Lands on a task whose `chats` arrive with their records, `result`
      * and, with `cloudListed`, the cloud's rows for the same chats. A `later`
-     * result then arrives, and the records move again, before `check`.
+     * result then arrives through the store alone, before `check`.
      */
     async function landWith(args: {
       readonly chats: ReadonlyArray<ChatProjection>;
@@ -2457,7 +2457,9 @@ describe("useEpicRouteSynchronization", () => {
           exemptChatIds: [{ ownerUserId: "user-1", chatId: "bot-1" }],
         },
         cloudListed: false,
-        later: { kindlessAreUpdating: true },
+        later: {
+          uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "bot-1" }],
+        },
         check: (botsPane) => {
           expect(botsPane).toEqual(["bot-1"]);
           expect(openedTileIds()).toEqual([]);
