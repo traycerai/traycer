@@ -90,7 +90,7 @@ test("the open-tabs menu marks every thread tab, with the task's tabs and beside
   for (const [, title] of TASK_ROW_THREADS) {
     const row = menuRow(menu, title);
     await expect(row, title).toHaveCount(1);
-    await expect(row.getByTestId("thread-tab-mark"), title).toHaveCount(1);
+    await expect(row.getByTestId("thread-mark"), title).toHaveCount(1);
     expect(await topOf(row), `${title} is with the task's tabs`).toBeLessThan(
       besideTop,
     );
@@ -98,12 +98,12 @@ test("the open-tabs menu marks every thread tab, with the task's tabs and beside
   for (const [, title] of BESIDE_THREADS) {
     const row = menuRow(menu, title);
     await expect(row, title).toHaveCount(1);
-    await expect(row.getByTestId("thread-tab-mark"), title).toHaveCount(1);
+    await expect(row.getByTestId("thread-mark"), title).toHaveCount(1);
     expect(await topOf(row), `${title} is beside`).toBeGreaterThan(besideTop);
   }
   const bot = menuRow(menu, "Builder");
   await expect(bot.getByTestId("bot-mascot-bot")).toHaveCount(1);
-  await expect(bot.getByTestId("thread-tab-mark")).toHaveCount(0);
+  await expect(bot.getByTestId("thread-mark")).toHaveCount(0);
   // A bot that states no kind, listed beside the task's tabs, wears its mascot
   // there as it does in the header; no thread row draws one.
   const legacyBot = menuRow(menu, "Legacy bot");
@@ -127,7 +127,7 @@ for (const [tileId, title] of [...TASK_ROW_THREADS, ...BESIDE_THREADS]) {
     );
     const front = page.getByTestId("mobile-front-tab");
     await expect(front).toContainText(title);
-    await expect(front.getByTestId("thread-tab-mark")).toHaveCount(1);
+    await expect(front.getByTestId("thread-mark")).toHaveCount(1);
     await expect(front.locator('[data-testid^="bot-mascot-"]')).toHaveCount(0);
     await nextFrames(page, 2);
     await picture(page, testInfo, `thread-mark-front-${tileId}`);
@@ -140,7 +140,7 @@ test("the bot's own front tab keeps its mascot", async ({ page }, testInfo) => {
   const front = page.getByTestId("mobile-front-tab");
   await expect(front).toContainText("Builder");
   await expect(front.getByTestId("bot-mascot-bot")).toHaveCount(1);
-  await expect(front.getByTestId("thread-tab-mark")).toHaveCount(0);
+  await expect(front.getByTestId("thread-mark")).toHaveCount(0);
   await picture(page, testInfo, "thread-mark-front-bot");
 });
 
