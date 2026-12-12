@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  listedInSheet,
   switcherCategories,
   type SwitcherCategories,
 } from "@/components/epic-canvas/mobile/switcher-categories";
@@ -28,7 +29,7 @@ describe("switcherCategories", () => {
   it("puts every phone panel on the bar in the rail's order, with nothing under More", () => {
     // No override is what `Auto` produces for Pull requests and Comments: the
     // phone reads it as shown rather than applying the rail's presence rule.
-    const result = ids(switcherCategories(DEFAULT_RAIL, {}));
+    const result = ids(switcherCategories(DEFAULT_RAIL, {}, listedInSheet));
     expect(result.bar).toEqual(
       visibleRailPanelIds(DEFAULT_RAIL, () => true).filter(
         (id) => !["bots", "threads", "skills"].includes(id),
@@ -41,7 +42,9 @@ describe("switcherCategories", () => {
 
   it("follows the user's rail order, not a fixed one", () => {
     const reversed = [...LEFT_PANEL_IDS].reverse();
-    const result = ids(switcherCategories(railFromPanelIdOrder(reversed), {}));
+    const result = ids(
+      switcherCategories(railFromPanelIdOrder(reversed), {}, listedInSheet),
+    );
     expect(result.bar).toEqual(
       reversed.filter((id) => !["bots", "threads", "skills"].includes(id)),
     );
@@ -49,12 +52,16 @@ describe("switcherCategories", () => {
 
   it("moves only a panel explicitly turned off into More, in rail order", () => {
     const result = ids(
-      switcherCategories(DEFAULT_RAIL, {
-        comments: false,
-        sharing: false,
-        terminals: false,
-        "pull-requests": true,
-      }),
+      switcherCategories(
+        DEFAULT_RAIL,
+        {
+          comments: false,
+          sharing: false,
+          terminals: false,
+          "pull-requests": true,
+        },
+        listedInSheet,
+      ),
     );
     expect(result.more).toEqual(["terminals", "sharing", "comments"]);
     expect(result.bar).not.toContain("terminals");
@@ -87,7 +94,9 @@ describe("switcherCategories", () => {
     expect(rail.some((entry) => entry.kind === "stack")).toBe(true);
     expect(rail.some((entry) => entry.kind === "divider")).toBe(true);
 
-    const result = ids(switcherCategories(rail, { chats: false }));
+    const result = ids(
+      switcherCategories(rail, { chats: false }, listedInSheet),
+    );
     expect(result.bar.slice(0, 3)).toEqual([
       "terminals",
       "git-diff",
@@ -104,7 +113,9 @@ describe("switcherCategories", () => {
       LEFT_PANEL_IDS.map((panelId) => [panelId, false]),
     );
     for (const overrides of [{}, { chats: false }, allOff]) {
-      const result = ids(switcherCategories(DEFAULT_RAIL, overrides));
+      const result = ids(
+        switcherCategories(DEFAULT_RAIL, overrides, listedInSheet),
+      );
       expect([...result.bar, ...result.more].sort()).toEqual(
         LEFT_PANEL_IDS.filter(
           (panelId) => !["bots", "threads", "skills"].includes(panelId),
@@ -113,8 +124,18 @@ describe("switcherCategories", () => {
     }
   });
 
+  it("lists Bots, Threads and Skills too when the caller keeps every panel, as the phone's drawer does", () => {
+    const result = ids(switcherCategories(DEFAULT_RAIL, {}, () => true));
+
+    expect(result.bar).toEqual(visibleRailPanelIds(DEFAULT_RAIL, () => true));
+    expect(result.bar).toEqual(
+      expect.arrayContaining(["bots", "threads", "skills"]),
+    );
+  });
+
   it("reuses the registry's identity rather than forking the copy", () => {
-    for (const definition of switcherCategories(DEFAULT_RAIL, {}).bar) {
+    for (const definition of switcherCategories(DEFAULT_RAIL, {}, listedInSheet)
+      .bar) {
       expect(LEFT_PANEL_DEFINITIONS).toContain(definition);
     }
   });

@@ -40,7 +40,6 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
-import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 
 const PERSIST_KEY = "traycer-gui-app:left-panel";
 const LAYOUT_PERSIST_KEY = "traycer-gui-app:layout";
@@ -791,7 +790,15 @@ describe("useLeftPanelStore", () => {
       "chats",
     );
     expect(useLeftPanelStore.getState().isMainCollapsed("tab-a")).toBe(false);
-    expect(useTaskPanelStore.getState().viewByTabId["tab-a"]).toBe("comments");
+  });
+
+  it("records the default panel for a task that has none, so the phone's drawer can tell a pick from no pick", () => {
+    useLeftPanelStore.getState().setActivePanelId("tab-fresh", "chats");
+
+    expect(useLeftPanelStore.getState().activePanelIdByTabId).toHaveProperty(
+      "tab-fresh",
+      "chats",
+    );
   });
 
   it("still activates a panel that is merely absent, not disabled", () => {

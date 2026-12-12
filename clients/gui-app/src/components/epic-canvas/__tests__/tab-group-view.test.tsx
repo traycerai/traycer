@@ -142,7 +142,6 @@ import {
   EpicSessionContext,
   __getOpenEpicRegistryForTests,
 } from "@/lib/registries/epic-session-registry";
-import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import {
   chatProjection,
   coolAllEpics,
@@ -3647,7 +3646,9 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       useFileTreeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID]
         ?.filePath,
     ).toBe("src/lib/a.ts");
-    expect(useTaskPanelStore.getState().viewByTabId[VIEW_TAB_ID]).toBe("files");
+    expect(
+      useEpicLeftPanelStore.getState().activePanelIdByTabId[VIEW_TAB_ID],
+    ).toBe("file-tree");
     expect(useEpicLeftPanelStore.getState().isMainCollapsed(VIEW_TAB_ID)).toBe(
       false,
     );
@@ -3753,7 +3754,9 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
     ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: false });
-    expect(useTaskPanelStore.getState().viewByTabId[VIEW_TAB_ID]).toBe("bots");
+    expect(
+      useEpicLeftPanelStore.getState().activePanelIdByTabId[VIEW_TAB_ID],
+    ).toBe("bots");
   });
 
   function renderTabMenu(
