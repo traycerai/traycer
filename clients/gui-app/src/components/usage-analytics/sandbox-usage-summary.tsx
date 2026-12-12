@@ -1,4 +1,19 @@
-import type { ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import type { HostRpcRegistry } from "@/lib/host";
+import type {
+  UsageOwnerScope,
+  HostSandboxResourcesResponse,
+} from "@traycer/protocol/host/usage-analytics/schemas";
+import { useSandboxResourcesQuery } from "@/hooks/sandboxes/use-sandbox-resources-query";
+import { ResourceCharts } from "@/components/usage-analytics/resource-charts";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import type { HostSandboxUsageSummaryResponse } from "@traycer/protocol/host/usage-analytics/schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -387,4 +402,101 @@ function modelHasEstimatedRate(model: UsageSummaryResponse | null): boolean {
 function modelCost(model: UsageSummaryResponse | null): string {
   if (!modelHasCompleteCost(model)) return "Unavailable";
   return `${formatUsd(model.summary.totals.knownCostUsd)}${modelHasEstimatedRate(model) ? "*" : ""}`;
+}
+
+function rosterHasSelection(
+  selected: string,
+  roster: { readonly sandboxId: string }[] | null,
+): boolean {
+  return (
+    selected !== "all" &&
+    roster !== null &&
+    roster.some((sandbox) => sandbox.sandboxId === selected)
+  );
+}
+
+function rosterRejectedSelection(
+  selected: string,
+  roster: { readonly sandboxId: string }[] | null,
+  valid: boolean,
+): boolean {
+  return roster !== null && selected !== "all" && !valid;
+}
+
+function resourceNotOffered(
+  all: HostSandboxResourcesResponse | undefined,
+  selected: HostSandboxResourcesResponse | undefined,
+): boolean {
+  return (
+    all?.coverage === "not-offered" || selected?.coverage === "not-offered"
+  );
+}
+
+export function SandboxResourcesSummary(props: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly owner: UsageOwnerScope;
+  readonly windowDays: number;
+  readonly timezone: string;
+}): ReactNode {
+  const labelId = useId();
+  const [selected, setSelected] = useState("all");
+  // The sandbox summary reads none and mine as the caller's own payer.
+  const owner =
+    props.owner.kind === "none" ? { kind: "mine" as const } : props.owner;
+  const all = useSandboxResourcesQuery({
+    client: props.client,
+    scope: { kind: "owner", owner },
+    window: { kind: "calendar", days: props.windowDays },
+    timezone: props.timezone,
+    enabled: true,
+  });
+  const roster = all.data?.coverage === "complete" ? all.data.sandboxes : null;
+  const validSelection = rosterHasSelection(selected, roster);
+  if (rosterRejectedSelection(selected, roster, validSelection))
+    setSelected("all");
+  const one = useSandboxResourcesQuery({
+    client: props.client,
+    scope: { kind: "sandbox", sandboxId: selected },
+    window: { kind: "calendar", days: props.windowDays },
+    timezone: props.timezone,
+    enabled: validSelection,
+  });
+  const active = validSelection ? selected : "all";
+  const query = validSelection ? one : all;
+  if (resourceNotOffered(all.data, query.data)) return null;
+  return (
+    <section className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-ui-sm font-semibold">Sandbox resources</h3>
+        <div className="flex items-center gap-2">
+          <span id={labelId} className="text-ui-xs text-muted-foreground">
+            Sandbox
+          </span>
+          <Select value={active} onValueChange={setSelected}>
+            <SelectTrigger size="sm" aria-labelledby={labelId}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All sandboxes</SelectItem>
+              {(all.data?.sandboxes ?? []).map((sandbox) => (
+                <SelectItem key={sandbox.sandboxId} value={sandbox.sandboxId}>
+                  {sandbox.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+      <ResourceCharts
+        data={query.data ?? null}
+        loading={query.isPending}
+        unavailable={query.isError || query.data?.coverage === "unavailable"}
+        retry={() => {
+          void query.refetch();
+        }}
+        totals={active === "all"}
+        layout="totals"
+      />
+    </section>
+  );
 }

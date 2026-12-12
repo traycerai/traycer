@@ -1,5 +1,10 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
+import { isMobileApp } from "@/lib/mobile-app";
 import { useHostBinding } from "@/lib/host";
+import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
+import { useSandboxResourcesQuery } from "@/hooks/sandboxes/use-sandbox-resources-query";
+import { ResourceCharts } from "@/components/usage-analytics/resource-charts";
+import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
 import { useSandboxReadsEnabled } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
@@ -394,6 +399,7 @@ function SelectedSandboxContent(
           )}
         </div>
       </div>
+      {isMobileApp() ? null : <SandboxResources sandboxId={summary.id} />}
       {summary.state === "awake" ? (
         <SandboxProcesses
           hostId={summary.hostId}
@@ -446,6 +452,64 @@ function SelectedSandboxContent(
           loading={props.reportLoading}
         />
       </section>
+    </section>
+  );
+}
+
+function SandboxResources(props: { readonly sandboxId: string }): ReactNode {
+  const client = useEpicSessionHostClient();
+  const [hours, setHours] = useState(24);
+  const query = useSandboxResourcesQuery({
+    client,
+    scope: { kind: "sandbox", sandboxId: props.sandboxId },
+    window: { kind: "hours", hours },
+    timezone: getViewerTimeZone(),
+    enabled: true,
+  });
+  if (query.data?.coverage === "not-offered") return null;
+  return (
+    <section className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="text-ui-sm font-semibold">Resources</h4>
+        <div
+          role="group"
+          aria-label="Range"
+          className="inline-flex overflow-hidden rounded-lg border"
+        >
+          {[
+            [6, "6h"],
+            [24, "24h"],
+            [168, "7d"],
+            [720, "30d"],
+          ].map(([value, label]) => (
+            <div key={value} className="border-l first:border-l-0">
+              <Button
+                type="button"
+                size="sm"
+                variant={hours === value ? "secondary" : "ghost"}
+                aria-pressed={hours === value}
+                onClick={() => {
+                  if (typeof value === "number") {
+                    setHours(value);
+                  }
+                }}
+              >
+                {label}
+              </Button>
+            </div>
+          ))}
+        </div>
+      </div>
+      <ResourceCharts
+        data={query.data ?? null}
+        loading={query.isPending}
+        unavailable={query.isError || query.data?.coverage === "unavailable"}
+        retry={() => {
+          void query.refetch();
+        }}
+        totals={false}
+        layout="detail"
+      />
     </section>
   );
 }

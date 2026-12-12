@@ -1,6 +1,10 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { LineChart } from "echarts/charts";
-import { GridComponent, TooltipComponent } from "echarts/components";
+import {
+  GridComponent,
+  MarkAreaComponent,
+  TooltipComponent,
+} from "echarts/components";
 import * as echarts from "echarts/core";
 import { SVGRenderer } from "echarts/renderers";
 import type { EChartsType } from "echarts/core";
@@ -10,7 +14,13 @@ import type { UsageChartOption } from "@/lib/usage-analytics/usage-chart-option"
 // SVG renderer is load-bearing, not a preference - the palette reaches the
 // chart as CSS `var(...)` strings that only resolve because they end up in
 // DOM attributes (see `buildUsageChartOption`).
-echarts.use([LineChart, GridComponent, TooltipComponent, SVGRenderer]);
+echarts.use([
+  LineChart,
+  GridComponent,
+  MarkAreaComponent,
+  TooltipComponent,
+  SVGRenderer,
+]);
 
 export interface EChartsContainerProps {
   readonly option: UsageChartOption;
