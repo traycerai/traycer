@@ -51,15 +51,19 @@ export function CourierWorkingLine(props: {
 }) {
   const { epicId, chatId, agents } = props;
   const open = useWorkingAgentsOpen(chatId);
-  const { doing: agentDoingLines } = useEpicAgentActivity(epicId);
-  const doing = useCourierBotDoing();
+  const { doing } = useEpicAgentActivity(epicId);
+  const botDoing = useCourierBotDoing();
   const chipRef = useRef<HTMLSpanElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const listId = useId();
   const count = agents.length;
   const listShown = open && count > 0;
   const line = useHeldLine(
-    courierWorkingLineState({ working: props.working, doing, workers: count }),
+    courierWorkingLineState({
+      working: props.working,
+      doing: botDoing,
+      workers: count,
+    }),
   );
   // Escape from anywhere in the list, or on the chip, closes the list and
   // leaves focus on the chip.
@@ -169,7 +173,7 @@ export function CourierWorkingLine(props: {
               key={agent.id}
               epicId={epicId}
               agent={agent}
-              doing={agentDoing(agentDoingLines, agent)}
+              doing={agentDoing(doing, agent)}
               onOpenAgent={onOpenAgent}
             />
           ))}
