@@ -2159,6 +2159,48 @@ describe("Triggers page, save, and conflict races", () => {
     expect(only(server, "bindings.update")).toHaveLength(1);
   });
 
+  it("rereads a write the server took after its view moved on and a fresh read came back without it", async () => {
+    const held = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      writeHold: held.promise,
+    });
+    const user = userEvent.setup();
+    const { queryClient, rerender } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "old" } });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+    const main = [{ kind: "push", parameters: { branch: "main" } }];
+    expect(server.state.bindings[0].triggers).toEqual(main);
+    const sawCount = queryClient.getQueryState(
+      bindingsKey(server),
+    )?.dataUpdateCount;
+
+    rerender({ ...BASE, bot: BOT_B });
+    await screen.findByTestId("bot-trigger-param-b1-push-branch");
+    rerender(BASE);
+    await waitFor(() => {
+      const state = queryClient.getQueryState(bindingsKey(server));
+      expect(state?.dataUpdateCount).toBeGreaterThan(sawCount ?? 0);
+      expect(state?.fetchStatus).toBe("idle");
+    });
+    expect(cachedTriggers(queryClient, server)).toEqual(main);
+
+    server.state.writeHold = null;
+    held.resolve();
+
+    const old = [{ kind: "push", parameters: { branch: "old" } }];
+    await waitFor(() => {
+      expect(cachedTriggers(queryClient, server)).toEqual(old);
+      expect(branchInput().value).toBe("old");
+    });
+    expect(server.state.bindings[0].triggers).toEqual(old);
+    expect(only(server, "bindings.update")).toHaveLength(1);
+  });
+
   it("keeps Save usable when another Triggers view mounts during a save", async () => {
     const held = deferred();
     const server = createServer({

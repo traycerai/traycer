@@ -456,6 +456,8 @@ type WriteIO = {
   readonly queryClient: QueryClient;
   readonly setHeld: Dispatch<SetStateAction<Held>>;
   readonly stamp: string;
+  /** Set when the server took a write whose answer the bindings cache refused. */
+  readonly cacheBehind: { current: boolean };
 };
 
 /** Edits wait until the client and the signed-in viewer agree. */
@@ -1049,6 +1051,7 @@ function saveGate(input: SaveRun): SaveGate {
         });
       },
       stamp: input.stamp,
+      cacheBehind: { current: false },
     },
   };
 }
@@ -1087,21 +1090,11 @@ async function runSave(input: SaveRun): Promise<BotTriggerSaveResult> {
       now: input.now,
       newId: input.newId,
     });
-    if (!mine()) return outcome;
-    if (outcome === "saved" || outcome === "partial") {
-      input.setSaveFailed(false);
-      await refreshBindings(target);
-    } else if (outcome !== "idle") {
-      input.setSaveFailed(true);
-    }
+    await settleWritten(input, target, outcome, mine);
     return outcome;
   } catch (error) {
     const outcome = stopOf(error);
-    if (outcome !== "unavailable") {
-      if (mine()) target.setHeld(markStaleConfirm);
-      await refreshBotReads(target);
-    }
-    if (mine()) input.setSaveFailed(true);
+    await settleStopped(input, target, outcome, mine);
     return outcome;
   } finally {
     if (mine()) {
@@ -1109,6 +1102,43 @@ async function runSave(input: SaveRun): Promise<BotTriggerSaveResult> {
       input.setSaving(false);
     }
   }
+}
+
+/**
+ * Settles a save whose writes ran. Only the view that owns the save is
+ * marked. A write the server took is reread even after that view moved on,
+ * when the cache refused its answer: nothing else would show the landed row.
+ */
+async function settleWritten(
+  input: SaveRun,
+  target: WriteIO,
+  outcome: DraftWriteResult,
+  mine: () => boolean,
+): Promise<void> {
+  const landed = outcome === "saved" || outcome === "partial";
+  if (mine()) {
+    if (landed) input.setSaveFailed(false);
+    else if (outcome !== "idle") input.setSaveFailed(true);
+  }
+  if ((landed && mine()) || target.cacheBehind.current) {
+    await refreshBindings(target);
+  }
+}
+
+/** Settles a save a write stopped, rereading what the stop leaves unknown. */
+async function settleStopped(
+  input: SaveRun,
+  target: WriteIO,
+  outcome: "stale" | "refused" | "unavailable",
+  mine: () => boolean,
+): Promise<void> {
+  if (outcome !== "unavailable") {
+    if (mine()) target.setHeld(markStaleConfirm);
+    await refreshBotReads(target);
+  } else if (target.cacheBehind.current) {
+    await refreshBindings(target);
+  }
+  if (mine()) input.setSaveFailed(true);
 }
 
 function markStaleConfirm(current: Held): Held {
@@ -1383,7 +1413,10 @@ function holdBindings(
     list: readonly ConnectorBindingRead[],
   ) => readonly ConnectorBindingRead[],
 ): void {
-  if (!bindingsUnchangedSince(io, seen)) return;
+  if (!bindingsUnchangedSince(io, seen)) {
+    io.cacheBehind.current = true;
+    return;
+  }
   io.queryClient.setQueryData<readonly ConnectorBindingRead[]>(
     botConnectorQueryKeys.bindings(io.scope, io.bot),
     (current) => (current === undefined ? current : change(current)),
