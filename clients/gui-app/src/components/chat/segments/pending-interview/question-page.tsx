@@ -212,23 +212,50 @@ export function OtherRow(props: OtherRowProps) {
   } = props;
   if (selected) {
     return (
-      <div className="relative flex w-full items-start gap-2 rounded-sm border border-input bg-background/70 px-2 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/40">
-        <OtherIconBadge selected />
+      <OtherAnswerFrame pickTag={pickTag}>
         <textarea
           ref={inputRef}
           value={value}
           onChange={(e) => onValueChange(e.target.value)}
-          placeholder="Type your answer…"
-          aria-label={`${OTHER_LABEL} answer`}
+          placeholder={OTHER_PLACEHOLDER}
+          aria-label={OTHER_ANSWER_LABEL}
           data-native-scrollbar="true"
           rows={1}
           className="field-sizing-content max-h-[3lh] min-w-0 flex-1 resize-none overflow-y-auto bg-transparent text-ui-sm text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
           disabled={disabled}
         />
-        {pickTag}
-      </div>
+      </OtherAnswerFrame>
     );
   }
+  return (
+    <OtherPickRow disabled={disabled} pickTag={pickTag} onSelect={onSelect} />
+  );
+}
+
+export const OTHER_ANSWER_LABEL = `${OTHER_LABEL} answer`;
+export const OTHER_PLACEHOLDER = "Type your answer…";
+
+/** The selected "Other" row's frame around its answer field. */
+export function OtherAnswerFrame(props: {
+  pickTag: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="relative flex w-full items-start gap-2 rounded-sm border border-input bg-background/70 px-2 py-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/40">
+      <OtherIconBadge selected />
+      {props.children}
+      {props.pickTag}
+    </div>
+  );
+}
+
+/** The "Other" row before it is picked. */
+export function OtherPickRow(props: {
+  disabled: boolean;
+  pickTag: ReactNode;
+  onSelect: () => void;
+}) {
+  const { disabled, pickTag, onSelect } = props;
   return (
     <OptionRow
       label={OTHER_LABEL}
