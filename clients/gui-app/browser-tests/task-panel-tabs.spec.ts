@@ -23,6 +23,7 @@ declare global {
   interface Window {
     __taskPanelProbe?: {
       readonly showPanel: (panelId: string) => void;
+      readonly reverseRail: () => void;
       readonly closeCount: () => number;
       readonly reopenDrawer: () => void;
       readonly openedTiles: () => ReadonlyArray<string>;
@@ -174,6 +175,96 @@ for (const width of [360, 390] as const) {
     });
   });
 }
+
+test.describe("phone drawer rail row on touch, 390 wide", () => {
+  test.use({
+    viewport: { width: 390, height: 740 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 1,
+  });
+
+  test("More and its items are 44px touch targets", async ({ page }) => {
+    // File Tree is off in the shipped layout, so it is the one under More.
+    await openDrawer(page, "");
+    const more = page.getByTestId("mobile-switcher-more");
+    const moreBox = await more.boundingBox();
+    if (moreBox === null) throw new Error("More has no box");
+    expect(moreBox.width).toBeGreaterThanOrEqual(43.5);
+    expect(moreBox.height).toBeGreaterThanOrEqual(43.5);
+
+    await more.click();
+    const item = page.getByTestId("mobile-switcher-more-file-tree");
+    await expect(item).toBeVisible();
+    const itemBox = await item.boundingBox();
+    if (itemBox === null) throw new Error("the More item has no box");
+    expect(itemBox.height).toBeGreaterThanOrEqual(43.5);
+  });
+
+  test("a panel opened from More is a selected, named tab that labels its body, after the drawer is closed and drawn again too", async ({
+    page,
+  }) => {
+    await openDrawer(page, "");
+    await page.getByTestId("mobile-switcher-more").click();
+    await page.getByTestId("mobile-switcher-more-file-tree").click();
+
+    for (const round of [0, 1]) {
+      if (round === 1) {
+        await page.getByTestId("task-panel-close").click();
+        await expect(
+          page.getByTestId("task-panel-drawer-closed"),
+        ).toBeAttached();
+        await page.evaluate(() => {
+          window.__taskPanelProbe?.reopenDrawer();
+        });
+        await expect(tabList(page)).toBeVisible();
+      }
+      const shown = tab(page, "file-tree");
+      await expect(shown).toHaveAttribute("aria-selected", "true");
+      await expect(shown).toBeVisible();
+      await expect(shown).toContainText("File Tree");
+      const body = page.getByRole("tabpanel");
+      await expect(body).toHaveCount(1);
+      await expect(body).toHaveAttribute(
+        "aria-labelledby",
+        (await shown.getAttribute("id")) ?? "",
+      );
+    }
+  });
+
+  test("the shown tab is brought into view when the rail is reordered, and on a remount with it saved", async ({
+    page,
+  }) => {
+    await openDrawer(page, "&showall=1&panel=chats");
+    await expect(tab(page, "chats")).toBeInViewport({ ratio: 0.9 });
+
+    await page.evaluate(() => {
+      window.__taskPanelProbe?.reverseRail();
+    });
+
+    expect(await rowOrder(page)).toContain("chats");
+    await expect(tab(page, "chats")).toHaveAttribute("aria-selected", "true");
+    await expect(tab(page, "chats")).toBeInViewport({ ratio: 0.9 });
+
+    await openDrawer(page, "&showall=1&panel=chats&rail=reversed");
+    await expect(tab(page, "chats")).toBeInViewport({ ratio: 0.9 });
+  });
+
+  test("Browsers is the phone list, and its search field stays usable while typing", async ({
+    page,
+  }) => {
+    await openDrawer(page, "&panel=browsers");
+    const search = page.getByRole("textbox", { name: "Search browsers" });
+    await expect(search).toBeVisible();
+
+    await search.tap();
+    await search.pressSequentially("zzz");
+
+    await expect(search).toBeVisible();
+    await expect(search).toHaveValue("zzz");
+    await expect(search).toBeFocused();
+  });
+});
 
 test.describe("phone drawer pictures, 390 wide, dark theme", () => {
   test.use({

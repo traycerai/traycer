@@ -61,13 +61,17 @@ import "@/index.css";
  * shows a rail panel, a More one included, and `?view=<view>` opens on the
  * panel the drawer shows for that view. `?rail=artifacts-first` puts Artifacts
  * ahead of Bots in the rail, `?hide=<panel>,<panel>` switches panels off in
- * the layout (so they sit under More) and `?theme=dark` draws the dark theme. The task
+ * the layout (so they sit under More), `?theme=dark` draws the dark theme,
+ * `?panel=<panel>` opens on a rail panel, `?showall=1` shows File Tree too and
+ * `?rail=reversed` reverses the rail. The task
  * holds two artifacts (their rows show a time and a menu), one skill and one
  * running terminal (the Open tab).
  */
 interface TaskPanelProbe {
   readonly ready: true;
   readonly showPanel: (panelId: string) => void;
+  /** Puts the rail in reverse order, whatever panel is shown. */
+  readonly reverseRail: () => void;
   /** How many times the drawer's close ran (a row's tap, the panel's own X). */
   readonly closeCount: () => number;
   /** Draws the drawer again after a close, as opening it from the header does. */
@@ -445,6 +449,28 @@ if (OPENING_VIEW !== null) {
     );
 }
 const PAGE_PARAMS = new URLSearchParams(window.location.search);
+const OPENING_PANEL = PAGE_PARAMS.get("panel");
+if (OPENING_PANEL !== null && isLeftPanelId(OPENING_PANEL)) {
+  useLeftPanelStore.getState().setActivePanelId(VIEW_TAB_ID, OPENING_PANEL);
+}
+function setRailOrder(order: ReadonlyArray<string>): void {
+  useLayoutStore.setState({
+    arrangement: {
+      ...useLayoutStore.getState().arrangement,
+      rail: railFromPanelIdOrder(order),
+    },
+  });
+}
+if (PAGE_PARAMS.get("rail") === "reversed") {
+  setRailOrder([...LEFT_PANEL_IDS].reverse());
+}
+// `?showall=1` shows File Tree too, which the shipped layout leaves off, for
+// the rail's thirteen panels.
+if (PAGE_PARAMS.get("showall") === "1") {
+  useLayoutStore.getState().setRegionValues("railFileTree", {
+    shown: "shown",
+  });
+}
 if (PAGE_PARAMS.get("rail") === "artifacts-first") {
   const order = [
     "artifacts",
@@ -491,6 +517,9 @@ export function Panel(): ReactNode {
   useEffect(() => {
     window.__taskPanelProbe = {
       ready: true,
+      reverseRail: () => {
+        setRailOrder([...LEFT_PANEL_IDS].reverse());
+      },
       showPanel: (panelId) => {
         if (isLeftPanelId(panelId)) {
           useLeftPanelStore.getState().setActivePanelId(VIEW_TAB_ID, panelId);
