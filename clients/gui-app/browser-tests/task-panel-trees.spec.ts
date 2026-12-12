@@ -40,6 +40,17 @@ const WORKER_DOCS = "task-panel-tabs-worker-docs";
  * touch itself is still dispatched at the element's centre.
  */
 async function press(target: Locator): Promise<void> {
+  // `force` also skips the wait for the row to stop moving, and a tree row
+  // slides into place as its branch folds or unfolds.
+  let last = "";
+  await expect
+    .poll(async () => {
+      const now = JSON.stringify(await target.boundingBox());
+      const settled = now === last;
+      last = now;
+      return settled;
+    })
+    .toBe(true);
   await target.tap({ force: true });
 }
 
@@ -378,7 +389,7 @@ test.describe("a 390 window with a mouse", () => {
   test("artifact rows stay 28px and their menu waits for hover", async ({
     page,
   }) => {
-    await openTree(page, "artifacts");
+    await openTree(page, "artifacts", false);
     await expect(row(page, PLAN)).toBeVisible();
 
     expect(
@@ -395,7 +406,7 @@ test.describe("a 390 window with a mouse", () => {
   test("agent rows stay 28px and their menu waits for hover", async ({
     page,
   }) => {
-    await openTree(page, "agents");
+    await openTree(page, "agents", false);
     await expect(row(page, WORKER)).toBeVisible();
 
     expect(
