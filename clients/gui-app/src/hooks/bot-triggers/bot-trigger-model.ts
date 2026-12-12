@@ -18,6 +18,18 @@ const CHANNEL_PROVIDERS: ReadonlySet<string> = new Set([
   "discord",
 ]);
 
+/**
+ * GitHub and Sentry stay closed until the provider-generic current-install
+ * carrier can filter them. An empty set does not guess an install key.
+ * Slack is a channel provider and follows the server-filtered read elsewhere.
+ */
+const CURRENT_INSTALL_CARRIER: Readonly<
+  Record<"personal" | "team", ReadonlySet<string>>
+> = {
+  personal: new Set(),
+  team: new Set(),
+};
+
 export type BotTriggerServiceAdvertisement = {
   readonly provider: ConnectorProviderId;
   readonly installKey: string | null;
@@ -47,7 +59,15 @@ export function isBotKey(bot: ConnectorBotKey): boolean {
   );
 }
 
-/** Channel providers belong on Channels. GitHub triggers exist only for a team. */
+function installKeyCarrierCovers(
+  provider: string,
+  environmentKind: "personal" | "team" | null,
+): boolean {
+  if (environmentKind === null) return false;
+  return CURRENT_INSTALL_CARRIER[environmentKind].has(provider);
+}
+
+/** Channel providers belong on Channels. GitHub and Sentry stay closed. */
 export function visibleTriggerServices(
   services: readonly BotTriggerServiceAdvertisement[],
   environmentKind: "personal" | "team" | null,
@@ -57,8 +77,8 @@ export function visibleTriggerServices(
       return false;
     }
     if (CHANNEL_PROVIDERS.has(service.provider)) return false;
-    if (service.provider === "github" && environmentKind !== "team") {
-      return false;
+    if (service.provider === "github" || service.provider === "sentry") {
+      return installKeyCarrierCovers(service.provider, environmentKind);
     }
     return true;
   });
@@ -75,6 +95,17 @@ export function installReady(service: BotTriggerServiceAdvertisement): boolean {
     service.installKey !== null &&
     isIdentifier(service.installKey)
   );
+}
+
+/**
+ * A disconnected service still shows the settings the server returned.
+ * The server already limited that list to the current install.
+ */
+export function showsStoredTriggers(
+  service: BotTriggerServiceAdvertisement,
+): boolean {
+  if (!service.connected) return true;
+  return installReady(service);
 }
 
 export function draftFromBinding(

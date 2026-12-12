@@ -85,6 +85,12 @@ const GITHUB: BotTriggerServiceAdvertisement = {
   connected: true,
   descriptor: PUSH_DESCRIPTOR,
 };
+const SENTRY: BotTriggerServiceAdvertisement = {
+  provider: "sentry",
+  installKey: "S1",
+  connected: true,
+  descriptor: PUSH_DESCRIPTOR,
+};
 
 function stored(input: {
   readonly id: string;
@@ -338,22 +344,45 @@ function Harness(props: MountOptions) {
   );
 }
 
-function mount(server: Server, options: MountOptions): QueryClient {
-  const queryClient = new QueryClient({
-    defaultOptions: {
-      queries: { queryKeyHashFn: hashAppQueryKey, retryDelay: 0 },
-    },
-  });
-  render(
+function triggerTree(
+  queryClient: QueryClient,
+  server: Server,
+  options: MountOptions,
+) {
+  return (
     <QueryClientProvider client={queryClient}>
       <BotConnectorSettingsClientContext
         value={options.injected ? server.client : null}
       >
         <Harness {...options} />
       </BotConnectorSettingsClientContext>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return queryClient;
+}
+
+function mount(server: Server, options: MountOptions): QueryClient {
+  return renderTriggers(server, options).queryClient;
+}
+
+function renderTriggers(
+  server: Server,
+  options: MountOptions,
+): {
+  readonly queryClient: QueryClient;
+  readonly rerender: (next: MountOptions) => void;
+} {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { queryKeyHashFn: hashAppQueryKey, retryDelay: 0 },
+    },
+  });
+  const view = render(triggerTree(queryClient, server, options));
+  return {
+    queryClient,
+    rerender: (next) => {
+      view.rerender(triggerTree(queryClient, server, next));
+    },
+  };
 }
 
 function signIn(userId: string): void {
@@ -420,6 +449,16 @@ function nth(list: readonly HTMLElement[], index: number): HTMLElement {
 
 function isChecked(element: HTMLElement): boolean {
   return element.getAttribute("aria-checked") === "true";
+}
+
+function controlDisabled(element: HTMLElement): boolean {
+  if (
+    element instanceof HTMLButtonElement ||
+    element instanceof HTMLInputElement
+  ) {
+    return element.disabled;
+  }
+  return element.getAttribute("aria-disabled") === "true";
 }
 
 /** The service section has drawn: the bindings read answered and the scope list is in. */
@@ -534,13 +573,21 @@ describe("Triggers reads", () => {
     },
   );
 
-  it("shows GitHub for a team environment", async () => {
+  it("keeps GitHub and Sentry closed until the current install can be read", async () => {
     const server = createServer({});
-    mount(server, { ...BASE, services: [GITHUB, LINEAR] });
+    mount(server, { ...BASE, services: [GITHUB, SENTRY, LINEAR] });
 
-    await screen.findByText("GitHub");
+    await screen.findByText("Linear");
 
-    expect(screen.getByText("Linear")).toBeTruthy();
+    expect(screen.queryByText("GitHub")).toBeNull();
+    expect(screen.queryByText("Sentry")).toBeNull();
+    expect(
+      only(server, "options.list").filter(
+        (request) =>
+          request.query.provider === "github" ||
+          request.query.provider === "sentry",
+      ),
+    ).toEqual([]);
   });
 
   it("asks for a scope kind only when the descriptor lists more than one", async () => {
@@ -619,6 +666,68 @@ describe("Triggers services", () => {
     expect(screen.queryByRole("button", { name: "Connectors" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
     expect(only(server, "options.list")).toHaveLength(0);
+  });
+});
+
+describe("Triggers reconnect", () => {
+  it("keeps a disconnected service's triggers inactive and restores them without creating", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const { rerender } = renderTriggers(server, {
+      ...BASE,
+      services: [LINEAR_DISCONNECTED],
+    });
+
+    const retained = await screen.findByTestId("bot-trigger-kind-b1-push");
+    expect(isChecked(retained)).toBe(true);
+    expect(controlDisabled(retained)).toBe(true);
+    expect(branchInput().disabled).toBe(true);
+    expect(branchInput().value).toBe("main");
+    expect(screen.getByRole("button", { name: "Connectors" })).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Scope" })).toBeNull();
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "options.list")).toHaveLength(0);
+    expect(only(server, "bindings.create")).toHaveLength(0);
+
+    rerender(BASE);
+
+    await waitFor(() => {
+      expect(
+        controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+      ).toBe(false);
+    });
+    expect(branchInput().value).toBe("main");
+    expect(controlDisabled(screen.getByTestId("bot-trigger-remove-b1"))).toBe(
+      false,
+    );
+    expect(only(server, "bindings.create")).toHaveLength(0);
+    expect(only(server, "bindings.remove")).toHaveLength(0);
+  });
+
+  it("hides a binding the read omitted and does not delete it", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const { queryClient } = renderTriggers(server, {
+      ...BASE,
+      services: [LINEAR_DISCONNECTED],
+    });
+    expect(
+      controlDisabled(await screen.findByTestId("bot-trigger-kind-b1-push")),
+    ).toBe(true);
+    server.state.bindings = [];
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: botConnectorQueryKeys.bindings(server.client, "user-1", BOT),
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-trigger-kind-b1-push")).toBeNull();
+    });
+    expect(screen.getByRole("button", { name: "Connectors" })).toBeTruthy();
+    expect(
+      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeNull();
+    expect(only(server, "bindings.remove")).toHaveLength(0);
+    expect(only(server, "bindings.create")).toHaveLength(0);
   });
 });
 

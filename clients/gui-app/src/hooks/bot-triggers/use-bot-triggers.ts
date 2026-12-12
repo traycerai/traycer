@@ -36,6 +36,7 @@ import {
   retouch,
   sameTriggers,
   selectionComplete,
+  showsStoredTriggers,
   touchAt,
   visibleTriggerServices,
   type BindingTouch,
@@ -350,9 +351,7 @@ function ownedBindings(
   return data.filter((binding) =>
     visible.some(
       (service) =>
-        service.provider === binding.provider &&
-        service.installKey === binding.installKey &&
-        installReady(service),
+        service.provider === binding.provider && showsStoredTriggers(service),
     ),
   );
 }

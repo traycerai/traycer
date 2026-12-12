@@ -16,6 +16,7 @@ import {
 import {
   installReady,
   linksToConnectors,
+  showsStoredTriggers,
   shownLabel,
   withParameter,
   withTriggerToggled,
@@ -55,13 +56,12 @@ export function BotTriggerService(props: {
     scopeKind,
     enabled: ready && newDraft !== null && scopeKind.length > 0,
   });
+  const inactive = !service.connected;
   const showConnectors =
     linksToConnectors(service.provider) &&
     (!service.connected || scope.status === "not_connected");
   const rows = controller.bindings.filter(
-    (binding) =>
-      binding.provider === service.provider &&
-      binding.installKey === service.installKey,
+    (binding) => binding.provider === service.provider,
   );
   return (
     <div
@@ -84,7 +84,7 @@ export function BotTriggerService(props: {
           </Button>
         ) : null}
       </div>
-      {ready && service.installKey !== null
+      {showsStoredTriggers(service)
         ? rows.map((binding) => {
             const draft = controller.drafts.find(
               (item) => item.bindingId === binding.id,
@@ -96,7 +96,7 @@ export function BotTriggerService(props: {
                 draft={draft}
                 descriptor={service.descriptor}
                 options={scope.options}
-                disabled={controller.saving}
+                disabled={controller.saving || inactive}
                 listKey={props.listKey}
                 onDraft={controller.setExisting}
               />
