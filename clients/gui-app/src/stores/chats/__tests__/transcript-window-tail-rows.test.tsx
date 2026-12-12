@@ -188,7 +188,7 @@ function skelUser(
   rowId: string,
   createdAt: number,
   preview: string,
-  byteLength = 128,
+  byteLength: number,
 ): RowSkeletonEntry {
   return {
     rowId,
@@ -203,7 +203,7 @@ function skelUser(
 function skelAgent(
   rowId: string,
   createdAt: number,
-  byteLength = 400,
+  byteLength: number,
 ): RowSkeletonEntry {
   return {
     rowId,
@@ -218,7 +218,7 @@ function skelAgent(
 function skelAssistant(
   turnId: string,
   createdAt: number,
-  byteLength = 200,
+  byteLength: number,
 ): RowSkeletonEntry {
   return {
     rowId: `assistant:${turnId}`,
@@ -255,7 +255,7 @@ function chatWithLiveTail(): TranscriptWindow {
     epoch: 1,
     fromOrdinal: 0,
     entries: [
-      skelUser("u-prev", 1000, "Owner previous sent bubble"),
+      skelUser("u-prev", 1000, "Owner previous sent bubble", 128),
       skelAgent("a-old", 1100, 400),
     ],
     isFinal: true,
@@ -276,7 +276,7 @@ function chatWithLiveTail(): TranscriptWindow {
       {
         type: "appended",
         entries: [
-          skelUser("u-new", 2000, "Owner newest message first line..."),
+          skelUser("u-new", 2000, "Owner newest message first line...", 128),
           skelAssistant("turn-2", 2100, 44),
           skelAgent("a-new", 2200, 400),
         ],
@@ -350,8 +350,8 @@ describe("the bots view during a void", () => {
       epoch: 1,
       fromOrdinal: 0,
       entries: [
-        skelUser("u-0", 1000, "Earlier message"),
-        skelUser("u-1", 2000, "The message just sent"),
+        skelUser("u-0", 1000, "Earlier message", 128),
+        skelUser("u-1", 2000, "The message just sent", 128),
       ],
       isFinal: true,
     });
