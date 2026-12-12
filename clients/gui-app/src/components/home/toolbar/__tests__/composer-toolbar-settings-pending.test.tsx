@@ -56,7 +56,7 @@ function toolbarStore() {
     seedKey: "composer-toolbar-settings-pending-test",
     values: {
       ultracode: false,
-      permission: "supervised",
+      permission: "full_access",
       selection: {
         harnessId: "claude",
         modelSlug: "sample-model",
@@ -139,7 +139,7 @@ describe("ComposerToolbar while the chat's settings are pending", () => {
     view.rerender(toolbar({ settingsLocked: false, settingsPending: false }));
 
     expect(screen.queryByTestId("muted-spinner")).toBeNull();
-    expect(screen.getByRole("button", { name: "Supervised" })).toHaveProperty(
+    expect(screen.getByRole("button", { name: "Full access" })).toHaveProperty(
       "disabled",
       false,
     );
@@ -152,7 +152,7 @@ describe("ComposerToolbar while the chat's settings are pending", () => {
   it("still shows the permission label, disabled and without a spinner, when only settings are locked", () => {
     render(toolbar({ settingsLocked: true, settingsPending: false }));
 
-    expect(screen.getByRole("button", { name: "Supervised" })).toHaveProperty(
+    expect(screen.getByRole("button", { name: "Full access" })).toHaveProperty(
       "disabled",
       true,
     );
