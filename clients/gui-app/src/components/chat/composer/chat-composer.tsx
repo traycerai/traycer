@@ -790,11 +790,26 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const resting = restingSandbox !== null;
   const runHostClient = resting ? null : hostClient;
   const putFileBlob = useDraftsPutFileBlob();
+  // A file picked in the restored editor keeps its own verdict through the
+  // handoff. Refusal or close disposes of the pick without an upload.
+  const fileAdmissionRef = useRef<{
+    readonly draft: RestoredChatDraft;
+    readonly verdict: PromiseWithResolvers<boolean>;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (restoredDraft === undefined) return;
+    const verdict = Promise.withResolvers<boolean>();
+    fileAdmissionRef.current = { draft: restoredDraft, verdict };
+    return () => verdict.resolve(false);
+  }, [restoredDraft]);
+  const waitForFileAdmission = useCallback((): Promise<boolean> => {
+    const admission = fileAdmissionRef.current;
+    if (admission === null || admission.draft !== restoredDraft)
+      return Promise.resolve(false);
+    return admission.verdict.promise;
+  }, [restoredDraft]);
   const settleDraftFile = useCallback<FileNodeSettle>(
     (id, settlement) => {
-      // The editor's own attachment settlement keeps a pending insertion in
-      // that editor. Its normal unmounted fallback would write a shared row.
-      if (restoredDraft !== undefined) return;
       const draft = readComposerDraftSnapshot(draftAddress);
       const next = settleFileNodeInContent(draft.content, id, settlement);
       if (next === null) return;
@@ -802,7 +817,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
         .getState()
         .setSnapshot(draftAddress, next, draft.selection);
     },
-    [draftAddress, restoredDraft],
+    [draftAddress],
   );
   // Files go to the tab's host, the host that holds this draft, as its images
   // do - a resting sandbox's chat included. A send on another host pulls them
@@ -812,6 +827,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
     client: hostClient,
     putFileBlob,
     settleDraft: settleDraftFile,
+    uploadAdmission:
+      restoredDraft === undefined ? undefined : waitForFileAdmission,
   });
   // A typed path is read where the turn runs, which for a resting sandbox's
   // chat is the sandbox, not the tab's host.
@@ -1178,6 +1195,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
     fileDrops: runnerHost.fileDrops,
     mentionRoots: resolvedMentionRoots,
     fileRoute,
+    memoryOnlyImages: restoredDraft !== undefined,
     pathsReachTarget,
   });
   const frameDrop = useComposerDropScopeTarget({
@@ -1200,15 +1218,17 @@ function ChatComposerImpl(props: ChatComposerProps) {
     editorRef,
     runPendingImageJob,
     draftId: null,
+    memoryOnly: restoredDraft !== undefined,
   });
-  // Restarts the rewrite on editor readiness AND on every host-document
-  // replacement; see the hook for why readiness alone left a dead end. Called
+  // Starts the rewrite after confirmation and restarts it on editor readiness
+  // or a host-document replacement; see the hook for why readiness alone left a dead end. Called
   // AFTER `useChatComposerDraft` so the reset bridge has already installed the
   // replacement by the time it runs in the same commit.
   useComposerReingestOnReplacement({
     address: draftAddress,
     editorReadyTick,
     reingestPendingImages,
+    enabled: restoredDraft === undefined,
   });
   const pastePending = composerAttachmentsHoldSend(
     { isIngestingImages, isResolvingFilePaths, isAttachingFiles },
@@ -1222,6 +1242,10 @@ function ChatComposerImpl(props: ChatComposerProps) {
   useLayoutEffect(
     () =>
       restoredDraft?.onConfirmation?.(() => {
+        const admission = fileAdmissionRef.current;
+        if (admission !== null && admission.draft === restoredDraft) {
+          admission.verdict.resolve(true);
+        }
         const editor = editorRef.current;
         const edit = pendingEdit.current;
         pendingEdit.current = null;
@@ -1552,6 +1576,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
                   attachmentsStrip={
                     <ChatComposerDraftAttachmentsStrip
                       draftAddress={draftAddress}
+                      memoryOnly={restoredDraft !== undefined}
                       pendingContent={
                         restoredDraft !== undefined &&
                         pendingImages?.clearCount === clears

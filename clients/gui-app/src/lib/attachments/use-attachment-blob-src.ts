@@ -642,7 +642,7 @@ export function useChatAttachmentBlobSrc(
   mediaType: string,
   dataUrl: string | null,
 ): AttachmentBlobSrcState {
-  const fetcher = useChatImageFetcher();
+  const fetcher = useChatImageFetcher(true);
   const blob = useImageBlobUrlState(
     hash,
     mediaType,
