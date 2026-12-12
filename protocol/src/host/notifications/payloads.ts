@@ -29,6 +29,8 @@ import {
 } from "@traycer/protocol/host/notifications/host-notifications";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { worktreeBindingOwnerKindSchema } from "@traycer/protocol/host/worktree-schemas";
+import { chatKindSchema } from "@traycer/protocol/host/bot/schemas";
+import { chatAppearanceSchema } from "@traycer/protocol/host/epic/chat-appearance";
 
 /** Identifier fields must be non-empty: an empty id is a malformed row, and
  * letting it through would mint an unusable deep-link instead of degrading. */
@@ -132,6 +134,62 @@ export function deriveHostNotificationStoppedReason(
   }
 }
 
+/** The longest bot name a `sender` carries; the host cuts a longer one. */
+export const HOST_NOTIFICATION_SENDER_BOT_TITLE_MAX_LENGTH = 200;
+
+/**
+ * Who a chat-scoped notification is from, as the chat's host knew it when it
+ * wrote the row: the chat's kind and the bot it belongs to (the chat itself
+ * for a bot, the bot a thread is of, the bot a worker was started under).
+ * `bot` is null when that bot could not be resolved. `title` is the bot's
+ * name, `""` when untitled; `appearance` is the bot's mascot, null for the
+ * one drawn from its chat id.
+ *
+ * A row keeps the sender it was written with. A reader that holds the chat's
+ * live record prefers it; a row without a sender (an older host, a chat whose
+ * kind was never stated) reads as before.
+ */
+export const hostNotificationChatSenderSchema = lazySchema(() =>
+  z.object({
+    chatKind: chatKindSchema,
+    bot: z
+      .object({
+        chatId: idSchema,
+        title: z.string().max(HOST_NOTIFICATION_SENDER_BOT_TITLE_MAX_LENGTH),
+        appearance: chatAppearanceSchema.nullable(),
+      })
+      .nullable(),
+  }),
+);
+export type HostNotificationChatSender = z.infer<
+  typeof hostNotificationChatSenderSchema
+>;
+
+/**
+ * The sender a payload carries, or null. Read apart from the payload's own
+ * schema, which declares `sender` as unknown, so a malformed or future sender
+ * costs the row its sender and nothing else. A kind this build does not know
+ * is no sender; a bot that does not parse (its look included) is `bot: null`,
+ * since drawing it from its chat id would show a face it may not have.
+ */
+export function parseHostNotificationChatSender(
+  payload: unknown,
+): HostNotificationChatSender | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  if (!("sender" in payload)) return null;
+  const sender = payload.sender;
+  if (typeof sender !== "object" || sender === null) return null;
+  const chatKind = chatKindSchema.safeParse(
+    "chatKind" in sender ? sender.chatKind : undefined,
+  );
+  if (!chatKind.success) return null;
+  const parsed = hostNotificationChatSenderSchema.safeParse(sender);
+  return {
+    chatKind: chatKind.data,
+    bot: parsed.success ? parsed.data.bot : null,
+  };
+}
+
 /**
  * GUI `agent.stopped` payload: the "chat" shape. `agentName` carries the
  * chat title (the GUI agent IS the chat).
@@ -159,6 +217,8 @@ export const hostNotificationChatStoppedPayloadSchema = lazySchema(() =>
       automaticRecovery: z.literal(true).optional(),
       /** Present only on a completed turn the provider paused before verification. */
       unverified: z.literal(true).optional(),
+      /** {@link parseHostNotificationChatSender} reads it. */
+      sender: z.unknown().optional(),
     })
     .catchall(z.unknown()),
 );
@@ -215,6 +275,8 @@ export const hostNotificationAgentStalledPayloadSchema = lazySchema(() =>
       title: z.string(),
       message: z.string().optional(),
       outcome: hostNotificationOutcomeSchema,
+      /** {@link parseHostNotificationChatSender} reads it. */
+      sender: z.unknown().optional(),
     })
     .catchall(z.unknown()),
 );
@@ -245,6 +307,8 @@ export const hostNotificationWorkspaceOperationFailedPayloadSchema = lazySchema(
         setupExitCode: z.number().int().nullable().optional(),
         terminalSessionId: z.string().optional(),
         outcome: z.literal("errored"),
+        /** {@link parseHostNotificationChatSender} reads it. */
+        sender: z.unknown().optional(),
       })
       .catchall(z.unknown()),
 );
@@ -262,6 +326,8 @@ export const hostNotificationApprovalPayloadSchema = lazySchema(() =>
       chatTitle: z.string(),
       taskTitle: z.string(),
       approvalId: idSchema,
+      /** {@link parseHostNotificationChatSender} reads it. */
+      sender: z.unknown().optional(),
     })
     .catchall(z.unknown()),
 );
@@ -279,6 +345,8 @@ export const hostNotificationInterviewPayloadSchema = lazySchema(() =>
       chatTitle: z.string(),
       taskTitle: z.string(),
       interviewBlockId: idSchema,
+      /** {@link parseHostNotificationChatSender} reads it. */
+      sender: z.unknown().optional(),
     })
     .catchall(z.unknown()),
 );
@@ -300,6 +368,8 @@ export const hostNotificationFeedbackDraftPayloadSchema = lazySchema(() =>
       chatTitle: z.string(),
       taskTitle: z.string(),
       blockId: idSchema,
+      /** {@link parseHostNotificationChatSender} reads it. */
+      sender: z.unknown().optional(),
     })
     .catchall(z.unknown()),
 );
@@ -322,6 +392,8 @@ export const hostNotificationAgentRequestPayloadSchema = lazySchema(() =>
       taskTitle: z.string(),
       requestId: idSchema,
       requestKind: z.enum(["input", "permission", "secret"]),
+      /** {@link parseHostNotificationChatSender} reads it. */
+      sender: z.unknown().optional(),
     })
     .catchall(z.unknown()),
 );
@@ -630,6 +702,8 @@ export const hostNotificationManagedCommandDeliveryParkedPayloadSchema =
         commandId: idSchema,
         epicId: idSchema,
         chatId: idSchema,
+        /** {@link parseHostNotificationChatSender} reads it. */
+        sender: z.unknown().optional(),
       })
       .catchall(z.unknown()),
   );
@@ -671,6 +745,8 @@ export const hostNotificationWorkspaceRecoveryPayloadSchema = lazySchema(() =>
           runDirectory: z.string(),
         }),
       ),
+      /** {@link parseHostNotificationChatSender} reads it. */
+      sender: z.unknown().optional(),
     })
     .catchall(z.unknown()),
 );
@@ -697,6 +773,8 @@ export const hostNotificationBrowserHumanNeededPayloadSchema = lazySchema(() =>
       sessionId: idSchema,
       tabId: idSchema,
       reason: z.string().min(1),
+      /** {@link parseHostNotificationChatSender} reads it. */
+      sender: z.unknown().optional(),
     })
     .catchall(z.unknown()),
 );
@@ -743,6 +821,8 @@ export const hostNotificationSecretGrantRequestPayloadSchema = lazySchema(() =>
       decidedBy: z.string().min(1).nullable().optional(),
       epicId: idSchema.optional(),
       chatId: idSchema.optional(),
+      /** {@link parseHostNotificationChatSender} reads it. */
+      sender: z.unknown().optional(),
     })
     .catchall(z.unknown()),
 );
