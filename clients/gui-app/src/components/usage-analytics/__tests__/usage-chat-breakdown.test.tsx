@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { UsageChatBreakdown } from "@/components/usage-analytics/usage-chat-breakdown";
 import type { UsageSummaryResponse } from "@/hooks/usage-analytics/use-usage-summary-query";
 import {
@@ -9,7 +12,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
-import type { TreeNode } from "@/stores/epics/open-epic/types";
+import type { ChatProjection, TreeNode } from "@/stores/epics/open-epic/types";
 
 const handles: OpenedStoreForTest[] = [];
 
@@ -28,8 +31,8 @@ const treeTitles: Record<string, string> = {
   "chat-untitled": "",
 };
 
-/** A real open-epic store whose tree holds {@link treeTitles}, provided as the epic session. */
-function withEpicSession(children: ReactNode): ReactNode {
+/** A real open-epic store whose tree holds {@link treeTitles}. */
+function openSession(): OpenedStoreForTest {
   const handle = openStoreForTest({
     epicId: "epic-1",
     userId: null,
@@ -66,11 +69,61 @@ function withEpicSession(children: ReactNode): ReactNode {
       nodeById,
     },
   });
+  return handle;
+}
+
+/** {@link openSession}'s store, provided as the epic session. */
+function withEpicSession(children: ReactNode): ReactNode {
   return (
-    <EpicSessionContext.Provider value={handle}>
+    <EpicSessionContext.Provider value={openSession()}>
       {children}
     </EpicSessionContext.Provider>
   );
+}
+
+function setChats(
+  handle: OpenedStoreForTest,
+  chats: ReadonlyArray<ChatProjection>,
+): void {
+  act(() => {
+    handle.store.setState({
+      chats: {
+        allIds: chats.map((chat) => chat.id),
+        byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+      },
+    });
+  });
+}
+
+const LOOK: ChatAppearance = {
+  mark: { kind: "mascot", shape: "ghost" },
+  color: "#ee7fb6",
+  eyewear: "shades",
+  accessory: "halo",
+};
+const OTHER_LOOK: ChatAppearance = {
+  mark: { kind: "mascot", shape: "cat" },
+  color: "#63c58e",
+  eyewear: "none",
+  accessory: "horns",
+};
+
+/** Mascot markup with React's per-instance clip-path id removed. */
+function drawn(element: HTMLElement): string {
+  return element.outerHTML.replace(/_r_[a-z0-9]+_/g, "id");
+}
+
+/** The markup `BotMascot` draws for a chat in a look, rendered on its own. */
+function standaloneMascot(
+  chatId: string,
+  appearance: ChatAppearance | null,
+): string {
+  const { container, unmount } = render(
+    <BotMascot chatId={chatId} appearance={appearance} />,
+  );
+  const html = drawn(within(container).getByTestId(`bot-mascot-${chatId}`));
+  unmount();
+  return html;
 }
 
 function bucket(overrides: Partial<UsageChatBucket>): UsageChatBucket {
@@ -224,5 +277,132 @@ describe("UsageChatBreakdown", () => {
       expect.stringContaining("Untitled agent"),
       expect.stringContaining("From titles"),
     ]);
+  });
+
+  describe("bot mascots", () => {
+    function renderRows(
+      chats: ReadonlyArray<ChatProjection>,
+      chatIds: readonly string[],
+    ): OpenedStoreForTest {
+      const handle = openSession();
+      setChats(handle, chats);
+      render(
+        <EpicSessionContext.Provider value={handle}>
+          <UsageChatBreakdown
+            rows={chatIds.map((chatId) => bucket({ chatId }))}
+            chatTitles={null}
+          />
+        </EpicSessionContext.Provider>,
+      );
+      return handle;
+    }
+
+    function rowMascot(chatId: string): string {
+      const row = screen.getByTestId(`usage-chat-breakdown-row-${chatId}`);
+      return drawn(within(row).getByTestId(`bot-mascot-${chatId}`));
+    }
+
+    it("draws a bot in its own look beside its title", () => {
+      renderRows(
+        [chatProjection("chat-1", { chatKind: "bot", appearance: LOOK })],
+        ["chat-1"],
+      );
+      expect(rowMascot("chat-1")).toBe(standaloneMascot("chat-1", LOOK));
+      expect(rowMascot("chat-1")).not.toBe(
+        standaloneMascot("chat-1", OTHER_LOOK),
+      );
+      expect(
+        screen.getByTestId("usage-chat-breakdown-row-chat-1").textContent,
+      ).toContain("Fix the flaky test");
+    });
+
+    it("draws the figure its id gives a bot that saved no look", () => {
+      renderRows([chatProjection("chat-1", { chatKind: "bot" })], ["chat-1"]);
+      expect(rowMascot("chat-1")).toBe(standaloneMascot("chat-1", null));
+    });
+
+    it("keeps the mascot on an archived bot", () => {
+      renderRows(
+        [
+          chatProjection("chat-1", {
+            chatKind: "bot",
+            appearance: LOOK,
+            archivedAt: 5,
+          }),
+        ],
+        ["chat-1"],
+      );
+      expect(rowMascot("chat-1")).toBe(standaloneMascot("chat-1", LOOK));
+    });
+
+    it("redraws the mascot when the bot's look changes", () => {
+      const handle = renderRows(
+        [chatProjection("chat-1", { chatKind: "bot", appearance: LOOK })],
+        ["chat-1"],
+      );
+      setChats(handle, [
+        chatProjection("chat-1", { chatKind: "bot", appearance: OTHER_LOOK }),
+      ]);
+      expect(rowMascot("chat-1")).toBe(standaloneMascot("chat-1", OTHER_LOOK));
+    });
+
+    it("gives every row a lead slot that holds a mascot for a bot only, and keeps titles", () => {
+      renderRows(
+        [
+          chatProjection("chat-1", { chatKind: "bot" }),
+          chatProjection("chat-2", { chatKind: "thread" }),
+          chatProjection("thread-by-parent", { threadOf: "chat-1" }),
+          chatProjection("agent-row", { parentId: "chat-1" }),
+        ],
+        ["chat-1", "chat-2", "thread-by-parent", "agent-row"],
+      );
+      for (const chatId of [
+        "chat-1",
+        "chat-2",
+        "thread-by-parent",
+        "agent-row",
+      ]) {
+        expect(
+          screen
+            .getByTestId(`usage-chat-breakdown-lead-${chatId}`)
+            .getAttribute("aria-hidden"),
+        ).toBe("true");
+      }
+      expect(
+        within(
+          screen.getByTestId("usage-chat-breakdown-lead-chat-1"),
+        ).getByTestId("bot-mascot-chat-1"),
+      ).not.toBeNull();
+      for (const chatId of ["chat-2", "thread-by-parent", "agent-row"]) {
+        expect(
+          screen.getByTestId(`usage-chat-breakdown-lead-${chatId}`).children,
+        ).toHaveLength(0);
+        expect(screen.queryByTestId(`bot-mascot-${chatId}`)).toBeNull();
+      }
+      expect(
+        screen.getByTestId("usage-chat-breakdown-row-chat-2").textContent,
+      ).toContain("Subagent: verify the fix");
+    });
+
+    it("draws no mascot for a chat the task holds no record of", () => {
+      renderRows([], ["chat-1"]);
+      expect(screen.queryByTestId("bot-mascot-chat-1")).toBeNull();
+      expect(
+        screen.getByTestId("usage-chat-breakdown-row-chat-1").textContent,
+      ).toContain("Fix the flaky test");
+    });
+
+    it("draws no mascot outside an epic session", () => {
+      render(
+        <UsageChatBreakdown
+          rows={[bucket({ chatId: "trunk-chat" })]}
+          chatTitles={new Map([["trunk-chat", "Tracy"]])}
+        />,
+      );
+      expect(screen.queryByTestId("bot-mascot-trunk-chat")).toBeNull();
+      expect(
+        screen.getByTestId("usage-chat-breakdown-row-trunk-chat").textContent,
+      ).toContain("Tracy");
+    });
   });
 });
