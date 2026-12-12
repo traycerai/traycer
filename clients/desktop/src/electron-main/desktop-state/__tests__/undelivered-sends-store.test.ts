@@ -966,12 +966,23 @@ describe("UndeliveredSendsStore", () => {
         putWrite(sendKey("cancelled"), UNDELIVERED_TOMBSTONE, original),
       ]);
 
-      for (let index = 0; index < 80; index += 1) {
+      const otherSends = Array.from({ length: 80 }, (_, index) => {
         const key = sendKey(`other-${index}`);
         const value = send(`other-${index}`, {});
-        writeAs(first, "w1", [putWrite(key, value, null)]);
-        writeAs(first, "w1", [putWrite(key, UNDELIVERED_TOMBSTONE, value)]);
-      }
+        return { key, value };
+      });
+      writeAs(
+        first,
+        "w1",
+        otherSends.map(({ key, value }) => putWrite(key, value, null)),
+      );
+      writeAs(
+        first,
+        "w1",
+        otherSends.map(({ key, value }) =>
+          putWrite(key, UNDELIVERED_TOMBSTONE, value),
+        ),
+      );
 
       expect(await tombstonesOnDisk(SENDS)).toBe(81);
       expect(
