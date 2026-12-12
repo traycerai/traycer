@@ -3999,10 +3999,10 @@ describe("<SideTabStrip />", () => {
     it("describes a folded section's toggle by the mark its hidden rows show", async () => {
       openEpicTabs(["Alpha", "Beta", "Gamma"]);
       markTasks(false);
-      useSideTabStripStore.setState({ foldedSectionKeys: ["personal"] });
+      useSideTabStripStore.setState({ foldedSectionKeys: ["shared"] });
       await renderStrip("/elsewhere", LEFT_STRIP);
 
-      const toggle = screen.getByRole("button", { name: /^Personal\s*, 3 open$/ });
+      const toggle = screen.getByRole("button", { name: /^Shared with me\s*, 3 open$/ });
       expect(toggle.getAttribute("aria-expanded")).toBe("false");
       expect(descriptionOf("button", toggle)).toBe("Needs you");
     });
