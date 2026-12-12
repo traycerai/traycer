@@ -52,8 +52,9 @@ import { SkillPlaceChip } from "./skill-place-chip";
  * version is read, after its read fails, or where the server offers no
  * widening, it is the plain chip. A question already asked stays open
  * whatever the chip becomes, and its Widen meets the store's stale answer if
- * the skill moved on. Its Widen is off once a version read succeeds without
- * offering the choice, as after a refusal for a task served elsewhere now.
+ * the skill moved on. Its Widen is off once a reread of the version that
+ * offered the choice no longer offers it, as after a refusal for a task served
+ * elsewhere now.
  */
 export function SkillHeaderPlaceChip(props: {
   readonly environmentId: string;
@@ -63,14 +64,16 @@ export function SkillHeaderPlaceChip(props: {
 }): ReactNode {
   const [chosen, setChosen] = useState<ChosenWidening | null>(null);
   const chipRef = useRef<HTMLButtonElement>(null);
-  const wider = props.version.isError ? [] : (props.version.data?.wider ?? []);
-  // The last answer the read gave, kept through a reread on its way or one
-  // that fails, so only an answer without the choice retires it.
-  const lastOffered = props.version.data?.wider;
+  // The answer the menu offers from: none while it is read or after its read fails.
+  const offer = props.version.isError ? undefined : props.version.data;
+  const wider = offer?.wider ?? [];
   const base = widenBase(props.skill);
   return (
     <>
-      {wider.length === 0 || base === null || props.skill.waiting.length > 0 ? (
+      {offer === undefined ||
+      wider.length === 0 ||
+      base === null ||
+      props.skill.waiting.length > 0 ? (
         <SkillPlaceChip
           places={props.skill.inUse.places}
           owner={props.skill.owner}
@@ -80,6 +83,7 @@ export function SkillHeaderPlaceChip(props: {
         <WidenMenu
           skill={props.skill}
           wider={wider}
+          offeredBy={offer.version}
           base={base}
           chip={chipRef}
           onChoose={setChosen}
@@ -90,7 +94,7 @@ export function SkillHeaderPlaceChip(props: {
           environmentId={props.environmentId}
           skillId={props.skill.skillId}
           chosen={chosen}
-          offered={lastOffered === undefined || offers(lastOffered, chosen.to)}
+          offered={stillOffered(props.version.data, chosen)}
           chip={chipRef}
           onRefused={() => void props.version.refetch()}
           onClose={() => setChosen(null)}
@@ -105,15 +109,35 @@ export function SkillHeaderPlaceChip(props: {
  * is sent, and the words the question says, all taken at that moment.
  */
 interface ChosenWidening extends SkillWidenWrite {
+  /**
+   * The version whose read offered `to`. It is not the write's `base`: a
+   * reviewer writes on the shared version while the menu reads the one in use.
+   */
+  readonly offeredBy: string;
   readonly name: string;
   /** The destination's name, in the question's title. */
   readonly destination: string;
   readonly description: string;
 }
 
-/** Whether `wider` still lists `to`: the same level, and for a task the same task. */
-function offers(wider: readonly SkillWidening[], to: SkillWidening): boolean {
-  return wider.some((each) =>
+/**
+ * Whether the choice may still be sent, by `answer`, the last successful
+ * version read. Only an answer for the version that offered it, listing
+ * wider places without it, retires it. A newer version's answer leaves the
+ * press to send the captured base and meet the store's stale answer.
+ */
+function stillOffered(
+  answer: SkillVersion | undefined,
+  chosen: ChosenWidening,
+): boolean {
+  if (
+    answer === undefined ||
+    answer.version !== chosen.offeredBy ||
+    answer.wider === undefined
+  )
+    return true;
+  const { to } = chosen;
+  return answer.wider.some((each) =>
     each.kind === "factory" && to.kind === "factory"
       ? each.taskId === to.taskId
       : each.kind === to.kind,
@@ -134,6 +158,8 @@ function wideningWords(
 function WidenMenu(props: {
   readonly skill: SkillWithCopy;
   readonly wider: readonly SkillWidening[];
+  /** The version whose answer listed `wider`. */
+  readonly offeredBy: string;
   readonly base: string;
   readonly chip: RefObject<HTMLButtonElement | null>;
   readonly onChoose: (chosen: ChosenWidening) => void;
@@ -173,6 +199,7 @@ function WidenMenu(props: {
                 onSelect={() =>
                   props.onChoose({
                     to,
+                    offeredBy: props.offeredBy,
                     base: props.base,
                     name: skill.inUse.name,
                     destination: words.text,

@@ -133,7 +133,9 @@ describe("the place chip and a version's choices", () => {
     const question = await screen.findByRole("dialog", {
       name: "Widen notes to Everywhere?",
     });
-    // The list moves on to a newer shared version. The question keeps the base it captured.
+    // The list moves on to a newer shared version, which offers no widening.
+    // The question keeps the base it captured, and only a reread of v1 could
+    // retire its choice.
     shell.skills = [
       listedSkill({
         skillId: "notes",
@@ -141,17 +143,21 @@ describe("the place chip and a version's choices", () => {
         inUse: { ...IN_USE, version: "v2" },
       }),
     ];
-    shell.addVersion("v2", { "SKILL.md": SKILL_MD }, {});
+    shell.addVersion(
+      "v2",
+      { "SKILL.md": SKILL_MD.replace("# Writing notes", "# Writing less") },
+      { wider: [] },
+    );
     shell.onWrite = () => ({
       status: 409,
       body: { outcome: "stale", skillId: "notes", version: "v2" },
     });
 
     fireEvent(window, new Event("focus"));
-    await waitFor(() => {
-      expect(
-        shell.callsTo("version").some((call) => call.body.version === "v2"),
-      ).toBe(true);
+    // v2's files are shown once its answer is in.
+    await within(dialog).findByRole("heading", {
+      name: "Writing less",
+      hidden: true,
     });
 
     await user.click(within(question).getByRole("button", { name: "Widen" }));
