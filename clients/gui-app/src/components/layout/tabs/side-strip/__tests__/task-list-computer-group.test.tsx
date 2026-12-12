@@ -502,30 +502,27 @@ function renderList(
  * tech, and the list behind it is what is read.
  */
 function filedGroups(): ReadonlyArray<readonly [string, readonly string[]]> {
-  return screen
-    .queryAllByTestId("task-list-group")
-    .map(
-      (group) =>
-        [
-          group.getAttribute("aria-label") ?? "",
-          within(group)
-            .queryAllByRole("listitem", { hidden: true })
-            .map((item) => item.textContent),
-        ] as const,
-    )
-    .filter(([, ids]) => ids.length > 0);
+  return filedUnder("aria-label").map(
+    ([heading, ids]) => [heading ?? "", ids] as const,
+  );
 }
 
 /** Each group that holds a task: its section key and its tasks' ids. */
 function filedKeyed(): ReadonlyArray<
   readonly [string | null, readonly string[]]
 > {
+  return filedUnder("data-key");
+}
+
+function filedUnder(
+  attribute: "aria-label" | "data-key",
+): ReadonlyArray<readonly [string | null, readonly string[]]> {
   return screen
     .queryAllByTestId("task-list-group")
     .map(
       (group) =>
         [
-          group.getAttribute("data-key"),
+          group.getAttribute(attribute),
           within(group)
             .queryAllByRole("listitem", { hidden: true })
             .map((item) => item.textContent),
@@ -1388,55 +1385,53 @@ describe("a computer's group, as the list lays it out", () => {
 
     function headings(
       rows: readonly TaskListGroupInput[],
-      options: {
-        readonly tickedIds?: ReadonlySet<string>;
-        readonly openTaskId?: string | null;
-      } = {},
+      tickedIds: ReadonlySet<string>,
+      openTaskId: string | null,
     ): readonly (string | null)[] {
       return groupTaskList({
         rows,
         environments,
         viewerId: USER_1,
-        tickedIds: options.tickedIds ?? everyId,
-        openTaskId: options.openTaskId ?? null,
+        tickedIds,
+        openTaskId,
       })
         .categories.flatMap((category) => category.sections)
         .map((section) => section.heading);
     }
 
     it("names no group while every task is in Personal", () => {
-      expect(headings([mine])).toEqual([null]);
+      expect(headings([mine], everyId, null)).toEqual([null]);
     });
 
     it("names both groups once a task sits in a team too", () => {
-      expect(headings([mine, inTeam("t", "task")])).toEqual([
+      expect(headings([mine, inTeam("t", "task")], everyId, null)).toEqual([
         "Personal",
         "acme",
       ]);
     });
 
     it("counts a factory in a team as a group beside a Personal task", () => {
-      expect(headings([mine, inTeam("f", "factory")])).toEqual([
+      expect(headings([mine, inTeam("f", "factory")], everyId, null)).toEqual([
         "acme",
         "Personal",
       ]);
     });
 
     it("names Shared with me beside Personal, and not when it is alone", () => {
-      expect(headings([mine, shared])).toEqual(["Personal", "Shared with me"]);
-      expect(headings([shared])).toEqual([null]);
+      expect(headings([mine, shared], everyId, null)).toEqual([
+        "Personal",
+        "Shared with me",
+      ]);
+      expect(headings([shared], everyId, null)).toEqual([null]);
     });
 
     it("keeps a computer's name over its group alone while several environments show", () => {
-      expect(headings([onComputer])).toEqual(["Ada's Mac"]);
+      expect(headings([onComputer], everyId, null)).toEqual(["Ada's Mac"]);
     });
 
     it("counts the open task of an unticked team as a group", () => {
       expect(
-        headings([mine, inTeam("t", "task")], {
-          tickedIds: new Set(["personal"]),
-          openTaskId: "t",
-        }),
+        headings([mine, inTeam("t", "task")], new Set(["personal"]), "t"),
       ).toEqual(["Personal", "acme"]);
     });
   });
