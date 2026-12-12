@@ -256,6 +256,24 @@ function completeHandshakeAtBrowserSessionsMinor(
   });
 }
 
+function completeHandshakeAtBrowserScreencastMinor(
+  socket: StubStreamWebSocket,
+  minor: number,
+): void {
+  socket.fireOpen();
+  const manifest = buildStreamManifest(
+    hostStreamRpcRegistry,
+    SERVES_EVERY_INSTALLED_MAJOR,
+  );
+  socket.fireText({
+    kind: "openAck",
+    manifest: {
+      ...manifest,
+      "browser.screencast": { ...manifest["browser.screencast"], minor },
+    },
+  });
+}
+
 /** Parses one text frame written to the wire into a plain record. */
 function parseSent(raw: string): Record<string, unknown> {
   return JSON.parse(raw) as Record<string, unknown>;
@@ -420,6 +438,36 @@ describe("BrowserScreencastStreamClient", () => {
       expect(legacy.safeParse({ ...text, castSequence: 7 }).success).toBe(
         false,
       );
+      stream.close();
+    },
+  );
+
+  it.each([5, 6])(
+    "includes viewerId only when screencast 2.%s supports it",
+    (minor) => {
+      const { factory, sockets } = makeFactory();
+      const stream = new BrowserScreencastStreamClient({
+        wsStreamClient: makeClient(factory),
+        scope: { kind: "independent" },
+        viewerId: "viewer-1",
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        maxWidth: 1280,
+        maxHeight: 720,
+        quality: 80,
+        format: "jpeg",
+        role: "tile",
+        handoffToken: null,
+        callbacks: {
+          onServerFrame: () => undefined,
+          onConnectionStatus: () => undefined,
+        },
+      });
+      const socket = sockets[0];
+      completeHandshakeAtBrowserScreencastMinor(socket, minor);
+      const subscribe = parseSent(socket.textSent[1]);
+      const params = subscribe.params as Record<string, unknown>;
+      expect(params.viewerId).toBe(minor === 6 ? "viewer-1" : undefined);
       stream.close();
     },
   );
@@ -1168,7 +1216,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
       };
       sockets[0].fireText(challenge);
 
-      expect(received).toEqual(minor === 8 ? [challenge] : []);
+      expect(received).toEqual(minor >= 8 ? [challenge] : []);
       stream.close();
     },
   );
@@ -1312,6 +1360,7 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
           status: "ready" as const,
           title: "Example",
           viewed: false,
+          agentDriven: false,
           drivenBy: [],
           boundWindowId: "window-1",
           nativePlacement: null,
@@ -2017,7 +2066,19 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
 
     sockets26[0].fireText(reopenResultFrame);
     sockets26[0].fireText(updatedWithNativePlacement);
-    expect(received26).toEqual([reopenResultFrame, updatedWithNativePlacement]);
+    expect(received26).toEqual([
+      reopenResultFrame,
+      {
+        ...updatedWithNativePlacement,
+        session: {
+          ...updatedWithNativePlacement.session,
+          tabs: updatedWithNativePlacement.session.tabs.map((tab) => ({
+            ...tab,
+            agentDriven: false,
+          })),
+        },
+      },
+    ]);
 
     stream26.close();
     const sentAfterClose = sockets26[0].textSent.length;

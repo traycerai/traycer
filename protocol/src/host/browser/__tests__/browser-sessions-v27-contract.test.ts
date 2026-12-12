@@ -65,9 +65,9 @@ const remotePartitionDelta = {
 } as const;
 
 describe("browser.sessions@2.7 contract", () => {
-  it("keeps 2.7 frozen and registers the new 2.8 hybrid identity line", () => {
+  it("keeps 2.7 frozen and preserves the 2.8 hybrid identity line", () => {
     const line = hostStreamRpcRegistry["browser.sessions"][2];
-    expect(line.latestMinor).toBe(8);
+    expect(line.latestMinor).toBe(9);
     expect(line.versions[6].contract).toBe(browserSessionsV26);
     expect(line.versions[7].contract).toBe(browserSessionsV27);
     expect(line.versions[8].contract).toBe(browserSessionsV28);
