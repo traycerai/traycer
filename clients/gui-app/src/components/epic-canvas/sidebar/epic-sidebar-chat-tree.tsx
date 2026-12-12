@@ -372,16 +372,17 @@ import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 import { displayTitle } from "@/lib/display-title";
 import { useActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
 import {
-  isPublishedChatTileRef,
-  type EpicCanvasTileRef,
-} from "@/stores/epics/canvas/types";
-import {
-  chatTreeViewBot,
   useChatTreeView,
   useChatTreeViewStore,
 } from "@/stores/epics/chat-tree-view-store";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
-import { chatIsWorking, chatTreeBots } from "./chat-tree-bot-scope";
+import {
+  chatIsWorking,
+  chatTreeBots,
+  chatTreeFrontAnchor,
+  chatTreeFrontOf,
+  shownTreeBot,
+} from "./chat-tree-bot-scope";
 import { ChatTreeFilterBar } from "./chat-tree-filter-bar";
 
 interface ChatTreePanelBodyProps {
@@ -1061,13 +1062,12 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
 
   // The bot picker and the "Working" switch, under the header wherever the
   // panel draws its own (the desktop column, the phone drawer); a surface
-  // that owns a query brings its own chrome. A control that is not shown
-  // filters nothing: while a search runs both step aside, and come back when
-  // it is cleared.
+  // that owns a query brings its own chrome. Which bot the tree shows is
+  // derived here, at each render, from what the person picked and the chat in
+  // front. A control that is not shown filters nothing: while a search runs
+  // both step aside, and what the person chose comes back when it clears.
   const ownsFilterBar = surfaceSearchQuery === null;
   const treeView = useChatTreeView(tabId);
-  const followFront = useChatTreeViewStore((state) => state.followFront);
-  const noteFrontBot = useChatTreeViewStore((state) => state.noteFrontBot);
   const pickBot = useChatTreeViewStore((state) => state.pickBot);
   const setWorking = useChatTreeViewStore((state) => state.setWorking);
   const chatKindState = useEpicStore(
@@ -1082,6 +1082,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
       chatTreeBots({
         tree,
         rootIds: allRootIds,
+        visibleIds: filterVisibleIds,
         cloudChats: visibleCloudChats,
         kindOf: (id) => chatTitleKindIn(chatKindState, id),
         appearanceOf: (id) =>
@@ -1089,45 +1090,49 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
         hiddenIds,
         labelOf: (title) => displayTitle(title, "bot"),
       }),
-    [allRootIds, chatKindState, hiddenIds, tree, visibleCloudChats],
+    [
+      allRootIds,
+      chatKindState,
+      filterVisibleIds,
+      hiddenIds,
+      tree,
+      visibleCloudChats,
+    ],
   );
-  // The picker follows the bot whose chat, thread or worker is in front. On
-  // mount it starts from that bot, whatever was picked while it was closed.
-  const frontBot = bots.botOfChat(frontChatIdOf(useActiveTileRef(tabId)));
-  const followMounted = useRef(false);
-  useEffect(() => {
-    if (!followMounted.current) {
-      followMounted.current = true;
-      followFront(tabId, frontBot);
-    } else if (frontBot !== null) {
-      noteFrontBot(tabId, frontBot);
-    }
-  }, [followFront, frontBot, noteFrontBot, tabId]);
+  const front = chatTreeFrontOf(
+    useActiveTileRef(tabId),
+    (chatId) => chatRow(chatKindState.chats.byId, chatId)?.userId,
+  );
+  const frontBot = bots.botOfFront(front);
+  const frontAnchor = chatTreeFrontAnchor(front, tree, (id) =>
+    chatTitleKindIn(chatKindState, id),
+  );
   const filterBarShown = ownsFilterBar && !searchActive && bots.keys.size > 0;
-  const viewBot = chatTreeViewBot(treeView);
-  // A picked bot the task no longer lists shows every bot.
+  // The picker follows the bot in front until the person picks by hand; with
+  // one bot listed there is nothing to pick and the tree shows it whole.
   const shownBot =
-    filterBarShown &&
-    bots.keys.size > 1 &&
-    viewBot !== null &&
-    bots.keys.has(viewBot)
-      ? viewBot
+    filterBarShown && bots.keys.size > 1
+      ? shownTreeBot({
+          pick: treeView.pick,
+          anchor: frontAnchor,
+          frontBot,
+          botKeys: bots.keys,
+        })
       : null;
-  const workingVisibleIds = useMemo(
-    () =>
-      filterBarShown && treeView.working
-        ? expandMatchesToVisibleIds(props.workingIds, tree.nodeById)
-        : null,
-    [filterBarShown, props.workingIds, tree, treeView.working],
-  );
-  // With no bot left the switch is gone, so "Working" is switched off.
-  useEffect(() => {
-    if (bots.keys.size === 0 && treeView.working) setWorking(tabId, false);
-  }, [bots.keys.size, setWorking, tabId, treeView.working]);
-  // One bot picked: the rows under it, down to the next bot. Its children
+  // One bot shown: the rows under it, down to the next bot. Its children
   // are the top of the tree, and the bot itself draws no row - the picker
   // names it.
   const scopeIds = shownBot === null ? null : bots.localRowsOf(shownBot);
+  // "Working": the chats that work or wait on the person, within the bot
+  // shown, with the rows above them.
+  const workingVisibleIds = useMemo(() => {
+    if (!filterBarShown || !treeView.working) return null;
+    const matches =
+      scopeIds === null
+        ? props.workingIds
+        : new Set([...props.workingIds].filter((id) => scopeIds.has(id)));
+    return expandMatchesToVisibleIds(matches, tree.nodeById);
+  }, [filterBarShown, props.workingIds, scopeIds, tree, treeView.working]);
   const rootIds = useMemo(() => {
     let roots = unscopedRootIds;
     if (shownBot !== null) {
@@ -1157,7 +1162,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
       ),
     [scopeIds, unscopedVisibleIds, workingVisibleIds],
   );
-  // A picked bot's cloud rows (a cloud bot's), none of another's; none while
+  // A shown bot's cloud rows (a cloud bot's), none of another's; none while
   // "Working" is on, since whether one works is for its own computer to say.
   const drawnCloudChats = useMemo(() => {
     if (workingVisibleIds !== null) return EMPTY_CLOUD_CHATS;
@@ -1169,25 +1174,6 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
       scoped.has(cloudChatRowKey(chat.identity)),
     );
   }, [bots, shownBot, visibleCloudChats, workingVisibleIds]);
-  // A reveal of a chat the filter hides widens it, as far as hides the chat:
-  // every bot when the chat is not the picked bot's, "Working" off when it
-  // does not work. Only a chat of this tree; another panel's reveal leaves it.
-  const revealChatId =
-    revealRequest !== null &&
-    Object.hasOwn(tree.nodeById, revealRequest.nodeId) &&
-    CHATS_TREE_FILTER(tree.nodeById[revealRequest.nodeId].type)
-      ? revealRequest.nodeId
-      : null;
-  const revealHiddenByBot =
-    revealChatId !== null && scopeIds !== null && !scopeIds.has(revealChatId);
-  const revealHiddenByWorking =
-    revealChatId !== null &&
-    workingVisibleIds !== null &&
-    !workingVisibleIds.has(revealChatId);
-  useLayoutEffect(() => {
-    if (revealHiddenByBot) pickBot(tabId, null);
-    if (revealHiddenByWorking) setWorking(tabId, false);
-  }, [pickBot, revealHiddenByBot, revealHiddenByWorking, setWorking, tabId]);
   const activeArtifactId = useActiveEpicArtifactId(tabId);
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
@@ -1611,7 +1597,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
       bot={shownBot}
       working={workingVisibleIds !== null}
       onPickBot={(bot) => {
-        pickBot(tabId, bot);
+        pickBot(tabId, { bot, anchor: frontAnchor });
       }}
       onWorkingChange={(working) => {
         setWorking(tabId, working);
@@ -1819,13 +1805,6 @@ function intersectVisibleIds(
   if (right === null) return left;
   if (left === null) return right;
   return new Set([...right].filter((id) => left.has(id)));
-}
-
-/** The chat a tile in front shows, its published copy included. */
-function frontChatIdOf(ref: EpicCanvasTileRef | null): string | null {
-  if (ref === null) return null;
-  if (isPublishedChatTileRef(ref)) return ref.chatId;
-  return ref.type === "chat" ? ref.id : null;
 }
 
 function selectLitChats(

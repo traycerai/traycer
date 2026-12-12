@@ -6,6 +6,10 @@ import { cloudChatRowKey, nestCloudChats } from "@/lib/chats/unified-chat-list";
 import type { AgentActivityTier } from "@/lib/epic-selectors";
 import type { NotificationIndicatorState } from "@/stores/notifications/notification-indicator-state";
 import type { TreeSlice } from "@/stores/epics/open-epic/types";
+import {
+  isPublishedChatTileRef,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 
 /** One choice of the Workers tree's bot picker: a bot, or every bot (`key` null). */
 export interface ChatTreeBotOption {
@@ -42,8 +46,43 @@ export interface ChatTreeBots {
   readonly localRowsOf: (botKey: string) => ReadonlySet<string> | null;
   /** A cloud bot's rows: the cloud chats under it, down to the next bot. */
   readonly cloudRowsOf: (botKey: string) => ReadonlyArray<CloudChatSummary>;
-  /** The bot a chat in front belongs to, by its chat id; `null` for none. */
-  readonly botOfChat: (chatId: string | null) => string | null;
+  /** The bot the chat in front belongs to; `null` for none. */
+  readonly botOfFront: (front: ChatTreeFront) => string | null;
+}
+
+/**
+ * The chat in front, as the tree draws it: a local row by its chat id, or a
+ * cloud row by its owner-qualified row key. `null` for no chat.
+ */
+export type ChatTreeFront =
+  | { readonly kind: "local"; readonly chatId: string }
+  | { readonly kind: "cloud"; readonly rowKey: string }
+  | null;
+
+/**
+ * The chat a tile in front shows, as the tree draws it. A published copy is
+ * the local row when this task holds that chat under the same owner, else
+ * the cloud row of its owner; never a chat of another owner with the same id.
+ */
+export function chatTreeFrontOf(
+  ref: EpicCanvasTileRef | null,
+  localOwnerOf: (chatId: string) => string | null | undefined,
+): ChatTreeFront {
+  if (ref === null) return null;
+  if (isPublishedChatTileRef(ref)) {
+    if (localOwnerOf(ref.chatId) === ref.ownerUserId) {
+      return { kind: "local", chatId: ref.chatId };
+    }
+    return {
+      kind: "cloud",
+      rowKey: cloudChatRowKey({
+        taskId: ref.taskId,
+        ownerUserId: ref.ownerUserId,
+        chatId: ref.chatId,
+      }),
+    };
+  }
+  return ref.type === "chat" ? { kind: "local", chatId: ref.id } : null;
 }
 
 const ALL_BOTS_LABEL = "All bots";
@@ -54,12 +93,23 @@ interface BotGroup {
   readonly mascot: ChatTreeBotMascot;
   readonly local: Set<string>;
   readonly cloud: CloudChatSummary[];
+  workers: number;
+}
+
+function botGroup(
+  key: string,
+  label: string,
+  mascot: ChatTreeBotMascot,
+): BotGroup {
+  return { key, label, mascot, local: new Set(), cloud: [], workers: 0 };
 }
 
 export function chatTreeBots(input: {
   readonly tree: TreeSlice;
   /** The local roots the tree draws, in its order. */
   readonly rootIds: readonly string[];
+  /** The local chats the tree's own filters keep; `null` keeps all. */
+  readonly visibleIds: ReadonlySet<string> | null;
   /** The cloud-only rows the tree draws. */
   readonly cloudChats: readonly CloudChatSummary[];
   readonly kindOf: (chatId: string) => ChatTitleKind;
@@ -74,6 +124,7 @@ export function chatTreeBots(input: {
 
   const visitLocal = (id: string, bot: BotGroup | null, seen: Set<string>) => {
     if (seen.has(id) || input.hiddenIds.has(id)) return;
+    if (input.visibleIds !== null && !input.visibleIds.has(id)) return;
     if (!Object.hasOwn(tree.nodeById, id)) return;
     const node = tree.nodeById[id];
     if (node.type !== "chat") return;
@@ -81,17 +132,17 @@ export function chatTreeBots(input: {
     let owner = bot;
     const kind = input.kindOf(id);
     if (kind === "bot") {
-      owner = {
-        key: id,
-        label: input.labelOf(node.title),
-        mascot: { chatId: id, appearance: input.appearanceOf(id) },
-        local: new Set(),
-        cloud: [],
-      };
+      owner = botGroup(id, input.labelOf(node.title), {
+        chatId: id,
+        appearance: input.appearanceOf(id),
+      });
       groups.push(owner);
     } else {
       owner?.local.add(id);
-      if (kind !== "thread") total += 1;
+      if (kind !== "thread") {
+        total += 1;
+        if (owner !== null) owner.workers += 1;
+      }
     }
     if (owner !== null) botOfLocal.set(id, owner.key);
     if (!Object.hasOwn(tree.childrenByParent, id)) return;
@@ -109,50 +160,113 @@ export function chatTreeBots(input: {
     let owner = bot;
     const kind = statedChatTitleKind(chat);
     if (kind === "bot") {
-      owner = {
-        key,
-        label: input.labelOf(chat.title ?? ""),
-        mascot: { chatId: chat.identity.chatId, appearance: null },
-        local: new Set(),
-        cloud: [],
-      };
+      owner = botGroup(key, input.labelOf(chat.title ?? ""), {
+        chatId: chat.identity.chatId,
+        appearance: null,
+      });
       groups.push(owner);
     } else {
       owner?.cloud.push(chat);
-      if (kind !== "thread") total += 1;
+      if (kind !== "thread") {
+        total += 1;
+        if (owner !== null) owner.workers += 1;
+      }
     }
-    if (owner !== null) botOfCloud.set(chat.identity.chatId, owner.key);
-    for (const child of forest.childrenByKey.get(key) ?? []) {
+    if (owner !== null) botOfCloud.set(key, owner.key);
+    for (const child of forest.childrenByKey.get(key) ?? NO_CLOUD_ROWS) {
       visitCloud(child, owner);
     }
   };
   for (const root of forest.roots) visitCloud(root, null);
 
   const byKey = new Map(groups.map((group) => [group.key, group]));
-  const workersOf = (group: BotGroup): number =>
-    [...group.local].filter((id) => input.kindOf(id) !== "thread").length +
-    group.cloud.filter((chat) => statedChatTitleKind(chat) !== "thread").length;
   return {
     options: [
       { key: null, label: ALL_BOTS_LABEL, count: total, mascot: null },
       ...groups.map((group) => ({
         key: group.key,
         label: group.label,
-        count: workersOf(group),
+        count: group.workers,
         mascot: group.mascot,
       })),
     ],
     keys: new Set(byKey.keys()),
     localRowsOf: (botKey) => byKey.get(botKey)?.local ?? null,
     cloudRowsOf: (botKey) => byKey.get(botKey)?.cloud ?? NO_CLOUD_ROWS,
-    botOfChat: (chatId) =>
-      chatId === null
-        ? null
-        : (botOfLocal.get(chatId) ?? botOfCloud.get(chatId) ?? null),
+    botOfFront: (front) => {
+      if (front === null) return null;
+      return front.kind === "local"
+        ? (botOfLocal.get(front.chatId) ?? null)
+        : (botOfCloud.get(front.rowKey) ?? null);
+    },
   };
 }
 
 const NO_CLOUD_ROWS: readonly CloudChatSummary[] = [];
+
+/** A pick the person made: a bot, or every bot (`bot` null). */
+export interface ChatTreeBotPick {
+  readonly bot: string | null;
+  /** What was in front when the pick was made (`chatTreeFrontAnchor`). */
+  readonly anchor: string | null;
+}
+
+/**
+ * What a pick is tied to: the local bot of the chat in front, read from the
+ * task's own tree, or for a chat only the cloud lists, that row. The panel
+ * and a reveal both read it this way, so a pick either writes holds in both.
+ */
+export function chatTreeFrontAnchor(
+  front: ChatTreeFront,
+  tree: TreeSlice,
+  kindOf: (chatId: string) => ChatTitleKind,
+): string | null {
+  if (front === null) return null;
+  if (front.kind === "cloud") return front.rowKey;
+  return localBotOfChat(tree, kindOf, front.chatId);
+}
+
+/**
+ * The bot the tree shows, `null` for every bot, derived at each render: the
+ * person's pick while its bot is still listed and what is in front is still
+ * what was in front when it was made; else the bot in front; else every bot.
+ */
+export function shownTreeBot(input: {
+  readonly pick: ChatTreeBotPick | null;
+  readonly anchor: string | null;
+  readonly frontBot: string | null;
+  readonly botKeys: ReadonlySet<string>;
+}): string | null {
+  const { pick, frontBot, botKeys } = input;
+  if (
+    pick !== null &&
+    pick.anchor === input.anchor &&
+    (pick.bot === null || botKeys.has(pick.bot))
+  ) {
+    return pick.bot;
+  }
+  return frontBot !== null && botKeys.has(frontBot) ? frontBot : null;
+}
+
+/**
+ * The local bot a chat belongs to: itself when it is a bot, else the nearest
+ * bot above it. For a caller outside the panel (a reveal), which reads the
+ * task's own tree.
+ */
+export function localBotOfChat(
+  tree: TreeSlice,
+  kindOf: (chatId: string) => ChatTitleKind,
+  chatId: string | null,
+): string | null {
+  const seen = new Set<string>();
+  let id = chatId;
+  while (id !== null && !seen.has(id) && Object.hasOwn(tree.nodeById, id)) {
+    if (kindOf(id) === "bot") return id;
+    seen.add(id);
+    id = tree.nodeById[id].parentId;
+  }
+  return null;
+}
 
 /**
  * Whether "Working" keeps a chat: it runs a turn or background work, or it
