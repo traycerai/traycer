@@ -30,12 +30,10 @@ export function botDeleteBlock(
   ids: readonly string[],
   leavingBotIds: ReadonlySet<string>,
 ): BotDeleteBlock | null {
-  const census = taskChatCensus(state);
-  const isBot = (id: string): boolean => isBotIn(state, census, id);
-  const doomedBots = ids.filter(isBot);
+  const doomedBots = botIdsAmong(state, ids);
   if (doomedBots.length === 0) return null;
   for (const botId of doomedBots) {
-    if (hasBotBelow(state, botId, isBot)) {
+    if (botHasBotBelow(state, botId)) {
       return { botId, reason: "nested-bot" };
     }
   }
@@ -165,6 +163,21 @@ function chatName(state: OpenEpicState, id: string): string {
     ? state.chats.byId[id].title
     : "";
   return displayTitle(title, "chat");
+}
+
+/** The bots among `ids`. */
+export function botIdsAmong(
+  state: OpenEpicState,
+  ids: readonly string[],
+): readonly string[] {
+  const census = taskChatCensus(state);
+  return ids.filter((id) => isBotIn(state, census, id));
+}
+
+/** Whether another bot sits anywhere under `botId` in the task's tree. */
+export function botHasBotBelow(state: OpenEpicState, botId: string): boolean {
+  const census = taskChatCensus(state);
+  return hasBotBelow(state, botId, (id) => isBotIn(state, census, id));
 }
 
 function isBotIn(

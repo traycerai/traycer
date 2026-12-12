@@ -4,6 +4,7 @@ import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { agentSubtreeDeleteIds } from "@/lib/epic-tree-cascade";
 import {
   agentSubtreeDeleteBlockedReason,
+  hasChatThatStaysUnder,
   agentSubtreeDeleteTargets,
 } from "@/lib/epics/agent-subtree-delete";
 import { prepareAgentDelete } from "@/lib/epics/prepare-agent-delete";
@@ -92,6 +93,7 @@ export function useEpicDeleteAgentSubtree() {
     if (blockedReason !== null) throw new Error(blockedReason);
     const targets = agentSubtreeDeleteTargets(state, ids, sessionHostId);
     let deletedCount = 0;
+    const deletedIds = new Set<string>();
     for (const target of targets) {
       // A member can start working or lose its route while an earlier delete waits.
       const now = handle.store.getState();
@@ -102,7 +104,13 @@ export function useEpicDeleteAgentSubtree() {
           handle.epicId,
           remaining,
           sessionHostId,
-        ) ?? (recheck === null ? null : recheck(now, remaining));
+        ) ??
+        // A chat moved under it while an earlier delete waited stays: its
+        // parent is not deleted from under it.
+        (hasChatThatStaysUnder(now, target.id, deletedIds)
+          ? `“${target.name}” has a chat under it that isn't being deleted.`
+          : null) ??
+        (recheck === null ? null : recheck(now, remaining));
       if (reason !== null) {
         failDeletion(
           write,
@@ -154,6 +162,7 @@ export function useEpicDeleteAgentSubtree() {
         failDeletion(write, `${progress}Deletion was refused.`);
       }
       deletedCount += 1;
+      deletedIds.add(target.id);
     }
   }
   const deleteSubtree = (

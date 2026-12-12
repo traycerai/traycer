@@ -125,6 +125,7 @@ import {
   leavingBotIdsOf,
   useBotLeavingStore,
 } from "@/stores/task-bots/bot-leaving-store";
+import { beginBotsDelete, settleBotDelete } from "@/lib/task-bots/bot-leaving";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { ArtifactsPanelSkeleton } from "@/components/epic-canvas/skeletons/artifacts-panel-skeleton";
@@ -1781,13 +1782,23 @@ function SidebarBulkDeleteController(props: {
       tree,
       isAgentId: (id) => isAgentRecord(recordById.get(id)),
     });
-    if (
-      botDeleteBlock(
-        epicHandle.store.getState(),
-        deleteIds,
-        leavingBotIds(props.epicId),
-      ) !== null
-    ) {
+    const now = epicHandle.store.getState();
+    // The bots this deletes are leaving from here on, so no other bot's
+    // archive or delete counts on one of them.
+    const leavingBots = beginBotsDelete(props.epicId, now, deleteIds);
+    if (leavingBots === null) return;
+    const settleBots = (deletedIds: ReadonlySet<string>): void => {
+      for (const botId of leavingBots) {
+        settleBotDelete(
+          props.epicId,
+          botId,
+          epicHandle.store,
+          deletedIds.has(botId),
+        );
+      }
+    };
+    if (botDeleteBlock(now, deleteIds, leavingBotIds(props.epicId)) !== null) {
+      settleBots(new Set());
       return;
     }
     const selectedRows = sidebarBulkDeleteSelectedRows({
@@ -1807,6 +1818,7 @@ function SidebarBulkDeleteController(props: {
       return target === null ? [] : [target];
     });
     if (targets.length === 0) {
+      settleBots(new Set());
       closeDeleteDialog();
       return;
     }
@@ -1848,6 +1860,13 @@ function SidebarBulkDeleteController(props: {
                 reason: new Error("Deletion was refused."),
               }
             : result,
+        );
+        settleBots(
+          new Set(
+            targets.flatMap((target, index) =>
+              results[index].status === "fulfilled" ? [target.id] : [],
+            ),
+          ),
         );
         // In selection order, not dispatch order: the notice lists refusal
         // advice in the order it first appears in the selection.

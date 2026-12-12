@@ -2,7 +2,12 @@ import type { ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
-import { keepsBot, LAST_BOT_REASON } from "@/lib/task-bots/bot-delete-guard";
+import {
+  botHasBotBelow,
+  keepsBot,
+  LAST_BOT_REASON,
+  NESTED_BOT_REASON,
+} from "@/lib/task-bots/bot-delete-guard";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   beginBotLeaving,
@@ -173,6 +178,14 @@ export function ArchiveBotDialog(props: {
   const archive = useMutation<ArchiveBotResult>({
     mutationKey: epicMutationKeys.removeBot(),
     mutationFn: async () => {
+      // Another bot that came to sit under this one since the confirm
+      // opened would go with it: nothing is stopped or archived then.
+      if (botHasBotBelow(handle.store.getState(), bot.id)) {
+        return {
+          kind: "failed",
+          reason: `${NESTED_BOT_REASON} ${botName} stays.`,
+        };
+      }
       if (!keepsAnotherBot()) return lastBot(botName);
       // This bot is leaving from here on, so no other bot counts on it.
       if (!beginBotLeaving(epicId, bot.id, "archive")) {

@@ -12,11 +12,8 @@ import { reportedSaveFailure } from "@/lib/environment/settings-save-follow";
 import { botDeletePlan } from "@/lib/task-bots/bot-delete-guard";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import {
-  beginBotLeaving,
-  endBotLeaving,
-  endBotLeavingWhenShown,
-} from "@/stores/task-bots/bot-leaving-store";
+import { settleBotDelete } from "@/lib/task-bots/bot-leaving";
+import { beginBotLeaving } from "@/stores/task-bots/bot-leaving-store";
 
 /**
  * Delete bot's confirm: the bot, its threads and the workers started under
@@ -51,21 +48,11 @@ export function DeleteBotDialog(props: {
         .deleteSubtree(bot.id, confirmed, recheckBotDelete(bot.id, confirmed))
         .then(
           (deleted) => {
-            if (!deleted) {
-              endBotLeaving(epicId, bot.id);
-              return;
-            }
-            // Still leaving until the task no longer lists it.
-            endBotLeavingWhenShown(
-              epicId,
-              bot.id,
-              handle.store,
-              (state) => !Object.hasOwn(state.chats.byId, bot.id),
-            );
-            props.onDeleted();
+            settleBotDelete(epicId, bot.id, handle.store, deleted);
+            if (deleted) props.onDeleted();
           },
           (error: unknown) => {
-            endBotLeaving(epicId, bot.id);
+            settleBotDelete(epicId, bot.id, handle.store, false);
             throw error;
           },
         ),

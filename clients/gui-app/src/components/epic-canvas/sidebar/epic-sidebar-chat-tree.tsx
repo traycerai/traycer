@@ -71,6 +71,7 @@ import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutati
 import { useChatWriteRoute } from "@/hooks/epic/use-chat-write-route";
 import { useBotRowDeleteReason } from "@/hooks/epic/use-bot-delete-refusal";
 import { botDeleteBlock } from "@/lib/task-bots/bot-delete-guard";
+import { beginBotsDelete, settleBotDelete } from "@/lib/task-bots/bot-leaving";
 import { leavingBotIds } from "@/stores/task-bots/bot-leaving-store";
 import {
   CHAT_NOT_ADOPTED_COPY,
@@ -2370,7 +2371,19 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
     if (artifactType !== "chat") return;
     const now = epicHandle.store.getState();
     if (isProvisionalRecordRow(now, nodeId)) return;
-    if (botDeleteBlock(now, [nodeId], leavingBotIds(epicId)) !== null) return;
+    // A bot this deletes is leaving from here on, so no other bot's archive
+    // or delete counts on it.
+    const leavingBots = beginBotsDelete(epicId, now, [nodeId]);
+    if (leavingBots === null) return;
+    const settleBots = (deleted: boolean): void => {
+      for (const botId of leavingBots) {
+        settleBotDelete(epicId, botId, epicHandle.store, deleted);
+      }
+    };
+    if (botDeleteBlock(now, [nodeId], leavingBotIds(epicId)) !== null) {
+      settleBots(false);
+      return;
+    }
     const rollback = prepareAgentDelete(nodeId);
     const deletion = deleteChat.mutateAsync({
       epicId,
@@ -2378,10 +2391,17 @@ const ChatNode = memo(function ChatNode(props: ChatNodeProps) {
       hostId: mutationHostId,
     });
     settleDetachedEpicMutation(
-      deletion.then(({ deleted }) => {
-        if (!deleted) rollback();
-        setConfirmDeleteOpen(false);
-      }, rollback),
+      deletion.then(
+        ({ deleted }) => {
+          settleBots(deleted);
+          if (!deleted) rollback();
+          setConfirmDeleteOpen(false);
+        },
+        () => {
+          settleBots(false);
+          rollback();
+        },
+      ),
       "sidebar tree",
       "delete settlement",
     );

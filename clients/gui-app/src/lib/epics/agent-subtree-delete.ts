@@ -117,3 +117,22 @@ function notReadyReason(
     return `“${target.name}” is still moving.`;
   return null;
 }
+
+/**
+ * Whether a chat other than `deletedIds` sits directly under `id` in the
+ * task's tree now: a delete must not take the parent of a chat that stays.
+ */
+export function hasChatThatStaysUnder(
+  state: OpenEpicState,
+  id: string,
+  deletedIds: ReadonlySet<string>,
+): boolean {
+  const { tree } = state;
+  if (!Object.hasOwn(tree.childrenByParent, id)) return false;
+  return tree.childrenByParent[id].some(
+    (childId) =>
+      !deletedIds.has(childId) &&
+      Object.hasOwn(tree.nodeById, childId) &&
+      tree.nodeById[childId].type === "chat",
+  );
+}
