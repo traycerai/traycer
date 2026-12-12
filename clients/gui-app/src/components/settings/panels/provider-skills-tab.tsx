@@ -58,8 +58,6 @@ import {
   isSharedFolderSkill,
   isSkillUpdateNoOp,
   providerRootFromSkills,
-  HOST_NOT_KNOWN_REASON,
-  sharedFolderReadOnlyReason,
   skillActionAdvertised,
   skillAudiences,
   skillAuthoring,
@@ -69,10 +67,7 @@ import {
   type SkillEditTarget,
 } from "./provider-skill-composer-model";
 import { ProviderSkillDetailDialog } from "./provider-skill-detail-dialog";
-import {
-  skillRemovability,
-  type SkillRemovability,
-} from "./provider-skill-removable";
+import { skillRemovability } from "./provider-skill-removable";
 import {
   SKILL_CONFLICT_LABEL,
   SKILL_CONFLICT_TONE,
@@ -563,11 +558,17 @@ function ProviderSkillsTabBody({
             skill={openSkill}
             sourceLabel={skillSourceLabel(openSkill.source, providerLabel)}
             removal={
-              openSkillReadOnly
-                ? sharedFolderRemoval(
-                    environment.hostRunsEnvironments,
-                    listOnly,
-                  )
+              // On Personal, which offers no Remove at all, a shared folder's
+              // skill falls through: the ordinary check hides its footer line.
+              openSkillReadOnly &&
+              (environment.hostRunsEnvironments === null || !listOnly)
+                ? {
+                    kind: "blocked",
+                    reason:
+                      environment.hostRunsEnvironments === null
+                        ? "This host is still connecting."
+                        : "Traycer reads this folder and doesn't change it. Manage this skill with whatever put it there.",
+                  }
                 : skillRemovability({
                     removeScopes: allowed.removeScopes,
                     source: openSkill.source,
@@ -1367,20 +1368,6 @@ function SkillRowAction({
   if (!personal && hostRunsEnvironments !== false && isSharedFolderSkill(skill))
     return null;
   return <PersonalEntryMark target={markTarget} name={skill.name} />;
-}
-
-/**
- * Why a shared folder's skill offers no Remove. A list-only tab offers no
- * Remove anywhere, so it does not send the person elsewhere to manage one.
- */
-function sharedFolderRemoval(
-  hostRunsEnvironments: boolean | null,
-  listOnly: boolean,
-): SkillRemovability {
-  if (hostRunsEnvironments === null)
-    return { kind: "blocked", reason: HOST_NOT_KNOWN_REASON };
-  if (listOnly) return { kind: "hidden" };
-  return { kind: "blocked", reason: sharedFolderReadOnlyReason() };
 }
 
 /** Native authoring stays host-local. */
