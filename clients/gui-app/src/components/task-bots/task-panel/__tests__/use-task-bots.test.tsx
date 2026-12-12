@@ -60,6 +60,7 @@ import {
 } from "../task-bots-model";
 import {
   useFrontBotChatId,
+  useHasArchivedTaskBots,
   useInFrontOnCanvas,
   useOpenTaskAgentsOutsideBots,
   useOpenTaskBotAgents,
@@ -279,6 +280,7 @@ function renderTask(chats: Parameters<typeof warmEpic>[1]): {
   readonly bots: () => ReadonlyArray<TaskBotSummary>;
   readonly anotherBots: () => ReadonlyArray<TaskBotSummary>;
   readonly stateOf: (chatId: string) => TaskBotState;
+  readonly hasArchivedBots: () => boolean;
 } {
   warmEpic(EPIC_ID, chats);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -293,6 +295,9 @@ function renderTask(chats: Parameters<typeof warmEpic>[1]): {
     );
   }
   const { result } = renderHook(() => useOpenTaskBots(EPIC_ID), {
+    wrapper: Session,
+  });
+  const archived = renderHook(() => useHasArchivedTaskBots(), {
     wrapper: Session,
   });
   return {
@@ -310,6 +315,7 @@ function renderTask(chats: Parameters<typeof warmEpic>[1]): {
       if (found === undefined) throw new Error(`${chatId} is not a bot`);
       return found.state;
     },
+    hasArchivedBots: () => archived.result.current,
   };
 }
 
@@ -883,6 +889,21 @@ describe("what goes with a bot when it is archived", () => {
       pendingMove: false,
     };
   }
+  function projection(chat: TaskChatRow) {
+    return chatProjection(chat.id, {
+      title: chat.title,
+      parentId: chat.parentId,
+      ...(chat.threadOf === null ? {} : { threadOf: chat.threadOf }),
+      chatKind: chat.chatKind ?? undefined,
+      createdAt: chat.createdAt,
+      updatedAt: chat.updatedAt,
+      archivedAt: chat.archivedAt,
+      ownedByViewer: chat.ownedByViewer,
+      hostId: chat.hostId,
+      userId: chat.userId,
+      pendingMove: chat.pendingMove,
+    });
+  }
   const chats: ReadonlyArray<TaskChatRow> = [
     row("bot", { parentId: null, threadOf: null, chatKind: "bot" }, null),
     row(
@@ -932,6 +953,132 @@ describe("what goes with a bot when it is archived", () => {
       archived: true,
     });
     expect(ids(group.agents)).toEqual(["put-away"]);
+  });
+
+  it("keeps live and archived thread and agent membership in input order and reports archive presence", () => {
+    const mixed: ReadonlyArray<TaskChatRow> = [
+      row("bot", { parentId: null, threadOf: null, chatKind: "bot" }, null),
+      row(
+        "thread-live",
+        { parentId: null, threadOf: "bot", chatKind: "thread" },
+        null,
+      ),
+      row(
+        "thread-archived",
+        { parentId: null, threadOf: "bot", chatKind: "thread" },
+        4,
+      ),
+      row(
+        "live-direct",
+        { parentId: "bot", threadOf: null, chatKind: "agent" },
+        null,
+      ),
+      row(
+        "archived-direct",
+        { parentId: "bot", threadOf: null, chatKind: "agent" },
+        5,
+      ),
+      row(
+        "live-thread-agent",
+        { parentId: "thread-live", threadOf: null, chatKind: "agent" },
+        null,
+      ),
+      row(
+        "archived-thread-agent",
+        { parentId: "thread-live", threadOf: null, chatKind: "agent" },
+        6,
+      ),
+      row(
+        "live-archived-thread-agent",
+        { parentId: "thread-archived", threadOf: null, chatKind: "agent" },
+        null,
+      ),
+      row(
+        "archived-archived-thread-agent",
+        { parentId: "thread-archived", threadOf: null, chatKind: "agent" },
+        7,
+      ),
+      row(
+        "archived-bot",
+        { parentId: null, threadOf: null, chatKind: "bot" },
+        8,
+      ),
+      row(
+        "live-child-of-archived-bot",
+        { parentId: "archived-bot", threadOf: null, chatKind: "agent" },
+        null,
+      ),
+      row(
+        "archived-child-of-archived-bot",
+        { parentId: "archived-bot", threadOf: null, chatKind: "agent" },
+        9,
+      ),
+      row(
+        "archived-thread-of-archived-bot",
+        { parentId: null, threadOf: "archived-bot", chatKind: "thread" },
+        10,
+      ),
+      row(
+        "archived-bot-thread-agent",
+        {
+          parentId: "archived-thread-of-archived-bot",
+          threadOf: null,
+          chatKind: "agent",
+        },
+        11,
+      ),
+      row(
+        "other-bot",
+        { parentId: null, threadOf: null, chatKind: "bot" },
+        null,
+      ),
+      row(
+        "other-agent",
+        { parentId: "other-bot", threadOf: null, chatKind: "agent" },
+        12,
+      ),
+    ];
+    const live = botGroup({
+      botId: "bot",
+      chats: mixed,
+      artifactIds: [],
+      archived: false,
+    });
+    const archived = botGroup({
+      botId: "bot",
+      chats: mixed,
+      artifactIds: [],
+      archived: true,
+    });
+    const archivedBots = archivedTaskBots({ chats: mixed, artifactIds: [] });
+    const presence = renderTask(mixed.map(projection));
+
+    expect(ids(live.threads)).toEqual(["thread-live"]);
+    expect(ids(live.agents)).toEqual([
+      "live-direct",
+      "live-thread-agent",
+      "live-archived-thread-agent",
+    ]);
+    expect(ids(archived.threads)).toEqual(["thread-archived"]);
+    expect(ids(archived.agents)).toEqual([
+      "archived-direct",
+      "archived-thread-agent",
+      "archived-archived-thread-agent",
+    ]);
+    expect(
+      archivedBots.map((bot) => [
+        bot.chat.id,
+        [...bot.threadIds],
+        ids(bot.agents),
+      ]),
+    ).toEqual([
+      [
+        "archived-bot",
+        ["archived-thread-of-archived-bot"],
+        ["archived-child-of-archived-bot", "archived-bot-thread-agent"],
+      ],
+    ]);
+    expect(presence.hasArchivedBots()).toBe(true);
   });
   // A terminal agent the host is still converting arrives as an ordinary,
   // parentless row; archived, it is no bot to count or restore until the

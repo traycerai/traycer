@@ -79,14 +79,15 @@ export function drawnRows<T extends { readonly depth: number }>(
 ): ReadonlyArray<DrawnRow<T>> {
   const chain: Array<{ readonly depth: number; readonly kept: boolean }> = [];
   const drawn: Array<DrawnRow<T>> = [];
+  let keptAbove = 0;
   for (const row of rows) {
     while (chain.length > 0 && chain[chain.length - 1].depth >= row.depth) {
-      chain.pop();
+      if (chain.pop()?.kept) keptAbove -= 1;
     }
     const kept = keep(row);
     if (kept) {
-      const above = chain.filter((entry) => entry.kept).length;
-      drawn.push({ row, depth: Math.min(above, MAX_DRAWN_DEPTH) });
+      drawn.push({ row, depth: Math.min(keptAbove, MAX_DRAWN_DEPTH) });
+      keptAbove += 1;
     }
     chain.push({ depth: row.depth, kept });
   }

@@ -105,7 +105,7 @@ import {
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import {
   TaskPanelCanvasScreenProvider,
-  useArchivedTaskBots,
+  useHasArchivedTaskBots,
   useFrontBotChatId,
   useOpenTaskBots,
   useOpenTaskChatRows,
@@ -697,8 +697,8 @@ function ShowArchivedBotsItem(props: {
   );
   const showing =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
-  const archivedCount = useArchivedTaskBots().length;
-  if (!showing && archivedCount === 0) return null;
+  const hasArchived = useHasArchivedTaskBots();
+  if (!showing && !hasArchived) return null;
   if (!inDrawer && railPanel === null) return null;
   return (
     <DropdownMenuCheckboxItem
