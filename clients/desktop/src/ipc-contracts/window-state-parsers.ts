@@ -178,6 +178,7 @@ export function parseLandingDraft(
     ...(typeof obj.mirrorHostId === "string" && obj.mirrorHostId.length > 0
       ? { mirrorHostId: obj.mirrorHostId }
       : {}),
+    ...(obj.closedOnThisDevice === true ? { closedOnThisDevice: true } : {}),
     ...(obj.localContentEdit === true ? { localContentEdit: true } : {}),
     ...(typeof obj.localContentEditId === "string" &&
     obj.localContentEditId.length > 0

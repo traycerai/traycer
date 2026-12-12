@@ -1,5 +1,7 @@
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { createStore, type StoreApi } from "zustand/vanilla";
+import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
+import { containsPendingInlineImageNode } from "@/lib/composer/image-atoms";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftSelection } from "@/stores/composer/composer-draft-store";
@@ -10,6 +12,12 @@ import {
 } from "./landing-draft-content";
 
 const DRAFT_CONTENT_DEBOUNCE_MS = 300;
+
+const workSettledListeners = new Set<() => void>();
+
+function notifyWorkSettled(): void {
+  for (const listener of workSettledListeners) listener();
+}
 
 export interface DraftRuntimeSourceDraft {
   readonly content: JsonContent;
@@ -112,6 +120,7 @@ export class DraftRuntime {
   private pending: PendingDraftWrite | null = null;
   private timer: number | null = null;
   private attempt: DraftSubmissionAttempt | null = null;
+  private workHolds = 0;
   private attachmentCount = 0;
   private confirmRecovery: (() => void) | null = null;
   private applyingHostDocument = false;
@@ -336,6 +345,7 @@ export class DraftRuntime {
     } else {
       this.source()?.writeSelection(this.draftId, pending.selection);
     }
+    notifyWorkSettled();
   }
 
   startSubmission(
@@ -431,6 +441,39 @@ export class DraftRuntime {
 
   canDispose(): boolean {
     return !this.attached() && this.attempt === null;
+  }
+
+  /**
+   * Holds the draft as busy for work that will land in it but is not in its
+   * document yet (an attachment being read or stored, a dictation): until the
+   * returned release runs, `workInFlight` is true. The last release tells the
+   * work-settled listeners. Releasing twice is a no-op.
+   */
+  beginWork(): () => void {
+    this.workHolds += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.workHolds -= 1;
+      if (this.workHolds === 0) notifyWorkSettled();
+    };
+  }
+
+  /**
+   * Whether closing this draft now would cut work short: a send, an edit not
+   * yet written, or a pasted image or file still being stored in the live
+   * editor's snapshot, which can be ahead of the stored draft.
+   */
+  workInFlight(): boolean {
+    const { content } = this.store.getState();
+    return (
+      this.workHolds > 0 ||
+      this.attempt !== null ||
+      this.pending !== null ||
+      containsPendingInlineImageNode(content) ||
+      containsPendingFileAttachment(content)
+    );
   }
 
   /**
@@ -537,6 +580,16 @@ export class DraftRuntimeRegistry {
     return this.runtimes.has(draftId);
   }
 
+  /** Whether draft `draftId` has work in flight that a close would cut short. */
+  workInFlight(draftId: string): boolean {
+    return this.runtimes.get(draftId)?.workInFlight() ?? false;
+  }
+
+  /** Call `listener` each time a send ends or a pending edit is written. */
+  onWorkSettled(listener: () => void): void {
+    workSettledListeners.add(listener);
+  }
+
   applyHostDocument(
     draftId: string,
     content: JsonContent,
@@ -584,6 +637,7 @@ export class DraftRuntimeRegistry {
   complete(attempt: DraftSubmissionAttempt): void {
     const runtime = this.runtimeOwning(attempt);
     if (runtime === null || !runtime.finishSubmission(attempt)) return;
+    notifyWorkSettled();
     if (this.retiredRuntimes.delete(runtime)) return;
     if (
       runtime.canDispose() &&

@@ -96,8 +96,10 @@ import {
   landingDraftIsDirty,
   landingDraftRememberSynced,
   landingDraftsUseDesktopProjection,
+  landingDraftOpenHere,
   landingRowIsForeign,
   reopenLandingDraftView,
+  replacingLandingDraft,
   resolvePendingLandingDraftViews,
   restoreLandingMirrorsAfterAccountChange,
   useLandingDraftStore,
@@ -1120,7 +1122,7 @@ function rememberInheritableLandingTab(draftId: string): void {
     useLandingDraftStore.getState();
   const row =
     drafts.find((draft) => draft.id === draftId) ?? omittedDrafts.get(draftId);
-  if (row === undefined || row.closed) {
+  if (row === undefined || !landingDraftOpenHere(row)) {
     inheritableLandingTabs.delete(draftId);
     return;
   }
@@ -1150,26 +1152,30 @@ function rekeyLandingTabInPlace(
   const ancestor =
     drafts.find((draft) => draft.id === document.supersedes) ??
     omittedDrafts.get(document.supersedes);
-  if (ancestor === undefined || ancestor.closed) return false;
+  if (ancestor === undefined || !landingDraftOpenHere(ancestor)) return false;
   let replaced: TabRef | null;
   try {
-    replaced = tabCommandCoordinator.replaceDraftWithDocument({
-      previousDraftId: ancestor.id,
-      nextDraftId: document.draftId,
-      installNext: () => {
-        // A document the store rejects (retired, or older than the row's
-        // current revision) installs nothing, and the command must not
-        // re-key the tab onto a row that never materialised.
-        if (!applyLandingHostDocument(document, document.portable.content)) {
-          return false;
-        }
-        // The strip item now names the successor, which must be open: a
-        // foreign row's `closed` is this device's view (the ancestor's was
-        // open), an own row on the placement follows the host's value.
-        reopenLandingDraftView(document.draftId);
-        return true;
-      },
-    });
+    // The successor and its ancestor are one draft, open together until the
+    // ancestor is retired.
+    replaced = replacingLandingDraft(() =>
+      tabCommandCoordinator.replaceDraftWithDocument({
+        previousDraftId: ancestor.id,
+        nextDraftId: document.draftId,
+        installNext: () => {
+          // A document the store rejects (retired, or older than the row's
+          // current revision) installs nothing, and the command must not
+          // re-key the tab onto a row that never materialised.
+          if (!applyLandingHostDocument(document, document.portable.content)) {
+            return false;
+          }
+          // The strip item now names the successor, which must be open: a
+          // foreign row's `closed` is this device's view (the ancestor's was
+          // open), an own row on the placement follows the host's value.
+          reopenLandingDraftView(document.draftId);
+          return true;
+        },
+      }),
+    );
   } catch (error: unknown) {
     // The transaction refused mid-flight (the successor could not be
     // installed, or a listener moved the ancestor underneath it): the
@@ -1205,7 +1211,7 @@ function inheritLandingTab(
   let view: { readonly active: boolean } | undefined;
   if (ancestor === undefined) {
     view = inheritableLandingTabs.get(document.supersedes);
-  } else if (!ancestor.closed) {
+  } else if (landingDraftOpenHere(ancestor)) {
     // Open here but with no strip item to re-key (a surface outside the
     // strip): the successor is activated the same way.
     view = { active: activeDraftId === ancestor.id };
