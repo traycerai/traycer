@@ -131,6 +131,8 @@ interface ServerState {
   pictureGates: Array<Promise<void>>;
   /** Runs just after a picture.get is answered. */
   onPictureRead: (() => void) | null;
+  /** Holds each picture.stage's answer until it settles; it answers what it was asked. */
+  pictureStageGate: Promise<void> | null;
   /** Fails each picture.stage with this. */
   pictureStageFailure: BotConnectorSettingsFailure | null;
   /** A picture.update stores the picture, then answers unavailable. */
@@ -442,6 +444,7 @@ export function createServer(init: Partial<ServerState>): Server {
     pictureFailure: null,
     pictureGates: [],
     onPictureRead: null,
+    pictureStageGate: null,
     pictureStageFailure: null,
     pictureUpdateLost: false,
     onPictureStaged: null,
@@ -514,6 +517,12 @@ export function createServer(init: Partial<ServerState>): Server {
       const gate = state.pictureGates.shift();
       if (gate !== undefined) await gate;
       if (state.onPictureRead !== null) state.onPictureRead();
+      return asked;
+    }
+    if (request.op === "picture.stage") {
+      // As asked, like the reads: a held stage answers what it was asked.
+      const asked = answer(request);
+      if (state.pictureStageGate !== null) await state.pictureStageGate;
       return asked;
     }
     if (request.op === "options.list" && state.optionsGate !== null) {

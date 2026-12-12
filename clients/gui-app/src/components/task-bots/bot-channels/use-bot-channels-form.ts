@@ -344,12 +344,14 @@ function useBotPictures(args: {
   const live = args.slack !== null && args.slack.enabled;
   const channelsKey = botConnectorQueryKeys.channels(viewer, bot);
   /**
-   * Whether Slack is on as the channels read answers when the step runs,
-   * after the host write it waits behind; null while that read has no
-   * successful answer, including one kept through a failed refetch.
+   * Whether Slack is on as the channels read answers now, asked as the step
+   * runs after the host write and again before its picture is named; null,
+   * with the read sent again, while it has no successful answer, including
+   * one kept through a failed refetch.
    */
   const liveNow = (): boolean | null => {
     if (queryClient.getQueryState(channelsKey)?.status !== "success") {
+      void args.channels.refetch();
       return null;
     }
     const now = connectedSlack(
@@ -360,26 +362,25 @@ function useBotPictures(args: {
   return {
     pictureStep: (saved) => {
       if (!routes || !args.canEdit || !live) return null;
-      // An unread picture is not a known one: the step fails, and the next
-      // Save reads it again.
-      if (!picture.isSuccess) {
-        return () => {
-          void picture.refetch();
-          return Promise.resolve(false);
-        };
-      }
-      // The version token is the one the press read; Slack's state is the
-      // one current when the step runs. An unknown state fails the step.
-      const read = picture.data;
+      // The version token is the one the press read.
+      const read = picture.isSuccess ? picture.data : null;
       return () => {
         const now = liveNow();
-        if (now === null) {
-          void args.channels.refetch();
+        if (now !== true) return Promise.resolve(now === false);
+        // An unread picture is not a known one: the step fails, and the
+        // next Save reads it again.
+        if (read === null) {
+          void picture.refetch();
           return Promise.resolve(false);
         }
-        return now
-          ? publishSavedLook({ queryClient, viewer, bot, saved, read })
-          : Promise.resolve(true);
+        return publishSavedLook({
+          queryClient,
+          viewer,
+          bot,
+          saved,
+          read,
+          wanted: liveNow,
+        });
       };
     },
     connectPicture: routes
