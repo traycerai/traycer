@@ -47,6 +47,11 @@ const keystore = {
   encrypting: true,
   backend: "gnome_libsecret",
   plainText: false,
+  /**
+   * When a number, `isEncryptionAvailable` answers true that many more times
+   * and false afterwards: a keystore that goes away between two reads.
+   */
+  availableReads: null as number | null,
   encrypt: vi.fn((value: string) => Buffer.from(value, "utf8")),
   decrypt: vi.fn((blob: Buffer) => blob.toString("utf8")),
 };
@@ -56,10 +61,16 @@ vi.mock("electron", () => ({
   safeStorage: {
     // As Electron on Linux: `basic_text` is available only once plain-text
     // encryption is switched on.
-    isEncryptionAvailable: () =>
-      keystore.backend === "basic_text"
+    isEncryptionAvailable: () => {
+      if (keystore.availableReads !== null) {
+        if (keystore.availableReads <= 0) return false;
+        keystore.availableReads -= 1;
+        return true;
+      }
+      return keystore.backend === "basic_text"
         ? keystore.plainText
-        : keystore.encrypting,
+        : keystore.encrypting;
+    },
     setUsePlainTextEncryption: (on: boolean) => {
       keystore.plainText = on;
     },
@@ -192,6 +203,7 @@ describe("this installation's browser identity", () => {
     keystore.encrypting = true;
     keystore.backend = "gnome_libsecret";
     keystore.plainText = false;
+    keystore.availableReads = null;
     keystore.encrypt.mockClear();
     keystore.decrypt.mockClear();
     linkGate.path = "";
@@ -1086,6 +1098,110 @@ describe("this installation's browser identity", () => {
           publicKey: attestation.publicKey,
           mlDsaPublicKey: attestation.mlDsaPublicKey,
         }),
+        mlDsaBytes(attestation.mlDsaPublicKey),
+      ),
+    ).toBe(true);
+  });
+
+  it("wraps the hybrid secret of a wrapped classical key by the answer that admitted the mint, even if the keystore goes away right after", async () => {
+    const classical = await attestDesktopIdentity({
+      hostId: HOST_ID,
+      nonce: NONCE,
+    });
+    if (classical === null) throw new Error("expected a classical identity");
+    resetDesktopIdentityForTests();
+    // The keystore answers once, then reports itself unavailable.
+    keystore.availableReads = 1;
+
+    const attestation = await attestHybridDesktopIdentity({
+      hostId: HOST_ID,
+      nonce: Buffer.alloc(32, 9).toString("base64"),
+    });
+
+    // The keystore answers true exactly once, to the guard that admits the
+    // mint, and false afterwards. A mint that asked again for how to store the
+    // secret would see false and write it in the clear; one that acts on the
+    // answer it already has wraps it. Nothing else reads availability before
+    // the mint, so a failure here means the guard did not get the true answer.
+    if (attestation === null) throw new Error("expected a hybrid attestation");
+    expect(attestation.publicKey).toBe(classical.publicKey);
+    const record: unknown = JSON.parse(
+      await readFile(hybridIdentityFilePath(classical.publicKey), "utf8"),
+    );
+    expect(record).toMatchObject({ encrypted: true });
+    expect(
+      keystore.encrypt.mock.calls.some(
+        ([value]) =>
+          Buffer.from(value, "base64").byteLength ===
+          ML_DSA_65_SECRET_KEY_BYTES,
+      ),
+    ).toBe(true);
+    expect(await hybridSidecarFiles()).toHaveLength(1);
+  });
+
+  it("wraps a hybrid secret minted once the keystore is available, on top of a classical key that was minted without one", async () => {
+    keystore.encrypting = false;
+    const classical = await attestDesktopIdentity({
+      hostId: HOST_ID,
+      nonce: NONCE,
+    });
+    if (classical === null) throw new Error("expected a classical identity");
+    const classicalBefore = await readFile(
+      browserDesktopIdentityFilePath(),
+      "utf8",
+    );
+    expect(JSON.parse(classicalBefore)).toMatchObject({ encrypted: false });
+
+    // A later launch, with the keystore now there.
+    keystore.encrypting = true;
+    resetDesktopIdentityForTests();
+    const nonce = Buffer.alloc(32, 9).toString("base64");
+    const attestation = await attestHybridDesktopIdentity({
+      hostId: HOST_ID,
+      nonce,
+    });
+    if (attestation === null) throw new Error("expected a hybrid attestation");
+
+    expect(attestation.publicKey).toBe(classical.publicKey);
+    expect(attestation.jarEligible).toBe(true);
+    const sidecar: unknown = JSON.parse(
+      await readFile(hybridIdentityFilePath(classical.publicKey), "utf8"),
+    );
+    expect(sidecar).toMatchObject({ encrypted: true });
+    expect(
+      keystore.encrypt.mock.calls.some(
+        ([value]) =>
+          Buffer.from(value, "base64").byteLength ===
+          ML_DSA_65_SECRET_KEY_BYTES,
+      ),
+    ).toBe(true);
+    // The classical record is left exactly as it was minted.
+    expect(await readFile(browserDesktopIdentityFilePath(), "utf8")).toBe(
+      classicalBefore,
+    );
+
+    const transcript = canonicalHybridDesktopIdentityAttestBytes({
+      hostId: HOST_ID,
+      nonce,
+      publicKey: attestation.publicKey,
+      mlDsaPublicKey: attestation.mlDsaPublicKey,
+    });
+    expect(
+      cryptoVerify(
+        null,
+        transcript,
+        createPublicKey({
+          key: Buffer.from(attestation.publicKey, "base64"),
+          format: "der",
+          type: "spki",
+        }),
+        Buffer.from(attestation.signature, "base64"),
+      ),
+    ).toBe(true);
+    expect(
+      verifyMlDsa65(
+        mlDsaBytes(attestation.mlDsaSignature),
+        transcript,
         mlDsaBytes(attestation.mlDsaPublicKey),
       ),
     ).toBe(true);

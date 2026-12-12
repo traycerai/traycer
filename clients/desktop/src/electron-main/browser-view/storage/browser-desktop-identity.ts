@@ -425,9 +425,9 @@ async function loadOrMintHybridIdentity(
         : null;
     }
     if (file.kind !== "missing") return null;
-    if (classical.encrypted && !isKeystoreAvailable()) return null;
+    const encrypted = isKeystoreAvailable();
+    if (classical.encrypted && !encrypted) return null;
     const pair = generateMlDsa65KeyPair();
-    const encrypted = classical.encrypted;
     const secret = Buffer.from(pair.secretKey).toString("base64");
     let wrappedPrivateKey = secret;
     if (encrypted) {
