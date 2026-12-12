@@ -1507,6 +1507,71 @@ describe("createElectronTabs", () => {
     expect(unaimed()).toBeNull();
   });
 
+  it("allows touch to continue across a changed view but refuses a changed document", async () => {
+    const recorder = createTabRecorder();
+    const inputs: BrowserViewElectronTabCdpDispatch[] = [];
+    const h = setupWithNativeCapture(
+      {
+        ...recorder.port,
+        dispatchElectronTabCdp: (input) => {
+          inputs.push(input);
+          return Promise.resolve({ kind: "cdpDispatchTouchEvent", ok: true });
+        },
+      },
+      () => "connection-1",
+      () => true,
+      undefined,
+    );
+    h.electronTabs.handleFrame(CREATE);
+    await vi.waitFor(() => expect(recorder.ensured).toHaveLength(1));
+    h.electronTabs.handleFrame(acceptedFrame("registration-1"));
+    h.electronTabs.handleFrame({
+      kind: "startNativeCapture",
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      captureGeneration: 4,
+      captureToken: "capture-token-0004",
+      format: "jpeg",
+      quality: 80,
+      maxFramesPerSecond: 30,
+      maxWidth: 800,
+      maxHeight: 600,
+    });
+    h.setSettled(7);
+    h.setNewestView(2);
+    h.electronTabs.handleFrame({
+      kind: "cdpRequest",
+      hasBinaryPayload: false,
+      requestId: "touch-move",
+      tabId: "tab-1",
+      registrationId: "registration-1",
+      target: { kind: "root" },
+      command: {
+        kind: "cdpDispatchTouchEvent",
+        type: "touchMove",
+        touchPoints: [{ x: 12, y: 24, id: 1 }],
+        modifiers: null,
+        timestamp: null,
+        frameDocument: {
+          captureGeneration: 4,
+          navigationGeneration: 7,
+          viewGeneration: 2,
+        },
+      },
+    });
+    await vi.waitFor(() => expect(inputs).toHaveLength(1));
+    const touchRefusal = inputs[0]?.refusal;
+    if (touchRefusal === undefined)
+      throw new Error("touch dispatch was not recorded");
+
+    h.setNewestView(3);
+    expect(touchRefusal()).toBeNull();
+    h.setSettled(8);
+    expect(touchRefusal()).toBe(NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE);
+  });
+
   it("refuses an aimed pointer event on a desktop that cannot capture", async () => {
     const recorder = createTabRecorder();
     const inputs: BrowserViewElectronTabCdpDispatch[] = [];
@@ -2368,6 +2433,8 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
         height: 600,
         dpr: 1,
       },
+      touch: false,
+      remoteHolder: false,
     });
 
     await vi.waitFor(() => expect(otherSent).toHaveLength(2));

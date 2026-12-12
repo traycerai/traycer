@@ -13,6 +13,7 @@ import type {
   BrowserScreencastServerFrame,
   BrowserSessionsClientFrame,
   BrowserSessionsServerFrame,
+  BrowserSessionsServerFrameV28,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   browserScreencastOpenRequestSchemaV10,
@@ -255,6 +256,24 @@ function completeHandshakeAtBrowserSessionsMinor(
   });
 }
 
+function completeHandshakeAtBrowserScreencastMinor(
+  socket: StubStreamWebSocket,
+  minor: number,
+): void {
+  socket.fireOpen();
+  const manifest = buildStreamManifest(
+    hostStreamRpcRegistry,
+    SERVES_EVERY_INSTALLED_MAJOR,
+  );
+  socket.fireText({
+    kind: "openAck",
+    manifest: {
+      ...manifest,
+      "browser.screencast": { ...manifest["browser.screencast"], minor },
+    },
+  });
+}
+
 /** Parses one text frame written to the wire into a plain record. */
 function parseSent(raw: string): Record<string, unknown> {
   return JSON.parse(raw) as Record<string, unknown>;
@@ -351,6 +370,7 @@ describe("BrowserScreencastStreamClient", () => {
       const stream = new BrowserScreencastStreamClient({
         wsStreamClient: makeClient(factory),
         scope: { kind: "independent" },
+        viewerId: "viewer-1",
         sessionId: "browser-session-1",
         tabId: "browser-tab-1",
         maxWidth: 1280,
@@ -422,6 +442,165 @@ describe("BrowserScreencastStreamClient", () => {
     },
   );
 
+  it.each([5, 6])(
+    "includes viewerId only when screencast 2.%s supports it",
+    (minor) => {
+      const { factory, sockets } = makeFactory();
+      const stream = new BrowserScreencastStreamClient({
+        wsStreamClient: makeClient(factory),
+        scope: { kind: "independent" },
+        viewerId: "viewer-1",
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        maxWidth: 1280,
+        maxHeight: 720,
+        quality: 80,
+        format: "jpeg",
+        role: "tile",
+        handoffToken: null,
+        callbacks: {
+          onServerFrame: () => undefined,
+          onConnectionStatus: () => undefined,
+        },
+      });
+      const socket = sockets[0];
+      completeHandshakeAtBrowserScreencastMinor(socket, minor);
+      const subscribe = parseSent(socket.textSent[1]);
+      const params = subscribe.params as Record<string, unknown>;
+      expect(params.viewerId).toBe(minor === 6 ? "viewer-1" : undefined);
+      stream.close();
+    },
+  );
+
+  it("projects resumeField only after screencast 2.6 negotiation", () => {
+    const arm = {
+      kind: "arm",
+      hasBinaryPayload: false,
+      armEpoch: 1,
+    } as const;
+    const markedArm = {
+      ...arm,
+      resumeField: {
+        documentToken: "doc-1",
+        targetToken: "field-1",
+      },
+    };
+    const makeStream = () => {
+      const { factory, sockets } = makeFactory();
+      const stream = new BrowserScreencastStreamClient({
+        wsStreamClient: makeClient(factory),
+        scope: { kind: "independent" },
+        viewerId: "viewer-1",
+        sessionId: "browser-session-1",
+        tabId: "browser-tab-1",
+        maxWidth: 1280,
+        maxHeight: 720,
+        quality: 80,
+        format: "jpeg",
+        role: "tile",
+        handoffToken: null,
+        callbacks: {
+          onServerFrame: () => undefined,
+          onConnectionStatus: () => undefined,
+        },
+      });
+      return { socket: sockets[0], stream };
+    };
+
+    for (const minor of [1, 5, 6]) {
+      const { socket, stream } = makeStream();
+      completeHandshakeAtBrowserScreencastMinor(socket, minor);
+      stream.sendClientFrame(markedArm);
+      if (minor !== 6) stream.sendClientFrame(arm);
+      expect(socket.textSent.slice(2).map(parseSent)).toEqual(
+        minor === 6 ? [markedArm] : [arm, arm],
+      );
+      stream.close();
+    }
+
+    const { socket: v1Socket, stream: v1Stream } = makeStream();
+    completeHandshakeWithManifest(v1Socket, V1_ONLY_SERVED);
+    v1Stream.sendClientFrame(markedArm);
+    v1Stream.sendClientFrame(arm);
+    expect(v1Socket.textSent.slice(2).map(parseSent)).toEqual([arm, arm]);
+    v1Stream.close();
+
+    const { socket: pendingSocket, stream: pendingStream } = makeStream();
+    pendingSocket.fireOpen();
+    pendingStream.sendClientFrame(markedArm);
+    expect(pendingSocket.textSent.slice(2)).toEqual([]);
+    const pendingManifest = buildStreamManifest(
+      hostStreamRpcRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    pendingSocket.fireText({
+      kind: "openAck",
+      manifest: {
+        ...pendingManifest,
+        "browser.screencast": {
+          ...pendingManifest["browser.screencast"],
+          minor: 5,
+        },
+      },
+    });
+    pendingStream.sendClientFrame(markedArm);
+    pendingStream.sendClientFrame(arm);
+    expect(pendingSocket.textSent.slice(2).map(parseSent)).toEqual([arm, arm]);
+    pendingStream.close();
+  });
+
+  it.each([5, 6])("gates textRead on screencast 2.%s", (minor) => {
+    const { factory, sockets } = makeFactory();
+    const stream = new BrowserScreencastStreamClient({
+      wsStreamClient: makeClient(factory),
+      scope: { kind: "independent" },
+      viewerId: "viewer-1",
+      sessionId: "browser-session-1",
+      tabId: "browser-tab-1",
+      maxWidth: 1280,
+      maxHeight: 720,
+      quality: 80,
+      format: "jpeg",
+      role: "tile",
+      handoffToken: null,
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    const socket = sockets[0];
+    completeHandshakeAtBrowserScreencastMinor(socket, minor);
+    const beforeRead = socket.textSent.length;
+
+    stream.sendClientFrame({
+      kind: "textRead",
+      hasBinaryPayload: false,
+      armEpoch: 1,
+      seq: 4,
+      editSeq: 2,
+      documentToken: "doc-1",
+      targetToken: "field-1",
+    });
+
+    const sent = socket.textSent.slice(beforeRead).map(parseSent);
+    expect(sent).toEqual(
+      minor === 6
+        ? [
+            {
+              kind: "textRead",
+              hasBinaryPayload: false,
+              armEpoch: 1,
+              seq: 4,
+              editSeq: 2,
+              documentToken: "doc-1",
+              targetToken: "field-1",
+            },
+          ]
+        : [],
+    );
+    stream.close();
+  });
+
   it("pairs a frame envelope with its binary payload and leaves acking to the consumer", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);
@@ -432,6 +611,7 @@ describe("BrowserScreencastStreamClient", () => {
     const stream = new BrowserScreencastStreamClient({
       wsStreamClient: client,
       scope: { kind: "epic", epicId: "epic-1" },
+      viewerId: "viewer-1",
       sessionId: "browser-session-1",
       tabId: "browser-tab-1",
       maxWidth: 1280,
@@ -499,6 +679,7 @@ describe("BrowserScreencastStreamClient", () => {
     const stream = new BrowserScreencastStreamClient({
       wsStreamClient: client,
       scope: { kind: "epic", epicId: "epic-1" },
+      viewerId: "viewer-1",
       sessionId: "browser-session-1",
       tabId: "browser-tab-1",
       maxWidth: 1280,
@@ -880,6 +1061,7 @@ describe("BrowserScreencastStreamClient against a @1-only host (epic scope)", ()
     const stream = new BrowserScreencastStreamClient({
       wsStreamClient: client,
       scope: { kind: "epic", epicId: "epic-1" },
+      viewerId: "viewer-1",
       sessionId: "browser-session-1",
       tabId: "browser-tab-1",
       maxWidth: 1280,
@@ -925,6 +1107,7 @@ describe("BrowserScreencastStreamClient against a @1-only host (epic scope)", ()
     const stream = new BrowserScreencastStreamClient({
       wsStreamClient: client,
       scope: { kind: "epic", epicId: "epic-1" },
+      viewerId: "viewer-1",
       sessionId: "browser-session-1",
       tabId: "browser-tab-1",
       maxWidth: 1280,
@@ -1045,6 +1228,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     const stream = new BrowserScreencastStreamClient({
       wsStreamClient: client,
       scope: { kind: "independent" },
+      viewerId: "viewer-1",
       sessionId: "browser-session-1",
       tabId: "browser-tab-1",
       maxWidth: 1280,
@@ -1125,13 +1309,13 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 8 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 9 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
   });
 
-  it.each([0, 1, 2, 3, 4, 5, 6, 7, 8])(
+  it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])(
     "handles a hybrid identity challenge on a negotiated v2.%i stream",
     (minor) => {
       const { factory, sockets } = makeFactory();
@@ -1161,7 +1345,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
       };
       sockets[0].fireText(challenge);
 
-      expect(received).toEqual(minor === 8 ? [challenge] : []);
+      expect(received).toEqual(minor >= 8 ? [challenge] : []);
       stream.close();
     },
   );
@@ -1211,6 +1395,90 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
       HYBRID_ATTEST_FRAME,
     ]);
     stream.close();
+  });
+
+  it("sends crashed-tab retry only on 2.9 and immediately acknowledges older lines", () => {
+    const retry = {
+      kind: "retryCrashedTab",
+      hasBinaryPayload: false,
+      requestId: "retry-1",
+      sessionId: "browser-session-1",
+      tabId: "browser-tab-1",
+      viewerId: "viewer-1",
+    } as const;
+
+    const current = makeFactory();
+    const currentStream = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(current.factory),
+      scope: { kind: "independent" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeAtBrowserSessionsMinor(current.sockets[0], 9);
+    const currentSentBefore = current.sockets[0].textSent.length;
+
+    currentStream.sendClientFrame(retry);
+
+    expect(
+      current.sockets[0].textSent.slice(currentSentBefore).map(parseSent),
+    ).toEqual([retry]);
+    currentStream.close();
+
+    const older = makeFactory();
+    const acknowledgements: BrowserSessionsServerFrame[] = [];
+    const olderStream = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(older.factory),
+      scope: { kind: "independent" },
+      callbacks: {
+        onServerFrame: (frame) => acknowledgements.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeAtBrowserSessionsMinor(older.sockets[0], 8);
+    const olderSentBefore = older.sockets[0].textSent.length;
+
+    olderStream.sendClientFrame(retry);
+
+    expect(older.sockets[0].textSent.slice(olderSentBefore)).toEqual([]);
+    expect(acknowledgements).toEqual([
+      {
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        requestId: "retry-1",
+        ok: false,
+        reason: "Update this computer to retry this tab.",
+      },
+    ]);
+    olderStream.close();
+
+    const legacy = makeFactory();
+    const legacyAcknowledgements: BrowserSessionsServerFrame[] = [];
+    const legacyStream = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(legacy.factory),
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: (frame) => legacyAcknowledgements.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeWithManifest(legacy.sockets[0], V1_ONLY_SERVED);
+    const legacySentBefore = legacy.sockets[0].textSent.length;
+
+    legacyStream.sendClientFrame(retry);
+
+    expect(legacy.sockets[0].textSent.slice(legacySentBefore)).toEqual([]);
+    expect(legacyAcknowledgements).toEqual([
+      {
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        requestId: "retry-1",
+        ok: false,
+        reason: "Update this computer to retry this tab.",
+      },
+    ]);
+    legacyStream.close();
   });
 
   it("never writes a hybrid identity attestation to a host serving only @1", () => {
@@ -1284,7 +1552,7 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 8 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 9 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });
@@ -1305,6 +1573,7 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
           status: "ready" as const,
           title: "Example",
           viewed: false,
+          agentDriven: false,
           drivenBy: [],
           boundWindowId: "window-1",
           nativePlacement: null,
@@ -1710,7 +1979,10 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
         alreadyReachable: false,
       },
     };
-    const updatedFrame: BrowserSessionsServerFrame = {
+    const updatedFrame: Extract<
+      BrowserSessionsServerFrameV28,
+      { kind: "sessionUpdated" }
+    > = {
       kind: "sessionUpdated",
       hasBinaryPayload: false,
       session: {
@@ -1741,7 +2013,19 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
     };
     sockets[0].fireText(resultFrame);
     sockets[0].fireText(updatedFrame);
-    expect(received).toEqual([resultFrame, updatedFrame]);
+    expect(received).toEqual([
+      resultFrame,
+      {
+        ...updatedFrame,
+        session: {
+          ...updatedFrame.session,
+          tabs: updatedFrame.session.tabs.map((tab) => ({
+            ...tab,
+            agentDriven: false,
+          })),
+        },
+      },
+    ]);
     stream.close();
   });
 });
@@ -1834,7 +2118,10 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
         alreadyReachable: true,
       },
     };
-    const updatedWithNativePlacement: BrowserSessionsServerFrame = {
+    const updatedWithNativePlacement: Extract<
+      BrowserSessionsServerFrameV28,
+      { kind: "sessionUpdated" }
+    > = {
       kind: "sessionUpdated",
       hasBinaryPayload: false,
       session: {
@@ -1922,7 +2209,19 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
 
     sockets25[0].fireText(reopenResultFrame);
     sockets25[0].fireText(updatedWithNativePlacement);
-    expect(received25).toEqual([reopenResultFrame, updatedWithNativePlacement]);
+    expect(received25).toEqual([
+      reopenResultFrame,
+      {
+        ...updatedWithNativePlacement,
+        session: {
+          ...updatedWithNativePlacement.session,
+          tabs: updatedWithNativePlacement.session.tabs.map((tab) => ({
+            ...tab,
+            agentDriven: false,
+          })),
+        },
+      },
+    ]);
     stream25.close();
 
     // 2. On negotiated @2.6
@@ -1980,7 +2279,19 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
 
     sockets26[0].fireText(reopenResultFrame);
     sockets26[0].fireText(updatedWithNativePlacement);
-    expect(received26).toEqual([reopenResultFrame, updatedWithNativePlacement]);
+    expect(received26).toEqual([
+      reopenResultFrame,
+      {
+        ...updatedWithNativePlacement,
+        session: {
+          ...updatedWithNativePlacement.session,
+          tabs: updatedWithNativePlacement.session.tabs.map((tab) => ({
+            ...tab,
+            agentDriven: false,
+          })),
+        },
+      },
+    ]);
 
     stream26.close();
     const sentAfterClose = sockets26[0].textSent.length;

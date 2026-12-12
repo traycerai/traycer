@@ -568,6 +568,7 @@ export class BrowserSessionsRegistry {
           errorMessage: BROWSER_SESSIONS_WINDOW_CAP_MESSAGE,
           remoteDesktopPlacementPending: false,
           supportsReopenTabHere: false,
+          supportsNativeBrowserShape: false,
         },
       });
       return null;
@@ -2223,6 +2224,8 @@ class BrowserSessionsStream {
       remoteDesktopPlacementPending:
         this.isRemoteDesktopPlacementPending(lifecycle),
       supportsReopenTabHere: this.client?.supportsReopenTabHere() ?? false,
+      supportsNativeBrowserShape:
+        this.client?.supportsNativeBrowserShape() ?? false,
     });
   }
 

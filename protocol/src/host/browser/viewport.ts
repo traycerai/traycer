@@ -49,7 +49,7 @@ export type BrowserViewportGeometry = z.infer<
   typeof browserViewportGeometrySchema
 >;
 
-export const browserViewportStateSchema = lazySchema(() =>
+export const browserViewportStateV28Schema = lazySchema(() =>
   z
     .object({
       sessionId: z.string(),
@@ -63,5 +63,8 @@ export const browserViewportStateSchema = lazySchema(() =>
       fitOwnerId: z.string().nullable(),
     })
     .strict(),
+);
+export const browserViewportStateSchema = lazySchema(() =>
+  browserViewportStateV28Schema.extend({ touch: z.boolean() }),
 );
 export type BrowserViewportState = z.infer<typeof browserViewportStateSchema>;

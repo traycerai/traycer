@@ -495,6 +495,7 @@ function liveSessions(): BrowserSessionsState {
         revision: 1,
         source: "user",
         fitOwnerId: null,
+        touch: false,
       } satisfies BrowserViewportState,
     },
     setViewport: () => Promise.reject(new Error("not used")),

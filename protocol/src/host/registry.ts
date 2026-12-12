@@ -1153,6 +1153,7 @@ import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback
 import {
   nativeCaptureOpenV10,
   nativeCaptureOpenV11,
+  nativeCaptureOpenV12,
 } from "@traycer/protocol/host/browser/native-capture";
 import {
   terminalCreateDowngradeV21ToV10,
@@ -1192,6 +1193,7 @@ import {
   browserScreencastV23,
   browserScreencastV24,
   browserScreencastV25,
+  browserScreencastV26,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -1201,6 +1203,7 @@ import {
   browserSessionsV26,
   browserSessionsV27,
   browserSessionsV28,
+  browserSessionsV29,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -16639,7 +16642,7 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 8,
+      latestMinor: 9,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -16686,6 +16689,7 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
         8: {
           contract: browserSessionsV28,
         },
+        9: { contract: browserSessionsV29 },
       },
     },
   },
@@ -16702,7 +16706,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -16724,6 +16728,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         5: {
           contract: browserScreencastV25,
         },
+        6: { contract: browserScreencastV26 },
       },
     },
   },
@@ -16863,7 +16868,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
   // streams. Rationale in `browser/native-capture.ts`'s file-level doc.
   "nativeCapture.open": {
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: nativeCaptureOpenV10,
@@ -16871,6 +16876,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         1: {
           contract: nativeCaptureOpenV11,
         },
+        2: { contract: nativeCaptureOpenV12 },
       },
     },
   },

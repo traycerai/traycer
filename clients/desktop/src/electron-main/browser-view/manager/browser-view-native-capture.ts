@@ -21,6 +21,10 @@ import {
 import type { BrowserViewDebugSessions } from "./debug-session-for";
 import type { BrowserViewEntry } from "./browser-view-entry";
 import type { BrowserViewGuestDrawingHolds } from "./browser-view-guest-drawing";
+import {
+  BrowserFieldObserver,
+  type BrowserFieldSubscription,
+} from "./browser-field-observer";
 
 /**
  * One report per gesture is enough, for the host's takeover and the tile's
@@ -100,6 +104,10 @@ export type BrowserViewGuestScrollPhase = "begin" | "update" | "end";
  */
 export class BrowserViewNativeCapture {
   private readonly options: BrowserViewNativeCaptureOptions;
+  private readonly fieldObservers = new WeakMap<
+    BrowserViewEntry,
+    BrowserFieldObserver
+  >();
   // Per guest, held weakly: a guest's events can still arrive after `forget`.
   private readonly inputs = new WeakMap<BrowserViewEntry, InputState>();
   /** Each guest's captures that have started and not stopped. */
@@ -196,8 +204,18 @@ export class BrowserViewNativeCapture {
     });
     let started = false;
     let stopped = false;
+    let fieldSubscription: BrowserFieldSubscription | null = null;
     return {
       enableTextFocus: (report, ready) => source.enableTextFocus(report, ready),
+      enableTextField: (report, ready) => {
+        fieldSubscription ??= this.fieldObserverFor(entry).subscribe(
+          report,
+          ready,
+          () => source.fieldReaderFailed(),
+        );
+      },
+      setTextFieldObservation: (enabled, observationGeneration) =>
+        fieldSubscription?.setEnabled(enabled, observationGeneration),
       start: (params: NativeCaptureParams, sink: NativeCaptureSourceSink) => {
         if (started || stopped) return;
         started = true;
@@ -211,6 +229,8 @@ export class BrowserViewNativeCapture {
       stop: () => {
         if (stopped) return;
         stopped = true;
+        fieldSubscription?.release();
+        fieldSubscription = null;
         source.stop();
         if (started) this.captureEnded(entry, source);
       },
@@ -283,13 +303,21 @@ export class BrowserViewNativeCapture {
     entry: BrowserViewEntry,
     event: NativeCaptureNavigationEvent,
   ): void {
+    const field = this.fieldObservers.get(entry);
     const state = this.navigationFor(entry);
+    const hadOutstanding = state.outstanding > 0;
+    if (event === "start") field?.navigationStarted();
     if (event === "start") state.outstanding += 1;
     if (event === "commit") {
       state.outstanding = Math.max(0, state.outstanding - 1);
       state.committedAtMs = performance.now();
     }
     if (event === "stop") state.outstanding = 0;
+    if (
+      (event === "commit" && state.outstanding === 0) ||
+      (event === "stop" && hadOutstanding)
+    )
+      field?.navigationSettled();
     for (const listener of Array.from(state.listeners)) listener(event);
   }
 
@@ -328,6 +356,18 @@ export class BrowserViewNativeCapture {
     };
     this.inputs.set(entry, state);
     return state;
+  }
+
+  private fieldObserverFor(entry: BrowserViewEntry): BrowserFieldObserver {
+    const existing = this.fieldObservers.get(entry);
+    if (existing !== undefined) return existing;
+    const session = this.options.debugSessions.ensure(entry);
+    const observer = new BrowserFieldObserver(session);
+    if ((this.navigations.get(entry)?.outstanding ?? 0) > 0)
+      observer.navigationStarted();
+    session.setFieldEditHandler((operation) => observer.apply(operation));
+    this.fieldObservers.set(entry, observer);
+    return observer;
   }
 
   private captureBegan(

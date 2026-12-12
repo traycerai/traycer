@@ -1,0 +1,1849 @@
+import { act, cleanup, fireEvent } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BrowserScreencastServerFrame } from "@traycer/protocol/host/browser/contracts";
+import {
+  armViaGesture,
+  fireTap,
+  mountController,
+  presentedAt,
+} from "@/lib/browser-view/sessions/__tests__/screencast-controller-harness";
+
+type TextField = Extract<BrowserScreencastServerFrame, { kind: "textField" }>;
+
+let runNextAnimationFrame: () => void = () => {};
+
+function field(overrides: Partial<TextField> | undefined): TextField {
+  return {
+    kind: "textField",
+    hasBinaryPayload: false,
+    documentToken: "document-1",
+    targetToken: "field-1",
+    mode: "mirrored",
+    inputType: "textarea",
+    inputMode: null,
+    enterKeyHint: null,
+    autocapitalize: "sentences",
+    autocorrect: true,
+    spellcheck: true,
+    multiline: true,
+    text: "",
+    windowStart: 0,
+    selectionStart: 0,
+    selectionEnd: 0,
+    composingStart: null,
+    composingEnd: null,
+    rect: null,
+    appliedSeq: 0,
+    sampleSeq: 0,
+    ...overrides,
+  };
+}
+
+function insert(data: string, inputType: string | undefined): InputEvent {
+  return new InputEvent("input", {
+    bubbles: true,
+    cancelable: true,
+    inputType: inputType ?? "insertText",
+    data,
+  });
+}
+
+function coarsePointer(): void {
+  const original = window.matchMedia.bind(window);
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+    ...original(query),
+    matches: query === "(pointer: coarse)",
+  }));
+}
+
+function readyMirroredField() {
+  coarsePointer();
+  const mounted = mountController(undefined);
+  mounted.controller.noteTextFieldReady(true);
+  mounted.imeInput.focus();
+  armViaGesture(mounted, 1);
+  mounted.controller.noteTextField(field({}));
+  return mounted;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("remote text field mirror", () => {
+  beforeEach(() => {
+    let nextHandle = 1;
+    const callbacks = new Map<number, FrameRequestCallback>();
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      const handle = nextHandle;
+      nextHandle += 1;
+      callbacks.set(handle, callback);
+      return handle;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation((handle) => {
+      callbacks.delete(handle);
+    });
+    runNextAnimationFrame = () => {
+      const entry = callbacks.entries().next();
+      if (entry.done) throw new Error("Expected a scheduled frame");
+      callbacks.delete(entry.value[0]);
+      entry.value[1](0);
+    };
+  });
+
+  it.each([3000, 8000] as const)(
+    "marks a focused mirrored field for resume after %s ms of transport loss",
+    (interruptionMs) => {
+      vi.useFakeTimers();
+      const { controller, imeInput, sent } = readyMirroredField();
+      fireEvent.focus(imeInput);
+      imeInput.value = "a";
+      imeInput.setSelectionRange(1, 1);
+      fireEvent(imeInput, insert("a", undefined));
+
+      controller.noteStreamLost(true);
+      imeInput.value = "ab";
+      imeInput.setSelectionRange(2, 2);
+      fireEvent(imeInput, insert("b", undefined));
+      vi.advanceTimersByTime(interruptionMs);
+
+      const arm = controller.noteStreamOpened(true);
+      expect(arm).toMatchObject({
+        kind: "arm",
+        resumeField: {
+          documentToken: "document-1",
+          targetToken: "field-1",
+        },
+      });
+      controller.noteArmed(2);
+      controller.noteTextFieldReady(true);
+      controller.noteTextField(
+        field({ text: "a", selectionStart: 1, selectionEnd: 1 }),
+      );
+      controller.noteStreamResumed();
+
+      expect(
+        sent.filter(
+          (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
+        ),
+      ).toMatchObject([{ kind: "textEdit", editSeq: 1, text: "b" }]);
+      expect(
+        sent.filter(
+          (frame) => frame.kind === "textEdit" && frame.armEpoch === 2,
+        ),
+      ).toHaveLength(1);
+    },
+  );
+
+  it("resumes a focused tail when a fresh open replaces an already-open subscription", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    imeInput.value = "b";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("b", undefined));
+    expect(document.activeElement).toBe(imeInput);
+    fireEvent.focus(imeInput);
+
+    const arm = controller.noteStreamOpened(true);
+    expect(arm).toMatchObject({
+      kind: "arm",
+      resumeField: { documentToken: "document-1", targetToken: "field-1" },
+    });
+    controller.noteArmed(2);
+    controller.noteTextFocusReady(true);
+    expect(document.activeElement).toBe(imeInput);
+    controller.noteTextFieldReady(true);
+    controller.noteTextField(
+      field({ text: "", selectionStart: 0, selectionEnd: 0 }),
+    );
+    controller.noteStreamResumed();
+
+    expect(
+      sent.filter((frame) => frame.kind === "textEdit" && frame.armEpoch === 2),
+    ).toMatchObject([{ kind: "textEdit", editSeq: 1, text: "b" }]);
+    expect(document.activeElement).toBe(imeInput);
+  });
+
+  it("does not put resume identity on an initial arm", () => {
+    const mounted = mountController(undefined);
+    const { controller } = mounted;
+    const initial = controller.noteStreamOpened(true);
+    expect(initial).not.toHaveProperty("resumeField");
+  });
+
+  it("does not put resume identity on a pre-arm", () => {
+    const { overlay, sent } = mountController(undefined);
+    fireEvent.pointerEnter(overlay);
+
+    expect(sent.filter((frame) => frame.kind === "preArm")).toHaveLength(1);
+    expect(
+      sent.some((frame) => frame.kind === "preArm" && "resumeField" in frame),
+    ).toBe(false);
+  });
+
+  it.each([
+    "explicit disarm",
+    "focus loss",
+    "older peer",
+    "target change",
+  ] as const)("does not resume a field after %s", (cause) => {
+    coarsePointer();
+    const mounted = mountController(undefined);
+    const { controller, imeInput } = mounted;
+    if (cause !== "older peer") {
+      controller.noteTextFieldReady(true);
+      imeInput.focus();
+      armViaGesture(mounted, 1);
+      controller.noteTextField(field({}));
+    } else {
+      controller.noteTextFieldReady(false);
+    }
+    if (cause === "explicit disarm") controller.disarm();
+    controller.noteStreamLost(true);
+    if (cause === "focus loss") {
+      imeInput.blur();
+      controller.noteLocalFocusChange();
+      imeInput.focus();
+      controller.noteLocalFocusChange();
+    }
+    if (cause === "target change") controller.noteStreamDetached();
+
+    const arm = controller.noteStreamOpened(true);
+
+    expect(arm).not.toHaveProperty("resumeField");
+  });
+
+  it("drops the old mirrored tail after a deliberate subscription replacement", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    imeInput.value = "b";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("b", undefined));
+    const beforeReplacement = sent.length;
+
+    controller.noteStreamLost(false);
+    const arm = controller.noteStreamOpened(true);
+    expect(arm).not.toHaveProperty("resumeField");
+    controller.noteArmed(2);
+    controller.noteTextFieldReady(true);
+    controller.noteTextField(
+      field({ text: "", selectionStart: 0, selectionEnd: 0 }),
+    );
+    controller.noteStreamResumed();
+
+    expect(
+      sent
+        .slice(beforeReplacement)
+        .filter((frame) => frame.kind === "textEdit"),
+    ).toEqual([]);
+  });
+
+  it("retires a resumed field tail if focus moves before its first snapshot", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteStreamLost(true);
+    imeInput.value = "b";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("b", undefined));
+
+    const arm = controller.noteStreamOpened(true);
+    expect(arm).toMatchObject({
+      resumeField: { documentToken: "document-1", targetToken: "field-1" },
+    });
+    imeInput.blur();
+    controller.noteLocalFocusChange();
+    controller.noteArmed(2);
+    controller.noteTextFieldReady(true);
+    controller.noteTextField(
+      field({ text: "", selectionStart: 0, selectionEnd: 0 }),
+    );
+    controller.noteStreamResumed();
+
+    expect(
+      sent.filter((frame) => frame.kind === "textEdit" && frame.armEpoch === 2),
+    ).toEqual([]);
+
+    imeInput.focus();
+    controller.noteLocalFocusChange();
+    imeInput.value = "c";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("c", undefined));
+
+    expect(
+      sent.filter((frame) => frame.kind === "textEdit" && frame.armEpoch === 2),
+    ).toMatchObject([{ kind: "textEdit", editSeq: 1, text: "c" }]);
+  });
+
+  it("replays unacknowledged edits over a windowed snapshot and applies acknowledgements", () => {
+    coarsePointer();
+    const mounted = mountController(undefined);
+    const { controller, imeInput, sent } = mounted;
+    controller.noteTextFieldReady(true);
+    armViaGesture(mounted, 7);
+    controller.noteTextField(
+      field({
+        text: "middle",
+        windowStart: 400,
+        selectionStart: 406,
+        selectionEnd: 406,
+      }),
+    );
+
+    imeInput.value = "middle!";
+    imeInput.setSelectionRange(7, 7);
+    fireEvent(imeInput, insert("!", undefined));
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
+      {
+        kind: "textEdit",
+        editSeq: 1,
+        documentToken: "document-1",
+        targetToken: "field-1",
+        deleteBefore: 0,
+        deleteAfter: 0,
+        text: "!",
+        composing: false,
+      },
+    ]);
+
+    controller.noteTextField(
+      field({
+        text: "middle",
+        windowStart: 400,
+        selectionStart: 406,
+        selectionEnd: 406,
+      }),
+    );
+    expect(imeInput.value).toBe("middle!");
+
+    controller.noteTextField(
+      field({
+        text: "middle!",
+        windowStart: 400,
+        selectionStart: 407,
+        selectionEnd: 407,
+        appliedSeq: 1,
+      }),
+    );
+    expect(imeInput.value).toBe("middle!");
+    expect(imeInput.selectionStart).toBe(7);
+  });
+
+  it.each([
+    ["textFieldReady reported unsupported", true],
+    ["an older host without a readiness frame", false],
+  ] as const)(
+    "keeps legacy typing usable after hide and rearm without textFocus for %s",
+    (_case, reportsUnsupported) => {
+      coarsePointer();
+      const mounted = mountController(undefined);
+      const { controller, imeInput, sent } = mounted;
+      if (reportsUnsupported) controller.noteTextFieldReady(false);
+      armViaGesture(mounted, 1);
+
+      controller.setVisible(false);
+      controller.disarm();
+      controller.setVisible(true);
+      imeInput.focus();
+      expect(document.activeElement).toBe(imeInput);
+
+      imeInput.value = "\u200b";
+      imeInput.setSelectionRange(1, 1);
+      fireEvent.keyDown(imeInput, { key: "z", code: "KeyZ" });
+      imeInput.value = "\u200bz";
+      imeInput.setSelectionRange(2, 2);
+      fireEvent(imeInput, insert("z", "insertText"));
+      fireEvent.keyUp(imeInput, { key: "z", code: "KeyZ" });
+
+      expect(sent.filter((frame) => frame.kind === "insertText")).toEqual([]);
+      const pendingArms = sent.filter((frame) => frame.kind === "arm");
+      const pendingArm = pendingArms.at(-1);
+      if (pendingArm === undefined) {
+        throw new Error("typing did not request a new arm");
+      }
+      controller.noteArmed(pendingArm.armEpoch);
+
+      expect(sent.filter((frame) => frame.kind === "insertText")).toMatchObject(
+        [{ kind: "insertText", text: "z", armEpoch: pendingArm.armEpoch }],
+      );
+    },
+  );
+
+  it("sends phone selection changes before replacement edits using absolute offsets", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteTextField(
+      field({
+        text: "hello world",
+        windowStart: 90,
+        selectionStart: 96,
+        selectionEnd: 96,
+      }),
+    );
+
+    imeInput.setSelectionRange(6, 11);
+    fireEvent.select(imeInput);
+    act(() => runNextAnimationFrame());
+    imeInput.value = "hello earth";
+    imeInput.setSelectionRange(11, 11);
+    fireEvent(imeInput, insert("earth", "insertReplacementText"));
+
+    const operations = sent.filter(
+      (frame) => frame.kind === "textSelect" || frame.kind === "textEdit",
+    );
+    expect(operations).toMatchObject([
+      {
+        kind: "textSelect",
+        editSeq: 1,
+        selectionStart: 96,
+        selectionEnd: 101,
+      },
+      {
+        kind: "textEdit",
+        editSeq: 2,
+        deleteBefore: 5,
+        text: "earth",
+      },
+    ]);
+  });
+
+  it("replaces a composing range and commits the final autocorrected text", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteTextField(
+      field({ text: "draft", selectionStart: 5, selectionEnd: 5 }),
+    );
+
+    fireEvent.compositionStart(imeInput);
+    imeInput.value = "draftni";
+    imeInput.setSelectionRange(7, 7);
+    fireEvent(imeInput, insert("ni", "insertCompositionText"));
+    imeInput.value = "draft日本語";
+    imeInput.setSelectionRange(8, 8);
+    fireEvent(imeInput, insert("日本語", "insertCompositionText"));
+    fireEvent.compositionEnd(imeInput, { data: "日本語" });
+
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
+      { editSeq: 1, text: "ni", composing: true, replaceComposing: false },
+      { editSeq: 2, text: "日本語", composing: true, replaceComposing: true },
+      { editSeq: 3, text: "日本語", composing: false, replaceComposing: true },
+    ]);
+  });
+
+  it("counts emoji replacement and deletion in whole UTF-16 pairs across the 2000-unit boundary", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteTextField(
+      field({ text: "x😀y", selectionStart: 3, selectionEnd: 3 }),
+    );
+
+    imeInput.value = "x😁y";
+    imeInput.setSelectionRange(3, 3);
+    fireEvent(imeInput, insert("😁", "insertReplacementText"));
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
+      { deleteBefore: 2, deleteAfter: 0, text: "😁" },
+    ]);
+
+    controller.noteTextField(
+      field({
+        text: "x😁y",
+        selectionStart: 3,
+        selectionEnd: 3,
+        appliedSeq: 1,
+      }),
+    );
+    imeInput.value = "xy";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("", "deleteContentBackward"));
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
+      { deleteBefore: 2, deleteAfter: 0, text: "😁" },
+      { deleteBefore: 2, deleteAfter: 0, text: "" },
+    ]);
+
+    controller.noteTextField(
+      field({
+        text: "😀x",
+        windowStart: 1999,
+        selectionStart: 2001,
+        selectionEnd: 2001,
+        appliedSeq: 2,
+      }),
+    );
+    imeInput.value = "x";
+    imeInput.setSelectionRange(0, 0);
+    fireEvent(imeInput, insert("", "deleteContentBackward"));
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
+      { deleteBefore: 2, deleteAfter: 0, text: "😁" },
+      { deleteBefore: 2, deleteAfter: 0, text: "" },
+      { deleteBefore: 2, deleteAfter: 0, text: "" },
+    ]);
+  });
+
+  it("keeps the displayed window and selection through a shifted snapshot during composition", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteTextField(
+      field({
+        text: "hello",
+        windowStart: 200,
+        selectionStart: 205,
+        selectionEnd: 205,
+      }),
+    );
+    fireEvent.compositionStart(imeInput);
+    imeInput.value = "hello日";
+    imeInput.setSelectionRange(6, 6);
+    fireEvent(imeInput, insert("日", "insertCompositionText"));
+
+    controller.noteTextField(
+      field({
+        text: "remote snapshot",
+        windowStart: 500,
+        selectionStart: 505,
+        selectionEnd: 505,
+      }),
+    );
+    expect(imeInput.value).toBe("hello日");
+    expect(imeInput.selectionStart).toBe(6);
+
+    fireEvent.compositionEnd(imeInput, { data: "日" });
+    imeInput.setSelectionRange(2, 2);
+    fireEvent.select(imeInput);
+    act(() => runNextAnimationFrame());
+    expect(sent.filter((frame) => frame.kind === "textSelect")).toMatchObject([
+      { selectionStart: 202, selectionEnd: 202 },
+    ]);
+  });
+
+  it("resends an unacknowledged tail to the same target after reconnect and drops it on a new target", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    imeInput.value = "typed";
+    imeInput.setSelectionRange(5, 5);
+    fireEvent(imeInput, insert("typed", undefined));
+    const first = sent.find((frame) => frame.kind === "textEdit");
+    if (first?.kind !== "textEdit") throw new Error("missing first edit");
+    expect(document.activeElement).toBe(imeInput);
+
+    controller.noteStreamHeld();
+    imeInput.value = "typed!";
+    imeInput.setSelectionRange(6, 6);
+    fireEvent(imeInput, insert("!", undefined));
+    fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    const beforeReconnect = sent.length;
+    expect(
+      sent
+        .slice(beforeReconnect)
+        .filter(
+          (frame) =>
+            frame.kind === "textEdit" ||
+            (frame.kind === "keyboard" && frame.code === "ArrowLeft"),
+        ),
+    ).toEqual([]);
+    controller.noteStreamLost(true);
+    controller.noteStreamOpened(true);
+    controller.noteArmed(2);
+    expect(controller.activeArmEpoch()).toBe(2);
+    controller.noteTextFieldReady(true);
+    controller.noteTextField(
+      field({ text: "", selectionStart: 0, selectionEnd: 0 }),
+    );
+    controller.noteStreamResumed();
+    const resent = sent
+      .slice(beforeReconnect)
+      .filter(
+        (frame) =>
+          frame.kind === "textEdit" ||
+          (frame.kind === "keyboard" && frame.code === "ArrowLeft"),
+      );
+    expect(resent).toMatchObject([
+      { kind: "textEdit", armEpoch: 2, editSeq: first.editSeq, text: "typed" },
+      { kind: "textEdit", armEpoch: 2, editSeq: 2, text: "!" },
+      { kind: "keyboard", armEpoch: 2, type: "rawKeyDown", code: "ArrowLeft" },
+      { kind: "keyboard", armEpoch: 2, type: "keyUp", code: "ArrowLeft" },
+    ]);
+
+    controller.noteTextField(field({ targetToken: "field-2", text: "server" }));
+    expect(imeInput.value).toBe("server");
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toHaveLength(3);
+  });
+
+  it("matches a reconnect snapshot to the longest tail prefix and renumbers only the suffix", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    imeInput.value = "a";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("a", undefined));
+    imeInput.setSelectionRange(0, 0);
+    fireEvent.select(imeInput);
+    act(() => runNextAnimationFrame());
+    imeInput.value = "!a";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("!", undefined));
+    expect(
+      sent
+        .filter(
+          (frame) => frame.kind === "textEdit" || frame.kind === "textSelect",
+        )
+        .map((frame) => [frame.kind, frame.editSeq]),
+    ).toEqual([
+      ["textEdit", 1],
+      ["textSelect", 2],
+      ["textEdit", 3],
+    ]);
+
+    controller.noteStreamLost(true);
+    controller.noteStreamOpened(true);
+    controller.noteArmed(2);
+    controller.noteTextFieldReady(true);
+    controller.noteTextField(
+      field({ text: "a", selectionStart: 1, selectionEnd: 1 }),
+    );
+    controller.noteStreamResumed();
+
+    expect(
+      sent.filter(
+        (frame) =>
+          (frame.kind === "textEdit" || frame.kind === "textSelect") &&
+          frame.armEpoch === 2,
+      ),
+    ).toMatchObject([
+      { kind: "textSelect", editSeq: 1 },
+      { kind: "textEdit", editSeq: 2 },
+    ]);
+    expect(
+      sent.filter((frame) => frame.kind === "textEdit" && frame.armEpoch === 2),
+    ).toMatchObject([{ text: "!", editSeq: 2 }]);
+  });
+
+  it("keeps edit sequencing across focus changes and does not replay on a held continuation", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    imeInput.value = "A";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("A", undefined));
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
+      { targetToken: "field-1", editSeq: 1, text: "A" },
+    ]);
+
+    controller.noteStreamHeld();
+    controller.noteStreamResumed();
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toHaveLength(1);
+
+    controller.noteTextField(
+      field({ targetToken: "field-2", inputType: "text", multiline: false }),
+    );
+    imeInput.value = "B";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("B", undefined));
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
+      { targetToken: "field-1", editSeq: 1, text: "A" },
+      { targetToken: "field-2", editSeq: 2, text: "B" },
+    ]);
+  });
+
+  it("forwards identified physical keys raw on coarse pointers and mirrors unidentified and IME text", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+
+    fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.keyDown(imeInput, { key: "a", code: "KeyA" });
+    const beforeInput = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertText",
+      data: "a",
+    });
+    fireEvent(imeInput, beforeInput);
+    controller.handleBeforeInput(beforeInput);
+    imeInput.value = "a";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("a", "insertText"));
+    fireEvent.keyUp(imeInput, { key: "a", code: "KeyA" });
+    controller.noteTextField(
+      field({ text: "a", selectionStart: 1, selectionEnd: 1, appliedSeq: 1 }),
+    );
+
+    fireEvent.keyDown(imeInput, {
+      key: "Unidentified",
+      code: "",
+      keyCode: 229,
+    });
+    imeInput.value = "a";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("a", "insertText"));
+    fireEvent.keyUp(imeInput, {
+      key: "Unidentified",
+      code: "",
+      keyCode: 229,
+    });
+
+    fireEvent.keyDown(imeInput, {
+      key: "Process",
+      code: "",
+      isComposing: true,
+    });
+    fireEvent.compositionStart(imeInput);
+    imeInput.value = "a日本語";
+    imeInput.setSelectionRange(4, 4);
+    fireEvent(imeInput, insert("日本語", "insertCompositionText"));
+    fireEvent.compositionEnd(imeInput, { data: "日本語" });
+
+    expect(sent.filter((frame) => frame.kind === "keyboard")).toMatchObject([
+      { type: "rawKeyDown", code: "ArrowLeft", key: "ArrowLeft" },
+      { type: "keyUp", code: "ArrowLeft", key: "ArrowLeft" },
+      { type: "rawKeyDown", code: "KeyA", key: "a" },
+      { type: "char", code: "KeyA", key: "a" },
+      { type: "keyUp", code: "KeyA", key: "a" },
+    ]);
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
+      { text: "日本語", composing: true },
+      { text: "日本語", composing: false },
+    ]);
+    expect(
+      sent.some(
+        (frame) => frame.kind === "keyboard" && frame.key === "Unidentified",
+      ),
+    ).toBe(false);
+  });
+
+  it("holds an identified physical key that starts composition and commits it once", () => {
+    const { imeInput, sent } = readyMirroredField();
+
+    fireEvent.keyDown(imeInput, { key: "a", code: "KeyA" });
+    expect(sent.filter((frame) => frame.kind === "keyboard")).toEqual([]);
+
+    fireEvent.compositionStart(imeInput);
+    imeInput.value = "á";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("á", "insertCompositionText"));
+    fireEvent.compositionEnd(imeInput, { data: "á" });
+    fireEvent.keyUp(imeInput, { key: "a", code: "KeyA" });
+
+    expect(sent.filter((frame) => frame.kind === "keyboard")).toEqual([]);
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
+      { kind: "textEdit", text: "á", composing: true },
+      { kind: "textEdit", text: "á", composing: false },
+    ]);
+    expect(
+      sent.filter((frame) => frame.kind === "textEdit" && !frame.composing),
+    ).toHaveLength(1);
+  });
+
+  it("uses AltGraph text while keeping real Ctrl+Alt shortcuts raw", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    const altGraphDown = new KeyboardEvent("keydown", {
+      key: "@",
+      code: "KeyQ",
+      ctrlKey: true,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(altGraphDown, "getModifierState", {
+      value: (modifier: string) => modifier === "AltGraph",
+    });
+
+    fireEvent(imeInput, altGraphDown);
+    expect(sent.filter((frame) => frame.kind === "keyboard")).toEqual([]);
+    const beforeInput = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertText",
+      data: "@",
+    });
+    fireEvent(imeInput, beforeInput);
+    controller.handleBeforeInput(beforeInput);
+    imeInput.value = "@";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("@", "insertText"));
+    fireEvent.keyUp(imeInput, {
+      key: "@",
+      code: "KeyQ",
+      ctrlKey: true,
+      altKey: true,
+    });
+    controller.noteTextField(
+      field({ text: "@", selectionStart: 1, selectionEnd: 1, appliedSeq: 1 }),
+    );
+
+    const shortcutDown = new KeyboardEvent("keydown", {
+      key: "q",
+      code: "KeyQ",
+      ctrlKey: true,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(shortcutDown, "getModifierState", {
+      value: () => false,
+    });
+    fireEvent(imeInput, shortcutDown);
+    fireEvent.keyUp(imeInput, {
+      key: "q",
+      code: "KeyQ",
+      ctrlKey: true,
+      altKey: true,
+    });
+
+    expect(sent.filter((frame) => frame.kind === "keyboard")).toMatchObject([
+      { type: "rawKeyDown", code: "KeyQ", key: "@" },
+      { type: "char", code: "KeyQ", key: "@" },
+      { type: "keyUp", code: "KeyQ", key: "@" },
+      { type: "rawKeyDown", code: "KeyQ", key: "q" },
+      { type: "keyUp", code: "KeyQ", key: "q" },
+    ]);
+  });
+
+  it("commits mirrored composition before a tap changes targets and preserves its word", () => {
+    const { controller, imeInput, overlay, sent } = readyMirroredField();
+    controller.notePresentedFrame(presentedAt(7));
+    controller.noteTextField(
+      field({ text: "", selectionStart: 0, selectionEnd: 0 }),
+    );
+    fireEvent.compositionStart(imeInput);
+    imeInput.value = "word";
+    imeInput.setSelectionRange(4, 4);
+    fireEvent(imeInput, insert("word", "insertCompositionText"));
+
+    fireTap(overlay, { clientX: 200, clientY: 300 });
+    controller.noteTextField(
+      field({
+        targetToken: "field-2",
+        text: "next",
+        selectionStart: 4,
+        selectionEnd: 4,
+      }),
+    );
+
+    const ordered = sent.filter(
+      (frame) => frame.kind === "textEdit" || frame.kind === "pointer",
+    );
+    expect(ordered).toMatchObject([
+      { kind: "textEdit", text: "word", composing: true },
+      { kind: "textEdit", text: "word", composing: false },
+      { kind: "pointer", type: "down" },
+      { kind: "pointer", type: "up" },
+    ]);
+    expect(imeInput.value).toBe("next");
+  });
+
+  it("commits mirrored composition before native touchStart", () => {
+    coarsePointer();
+    const mounted = mountController({
+      readHostIsMac: () => false,
+      readNativeTouch: () => true,
+    });
+    const { controller, imeInput, overlay, sent } = mounted;
+    controller.notePresentedFrame(presentedAt(7));
+    controller.noteTextFieldReady(true);
+    imeInput.focus();
+    armViaGesture(mounted, 1);
+    controller.noteTextField(
+      field({ text: "", selectionStart: 0, selectionEnd: 0 }),
+    );
+    fireEvent.compositionStart(imeInput);
+    imeInput.value = "word";
+    imeInput.setSelectionRange(4, 4);
+    fireEvent(imeInput, insert("word", "insertCompositionText"));
+
+    fireEvent.pointerDown(overlay, {
+      pointerId: 31,
+      pointerType: "touch",
+      isPrimary: true,
+      button: 0,
+      buttons: 1,
+      clientX: 200,
+      clientY: 300,
+    });
+
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "textEdit" ||
+          (frame.kind === "pointer" && frame.type === "touchStart"),
+      ),
+    ).toMatchObject([
+      { kind: "textEdit", text: "word", composing: true },
+      { kind: "textEdit", text: "word", composing: false },
+      { kind: "pointer", type: "touchStart" },
+    ]);
+  });
+
+  it("retains a physical key prediction through a stale snapshot and reconciles its read acknowledgement", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteTextField(
+      field({
+        text: "ab",
+        selectionStart: 1,
+        selectionEnd: 1,
+        sampleSeq: 1,
+      }),
+    );
+
+    fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
+    const beforeInput = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertText",
+      data: "x",
+    });
+    fireEvent(imeInput, beforeInput);
+    controller.handleBeforeInput(beforeInput);
+    imeInput.value = "axb";
+    imeInput.setSelectionRange(2, 2);
+    fireEvent(imeInput, insert("x", "insertText"));
+    fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
+
+    expect(sent.filter((frame) => frame.kind === "textRead")).toMatchObject([
+      {
+        kind: "textRead",
+        editSeq: 1,
+        documentToken: "document-1",
+        targetToken: "field-1",
+      },
+    ]);
+    expect(
+      sent
+        .filter(
+          (frame) =>
+            frame.kind === "keyboard" ||
+            frame.kind === "textRead" ||
+            frame.kind === "textEdit" ||
+            frame.kind === "insertText",
+        )
+        .map((frame) => frame.kind),
+    ).toEqual(["keyboard", "keyboard", "textRead", "keyboard"]);
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "keyboard" &&
+          frame.type === "char" &&
+          frame.key === "x",
+      ),
+    ).toHaveLength(1);
+
+    controller.noteTextField(
+      field({
+        text: "ab",
+        selectionStart: 1,
+        selectionEnd: 1,
+        sampleSeq: 2,
+        appliedSeq: 0,
+      }),
+    );
+    expect(imeInput.value).toBe("axb");
+    expect(imeInput.selectionStart).toBe(2);
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "keyboard" &&
+          frame.type === "keyUp" &&
+          frame.key === "x",
+      ),
+    ).toHaveLength(1);
+
+    controller.noteTextField(
+      field({
+        text: "aéb",
+        selectionStart: 2,
+        selectionEnd: 2,
+        sampleSeq: 3,
+        appliedSeq: 1,
+      }),
+    );
+    expect(imeInput.value).toBe("aéb");
+    expect(imeInput.selectionStart).toBe(2);
+    expect(sent.filter((frame) => frame.kind === "textRead")).toHaveLength(1);
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toEqual([]);
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "keyboard" &&
+          frame.type === "keyUp" &&
+          frame.key === "x",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("keeps an unsent held raw key and read when the reconnect snapshot matches its prediction", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteStreamHeld();
+    fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
+    const beforeInput = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertText",
+      data: "x",
+    });
+    fireEvent(imeInput, beforeInput);
+    controller.handleBeforeInput(beforeInput);
+    imeInput.value = "x";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("x", "insertText"));
+    fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
+    expect(
+      sent.filter(
+        (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
+      ),
+    ).toEqual([]);
+
+    controller.noteStreamLost(true);
+    controller.noteStreamOpened(true);
+    controller.noteArmed(2);
+    controller.noteTextFieldReady(true);
+    controller.noteTextField(
+      field({
+        text: "x",
+        selectionStart: 1,
+        selectionEnd: 1,
+        sampleSeq: 2,
+        appliedSeq: 0,
+      }),
+    );
+    controller.noteStreamResumed();
+
+    expect(
+      sent.filter(
+        (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
+      ),
+    ).toMatchObject([
+      { kind: "keyboard", type: "rawKeyDown", key: "x", armEpoch: 2 },
+      { kind: "keyboard", type: "char", key: "x", armEpoch: 2 },
+      { kind: "textRead", editSeq: 1, armEpoch: 2 },
+      { kind: "keyboard", type: "keyUp", key: "x", armEpoch: 2 },
+    ]);
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "keyboard" &&
+          (frame.type === "rawKeyDown" || frame.type === "char"),
+      ),
+    ).toHaveLength(2);
+    expect(sent.filter((frame) => frame.kind === "textRead")).toHaveLength(1);
+
+    controller.noteTextField(
+      field({
+        text: "x",
+        selectionStart: 1,
+        selectionEnd: 1,
+        sampleSeq: 3,
+        appliedSeq: 1,
+      }),
+    );
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "keyboard" &&
+          frame.type === "keyUp" &&
+          frame.key === "x",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("uses the fresh reconnect snapshot without resending an already sent physical key", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
+    const beforeInput = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertText",
+      data: "x",
+    });
+    fireEvent(imeInput, beforeInput);
+    controller.handleBeforeInput(beforeInput);
+    imeInput.value = "x";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("x", "insertText"));
+    fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
+
+    const sentPhysical = sent.filter(
+      (frame) =>
+        frame.kind === "keyboard" &&
+        (frame.type === "rawKeyDown" || frame.type === "char"),
+    );
+    expect(sentPhysical).toHaveLength(2);
+    expect(sent.filter((frame) => frame.kind === "textRead")).toHaveLength(1);
+
+    controller.noteStreamLost(true);
+    controller.noteStreamOpened(true);
+    controller.noteArmed(2);
+    controller.noteTextFieldReady(true);
+    controller.noteTextField(
+      field({
+        text: "x",
+        selectionStart: 1,
+        selectionEnd: 1,
+        sampleSeq: 2,
+        appliedSeq: 0,
+      }),
+    );
+    controller.noteStreamResumed();
+
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "keyboard" &&
+          (frame.type === "rawKeyDown" || frame.type === "char"),
+      ),
+    ).toHaveLength(2);
+    expect(sent.filter((frame) => frame.kind === "textRead")).toHaveLength(1);
+    expect(imeInput.value).toBe("x");
+    expect(imeInput.selectionStart).toBe(1);
+  });
+
+  it("waits for an earlier edit acknowledgement before sending the physical key and read", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    imeInput.value = "A";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("A", undefined));
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
+      { kind: "textEdit", editSeq: 1, text: "A" },
+    ]);
+
+    fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
+    const beforeInput = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertText",
+      data: "x",
+    });
+    fireEvent(imeInput, beforeInput);
+    controller.handleBeforeInput(beforeInput);
+    imeInput.value = "Ax";
+    imeInput.setSelectionRange(2, 2);
+    fireEvent(imeInput, insert("x", "insertText"));
+    fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
+
+    expect(
+      sent.filter(
+        (frame) => frame.kind === "keyboard" || frame.kind === "textRead",
+      ),
+    ).toEqual([]);
+
+    controller.noteTextField(
+      field({
+        text: "A",
+        selectionStart: 1,
+        selectionEnd: 1,
+        appliedSeq: 1,
+        sampleSeq: 1,
+      }),
+    );
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "textEdit" ||
+          frame.kind === "keyboard" ||
+          frame.kind === "textRead",
+      ),
+    ).toMatchObject([
+      { kind: "textEdit", editSeq: 1, text: "A" },
+      { kind: "keyboard", type: "rawKeyDown", key: "x" },
+      { kind: "keyboard", type: "char", key: "x" },
+      { kind: "textRead", editSeq: 2 },
+      { kind: "keyboard", type: "keyUp", key: "x" },
+    ]);
+    controller.noteTextField(
+      field({
+        text: "Ax",
+        selectionStart: 2,
+        selectionEnd: 2,
+        appliedSeq: 2,
+        sampleSeq: 2,
+      }),
+    );
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "keyboard" &&
+          frame.type === "keyUp" &&
+          frame.key === "x",
+      ),
+    ).toHaveLength(1);
+    expect(imeInput.value).toBe("Ax");
+    expect(imeInput.selectionStart).toBe(2);
+  });
+
+  it("holds later mirrored edits and keys behind a physical textRead until its snapshot arrives", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteTextField(
+      field({ text: "", selectionStart: 0, selectionEnd: 0, sampleSeq: 1 }),
+    );
+    fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
+    const beforeInput = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertText",
+      data: "x",
+    });
+    fireEvent(imeInput, beforeInput);
+    controller.handleBeforeInput(beforeInput);
+    imeInput.value = "x";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("x", "insertText"));
+    fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
+
+    imeInput.value = "xy";
+    imeInput.setSelectionRange(2, 2);
+    fireEvent(imeInput, insert("y", "insertText"));
+    fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    expect(sent.filter((frame) => frame.kind === "textRead")).toMatchObject([
+      { kind: "textRead", editSeq: 1 },
+    ]);
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "textEdit" ||
+          (frame.kind === "keyboard" && frame.code === "ArrowLeft"),
+      ),
+    ).toEqual([]);
+
+    controller.noteTextField(
+      field({
+        text: "x",
+        selectionStart: 1,
+        selectionEnd: 1,
+        appliedSeq: 1,
+        sampleSeq: 2,
+      }),
+    );
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "textRead" ||
+          frame.kind === "textEdit" ||
+          (frame.kind === "keyboard" && frame.code === "ArrowLeft"),
+      ),
+    ).toMatchObject([
+      { kind: "textRead", editSeq: 1 },
+      { kind: "textEdit", editSeq: 2, text: "y" },
+      { kind: "keyboard", type: "rawKeyDown", code: "ArrowLeft" },
+      { kind: "keyboard", type: "keyUp", code: "ArrowLeft" },
+    ]);
+  });
+
+  it.each([
+    ["prevented", "ab", 1],
+    ["transformed", "aéb", 2],
+  ] as const)(
+    "applies a %s physical character from its textRead acknowledgement",
+    (_case, acknowledgedText, acknowledgedCaret) => {
+      const { controller, imeInput, sent } = readyMirroredField();
+      controller.noteTextField(
+        field({ text: "ab", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
+      );
+
+      fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
+      const beforeInput = new InputEvent("beforeinput", {
+        bubbles: true,
+        cancelable: true,
+        inputType: "insertText",
+        data: "x",
+      });
+      fireEvent(imeInput, beforeInput);
+      controller.handleBeforeInput(beforeInput);
+      imeInput.value = "axb";
+      imeInput.setSelectionRange(2, 2);
+      fireEvent(imeInput, insert("x", "insertText"));
+      fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
+
+      controller.noteTextField(
+        field({
+          text: acknowledgedText,
+          selectionStart: acknowledgedCaret,
+          selectionEnd: acknowledgedCaret,
+          appliedSeq: 1,
+          sampleSeq: 2,
+        }),
+      );
+
+      expect(imeInput.value).toBe(acknowledgedText);
+      expect(imeInput.selectionStart).toBe(acknowledgedCaret);
+      expect(sent.filter((frame) => frame.kind === "textRead")).toHaveLength(1);
+      expect(sent.filter((frame) => frame.kind === "textEdit")).toEqual([]);
+      expect(
+        sent.filter(
+          (frame) =>
+            frame.kind === "keyboard" &&
+            frame.type === "char" &&
+            frame.key === "x",
+        ),
+      ).toHaveLength(1);
+    },
+  );
+
+  it("holds ordered edits, selections, and keys until the stream resumes", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteStreamHeld();
+    imeInput.value = "a";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("a", undefined));
+    imeInput.setSelectionRange(0, 0);
+    fireEvent.select(imeInput);
+    act(() => runNextAnimationFrame());
+    fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+
+    expect(
+      sent.filter((frame) =>
+        ["textEdit", "textSelect", "keyboard"].includes(frame.kind),
+      ),
+    ).toEqual([]);
+    controller.noteStreamResumed();
+    expect(
+      sent
+        .filter((frame) =>
+          ["textEdit", "textSelect", "keyboard"].includes(frame.kind),
+        )
+        .map((frame) => frame.kind),
+    ).toEqual(["textEdit", "textSelect", "keyboard"]);
+  });
+
+  it("waits for both independent Held causes, then delivers queued field actions once in order", () => {
+    const mounted = readyMirroredField();
+    const { controller, imeInput, sent, setInputHeld } = mounted;
+    controller.noteStreamHeld();
+    setInputHeld(true);
+
+    imeInput.value = "a";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("a", undefined));
+    imeInput.setSelectionRange(0, 0);
+    fireEvent.select(imeInput);
+    act(() => runNextAnimationFrame());
+    fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+    fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
+
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "textEdit" ||
+          frame.kind === "textSelect" ||
+          frame.kind === "keyboard",
+      ),
+    ).toEqual([]);
+
+    controller.noteStreamResumed();
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "textEdit" ||
+          frame.kind === "textSelect" ||
+          frame.kind === "keyboard",
+      ),
+    ).toEqual([]);
+
+    setInputHeld(false);
+    controller.noteStreamResumed();
+    expect(
+      sent
+        .filter(
+          (frame) =>
+            frame.kind === "textEdit" ||
+            frame.kind === "textSelect" ||
+            frame.kind === "keyboard",
+        )
+        .map((frame) => frame.kind),
+    ).toEqual(["textEdit", "textSelect", "keyboard", "keyboard"]);
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "textEdit" ||
+          frame.kind === "textSelect" ||
+          frame.kind === "keyboard",
+      ),
+    ).toMatchObject([
+      { kind: "textEdit", editSeq: 1, text: "a" },
+      { kind: "textSelect", editSeq: 2, selectionStart: 0, selectionEnd: 0 },
+      { kind: "keyboard", type: "rawKeyDown", code: "ArrowLeft" },
+      { kind: "keyboard", type: "keyUp", code: "ArrowLeft" },
+    ]);
+  });
+
+  it.each([3_000, 8_000])(
+    "keeps composition and keyboard focus through a %s ms held interruption",
+    (interruptionMs) => {
+      vi.useFakeTimers();
+      const mounted = readyMirroredField();
+      const { controller, imeInput, sent } = mounted;
+      controller.noteStreamHeld();
+      fireEvent.compositionStart(imeInput);
+      imeInput.value = "漢";
+      imeInput.setSelectionRange(1, 1);
+      fireEvent(imeInput, insert("漢", "insertCompositionText"));
+      fireEvent.keyDown(imeInput, { key: "ArrowRight", code: "ArrowRight" });
+      fireEvent.keyUp(imeInput, { key: "ArrowRight", code: "ArrowRight" });
+
+      act(() => {
+        void vi.advanceTimersByTime(interruptionMs);
+      });
+      expect(document.activeElement).toBe(imeInput);
+      expect(imeInput.value).toBe("漢");
+      expect(
+        sent.filter(
+          (frame) =>
+            frame.kind === "textEdit" ||
+            frame.kind === "textSelect" ||
+            frame.kind === "keyboard",
+        ),
+      ).toEqual([]);
+
+      fireEvent.compositionEnd(imeInput, { data: "漢" });
+      controller.noteStreamResumed();
+      expect(document.activeElement).toBe(imeInput);
+      expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
+        { kind: "textEdit", text: "漢", composing: true },
+        { kind: "textEdit", text: "漢", composing: false },
+      ]);
+    },
+  );
+
+  it.each([
+    ["textFieldReady false", true],
+    ["an older minor with no readiness frame", false],
+  ] as const)(
+    "uses the sentinel and legacy keys path for %s",
+    (_case, sendsReadiness) => {
+      coarsePointer();
+      const mounted = mountController(undefined);
+      const { controller, imeInput, sent } = mounted;
+      if (sendsReadiness) controller.noteTextFieldReady(false);
+      controller.noteTextFocusReady(false);
+      armViaGesture(mounted, 3);
+      controller.noteTextFocus({
+        kind: "textFocus",
+        hasBinaryPayload: false,
+        armEpoch: 3,
+        documentRevision: 1,
+        settledTapId: null,
+        editable: true,
+      });
+
+      expect(imeInput.value).toBe("\u200b");
+      expect(imeInput.getAttribute("autocapitalize")).toBe("none");
+      expect(imeInput.getAttribute("autocorrect")).toBe("off");
+      expect(imeInput.getAttribute("spellcheck")).toBe("false");
+      fireEvent.keyDown(imeInput, { key: "Backspace", code: "Backspace" });
+      imeInput.value = "";
+      fireEvent(
+        imeInput,
+        new InputEvent("input", {
+          bubbles: true,
+          inputType: "deleteContentBackward",
+        }),
+      );
+      expect(sent.some((frame) => frame.kind === "textEdit")).toBe(false);
+      expect(imeInput.value).toBe("\u200b");
+    },
+  );
+
+  it("keeps a keys-mode composition local across a reconnect and commits it once", () => {
+    const mounted = readyMirroredField();
+    const { controller, imeInput, sent } = mounted;
+    controller.noteTextField(
+      field({
+        mode: "keys",
+        inputType: "password",
+        multiline: false,
+        text: "",
+      }),
+    );
+    fireEvent.compositionStart(imeInput);
+    imeInput.value = "秘密";
+    fireEvent(imeInput, insert("秘密", "insertCompositionText"));
+
+    controller.noteStreamLost(true);
+    const arm = controller.noteStreamOpened(true);
+    expect(arm).not.toHaveProperty("resumeField");
+    controller.noteArmed(2);
+    expect(sent.filter((frame) => frame.kind === "insertText")).toEqual([]);
+    fireEvent.compositionEnd(imeInput, { data: "秘密" });
+
+    expect(sent.filter((frame) => frame.kind === "insertText")).toEqual([
+      expect.objectContaining({
+        kind: "insertText",
+        armEpoch: 2,
+        text: "秘密",
+      }),
+    ]);
+    expect(sent.some((frame) => frame.kind === "textEdit")).toBe(false);
+  });
+
+  it("flushes a keys-mode edit on rearm without waiting for a field snapshot", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteTextField(
+      field({
+        mode: "keys",
+        inputType: "password",
+        multiline: false,
+        text: "",
+      }),
+    );
+    controller.noteStreamLost(true);
+    imeInput.value = "x";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("x", undefined));
+    expect(sent.filter((frame) => frame.kind === "insertText")).toEqual([]);
+
+    const arm = controller.noteStreamOpened(true);
+    expect(arm).not.toHaveProperty("resumeField");
+    controller.noteArmed(2);
+
+    expect(sent.filter((frame) => frame.kind === "insertText")).toMatchObject([
+      { kind: "insertText", armEpoch: 2, text: "x" },
+    ]);
+    expect(sent.filter((frame) => frame.kind === "insertText")).toHaveLength(1);
+    expect(sent.some((frame) => frame.kind === "textEdit")).toBe(false);
+  });
+
+  it("preserves field attributes, handles one paste, and leaves fine-pointer typing on raw keys", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteTextField(
+      field({
+        inputMode: "url",
+        enterKeyHint: "go",
+        autocapitalize: "words",
+        autocorrect: false,
+        spellcheck: false,
+      }),
+    );
+    expect(imeInput.getAttribute("inputmode")).toBe("url");
+    expect(imeInput.getAttribute("enterkeyhint")).toBe("go");
+    expect(imeInput.getAttribute("autocapitalize")).toBe("words");
+    expect(imeInput.getAttribute("autocorrect")).toBe("off");
+    expect(imeInput.getAttribute("spellcheck")).toBe("false");
+
+    const paste = controller.preparePaste();
+    if (paste === null)
+      throw new Error("expected a paste for the focused field");
+    paste("pasted");
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toHaveLength(1);
+    expect(sent.find((frame) => frame.kind === "textEdit")).toMatchObject({
+      text: "pasted",
+      editSeq: 1,
+    });
+
+    cleanup();
+    vi.restoreAllMocks();
+    const fine = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+      ...fine(query),
+      matches: false,
+    }));
+    const raw = mountController(undefined);
+    raw.controller.noteTextFieldReady(true);
+    armViaGesture(raw, 4);
+    raw.controller.noteTextField(field({}));
+    fireEvent.keyDown(raw.imeInput, { key: "x", code: "KeyX" });
+    fireEvent(raw.imeInput, insert("x", undefined));
+    expect(raw.sent.some((frame) => frame.kind === "textEdit")).toBe(false);
+    expect(
+      raw.sent.some(
+        (frame) => frame.kind === "keyboard" && frame.type === "char",
+      ),
+    ).toBe(true);
+  });
+
+  it("holds Go behind a pending textRead and delivers edit before navigation after acknowledgement", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteTextField(
+      field({
+        text: "a",
+        selectionStart: 1,
+        selectionEnd: 1,
+        sampleSeq: 1,
+      }),
+    );
+    fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
+    const beforeInput = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertText",
+      data: "x",
+    });
+    fireEvent(imeInput, beforeInput);
+    controller.handleBeforeInput(beforeInput);
+    imeInput.value = "ax";
+    imeInput.setSelectionRange(2, 2);
+    fireEvent(imeInput, insert("x", "insertText"));
+    fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
+    imeInput.value = "axy";
+    imeInput.setSelectionRange(3, 3);
+    fireEvent(imeInput, insert("y", "insertText"));
+
+    const addressBar = document.createElement("input");
+    document.body.append(addressBar);
+    addressBar.focus();
+    expect(document.activeElement).toBe(addressBar);
+    controller.requestNav({
+      kind: "navigate",
+      url: "https://example.test/next",
+    });
+    const orderedKinds = (): string[] =>
+      sent
+        .filter(
+          (frame) =>
+            frame.kind === "textRead" ||
+            frame.kind === "textEdit" ||
+            frame.kind === "navigate",
+        )
+        .map((frame) => frame.kind);
+    expect(orderedKinds()).toEqual(["textRead"]);
+
+    controller.noteTextField(
+      field({
+        text: "ax",
+        selectionStart: 2,
+        selectionEnd: 2,
+        appliedSeq: 1,
+        sampleSeq: 2,
+      }),
+    );
+
+    expect(
+      sent.filter(
+        (frame) =>
+          frame.kind === "textRead" ||
+          frame.kind === "textEdit" ||
+          frame.kind === "navigate",
+      ),
+    ).toMatchObject([
+      { kind: "textRead", editSeq: 1 },
+      { kind: "textEdit", editSeq: 2, text: "y" },
+      { kind: "navigate", url: "https://example.test/next" },
+    ]);
+    expect(orderedKinds()).toEqual(["textRead", "textEdit", "navigate"]);
+    expect(sent.filter((frame) => frame.kind === "navigate")).toHaveLength(1);
+    addressBar.remove();
+  });
+
+  it("preserves queued Go but drops the mirrored tail after focus moves to the address bar", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteTextField(
+      field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
+    );
+    fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
+    const beforeInput = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertText",
+      data: "x",
+    });
+    fireEvent(imeInput, beforeInput);
+    controller.handleBeforeInput(beforeInput);
+    imeInput.value = "ax";
+    imeInput.setSelectionRange(2, 2);
+    fireEvent(imeInput, insert("x", "insertText"));
+    fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
+    imeInput.value = "axy";
+    imeInput.setSelectionRange(3, 3);
+    fireEvent(imeInput, insert("y", "insertText"));
+    const addressBar = document.createElement("input");
+    document.body.append(addressBar);
+    addressBar.focus();
+    controller.requestNav({
+      kind: "navigate",
+      url: "https://example.test/reconnected",
+    });
+    const start = sent.length;
+
+    controller.noteStreamLost(true);
+    controller.noteStreamOpened(true);
+    controller.noteArmed(2);
+    controller.noteTextFieldReady(true);
+    controller.noteTextField(
+      field({
+        text: "ax",
+        selectionStart: 2,
+        selectionEnd: 2,
+        appliedSeq: 1,
+        sampleSeq: 2,
+      }),
+    );
+    controller.noteStreamResumed();
+
+    const replayed = sent
+      .slice(start)
+      .filter(
+        (frame) =>
+          frame.kind === "textEdit" ||
+          frame.kind === "navigate" ||
+          (frame.kind === "keyboard" && frame.type === "rawKeyDown"),
+      );
+    expect(replayed).toMatchObject([
+      {
+        kind: "navigate",
+        armEpoch: 2,
+        url: "https://example.test/reconnected",
+      },
+    ]);
+    expect(replayed.filter((frame) => frame.kind === "keyboard")).toEqual([]);
+    expect(document.activeElement).toBe(addressBar);
+    expect(sent.filter((frame) => frame.kind === "navigate")).toHaveLength(1);
+    addressBar.remove();
+  });
+
+  it("drops obsolete field edits but sends queued Go once after field identity changes", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteTextField(
+      field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
+    );
+    fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
+    const beforeInput = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertText",
+      data: "x",
+    });
+    fireEvent(imeInput, beforeInput);
+    controller.handleBeforeInput(beforeInput);
+    imeInput.value = "ax";
+    imeInput.setSelectionRange(2, 2);
+    fireEvent(imeInput, insert("x", "insertText"));
+    fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
+    imeInput.value = "axy";
+    imeInput.setSelectionRange(3, 3);
+    fireEvent(imeInput, insert("y", "insertText"));
+    controller.requestNav({
+      kind: "navigate",
+      url: "https://example.test/new-document",
+    });
+
+    controller.noteTextField(
+      field({
+        documentToken: "document-2",
+        targetToken: "field-2",
+        mode: "keys",
+        inputType: "text",
+        multiline: false,
+        text: "new",
+        sampleSeq: 2,
+      }),
+    );
+
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toEqual([]);
+    expect(sent.filter((frame) => frame.kind === "navigate")).toMatchObject([
+      {
+        kind: "navigate",
+        url: "https://example.test/new-document",
+      },
+    ]);
+    expect(sent.filter((frame) => frame.kind === "navigate")).toHaveLength(1);
+  });
+
+  it("drops queued Go when watch-only ownership is lost", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteTextField(
+      field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
+    );
+    fireEvent.keyDown(imeInput, { key: "x", code: "KeyX" });
+    const beforeInput = new InputEvent("beforeinput", {
+      bubbles: true,
+      cancelable: true,
+      inputType: "insertText",
+      data: "x",
+    });
+    fireEvent(imeInput, beforeInput);
+    controller.handleBeforeInput(beforeInput);
+    imeInput.value = "ax";
+    imeInput.setSelectionRange(2, 2);
+    fireEvent(imeInput, insert("x", "insertText"));
+    fireEvent.keyUp(imeInput, { key: "x", code: "KeyX" });
+    controller.requestNav({
+      kind: "navigate",
+      url: "https://example.test/owned",
+    });
+
+    controller.setInputEnabled(false);
+    controller.noteTextField(
+      field({
+        text: "ax",
+        selectionStart: 2,
+        selectionEnd: 2,
+        appliedSeq: 1,
+        sampleSeq: 2,
+      }),
+    );
+
+    expect(sent.filter((frame) => frame.kind === "navigate")).toEqual([]);
+  });
+
+  it("preserves an unsent edit for the same target against a changed reconnect snapshot", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteTextField(
+      field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
+    );
+    controller.noteStreamHeld();
+    imeInput.value = "ab";
+    imeInput.setSelectionRange(2, 2);
+    fireEvent(imeInput, insert("b", undefined));
+    const beforeReconnect = sent.length;
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toEqual([]);
+
+    controller.noteStreamLost(true);
+    controller.noteStreamOpened(true);
+    controller.noteArmed(2);
+    controller.noteTextFieldReady(true);
+    controller.noteTextField(
+      field({
+        text: "A",
+        selectionStart: 1,
+        selectionEnd: 1,
+        sampleSeq: 2,
+      }),
+    );
+    controller.noteStreamResumed();
+
+    expect(
+      sent.slice(beforeReconnect).filter((frame) => frame.kind === "textEdit"),
+    ).toMatchObject([{ kind: "textEdit", armEpoch: 2, editSeq: 1, text: "b" }]);
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toHaveLength(1);
+  });
+
+  it("drops an unsent edit when the reconnect snapshot names another target", () => {
+    const { controller, imeInput, sent } = readyMirroredField();
+    controller.noteTextField(
+      field({ text: "a", selectionStart: 1, selectionEnd: 1, sampleSeq: 1 }),
+    );
+    controller.noteStreamHeld();
+    imeInput.value = "ab";
+    imeInput.setSelectionRange(2, 2);
+    fireEvent(imeInput, insert("b", undefined));
+    const beforeReconnect = sent.length;
+
+    controller.noteStreamLost(true);
+    controller.noteStreamOpened(true);
+    controller.noteArmed(2);
+    controller.noteTextFieldReady(true);
+    controller.noteTextField(
+      field({
+        targetToken: "field-2",
+        text: "A",
+        selectionStart: 1,
+        selectionEnd: 1,
+        sampleSeq: 2,
+      }),
+    );
+    controller.noteStreamResumed();
+
+    expect(
+      sent.slice(beforeReconnect).filter((frame) => frame.kind === "textEdit"),
+    ).toEqual([]);
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toEqual([]);
+  });
+
+  it.each(["target", "document", "arm"] as const)(
+    "drops clipboard text when the %s changes while it is being read",
+    (change) => {
+      const { controller, imeInput, sent } = readyMirroredField();
+      const paste = controller.preparePaste();
+      if (paste === null)
+        throw new Error("expected a paste for the focused field");
+
+      if (change === "target") {
+        controller.noteTextField(field({ targetToken: "field-2" }));
+      } else if (change === "document") {
+        controller.noteTextField(field({ documentToken: "document-2" }));
+      } else {
+        controller.noteArmed(2);
+      }
+      paste("stale clipboard text");
+
+      expect(sent.filter((frame) => frame.kind === "textEdit")).toEqual([]);
+      expect(imeInput.value).toBe("");
+    },
+  );
+});

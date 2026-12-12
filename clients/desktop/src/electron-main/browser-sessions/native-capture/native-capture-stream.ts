@@ -1,5 +1,6 @@
 import {
   NATIVE_CAPTURE_OPEN_METHOD,
+  NATIVE_CAPTURE_FIELD_MIRROR_MINOR,
   nativeCaptureServerFrameSchema,
 } from "@traycer/protocol/host/browser/native-capture";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -71,6 +72,19 @@ export function openNativeCaptureStream(
       handlers.onAck(frame.sequence);
       return;
     }
+    if (frame.kind === "setTextFieldObservation") {
+      const version = session.getNegotiatedSchemaVersion();
+      if (
+        version?.major === 1 &&
+        version.minor >= NATIVE_CAPTURE_FIELD_MIRROR_MINOR
+      )
+        handlers.onTextFieldObservation?.(
+          frame.enabled,
+          frame.observationGeneration,
+        );
+      return;
+    }
+    if (frame.kind !== "configure") return;
     handlers.onConfigure({
       quality: frame.quality,
       maxFramesPerSecond: frame.maxFramesPerSecond,
@@ -86,6 +100,11 @@ export function openNativeCaptureStream(
       const version = session.getNegotiatedSchemaVersion();
       if (version?.major === 1 && version.minor >= 1)
         handlers.onTextFocusEnabled?.();
+      if (
+        version?.major === 1 &&
+        version.minor >= NATIVE_CAPTURE_FIELD_MIRROR_MINOR
+      )
+        handlers.onTextFieldEnabled?.();
       handlers.onOpened();
       return;
     }
@@ -125,6 +144,43 @@ export function openNativeCaptureStream(
           hasBinaryPayload: false,
           captureGeneration: start.captureGeneration,
           observation,
+        },
+        null,
+      );
+    },
+    sendTextFieldReady: (supported) => {
+      const version = session.getNegotiatedSchemaVersion();
+      if (
+        ended ||
+        version?.major !== 1 ||
+        version.minor < NATIVE_CAPTURE_FIELD_MIRROR_MINOR
+      )
+        return;
+      session.sendClientFrame(
+        {
+          kind: "textFieldReady",
+          hasBinaryPayload: false,
+          captureGeneration: start.captureGeneration,
+          supported,
+        },
+        null,
+      );
+    },
+    sendTextField: (sample, observationGeneration) => {
+      const version = session.getNegotiatedSchemaVersion();
+      if (
+        ended ||
+        version?.major !== 1 ||
+        version.minor < NATIVE_CAPTURE_FIELD_MIRROR_MINOR
+      )
+        return;
+      session.sendClientFrame(
+        {
+          kind: "textField",
+          hasBinaryPayload: false,
+          captureGeneration: start.captureGeneration,
+          observationGeneration,
+          ...sample,
         },
         null,
       );

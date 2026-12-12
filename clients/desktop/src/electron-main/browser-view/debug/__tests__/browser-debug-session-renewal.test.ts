@@ -2,6 +2,43 @@ import { describe, expect, it } from "vitest";
 import { createHarness } from "./browser-debug-session-test-support";
 
 describe("BrowserDebugSession attachment renewal", () => {
+  it.each(["full", "bare"] as const)(
+    "applies touch emulation with a %s lease, replays it after renewal, and clears it on release",
+    async (kind) => {
+      const { session, webContents } = createHarness();
+      const lease = kind === "full" ? session.acquire() : session.acquireBare();
+      await lease.ready();
+
+      await session.setTouchEmulation(true);
+      expect(webContents.debugger.commands).toContainEqual(
+        expect.objectContaining({
+          method: "Emulation.setTouchEmulationEnabled",
+          params: { enabled: true },
+        }),
+      );
+
+      const beforeRenewal = webContents.debugger.commands.length;
+      session.renewAttachment();
+      await lease.ready();
+      expect(
+        webContents.debugger.commands
+          .slice(beforeRenewal)
+          .filter(
+            (command) =>
+              command.method === "Emulation.setTouchEmulationEnabled",
+          ),
+      ).toContainEqual(expect.objectContaining({ params: { enabled: true } }));
+
+      lease.release();
+      expect(webContents.debugger.commands).toContainEqual(
+        expect.objectContaining({
+          method: "Emulation.setTouchEmulationEnabled",
+          params: { enabled: false },
+        }),
+      );
+    },
+  );
+
   it("reattaches and holds a full lease ready until domains are enabled", async () => {
     const { session, webContents } = createHarness();
     const lease = session.acquire();

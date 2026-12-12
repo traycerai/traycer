@@ -9,6 +9,8 @@ import type {
   BrowserCdpResult,
   BrowserCdpTarget,
 } from "@traycer/protocol/host/browser/contracts";
+import type { BrowserCdpTextEditOperation } from "@traycer/protocol/host/browser/cdp-contracts";
+import type { BrowserFieldReaderSample } from "@traycer/protocol/host/browser/field-reader";
 import type { BrowserViewAgentFocusSignal } from "@traycer-clients/shared/platform/browser-view";
 import type { BrowserDebugLease } from "../../debug/browser-debug-session";
 import { BrowserDebugSession } from "../../debug/browser-debug-session";
@@ -60,6 +62,14 @@ const POINTER_BUTTONLESS_PRESS = {
   ...POINTER_PRESS,
   button: "none",
   buttons: 0,
+} as const satisfies BrowserCdpInputCommand;
+const TOUCH_START = {
+  kind: "cdpDispatchTouchEvent",
+  type: "touchStart",
+  touchPoints: [{ x: 4, y: 5, id: 1 }],
+  modifiers: null,
+  timestamp: null,
+  frameDocument: null,
 } as const satisfies BrowserCdpInputCommand;
 const KEY = {
   kind: "cdpDispatchKeyEvent",
@@ -1257,6 +1267,89 @@ describe("BrowserViewAgentFocus", () => {
     });
     expect(h.agentPress()).toBeNull();
   });
+
+  it("treats touchStart as a document-gated press", async () => {
+    const h = new FocusHarness();
+    await expect(
+      h.dispatchChecked(TOUCH_START, () => "the page changed"),
+    ).resolves.toEqual({
+      kind: "cdpDispatchTouchEvent",
+      ok: false,
+      error: { kind: "cdp_error", message: "the page changed", code: null },
+    });
+    expect(h.matching("agent", "Input.dispatchTouchEvent")).toEqual([]);
+  });
+
+  it.each(["applied", "failed"] as const)(
+    "keeps guest focus until a field edit %s and hands it back after it settles",
+    async (outcome) => {
+      const h = new FocusHarness();
+      h.focusTile("owner");
+      const operation: BrowserCdpTextEditOperation = {
+        kind: "edit",
+        documentToken: "document-1",
+        targetToken: "target-1",
+        deleteBefore: 0,
+        deleteAfter: 0,
+        replaceComposing: false,
+        text: "private field text",
+        composing: false,
+      };
+      let resolveEdit!: (result: {
+        outcome: "applied" | "target-changed";
+        sample: BrowserFieldReaderSample | null;
+      }) => void;
+      let rejectEdit!: (error: Error) => void;
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      const edit = new Promise<{
+        outcome: "applied" | "target-changed";
+        sample: BrowserFieldReaderSample | null;
+      }>((resolve, reject) => {
+        resolveEdit = resolve;
+        rejectEdit = reject;
+      });
+      h.session.setFieldEditHandler(() => {
+        markStarted();
+        return edit;
+      });
+
+      const ownerHandBacksBefore = h.buttonless("owner").length;
+      const pending = h.dispatch({ kind: "cdpApplyTextEdit", operation });
+      await started;
+      expect(h.buttonless("owner")).toHaveLength(ownerHandBacksBefore);
+
+      if (outcome === "applied") resolveEdit({ outcome, sample: null });
+      else rejectEdit(new Error("private field text"));
+      const result = await pending;
+      if (outcome === "applied") {
+        expect(result).toEqual({
+          kind: "cdpApplyTextEdit",
+          ok: true,
+          outcome,
+          sample: null,
+        });
+      } else {
+        expect(result).toMatchObject({
+          kind: "cdpApplyTextEdit",
+          ok: false,
+          error: {
+            kind: "cdp_error",
+            message: "The field edit could not be applied.",
+          },
+        });
+        expect(JSON.stringify(result)).not.toContain("private field text");
+      }
+      await h.window.debugger.until(
+        () => h.buttonless("owner").length > ownerHandBacksBefore,
+      );
+      expect(h.buttonless("owner").length).toBeGreaterThan(
+        ownerHandBacksBefore,
+      );
+    },
+  );
 
   it("hands desktop focus back after a remote pointer press", async () => {
     const h = new FocusHarness();

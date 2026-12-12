@@ -22,6 +22,7 @@ import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
 import { dismissRetainedDraftToasts } from "@/lib/toast/retained-draft-toasts";
 import { retireOnboardingReminder } from "@/lib/toast/onboarding-reminder-toast";
 import { clearImagePathForIdentityTeardown } from "@/lib/attachments/image-path-identity-teardown";
+import { clearAllBrowserPeekFrames } from "@/lib/browser-view/sessions/peek-frame-cache";
 import {
   useAuthIdentityTransition,
   type AuthIdentityTransition,
@@ -70,6 +71,7 @@ export function EpicSessionLifecycleBridge(
     // Wrapping everything, not just `disposeAllChatSessions`, because an epic
     // session going down here takes its chat sessions with it.
     disposingForIdentityTeardown(() => {
+      clearAllBrowserPeekFrames();
       disposeAllOpenEpicSessions();
       disposeAllChatSessions();
       disposeAllTerminalSessions();

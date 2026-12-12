@@ -801,6 +801,7 @@ describe("browser sessions coordinator registry", () => {
       revision: 1,
       source: null,
       fitOwnerId: null,
+      touch: false,
     } as const;
 
     function openWithState() {
@@ -890,6 +891,20 @@ describe("browser sessions coordinator registry", () => {
       session.emitContinuityStatus("open", null);
       expect(read().connectionGeneration).toBeGreaterThan(generation);
       expect(read().inventoryReady).toBe(false);
+
+      session.emit(
+        {
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          sessions: [sessionInfo({ sessionId: "session-1" })],
+        },
+        null,
+      );
+      expect(read().inventoryReady).toBe(true);
+      expect(read().viewports).toEqual({});
+
+      session.emit(VIEWPORT_FRAME, null);
+      expect(Object.keys(read().viewports)).toEqual(["tab-1"]);
     });
   });
 
@@ -1004,6 +1019,70 @@ describe("browser sessions coordinator registry", () => {
     await expect(attachPromise).rejects.toThrow(
       "tab is bound in another window",
     );
+  });
+
+  it("resolves retryCrashedTab from its matching actionAck", async () => {
+    const harness = createTransportHarness();
+    const { key } = acquire({
+      scope: epicScope("epic-1"),
+      openTransport: harness.openTransport,
+    });
+    const session = soleSession(soleClient(harness.clients));
+    session.negotiatedSchemaVersion = { major: 2, minor: 9 };
+    const state = browserSessionsCoordinatorState(key);
+    if (state?.retryCrashedTab === undefined)
+      throw new Error("expected crash retry action");
+
+    const retryPromise = state.retryCrashedTab(
+      "session-1",
+      "tab-1",
+      "viewer-1",
+    );
+    const requestId = requestIdOf(sentFrameOfKind(session, "retryCrashedTab"));
+    session.emit(
+      {
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        requestId,
+        ok: true,
+        reason: null,
+      },
+      null,
+    );
+
+    await expect(retryPromise).resolves.toBeUndefined();
+  });
+
+  it("rejects retryCrashedTab with the host's actionAck refusal", async () => {
+    const harness = createTransportHarness();
+    const { key } = acquire({
+      scope: epicScope("epic-1"),
+      openTransport: harness.openTransport,
+    });
+    const session = soleSession(soleClient(harness.clients));
+    session.negotiatedSchemaVersion = { major: 2, minor: 9 };
+    const state = browserSessionsCoordinatorState(key);
+    if (state?.retryCrashedTab === undefined)
+      throw new Error("expected crash retry action");
+
+    const retryPromise = state.retryCrashedTab(
+      "session-1",
+      "tab-1",
+      "viewer-1",
+    );
+    const requestId = requestIdOf(sentFrameOfKind(session, "retryCrashedTab"));
+    session.emit(
+      {
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        requestId,
+        ok: false,
+        reason: "the tab is no longer crashed",
+      },
+      null,
+    );
+
+    await expect(retryPromise).rejects.toThrow("the tab is no longer crashed");
   });
 
   it("times out attachTab when no ack arrives, and leaves no pending entry behind", async () => {

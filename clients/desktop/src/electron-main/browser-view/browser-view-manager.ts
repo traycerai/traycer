@@ -565,6 +565,7 @@ export class BrowserViewManager {
             );
           });
       },
+      holdViewportZoom: (entry) => this.viewport.holdZoomForNavigation(entry),
       agentFocus: this.agentFocus,
       emitFocus: (entry) => {
         if (entry.surface === null) return;
@@ -1254,6 +1255,18 @@ export class BrowserViewManager {
     // The tab may have closed during that wait; nothing may be held on it now.
     if (this.findExactNativeEntry(input) !== entry) {
       return electronTabNotFound(input);
+    }
+    if (
+      command.kind === "cdpApplyTextEdit" &&
+      command.operation.kind === "read"
+    ) {
+      return debugSession.dispatchAround(
+        input.target,
+        command,
+        issuedAt,
+        (send) => send(),
+        input.refusal,
+      );
     }
     if (isBrowserCdpInputCommand(command)) {
       const dispatch = (

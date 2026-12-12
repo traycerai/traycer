@@ -5,7 +5,6 @@ import type {
   ScreencastFrameSize,
 } from "@/lib/browser-view/sessions/screencast-input-encoding";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { useCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { cn } from "@/lib/utils";
 import { AgentCursorOverlay } from "./agent-cursor-overlay";
 import { BrowserVideoStatsOverlay } from "./browser-video-stats-overlay";
@@ -45,15 +44,35 @@ export function ScreencastPixels(props: {
     <>
       {painting ? null : props.loader}
       {props.imageSrc === null ? null : (
-        <img
-          ref={imageRef}
-          src={props.imageSrc}
-          alt={props.imageAlt}
-          hidden={props.videoActive}
-          className={cn("h-full w-full object-contain", props.imageClassName)}
-          draggable={false}
-          onLoad={props.onImageLoad ?? undefined}
-        />
+        <div
+          className="pointer-events-none absolute inset-0 overflow-hidden"
+          style={{ containerType: "size" }}
+        >
+          <img
+            ref={imageRef}
+            src={props.imageSrc}
+            alt={props.imageAlt}
+            hidden={props.videoActive}
+            style={
+              props.frameSize === null
+                ? undefined
+                : {
+                    width: `min(100cqw, ${String((100 * props.frameSize.width) / props.frameSize.height)}cqh)`,
+                    height: `min(100cqh, ${String((100 * props.frameSize.height) / props.frameSize.width)}cqw)`,
+                    left: "50%",
+                    top: "50%",
+                    transform: "translate(-50%, -50%)",
+                  }
+            }
+            className={cn(
+              "absolute inset-0 h-full w-full object-left-top",
+              props.frameSize === null ? "object-contain" : "object-cover",
+              props.imageClassName,
+            )}
+            draggable={false}
+            onLoad={props.onImageLoad ?? undefined}
+          />
+        </div>
       )}
       {props.videoMounted ? (
         <div
@@ -98,12 +117,11 @@ export function ScreencastPixels(props: {
  */
 export function ScreencastSurface(props: {
   readonly session: ScreencastSession;
+  readonly videoSnapshot: string | null;
 }) {
   const { session } = props;
   const { image, video } = session;
   const { imageRef, videoRef } = session.refs;
-  const verb = useCoarsePointer() ? "Tap" : "Click";
-  const hint = `${verb} the screencast to control this browser tab.`;
   return (
     <>
       <ScreencastPixels
@@ -111,33 +129,59 @@ export function ScreencastSurface(props: {
         imageAlt="Browser screencast"
         imageRef={imageRef}
         imageClassName={null}
-        onImageLoad={image === null ? null : () => session.notePresented(image)}
+        onImageLoad={
+          image === null
+            ? null
+            : () => {
+                session.notePresented(image);
+              }
+        }
         videoRef={videoRef}
         videoMounted={video.media !== null}
         videoActive={video.active}
         videoTestId="browser-screencast-video"
         onVideoLoadedData={null}
-        loader={
-          <div className="absolute inset-0 flex items-center justify-center px-4 text-center">
-            <div>
-              <div className="flex items-center justify-center gap-2 text-ui-base font-medium">
-                <AgentSpinningDots
-                  className={undefined}
-                  testId="screencast-connecting"
-                  variant={undefined}
-                  tone="muted"
-                />
-                Connecting
-              </div>
-              <div className="mt-1 max-w-[min(90vw,32rem)] text-ui-sm text-muted-foreground">
-                {hint}
-              </div>
-            </div>
-          </div>
-        }
-        cursor={session.agentCursor}
+        loader={null}
+        cursor={session.presentation === "live" ? session.agentCursor : null}
         frameSize={session.frameSize}
       />
+      {session.presentation === "opening" && props.videoSnapshot === null ? (
+        <div className="absolute inset-0 flex items-center justify-center bg-background">
+          <AgentSpinningDots
+            className={undefined}
+            testId="screencast-connecting"
+            variant={undefined}
+            tone="muted"
+          />
+        </div>
+      ) : null}
+      {props.videoSnapshot !== null && !video.active ? (
+        <div
+          className="pointer-events-none absolute inset-0 overflow-hidden"
+          style={{ containerType: "size" }}
+        >
+          <img
+            src={props.videoSnapshot}
+            alt=""
+            style={
+              session.frameSize === null
+                ? undefined
+                : {
+                    width: `min(100cqw, ${String((100 * session.frameSize.width) / session.frameSize.height)}cqh)`,
+                    height: `min(100cqh, ${String((100 * session.frameSize.height) / session.frameSize.width)}cqw)`,
+                    left: "50%",
+                    top: "50%",
+                    transform: "translate(-50%, -50%)",
+                  }
+            }
+            className={cn(
+              "absolute inset-0 h-full w-full object-left-top",
+              session.frameSize === null ? "object-contain" : "object-cover",
+            )}
+            draggable={false}
+          />
+        </div>
+      ) : null}
       {import.meta.env.DEV ? (
         <BrowserVideoStatsOverlay session={session} />
       ) : null}

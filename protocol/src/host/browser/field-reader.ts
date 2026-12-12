@@ -1,0 +1,473 @@
+import { z } from "zod";
+import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
+
+export const BROWSER_FIELD_READER_BINDING = "traycerFieldReaderSample";
+export const BROWSER_FIELD_READER_WORLD = "traycerFieldReader";
+export const BROWSER_FIELD_READER_START =
+  "globalThis.traycerFieldReader?.start()";
+export const BROWSER_FIELD_READER_STOP =
+  "globalThis.traycerFieldReader?.stop()";
+export const BROWSER_FIELD_READER_READ =
+  "globalThis.traycerFieldReader?.read()";
+
+export const browserFieldReaderSampleSchema = lazySchema(() =>
+  z
+    .object({
+      documentToken: z.string().min(1).max(256),
+      sampleSeq: z.number().int().nonnegative(),
+      targetToken: z.string().min(1).max(256).nullable(),
+      mode: z.enum(["mirrored", "keys"]),
+      inputType: z.string(),
+      inputMode: z.string().nullable(),
+      enterKeyHint: z.string().nullable(),
+      autocapitalize: z.string().nullable(),
+      autocorrect: z.boolean().nullable(),
+      spellcheck: z.boolean().nullable(),
+      multiline: z.boolean(),
+      text: z.string().max(2000),
+      windowStart: z.number().int().nonnegative(),
+      selectionStart: z.number().int().nonnegative(),
+      selectionEnd: z.number().int().nonnegative(),
+      composingStart: z.number().int().nonnegative().nullable(),
+      composingEnd: z.number().int().nonnegative().nullable(),
+      rect: z
+        .object({
+          x: z.number(),
+          y: z.number(),
+          width: z.number(),
+          height: z.number(),
+        })
+        .strict()
+        .nullable(),
+    })
+    .strict(),
+);
+
+export type BrowserFieldReaderSample = z.infer<
+  typeof browserFieldReaderSampleSchema
+>;
+
+/** Installed in an isolated world. The carrier starts it only while control is held. */
+export const BROWSER_FIELD_READER_SOURCE = `(() => {
+  if (globalThis.traycerFieldReader) return;
+  const token = () => crypto.getRandomValues(new Uint32Array(4)).join("-");
+  const splitsPair = (text, index) => index > 0 && index < text.length && text.charCodeAt(index - 1) >= 0xd800 && text.charCodeAt(index - 1) <= 0xdbff && text.charCodeAt(index) >= 0xdc00 && text.charCodeAt(index) <= 0xdfff;
+  const documentToken = token();
+  let target = null, targetToken = null, mode = "keys", privateFocus = false, previous = "", running = false, animation = 0, sampleSeq = 0;
+  let composingStart = null, composingEnd = null;
+  const attribute = (element, name) => element.getAttribute(name);
+  const booleanAttribute = (element, name) => {
+    const value = attribute(element, name);
+    return value === null ? null : value.toLowerCase() !== "false" && value.toLowerCase() !== "off";
+  };
+  const classify = (element, descendants) => {
+    const tag = element.localName;
+    const type = tag === "input" ? element.type.toLowerCase() : tag;
+    const autocomplete = (attribute(element, "autocomplete") || "").toLowerCase().split(/\\s+/);
+    if (autocomplete.some((value) => value.startsWith("cc-") || ["one-time-code", "current-password", "new-password"].includes(value))) return "keys";
+    if (element.maxLength === 1 || element.ownerDocument.defaultView.getComputedStyle(element).webkitTextSecurity !== "none") return "keys";
+    if (descendants && element.isContentEditable && [...element.querySelectorAll("*")].some((child) => child.ownerDocument.defaultView.getComputedStyle(child).webkitTextSecurity !== "none")) return "keys";
+    return (tag === "textarea" || element.isContentEditable || (tag === "input" && ["text", "search", "url", "tel"].includes(type))) ? "mirrored" : "keys";
+  };
+  const active = () => {
+    let root = document, element = root.activeElement, x = 0, y = 0, scaleX = 1, scaleY = 1;
+    while (element) {
+      if (element.shadowRoot && element.shadowRoot.activeElement) {
+        if (running) scan(element.shadowRoot);
+        root = element.shadowRoot;
+        element = root.activeElement;
+        continue;
+      }
+      if (element.localName === "iframe" || element.localName === "frame") {
+        try {
+          if (running) connectFrame(element);
+          const child = element.contentDocument;
+          if (!child || !child.activeElement) break;
+          const bounds = element.getBoundingClientRect();
+          const frameScaleX = element.offsetWidth ? bounds.width / element.offsetWidth : 1;
+          const frameScaleY = element.offsetHeight ? bounds.height / element.offsetHeight : 1;
+          x += (bounds.left + element.clientLeft * frameScaleX) * scaleX;
+          y += (bounds.top + element.clientTop * frameScaleY) * scaleY;
+          scaleX *= frameScaleX;
+          scaleY *= frameScaleY;
+          root = child;
+          element = child.activeElement;
+          continue;
+        } catch { break; }
+      }
+      break;
+    }
+    return { element, x, y, scaleX, scaleY };
+  };
+  const editable = (element) => element && !element.disabled && !element.readOnly && ((element.localName === "input" && !["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"].includes(element.type)) || element.localName === "textarea" || element.isContentEditable);
+  const opaque = (element) => {
+    if (!element) return false;
+    const role = (attribute(element, "role") || "").toLowerCase().trim().split(/\\s+/)[0];
+    if (["button", "checkbox", "radio", "switch", "slider", "scrollbar", "progressbar", "menu", "menubar", "menuitem", "menuitemcheckbox", "menuitemradio", "tab", "link", "option", "treeitem", "tree", "listbox", "grid", "gridcell", "row", "columnheader", "rowheader", "separator"].includes(role)) return false;
+    if (element.localName === "iframe" || element.localName === "frame" || element.localName === "canvas" || element.localName.includes("-")) return true;
+    const host = ["article", "aside", "blockquote", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "main", "nav", "p", "section", "span"].includes(element.localName);
+    return host && (!element.hasAttribute("tabindex") || ["textbox", "searchbox", "combobox"].includes(role));
+  };
+  const blockTags = ["address", "article", "aside", "blockquote", "div", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "li", "main", "nav", "ol", "p", "pre", "section", "ul"];
+  const inlineTags = ["a", "b", "code", "em", "i", "mark", "s", "small", "span", "strong", "sub", "sup", "u"];
+  const richTags = new Set([...inlineTags, ...blockTags, "br"]);
+  const mappableContent = (element) => {
+    for (const child of element.querySelectorAll("*")) {
+      if (!richTags.has(child.localName) || child.getAttribute("contenteditable")?.toLowerCase() === "false") return false;
+      const display = child.ownerDocument.defaultView.getComputedStyle(child).display;
+      if (display && !["inline", "contents", "block", "list-item"].includes(display)) return false;
+    }
+    return true;
+  };
+  // One linear representation supplies both snapshots and DOM selection points.
+  const contentMap = (element) => {
+    const segments = [];
+    const textSegments = new WeakMap();
+    const textNodes = [];
+    const ignored = new WeakSet();
+    let text = "", ambiguousWhitespace = false;
+    const point = (node, end) => {
+      if (node.nodeType === 3) return [node, end ? node.data.length : 0];
+      const last = node.lastChild;
+      const placeholder = last?.nodeType === 1 && last.localName === "br" && (last.classList.contains("ProseMirror-trailingBreak") || (node.childNodes.length === 1 && block(node)));
+      return [node, end ? node.childNodes.length - (placeholder ? 1 : 0) : 0];
+    };
+    const block = (node) => {
+      if (!node || node.nodeType !== 1) return false;
+      const display = node.ownerDocument.defaultView.getComputedStyle(node).display;
+      return display === "block" || display === "list-item" || (!display && blockTags.includes(node.localName));
+    };
+    const append = (value, before, after, node) => {
+      if (!value.length) return;
+      const from = text.length;
+      text += value;
+      const segment = { from, to: text.length, before, after, node };
+      segments.push(segment);
+      if (node) { textSegments.set(node, segment); textNodes.push({ node, value }); }
+    };
+    const walk = (parent) => {
+      const children = parent.childNodes;
+      const whitespace = (node) => node?.nodeType === 3 && /^[\\t\\n\\f\\r ]+$/.test(node.data);
+      const whiteSpace = parent.ownerDocument.defaultView.getComputedStyle(parent).whiteSpace;
+      const collapses = !whiteSpace || whiteSpace === "normal" || whiteSpace === "nowrap";
+      const preserves = ["pre", "pre-wrap", "break-spaces"].includes(whiteSpace);
+      const following = new Array(children.length);
+      let next = null;
+      for (let index = children.length - 1; index >= 0; index--) {
+        following[index] = next;
+        const child = children[index];
+        if ((child.nodeType === 1 || child.nodeType === 3) && !whitespace(child)) next = child;
+      }
+      let previous = null;
+      for (let index = 0; index < children.length; index++) {
+        const child = children[index];
+        if (child.nodeType !== 1 && child.nodeType !== 3) continue;
+        if (collapses && whitespace(child) && (block(previous) || block(following[index]))) { ignored.add(child); continue; }
+        if (collapses && child.nodeType === 3 && /[\\t\\n\\f\\r]| {2,}/.test(child.data)) ambiguousWhitespace = true;
+        if (!collapses && !preserves && child.nodeType === 3 && /[\\t\\n\\f\\r ]/.test(child.data)) ambiguousWhitespace = true;
+        if (previous && (block(previous) || block(child))) append("\\n", point(previous, true), point(child, false), null);
+        if (child.nodeType === 3) append(child.data, point(child, false), point(child, true), child);
+        else if (child.nodeType === 1 && child.localName === "br") {
+          if (!child.classList.contains("ProseMirror-trailingBreak") && !(children.length === 1 && block(parent))) append("\\n", [parent, index], [parent, index + 1], null);
+        } else if (child.nodeType === 1) walk(child);
+        previous = child;
+      }
+    };
+    walk(element);
+    const offsetOf = (node, offset) => {
+      if (ignored.has(node)) return null;
+      const direct = textSegments.get(node);
+      if (direct) return direct.from + Math.min(offset, direct.to - direct.from);
+      if (node === element && offset === 0) return 0;
+      if (node === element && offset === element.childNodes.length) return text.length;
+      const probe = element.ownerDocument.createRange();
+      probe.setStart(node, offset); probe.collapse(true);
+      for (const segment of segments) {
+        if (probe.comparePoint(segment.before[0], segment.before[1]) > 0) return segment.from;
+        const comparison = probe.comparePoint(segment.after[0], segment.after[1]);
+        if (comparison > 0) return segment.from;
+        if (comparison === 0) return segment.to;
+      }
+      return text.length;
+    };
+    const locate = (offset) => {
+      let low = 0, high = segments.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (segments[middle].to < offset) low = middle + 1; else high = middle;
+      }
+      if (low < segments.length) {
+        const segment = segments[low];
+        if (offset < segment.to) return segment.node ? [segment.node, offset - segment.from] : segment.before;
+        const next = segments[low + 1];
+        return next && !next.node && next.from === offset ? next.before : segment.after;
+      }
+      if (!segments.length) {
+        let empty = element;
+        while (empty.childNodes.length === 1 && empty.firstChild.nodeType === 1 && empty.firstChild.localName !== "br") empty = empty.firstChild;
+        return [empty, 0];
+      }
+      return [element, element.childNodes.length];
+    };
+    return { text, offsetOf, locate, ambiguousWhitespace, textNodes };
+  };
+  let editorCache = null, lastReadMap = null, publishedMap = null, preparedEditor = null, editorRevision = 0, reconcileRequired = false;
+  const requireReconciliation = () => { reconcileRequired = true; return false; };
+  const clearEditorCache = () => {
+    if (editorCache) editorCache.observer.disconnect();
+    editorCache = null;
+  };
+  const activeEditorCache = (element) => {
+    if (!running) return null;
+    if (editorCache && editorCache.observer.takeRecords().length) { editorCache.dirty = true; editorRevision++; }
+    if (!editorCache || editorCache.element !== element || editorCache.dirty) {
+      clearEditorCache();
+      const entry = { element, observer: null, dirty: true, map: null, mappable: false };
+      entry.observer = new element.ownerDocument.defaultView.MutationObserver(() => { entry.dirty = true; editorRevision++; });
+      entry.observer.observe(element, { subtree: true, childList: true, characterData: true, attributes: true });
+      for (let child = element, ancestor = child.parentNode; ancestor; child = ancestor, ancestor = ancestor.parentNode || ancestor.host || null) {
+        entry.observer.observe(ancestor, { childList: true, attributes: true });
+        for (const sibling of ancestor.childNodes) {
+          if (sibling !== child && sibling.nodeType === 1) entry.observer.observe(sibling, { attributes: true });
+        }
+      }
+      editorCache = entry;
+    }
+    return editorCache;
+  };
+  const editorMap = (element, cache, fresh) => {
+    if (!cache) return { mappable: mappableContent(element), map: contentMap(element) };
+    if (fresh || cache.dirty || !cache.map) {
+      cache.mappable = mappableContent(element);
+      cache.map = contentMap(element);
+      cache.dirty = false;
+    }
+    return cache;
+  };
+  const sameTextNodes = (left, right) => left.textNodes.length === right.textNodes.length && left.textNodes.every((entry, index) => entry.node === right.textNodes[index].node && entry.value === right.textNodes[index].value);
+  const contentSelection = (element) => {
+    const selection = element.ownerDocument.getSelection();
+    return selection && selection.rangeCount && element.contains(selection.anchorNode) && element.contains(selection.focusNode) ? selection : null;
+  };
+  const watched = new WeakSet(), uncertainDocs = new WeakSet(), watchedRoots = new WeakSet();
+  let scanned = new WeakSet();
+  function connectFrame(frame) {
+    try {
+      const child = frame.contentDocument;
+      if (!child || scanned.has(child)) return;
+      watch(child);
+      const activeElement = child.activeElement;
+      if (activeElement && activeElement !== child.body && activeElement !== child.documentElement) uncertainDocs.add(child);
+      scan(child);
+    } catch { /* Cross-origin frames remain keys-only. */ }
+  }
+  function frameLoaded(event) {
+    if (!running) return;
+    const frame = event.target;
+    if (frame && (frame.localName === "iframe" || frame.localName === "frame")) { clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; previous = ""; connectFrame(frame); }
+  }
+  function scan(root) {
+    if (!running || scanned.has(root)) return;
+    scanned.add(root);
+    if (root.nodeType !== 9 && !watchedRoots.has(root)) {
+      watchedRoots.add(root);
+      root.addEventListener("load", frameLoaded, true);
+    }
+    for (const element of root.querySelectorAll("*")) {
+      if (element.shadowRoot) scan(element.shadowRoot);
+      if (element.localName === "iframe" || element.localName === "frame") connectFrame(element);
+    }
+  }
+  function watch(doc) {
+    if (watched.has(doc)) return;
+    watched.add(doc);
+    doc.addEventListener("load", frameLoaded, true);
+    doc.addEventListener("focusout", (event) => { if (target && event.composedPath().includes(target)) { clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; reconcileRequired = false; target = null; targetToken = null; composingStart = composingEnd = null; } }, true);
+    doc.addEventListener("focusin", (event) => {
+      if (!running) return;
+      const element = event.composedPath()[0];
+      if (element && (element.localName === "iframe" || element.localName === "frame")) connectFrame(element);
+      uncertainDocs.delete(doc);
+      if (!element || !editable(element) || classify(element, true) !== "keys") return;
+      if (target !== element) { clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; reconcileRequired = false; target = element; targetToken = token(); composingStart = composingEnd = null; }
+      mode = "keys"; privateFocus = true;
+      watch(element.ownerDocument);
+    }, true);
+    doc.addEventListener("compositionstart", () => { if (!running) { composingStart = composingEnd = null; return; } const sample = read(false); composingStart = sample.selectionStart; composingEnd = sample.selectionEnd; }, true);
+    doc.addEventListener("compositionupdate", (event) => { if (composingStart !== null) composingEnd = composingStart + event.data.length; }, true);
+    doc.addEventListener("compositionend", () => { composingStart = composingEnd = null; }, true);
+  }
+  const read = (emitted = true, quick = false) => {
+    const focus = active();
+    const element = editable(focus.element) || opaque(focus.element) ? focus.element : null;
+    if (element) watch(element.ownerDocument);
+    if (element !== target) {
+      clearEditorCache();
+      lastReadMap = publishedMap = preparedEditor = null;
+      reconcileRequired = false;
+      target = element;
+      targetToken = element ? token() : null;
+      mode = element ? classify(element, true) : "keys";
+      privateFocus = !!element && mode === "keys";
+      composingStart = composingEnd = null;
+    }
+    const cache = element && element.isContentEditable && !privateFocus ? activeEditorCache(element) : null;
+    if (element) {
+      const classification = editable(element) ? classify(element, !quick || !!cache?.dirty) : "keys";
+      if (classification === "keys" || uncertainDocs.has(element.ownerDocument)) privateFocus = true;
+      mode = privateFocus ? "keys" : classification;
+      if (mode === "keys") { clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; }
+    }
+    let text = "", start = 0, end = 0, windowStart = 0;
+    lastReadMap = null;
+    if (element && mode === "mirrored") {
+      if (element.isContentEditable) {
+        const selection = contentSelection(element);
+        const mapping = editorMap(element, cache, !quick);
+        if (mapping.mappable && selection) {
+          const map = mapping.map, range = selection.getRangeAt(0);
+          const from = map.offsetOf(range.startContainer, range.startOffset), to = map.offsetOf(range.endContainer, range.endOffset);
+          if (map.ambiguousWhitespace || from === null || to === null) { mode = "keys"; composingStart = composingEnd = null; }
+          else { text = map.text; start = from; end = to; lastReadMap = map; }
+        } else { mode = "keys"; composingStart = composingEnd = null; }
+      } else {
+        text = element.value;
+        start = element.selectionStart ?? 0; end = element.selectionEnd ?? start;
+      }
+      if (splitsPair(text, start)) start -= 1;
+      if (splitsPair(text, end)) end -= 1;
+      windowStart = Math.max(0, Math.min(start - 1000, text.length - 2000));
+      let windowEnd = Math.min(text.length, windowStart + 2000);
+      if (splitsPair(text, windowStart)) windowStart += 1;
+      if (splitsPair(text, windowEnd)) windowEnd -= 1;
+      text = text.slice(windowStart, windowEnd);
+    }
+    const bounds = element?.getBoundingClientRect();
+    const sample = {
+      documentToken, sampleSeq: emitted ? sampleSeq++ : sampleSeq, targetToken, mode,
+      inputType: element ? (element.isContentEditable ? "contenteditable" : element.localName === "input" ? element.type : element.localName) : "",
+      inputMode: element ? attribute(element, "inputmode") : null,
+      enterKeyHint: element ? attribute(element, "enterkeyhint") : null,
+      autocapitalize: element ? attribute(element, "autocapitalize") : null,
+      autocorrect: element ? booleanAttribute(element, "autocorrect") : null,
+      spellcheck: element ? booleanAttribute(element, "spellcheck") : null,
+      multiline: !!element && (element.localName === "textarea" || element.isContentEditable),
+      text, windowStart, selectionStart: start, selectionEnd: end,
+      composingStart: mode === "mirrored" ? composingStart : null,
+      composingEnd: mode === "mirrored" ? composingEnd : null,
+      rect: bounds ? { x: bounds.x * focus.scaleX + focus.x, y: bounds.y * focus.scaleY + focus.y, width: bounds.width * focus.scaleX, height: bounds.height * focus.scaleY } : null,
+    };
+    if (emitted) { publishedMap = lastReadMap; reconcileRequired = false; }
+    return sample;
+  };
+  const tick = () => {
+    if (!running) return;
+    let sample = read(false, true);
+    let { sampleSeq: ignored, ...state } = sample;
+    let comparison = JSON.stringify(state);
+    if (comparison !== previous) {
+      sample = read(false);
+      ({ sampleSeq: ignored, ...state } = sample);
+      comparison = JSON.stringify(state);
+      if (comparison !== previous) { previous = comparison; sample.sampleSeq = sampleSeq++; globalThis.${BROWSER_FIELD_READER_BINDING}(JSON.stringify(sample)); publishedMap = lastReadMap; reconcileRequired = false; }
+    }
+    animation = requestAnimationFrame(tick);
+  };
+  const select = (element, from, to) => {
+    const map = element.isContentEditable ? contentMap(element) : null;
+    const value = map ? map.text : element.value;
+    const length = value.length;
+    from = Math.max(0, Math.min(length, from));
+    to = Math.max(from, Math.min(length, to));
+    if (splitsPair(value, from)) from -= 1;
+    if (splitsPair(value, to)) to -= 1;
+    if (element.isContentEditable) {
+      const doc = element.ownerDocument;
+      const [startNode, startOffset] = map.locate(from), [endNode, endOffset] = map.locate(to);
+      const range = doc.createRange();
+      range.setStart(startNode, startOffset); range.setEnd(endNode, endOffset);
+      const selection = doc.getSelection();
+      if (!selection) return false;
+      selection.removeAllRanges(); selection.addRange(range);
+    } else {
+      element.setSelectionRange(from, to);
+    }
+    return true;
+  };
+  const setSelection = (input) => {
+    if (reconcileRequired) return false;
+    const previousMap = publishedMap;
+    const sample = read(false);
+    if (sample.documentToken !== input.documentToken || sample.targetToken !== input.targetToken || sample.mode !== "mirrored" || !target) return false;
+    let from = input.selectionStart, to = input.selectionEnd;
+    if (target.isContentEditable && (!previousMap || !lastReadMap)) return requireReconciliation();
+    if (target.isContentEditable && previousMap && lastReadMap && previousMap.text !== lastReadMap.text) {
+      if (!sameTextNodes(previousMap, lastReadMap)) return requireReconciliation();
+      from = Math.max(0, Math.min(previousMap.text.length, from));
+      to = Math.max(from, Math.min(previousMap.text.length, to));
+      if (splitsPair(previousMap.text, from)) from -= 1;
+      if (splitsPair(previousMap.text, to)) to -= 1;
+      const start = previousMap.locate(from), end = previousMap.locate(to);
+      if (start[0].nodeType !== 3 || end[0].nodeType !== 3 || !target.contains(start[0]) || !target.contains(end[0])) return requireReconciliation();
+      from = lastReadMap.offsetOf(start[0], start[1]);
+      to = lastReadMap.offsetOf(end[0], end[1]);
+      if (from === null || to === null) return requireReconciliation();
+    }
+    return select(target, from, to);
+  };
+  const matches = (identity) => {
+    const prepared = preparedEditor;
+    preparedEditor = null;
+    const reject = () => prepared ? requireReconciliation() : false;
+    if (reconcileRequired) return false;
+    if (documentToken !== identity.documentToken || targetToken !== identity.targetToken || !target || active().element !== target || !editable(target)) return reject();
+    if (classify(target, true) === "keys" || uncertainDocs.has(target.ownerDocument)) {
+      privateFocus = true; mode = "keys";
+      clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null;
+      return reject();
+    }
+    if (privateFocus || mode !== "mirrored") return reject();
+    if (!target.isContentEditable) return true;
+    activeEditorCache(target);
+    if (prepared && (prepared.element !== target || prepared.revision !== editorRevision)) return reject();
+    const selection = contentSelection(target);
+    if (!selection || !mappableContent(target)) return reject();
+    const map = contentMap(target);
+    if (map.ambiguousWhitespace) return reject();
+    if (!prepared) return true;
+    const range = selection.getRangeAt(0);
+    const matchesPrepared = map.text === prepared.map.text && sameTextNodes(map, prepared.map) && range.startContainer === prepared.startNode && range.startOffset === prepared.startOffset && range.endContainer === prepared.endNode && range.endOffset === prepared.endOffset;
+    return matchesPrepared || reject();
+  };
+  const recordPreparation = (element, map) => {
+    if (!element.isContentEditable) return true;
+    const cache = activeEditorCache(element);
+    if (!map || (running && (!cache || cache.dirty || cache.map !== map))) return false;
+    const selection = contentSelection(element);
+    if (!selection) return false;
+    const range = selection.getRangeAt(0);
+    preparedEditor = { element, revision: editorRevision, map, startNode: range.startContainer, startOffset: range.startOffset, endNode: range.endContainer, endOffset: range.endOffset };
+    return true;
+  };
+  const prepareEdit = (edit) => {
+    if (reconcileRequired) return false;
+    preparedEditor = null;
+    const sample = read(false);
+    if (sample.documentToken !== edit.documentToken || sample.targetToken !== edit.targetToken || sample.mode !== "mirrored" || !target) return false;
+    if (edit.replaceComposing && composingStart !== null) return recordPreparation(target, lastReadMap) || requireReconciliation();
+    const value = target.isContentEditable ? contentMap(target).text : target.value;
+    const length = value.length;
+    const end = Math.min(length, sample.selectionEnd);
+    let from = Math.max(0, end - edit.deleteBefore);
+    let to = Math.min(length, end + edit.deleteAfter);
+    if (from === to && splitsPair(value, from)) { from -= 1; to = from; }
+    else { if (splitsPair(value, from)) from -= 1; if (splitsPair(value, to)) to += 1; }
+    return (select(target, from, to) && recordPreparation(target, lastReadMap)) || requireReconciliation();
+  };
+  watch(document);
+  globalThis.traycerFieldReader = {
+    read, prepareEdit, setSelection, matches,
+    start() { if (!running) { running = true; previous = ""; scanned = new WeakSet(); scan(document); tick(); } },
+    stop() { running = false; clearEditorCache(); lastReadMap = publishedMap = preparedEditor = null; reconcileRequired = false; cancelAnimationFrame(animation); previous = ""; },
+  };
+})();`;

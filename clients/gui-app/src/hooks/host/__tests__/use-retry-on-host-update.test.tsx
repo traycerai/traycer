@@ -88,6 +88,7 @@ function BrowserTile(): ReactNode {
     hostId: HOST_ID,
     sessionId: "session-1",
     tabId: "tab-1",
+    viewerId: "viewer-1",
     visible: true,
     onRequestNewTab: null,
     onRequestCloseTab: null,

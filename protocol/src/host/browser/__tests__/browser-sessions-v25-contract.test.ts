@@ -43,6 +43,7 @@ const SAMPLE_TAB = {
     locality: "remote" as const,
     deviceLabel: "Work MacBook",
   },
+  agentDriven: false,
 };
 
 const SAMPLE_SESSION: BrowserSessionInfo = {
@@ -54,6 +55,10 @@ const SAMPLE_SESSION: BrowserSessionInfo = {
   lastActivityAt: 1_700_000_000_000,
   runtime: { kind: "electron", revision: 2 },
   tabs: [SAMPLE_TAB],
+};
+const SAMPLE_SESSION_V25 = {
+  ...SAMPLE_SESSION,
+  tabs: SAMPLE_SESSION.tabs.map(({ agentDriven: _agentDriven, ...tab }) => tab),
 };
 
 const v25ServerFrames = [
@@ -127,15 +132,15 @@ const v25ClientFrames = [
 ] as const;
 
 describe("browser.sessions@2.5 and browser.screencast@2.5 contract", () => {
-  it("registers 2.5 contracts while browser.sessions has advanced to 2.8", () => {
-    expect(hostStreamRpcRegistry["browser.sessions"][2].latestMinor).toBe(8);
+  it("registers 2.5 contracts while browser.sessions has advanced to 2.9", () => {
+    expect(hostStreamRpcRegistry["browser.sessions"][2].latestMinor).toBe(9);
     expect(
       hostStreamRpcRegistry["browser.sessions"][2].versions[8].contract,
     ).toBe(browserSessionsV28);
     expect(
       hostStreamRpcRegistry["browser.sessions"][2].versions[5].contract,
     ).toBe(browserSessionsV25);
-    expect(hostStreamRpcRegistry["browser.screencast"][2].latestMinor).toBe(5);
+    expect(hostStreamRpcRegistry["browser.screencast"][2].latestMinor).toBe(6);
     expect(
       hostStreamRpcRegistry["browser.screencast"][2].versions[5].contract,
     ).toBe(browserScreencastV25);
@@ -163,12 +168,12 @@ describe("browser.sessions@2.5 and browser.screencast@2.5 contract", () => {
     const updated = browserSessionsV25.serverFrameSchema.parse({
       kind: "sessionUpdated",
       hasBinaryPayload: false,
-      session: SAMPLE_SESSION,
+      session: SAMPLE_SESSION_V25,
     });
     expect(updated).toEqual({
       kind: "sessionUpdated",
       hasBinaryPayload: false,
-      session: SAMPLE_SESSION,
+      session: SAMPLE_SESSION_V25,
     });
     expect(BROWSER_SESSIONS_UX_CLIENT_FRAME_KINDS).toContain("reopenTabHere");
     expect(BROWSER_SESSIONS_JAR_SERVER_FRAME_KINDS).not.toContain(
@@ -267,7 +272,12 @@ describe("browser.sessions@2.5 and browser.screencast@2.5 contract", () => {
     const parsed = browserSessionsV25.serverFrameSchema.parse({
       kind: "sessionUpdated",
       hasBinaryPayload: false,
-      session: unrecorded,
+      session: {
+        ...unrecorded,
+        tabs: unrecorded.tabs.map(
+          ({ agentDriven: _agentDriven, ...tab }) => tab,
+        ),
+      },
     });
     if (parsed.kind !== "sessionUpdated") {
       throw new Error("expected sessionUpdated");

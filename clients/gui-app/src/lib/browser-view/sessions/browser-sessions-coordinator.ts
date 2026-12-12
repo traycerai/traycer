@@ -94,6 +94,22 @@ export interface PreparedBrowserTabOpen extends PendingBrowserTabRequest {
 }
 
 export interface BrowserSessionsState {
+  readonly retryCrashedTab?: (
+    sessionId: string,
+    tabId: string,
+    viewerId: string,
+  ) => Promise<void>;
+  readonly supportsNativeBrowserShape?: boolean;
+  readonly takeOverTab?: (
+    sessionId: string,
+    tabId: string,
+    viewerId: string,
+  ) => void;
+  readonly releaseTab?: (
+    sessionId: string,
+    tabId: string,
+    viewerId: string,
+  ) => void;
   readonly viewports: Readonly<Partial<Record<string, BrowserViewportState>>>;
   readonly setViewport: (
     sessionId: string,
@@ -104,7 +120,7 @@ export interface BrowserSessionsState {
     readonly sessionId: string;
     readonly tabId: string;
     readonly viewerId: string;
-    readonly geometry: BrowserViewportGeometry;
+    readonly geometry: BrowserViewportGeometry & { readonly touch?: boolean };
     readonly claim: boolean;
   }) => void;
   readonly hostId: string | null;
@@ -789,6 +805,7 @@ function createBrowserSessionsCoordinator(args: {
 }): BrowserSessionsCoordinator {
   const pendingCloses: PendingRequests<void> = new Map();
   const pendingAttaches: PendingRequests<void> = new Map();
+  const pendingCrashRetries: PendingRequests<void> = new Map();
   const pendingMoves: PendingRequests<void> = new Map();
   const pendingViewports: PendingRequests<void> = new Map();
   const pendingOpens: PendingRequests<BrowserOpenedTab> = new Map();
@@ -824,6 +841,7 @@ function createBrowserSessionsCoordinator(args: {
         | "canMaterializeElectron"
         | "remoteDesktopAcceptance"
         | "remoteDesktopPlacementPending"
+        | "supportsNativeBrowserShape"
         | "reopenTabHere"
         | "connectionGeneration"
         | "errorMessage"
@@ -1029,6 +1047,20 @@ function createBrowserSessionsCoordinator(args: {
       tabId,
     }));
 
+  const retryCrashedTab = (
+    sessionId: string,
+    tabId: string,
+    viewerId: string,
+  ): Promise<void> =>
+    sendRequest(pendingCrashRetries, ATTACH_TAB_TIMEOUT_MS, (requestId) => ({
+      kind: "retryCrashedTab",
+      hasBinaryPayload: false,
+      requestId,
+      sessionId,
+      tabId,
+      viewerId,
+    }));
+
   const moveTab = (tabId: string): Promise<void> =>
     sendRequest(pendingMoves, ATTACH_TAB_TIMEOUT_MS, (requestId) => ({
       kind: "moveTab",
@@ -1059,6 +1091,46 @@ function createBrowserSessionsCoordinator(args: {
       hasBinaryPayload: false,
       ...identity,
       ...geometry,
+      touch: geometry.touch ?? false,
+    });
+  };
+
+  const takeOverTab = (
+    sessionId: string,
+    tabId: string,
+    viewerId: string,
+  ): void => {
+    if (
+      session === null ||
+      lifecycle !== "live" ||
+      coordinator.state.supportsNativeBrowserShape !== true
+    )
+      return;
+    session.send({
+      kind: "takeOverTab",
+      hasBinaryPayload: false,
+      sessionId,
+      tabId,
+      viewerId,
+    });
+  };
+  const releaseTab = (
+    sessionId: string,
+    tabId: string,
+    viewerId: string,
+  ): void => {
+    if (
+      session === null ||
+      lifecycle !== "live" ||
+      coordinator.state.supportsNativeBrowserShape !== true
+    )
+      return;
+    session.send({
+      kind: "releaseTab",
+      hasBinaryPayload: false,
+      sessionId,
+      tabId,
+      viewerId,
     });
   };
 
@@ -1121,6 +1193,7 @@ function createBrowserSessionsCoordinator(args: {
     const closed = new Error("Browser sessions stream closed.");
     rejectPendingRequests(pendingCloses, closed);
     rejectPendingRequests(pendingAttaches, closed);
+    rejectPendingRequests(pendingCrashRetries, closed);
     rejectPendingRequests(pendingMoves, closed);
     rejectPendingRequests(pendingViewports, closed);
     rejectPendingRequests(pendingOpens, closed);
@@ -1136,6 +1209,7 @@ function createBrowserSessionsCoordinator(args: {
       continuity,
       remoteDesktopPlacementPending,
       supportsReopenTabHere,
+      supportsNativeBrowserShape,
     } = status;
     const wasLive = lifecycle === "live" || heldLiveCycle;
     heldLiveCycle = false;
@@ -1176,6 +1250,7 @@ function createBrowserSessionsCoordinator(args: {
       inventoryReady: next === "live" && coordinator.state.inventoryReady,
       remoteDesktopAcceptance: nextAcceptance,
       remoteDesktopPlacementPending: nextPlacementPending,
+      supportsNativeBrowserShape: supportsNativeBrowserShape === true,
       reopenTabHere:
         next === "live" && supportsReopenTabHere ? reopenTabHere : null,
       canMaterializeElectron: canMaterializeElectronTab(
@@ -1259,6 +1334,7 @@ function createBrowserSessionsCoordinator(args: {
       },
       pendingCloses,
       pendingAttaches,
+      pendingCrashRetries,
       pendingMoves,
       pendingViewports,
       pendingOpens,
@@ -1292,6 +1368,7 @@ function createBrowserSessionsCoordinator(args: {
       items: [],
       lifecycle: "connecting",
       inventoryReady: false,
+      supportsNativeBrowserShape: false,
       remoteDesktopAcceptance: null,
       remoteDesktopPlacementPending: false,
       reopenTabHere: null,
@@ -1349,6 +1426,7 @@ function createBrowserSessionsCoordinator(args: {
       hostId: args.owner.hostId,
       lifecycle: "connecting",
       inventoryReady: false,
+      supportsNativeBrowserShape: false,
       remoteDesktopAcceptance: null,
       remoteDesktopPlacementPending: false,
       reopenTabHere: null,
@@ -1364,6 +1442,8 @@ function createBrowserSessionsCoordinator(args: {
       viewports: {},
       setViewport,
       reportViewport,
+      takeOverTab,
+      releaseTab,
       errorMessage: null,
       retry: restart,
       openTab,
@@ -1372,6 +1452,7 @@ function createBrowserSessionsCoordinator(args: {
       prepareOpenTabOnWindow,
       closeTab,
       attachTab,
+      retryCrashedTab,
       moveTab,
     },
     upsertConsumer: (consumerId, nextRuntime) => {
@@ -1475,6 +1556,7 @@ function handleBrowserSessionsFrame(args: {
   readonly setItems: (items: readonly BrowserSessionInfo[]) => void;
   readonly pendingCloses: PendingRequests<void>;
   readonly pendingAttaches: PendingRequests<void>;
+  readonly pendingCrashRetries: PendingRequests<void>;
   readonly pendingMoves: PendingRequests<void>;
   readonly pendingViewports: PendingRequests<void>;
   readonly pendingOpens: PendingRequests<BrowserOpenedTab>;
@@ -1505,6 +1587,7 @@ function handleBrowserSessionsFrame(args: {
       handleActionAck(frame, [
         args.pendingCloses,
         args.pendingAttaches,
+        args.pendingCrashRetries,
         args.pendingMoves,
         args.pendingViewports,
       ]);

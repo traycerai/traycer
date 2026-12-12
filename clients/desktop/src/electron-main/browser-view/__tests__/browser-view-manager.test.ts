@@ -18,6 +18,11 @@ import {
   BROWSER_DIALOG_MESSAGE_MAX_CHARS,
   NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
 } from "@traycer/protocol/host/browser/contracts";
+import {
+  BROWSER_FIELD_READER_READ,
+  BROWSER_FIELD_READER_START,
+} from "@traycer/protocol/host/browser/field-reader";
+import type { BrowserFieldReaderSample } from "@traycer/protocol/host/browser/field-reader";
 import type {
   BrowserCdpCommand,
   BrowserCdpResult,
@@ -791,6 +796,10 @@ class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
 }
 
 class FakeHostWebContents extends EventEmitter {
+  readonly debugger = new FakeDebugger([], false);
+  readonly focusedFrame = null;
+  private destroyed = false;
+  readonly menuShortcutsIgnored: boolean[] = [];
   readonly sentInputEvents: Array<{
     readonly type: "keyDown";
     readonly keyCode: string;
@@ -798,6 +807,14 @@ class FakeHostWebContents extends EventEmitter {
   }> = [];
 
   focus(): void {}
+
+  isDestroyed(): boolean {
+    return this.destroyed;
+  }
+
+  setIgnoreMenuShortcuts(ignore: boolean): void {
+    this.menuShortcutsIgnored.push(ignore);
+  }
 
   sendInputEvent(event: {
     readonly type: "keyDown";
@@ -812,9 +829,13 @@ class FakeHostWebContents extends EventEmitter {
   }
 }
 
-class FakeWindow implements BrowserViewWindow {
+class FakeWindow extends EventEmitter implements BrowserViewWindow {
   readonly webContents = new FakeHostWebContents();
   destroyed = false;
+
+  isFocused(): boolean {
+    return true;
+  }
 
   isDestroyed(): boolean {
     return this.destroyed;
@@ -1012,6 +1033,7 @@ interface Harness {
 }
 
 type HarnessOptions = {
+  readonly focusGuardWindow?: boolean;
   readonly onRendererReset?: (windowId: string) => void;
   readonly hostPlatform?: "darwin" | "other";
   readonly requireLoadedTargetForPageCommands?: boolean;
@@ -1207,7 +1229,8 @@ function createHarnessWithOptions(
     attachRendererGuest,
     releaseRendererGuest,
     getWindow: (windowId) => windows.get(windowId) ?? null,
-    getFocusWindow: () => null,
+    getFocusWindow: (windowId) =>
+      harnessOptions?.focusGuardWindow ? (windows.get(windowId) ?? null) : null,
     isRemoteDebuggingOn: () => remoteDebuggingOn,
     isWindowShown: (windowId) => !hiddenWindowIds.has(windowId),
     isScreenLocked: () => false,
@@ -1353,6 +1376,8 @@ function createHarnessWithOptions(
             windowId,
             ...asPayload<BrowserViewGuestInputHeld>(payload),
           });
+          return true;
+        case RunnerHostEvent.browserViewAgentFocusSignal:
           return true;
         case RunnerHostEvent.browserViewGuestDrawHoldReleased:
           for (const guest of guests) guest.recordLifecycle("drawHoldReleased");
@@ -1889,6 +1914,278 @@ describe("BrowserViewManager native tab lifecycle", () => {
         (command) =>
           command.method === "Input.dispatchMouseEvent" &&
           command.params.button === "left",
+      ),
+    ).toBe(false);
+  });
+
+  it("dispatches touchMove when the input guard permits it", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    let refusalChecks = 0;
+    const command = {
+      kind: "cdpDispatchTouchEvent",
+      type: "touchMove",
+      touchPoints: [{ x: 12, y: 34, id: 1 }],
+      modifiers: null,
+      timestamp: null,
+      frameDocument: {
+        captureGeneration: 1,
+        navigationGeneration: 2,
+        viewGeneration: 3,
+      },
+    } as const satisfies BrowserViewElectronTabCdpDispatch["command"];
+
+    await expect(
+      harness.manager.dispatchElectronTabCdp({
+        ...capability,
+        target: { kind: "root" },
+        command,
+        refusal: () => {
+          refusalChecks += 1;
+          return null;
+        },
+      }),
+    ).resolves.toEqual({ kind: "cdpDispatchTouchEvent", ok: true });
+    expect(refusalChecks).toBeGreaterThan(0);
+    expect(view.debugger.commands).toContainEqual(
+      expect.objectContaining({ method: "Input.dispatchTouchEvent" }),
+    );
+  });
+
+  it("refuses touchStart after its document changes", async () => {
+    const harness = createHarnessWithOptions({ focusGuardWindow: true });
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    await expect(
+      harness.manager.dispatchElectronTabCdp({
+        ...capability,
+        target: { kind: "root" },
+        command: {
+          kind: "cdpDispatchTouchEvent",
+          type: "touchStart",
+          touchPoints: [{ x: 12, y: 34, id: 1 }],
+          modifiers: null,
+          timestamp: null,
+          frameDocument: null,
+        },
+        refusal: () => NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+      }),
+    ).resolves.toMatchObject({
+      kind: "cdpDispatchTouchEvent",
+      ok: false,
+      error: {
+        kind: "cdp_error",
+        message: NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+      },
+    });
+    expect(view.debugger.commands).not.toContainEqual(
+      expect.objectContaining({ method: "Input.dispatchTouchEvent" }),
+    );
+  });
+
+  it("dispatches a field read without focus handling or clearing a person's activation", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    const fieldSample: BrowserFieldReaderSample = {
+      documentToken: "document-1",
+      sampleSeq: 2,
+      targetToken: "target-1",
+      mode: "mirrored",
+      inputType: "text",
+      inputMode: null,
+      enterKeyHint: null,
+      autocapitalize: null,
+      autocorrect: null,
+      spellcheck: null,
+      multiline: false,
+      text: "unchanged field value",
+      windowStart: 0,
+      selectionStart: 4,
+      selectionEnd: 4,
+      composingStart: null,
+      composingEnd: null,
+      rect: null,
+    };
+    const sendCommand = view.debugger.sendCommand.bind(view.debugger);
+    vi.spyOn(view.debugger, "sendCommand").mockImplementation(
+      (method, commandParams, sessionId) => {
+        if (
+          method === "Runtime.evaluate" &&
+          commandParams.expression === BROWSER_FIELD_READER_READ
+        )
+          return Promise.resolve({ result: { value: fieldSample } });
+        return sendCommand(method, commandParams, sessionId);
+      },
+    );
+    const source = harness.manager.createNativeCaptureSource(capability);
+    if (source === null) throw new Error("expected native capture source");
+    if (
+      source.enableTextField === undefined ||
+      source.setTextFieldObservation === undefined
+    )
+      throw new Error("expected field reader support");
+    let resolveReady!: (supported: boolean) => void;
+    const ready = new Promise<boolean>((resolve) => {
+      resolveReady = resolve;
+    });
+    const samples: BrowserFieldReaderSample[] = [];
+    source.enableTextField((sample) => samples.push(sample), resolveReady);
+    source.setTextFieldObservation(true, 7);
+    try {
+      await expect(ready).resolves.toBe(true);
+      await vi.waitFor(() => expect(samples).toHaveLength(1));
+      expect(
+        view.debugger.commands.some(
+          (command) =>
+            command.method === "Runtime.evaluate" &&
+            command.params.expression === BROWSER_FIELD_READER_START,
+        ),
+      ).toBe(true);
+
+      vi.spyOn(harness.manager.agentFocus, "takePress").mockReturnValueOnce({
+        injected: false,
+        person: true,
+      });
+      view.emit(
+        "before-mouse-event",
+        { preventDefault: () => undefined },
+        { type: "mouseDown", x: 1, y: 2, button: "left" },
+      );
+      const focusDispatch = vi.spyOn(
+        harness.manager.agentFocus,
+        "dispatchInput",
+      );
+      const result = await harness.manager.dispatchElectronTabCdp({
+        ...capability,
+        target: { kind: "root" },
+        command: {
+          kind: "cdpApplyTextEdit",
+          operation: {
+            kind: "read",
+            documentToken: fieldSample.documentToken,
+            targetToken: fieldSample.targetToken ?? "",
+          },
+        },
+        refusal: noRefusal,
+      });
+      expect(result).toEqual({
+        kind: "cdpApplyTextEdit",
+        ok: true,
+        outcome: "applied",
+        sample: fieldSample,
+      });
+      expect(focusDispatch).not.toHaveBeenCalled();
+
+      const evaluationsBeforeRefusal = view.debugger.commands.filter(
+        (command) => command.method === "Runtime.evaluate",
+      ).length;
+      await expect(
+        harness.manager.dispatchElectronTabCdp({
+          ...capability,
+          target: { kind: "root" },
+          command: {
+            kind: "cdpApplyTextEdit",
+            operation: {
+              kind: "read",
+              documentToken: fieldSample.documentToken,
+              targetToken: fieldSample.targetToken ?? "",
+            },
+          },
+          refusal: () => NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
+        }),
+      ).resolves.toMatchObject({
+        kind: "cdpApplyTextEdit",
+        ok: false,
+        error: {
+          kind: "cdp_error",
+          message: "The field edit could not be applied.",
+        },
+      });
+      expect(
+        view.debugger.commands.filter(
+          (command) => command.method === "Runtime.evaluate",
+        ),
+      ).toHaveLength(evaluationsBeforeRefusal);
+
+      view.emit(
+        "did-start-navigation",
+        {},
+        "https://example.com/next",
+        false,
+        true,
+        1,
+        2,
+      );
+      view.emit("did-navigate", {}, "https://example.com/next", 200, "OK");
+      expect(harness.nativeTabStatuses.at(-1)).toMatchObject({
+        url: "https://example.com/next",
+        userActivated: true,
+      });
+    } finally {
+      source.stop();
+    }
+  });
+
+  it("fences a field read issued before native input reset while debugger readiness is pending", async () => {
+    const harness = createHarness();
+    const { capability, view } = await attachNativeTab(
+      harness,
+      "window-1",
+      BASE_KEY,
+      "https://example.com/",
+    );
+    view.debugger.deferMethod("Page.enable");
+    const pageEnableCount = view.debugger.commands.filter(
+      (command) => command.method === "Page.enable",
+    ).length;
+    const dispatch = harness.manager.dispatchElectronTabCdp({
+      ...capability,
+      target: { kind: "root" },
+      command: {
+        kind: "cdpApplyTextEdit",
+        operation: {
+          kind: "read",
+          documentToken: "document-1",
+          targetToken: "target-1",
+        },
+      },
+      refusal: noRefusal,
+    });
+    await view.debugger.until(
+      () =>
+        view.debugger.commands.filter(
+          (command) => command.method === "Page.enable",
+        ).length > pageEnableCount,
+    );
+
+    harness.manager.resetNativeTabInput(capability);
+    view.debugger.resolveDeferredMethod("Page.enable", {});
+
+    await expect(dispatch).resolves.toMatchObject({
+      kind: "cdpApplyTextEdit",
+      ok: false,
+      error: { kind: "not_attached" },
+    });
+    expect(
+      view.debugger.commands.some(
+        (command) =>
+          command.method === "Runtime.evaluate" &&
+          (String(command.params.expression).includes("matches(") ||
+            command.params.expression === BROWSER_FIELD_READER_READ),
       ),
     ).toBe(false);
   });
@@ -9255,6 +9552,8 @@ describe("BrowserViewManager draw holds around pixel reads", () => {
       revision: 1,
       intent: { mode: "fixed", width: 320, height: 180 },
       geometry: { width: 320, height: 180, dpr: 1 },
+      touch: false,
+      remoteHolder: false,
     };
 
     await harness.manager.applyElectronTabViewport(viewport);

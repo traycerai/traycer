@@ -96,7 +96,7 @@ const forgetApplied = {
 describe("browser.sessions@2.6 contract", () => {
   it("registers browserSessionsV26 cleanly in hostStreamRpcRegistry and preserves 2.5/2.4 stream compatibility", () => {
     const browserSessionsLine = hostStreamRpcRegistry["browser.sessions"][2];
-    expect(browserSessionsLine.latestMinor).toBe(8);
+    expect(browserSessionsLine.latestMinor).toBe(9);
     expect(browserSessionsLine.versions[5].contract).toBe(browserSessionsV25);
     expect(browserSessionsLine.versions[6].contract).toBe(browserSessionsV26);
     expect(browserSessionsLine.versions[8].contract).toBe(browserSessionsV28);

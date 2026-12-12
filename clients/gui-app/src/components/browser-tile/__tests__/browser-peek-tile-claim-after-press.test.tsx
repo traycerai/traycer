@@ -66,6 +66,7 @@ function sessionsState(
         revision: 1,
         source: "user",
         fitOwnerId: null,
+        touch: false,
       },
     },
     setViewport: () => Promise.resolve(),

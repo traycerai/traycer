@@ -46,6 +46,8 @@ export type BrowserCdpInputCommand = Extract<
     readonly kind:
       | "cdpDispatchMouseEvent"
       | "cdpDispatchPointerEvent"
+      | "cdpDispatchTouchEvent"
+      | "cdpApplyTextEdit"
       | "cdpDispatchKeyEvent"
       | "cdpDispatchNativeKeyEvent"
       | "cdpInsertText"
@@ -59,6 +61,8 @@ export function isBrowserCdpInputCommand(
   return (
     command.kind === "cdpDispatchMouseEvent" ||
     command.kind === "cdpDispatchPointerEvent" ||
+    command.kind === "cdpDispatchTouchEvent" ||
+    command.kind === "cdpApplyTextEdit" ||
     command.kind === "cdpDispatchKeyEvent" ||
     command.kind === "cdpDispatchNativeKeyEvent" ||
     command.kind === "cdpInsertText" ||
@@ -118,7 +122,7 @@ type FocusOwner = BrowserViewEntry | "app";
 type NavigatingPage = BrowserViewEntry | BrowserViewFocusHostWebContents;
 
 /** A press moves focus where Chromium delivers it; a key goes where focus is. */
-type InputKind = "press" | "key" | "pointer";
+type InputKind = "press" | "key" | "pointer" | "field";
 
 /** What one of the guard's own presses does when Chromium delivers it. */
 interface OwnPressHandlers {
@@ -1100,7 +1104,8 @@ export class BrowserViewAgentFocus {
     if (
       owner === entry &&
       (kind === "pointer" ||
-        (kind === "key" && this.focusedTile(window) === entry))
+        ((kind === "key" || kind === "field") &&
+          this.focusedTile(window) === entry))
     ) {
       const done = send();
       moved();
@@ -1111,7 +1116,10 @@ export class BrowserViewAgentFocus {
     // behind first focuses its page: both start with focus in the tab. Read
     // from Chromium only: a tab parked as holding focus may have lost it to
     // app code, and a key sent without moving in lands wherever it went.
-    if ((kind === "key" || !active) && this.focusedTile(window) !== entry) {
+    if (
+      (kind === "key" || kind === "field" || !active) &&
+      this.focusedTile(window) !== entry
+    ) {
       return this.whileMovedIn(window, entry, () =>
         this.sendAndHandBack(window, entry, kind, true, moved, send),
       );
@@ -1133,6 +1141,17 @@ export class BrowserViewAgentFocus {
     moved: () => void,
     send: () => Promise<unknown>,
   ): Promise<unknown> {
+    if (kind === "field") {
+      // A field edit makes several ordered CDP calls. Keep focus in the guest
+      // until the last one is sent, then hand it back even on failure.
+      return send().finally(() => {
+        if (movedIn || this.mayHold(window, entry)) {
+          this.handBackOrPark(window, entry, null, moved);
+        } else {
+          moved();
+        }
+      });
+    }
     if (kind !== "press") {
       const done = send();
       // The guard's own press is known to have moved it here, whatever
@@ -2560,6 +2579,10 @@ export class BrowserViewAgentFocus {
 }
 
 function inputKind(command: BrowserCdpInputCommand): InputKind {
+  if (command.kind === "cdpApplyTextEdit") return "field";
+  if (command.kind === "cdpDispatchTouchEvent") {
+    return command.type === "touchStart" ? "press" : "pointer";
+  }
   if (
     command.kind !== "cdpDispatchMouseEvent" &&
     command.kind !== "cdpDispatchPointerEvent"
