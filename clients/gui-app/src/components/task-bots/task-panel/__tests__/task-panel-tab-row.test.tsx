@@ -5,7 +5,7 @@
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
@@ -27,6 +27,7 @@ import {
 } from "@/stores/layout/layout-store";
 import { railFromPanelIdOrder } from "@/lib/layout/rail";
 import { LEFT_PANEL_IDS } from "@/lib/left-panel-ids";
+import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { TaskPanel } from "../task-panel";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 
@@ -58,6 +59,13 @@ vi.mock(
     EpicConnectionStatusReader: () => null,
   }),
 );
+// Comments are artifact-scoped; which artifact the drawer hands the panel is
+// the claim, so the panel is a marker naming it.
+vi.mock("@/components/comments", () => ({
+  CommentSidebarPanel: (props: { readonly activeArtifactId: string }) => (
+    <div>comments for {props.activeArtifactId}</div>
+  ),
+}));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => () => Promise.resolve(),
@@ -87,8 +95,8 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-function renderPanel(): void {
-  render(
+function renderPanel(): ReturnType<typeof render> {
+  return render(
     <TaskPanelDrawerContext value={() => undefined}>
       {/* A More view's body is a sidebar panel, which reads the snapshot. */}
       <SnapshotLoadingProvider
@@ -127,6 +135,31 @@ afterEach(() => {
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
   useLeftPanelStore.setState({ activePanelIdByTabId: {} });
 });
+
+function specTile(n: number): EpicCanvasTileRef {
+  return {
+    id: `spec-${n}`,
+    instanceId: `inst-${n}`,
+    type: "spec",
+    name: `Release plan ${n}`,
+    hostId: "host-a",
+  };
+}
+
+/**
+ * The shown panel as a person meets it: one selected tab carrying its name,
+ * and the one visible body, which that tab labels.
+ */
+function expectShownPanel(panelId: string, name: string): void {
+  const selected = screen.getAllByRole("tab", { selected: true });
+  expect(selected).toHaveLength(1);
+  expect(selected[0].dataset.testid).toBe(`mobile-switcher-tab-${panelId}`);
+  expect(within(selected[0]).getByText(name)).toBeTruthy();
+  const bodies = screen.getAllByRole("tabpanel");
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0]).toBe(screen.getByRole("tabpanel", { name }));
+  expect(bodies[0].dataset.testid).toBe(`task-panel-view-${panelId}`);
+}
 
 /** The panels the row lists, in order, from its tab testids. */
 function rowPanelIds(): ReadonlyArray<string> {
@@ -168,20 +201,29 @@ describe("the phone drawer's tab row", () => {
     await user.click(screen.getByRole("button", { name: "More categories" }));
     await user.click(await screen.findByRole("menuitem", { name: "Sharing" }));
 
-    expect(screen.getByTestId("task-panel-view-sharing")).toBeTruthy();
-    expect(useLeftPanelStore.getState().activePanelIdByTabId[tabId]).toBe(
-      "sharing",
-    );
+    expectShownPanel("sharing", "Sharing");
+  });
+
+  it("keeps a panel opened from More selected, named and labelling its body, after the drawer is closed and drawn again", async () => {
+    useLayoutStore.getState().setRegionValues("railSharing", {
+      shown: "hidden",
+    });
+    const first = renderPanel();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "More categories" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Sharing" }));
+    first.unmount();
+
+    renderPanel();
+
+    expectShownPanel("sharing", "Sharing");
   });
 
   it("opens a task with no chosen panel on the rail's first panel", () => {
     renderPanel();
 
-    expect(screen.getByRole("tab", { selected: true }).dataset.testid).toBe(
-      `mobile-switcher-tab-${rowPanelIds()[0]}`,
-    );
     expect(rowPanelIds()[0]).toBe("bots");
-    expect(screen.getByTestId("task-panel-view-bots")).toBeTruthy();
+    expectShownPanel("bots", "Bots");
   });
 
   it("honours the panel the task has chosen, the default Workers included", () => {
@@ -189,11 +231,89 @@ describe("the phone drawer's tab row", () => {
 
     renderPanel();
 
-    expect(screen.getByRole("tab", { selected: true }).dataset.testid).toBe(
-      "mobile-switcher-tab-chats",
+    expectShownPanel("chats", "Workers");
+  });
+
+  it("opens on the rail's first panel when the stored panel is one this build does not list", () => {
+    // What an older or newer build left behind: an id this one has no panel for.
+    Reflect.set(
+      useLeftPanelStore.getState().activePanelIdByTabId,
+      tabId,
+      "retired-panel",
     );
-    expect(screen.getByTestId("task-panel-view-chats").dataset.state).toBe(
-      "active",
-    );
+
+    renderPanel();
+
+    expectShownPanel("bots", "Bots");
+  });
+
+  it("honours a stored panel the layout switched off", () => {
+    useLayoutStore.getState().setRegionValues("railSharing", {
+      shown: "hidden",
+    });
+    useLeftPanelStore.getState().setActivePanelId(tabId, "sharing");
+
+    renderPanel();
+
+    expectShownPanel("sharing", "Sharing");
+  });
+
+  describe("the Comments panel", () => {
+    function seedTiles(
+      tiles: ReadonlyArray<EpicCanvasTileRef>,
+      activePaneId: string | null,
+    ): void {
+      useEpicCanvasStore.setState({
+        canvasByTabId: {
+          [tabId]: {
+            root: {
+              kind: "pane",
+              id: "pane-A",
+              tabInstanceIds: tiles.map((tile) => tile.instanceId),
+              activeTabId: tiles[0].instanceId,
+              previewTabId: null,
+              activationHistory: [tiles[0].instanceId],
+            },
+            activePaneId,
+            tilesByInstanceId: Object.fromEntries(
+              tiles.map((tile) => [tile.instanceId, tile]),
+            ),
+            sizesByGroupId: {},
+          },
+        },
+      });
+      useLeftPanelStore.getState().setActivePanelId(tabId, "comments");
+    }
+
+    it("is for the artifact on screen even while the canvas has no active pane", () => {
+      seedTiles([specTile(1)], null);
+
+      renderPanel();
+
+      expect(
+        screen.getByRole("tabpanel", { name: "Comments" }).textContent,
+      ).toContain("comments for spec-1");
+    });
+
+    it("asks for an artifact over a chat", () => {
+      seedTiles(
+        [
+          {
+            id: "chat-1",
+            instanceId: "inst-chat",
+            type: "chat",
+            name: "A chat",
+            hostId: "host-a",
+          },
+        ],
+        "pane-A",
+      );
+
+      renderPanel();
+
+      expect(
+        screen.getByRole("tabpanel", { name: "Comments" }).textContent,
+      ).toContain("Open an artifact to read its comments.");
+    });
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   listedInSheet,
+  shownCategory,
   switcherCategories,
   type SwitcherCategories,
 } from "@/components/epic-canvas/mobile/switcher-categories";
@@ -138,5 +139,39 @@ describe("switcherCategories", () => {
       .bar) {
       expect(LEFT_PANEL_DEFINITIONS).toContain(definition);
     }
+  });
+
+  describe("shownCategory", () => {
+    const sheet = switcherCategories(DEFAULT_RAIL, {}, listedInSheet);
+    const drawer = switcherCategories(
+      DEFAULT_RAIL,
+      { sharing: false },
+      () => true,
+    );
+
+    it("shows the chosen panel while the list has it", () => {
+      expect(shownCategory(sheet, "comments")).toBe("comments");
+      expect(shownCategory(drawer, "skills")).toBe("skills");
+    });
+
+    it("shows a chosen panel that sits under More", () => {
+      expect(shownCategory(drawer, "sharing")).toBe("sharing");
+    });
+
+    it.each(["bots", "threads", "skills"] as const)(
+      "falls back to the sheet's first panel for %s, which the sheet has no tab for",
+      (chosen) => {
+        expect(shownCategory(sheet, chosen)).toBe(ids(sheet).bar[0]);
+      },
+    );
+
+    it("falls back to the list's first panel when none is chosen", () => {
+      expect(shownCategory(sheet, null)).toBe(ids(sheet).bar[0]);
+      expect(shownCategory(drawer, null)).toBe(ids(drawer).bar[0]);
+    });
+
+    it("answers null for a list with no category at all", () => {
+      expect(shownCategory({ bar: [], more: [] }, "chats")).toBeNull();
+    });
   });
 });

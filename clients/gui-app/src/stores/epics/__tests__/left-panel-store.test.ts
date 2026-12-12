@@ -206,6 +206,20 @@ describe("useLeftPanelStore", () => {
     );
   });
 
+  it("copies a Workers choice to a derived tab, and no choice as no record", () => {
+    useLeftPanelStore.getState().setActivePanelId("tab-a", "chats");
+    useLeftPanelStore.getState().setActivePanelId("tab-d", "artifacts");
+
+    useLeftPanelStore.getState().copyTabState("tab-a", "tab-b");
+    // A source with no record hands the duplicate none, so a stale record on
+    // the target does not outlive the copy.
+    useLeftPanelStore.getState().copyTabState("tab-c", "tab-d");
+
+    const records = useLeftPanelStore.getState().activePanelIdByTabId;
+    expect(records["tab-b"]).toBe("chats");
+    expect(Object.hasOwn(records, "tab-d")).toBe(false);
+  });
+
   it("does not persist comments as the active panel", () => {
     useLeftPanelStore.getState().setActivePanelId("tab-a", "comments");
 

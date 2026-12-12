@@ -604,6 +604,18 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
     });
   });
 
+  describe("the task's drawer under the desktop chrome", () => {
+    it("is drawn by the tile bar, so a swipe or a comment tap has a drawer to open", () => {
+      setPhoneLayoutOnly(false);
+      renderView();
+      expect(screen.queryByTestId("mobile-task-panel-drawer")).toBeNull();
+
+      act(() => useMobileTaskPanelStore.getState().setOpen(TAB_ID, true));
+
+      expect(screen.getByTestId("mobile-task-panel-drawer")).not.toBeNull();
+    });
+  });
+
   describe("<MobileEmptyPaneLevel2 />", () => {
     function renderEmpty() {
       return render(

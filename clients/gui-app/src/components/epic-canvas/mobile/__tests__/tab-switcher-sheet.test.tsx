@@ -246,6 +246,25 @@ describe("<TabSwitcherSheet />", () => {
     expect(screen.getByTestId("mock-agents-list")).toBeTruthy();
   });
 
+  it.each(["bots", "threads", "skills"] as const)(
+    "shows its first panel, with one selected tab and one visible body, when the drawer left %s chosen, and keeps that choice for the drawer",
+    (chosen) => {
+      useLeftPanelStore.getState().setActivePanelId(TAB_ID, chosen);
+
+      renderSheet(true, () => {});
+
+      const selected = screen.getAllByRole("tab", { selected: true });
+      expect(selected.map((tab) => tab.getAttribute("data-testid"))).toEqual([
+        "mobile-switcher-tab-artifacts",
+      ]);
+      expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
+      expect(screen.getByRole("tabpanel", { name: "Artifacts" })).toBeTruthy();
+      expect(useLeftPanelStore.getState().activePanelIdByTabId[TAB_ID]).toBe(
+        chosen,
+      );
+    },
+  );
+
   it("carries no visible 'Switch tab' heading - the DrawerTitle is screen-reader only", () => {
     renderSheet(true, () => {});
     const heading = screen.getByText("Switch tab");
