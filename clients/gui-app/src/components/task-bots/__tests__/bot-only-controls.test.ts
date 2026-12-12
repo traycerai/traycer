@@ -100,4 +100,16 @@ describe("a chat its computer could not check, under a parent the task has not s
     expect(taskPanelChatList(state, "unchecked")).toBe("bots");
     expect(taskPanelChatList(state, "child")).toBe("agents");
   });
+
+  it("names no chat of another owner that shares the id", () => {
+    const theirs = { ...unchecked, userId: "user-2" };
+    const other = {
+      ...state,
+      chats: {
+        byId: { bot, unchecked: theirs, child },
+        allIds: chats.allIds,
+      },
+    };
+    expect(taskPanelChatList(other, "unchecked")).toBeNull();
+  });
 });

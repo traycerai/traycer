@@ -21,7 +21,6 @@ import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
   botsForPane,
-  censusOf,
   classifiableChat,
   classifyTaskChat,
   type TaskChatCensus,
@@ -89,6 +88,7 @@ import { TaskListFoldMark, TaskListFoldMarkWords } from "./task-list-row";
 import { TaskListTabItem } from "./task-list-tab-item";
 import { useTaskListRows, type TaskListTabRow } from "./task-list-tab-rows";
 import { useTaskListEnvironments } from "./use-task-list-environments";
+import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
 /** What a row of the list reads besides its own tab. */
 interface RowContext {
@@ -784,6 +784,8 @@ interface TaskAncestry {
   readonly chats: ChatsSlice;
   /** Whether the task's chat list has answered, so a chat it lacks is not one of its own. */
   readonly chatsListed: boolean;
+  /** The open task's census, as its panel reads its chats. */
+  readonly census: TaskChatCensus;
 }
 
 /** The selected task's ancestry, kept current as its chats change. */
@@ -804,10 +806,17 @@ function useTaskAncestry(epicId: string | null): TaskAncestry | null {
     () => handle?.store.getState().chatRecordListAuthoritative ?? false,
     () => false,
   );
+  const census = useSyncExternalStore(
+    subscribe,
+    () => (handle === null ? null : taskChatCensus(handle.store.getState())),
+    () => null,
+  );
   return useMemo(
     () =>
-      epicId === null || chats === null ? null : { epicId, chats, chatsListed },
-    [chats, chatsListed, epicId],
+      epicId === null || chats === null || census === null
+        ? null
+        : { epicId, chats, chatsListed, census },
+    [census, chats, chatsListed, epicId],
   );
 }
 
@@ -918,14 +927,7 @@ function conversationLookupOf(
       ? selected
       : openTaskAncestry(epicId);
   if (ancestry === null) return { ancestry: null, census: null };
-  return {
-    ancestry,
-    census: censusOf({
-      chatIds: ancestry.chats.allIds,
-      artifactIds: null,
-      uncheckedChatIds: [],
-    }),
-  };
+  return { ancestry, census: ancestry.census };
 }
 
 function openTaskAncestry(epicId: string): TaskAncestry | null {
@@ -936,6 +938,7 @@ function openTaskAncestry(epicId: string): TaskAncestry | null {
     epicId,
     chats: state.chats,
     chatsListed: state.chatRecordListAuthoritative,
+    census: taskChatCensus(state),
   };
 }
 

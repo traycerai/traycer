@@ -178,6 +178,8 @@ interface TestState {
     };
     readonly chatMigration: ChatMigrationSlice;
   };
+  /** What the open task's store tells of a change, as the real store does. */
+  readonly epicStoreListeners: Set<() => void>;
 }
 
 const testState = vi.hoisted<TestState>(() => ({
@@ -234,7 +236,26 @@ const testState = vi.hoisted<TestState>(() => ({
       lastFinished: null,
     },
   },
+  epicStoreListeners: new Set<() => void>(),
 }));
+
+/** One handle for the open task, as the session provides it. */
+const epicHandle = vi.hoisted(() => ({
+  store: {
+    getState: () => testState.openEpicState,
+    subscribe: (listener: () => void) => {
+      testState.epicStoreListeners.add(listener);
+      return () => {
+        testState.epicStoreListeners.delete(listener);
+      };
+    },
+  },
+}));
+
+/** Tells the open task's store subscribers that its state moved. */
+function publishEpicState(): void {
+  for (const listener of [...testState.epicStoreListeners]) listener();
+}
 
 const tileNavigationMocks = vi.hoisted(() => ({
   openTile: vi.fn(),
@@ -281,12 +302,7 @@ vi.mock("@/lib/persistent-history", () => ({
 }));
 
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  useOpenEpicHandle: () => ({
-    store: {
-      getState: () => testState.openEpicState,
-      subscribe: () => () => undefined,
-    },
-  }),
+  useOpenEpicHandle: () => epicHandle,
 }));
 
 vi.mock("@/stores/epics/canvas/store", async (importOriginal) => {
@@ -534,6 +550,7 @@ const THREAD_FOCUS_INTENT: EpicRouteFocusIntent = {
 };
 
 function resetStores(): void {
+  testState.epicStoreListeners.clear();
   clearCommentEditorRegistryForTests();
   resetNestedRouteDomFocusForTests();
   resetNestedFocusNavigationIntentsForTests();
@@ -2093,9 +2110,12 @@ describe("useEpicRouteSynchronization", () => {
           await Promise.resolve();
         });
         if (args.later !== null) {
+          // Only the result moves, through the store: the records keep their
+          // reference, as they do when the answer is all that arrives.
           holdMigrationResult(args.later);
-          testState.records = [...testState.records];
-          hook.rerender(intent);
+          act(() => {
+            publishEpicState();
+          });
           await act(async () => {
             await Promise.resolve();
           });
@@ -2136,6 +2156,41 @@ describe("useEpicRouteSynchronization", () => {
         later: null,
         check: (botsPane) => {
           expect(botsPane).toEqual(["bot-new"]);
+        },
+      });
+    });
+
+    it("opens a chat under a parent the task does not hold once its computer names it unchecked, after its record arrived", async () => {
+      await landWith({
+        chats: [
+          { ...kindlessBotChat("main"), parentId: "elsewhere", updatedAt: 3 },
+        ],
+        result: {},
+        cloudListed: true,
+        later: {
+          uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "main" }],
+        },
+        check: (botsPane) => {
+          expect(botsPane).toEqual(["main"]);
+        },
+      });
+    });
+
+    it("reads an unchecked chat under a chat set aside as that chat's agent, and opens the task's bot", async () => {
+      await landWith({
+        chats: [
+          { ...settledBotChat("bot-old"), updatedAt: 1 },
+          { ...settledBotChat("set-aside"), updatedAt: 2 },
+          { ...kindlessBotChat("child"), parentId: "set-aside", updatedAt: 3 },
+        ],
+        result: {
+          setAsideChatIds: [{ ownerUserId: "user-1", chatId: "set-aside" }],
+          uncheckedChatIds: [{ ownerUserId: "user-1", chatId: "child" }],
+        },
+        cloudListed: true,
+        later: null,
+        check: (botsPane) => {
+          expect(botsPane).toEqual(["bot-old"]);
         },
       });
     });

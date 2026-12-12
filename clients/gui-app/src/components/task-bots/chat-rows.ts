@@ -54,7 +54,7 @@ export function taskChatRole(
         Object.hasOwn(s.deletedArtifacts.byId, parentId))
         ? [parentId]
         : [],
-    uncheckedChatIds: uncheckedTaskChatIds(s),
+    uncheckedChatIds: uncheckedTaskChatIds(s).includes(chatId) ? [chatId] : [],
   });
   return settledTaskChatRole(classifiableChat(chat), census);
 }

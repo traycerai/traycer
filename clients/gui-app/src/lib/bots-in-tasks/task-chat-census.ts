@@ -1,7 +1,4 @@
-import type {
-  ChatMigrationResult,
-  ChatMigrationSlice,
-} from "@/stores/epics/open-epic/runtime/chat-migration-slice";
+import type { ChatMigrationResult } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 import { chatTitleKind, type ChatTitleKind } from "./chat-title-kind";
 import {
@@ -25,25 +22,43 @@ type TaskChatsState = Pick<
 
 const NO_UNCHECKED_CHATS: ReadonlyArray<string> = [];
 
+/** The last answer per migration result, kept while its content is unchanged. */
 const uncheckedIdsByResult = new WeakMap<
   ChatMigrationResult,
   ReadonlyArray<string>
 >();
 
 /**
- * The chats the open task's status-lane computer says its chat update could
- * not check, stable by reference while that answer is unchanged.
+ * The open task's chats its status-lane computer says its chat update could
+ * not check, stable by reference while the answer is unchanged.
+ *
+ * An entry names the chat its record is keyed by, its id and its owner: it
+ * names this task's row with that id when the row's owner is that owner, or
+ * is not known, as `chatPowers` reads it. A row with the same id and another
+ * owner is another chat.
  */
-export function uncheckedTaskChatIds(state: {
-  readonly chatMigration: ChatMigrationSlice;
-}): ReadonlyArray<string> {
+export function uncheckedTaskChatIds(
+  state: Pick<OpenEpicState, "chats" | "chatMigration">,
+): ReadonlyArray<string> {
   const result = state.chatMigration.result;
   if (result === null || result.uncheckedChatIds.length === 0) {
     return NO_UNCHECKED_CHATS;
   }
-  const cached = uncheckedIdsByResult.get(result);
-  if (cached !== undefined) return cached;
-  const ids = result.uncheckedChatIds.map((chat) => chat.chatId);
+  const { byId } = state.chats;
+  const ids = result.uncheckedChatIds.flatMap((entry) => {
+    if (!Object.hasOwn(byId, entry.chatId)) return [];
+    const owner = byId[entry.chatId].userId;
+    return owner === null || owner === entry.ownerUserId ? [entry.chatId] : [];
+  });
+  if (ids.length === 0) return NO_UNCHECKED_CHATS;
+  const previous = uncheckedIdsByResult.get(result);
+  if (
+    previous !== undefined &&
+    previous.length === ids.length &&
+    previous.every((id, index) => id === ids[index])
+  ) {
+    return previous;
+  }
   uncheckedIdsByResult.set(result, ids);
   return ids;
 }
