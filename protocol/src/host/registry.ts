@@ -48,6 +48,7 @@ import {
   chatSubscribeV153,
   chatSubscribeV154,
   chatSubscribeV155,
+  chatSubscribeV156,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -17388,7 +17389,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 55,
+      latestMinor: 56,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17636,6 +17637,8 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         54: { contract: chatSubscribeV154 },
         // @1.55: the previous-run retirement hold on snapshots and turn state.
         55: { contract: chatSubscribeV155 },
+        // @1.56: 1.55's schema; the host handles reactions. Coupled to the reactions host PR in the root repository. Do not advance the root pin across this commit without it.
+        56: { contract: chatSubscribeV156 },
       },
     },
   },

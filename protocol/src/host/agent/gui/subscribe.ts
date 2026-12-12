@@ -10307,6 +10307,18 @@ export const chatSubscribeV155 = defineStreamRpcContract({
   clientFrameSchema: chatSubscribeV154.clientFrameSchema,
 });
 
+/**
+ * 1.56 is 1.55's schema; a host serving it handles reactions
+ * (`CHAT_SUBSCRIBE_PERSON_REACTION_HOST_MINOR`). Coupled to the reactions host PR in the root repository. Do not advance the root pin across this commit without it.
+ */
+export const chatSubscribeV156 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: 56 } as const,
+  openRequestSchema: chatSubscribeV155.openRequestSchema,
+  serverFrameSchema: chatSubscribeV155.serverFrameSchema,
+  clientFrameSchema: chatSubscribeV155.clientFrameSchema,
+});
+
 // The closed live common frames: the 1.54 action set and the request frames.
 const chatSubscribeCommonServerFrameSchemasLive = [
   ...buildChatSubscribeCommonServerFrameSchemas({
