@@ -1,11 +1,14 @@
 import type { ReactNode } from "react";
 import { CourierOtherPersonContext } from "@/components/courier/courier-other-person";
 import { useCourierChatScope } from "@/components/courier/courier-chat-scope";
+import { courierPersonName } from "@/components/courier/courier-reply-quote";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { chatRow } from "@/components/task-bots/chat-rows";
+import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
 import { useEpicStore } from "@/hooks/use-epic-store";
+import { cn } from "@/lib/utils";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
 /** Another person's face and name, as their row shows them. */
@@ -17,7 +20,16 @@ interface PersonFace {
   readonly namedInRow: boolean;
 }
 
-function personFace(message: ChatMessage): PersonFace {
+/**
+ * Who another person's row shows: a Slack author as their card names them;
+ * a member by the name their row carries or, for an answer the host
+ * delivered, by `memberId`; "Teammate" for one the chat cannot name.
+ */
+function usePersonFace(
+  message: ChatMessage,
+  memberId: string | null,
+): PersonFace {
+  const identify = usePersonIdentityResolver();
   const slack = message.slackMessage;
   if (slack !== undefined) {
     const name = slack.author.displayName?.trim() ?? "";
@@ -28,23 +40,49 @@ function personFace(message: ChatMessage): PersonFace {
       namedInRow: true,
     };
   }
+  if (message.senderUserId !== undefined) {
+    return {
+      userId: message.senderUserId,
+      name: courierPersonName(message.senderLabel, message.senderUserId),
+      avatarUrl: message.senderAvatarUrl ?? null,
+      namedInRow: false,
+    };
+  }
+  const identity = memberId === null ? null : identify(memberId);
   return {
-    userId: message.senderUserId ?? message.id,
-    name: message.senderLabel ?? "",
-    avatarUrl: message.senderAvatarUrl ?? null,
+    userId: memberId ?? message.id,
+    name: courierPersonName(identity?.displayName ?? null, memberId),
+    avatarUrl: identity?.avatarUrl ?? null,
     namedInRow: false,
   };
+}
+
+/** Whose row it is, as the row marks it: the bot's, another person's, or no one's. */
+function authorMark(
+  bot: boolean,
+  other: boolean,
+): "bot" | "person" | undefined {
+  if (bot) return "bot";
+  return other ? "person" : undefined;
 }
 
 /** The 24px face column beside a group chat's bot and other people's rows. */
 const FACE_COLUMN = "w-6 shrink-0";
 
+/** The column a row's content stands in. */
+const CONTENT_COLUMN = "flex min-w-0 flex-1 flex-col";
+
 /**
- * A row of a bot's conversation, in a chat where more than one person wrote:
+ * A row of a bot's conversation. In a chat where more than one person wrote,
  * the bot's rows and other people's sit beside a column that holds the
  * author's face on the row each of their runs opens with, and another
  * person's run opens with their name. The viewer's own rows, and every row of
  * a chat only the viewer wrote in, are drawn as they are.
+ *
+ * Every row keeps the same elements whether the chat is a group chat or not,
+ * the face column hidden where it holds nothing, so a chat becoming one
+ * remounts nothing a row holds: a field being typed in keeps its text and
+ * its focus.
  */
 export function CourierRowAuthor(props: {
   readonly rowKey: string;
@@ -53,59 +91,76 @@ export function CourierRowAuthor(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { rowKey, message, marks, children } = props;
-  if (!marks.group) return children;
+  const bot = marks.group && message.role === "assistant";
+  const other = marks.group && marks.otherPersonRows.has(rowKey);
   const opensRun = marks.authorStart.has(rowKey);
-  if (message.role === "assistant") {
-    return <CourierBotColumn face={opensRun}>{children}</CourierBotColumn>;
-  }
-  if (!marks.otherPersonRows.has(rowKey)) return children;
-  const author = personFace(message);
-  const named = opensRun && !author.namedInRow;
+  const face = usePersonFace(
+    message,
+    marks.otherPersonRows.get(rowKey) ?? null,
+  );
+  const named = other && opensRun && !face.namedInRow;
   return (
-    <div className="flex w-full min-w-0 gap-2" data-courier-author="person">
-      <div className={FACE_COLUMN}>
-        {opensRun ? (
-          <div className={named ? "pt-5" : undefined}>
+    <div
+      className="flex w-full min-w-0 gap-2"
+      data-courier-author={authorMark(bot, other)}
+    >
+      <div className={cn(FACE_COLUMN, !bot && !other && "hidden")}>
+        {bot && opensRun ? <CourierBotFace /> : null}
+        {other && opensRun ? (
+          <div
+            // Their name says who it is: the line above the bubble, or a Slack
+            // card's own.
+            aria-hidden
+            className={named ? "pt-5" : undefined}
+          >
             <PersonAvatar
-              userId={author.userId}
-              name={author.name}
-              avatarUrl={author.avatarUrl}
+              userId={face.userId}
+              name={face.name}
+              avatarUrl={face.avatarUrl}
               size="sm"
             />
           </div>
         ) : null}
       </div>
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className={CONTENT_COLUMN}>
         {named ? (
           <span className="truncate px-1 pb-1 text-ui-xs text-muted-foreground">
-            {author.name}
+            {face.name}
           </span>
         ) : null}
-        <CourierOtherPersonContext value>{children}</CourierOtherPersonContext>
+        <CourierOtherPersonContext value={other}>
+          {children}
+        </CourierOtherPersonContext>
       </div>
     </div>
   );
 }
 
 /**
- * The bot's bubbles in a group chat, beside the face column, which holds the
- * bot's mascot where `face` says a run of them opens.
+ * The bot's greeting, the same way: beside the face column, which holds the
+ * bot's mascot, in a group chat, and the column hidden in any other.
  */
 export function CourierBotColumn(props: {
-  readonly face: boolean;
+  readonly group: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   return (
-    <div className="flex w-full min-w-0 gap-2" data-courier-author="bot">
-      <div className={FACE_COLUMN}>
-        {props.face ? <CourierBotFace /> : null}
+    <div
+      className="flex w-full min-w-0 gap-2"
+      data-courier-author={props.group ? "bot" : undefined}
+    >
+      <div className={cn(FACE_COLUMN, !props.group && "hidden")}>
+        {props.group ? <CourierBotFace /> : null}
       </div>
-      <div className="flex min-w-0 flex-1 flex-col">{props.children}</div>
+      <div className={CONTENT_COLUMN}>{props.children}</div>
     </div>
   );
 }
 
-/** The bot's mascot, a thread's drawn as its bot's. */
+/**
+ * The bot's mascot, a thread's drawn as its bot's, and the bot's name for a
+ * screen reader, which reads it before the run the mascot opens.
+ */
 function CourierBotFace(): ReactNode {
   const scope = useCourierChatScope();
   const botChatId = scope?.botChatId ?? null;
@@ -114,6 +169,11 @@ function CourierBotFace(): ReactNode {
       ? null
       : (chatRow(state.chats.byId, botChatId)?.appearance ?? null),
   );
-  if (botChatId === null) return null;
-  return <BotMascot chatId={botChatId} appearance={appearance} size="sm" />;
+  if (scope === null || botChatId === null) return null;
+  return (
+    <>
+      <span className="sr-only">{scope.botName}</span>
+      <BotMascot chatId={botChatId} appearance={appearance} size="sm" />
+    </>
+  );
 }

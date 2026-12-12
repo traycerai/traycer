@@ -194,7 +194,7 @@ function ChatGreetingBubble(props: {
       <IntroGreetingText script={props.script} />
     </CourierBotBubble>
   );
-  return group ? <CourierBotColumn face>{bubble}</CourierBotColumn> : bubble;
+  return <CourierBotColumn group={group}>{bubble}</CourierBotColumn>;
 }
 
 function IntroThread(props: {
