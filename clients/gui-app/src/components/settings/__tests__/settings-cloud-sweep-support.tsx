@@ -60,6 +60,8 @@ import {
   type SettingsSectionId,
 } from "@/lib/settings-sections";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import { sandboxQueryKeys } from "@/lib/query-keys";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
@@ -246,6 +248,37 @@ export function sweepHarness(): TeamPageHarness {
   return harness;
 }
 
+/**
+ * Resolves once the sandbox catalogue "Start a sandbox" reads has answered.
+ * Until then the button draws its loading spinner, whose frames are part of
+ * the button's text. A catalogue no reader has enabled never loads, and is
+ * not waited for.
+ */
+function catalogueAnswered(): Promise<void> {
+  const cache = harness.queryClient.getQueryCache();
+  const queryKey = sandboxQueryKeys.catalogue(
+    harness.auth,
+    useAuthStore.getState().contextMetadata?.userId ?? null,
+    null,
+  );
+  const loading = (): boolean => {
+    const query = cache.find({ queryKey, exact: true });
+    if (query === undefined || query.isDisabled()) return false;
+    const { data, status, fetchStatus } = query.state;
+    return (
+      data === undefined && (status !== "error" || fetchStatus === "fetching")
+    );
+  };
+  if (!loading()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = cache.subscribe(() => {
+      if (loading()) return;
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
 export async function settle(): Promise<void> {
   // Two quiet rounds: a read's answer can start the next read.
   for (let round = 0; round < 2; round += 1) {
@@ -255,6 +288,9 @@ export async function settle(): Promise<void> {
       });
     });
   }
+  // The rounds close by mounting what their answers drew, so the button can
+  // start its catalogue read after the last quiet check.
+  await act(() => catalogueAnswered());
 }
 
 const IN_PLACE_STATE = [

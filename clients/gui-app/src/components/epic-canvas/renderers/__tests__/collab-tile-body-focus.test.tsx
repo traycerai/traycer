@@ -145,28 +145,34 @@ vi.mock("@/components/epic-canvas/chat-stream-prewarm", () => ({
 }));
 
 const ArtifactContext = createContext("");
-vi.mock("@/components/epic-canvas/canvas/tile-canvas", () => ({
-  TileCanvas: function TileCanvas(props: { readonly tabId: string }) {
-    const artifactId = use(ArtifactContext);
-    return (
-      <TabHostProvider hostId="host-a">
-        <CollabTileBody
-          node={{
-            id: artifactId,
-            instanceId: "test-tile-instance",
-            type: "spec",
-            name: "Document",
-            hostId: "host-a",
-          }}
-          viewTabId={props.tabId}
-          tileId="test-pane"
-          isActive
-          testId="focus-tile"
-        />
-      </TabHostProvider>
-    );
-  },
-}));
+vi.mock(
+  "@/components/epic-canvas/canvas/tile-canvas",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/epic-canvas/canvas/tile-canvas")
+    >()),
+    TileCanvas: function TileCanvas(props: { readonly tabId: string }) {
+      const artifactId = use(ArtifactContext);
+      return (
+        <TabHostProvider hostId="host-a">
+          <CollabTileBody
+            node={{
+              id: artifactId,
+              instanceId: "test-tile-instance",
+              type: "spec",
+              name: "Document",
+              hostId: "host-a",
+            }}
+            viewTabId={props.tabId}
+            tileId="test-pane"
+            isActive
+            testId="focus-tile"
+          />
+        </TabHostProvider>
+      );
+    },
+  }),
+);
 
 const noop = (): void => undefined;
 const OFFSET = "published".length;

@@ -1,16 +1,14 @@
 import type { ReactNode } from "react";
 import { cleanup, render } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
-import {
-  hastToHtml,
-  type HighlighterCore,
-  type ThemeRegistration,
-} from "shiki/core";
+import { hastToHtml, type ThemeRegistration } from "shiki/core";
+import type { Root } from "hast";
 import { bundledThemes, type BundledTheme } from "shiki/themes";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { trustedMarkupToReactNodes } from "@/lib/trusted-markup";
 import {
   getOrCreateHighlighter,
+  type CuratedHighlighter,
   type ShikiThemeId,
 } from "@/markdown/shiki-highlighter";
 import { TraycerMarkdown } from "@/markdown/traycer-markdown";
@@ -108,10 +106,13 @@ const COMMON_GRAMMARS = [
  * differently from later ones (cpp's first line does), and what these tests
  * compare is the drawing, not the tokenizing.
  */
-let core: HighlighterCore;
+let core: CuratedHighlighter;
 
 beforeAll(async () => {
   core = await getOrCreateHighlighter();
+  for (const lang of core.supportedLanguages) {
+    expect(core.ensureLanguage(lang), `curated grammar ${lang}`).toBe(true);
+  }
   await core.loadTheme(...Object.values(BUILT_IN_THEMES).map((load) => load()));
   await core.loadTheme(CUSTOM_THEME);
 });
@@ -133,11 +134,16 @@ function loadedGrammars(): string[] {
   return [...names].sort();
 }
 
+function oracleTree(code: string, lang: string, theme: string): Root {
+  expect(core.ensureLanguage(lang), `oracle grammar ${lang}`).toBe(true);
+  return core.codeToHast(code, { lang, theme });
+}
+
 describe("Shiki's tree drawn as React", () => {
   it("draws the DOM the sanitized HTML path drew, for every grammar, counting its spans", () => {
     for (const theme of DEFAULT_THEMES) {
       for (const lang of loadedGrammars()) {
-        const tree = core.codeToHast(SAMPLE, { lang, theme });
+        const tree = oracleTree(SAMPLE, lang, theme);
         const sanitized = drawn(
           trustedMarkupToReactNodes(hastToHtml(tree), "html"),
         );
@@ -158,7 +164,7 @@ describe("Shiki's tree drawn as React", () => {
     );
     for (const theme of themes) {
       for (const lang of COMMON_GRAMMARS) {
-        const tree = core.codeToHast(SAMPLE, { lang, theme });
+        const tree = oracleTree(SAMPLE, lang, theme);
         const sanitized = renderToStaticMarkup(
           <>{trustedMarkupToReactNodes(hastToHtml(tree), "html")}</>,
         );
@@ -186,10 +192,7 @@ describe("Shiki's tree drawn as React", () => {
     };
     await core.loadTheme(injected);
 
-    const tree = core.codeToHast("// note\n", {
-      lang: "typescript",
-      theme: injectedName,
-    });
+    const tree = oracleTree("// note\n", "typescript", injectedName);
     const treePre = tree.children[0];
     expect(
       treePre.type === "element" ? String(treePre.properties.style) : null,

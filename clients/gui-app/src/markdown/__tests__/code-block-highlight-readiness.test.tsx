@@ -44,13 +44,19 @@ function settledFence(): string {
 }
 
 describe("a settled fence drawn before the highlighter is ready", () => {
-  it("highlights every line once the engine reports ready", async () => {
+  it("shows the plain cold fallback, then highlights every line once the engine is ready", async () => {
     const { container } = render(<Message content={settledFence()} />);
+
+    expect(container.querySelector("pre.shiki")).toBeNull();
+    expect(container.querySelector("pre code")?.textContent).toContain(
+      "const value0 = 0;",
+    );
 
     await act(async () => {
       await waitForHighlighterReady();
     });
 
+    expect(container.querySelector("pre.shiki")).not.toBeNull();
     expect(
       container.querySelectorAll("pre.shiki span.line").length,
     ).toBeGreaterThan(LINE_COUNT - 1);

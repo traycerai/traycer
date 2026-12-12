@@ -82,7 +82,7 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
   const store = createComposerToolbarStore({
     purpose: "run",
     reasoningFallback: "model-default",
-    seedKey: "chat-composer-picker-profile-test",
+    seedKey: "default",
     values: {
       ultracode: false,
       permission: "supervised",
