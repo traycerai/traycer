@@ -1197,6 +1197,7 @@ import {
   browserSessionsV25,
   browserSessionsV26,
   browserSessionsV27,
+  browserSessionsV28,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -16522,6 +16523,11 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       versions: { 0: { contract: sandboxEgressSubscribeV10 } },
     },
   },
+} as const;
+
+// Keep the browser session contracts in their own literal so declaration
+// emission can retain each version's precise type without hitting TS7056.
+const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
   "browser.sessions": {
     1: {
       latestMinor: 0,
@@ -16532,7 +16538,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -16576,9 +16582,15 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
         7: {
           contract: browserSessionsV27,
         },
+        8: {
+          contract: browserSessionsV28,
+        },
       },
     },
   },
+} as const;
+
+const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
   "browser.screencast": {
     1: {
       latestMinor: 0,
@@ -17235,10 +17247,34 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
 } as const;
 
 // Keep declaration inference below TypeScript's serialization limit without
-// widening any method contract. Each half has its own named inferred type.
+// widening any method contract. Each part has its own named inferred type.
 const HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION: typeof HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION &
-  typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
+  typeof HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION &
+  typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION &
+  typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION &
+  Record<
+    AssertNever<
+      | Extract<
+          keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION,
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION
+        >
+      | Extract<
+          keyof typeof HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION,
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION
+          | keyof typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION
+        >
+      | Extract<
+          keyof typeof HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION,
+          keyof typeof HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION
+        >
+    >,
+    never
+  > = {
   ...HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION,
+  ...HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION,
+  ...HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION,
   ...HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION,
 };
 
