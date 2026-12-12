@@ -12977,6 +12977,72 @@ describe("ChatMessages scroll policy", () => {
       await waitFor(() => expect(currentSliceKeys()).toContain("message-0"));
     });
 
+    describe("the rest wait of a slice move", () => {
+      const REST_WAIT = "data-row-slice-rest-wait";
+
+      /**
+       * A chat over the slice's height limit, its reader scrolled in the
+       * slice: the move that follows is not urgent, so it waits for the
+       * scroll to rest and the scroll node says so.
+       */
+      async function renderUntilRestWaitArms(): Promise<HTMLElement> {
+        setLegendListScrollContainerScrollHeightOverride(4000);
+        const instanceId = "row-slice-rest-wait";
+        saveChatTabState({
+          identity: makeTestIdentity(instanceId, "epic-1", "task-1"),
+          mode: "free-scrolling",
+          anchorMessageId: "message-0",
+          anchorIndex: 0,
+          offset: 0,
+        });
+        renderChatMessages({
+          instanceId,
+          messages: makeSlicedTranscript(40),
+          heightCap: 4000,
+        });
+        const scroller = legendListRefHolder.current?.getScrollableNode();
+        if (scroller === null || scroller === undefined) {
+          throw new Error("Expected the mounted list's scroller");
+        }
+        await settleLegendList();
+        act(() => {
+          scroller.scrollTop = 1500;
+          scroller.dispatchEvent(new Event("scroll"));
+        });
+        for (let frames = 0; frames < 120; frames += 1) {
+          if (scroller.hasAttribute(REST_WAIT)) break;
+          await advanceLegendListFrames(1);
+        }
+        expect(scroller.hasAttribute(REST_WAIT)).toBe(true);
+        return scroller;
+      }
+
+      it("is marked on the scroll node while the move waits, and the move comes once the quiet spell has passed", async () => {
+        const scroller = await renderUntilRestWaitArms();
+        const rowsBefore = currentSliceKeys().length;
+
+        await advanceLegendListTime(CHAT_ANCHOR_SETTLE_FALLBACK_MS - 1);
+        expect(scroller.hasAttribute(REST_WAIT)).toBe(true);
+        expect(currentSliceKeys()).toHaveLength(rowsBefore);
+
+        await advanceLegendListTime(1);
+        expect(scroller.hasAttribute(REST_WAIT)).toBe(false);
+        expect(currentSliceKeys()).not.toHaveLength(rowsBefore);
+      });
+
+      it("is cleared at once by the scroll ending, and the move comes with it", async () => {
+        const scroller = await renderUntilRestWaitArms();
+        const rowsBefore = currentSliceKeys().length;
+
+        act(() => {
+          scroller.dispatchEvent(new Event("scrollend"));
+        });
+
+        expect(scroller.hasAttribute(REST_WAIT)).toBe(false);
+        expect(currentSliceKeys()).not.toHaveLength(rowsBefore);
+      });
+    });
+
     it("does not block slice moves when the pinned row belongs to another tile", () => {
       const messages = makeSlicedTranscript(40);
       const instanceId = "row-slice-pin-other-tile";

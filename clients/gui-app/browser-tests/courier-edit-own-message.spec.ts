@@ -17,33 +17,41 @@ const NOTE = "Sending replaces this and clears the messages after it.";
 /** A bubble may shift by rounding only. */
 const JUMP_TOLERANCE_PX = 2;
 /**
- * The list re-seats its rows when it comes to rest: on `scrollend`, or after
- * 750 ms with no scroll for a browser without it (`CHAT_ANCHOR_SETTLE_
- * FALLBACK_MS` in `chat-messages.tsx`). A measurement taken sooner could miss
- * the jump that re-seating makes.
+ * The list re-seats its rows when it comes to rest, and its scroll node
+ * carries this attribute while a re-seat waits for that
+ * (`data-row-slice-rest-wait` in `chat-messages.tsx`). A measurement taken
+ * while it is set could miss the jump the re-seat makes.
  */
-const REST_MS = 900;
+const REST_WAIT_ATTRIBUTE = "data-row-slice-rest-wait";
 
-/** Waits until the list has had no scroll for `REST_MS`, then two frames. */
+/**
+ * Waits until the list is at rest: two frames for the action's layout, the
+ * rest-wait attribute gone from the scroll node, then two frames for the
+ * re-seat it ended with.
+ */
 async function waitForListAtRest(page: Page): Promise<void> {
+  await nextFrames(page, 2);
   await page.evaluate(
-    ({ selector, quietMs }) =>
+    ({ selector, attribute }) =>
       new Promise<void>((resolve) => {
         const found = document.querySelector(selector);
         if (!(found instanceof HTMLElement)) throw new Error("no scroller");
         const node: HTMLElement = found;
-        let timer = window.setTimeout(done, quietMs);
-        function done(): void {
-          node.removeEventListener("scroll", restart);
+        if (!node.hasAttribute(attribute)) {
           resolve();
+          return;
         }
-        function restart(): void {
-          window.clearTimeout(timer);
-          timer = window.setTimeout(done, quietMs);
-        }
-        node.addEventListener("scroll", restart);
+        const observer = new MutationObserver(() => {
+          if (node.hasAttribute(attribute)) return;
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(node, {
+          attributes: true,
+          attributeFilter: [attribute],
+        });
       }),
-    { selector: SCROLLER, quietMs: REST_MS },
+    { selector: SCROLLER, attribute: REST_WAIT_ATTRIBUTE },
   );
   await nextFrames(page, 2);
 }
