@@ -48,12 +48,27 @@ function held(renderer: FakeRenderer, count: number): Promise<void> {
   );
 }
 
+/** The one system box is on screen after `before` native questions: Cancel. */
+async function cancelTheSystemBox(before: number): Promise<void> {
+  await vi.waitFor(
+    () => {
+      expect(shell.pendingDialogs).toHaveLength(before + 1);
+    },
+    { timeout: 3_000 },
+  );
+  expect(shell.dialogCalls.at(-1)).toMatchObject({
+    message: "Traycer could not check for unsaved changes.",
+    buttons: ["Quit anyway", "Cancel"],
+  });
+  shell.pendingDialogs[before].resolve({ response: 1 });
+}
+
 /**
  * B holds words; the person agrees to discard them. While the host question
  * is on screen (a step that only reads) words are typed on another Epic - by
  * B, or by A, which held nothing when it was first asked - and the person
- * answers the host question. The last check finds those words and the person
- * answers Keep open.
+ * answers the host question. The last check finds those words, which nobody was
+ * asked about, so the one system box shows and the person answers Cancel.
  */
 async function quitRefusedAtTheLastCheck(
   answer: HostAnswer,
@@ -75,12 +90,11 @@ async function quitRefusedAtTheLastCheck(
   shell.quitMode = "ask";
   shell.hostRunning = true;
   const modal = new FakeHostQuitModal(b.window, invoke);
-  if (answer === "keep") {
-    // Nothing listens for the modal: main asks natively.
-    shell.dialogDeferred = true;
-  } else {
-    await modal.listen();
-  }
+  // The native questions stay open until the test answers them: the host
+  // question when nothing listens for the modal, and the one system box.
+  shell.dialogDeferred = true;
+  if (answer !== "keep") await modal.listen();
+  const hostQuestions = answer === "keep" ? 1 : 0;
 
   shell.quit();
   await held(b, 1);
@@ -105,8 +119,7 @@ async function quitRefusedAtTheLastCheck(
       await modal.answer({ kind: "stop", force: false, remember: true });
       break;
   }
-  await held(late, 1);
-  await late.answerHeld("userCancelled");
+  await cancelTheSystemBox(hostQuestions);
   expect(await quitOutcome()).toBe("app stayed open");
   return { a, b, late };
 }
@@ -247,7 +260,7 @@ describe("a quit the person refuses at the last check", () => {
 
   // GUARD (passes today): the attempt ended with the quit, so the next quit
   // asks the window about everything it holds, the words it had approved
-  // included.
+  // included. (The refused quit asked the window once and showed the box.)
   it("GUARD: a later quit asks afresh", async () => {
     const { b } = await quitRefusedAtTheLastCheck(
       "keep",
@@ -375,39 +388,32 @@ describe("a window close the person refuses at the last check", () => {
 // teardown: the person types in a window whose question is on screen, and
 // after Keep open, and the words are counted.
 describe("typing while the app asks, and after the person keeps it open", () => {
-  // No fence while a question is on screen, and a re-ask is put of the work
-  // as it is then: the words the person already approved are still unsynced,
-  // so they are named again beside the new ones.
-  it("words typed while the quit question is on screen are admitted, and the next question names all the work now held", async () => {
+  // No fence while a question is on screen. Words typed meanwhile are not
+  // asked about again: the final check shows the one system box.
+  it("words typed while the quit question is on screen are admitted, and the final check shows the one system box instead of a second question", async () => {
     const { b } = await bootTwoWindows([], [WORDS]);
     b.answer = "hold";
+    shell.dialogDeferred = true;
 
     shell.quit();
     await held(b, 1);
     await b.push([WORDS, OTHER_WORDS]);
     await b.answerHeld("userConfirmedDiscard");
-    await held(b, 1);
+    await cancelTheSystemBox(0);
 
-    expect(b.quitEpicIds).toEqual([
-      ["epic-words"],
-      ["epic-words", "epic-other"],
-    ]);
-    await b.answerHeld("userCancelled");
     expect(await quitOutcome()).toBe("app stayed open");
+    expect(b.quitEpicIds).toEqual([["epic-words"]]);
   });
 
   // The same for words typed while the host question is on screen.
-  it("words typed while the host question is on screen are admitted, and the last question names all the work now held", async () => {
+  it("words typed while the host question is on screen are admitted, and the final check shows the one system box instead of a second question", async () => {
     const { b } = await quitRefusedAtTheLastCheck(
       "keep",
       "the window that agreed",
       false,
     );
 
-    expect(b.quitEpicIds).toEqual([
-      ["epic-words"],
-      ["epic-words", "epic-other"],
-    ]);
+    expect(b.quitEpicIds).toEqual([["epic-words"]]);
   });
 
   // GUARD (passes today): no fence after Keep open.

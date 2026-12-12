@@ -137,26 +137,48 @@ describe("an update that is on its way when the exit is sealed", () => {
     },
   );
 
-  // GUARD (passes today): an update delivered before the sealing answer is in
-  // that answer, so it is compared and the person is asked about it.
-  it.each(["quit", "window close"] as const)(
-    "GUARD: a %s is asked about an update delivered before the seal answer",
-    async (exit) => {
+  // An update delivered before the sealing answer is in that answer. A window
+  // close asks about it; a Quit asked nobody about words the final read finds,
+  // so it shows the one system box, and the person's choice decides.
+  it("GUARD: a window close is asked about an update delivered before the seal answer", async () => {
+    const rig = await bootFenced([], []);
+    rig.b.refuseEditsWhileFenced = true;
+    rig.b.answer = "hold";
+    // The window reads as clean, and the update lands before the seal.
+    rig.b.typeAfterFreshReply = [WORDS];
+
+    startExit("window close", rig);
+    await held(rig.b, 1);
+
+    expect(rig.b.quitEpicIds).toEqual([["epic-words"]]);
+    expect(await outcomeOfAnswer("window close", rig, "userCancelled")).toBe(
+      "window kept",
+    );
+    expect(shell.captureStarted).toBe(0);
+    expect(rig.b.heldFences.size).toBe(0);
+  });
+
+  it.each([
+    [0, "app quit"],
+    [1, "app stayed open"],
+  ] as const)(
+    "a quit finds an update delivered before the seal answer and shows the one system box: native choice %i is %s",
+    async (choice, outcome) => {
       const rig = await bootFenced([], []);
       rig.b.refuseEditsWhileFenced = true;
-      rig.b.answer = "hold";
-      // The window reads as clean, and the update lands before the seal.
       rig.b.typeAfterFreshReply = [WORDS];
+      shell.dialogResponse = choice;
 
-      startExit(exit, rig);
-      await held(rig.b, 1);
+      shell.quit();
 
-      expect(rig.b.quitEpicIds).toEqual([["epic-words"]]);
-      expect(await outcomeOfAnswer(exit, rig, "userCancelled")).toBe(
-        exit === "quit" ? "app stayed open" : "window kept",
-      );
-      expect(shell.captureStarted).toBe(0);
-      expect(rig.b.heldFences.size).toBe(0);
+      expect(await quitOutcome()).toBe(outcome);
+      expect(shell.dialogCalls).toEqual([
+        expect.objectContaining({
+          message: "Traycer could not check for unsaved changes.",
+          buttons: ["Quit anyway", "Cancel"],
+        }),
+      ]);
+      expect(rig.b.quitQuestions).toHaveLength(0);
     },
   );
 });
@@ -261,19 +283,17 @@ describe("an exit in which the person is asked", () => {
     },
   );
 
-  // The new answer decides: the words that appeared are asked about, and
+  // A window close asks again: the words that appeared are asked about, and
   // whatever the person says to them is what happens.
   it.each([
-    ["quit", "userConfirmedDiscard", "app quit"],
-    ["quit", "userCancelled", "app stayed open"],
-    ["window close", "userConfirmedDiscard", "window closed"],
-    ["window close", "userCancelled", "window kept"],
+    ["userConfirmedDiscard", "window closed"],
+    ["userCancelled", "window kept"],
   ] as const)(
-    "GUARD: a %s where new words appear asks again, and the answer %s decides: %s",
-    async (exit, secondAnswer, outcome) => {
+    "GUARD: a window close where new words appear asks again, and the answer %s decides: %s",
+    async (secondAnswer, outcome) => {
       const rig = await bootFenced([], [WORDS]);
       rig.b.answer = "hold";
-      startExit(exit, rig);
+      startExit("window close", rig);
       await held(rig.b, 1);
       rig.b.typeAfterAnswer = [WORDS, OTHER_WORDS];
       await rig.b.answerHeld("userConfirmedDiscard");
@@ -281,15 +301,43 @@ describe("an exit in which the person is asked", () => {
 
       expect(rig.b.quitEpicIds).toHaveLength(2);
       expect(rig.b.quitEpicIds[1]).toContain("epic-other");
-      expect(await outcomeOfAnswer(exit, rig, secondAnswer)).toBe(outcome);
+      expect(await outcomeOfAnswer("window close", rig, secondAnswer)).toBe(
+        outcome,
+      );
+    },
+  );
+
+  // A Quit asks each window once. Words that appear after its answer are not
+  // asked about again: the one system box shows, and its choice decides.
+  it.each([
+    [0, "app quit"],
+    [1, "app stayed open"],
+  ] as const)(
+    "a quit where new words appear after the first answer shows the one system box: native choice %i is %s",
+    async (choice, outcome) => {
+      const rig = await bootFenced([], [WORDS]);
+      rig.b.answer = "hold";
+      shell.quit();
+      await held(rig.b, 1);
+      rig.b.typeAfterAnswer = [WORDS, OTHER_WORDS];
+      shell.dialogResponse = choice;
+      await rig.b.answerHeld("userConfirmedDiscard");
+
+      expect(await quitOutcome()).toBe(outcome);
+      expect(rig.b.quitEpicIds).toHaveLength(1);
+      expect(shell.dialogCalls).toEqual([
+        expect.objectContaining({
+          message: "Traycer could not check for unsaved changes.",
+        }),
+      ]);
     },
   );
 
   // Keep open at any point ends the attempt: no fence is left held, and a
-  // later exit asks afresh.
+  // later exit asks afresh. A Quit has one question, then the system box.
   it.each([
     ["quit", "the first question"],
-    ["quit", "the second question"],
+    ["quit", "the system box"],
     ["window close", "the first question"],
     ["window close", "the second question"],
   ] as const)(
@@ -299,12 +347,18 @@ describe("an exit in which the person is asked", () => {
       rig.b.answer = "hold";
       startExit(exit, rig);
       await held(rig.b, 1);
-      if (point === "the second question") {
+      if (point === "the system box") {
         rig.b.typeAfterAnswer = [WORDS, OTHER_WORDS];
+        shell.dialogResponse = 1;
         await rig.b.answerHeld("userConfirmedDiscard");
-        await held(rig.b, 1);
+      } else {
+        if (point === "the second question") {
+          rig.b.typeAfterAnswer = [WORDS, OTHER_WORDS];
+          await rig.b.answerHeld("userConfirmedDiscard");
+          await held(rig.b, 1);
+        }
+        await rig.b.answerHeld("userCancelled");
       }
-      await rig.b.answerHeld("userCancelled");
       if (exit === "quit") {
         expect(await quitOutcome()).toBe("app stayed open");
       }

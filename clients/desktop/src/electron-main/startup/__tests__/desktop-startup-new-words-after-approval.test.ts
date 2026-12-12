@@ -15,11 +15,11 @@ import {
 
 useBootHarness();
 
-/** The same Epic X, with the words typed after the approval. */
-const NEW_WORDS = { ...WORDS, queueSize: 1 };
+/** The same Epic X, with the words typed after the approval: a new revision. */
+const NEW_WORDS = { ...WORDS, queueSize: 1, workRevision: "words-2" };
 
 describe("new words on the same Epic after the person approved discarding", () => {
-  it("a quit is not decided on the earlier approval", async () => {
+  it("a quit is not decided on the earlier approval: the person is not asked twice, and the one system box decides", async () => {
     const { a } = await bootTwoWindows([WORDS], []);
     a.answer = "userConfirmedDiscard";
     shell.quitMode = "ask";
@@ -38,19 +38,23 @@ describe("new words on the same Epic after the person approved discarding", () =
     // The approved edits sync, then the person types new words on Epic X.
     await a.push([]);
     await a.push([NEW_WORDS]);
-    a.answer = "userCancelled";
     shell.pendingDialogs[0].resolve({ response: 0 });
 
     await vi.waitFor(
       () => {
-        expect(
-          a.quitQuestions.length + shell.quitCompleted + shell.quitStayedOpen,
-        ).toBeGreaterThan(1);
+        expect(shell.pendingDialogs).toHaveLength(2);
       },
       { timeout: 3_000 },
     );
+    expect(shell.dialogCalls.at(-1)).toMatchObject({
+      message: "Traycer could not check for unsaved changes.",
+      buttons: ["Quit anyway", "Cancel"],
+    });
     expect(shell.quitCompleted).toBe(0);
-    expect(a.quitQuestions).toHaveLength(2);
+    shell.pendingDialogs[1].resolve({ response: 1 });
+
+    expect(await quitOutcome()).toBe("app stayed open");
+    expect(a.quitQuestions).toHaveLength(1);
   });
 
   it("a window close is not decided on the earlier approval", async () => {
