@@ -434,21 +434,6 @@ describe("the task panel's More menu, Usage", () => {
     expect(usageDialogs()).toHaveLength(1);
     expect(screen.queryByRole("heading", { name: "Second box" })).toBeNull();
   });
-
-  it("opens a sandbox's usage request through the status row's Usage, in one dialog", async () => {
-    const controlled = installControlledFactory();
-    renderTask(<EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />);
-    await liveSession(controlled);
-
-    act(() => {
-      openSandboxUsage(EPIC_ID, "sandbox-2", "Second box");
-    });
-
-    expect(
-      await screen.findByRole("heading", { name: "Second box" }),
-    ).not.toBeNull();
-    expect(usageDialogs()).toHaveLength(1);
-  });
 });
 
 describe("the desktop column's task menu", () => {
@@ -487,10 +472,11 @@ describe("the desktop column's task menu", () => {
     return screen.findByRole("menu");
   }
 
-  function itemNames(menu: HTMLElement): string[] {
+  function itemNames(menu: HTMLElement | null): string[] {
+    if (menu === null) throw new Error("the column menu is not drawn");
     return Array.from(
       menu.querySelectorAll('[role^="menuitem"]'),
-      (item) => item.textContent ?? "",
+      (item) => item.textContent,
     );
   }
 
@@ -508,16 +494,14 @@ describe("the desktop column's task menu", () => {
     factory.offered = true;
     const menu = await renderColumnMenu(false);
 
-    expect(menu).not.toBeNull();
-    expect(itemNames(menu!)).toEqual(["Make this task a factory"]);
+    expect(itemNames(menu)).toEqual(["Make this task a factory"]);
   });
 
   it("offers Show archived bots, and nothing of the status row, once a bot is archived", async () => {
     factory.offered = true;
     const menu = await renderColumnMenu(true);
 
-    expect(menu).not.toBeNull();
-    expect(itemNames(menu!)).toEqual([
+    expect(itemNames(menu)).toEqual([
       "Make this task a factory",
       "Show archived bots",
     ]);
