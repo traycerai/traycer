@@ -132,6 +132,27 @@ export function courierHidesUnloadedRow(entry: RowSkeletonEntry): boolean {
   );
 }
 
+/**
+ * The row that ends a new bot's greeting turn in an index that opens with the
+ * greeting instruction: the first user row after it, whoever sent it, or
+ * `null`. {@link projectCourierTranscript} ends the greeting treatment at the
+ * first user row it reads, so this row must load before the rows after it are
+ * drawn right, even when the bot view never draws it.
+ */
+export function courierGreetingEndRowId(
+  skeleton: readonly (RowSkeletonEntry | undefined)[],
+): string | null {
+  const opening = skeleton[0];
+  if (opening === undefined || !isBotGreetingMessageId(opening.rowId)) {
+    return null;
+  }
+  for (let ordinal = 1; ordinal < skeleton.length; ordinal += 1) {
+    const entry = skeleton[ordinal];
+    if (entry?.role === "user") return entry.rowId;
+  }
+  return null;
+}
+
 /** What a row's projection reads beyond the row itself. */
 interface RowDecision {
   readonly judging: ReadonlySet<string>;

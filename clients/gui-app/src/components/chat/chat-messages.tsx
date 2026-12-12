@@ -235,6 +235,7 @@ import {
 import { CourierThreadProvider } from "@/components/courier/courier-thread-provider";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
 import {
+  courierGreetingEndRowId,
   courierHidesUnloadedRow,
   projectCourierTranscript,
 } from "@/components/courier/courier-transcript-projection";
@@ -444,6 +445,7 @@ function courierRowView(
   messages: readonly ChatMessageModel[],
   drawn: readonly ChatMessageModel[],
   cut: OldHistoryCut | null,
+  skeleton: readonly (RowSkeletonEntry | undefined)[],
 ): TranscriptRowView {
   const drawnIds = new Set(drawn.map((message) => message.id));
   const withheldRowIds = new Set<string>();
@@ -459,10 +461,14 @@ function courierRowView(
     }
     withheldRowIds.add(message.id);
   }
+  // The row that ends the greeting turn decides how the rows after it are
+  // drawn, so it loads even when it is a message the bot view hides.
+  const greetingEndRowId = courierGreetingEndRowId(skeleton);
   return {
     withheldRowIds,
     hidesUnloadedRow: (entry) =>
       !(cut?.kind === "fold" && entry.createdAt < cut.before) &&
+      entry.rowId !== greetingEndRowId &&
       courierHidesUnloadedRow(entry),
   };
 }
@@ -2699,12 +2705,18 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // The placeholders a bot view leaves out: rows it hides whose bodies are
   // held, and rows the index already marks as never drawn. `null` where every
   // row is drawn.
+  const viewSkeleton = transcriptWindow?.skeleton ?? EMPTY_ROW_SKELETON;
   const rowView = useMemo(
     () =>
       courierSkin && oldHistoryCutNow?.kind !== "whole"
-        ? courierRowView(messages, renderedMessages, oldHistoryCutNow)
+        ? courierRowView(
+            messages,
+            renderedMessages,
+            oldHistoryCutNow,
+            viewSkeleton,
+          )
         : null,
-    [courierSkin, messages, oldHistoryCutNow, renderedMessages],
+    [courierSkin, messages, oldHistoryCutNow, renderedMessages, viewSkeleton],
   );
   // Every row of the chat this view draws. The list is given a slice of these
   // (`listRows` below); anything that reasons about the whole chat reads this.
