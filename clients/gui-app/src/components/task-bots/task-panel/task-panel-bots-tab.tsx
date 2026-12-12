@@ -146,6 +146,7 @@ function TaskBotsList(props: {
 }): ReactNode {
   const { epicId, showArchived } = props;
   const addBot = addBotAction;
+  const closeDrawer = useTaskPanelDrawerClose();
   // Every row listed under the heading: the person's bots and a teammate's.
   const teammateBots = use(TeammateTaskBotsContext);
   return (
@@ -159,6 +160,9 @@ function TaskBotsList(props: {
               label="Add a bot"
               onClick={() => {
                 addBot(epicId);
+                // On a phone the bot shows under the drawer, an unused one
+                // already in front included, so the drawer goes either way.
+                if (closeDrawer !== null) closeDrawer();
               }}
             >
               <Plus />
