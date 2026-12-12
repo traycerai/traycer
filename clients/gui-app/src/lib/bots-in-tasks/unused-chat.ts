@@ -1,3 +1,4 @@
+import { isBotGreetingRow } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
@@ -113,12 +114,19 @@ export function whenChatUseKnown(input: {
   };
 }
 
-/** A loaded conversation with nothing in it and nothing of this window's on its way to it. */
+/**
+ * A loaded conversation the person has not written in, and nothing of this
+ * window's on its way to it. A new bot's own greeting (Traycer's opening and
+ * the bot's turn answering it) is not the person's use: such a bot is reused
+ * rather than another one added, which would greet, and cost, again.
+ */
 export function isUnwritten(state: ChatSessionState): boolean {
   return (
     state.snapshotLoaded &&
-    state.messages.length === 0 &&
-    state.transcriptWindow.rowCount === 0 &&
+    state.transcriptWindow.rowCount === state.messages.length &&
+    state.messages.every(
+      (message) => message.role !== "user" || isBotGreetingRow(message),
+    ) &&
     state.queue.items.length === 0 &&
     state.pendingUserMessages.length === 0 &&
     Object.keys(state.pendingActions).length === 0

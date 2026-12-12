@@ -40,7 +40,7 @@ import {
   useLoadingNewBotGreeting,
   useNewBotStillGreeting,
 } from "@/components/task-bots/new-bot-conversation";
-import { liveGreetingState } from "@/lib/bots-in-tasks/live-greeting";
+import { liveGreetingState } from "@/lib/bots-in-tasks/bot-greeting-row";
 import {
   CourierJudgingApprovalsContext,
   CourierOldHistoryContext,

@@ -11,7 +11,7 @@ import {
   isSettledBot,
   taskArtifactIds,
 } from "@/lib/bots-in-tasks";
-import type { LiveGreetingState } from "@/lib/bots-in-tasks/live-greeting";
+import type { LiveGreetingState } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { isFreshBot } from "@/lib/bots-in-tasks/start-thread";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";

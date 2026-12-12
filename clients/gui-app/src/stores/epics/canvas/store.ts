@@ -1,3 +1,4 @@
+import { stopGreetingsOfClosedBots } from "@/lib/bots-in-tasks/live-greeting-close";
 import type {
   ChatPlacementAuthority,
   ChatPlacementReceipt,
@@ -3351,6 +3352,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             });
           });
           trackClosedCanvasTiles(beforeCanvas, get().canvasByTabId[tabId]);
+          stopGreetingsOfClosedBots(
+            get().tabsById[tabId]?.epicId ?? null,
+            beforeCanvas,
+            get().canvasByTabId[tabId],
+          );
         },
 
         closeConfirmedDeletedAgentTiles: (epicId, agentId, hostId) => {
@@ -3525,6 +3531,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             }),
           );
           trackClosedCanvasTiles(beforeCanvas, get().canvasByTabId[tabId]);
+          stopGreetingsOfClosedBots(
+            get().tabsById[tabId]?.epicId ?? null,
+            beforeCanvas,
+            get().canvasByTabId[tabId],
+          );
         },
 
         closeRightCanvasTabs: (tabId, paneId, tileTabId) => {
@@ -3545,6 +3556,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             }),
           );
           trackClosedCanvasTiles(beforeCanvas, get().canvasByTabId[tabId]);
+          stopGreetingsOfClosedBots(
+            get().tabsById[tabId]?.epicId ?? null,
+            beforeCanvas,
+            get().canvasByTabId[tabId],
+          );
         },
 
         prepareCloseRightCanvasTabsFocusTarget: (tabId, paneId, tileTabId) => {
@@ -3580,6 +3596,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             }),
           );
           trackClosedCanvasTiles(beforeCanvas, get().canvasByTabId[tabId]);
+          stopGreetingsOfClosedBots(
+            get().tabsById[tabId]?.epicId ?? null,
+            beforeCanvas,
+            get().canvasByTabId[tabId],
+          );
         },
 
         prepareCloseAllCanvasTabsFocusTarget: (tabId, paneId) => {
@@ -3612,6 +3633,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             }),
           );
           trackClosedCanvasTiles(beforeCanvas, get().canvasByTabId[tabId]);
+          stopGreetingsOfClosedBots(
+            get().tabsById[tabId]?.epicId ?? null,
+            beforeCanvas,
+            get().canvasByTabId[tabId],
+          );
         },
 
         prepareCloseCanvasPaneFocusTarget: (tabId, paneId) => {
