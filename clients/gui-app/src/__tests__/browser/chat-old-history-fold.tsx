@@ -5,6 +5,7 @@ import * as Y from "yjs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
+import { assistantRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { ChatMessages } from "@/components/chat/chat-messages";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
@@ -112,6 +113,17 @@ function bubbleSend(id: string, message: string): ToolSegment {
   };
 }
 
+/**
+ * An agent row as the transcript projection names it (`assistant:<turn>`), so
+ * the fold counts each as a reply turn.
+ */
+function assistantAt(index: number, createdAt: number): ChatMessage {
+  return {
+    ...makeMessageAt(index, "assistant", createdAt),
+    id: assistantRowId(`turn-${String(index)}`),
+  };
+}
+
 function transcript(): ChatMessage[] {
   const rows: ChatMessage[] = [];
   for (let exchange = 0; exchange < OLD_EXCHANGES; exchange += 1) {
@@ -121,7 +133,7 @@ function transcript(): ChatMessage[] {
       content: `Old question ${String(exchange)}`,
     });
     rows.push({
-      ...makeMessageAt(exchange * 2 + 1, "assistant", at + 1),
+      ...assistantAt(exchange * 2 + 1, at + 1),
       completedAt: at + 2,
       segments: [
         {
@@ -148,7 +160,7 @@ function transcript(): ChatMessage[] {
     content: "Her first message since the update",
   });
   rows.push({
-    ...makeMessageAt(OLD_EXCHANGES * 2 + 1, "assistant", CUT_AT + 100),
+    ...assistantAt(OLD_EXCHANGES * 2 + 1, CUT_AT + 100),
     completedAt: CUT_AT + 200,
     segments: [bubbleSend("reply", "The new bubble reply")],
   });
@@ -160,7 +172,7 @@ function transcript(): ChatMessage[] {
       content: `New question ${String(exchange)}`,
     });
     rows.push({
-      ...makeMessageAt(index + 1, "assistant", at + 100),
+      ...assistantAt(index + 1, at + 100),
       completedAt: at + 200,
       segments: [
         bubbleSend(
