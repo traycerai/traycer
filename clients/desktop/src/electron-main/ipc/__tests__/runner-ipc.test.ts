@@ -306,7 +306,10 @@ interface SentMessage {
 interface CapturingWindow extends IpcManagedWindow {
   readonly sentMessages: SentMessage[];
   readonly webContents: IpcManagedWindow["webContents"] &
-    Pick<EventEmitter, "emit" | "on" | "off">;
+    Pick<
+      EventEmitter,
+      "emit" | "on" | "off" | "removeListener" | "listenerCount"
+    >;
   setDestroyed(value: boolean): void;
   setFocused(value: boolean): void;
 }
@@ -533,6 +536,8 @@ function buildWindowWithDestroyed(initialDestroyed: boolean): CapturingWindow {
       emit: webContentsEvents.emit.bind(webContentsEvents),
       on: webContentsEvents.on.bind(webContentsEvents),
       off: webContentsEvents.off.bind(webContentsEvents),
+      removeListener: webContentsEvents.removeListener.bind(webContentsEvents),
+      listenerCount: webContentsEvents.listenerCount.bind(webContentsEvents),
       send: (channel: string, payload: unknown): void => {
         const message = { channel, payload };
         messages.push(message);
@@ -6138,6 +6143,7 @@ exit 1
           expect(dialog.showMessageBox).not.toHaveBeenCalled();
         } else {
           await vi.advanceTimersByTimeAsync(1_000);
+          await vi.advanceTimersByTimeAsync(250);
           await nativeDialogShown.promise;
           expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
           const options = vi.mocked(dialog.showMessageBox).mock.calls[0]?.[0];
@@ -6158,6 +6164,296 @@ exit 1
       }
     },
   );
+
+  it("rechecks an unresponsive window after its sibling answers and recovers before native fallback", async () => {
+    vi.useFakeTimers();
+    const nativeDialogResult = Promise.withResolvers<{
+      readonly response: number;
+      readonly checkboxChecked: boolean;
+    }>();
+    const nativeDialogShown = Promise.withResolvers<void>();
+    vi.mocked(dialog.showMessageBox).mockImplementation(() => {
+      nativeDialogShown.resolve();
+      return nativeDialogResult.promise;
+    });
+    const mod = await import("../register-runner-ipc");
+    const registry = new FakeWindowRegistry();
+    const windowA = buildWindow();
+    const windowB = buildWindow();
+    registry.add("window-a", 101, windowA);
+    registry.add("window-b", 202, windowB);
+    const bridge = createMultiWindowBridge(mod.RunnerIpcBridge, registry);
+    bridge.install();
+    bridge.appLifecycleReadyWindowIds.add("window-a");
+    bridge.appLifecycleReadyWindowIds.add("window-b");
+    const freshResponseHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+    );
+    const acknowledgeHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.acknowledgeQuitRequest,
+    );
+    const respondHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.respondToQuitRequest,
+    );
+    if (
+      freshResponseHandler === undefined ||
+      acknowledgeHandler === undefined ||
+      respondHandler === undefined
+    )
+      throw new Error("appLifecycle handlers missing");
+
+    const questionA = Promise.withResolvers<unknown>();
+    const questionB = Promise.withResolvers<unknown>();
+    const recoveredQuestionA = Promise.withResolvers<void>();
+    let windowARecovered = false;
+    let windowAApproved = false;
+    let windowBApproved = false;
+    let windowAQuestionCount = 0;
+    let windowAFreshRequestCount = 0;
+    let windowBFreshRequestCount = 0;
+    const installLifecycleSend = (
+      window: CapturingWindow,
+      webContentsId: number,
+      windowId: "window-a" | "window-b",
+    ): void => {
+      window.webContents.send = (channel, payload) => {
+        const message = { channel, payload };
+        window.sentMessages.push(message);
+        sentMessages.push(message);
+        if (payload === null || typeof payload !== "object") return;
+        const requestId: unknown = Reflect.get(payload, "requestId");
+        if (channel === RunnerHostEvent.getFreshUnsyncedSnapshot) {
+          if (typeof requestId !== "string")
+            throw new Error("fresh snapshot request id missing");
+          if (windowId === "window-a") windowAFreshRequestCount += 1;
+          else windowBFreshRequestCount += 1;
+          const fenceId: unknown = Reflect.get(payload, "fenceId");
+          void freshResponseHandler(sender(webContentsId), {
+            requestId,
+            snapshot: (
+              windowId === "window-a" ? windowAApproved : windowBApproved
+            )
+              ? []
+              : [
+                  {
+                    epicId: `${windowId}-task`,
+                    title: `${windowId} work`,
+                    queueSize: 1,
+                    isDirty: true,
+                    unsyncable: false,
+                  },
+                ],
+            supportsExitFence: true,
+            ...(typeof fenceId === "string" ? { heldFenceId: fenceId } : {}),
+          });
+          return;
+        }
+        if (channel !== RunnerHostEvent.quitRequested) return;
+        if (typeof requestId !== "string")
+          throw new Error("quit request id missing");
+        void acknowledgeHandler(sender(webContentsId), requestId);
+        if (windowId === "window-b") {
+          questionB.resolve(payload);
+          return;
+        }
+        windowAQuestionCount += 1;
+        if (windowAQuestionCount === 1) {
+          questionA.resolve(payload);
+          return;
+        }
+        if (!windowARecovered) return;
+        windowAApproved = true;
+        void Promise.resolve(
+          respondHandler(sender(webContentsId), {
+            requestId,
+            decision: "proceed",
+          }),
+        ).then(() => recoveredQuestionA.resolve());
+      };
+    };
+    installLifecycleSend(windowA, 101, "window-a");
+    installLifecycleSend(windowB, 202, "window-b");
+
+    try {
+      const quit = bridge.unsyncedExitGate.run(
+        { kind: "quit", timeoutMs: 250 },
+        () => "quit",
+      );
+      const [firstQuestionA, firstQuestionB] = await Promise.all([
+        questionA.promise,
+        questionB.promise,
+      ]);
+      expect(firstQuestionA).toMatchObject({ kind: "quit" });
+      expect(firstQuestionB).toMatchObject({ kind: "quit" });
+      expect(
+        bridge.quitDecisions.waiters.map(({ windowId }) => windowId),
+      ).toEqual(["window-a", "window-b"]);
+
+      windowA.webContents.emit("unresponsive");
+      expect(
+        bridge.quitDecisions.waiters.map(({ windowId }) => windowId),
+      ).toEqual(["window-b"]);
+      windowARecovered = true;
+      windowA.webContents.emit("responsive");
+
+      if (firstQuestionB === null || typeof firstQuestionB !== "object")
+        throw new Error("window B quit request was malformed");
+      const requestIdB: unknown = Reflect.get(firstQuestionB, "requestId");
+      if (typeof requestIdB !== "string")
+        throw new Error("window B quit request id missing");
+      windowBApproved = true;
+      await respondHandler(sender(202), {
+        requestId: requestIdB,
+        decision: "proceed",
+      });
+
+      const recoveryPath = await Promise.race([
+        recoveredQuestionA.promise.then(() => ({ kind: "window-a" as const })),
+        nativeDialogShown.promise.then(() => ({ kind: "native" as const })),
+      ]);
+      expect(recoveryPath.kind).toBe("window-a");
+      await recoveredQuestionA.promise;
+      await expect(quit).resolves.toBe("quit");
+      expect(windowAFreshRequestCount).toBeGreaterThan(1);
+      expect(windowBFreshRequestCount).toBeGreaterThan(1);
+      expect(dialog.showMessageBox).not.toHaveBeenCalled();
+    } finally {
+      nativeDialogResult.resolve({ response: 1, checkboxChecked: false });
+      bridge.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("reviews a dirty window that joins while the final native quit confirmation is open", async () => {
+    vi.useFakeTimers();
+    const nativeDialogResult = Promise.withResolvers<{
+      readonly response: number;
+      readonly checkboxChecked: boolean;
+    }>();
+    const nativeDialogShown = Promise.withResolvers<void>();
+    vi.mocked(dialog.showMessageBox).mockImplementation(() => {
+      nativeDialogShown.resolve();
+      return nativeDialogResult.promise;
+    });
+    const mod = await import("../register-runner-ipc");
+    const registry = new FakeWindowRegistry();
+    const existingWindow = buildWindow();
+    registry.add("existing-window", 101, existingWindow);
+    const bridge = createMultiWindowBridge(mod.RunnerIpcBridge, registry);
+    bridge.install();
+    bridge.appLifecycleReadyWindowIds.add("existing-window");
+    const freshResponseHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+    );
+    const acknowledgeHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.acknowledgeQuitRequest,
+    );
+    const respondHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.respondToQuitRequest,
+    );
+    if (
+      freshResponseHandler === undefined ||
+      acknowledgeHandler === undefined ||
+      respondHandler === undefined
+    )
+      throw new Error("appLifecycle handlers missing");
+
+    existingWindow.webContents.send = (channel, payload) => {
+      const message = { channel, payload };
+      existingWindow.sentMessages.push(message);
+      sentMessages.push(message);
+      if (
+        channel !== RunnerHostEvent.getFreshUnsyncedSnapshot ||
+        payload === null ||
+        typeof payload !== "object"
+      )
+        return;
+      const requestId: unknown = Reflect.get(payload, "requestId");
+      if (typeof requestId !== "string")
+        throw new Error("fresh snapshot request id missing");
+      void freshResponseHandler(sender(101), {
+        requestId,
+        snapshot: [],
+        supportsExitFence: true,
+      });
+    };
+
+    const joiningQuestion = Promise.withResolvers<unknown>();
+    let joiningWindowApproved = false;
+    const joiningWindow = buildWindow();
+    joiningWindow.webContents.send = (channel, payload) => {
+      const message = { channel, payload };
+      joiningWindow.sentMessages.push(message);
+      sentMessages.push(message);
+      if (payload === null || typeof payload !== "object") return;
+      const requestId: unknown = Reflect.get(payload, "requestId");
+      if (channel === RunnerHostEvent.getFreshUnsyncedSnapshot) {
+        if (typeof requestId !== "string")
+          throw new Error("fresh snapshot request id missing");
+        const fenceId: unknown = Reflect.get(payload, "fenceId");
+        void freshResponseHandler(sender(202), {
+          requestId,
+          snapshot: joiningWindowApproved
+            ? []
+            : [
+                {
+                  epicId: "joining-task",
+                  title: "Joined dirty work",
+                  queueSize: 1,
+                  isDirty: true,
+                  unsyncable: false,
+                },
+              ],
+          supportsExitFence: true,
+          ...(typeof fenceId === "string" ? { heldFenceId: fenceId } : {}),
+        });
+        return;
+      }
+      if (channel !== RunnerHostEvent.quitRequested) return;
+      if (typeof requestId !== "string")
+        throw new Error("quit request id missing");
+      joiningQuestion.resolve(payload);
+      void acknowledgeHandler(sender(202), requestId);
+    };
+
+    try {
+      const quit = bridge.unsyncedExitGate.run(
+        { kind: "quit", timeoutMs: 250 },
+        () => "quit",
+      );
+      await nativeDialogShown.promise;
+
+      registry.add("joining-window", 202, joiningWindow);
+      bridge.appLifecycleReadyWindowIds.add("joining-window");
+      nativeDialogResult.resolve({ response: 0, checkboxChecked: false });
+
+      const next = await Promise.race([
+        joiningQuestion.promise.then(() => ({
+          kind: "joining-window" as const,
+        })),
+        quit.then((result) => ({ kind: "finished" as const, result })),
+      ]);
+      expect(next.kind).toBe("joining-window");
+      const question = await joiningQuestion.promise;
+      if (question === null || typeof question !== "object")
+        throw new Error("joining window quit request was malformed");
+      const requestId: unknown = Reflect.get(question, "requestId");
+      if (typeof requestId !== "string")
+        throw new Error("joining window quit request id missing");
+      joiningWindowApproved = true;
+      await respondHandler(sender(202), {
+        requestId,
+        decision: "proceed",
+      });
+
+      await expect(quit).resolves.toBe("quit");
+      expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+    } finally {
+      nativeDialogResult.resolve({ response: 1, checkboxChecked: false });
+      bridge.dispose();
+      vi.useRealTimers();
+    }
+  });
 
   it("uses the native fallback when a dirty window never acknowledges its quit request", async () => {
     vi.useFakeTimers();
@@ -6207,6 +6503,7 @@ exit 1
         { kind: "quit", timeoutMs: 250 },
         () => "quit",
       );
+      await vi.advanceTimersByTimeAsync(1_000);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
       const options = vi.mocked(dialog.showMessageBox).mock.calls[0]?.[0];
@@ -6345,12 +6642,14 @@ exit 1
     const window = buildWindow();
     const originalSend = window.webContents.send;
     const quitQuestion = Promise.withResolvers<unknown>();
+    let rendererResponsive = true;
     const bridge = createSingleWindowBridge(mod.RunnerIpcBridge, window);
     window.webContents.send = (channel, payload) => {
       originalSend(channel, payload);
       if (payload === null || typeof payload !== "object") return;
       const requestId: unknown = Reflect.get(payload, "requestId");
       if (channel === RunnerHostEvent.getFreshUnsyncedSnapshot) {
+        if (!rendererResponsive) return;
         if (typeof requestId !== "string")
           throw new Error("fresh snapshot request id missing");
         const fenceId: unknown = Reflect.get(payload, "fenceId");
@@ -6410,10 +6709,13 @@ exit 1
       expect(dialog.showMessageBox).not.toHaveBeenCalled();
       expect(bridge.quitDecisions.waiters).toHaveLength(1);
 
+      rendererResponsive = false;
       window.webContents.emit("unresponsive");
       expect(bridge.quitDecisions.waiters).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(250);
       await nativeDialogShown.promise;
       expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+      expect(window.webContents.listenerCount("unresponsive")).toBe(0);
 
       await respondHandler(bareEvent(), {
         requestId,
