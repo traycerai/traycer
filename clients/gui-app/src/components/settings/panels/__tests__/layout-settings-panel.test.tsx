@@ -1061,12 +1061,14 @@ describe("Settings - Layout", () => {
     });
 
     it("disables Tab overflow with its reason while the tabs are vertical, keeping its value", async () => {
-      // From the top, where overflow is live; the shipped strip is vertical.
+      // From the top, where overflow is live, on a non-default value so a
+      // reset to the default on leaving the top would show.
       useLayoutStore.setState({
         ...DEFAULT_LAYOUT_SNAPSHOT,
         arrangement: {
           ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
           tabStripPlacement: "top",
+          taskTabLayout: "shrink",
         },
       });
       const user = userEvent.setup();
@@ -1100,11 +1102,19 @@ describe("Settings - Layout", () => {
       expect(
         taskTabLayout.closest("fieldset")?.getAttribute("aria-describedby"),
       ).toBe(reason.id);
-      expect(
-        within(taskTabLayout)
-          .getByRole("radio", { name: "Scroll" })
-          .getAttribute("aria-checked"),
-      ).toBe("true");
+      const shrink = within(taskTabLayout).getByRole("radio", {
+        name: "Shrink to fit",
+      });
+      expect(shrink.getAttribute("aria-checked")).toBe("true");
+
+      await user.click(
+        within(
+          screen.getByRole("radiogroup", { name: "Tab placement" }),
+        ).getByRole("radio", { name: "Top" }),
+      );
+
+      expect(disabledStates()).toEqual([false, false]);
+      expect(shrink.getAttribute("aria-checked")).toBe("true");
     });
 
     it("opens the Tabs tab with Side tab view, disabled at the top and writable once vertical (D8)", async () => {

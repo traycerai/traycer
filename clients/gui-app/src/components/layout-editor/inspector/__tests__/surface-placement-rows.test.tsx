@@ -327,7 +327,7 @@ describe("<SideStripViewRow /> (D8)", () => {
     expect(controlGroupOf("Side tab view").disabled).toBe(false);
   });
 
-  it("draws Tab overflow, then Side tab view, one level under Placement - the live one first at the shipped default", () => {
+  it("draws Placement, then Tab overflow, then Side tab view, the last two one level under Placement", () => {
     render(<AreaRows surface="topBar" place="leading" />);
 
     const rows = ["Placement", "Tab overflow", "Side tab view"].map((label) => {
