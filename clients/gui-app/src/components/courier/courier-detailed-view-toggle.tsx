@@ -87,8 +87,7 @@ const EYE_LAYOUT = {
  */
 export const THREAD_HEADER_CONTAINER = "@container/thread-header";
 
-const NARROW_ROW_PILL =
-  "@max-[20rem]/thread-header:size-7.5 @max-[20rem]/thread-header:px-0";
+const NARROW_ROW_PILL = "@max-[20rem]/thread-header:size-7.5";
 const NARROW_ROW_PILL_WORDS = "@max-[20rem]/thread-header:hidden";
 
 function DetailedViewEye(props: {
