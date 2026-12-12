@@ -83,7 +83,8 @@ export function TaskBotsSearchField(props: {
   const phone = useIsMobileViewport();
   const inDrawer = useTaskPanelDrawerClose() !== null;
   // Under the column's panel header the box starts the list: nothing above
-  // it to tuck under, and a box pulled up would sit over the first row.
+  // it to tuck under, and a box pulled up would sit over the first row. The
+  // gap under it is outside its fill, so the first row's focus ring shows.
   const headingless = use(ListNamedByPanelHeaderContext);
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     // An empty box leaves Escape to whatever holds the panel. The phone's
@@ -101,7 +102,7 @@ export function TaskBotsSearchField(props: {
       data-testid="task-panel-bots-search-bar"
       className={cn(
         "sticky top-0 z-10 pt-1.5 pb-1",
-        !headingless && "-mt-1.5",
+        headingless ? "mb-1" : "-mt-1.5",
         inDrawer ? "bg-popover" : "bg-background",
       )}
     >
