@@ -43,6 +43,8 @@ export function TaskLabelsSubmenu(props: {
   readonly poolLabelFallback: boolean;
   /** Whether the menu knows the task's kind, so it offers "Factory". */
   readonly factoryLabel: boolean;
+  /** Whether the read that says if the person may change the task failed. */
+  readonly rightsUnknown: boolean;
   /** Whether organization changes can be sent now. */
   readonly canEditOrganization: boolean;
 }): ReactNode {
@@ -111,11 +113,17 @@ export function TaskLabelsSubmenu(props: {
         <Tag />
         Labels
       </SubTrigger>
-      {/* Kept to the room beside its menu, as the group submenu is. */}
-      <SubContent className="max-w-(--radix-popper-available-width) min-w-44 wrap-anywhere">
+      {/* Kept to the room beside its menu, as the group submenu is, down to
+          less than a menu's usual least width: near a phone's edge its rows
+          wrap rather than run off the screen. */}
+      <SubContent className="max-w-(--radix-popper-available-width) min-w-0 wrap-anywhere">
         {props.factoryLabel ? (
           <>
-            <FactoryLabelItem taskId={props.taskId} canEdit={props.canEdit} />
+            <FactoryLabelItem
+              taskId={props.taskId}
+              canEdit={props.canEdit}
+              rightsUnknown={props.rightsUnknown}
+            />
             <Separator />
           </>
         ) : null}

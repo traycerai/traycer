@@ -68,6 +68,8 @@ export function TaskOrganizationMenu(props: {
   readonly poolLabelFallback?: boolean;
   /** Whether the menu knows the task's kind, so its Labels offer "Factory". */
   readonly factoryLabel: boolean;
+  /** Whether the read that says if the person may change the task failed. */
+  readonly rightsUnknown: boolean;
   /** Opens the editor on an anchor, where the menu's host has one to open; else `null`. */
   readonly onEditGroup: ((anchorId: string) => void) | null;
 }) {
@@ -110,6 +112,7 @@ export function TaskOrganizationMenu(props: {
         dropdown={props.dropdown === true}
         poolLabelFallback={props.poolLabelFallback === true}
         factoryLabel={props.factoryLabel}
+        rightsUnknown={props.rightsUnknown}
         canEditOrganization={canEditOrganization}
       />
       <MenuSub>
@@ -273,6 +276,7 @@ export function TaskOrganizationDropdown(props: {
           {...props}
           dropdown
           factoryLabel={false}
+          rightsUnknown={false}
           onEditGroup={null}
         />
       </DropdownMenuContent>
@@ -295,6 +299,7 @@ export function HistoryTaskOrganizationMenu({
       canEdit={canEdit}
       title={item.title}
       factoryLabel={false}
+      rightsUnknown={false}
       onEditGroup={null}
     />
   );
