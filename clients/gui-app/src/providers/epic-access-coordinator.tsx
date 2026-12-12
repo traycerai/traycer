@@ -1,8 +1,13 @@
 import { use, useEffect, useRef } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { matchMutation, QueryClientContext } from "@tanstack/react-query";
+import {
+  matchMutation,
+  QueryClientContext,
+  type QueryClient,
+} from "@tanstack/react-query";
 import type { EpicDeletedAttribution } from "@traycer-clients/shared/host-transport/epic-stream-client";
 import {
+  cloudEpicTasksQueryKeyMatchesScope,
   recheckTaskContextAnswers,
   removeDeletedEpicsFromCloudTaskCaches,
 } from "@/lib/cloud-epic-tasks-query/cache";
@@ -25,7 +30,10 @@ import { liveEpicTitleFromHandle } from "@/lib/epic-selectors";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
 import { readPendingDeleteEpicIds } from "@/hooks/epic/use-epic-batch-delete-mutation";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  getEpicSessionHandleHostId,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import { LANDING_ROUTE, readActiveEpicIdFromPath } from "@/lib/routes";
 import {
   collectOpenEpicIds,
@@ -240,9 +248,15 @@ export function EpicAccessCoordinator() {
           [epicId],
         );
       }
-      // A session's own deleted signal is the epic's deletion as its host
-      // reports it, which has always cleared the epic on every host.
       if (reason.kind === "deleted") {
+        if (queryClient !== undefined && viewerUserId !== null) {
+          removeDeletedSessionFromHistory(
+            queryClient,
+            viewerUserId,
+            epicId,
+            registry.peek(epicId),
+          );
+        }
         useComposerRunSettingsStore.getState().clearEpicRunSettings([epicId]);
       }
       tabCommandCoordinator.handleEpicAccessLoss([epicId], ownerUserId);
@@ -554,6 +568,37 @@ type DeadEpicReason =
     }
   | { readonly kind: "revoked" }
   | { readonly kind: "unavailable" };
+
+function removeDeletedSessionFromHistory(
+  queryClient: QueryClient,
+  userId: string,
+  epicId: string,
+  handle: OpenEpicStoreHandle | null,
+): void {
+  const state = handle?.store.getState();
+  const durability =
+    state?.durabilityStatus ?? state?.retainedDurabilityStatus ?? null;
+  const cloudHome = durability === "cloud";
+  const localHome = durability === "local" || durability === "promoting";
+  const hostId = handle === null ? null : getEpicSessionHandleHostId(handle);
+  if (cloudHome || hostId !== null) {
+    removeDeletedEpicsFromCloudTaskCaches(
+      queryClient,
+      { hostId: cloudHome ? null : hostId, userId },
+      [epicId],
+    );
+  }
+  if (!cloudHome && !localHome) {
+    void queryClient.invalidateQueries({
+      predicate: (query) =>
+        cloudEpicTasksQueryKeyMatchesScope(query.queryKey, {
+          hostId: null,
+          userId,
+        }),
+      refetchType: "none",
+    });
+  }
+}
 
 function deadEpicReason(state: OpenEpicState): DeadEpicReason | null {
   if (state.epicDeleted !== null) {

@@ -8,6 +8,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  type AnyRouter,
 } from "@tanstack/react-router";
 import type {
   GetTaskContextsResponse,
@@ -26,6 +27,9 @@ import {
 import { DELETED_EPIC_NOTIFICATION_STORAGE_KEY } from "@/lib/epics/deleted-epic-events";
 import {
   deletedCloudEpicTasksPageEpicIdsForScope,
+  cloudEpicTasksPageGeneration,
+  cloudEpicTasksPageIdentity,
+  registerCloudEpicTasksPageIdentity,
   useCloudEpicTasksPagesStore,
 } from "@/stores/epics/cloud-epic-tasks-pages-store";
 import {
@@ -33,7 +37,11 @@ import {
   CREATED_EPIC_UNAVAILABLE_RETRY_DELAYS_MS,
   markEpicCreatedThisSession,
 } from "@/lib/epics/session-created-epics";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  getEpicSessionHandleHostId,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import { type EpicStreamClientFactory } from "@/stores/epics/open-epic/store";
 import {
   openStoreForTest,
@@ -95,6 +103,19 @@ function openSession(epicId: string): OpenedStoreForTest {
     },
     writeCommand: null,
   });
+}
+
+function signInTestUser(): void {
+  useAuthStore.getState().setSignedIn(
+    {
+      userId: "user-1",
+      userName: "Test User",
+      email: "test@example.com",
+      avatarUrl: null,
+    },
+    { userId: "user-1", username: "test-user" },
+    [],
+  );
 }
 
 function registerSession(epicId: string): OpenedStoreForTest {
@@ -282,9 +303,44 @@ function renderCoordinatorAt(pathname: string) {
   return { queryClient, router };
 }
 
+function observeCoordinatorClose(router: AnyRouter): {
+  readonly completed: Promise<void>;
+  dispose(): void;
+} {
+  const tabClosed = Promise.withResolvers<void>();
+  const landingResolved = Promise.withResolvers<void>();
+  let unsubscribeCanvas = (): void => {};
+  let unsubscribeRouter = (): void => {};
+  unsubscribeCanvas = useEpicCanvasStore.subscribe((state) => {
+    if (state.openTabOrder.length === 0) {
+      unsubscribeCanvas();
+      tabClosed.resolve();
+    }
+  });
+  unsubscribeRouter = router.subscribe("onResolved", () => {
+    if (router.state.location.pathname === "/") {
+      unsubscribeRouter();
+      landingResolved.resolve();
+    }
+  });
+  return {
+    completed: Promise.all([tabClosed.promise, landingResolved.promise]).then(
+      () => undefined,
+    ),
+    dispose: () => {
+      unsubscribeCanvas();
+      unsubscribeRouter();
+    },
+  };
+}
+
 describe("EpicAccessCoordinator", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    useCloudEpicTasksPagesStore.setState(
+      useCloudEpicTasksPagesStore.getInitialState(),
+      true,
+    );
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
     useAuthStore.getState().setSignedOut();
@@ -297,6 +353,10 @@ describe("EpicAccessCoordinator", () => {
 
   afterEach(() => {
     cleanup();
+    useCloudEpicTasksPagesStore.setState(
+      useCloudEpicTasksPagesStore.getInitialState(),
+      true,
+    );
     __getOpenEpicRegistryForTests().disposeAll();
     useAuthStore.getState().setSignedOut();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
@@ -340,6 +400,265 @@ describe("EpicAccessCoordinator", () => {
       { id: "epic-access:epic-1", cancel: null },
     );
   });
+
+  it.each([
+    {
+      home: "cloud",
+      durabilityStatus: "cloud" as const,
+      unstampedHost: false,
+      localRows: [],
+      siblingRows: [],
+      expectedAccountTombstone: true,
+      expectedLocalTombstone: true,
+      expectedStaleLists: false,
+      expectedPagesReset: true,
+      expectedSiblingPagesReset: true,
+    },
+    {
+      home: "local",
+      durabilityStatus: "local" as const,
+      unstampedHost: false,
+      localRows: [],
+      siblingRows: ["epic-1"],
+      expectedAccountTombstone: false,
+      expectedLocalTombstone: true,
+      expectedStaleLists: false,
+      expectedPagesReset: true,
+      expectedSiblingPagesReset: false,
+    },
+    {
+      home: "unstated with a known host",
+      durabilityStatus: null,
+      unstampedHost: false,
+      localRows: [],
+      siblingRows: ["epic-1"],
+      expectedAccountTombstone: false,
+      expectedLocalTombstone: true,
+      expectedStaleLists: true,
+      expectedPagesReset: true,
+      expectedSiblingPagesReset: false,
+    },
+    {
+      home: "local without a host stamp",
+      durabilityStatus: "local" as const,
+      unstampedHost: true,
+      localRows: ["epic-1"],
+      siblingRows: ["epic-1"],
+      expectedAccountTombstone: false,
+      expectedLocalTombstone: false,
+      expectedStaleLists: false,
+      expectedPagesReset: false,
+      expectedSiblingPagesReset: false,
+    },
+  ])(
+    "closes a deleted $home task and applies its History scope without admitting a pending page",
+    async ({
+      durabilityStatus,
+      localRows,
+      siblingRows,
+      expectedAccountTombstone,
+      expectedLocalTombstone,
+      expectedStaleLists,
+      expectedPagesReset,
+      expectedSiblingPagesReset,
+      unstampedHost,
+    }) => {
+      signInTestUser();
+      const handle = registerSession("epic-1");
+      handleHostIds.set(handle, unstampedHost ? null : "host-local");
+      expect(getEpicSessionHandleHostId(handle)).toBe(
+        unstampedHost ? null : "host-local",
+      );
+      handle.store.setState({ durabilityStatus });
+      seedTabs(
+        [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
+        "tab-1",
+      );
+      const { queryClient, router } = renderCoordinatorAt(
+        "/epics/epic-1/tab-1",
+      );
+
+      const localKey = cloudEpicTasksQueryKey(
+        "host-local",
+        "user-1",
+        LIST_CLOUD_TASKS_REQUEST,
+      );
+      const siblingKey = cloudEpicTasksQueryKey(
+        "host-sibling",
+        "user-1",
+        LIST_CLOUD_TASKS_REQUEST,
+      );
+      queryClient.setQueryData<ListTasksResponse>(localKey, {
+        tasks: [taskLight("epic-1", "Epic One", "traycer/gui-app")],
+        hasMore: false,
+      });
+      queryClient.setQueryData<ListTasksResponse>(siblingKey, {
+        tasks: [taskLight("epic-1", "Epic One on sibling", "traycer/server")],
+        hasMore: false,
+      });
+
+      const identities = [
+        cloudEpicTasksPageIdentity(
+          "host-local",
+          "user-1",
+          LIST_CLOUD_TASKS_REQUEST,
+        ),
+        cloudEpicTasksPageIdentity(
+          "host-sibling",
+          "user-1",
+          LIST_CLOUD_TASKS_REQUEST,
+        ),
+      ];
+      const pendingGenerations = identities.map((identity) => {
+        registerCloudEpicTasksPageIdentity(identity);
+        const generation = cloudEpicTasksPageGeneration(identity);
+        useCloudEpicTasksPagesStore
+          .getState()
+          .appendPage(identity, generation, {
+            tasks: [listTaskLight("epic-1"), listTaskLight("epic-tail")],
+            hasMore: true,
+          });
+        return generation;
+      });
+      await act(async () => router.load());
+      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+
+      const closed = observeCoordinatorClose(router);
+
+      act(() => {
+        handle.store.setState({
+          epicDeleted: {
+            deletedByDisplayName: "Alice",
+            deletedByTraycerUserId: "user-alice",
+          },
+        });
+      });
+      await closed.completed;
+      closed.dispose();
+      expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+      expect(router.state.location.pathname).toBe("/");
+      expect(toastInfo).toHaveBeenCalledExactlyOnceWith(
+        'Task "Epic One" was deleted by Alice',
+        { id: "epic-access:epic-1", cancel: null },
+      );
+
+      expect(
+        queryClient
+          .getQueryData<ListTasksResponse>(localKey)
+          ?.tasks.map((task) => task.epic?.light?.id),
+      ).toEqual(localRows);
+      expect(
+        queryClient
+          .getQueryData<ListTasksResponse>(siblingKey)
+          ?.tasks.map((task) => task.epic?.light?.id),
+      ).toEqual(siblingRows);
+      expect(
+        deletedCloudEpicTasksPageEpicIdsForScope(null, "user-1").has("epic-1"),
+      ).toBe(expectedAccountTombstone);
+      expect(
+        deletedCloudEpicTasksPageEpicIdsForScope("host-local", "user-1").has(
+          "epic-1",
+        ),
+      ).toBe(expectedLocalTombstone);
+      expect(
+        deletedCloudEpicTasksPageEpicIdsForScope("host-sibling", "user-1").has(
+          "epic-1",
+        ),
+      ).toBe(expectedAccountTombstone);
+
+      for (const [index, identity] of identities.entries()) {
+        useCloudEpicTasksPagesStore
+          .getState()
+          .appendPage(identity, pendingGenerations[index], {
+            tasks: [listTaskLight("epic-1"), listTaskLight("epic-late")],
+            hasMore: false,
+          });
+        const pages =
+          useCloudEpicTasksPagesStore.getState().pagesByIdentity[identity];
+        const pagesReset =
+          index === 0 ? expectedPagesReset : expectedSiblingPagesReset;
+        if (pagesReset) {
+          expect(pages).toBeUndefined();
+        } else {
+          expect(pages).toHaveLength(2);
+          expect(pages[1].tasks.map((task) => task.epic?.light?.id)).toEqual([
+            "epic-1",
+            "epic-late",
+          ]);
+        }
+      }
+
+      expect(queryClient.getQueryState(localKey)?.isInvalidated).toBe(
+        expectedStaleLists,
+      );
+      expect(queryClient.getQueryState(siblingKey)?.isInvalidated).toBe(
+        expectedStaleLists,
+      );
+    },
+  );
+
+  it.each([
+    {
+      reason: "access revoked",
+      signal: (handle: OpenedStoreForTest) =>
+        handle.store.setState({ accessLost: true }),
+    },
+    {
+      reason: "unavailable on open",
+      signal: (handle: OpenedStoreForTest) =>
+        handle.store.setState({
+          snapshotFetchError: {
+            code: "NOT_FOUND",
+            message: "room is unavailable",
+            upgradeGuidance: null,
+          },
+        }),
+    },
+  ])(
+    "does not prune History for a non-deleted $reason close",
+    async ({ signal }) => {
+      signInTestUser();
+      const handle = registerSession("epic-1");
+      handleHostIds.set(handle, "host-local");
+      handle.store.setState({ durabilityStatus: "cloud" });
+      seedTabs(
+        [{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }],
+        "tab-1",
+      );
+      const { queryClient, router } = renderCoordinatorAt(
+        "/epics/epic-1/tab-1",
+      );
+      const queryKey = cloudEpicTasksQueryKey(
+        "host-local",
+        "user-1",
+        LIST_CLOUD_TASKS_REQUEST,
+      );
+      queryClient.setQueryData<ListTasksResponse>(queryKey, {
+        tasks: [taskLight("epic-1", "Epic One", "traycer/gui-app")],
+        hasMore: false,
+      });
+
+      await act(async () => router.load());
+      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+      const closed = observeCoordinatorClose(router);
+      act(() => signal(handle));
+      await closed.completed;
+      closed.dispose();
+      expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
+      expect(
+        queryClient
+          .getQueryData<ListTasksResponse>(queryKey)
+          ?.tasks.map((task) => task.epic?.light?.id),
+      ).toEqual(["epic-1"]);
+      expect(
+        deletedCloudEpicTasksPageEpicIdsForScope(null, "user-1").has("epic-1"),
+      ).toBe(false);
+      expect(toastInfo).toHaveBeenCalledExactlyOnceWith(expect.any(String), {
+        id: "epic-access:epic-1",
+        cancel: null,
+      });
+    },
+  );
 
   it("force-closes the active tab and redirects to landing on a full revoke", async () => {
     const handle = registerSession("epic-1");
