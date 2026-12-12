@@ -4135,6 +4135,7 @@ exit 1
     await setSnapshotHandler(sender(101), [
       {
         epicId: "epic-a",
+        workRevision: "epic-a-1",
         title: "Alpha",
         queueSize: 0,
         isDirty: true,
@@ -4144,6 +4145,7 @@ exit 1
     await setSnapshotHandler(sender(202), [
       {
         epicId: "epic-b",
+        workRevision: "epic-b-1",
         title: "Beta",
         queueSize: 2,
         isDirty: true,
@@ -4154,6 +4156,7 @@ exit 1
     expect(bridge.getUnsyncedEditsSnapshot()).toEqual([
       {
         epicId: "epic-a",
+        workRevision: "epic-a-1",
         title: "Alpha",
         queueSize: 0,
         isDirty: true,
@@ -4161,6 +4164,7 @@ exit 1
       },
       {
         epicId: "epic-b",
+        workRevision: "epic-b-1",
         title: "Beta",
         queueSize: 2,
         isDirty: true,
@@ -4202,6 +4206,7 @@ exit 1
     installFreshReplies(windowA, 101, [
       {
         epicId: "epic-a",
+        workRevision: "epic-a-1",
         title: "Alpha",
         queueSize: 0,
         isDirty: true,
@@ -4211,6 +4216,7 @@ exit 1
     installFreshReplies(windowB, 202, [
       {
         epicId: "epic-b",
+        workRevision: "epic-b-1",
         title: "Beta",
         queueSize: 2,
         isDirty: true,
@@ -4232,6 +4238,7 @@ exit 1
         snapshot: [
           {
             epicId: "epic-a",
+            workRevision: "epic-a-1",
             title: "Alpha",
             queueSize: 0,
             isDirty: true,
@@ -4245,6 +4252,7 @@ exit 1
         snapshot: [
           {
             epicId: "epic-b",
+            workRevision: "epic-b-1",
             title: "Beta",
             queueSize: 2,
             isDirty: true,
@@ -4597,6 +4605,7 @@ exit 1
     await setSnapshotHandler(sender(101), [
       {
         epicId: "epic-a",
+        workRevision: "epic-a-1",
         title: "Alpha",
         queueSize: 1,
         isDirty: true,
@@ -5810,6 +5819,7 @@ exit 1
               ? [
                   {
                     epicId: "journal-only-task",
+                    workRevision: "journal-only-task-1",
                     title: "Journal only",
                     queueSize: 0,
                     isDirty: true,
@@ -6084,6 +6094,7 @@ exit 1
               : [
                   {
                     epicId: "live-task",
+                    workRevision: "live-task-1",
                     title: "Live work",
                     queueSize: 1,
                     isDirty: true,
@@ -6210,6 +6221,7 @@ exit 1
             snapshot: [
               {
                 epicId: "still-dirty-task",
+                workRevision: "still-dirty-task-1",
                 title: "Still dirty",
                 queueSize: 1,
                 isDirty: true,
@@ -6322,6 +6334,8 @@ exit 1
       responsive: boolean;
       /** Whether replies carry the exit fence: an older renderer's do not. */
       fenced: boolean;
+      /** Whether its dirty rows carry a work revision. */
+      stamped: boolean;
       /** Runs after this window's fence reply was sent. */
       afterFenceReply: () => void;
       bridgeWindowId: string;
@@ -6330,12 +6344,13 @@ exit 1
       readonly window: CapturingWindow;
       onQuestion: (question: OrderingQuestion) => void;
     }
-    const dirtyRow = (id: string, version: number) => ({
+    const dirtyRow = (id: string, version: number, stamped: boolean) => ({
       epicId: `${id}-task`,
       title: `${id} work`,
       queueSize: version,
       isDirty: true,
       unsyncable: false,
+      ...(stamped ? { workRevision: `${id}-${String(version)}` } : {}),
     });
 
     async function openRig(ids: readonly string[]) {
@@ -6369,6 +6384,7 @@ exit 1
         const state: OrderingWindow = {
           responsive: true,
           fenced: true,
+          stamped: true,
           afterFenceReply: () => undefined,
           bridgeWindowId: id,
           row: 1,
@@ -6386,7 +6402,7 @@ exit 1
             const fenceId: unknown = Reflect.get(payload, "fenceId");
             void freshResponseHandler(sender(webContentsId), {
               requestId,
-              snapshot: [dirtyRow(id, state.row)],
+              snapshot: [dirtyRow(id, state.row, state.stamped)],
               ...(state.fenced ? { supportsExitFence: true } : {}),
               ...(state.fenced && typeof fenceId === "string"
                 ? { heldFenceId: fenceId }
@@ -6540,6 +6556,21 @@ exit 1
           await expect(quit).resolves.toBe("quit");
           expect(rig.get("window-b").questions).toBe(0);
           expect(dialog.showMessageBox).not.toHaveBeenCalled();
+          rig.bridge.dispose();
+        },
+      },
+      {
+        label:
+          "a dirty reply without a work revision is not asked about and leads to one box",
+        run: async () => {
+          const rig = await openRig(["window-a"]);
+          const a = rig.get("window-a");
+          a.stamped = false;
+          const quit = rig.quit();
+          await vi.advanceTimersByTimeAsync(2_000);
+          await expect(quit).resolves.toBeUndefined();
+          expect(a.questions).toBe(0);
+          expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
           rig.bridge.dispose();
         },
       },
@@ -6903,6 +6934,7 @@ exit 1
           snapshot: [
             {
               epicId: "unresponsive-task",
+              workRevision: "unresponsive-task-1",
               title: "Unresponsive work",
               queueSize: 1,
               isDirty: true,
@@ -8093,6 +8125,7 @@ exit 1
       feedSource: "cloud" as const,
       originHostId: null,
       epicId: "epic-b",
+      workRevision: "epic-b-1",
       chatId: "chat-b",
       chimeEventType: "done" as const,
       userId: null,

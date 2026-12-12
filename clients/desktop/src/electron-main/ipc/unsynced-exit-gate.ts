@@ -165,6 +165,11 @@ export class UnsyncedExitGate {
           }));
         return rows.length === 0 ? [] : [{ record, rows, fresh }];
       });
+    // A row the renderer did not stamp has a revision main would only assign
+    // later, from a map the window keeps changing: a discard cannot be tied to
+    // it, so such a window is never asked and the check cannot complete.
+    const hasUnstampedWork = ({ snapshot }: WindowUnsyncedSnapshot): boolean =>
+      snapshot.some((row) => row.isDirty && row.workRevision === undefined);
     // What a person explicitly discarded, by window and the revision they saw.
     const consented = new Map<IpcManagedWindow, Map<string, string | number>>();
     const consent = ({ record, rows }: WindowWork): void => {
@@ -191,6 +196,7 @@ export class UnsyncedExitGate {
               this.bridge.rendererEpoch(record.windowId) ===
                 fence.epochs.get(record.windowId))),
       ) &&
+      !snapshots.some(hasUnstampedWork) &&
       dirtyWork(snapshots).every(({ record, rows }) =>
         rows.every(
           ({ row, revision }) =>
@@ -225,10 +231,16 @@ export class UnsyncedExitGate {
             // happened to the others.
             const answers = await this.ask(
               scope,
-              dirtyWork(snapshots.filter(({ fresh }) => fresh)),
+              dirtyWork(
+                snapshots.filter(
+                  (entry) => entry.fresh && !hasUnstampedWork(entry),
+                ),
+              ),
             );
             if (answers === null || windowJoined()) return false;
-            let unconsented = snapshots.some(({ fresh }) => !fresh);
+            let unconsented = snapshots.some(
+              (entry) => !entry.fresh || hasUnstampedWork(entry),
+            );
             for (const { owner, decision } of answers) {
               if (decision === "userConfirmedDiscard") consent(owner);
               else unconsented = true;

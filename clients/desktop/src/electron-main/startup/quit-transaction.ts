@@ -991,6 +991,12 @@ class QuitTransaction {
       return;
     }
     if (!(await this.authorizeWork())) return;
+    // Before anything is written: a window that opened since the review
+    // stops the quit without saving a verdict or a remembered mode.
+    if (this.editsGate.windowJoined()) {
+      this.stayOpen("unsynced-edits");
+      return;
+    }
     this.endStopping();
     if (this.pendingVerdict !== null)
       await this.writeVerdict(this.pendingVerdict);

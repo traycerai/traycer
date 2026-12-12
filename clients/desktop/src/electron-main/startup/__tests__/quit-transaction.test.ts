@@ -1375,8 +1375,42 @@ describe("user quit: unsynced-edits gate", () => {
     });
 
     it(`${mode}: a window that registered after the review stops the commit`, async () => {
-      const rig = buildRig(scenario({ mode, windowJoined: true }));
+      const rig = buildRig(
+        scenario({
+          mode,
+          windowJoined: true,
+          prompts:
+            mode === "ask"
+              ? [
+                  {
+                    via: "renderer",
+                    decision: { kind: "keep", remember: false },
+                  },
+                ]
+              : [],
+        }),
+      );
       await quit(rig);
+      if (mode === "ask") expect(rig.prompts).toHaveLength(1);
+      expect(rig.counts.authorize).toBe(0);
+      expect(rig.counts.stayOpen).toBe(1);
+    });
+
+    it("ask: a window that registered after the review saves no remembered mode", async () => {
+      const rig = buildRig(
+        scenario({
+          mode: "ask",
+          windowJoined: true,
+          prompts: [
+            { via: "renderer", decision: { kind: "keep", remember: true } },
+          ],
+        }),
+      );
+      await quit(rig);
+      expect(rig.setModeRequests).toEqual([]);
+      expect(
+        rig.events.filter((event) => event.startsWith("verdict:")),
+      ).toEqual([]);
       expect(rig.counts.authorize).toBe(0);
       expect(rig.counts.stayOpen).toBe(1);
     });
