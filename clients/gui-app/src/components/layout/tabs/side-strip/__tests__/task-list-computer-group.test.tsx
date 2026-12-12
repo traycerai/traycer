@@ -692,12 +692,22 @@ describe("a new task syncing to its environment", () => {
     world.change(() => {
       world.directoryReady = false;
     });
-    useHostLocalTasksStore
+    const factory = useLandingDraftStore
       .getState()
-      .beginTaskSync(USER_1, "confirmed-target", HOST_A, {
-        teamId: TEAM.ownerId,
-        environmentId: TEAM.environmentId,
-      });
+      .createDraftWithId("confirmed-factory", null);
+    useLandingDraftStore.getState().setDraftIntro(factory, {
+      kind: "factory",
+      environment: {
+        id: TEAM.environmentId,
+        bucket: "team",
+        ownerId: TEAM.ownerId,
+        hostId: null,
+      },
+      badgeColor: "green",
+      openedAt: 1,
+      accountId: USER_1,
+      hostId: HOST_A,
+    });
     useSideTabStripStore.setState({
       excludedEnvironmentIds: [
         TASK_LIST_PERSONAL_ID,
@@ -707,6 +717,7 @@ describe("a new task syncing to its environment", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <NewTaskActionHost />
+        <TaskListEnvironmentSwitcher rowRef={ROW_REF} />
       </QueryClientProvider>,
     );
     act(() => startNewTask({ replace: false }));
@@ -721,6 +732,12 @@ describe("a new task syncing to its environment", () => {
         ownerId: TEAM.ownerId,
       },
     });
+    act(() => useLandingDraftStore.getState().deleteDraft(factory));
+    expect(
+      useLandingDraftStore.getState().drafts.map((draft) => draft.id),
+    ).toEqual([activeDraftId]);
+    openSwitcher();
+    expect(switcherEntries()).toContain(TEAM.label);
   });
 
   it("keeps the team's placement after its creating host answers nonlocal with an unbound tab", async () => {

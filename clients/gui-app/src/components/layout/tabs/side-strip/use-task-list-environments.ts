@@ -50,14 +50,14 @@ function useConfirmedTeamsWhileLoading(
   );
   return useMemo(() => {
     if (drafts === null) return environments;
-    // A restored draft can send before the directory answers. Only use
-    // confirmed ids for teams the signed-in account still belongs to.
+    // A provisional selection inherits the team option's directory id.
+    // Keep it even if the draft that supplied it closes before the read
+    // finishes. Only current memberships can supply an option.
     const known = new Map(sent);
     for (const draft of drafts) {
       const { intro } = draft;
       if (
         intro?.accountId === viewerId &&
-        !intro.provisional &&
         intro.environment.bucket === "team" &&
         intro.environment.ownerId !== null &&
         isOpenLandingDraft(draft)

@@ -3380,11 +3380,12 @@ describe("useLandingComposerActions", () => {
       queryClient.clear();
     });
 
-    it("records the selected team and environment on the create handoff", async () => {
+    it("keeps the provisional team on the create handoff when the directory has not answered at Send", async () => {
       const draftId = markedDraft(
         "draft-team",
         {
           ...TASK_INTRO,
+          provisional: true,
           environment: {
             id: "env-acme",
             bucket: "team",
@@ -3409,6 +3410,9 @@ describe("useLandingComposerActions", () => {
         hostId: TEST_HOST_ID,
         teamId: target.teamId,
       });
+      expect(
+        useHostLocalTasksStore.getState().teamEnvironmentIds.get(target.teamId),
+      ).toBe(target.environmentId);
       expect(
         Object.values(useInitialChatHandoffStore.getState().handoffs),
       ).toContainEqual(

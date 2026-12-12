@@ -452,17 +452,18 @@ export function useLandingComposerActions(
       }
       if (owner === null) return { teamId: null, environmentId: null };
       const { teamId } = owner;
+      // A provisional selection can change until Send. Its team option
+      // already has a directory id, even when the host is remote.
       if (
         intro?.environment.bucket === "team" &&
         intro.accountId === userId &&
-        !intro.provisional &&
         intro.environment.ownerId === teamId
       ) {
         return { teamId, environmentId: intro.environment.id };
       }
       const binding = localOwnerQuery(hostId)?.state.data;
       // The query is keyed by the dispatch host and account. Only its matching
-      // owner can supply an environment for an unmarked or provisional draft.
+      // owner can supply an environment for an unmarked draft.
       return {
         teamId,
         environmentId:
