@@ -24,6 +24,14 @@ import {
 } from "@/stores/chats/chat-find-force-store-context";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import type { TabNavigationIntent } from "@/lib/tab-navigation/intents";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
@@ -31,6 +39,24 @@ const PREFIX_RECEIVER_ID = "9600b202-1111-4111-8111-111111111111";
 const tileNavigationMocks = vi.hoisted(() => ({
   openTile: vi.fn(),
 }));
+
+const OPEN_TASK_ID = "epic-1";
+
+/** Opens the task `OPEN_TASK_ID` holding `chats`, replacing any earlier one. */
+function holdTask(chats: ReadonlyArray<ChatProjection>): void {
+  coolAllEpics();
+  warmEpic(OPEN_TASK_ID, chats);
+  openTask.handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK_ID);
+}
+
+beforeEach(() => {
+  holdTask([]);
+});
+
+afterEach(() => {
+  openTask.handle = null;
+  coolAllEpics();
+});
 
 function render(ui: ReactNode) {
   return rtlRender(
@@ -193,8 +219,17 @@ vi.mock(
 );
 
 // An open epic: the card names and links its receiver as the epic resolves it.
+const openTask = vi.hoisted(() => ({
+  /** The open task's real session, set by every test's `holdTask`. */
+  handle: null as OpenEpicStoreHandle | null,
+}));
+
 vi.mock("@/providers/use-open-epic-handle", () => ({
-  useMaybeOpenEpicHandle: () => ({ epicId: "epic-1" }),
+  useMaybeOpenEpicHandle: () => openTask.handle,
+  useOpenEpicHandle: () => {
+    if (openTask.handle === null) throw new Error("no open task in this test");
+    return openTask.handle;
+  },
 }));
 
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
@@ -805,15 +840,27 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
       }
 
       function resolveReceiver() {
+        resolveReceiverIn("epic-2", null);
+      }
+
+      /** The receiver resolves to a chat of `epicId`; the open task holds its row. */
+      function resolveReceiverIn(
+        epicId: string,
+        delivery: Parameters<typeof renderSendWith>[2],
+      ) {
         peerMocks.byId[CROSS_ID] = {
-          epicId: "epic-2",
+          epicId,
           agentId: CROSS_ID,
           hostId: "host-2",
           title: "Cross Task Agent",
           surface: "gui",
           bot: null,
         };
-        renderSend(CROSS_ID, null);
+        renderSendWith(CROSS_ID, null, delivery);
+      }
+
+      function receiverPicture(srLabel: string): HTMLElement {
+        return within(receiverHeader(srLabel)).getByTestId("a2a-peer-picture");
       }
 
       it("is the robot glyph for an agent receiver", () => {
@@ -823,6 +870,38 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
           "a2a-peer-picture",
         );
         expect(picture.querySelector("svg.lucide-bot")).not.toBeNull();
+      });
+
+      it("is the receiver bot's own mascot, not the robot glyph", () => {
+        holdTask([chatProjection(CROSS_ID, { chatKind: "bot" })]);
+        resolveReceiverIn(OPEN_TASK_ID, null);
+
+        const picture = receiverPicture("Sent message");
+        expect(
+          within(picture).getByTestId(`bot-mascot-${CROSS_ID}`),
+        ).toBeTruthy();
+        expect(picture.querySelector("svg.lucide-bot")).toBeNull();
+        expect(
+          screen.getByRole("button", { name: "Cross Task Agent" }),
+        ).toBeTruthy();
+      });
+
+      it("is the worker mark for a worker receiver", () => {
+        holdTask([chatProjection(CROSS_ID, { chatKind: "agent" })]);
+        resolveReceiverIn(OPEN_TASK_ID, null);
+
+        const picture = receiverPicture("Sent message");
+        expect(within(picture).getByTestId("worker-mark")).toBeTruthy();
+        expect(picture.querySelector("svg.lucide-bot")).toBeNull();
+      });
+
+      it("is the thread mark for a thread receiver", () => {
+        holdTask([chatProjection(CROSS_ID, { chatKind: "thread" })]);
+        resolveReceiverIn(OPEN_TASK_ID, null);
+
+        const picture = receiverPicture("Sent message");
+        expect(within(picture).getByTestId("thread-mark")).toBeTruthy();
+        expect(picture.querySelector("svg.lucide-bot")).toBeNull();
       });
 
       describe("when the send was not delivered or faulted", () => {
@@ -849,6 +928,23 @@ describe("<ToolSegment /> A2A send-message rendering", () => {
           };
           renderSendWith(CROSS_ID, null, UNDELIVERED);
         }
+
+        it("leaves a bot receiver's mascot untinted while the header still says not delivered", () => {
+          hostDirectoryMocks.labels = new Map([["host-2", "Work Laptop"]]);
+          holdTask([chatProjection(CROSS_ID, { chatKind: "bot" })]);
+          resolveReceiverIn(OPEN_TASK_ID, UNDELIVERED);
+
+          const picture = receiverPicture("Undelivered message");
+          expect(
+            within(picture).getByTestId(`bot-mascot-${CROSS_ID}`),
+          ).toBeTruthy();
+          expect(picture.querySelector(".text-destructive")).toBeNull();
+          expect(
+            within(receiverHeader("Undelivered message")).getByText(
+              /not delivered/i,
+            ),
+          ).toBeTruthy();
+        });
 
         it("colours an agent receiver's robot glyph destructive when undelivered", () => {
           resolveUndeliveredSend();
