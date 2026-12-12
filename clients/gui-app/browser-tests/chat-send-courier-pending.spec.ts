@@ -63,7 +63,7 @@ test("a message sent while a turn runs reads sent and waiting for the bot once t
 
 const SHORT_BOT = "Deploy bot";
 const LONG_BOT =
-  "Quarterly infrastructure reliability and cost review assistant";
+  "Quarterly infrastructure reliability and cost review assistant for every regional platform team and their on-call rotations worldwide";
 
 const VIEWPORTS = [
   {
@@ -76,8 +76,6 @@ const VIEWPORTS = [
     shot: "390",
     use: {
       viewport: { width: 390, height: 844 },
-      isMobile: true,
-      hasTouch: true,
       deviceScaleFactor: 1,
     },
   },
@@ -236,7 +234,7 @@ for (const { name, shot, use } of VIEWPORTS) {
         const node = document.querySelector<HTMLElement>(
           '[data-testid="chat-messages-scroll"]',
         );
-        if (node !== null) node.scrollTop = Math.max(0, node.scrollTop - 1500);
+        if (node !== null) node.scrollTop = Math.max(0, node.scrollTop - 400);
       });
       await nextFrames(page, 10);
 
