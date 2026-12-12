@@ -589,7 +589,7 @@ describe("an environment-owned `own` row, through the record table", () => {
     }
   });
 
-  it("keeps known external metadata across an old-shape newer delta, ignores stale metadata, and clears on explicit null", () => {
+  it("keeps known external metadata across an old-shape newer delta and ignores stale metadata", () => {
     signedInAs("user-b");
     const handle = newSession();
     try {
@@ -645,18 +645,6 @@ describe("an environment-owned `own` row, through the record table", () => {
         title: "Newer title",
         external,
       });
-
-      handle.store.getState().applyChatRecordDelta({
-        kind: "upsert",
-        epicId: "epic-test",
-        record: currentStreamRecord(listed, {
-          revision: 6,
-          external: null,
-        }),
-      });
-      expect(
-        handle.store.getState().chats.byId["external-thread"].external,
-      ).toBeNull();
     } finally {
       handle.dispose();
     }
@@ -749,9 +737,26 @@ describe("an environment-owned `own` row, through the record table", () => {
     },
   ];
 
-  it.each(incompatibleExternalCarryCases)(
+  /** Both ways a row says "unknown": the field is omitted, or it is null. */
+  const unknownExternalShapes: ReadonlyArray<{
+    readonly label: string;
+    readonly fields: Partial<ChatRecordSummaryV111>;
+  }> = [
+    { label: "an omitted external", fields: {} },
+    { label: "a null external", fields: { external: null } },
+  ];
+  const incompatibleUnknownExternalCases =
+    incompatibleExternalCarryCases.flatMap(({ name, target }) =>
+      unknownExternalShapes.map(({ label, fields }) => ({
+        name: `${name} and ${label}`,
+        target,
+        fields,
+      })),
+    );
+
+  it.each(incompatibleUnknownExternalCases)(
     "does not carry external facts over a snapshot with $name",
-    ({ target }) => {
+    ({ target, fields }) => {
       signedInAs("user-b");
       const handle = newSession();
       try {
@@ -770,22 +775,23 @@ describe("an environment-owned `own` row, through the record table", () => {
           title: "Replacement thread",
           parentChatId: "bot-chat",
           ...target,
+          ...fields,
         });
         handle.store.getState().applyChatRecords([source], null);
         handle.store.getState().applyChatRecords([next], null);
 
         const projected = handle.store.getState().chats.byId["external-thread"];
         expect(projected).toMatchObject({ title: "Replacement thread" });
-        expect(projected.external).toBeUndefined();
+        expect(projected.external).toBe(fields.external);
       } finally {
         handle.dispose();
       }
     },
   );
 
-  it.each(incompatibleExternalCarryCases)(
+  it.each(incompatibleUnknownExternalCases)(
     "does not equal-fill external facts into a held row with $name",
-    ({ target }) => {
+    ({ target, fields }) => {
       signedInAs("user-b");
       const handle = newSession();
       try {
@@ -795,6 +801,7 @@ describe("an environment-owned `own` row, through the record table", () => {
           title: "Held thread",
           parentChatId: "bot-chat",
           ...target,
+          ...fields,
         });
         const candidate = currentListRecord({
           chatId: "external-thread",
@@ -810,12 +817,246 @@ describe("an environment-owned `own` row, through the record table", () => {
 
         const projected = handle.store.getState().chats.byId["external-thread"];
         expect(projected).toMatchObject({ title: "Held thread" });
-        expect(projected.external).toBeUndefined();
+        expect(projected.external).toBe(fields.external);
       } finally {
         handle.dispose();
       }
     },
   );
+
+  /** A held linked thread and the row each transport can carry for it. */
+  function heldExternalThread(): ChatRecordSummaryV111 {
+    return currentListRecord({
+      chatId: "external-thread",
+      revision: 4,
+      title: "Held thread",
+      parentChatId: "bot-chat",
+      threadOf: "bot-chat",
+      chatKind: "thread",
+      external,
+    });
+  }
+
+  function applyThroughTransport(
+    handle: OpenedStoreForTest,
+    transport: "snapshot" | "delta",
+    row: ChatRecordSummaryV111,
+  ): void {
+    if (transport === "snapshot") {
+      handle.store.getState().applyChatRecords([row], null);
+      return;
+    }
+    handle.store.getState().applyChatRecordDelta({
+      kind: "upsert",
+      epicId: "epic-test",
+      record: currentStreamRecord(row, {}),
+    });
+  }
+
+  const transports = ["snapshot", "delta"] as const;
+
+  it.each(transports)(
+    "never retracts a held external origin on a newer %s whose external is null or omitted",
+    (transport) => {
+      signedInAs("user-b");
+      const handle = newSession();
+      try {
+        const held = heldExternalThread();
+        handle.store.getState().applyChatRecords([held], null);
+
+        for (const [revision, fields] of [
+          [5, { external: null }],
+          [6, {}],
+        ] as const) {
+          const { external: _held, ...withoutExternal } = held;
+          applyThroughTransport(
+            handle,
+            transport,
+            currentListRecord({
+              ...withoutExternal,
+              ...fields,
+              revision,
+              title: `Newer title ${revision}`,
+            }),
+          );
+          expect(
+            handle.store.getState().chats.byId["external-thread"],
+          ).toMatchObject({
+            title: `Newer title ${revision}`,
+            threadOf: "bot-chat",
+            external,
+          });
+        }
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each(transports)(
+    "keeps a held external origin when a same-revision %s says null",
+    (transport) => {
+      signedInAs("user-b");
+      const handle = newSession();
+      try {
+        const held = heldExternalThread();
+        handle.store.getState().applyChatRecords([held], null);
+
+        applyThroughTransport(
+          handle,
+          transport,
+          currentListRecord({
+            ...held,
+            title: "Same-revision stale title",
+            external: null,
+          }),
+        );
+
+        expect(
+          handle.store.getState().chats.byId["external-thread"],
+        ).toMatchObject({ title: "Held thread", external });
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each(transports)(
+    "fills a same-host, same-revision null external from a known %s without replacing the held summary",
+    (transport) => {
+      signedInAs("user-b");
+      const handle = newSession();
+      try {
+        const held = heldExternalThread();
+        handle.store
+          .getState()
+          .applyChatRecords(
+            [currentListRecord({ ...held, external: null })],
+            null,
+          );
+        expect(
+          handle.store.getState().chats.byId["external-thread"].external,
+        ).toBeNull();
+
+        applyThroughTransport(
+          handle,
+          transport,
+          currentListRecord({
+            ...held,
+            title: "Same-revision stale title",
+          }),
+        );
+
+        expect(
+          handle.store.getState().chats.byId["external-thread"],
+        ).toMatchObject({
+          title: "Held thread",
+          threadOf: "bot-chat",
+          external,
+        });
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it("does not fill a null external from a known row on another origin host", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      const held = currentListRecord({
+        ...heldExternalThread(),
+        originHostId: "host-origin-a",
+        external: null,
+      });
+      handle.store.getState().applyChatRecords([held], null);
+
+      handle.store.getState().applyChatRecords(
+        [
+          currentListRecord({
+            ...heldExternalThread(),
+            originHostId: "host-origin-b",
+            title: "Other host",
+          }),
+        ],
+        null,
+      );
+
+      expect(
+        handle.store.getState().chats.byId["external-thread"],
+      ).toMatchObject({
+        hostId: "host-origin-a",
+        title: "Held thread",
+        external: null,
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("does not carry a held external origin to a null external on another origin host", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      const held = currentListRecord({
+        ...heldExternalThread(),
+        originHostId: "host-origin-a",
+      });
+      handle.store.getState().applyChatRecords([held], null);
+
+      handle.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: currentStreamRecord(held, {
+          revision: 5,
+          originHostId: "host-origin-b",
+          external: null,
+        }),
+      });
+
+      expect(
+        handle.store.getState().chats.byId["external-thread"],
+      ).toMatchObject({ hostId: "host-origin-b", external: null });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it("drops a held external origin on a confirmed deletion instead of carrying it to a later null", () => {
+    signedInAs("user-b");
+    const handle = newSession();
+    try {
+      const held = heldExternalThread();
+      handle.store.getState().applyChatRecords([held], null);
+      handle.store.getState().applyConfirmedChatMutation({
+        kind: "remove",
+        ownerUserId: held.ownerUserId,
+        originHostId: held.originHostId,
+        chatId: held.chatId,
+      });
+      expect(
+        handle.store.getState().chats.byId["external-thread"],
+      ).toBeUndefined();
+
+      handle.store.getState().applyChatRecordDelta({
+        kind: "upsert",
+        epicId: "epic-test",
+        record: currentStreamRecord(held, { revision: 5, external: null }),
+      });
+      handle.store
+        .getState()
+        .applyChatRecords(
+          [currentListRecord({ ...held, revision: 6, external: null })],
+          null,
+        );
+
+      expect(
+        handle.store.getState().chats.byId["external-thread"],
+      ).toBeUndefined();
+    } finally {
+      handle.dispose();
+    }
+  });
 
   it("does not fill a missing kind from a same-revision row on another host", () => {
     signedInAs("user-b");
@@ -1143,6 +1384,130 @@ describe("an environment-owned `own` row, through the record table", () => {
     } finally {
       handle.dispose();
     }
+  });
+
+  describe("a null external from a creator-ownership or duplicate row", () => {
+    const creatorExternal = {
+      provider: "slack",
+      conversationId: "conversation-1",
+      title: "Release discussion",
+      url: "https://app.slack.com/archives/C123/p456",
+    } as const;
+    const creatorThread = {
+      chatId: "external-thread",
+      ownerUserId: ENV,
+      originHostId: "host-a",
+      revision: 9,
+      parentChatId: "bot-chat",
+      threadOf: "bot-chat",
+      chatKind: "thread",
+    } as const;
+
+    it("keeps a held external origin when the same-revision creator row says null", () => {
+      signedInAs("user-b");
+      const handle = newSession();
+      try {
+        handle.store.getState().applyChatRecords(
+          [
+            currentListRecord({
+              ...creatorThread,
+              origin: "foreign",
+              title: "Held foreign title",
+              external: creatorExternal,
+            }),
+          ],
+          null,
+        );
+        handle.store.getState().applyChatRecords(
+          [
+            currentListRecord({
+              ...creatorThread,
+              origin: "own",
+              title: "Creator row title",
+              external: null,
+            }),
+          ],
+          null,
+        );
+
+        expect(
+          handle.store.getState().chats.byId["external-thread"],
+        ).toMatchObject({
+          ownedByViewer: true,
+          threadOf: "bot-chat",
+          external: creatorExternal,
+        });
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    it("fills a held null external from the same-revision creator row", () => {
+      signedInAs("user-b");
+      const handle = newSession();
+      try {
+        handle.store.getState().applyChatRecords(
+          [
+            currentListRecord({
+              ...creatorThread,
+              origin: "foreign",
+              external: null,
+            }),
+          ],
+          null,
+        );
+        handle.store.getState().applyChatRecords(
+          [
+            currentListRecord({
+              ...creatorThread,
+              origin: "own",
+              external: creatorExternal,
+            }),
+          ],
+          null,
+        );
+
+        expect(
+          handle.store.getState().chats.byId["external-thread"],
+        ).toMatchObject({ ownedByViewer: true, external: creatorExternal });
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    it("keeps an earlier duplicate's external origin when the final same-snapshot row says null", () => {
+      signedInAs("user-b");
+      const handle = newSession();
+      try {
+        handle.store.getState().applyChatRecords(
+          [
+            currentListRecord({
+              ...creatorThread,
+              origin: "own",
+              title: "Earlier duplicate",
+              external: creatorExternal,
+            }),
+            currentListRecord({
+              ...creatorThread,
+              origin: "own",
+              title: "Final duplicate",
+              external: null,
+            }),
+          ],
+          null,
+        );
+
+        expect(
+          handle.store.getState().chats.byId["external-thread"],
+        ).toMatchObject({
+          title: "Final duplicate",
+          threadOf: "bot-chat",
+          external: creatorExternal,
+        });
+      } finally {
+        handle.dispose();
+      }
+    });
   });
 
   it("keeps the real pool creator row across same-revision 1.8 and 1.9 answers", () => {
