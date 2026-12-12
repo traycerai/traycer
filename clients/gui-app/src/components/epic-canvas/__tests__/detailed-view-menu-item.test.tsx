@@ -20,7 +20,10 @@ import {
   __getChatSessionRegistryForTests,
   disposeAllChatSessions,
 } from "@/lib/registries/chat-session-registry";
-import { createChatSessionStore } from "@/stores/chats/chat-session-store";
+import {
+  createChatSessionStore,
+  type ChatSessionStoreHandle,
+} from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
 import {
@@ -249,9 +252,7 @@ describe("the task menu's Detailed view for a new bot", () => {
   const NEW_BOT = "new-bot";
 
   /** The session the bot's open tile holds, as the registry keeps it. */
-  function openSession(): ReturnType<
-    ReturnType<typeof __getChatSessionRegistryForTests>["acquire"]
-  > {
+  function openSession(): ChatSessionStoreHandle {
     return __getChatSessionRegistryForTests().acquire(
       {
         epicId: EPIC_ID,
