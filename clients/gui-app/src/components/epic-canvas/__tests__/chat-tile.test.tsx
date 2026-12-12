@@ -103,7 +103,6 @@ import {
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
 import { botGreetingMessageId } from "@traycer/protocol/host/courier/constants";
-import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { skeletonEntry } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import {
   forgetChatGreeting,
@@ -17635,6 +17634,29 @@ describe("<ChatTile />", () => {
       return readChatGreeting(CHAT_ARTIFACT.id)?.mode ?? null;
     }
 
+    /** A user message as the host's snapshot stores it. */
+    function storedRow(
+      messageId: string,
+      text: string,
+      sender: OpenMessage["sender"],
+    ): OpenMessage {
+      return {
+        role: "user",
+        messageId,
+        sender,
+        message: {
+          kind: "user",
+          content: {
+            type: "doc",
+            content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+          },
+          browserAnnotations: [],
+        },
+        timestamp: 5,
+        sessionAnchor: null,
+      };
+    }
+
     function liveHandle(): ChatSessionStoreHandle {
       const handle = __getChatSessionRegistryForTests().peek(
         EPIC_ID,
@@ -17676,18 +17698,22 @@ describe("<ChatTile />", () => {
       act(() => {
         liveHandle().store.setState({
           messages: [
-            {
-              ...makeMessage(0, "user"),
-              id: botGreetingMessageId(CHAT_ARTIFACT.id),
-              content: "Greet the person.",
-              agentSenderInfo: {
+            storedRow(
+              botGreetingMessageId(CHAT_ARTIFACT.id),
+              "Greet the person.",
+              {
+                type: "agent",
+                harnessId: "claude",
                 agentId: TRAYCER_SYSTEM_SENDER_AGENT_ID,
-                senderTitle: null,
-                expectReply: false,
-                responseId: null,
+                displayName: null,
+                reply: { expectsReply: false },
+                inReplyTo: null,
               },
-            },
-            { ...makeMessage(1, "user"), content: "Historical hello" },
+            ),
+            storedRow("person-row", "Historical hello", {
+              type: "user",
+              userId: "owner-1",
+            }),
           ],
         });
       });
@@ -17706,7 +17732,12 @@ describe("<ChatTile />", () => {
 
       act(() => {
         liveHandle().store.setState((session) => ({
-          messages: [{ ...makeMessage(2, "user"), content: "A later row" }],
+          messages: [
+            storedRow("later-row", "A later row", {
+              type: "user",
+              userId: "owner-1",
+            }),
+          ],
           transcriptWindow: {
             ...session.transcriptWindow,
             rowCount: 3,
