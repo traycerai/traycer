@@ -1,4 +1,11 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Laptop } from "lucide-react";
 import { useStore } from "zustand";
@@ -530,7 +537,8 @@ function EditFooterActions(props: {
 }): ReactNode {
   const { epicId, chat, hostId, saving } = props;
   const [confirmingArchive, setConfirmingArchive] = useState(false);
-  const [archiveOpening, setArchiveOpening] = useState<number | null>(null);
+  // The opening Archive was pressed on; its answer closes only that opening.
+  const archiveOpening = useRef<number | null>(null);
   const last = useTaskBots().length < 2;
   return (
     <>
@@ -542,9 +550,8 @@ function EditFooterActions(props: {
           last={last}
           onOpenChange={setConfirmingArchive}
           onArchived={() => {
-            if (archiveOpening !== null) {
-              closeSettingsOf(chat.id, archiveOpening);
-            }
+            const opening = archiveOpening.current;
+            if (opening !== null) closeSettingsOf(chat.id, opening);
           }}
         />
       ) : null}
@@ -552,7 +559,7 @@ function EditFooterActions(props: {
         hostId={hostId}
         disabled={saving}
         onArchive={() => {
-          setArchiveOpening(openingOf(chat.id));
+          archiveOpening.current = openingOf(chat.id);
           setConfirmingArchive(true);
         }}
       />

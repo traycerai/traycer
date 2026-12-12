@@ -439,7 +439,7 @@ function StringListParameter(props: {
   readonly onValue: (value: readonly string[]) => void;
 }) {
   const [seen, setSeen] = useState(props.listKey);
-  const [text, setText] = useState(joined(props.value));
+  const [text, setText] = useState(() => joined(props.value));
   if (seen !== props.listKey) {
     setSeen(props.listKey);
     setText(joined(props.value));
