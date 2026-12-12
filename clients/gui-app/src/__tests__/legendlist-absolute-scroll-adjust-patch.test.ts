@@ -2262,7 +2262,10 @@ recheckReaderAnchor(ctx);`,
         apply(ctx, "edge", 180, 550);
         const records = (ctx.state as Pick<LayoutState, "remeasuredKeys">)
           .remeasuredKeys;
-        expect(records?.get("edge")?.cross).toBe(verified ? 600.25 : undefined);
+        let expectedBases: number[] | undefined;
+        if (verified) expectedBases = [600.25];
+        else if (height === 240) expectedBases = [599.75];
+        expect(records?.get("edge")?.reflow?.bases).toEqual(expectedBases);
       },
     );
 
@@ -2756,7 +2759,7 @@ recheckReaderAnchor(ctx);`,
         expect(adjustments).toEqual([-135]);
         expect(priorAfterInvalidation).toMatchObject({
           extent: 380,
-          cross: 600,
+          reflow: { bases: [600] },
         });
         expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
         const nextPass = prepare(ctx);
@@ -4005,6 +4008,55 @@ recheckReaderAnchor(ctx);`,
         expect(nextPass).toBeDefined();
         nextPass?.();
         expect(adjustments).toEqual([-150]);
+      },
+    );
+
+    it.each([
+      { suspension: true, fold: false },
+      { suspension: false, fold: false },
+      { suspension: true, fold: true },
+    ])(
+      `${file} does not revive retired open geometry after verification, suspended $suspension and fold $fold`,
+      ({ suspension, fold }) => {
+        const { apply, update, prepare, adjustments, state, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        const row = ctx.viewRefs.get(1)?.current;
+        if (!row) throw new Error("missing reader row");
+        row.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: state.positions[7] - 660, height: 235 });
+        const scroller = document.createElement("div");
+        scroller.scrollTop = 720;
+        scroller.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: 0, height: 400, width: 900 });
+        Object.assign(state, {
+          scroll: 720,
+          refScroller: {
+            current: {
+              getScrollableNode: () => scroller,
+              getCurrentScrollOffset: () => scroller.scrollTop,
+            },
+          },
+        });
+        const offsetCtx = { ...ctx, startOffset: 60 };
+        apply(offsetCtx, "r7", 240, 900);
+        update(offsetCtx, { startIndex: 7, scrollVelocity: 0 });
+        apply(offsetCtx, "r7", 240, 899.625);
+        apply(offsetCtx, "r7", 235, 900.375);
+        apply(offsetCtx, "r7", 235, 899.75);
+        if (fold) update(offsetCtx, { startIndex: 7, scrollVelocity: 0 });
+        if (suspension) apply(offsetCtx, "r7", 235, undefined);
+        apply(offsetCtx, "r7", 235, 900.375);
+        const pass = prepare(offsetCtx);
+        expect(pass).toBeDefined();
+        state.positions[7] = 550;
+        state.positions[8] = 785;
+        pass?.();
+        expect(adjustments).toEqual([-295]);
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        const nextPass = prepare(offsetCtx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([-295]);
       },
     );
 

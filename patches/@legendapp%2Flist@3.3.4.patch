@@ -164,7 +164,7 @@ index b6c7481..66275ca 100644
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react-native.web.js b/react-native.web.js
-index ea03488..ecc2f15 100644
+index ea03488..0ca8a61 100644
 --- a/react-native.web.js
 +++ b/react-native.web.js
 @@ -789,7 +789,15 @@ function recalculateSettledScroll(ctx) {
@@ -2203,7 +2203,7 @@ index ea03488..ecc2f15 100644
 +  let extent = edgeAnchor?.reflowExtent;
 +  if (edgeAnchor && !extent) {
 +    extent = edgeAnchor.reflowExtent = {
-+      generation: 0, extent: previousEdgeExtent,
++      generation: 0,
 +      firstCross: previousEdgeCross, pairedCross: previousEdgeCross,
 +      suspended: !!edgeAnchor.measuredCrossUnverified, hintCross: void 0
 +    };
@@ -2215,7 +2215,7 @@ index ea03488..ecc2f15 100644
 +  let record = state.remeasuredKeys?.get(itemKey);
 +  if (diff !== 0 && prevSizeKnown !== void 0 && !record) {
 +    const matchesEdge = previousEdgeExtent !== void 0 && Math.round(previousEdgeExtent) === prevSizeKnown;
-+    record = { extent: matchesEdge ? previousEdgeExtent : prevSizeKnown, cross: matchesEdge ? previousEdgeCross : void 0 };
++    record = { extent: matchesEdge ? previousEdgeExtent : prevSizeKnown };
 +    if (edgeAnchor) record.edgeIdentity = edgeAnchor.reflowIdentity;
 +    if (edgeAnchor && matchesEdge && previousExtent?.firstCross !== void 0) {
 +      const bases = [previousExtent.firstCross];
@@ -2236,7 +2236,7 @@ index ea03488..ecc2f15 100644
 +  if (record?.reflow && edgeAnchor?.reflowIdentity !== void 0 && record.reflow.edgeIdentity === edgeAnchor.reflowIdentity) batches.push(record.reflow);
 +  // A first real measurement starts a generation even when it equals an estimate.
 +  if (edgeAnchor && (diff !== 0 || prevSizeKnown === void 0)) {
-+    extent = edgeAnchor.reflowExtent = { generation: (previousExtent?.generation ?? 0) + 1, extent: measuredExtent,
++    extent = edgeAnchor.reflowExtent = { generation: (previousExtent?.generation ?? 0) + 1,
 +      firstCross: measuredCross, pairedCross: measuredCross, suspended: measuredCross === void 0, hintCross: void 0 };
 +  }
 +  const wasSuspended = !!extent?.suspended;
@@ -2259,6 +2259,7 @@ index ea03488..ecc2f15 100644
 +  }
 +  if (lock?.retainedReflows) lock.retainedReflows = lock.retainedReflows.filter((batch) => batch.candidates.length);
 +  const surviving = batches.some((batch) => batch.candidates.some((candidate) => candidate.targetCross !== void 0));
++  const openSurviving = !!record?.reflow && batches.includes(record.reflow) && record.reflow.candidates.some((candidate) => candidate.targetCross !== void 0);
 +  if (extent && diff === 0 && measuredCross !== void 0 && wasSuspended &&
 +      (firstConfirmation || surviving || extent.firstCross !== void 0 && Math.abs(measuredCross - extent.firstCross) <= CROSS_WIDTH_CHANGE_PX)) {
 +    extent.pairedCross = measuredCross;
@@ -2276,7 +2277,7 @@ index ea03488..ecc2f15 100644
 +      extent.hintCross = void 0;
 +    }
 +  }
-+  if (extent && (diff !== 0 || diff === 0 && measuredCross !== void 0 && wasSuspended && !extent.suspended && (firstConfirmation || surviving))) {
++  if (extent && (diff !== 0 || diff === 0 && measuredCross !== void 0 && wasSuspended && !extent.suspended && (firstConfirmation || openSurviving))) {
 +    // Only the open batch can add a target. A folded batch may keep or
 +    // retire existing targets, but later sizes cannot rewrite its history.
 +    for (const batch of record?.reflow ? [record.reflow] : []) {
@@ -2290,7 +2291,6 @@ index ea03488..ecc2f15 100644
 +  if (edgeAnchor && extent) {
 +    if (extent.pairedCross !== void 0) edgeAnchor.measuredCross = extent.pairedCross;
 +    edgeAnchor.measuredCrossUnverified = extent.suspended;
-+    edgeAnchor.measuredCrossMatchesExtent = extent.firstCross !== void 0;
 +    edgeAnchor.measuredExtent = measuredExtent;
 +  }
 +  const size = roundSize(measuredExtent);
@@ -3386,7 +3386,7 @@ index ea03488..ecc2f15 100644
      };
    }, [state]);
 diff --git a/react-native.web.mjs b/react-native.web.mjs
-index c96345b..1d9010b 100644
+index c96345b..948e8a5 100644
 --- a/react-native.web.mjs
 +++ b/react-native.web.mjs
 @@ -768,7 +768,15 @@ function recalculateSettledScroll(ctx) {
@@ -5425,7 +5425,7 @@ index c96345b..1d9010b 100644
 +  let extent = edgeAnchor?.reflowExtent;
 +  if (edgeAnchor && !extent) {
 +    extent = edgeAnchor.reflowExtent = {
-+      generation: 0, extent: previousEdgeExtent,
++      generation: 0,
 +      firstCross: previousEdgeCross, pairedCross: previousEdgeCross,
 +      suspended: !!edgeAnchor.measuredCrossUnverified, hintCross: void 0
 +    };
@@ -5437,7 +5437,7 @@ index c96345b..1d9010b 100644
 +  let record = state.remeasuredKeys?.get(itemKey);
 +  if (diff !== 0 && prevSizeKnown !== void 0 && !record) {
 +    const matchesEdge = previousEdgeExtent !== void 0 && Math.round(previousEdgeExtent) === prevSizeKnown;
-+    record = { extent: matchesEdge ? previousEdgeExtent : prevSizeKnown, cross: matchesEdge ? previousEdgeCross : void 0 };
++    record = { extent: matchesEdge ? previousEdgeExtent : prevSizeKnown };
 +    if (edgeAnchor) record.edgeIdentity = edgeAnchor.reflowIdentity;
 +    if (edgeAnchor && matchesEdge && previousExtent?.firstCross !== void 0) {
 +      const bases = [previousExtent.firstCross];
@@ -5458,7 +5458,7 @@ index c96345b..1d9010b 100644
 +  if (record?.reflow && edgeAnchor?.reflowIdentity !== void 0 && record.reflow.edgeIdentity === edgeAnchor.reflowIdentity) batches.push(record.reflow);
 +  // A first real measurement starts a generation even when it equals an estimate.
 +  if (edgeAnchor && (diff !== 0 || prevSizeKnown === void 0)) {
-+    extent = edgeAnchor.reflowExtent = { generation: (previousExtent?.generation ?? 0) + 1, extent: measuredExtent,
++    extent = edgeAnchor.reflowExtent = { generation: (previousExtent?.generation ?? 0) + 1,
 +      firstCross: measuredCross, pairedCross: measuredCross, suspended: measuredCross === void 0, hintCross: void 0 };
 +  }
 +  const wasSuspended = !!extent?.suspended;
@@ -5481,6 +5481,7 @@ index c96345b..1d9010b 100644
 +  }
 +  if (lock?.retainedReflows) lock.retainedReflows = lock.retainedReflows.filter((batch) => batch.candidates.length);
 +  const surviving = batches.some((batch) => batch.candidates.some((candidate) => candidate.targetCross !== void 0));
++  const openSurviving = !!record?.reflow && batches.includes(record.reflow) && record.reflow.candidates.some((candidate) => candidate.targetCross !== void 0);
 +  if (extent && diff === 0 && measuredCross !== void 0 && wasSuspended &&
 +      (firstConfirmation || surviving || extent.firstCross !== void 0 && Math.abs(measuredCross - extent.firstCross) <= CROSS_WIDTH_CHANGE_PX)) {
 +    extent.pairedCross = measuredCross;
@@ -5498,7 +5499,7 @@ index c96345b..1d9010b 100644
 +      extent.hintCross = void 0;
 +    }
 +  }
-+  if (extent && (diff !== 0 || diff === 0 && measuredCross !== void 0 && wasSuspended && !extent.suspended && (firstConfirmation || surviving))) {
++  if (extent && (diff !== 0 || diff === 0 && measuredCross !== void 0 && wasSuspended && !extent.suspended && (firstConfirmation || openSurviving))) {
 +    // Only the open batch can add a target. A folded batch may keep or
 +    // retire existing targets, but later sizes cannot rewrite its history.
 +    for (const batch of record?.reflow ? [record.reflow] : []) {
@@ -5512,7 +5513,6 @@ index c96345b..1d9010b 100644
 +  if (edgeAnchor && extent) {
 +    if (extent.pairedCross !== void 0) edgeAnchor.measuredCross = extent.pairedCross;
 +    edgeAnchor.measuredCrossUnverified = extent.suspended;
-+    edgeAnchor.measuredCrossMatchesExtent = extent.firstCross !== void 0;
 +    edgeAnchor.measuredExtent = measuredExtent;
 +  }
 +  const size = roundSize(measuredExtent);
@@ -6773,7 +6773,7 @@ index b6c7481..66275ca 100644
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react.js b/react.js
-index ea03488..5c3cdac 100644
+index ea03488..711080a 100644
 --- a/react.js
 +++ b/react.js
 @@ -785,11 +785,36 @@ function checkThresholds(ctx, allowedEdge) {
@@ -9020,7 +9020,7 @@ index ea03488..5c3cdac 100644
 +  let extent = edgeAnchor?.reflowExtent;
 +  if (edgeAnchor && !extent) {
 +    extent = edgeAnchor.reflowExtent = {
-+      generation: 0, extent: previousEdgeExtent,
++      generation: 0,
 +      firstCross: previousEdgeCross, pairedCross: previousEdgeCross,
 +      suspended: !!edgeAnchor.measuredCrossUnverified, hintCross: void 0
 +    };
@@ -9032,7 +9032,7 @@ index ea03488..5c3cdac 100644
 +  let record = state.remeasuredKeys?.get(itemKey);
 +  if (diff !== 0 && prevSizeKnown !== void 0 && !record) {
 +    const matchesEdge = previousEdgeExtent !== void 0 && Math.round(previousEdgeExtent) === prevSizeKnown;
-+    record = { extent: matchesEdge ? previousEdgeExtent : prevSizeKnown, cross: matchesEdge ? previousEdgeCross : void 0 };
++    record = { extent: matchesEdge ? previousEdgeExtent : prevSizeKnown };
 +    if (edgeAnchor) record.edgeIdentity = edgeAnchor.reflowIdentity;
 +    if (edgeAnchor && matchesEdge && previousExtent?.firstCross !== void 0) {
 +      const bases = [previousExtent.firstCross];
@@ -9053,7 +9053,7 @@ index ea03488..5c3cdac 100644
 +  if (record?.reflow && edgeAnchor?.reflowIdentity !== void 0 && record.reflow.edgeIdentity === edgeAnchor.reflowIdentity) batches.push(record.reflow);
 +  // A first real measurement starts a generation even when it equals an estimate.
 +  if (edgeAnchor && (diff !== 0 || prevSizeKnown === void 0)) {
-+    extent = edgeAnchor.reflowExtent = { generation: (previousExtent?.generation ?? 0) + 1, extent: measuredExtent,
++    extent = edgeAnchor.reflowExtent = { generation: (previousExtent?.generation ?? 0) + 1,
 +      firstCross: measuredCross, pairedCross: measuredCross, suspended: measuredCross === void 0, hintCross: void 0 };
 +  }
 +  const wasSuspended = !!extent?.suspended;
@@ -9076,6 +9076,7 @@ index ea03488..5c3cdac 100644
 +  }
 +  if (lock?.retainedReflows) lock.retainedReflows = lock.retainedReflows.filter((batch) => batch.candidates.length);
 +  const surviving = batches.some((batch) => batch.candidates.some((candidate) => candidate.targetCross !== void 0));
++  const openSurviving = !!record?.reflow && batches.includes(record.reflow) && record.reflow.candidates.some((candidate) => candidate.targetCross !== void 0);
 +  if (extent && diff === 0 && measuredCross !== void 0 && wasSuspended &&
 +      (firstConfirmation || surviving || extent.firstCross !== void 0 && Math.abs(measuredCross - extent.firstCross) <= CROSS_WIDTH_CHANGE_PX)) {
 +    extent.pairedCross = measuredCross;
@@ -9093,7 +9094,7 @@ index ea03488..5c3cdac 100644
 +      extent.hintCross = void 0;
 +    }
 +  }
-+  if (extent && (diff !== 0 || diff === 0 && measuredCross !== void 0 && wasSuspended && !extent.suspended && (firstConfirmation || surviving))) {
++  if (extent && (diff !== 0 || diff === 0 && measuredCross !== void 0 && wasSuspended && !extent.suspended && (firstConfirmation || openSurviving))) {
 +    // Only the open batch can add a target. A folded batch may keep or
 +    // retire existing targets, but later sizes cannot rewrite its history.
 +    for (const batch of record?.reflow ? [record.reflow] : []) {
@@ -9107,7 +9108,6 @@ index ea03488..5c3cdac 100644
 +  if (edgeAnchor && extent) {
 +    if (extent.pairedCross !== void 0) edgeAnchor.measuredCross = extent.pairedCross;
 +    edgeAnchor.measuredCrossUnverified = extent.suspended;
-+    edgeAnchor.measuredCrossMatchesExtent = extent.firstCross !== void 0;
 +    edgeAnchor.measuredExtent = measuredExtent;
 +  }
 +  const size = roundSize(measuredExtent);
@@ -10221,7 +10221,7 @@ index ea03488..5c3cdac 100644
      };
    }, [state]);
 diff --git a/react.mjs b/react.mjs
-index c96345b..685c6c2 100644
+index c96345b..c1924bc 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -764,11 +764,36 @@ function checkThresholds(ctx, allowedEdge) {
@@ -12468,7 +12468,7 @@ index c96345b..685c6c2 100644
 +  let extent = edgeAnchor?.reflowExtent;
 +  if (edgeAnchor && !extent) {
 +    extent = edgeAnchor.reflowExtent = {
-+      generation: 0, extent: previousEdgeExtent,
++      generation: 0,
 +      firstCross: previousEdgeCross, pairedCross: previousEdgeCross,
 +      suspended: !!edgeAnchor.measuredCrossUnverified, hintCross: void 0
 +    };
@@ -12480,7 +12480,7 @@ index c96345b..685c6c2 100644
 +  let record = state.remeasuredKeys?.get(itemKey);
 +  if (diff !== 0 && prevSizeKnown !== void 0 && !record) {
 +    const matchesEdge = previousEdgeExtent !== void 0 && Math.round(previousEdgeExtent) === prevSizeKnown;
-+    record = { extent: matchesEdge ? previousEdgeExtent : prevSizeKnown, cross: matchesEdge ? previousEdgeCross : void 0 };
++    record = { extent: matchesEdge ? previousEdgeExtent : prevSizeKnown };
 +    if (edgeAnchor) record.edgeIdentity = edgeAnchor.reflowIdentity;
 +    if (edgeAnchor && matchesEdge && previousExtent?.firstCross !== void 0) {
 +      const bases = [previousExtent.firstCross];
@@ -12501,7 +12501,7 @@ index c96345b..685c6c2 100644
 +  if (record?.reflow && edgeAnchor?.reflowIdentity !== void 0 && record.reflow.edgeIdentity === edgeAnchor.reflowIdentity) batches.push(record.reflow);
 +  // A first real measurement starts a generation even when it equals an estimate.
 +  if (edgeAnchor && (diff !== 0 || prevSizeKnown === void 0)) {
-+    extent = edgeAnchor.reflowExtent = { generation: (previousExtent?.generation ?? 0) + 1, extent: measuredExtent,
++    extent = edgeAnchor.reflowExtent = { generation: (previousExtent?.generation ?? 0) + 1,
 +      firstCross: measuredCross, pairedCross: measuredCross, suspended: measuredCross === void 0, hintCross: void 0 };
 +  }
 +  const wasSuspended = !!extent?.suspended;
@@ -12524,6 +12524,7 @@ index c96345b..685c6c2 100644
 +  }
 +  if (lock?.retainedReflows) lock.retainedReflows = lock.retainedReflows.filter((batch) => batch.candidates.length);
 +  const surviving = batches.some((batch) => batch.candidates.some((candidate) => candidate.targetCross !== void 0));
++  const openSurviving = !!record?.reflow && batches.includes(record.reflow) && record.reflow.candidates.some((candidate) => candidate.targetCross !== void 0);
 +  if (extent && diff === 0 && measuredCross !== void 0 && wasSuspended &&
 +      (firstConfirmation || surviving || extent.firstCross !== void 0 && Math.abs(measuredCross - extent.firstCross) <= CROSS_WIDTH_CHANGE_PX)) {
 +    extent.pairedCross = measuredCross;
@@ -12541,7 +12542,7 @@ index c96345b..685c6c2 100644
 +      extent.hintCross = void 0;
 +    }
 +  }
-+  if (extent && (diff !== 0 || diff === 0 && measuredCross !== void 0 && wasSuspended && !extent.suspended && (firstConfirmation || surviving))) {
++  if (extent && (diff !== 0 || diff === 0 && measuredCross !== void 0 && wasSuspended && !extent.suspended && (firstConfirmation || openSurviving))) {
 +    // Only the open batch can add a target. A folded batch may keep or
 +    // retire existing targets, but later sizes cannot rewrite its history.
 +    for (const batch of record?.reflow ? [record.reflow] : []) {
@@ -12555,7 +12556,6 @@ index c96345b..685c6c2 100644
 +  if (edgeAnchor && extent) {
 +    if (extent.pairedCross !== void 0) edgeAnchor.measuredCross = extent.pairedCross;
 +    edgeAnchor.measuredCrossUnverified = extent.suspended;
-+    edgeAnchor.measuredCrossMatchesExtent = extent.firstCross !== void 0;
 +    edgeAnchor.measuredExtent = measuredExtent;
 +  }
 +  const size = roundSize(measuredExtent);
