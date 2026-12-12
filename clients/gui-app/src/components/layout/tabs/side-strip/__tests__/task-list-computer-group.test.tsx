@@ -50,6 +50,9 @@ import {
 import { useTaskListRows } from "../task-list-tab-rows";
 import { useNewConversationTargets } from "@/components/task-bots/intro-draft-list";
 import { useTaskListEnvironments } from "../use-task-list-environments";
+import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actions-host";
+import { startNewTask } from "@/components/task-bots/new-conversation-actions";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 /**
  * A task kept only on one computer is filed under THAT computer, by what that
@@ -146,6 +149,7 @@ interface FakeHost {
   readonly factories: Set<string>;
   /** The tasks it names but will not say anything about (the cloud denied it). */
   readonly denies: Set<string>;
+  readonly teams: Set<string>;
   readonly request: Mock<
     (method: string, params: unknown) => Promise<GetTaskContextsResponse>
   >;
@@ -195,6 +199,7 @@ function fakeHost(hostId: string): FakeHost {
   const keeps = new Set<string>();
   const factories = new Set<string>();
   const denies = new Set<string>();
+  const teams = new Set<string>();
   const mode = { older: false, failNext: false, hang: false, failing: false };
   const undecided = new Set<string>();
   const request = vi.fn(
@@ -212,9 +217,15 @@ function fakeHost(hostId: string): FakeHost {
       // does not keep must still not move it.
       const tasks: GetTaskContextsResponse["tasks"] = {};
       for (const id of ids.filter((id) => !undecided.has(id))) {
+        const task = listTaskLight(id, undefined);
         tasks[id] = denies.has(id)
           ? { status: "unknown", reason: "denied" }
-          : { status: "found", task: listTaskLight(id, undefined) };
+          : {
+              status: "found",
+              task: teams.has(id)
+                ? { ...task, ownerEnvironmentId: TEAM.environmentId }
+                : task,
+            };
       }
       const taskKindByTaskId = Object.fromEntries(
         ids.map((id) => [
@@ -239,6 +250,7 @@ function fakeHost(hostId: string): FakeHost {
     undecided,
     factories,
     denies,
+    teams,
     request,
     client: {
       getActiveHostId: () => hostId,
@@ -320,6 +332,17 @@ vi.mock("@/hooks/environment/use-environment-list-query", async () => {
 });
 vi.mock("@/hooks/environment/use-reread-environment-list-on-focus", () => ({
   useRereadEnvironmentListOnFocus: () => undefined,
+}));
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useNavigate: () => () => undefined,
+}));
+vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  navigateToTabIntent: () => {
+    useLandingDraftStore.getState().createDraft(null);
+  },
 }));
 
 interface OpenTab {
@@ -651,12 +674,73 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useHostLocalTasksStore.setState(
+    useHostLocalTasksStore.getInitialState(),
+    true,
+  );
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   queryClient.clear();
   localStorage.clear();
   useAuthStore.getState().setSignedOut();
 });
 
 describe("a new task syncing to its environment", () => {
+  it("starts a new task in the confirmed team while the directory is pending", () => {
+    useAuthStore.setState({
+      shareableTeams: [{ teamId: TEAM.ownerId, slug: "acme", avatarUrl: null }],
+    });
+    world.change(() => {
+      world.directoryReady = false;
+    });
+    useHostLocalTasksStore
+      .getState()
+      .beginTaskSync(USER_1, "confirmed-target", HOST_A, {
+        teamId: TEAM.ownerId,
+        environmentId: TEAM.environmentId,
+      });
+    useSideTabStripStore.setState({
+      excludedEnvironmentIds: [
+        TASK_LIST_PERSONAL_ID,
+        localEnvironmentId(HOST_B),
+      ],
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <NewTaskActionHost />
+      </QueryClientProvider>,
+    );
+    act(() => startNewTask({ replace: false }));
+    const { drafts, activeDraftId } = useLandingDraftStore.getState();
+    expect(
+      drafts.find((draft) => draft.id === activeDraftId)?.intro,
+    ).toMatchObject({
+      provisional: true,
+      environment: {
+        id: TEAM.environmentId,
+        bucket: "team",
+        ownerId: TEAM.ownerId,
+      },
+    });
+  });
+
+  it("keeps the team's placement after its creating host answers nonlocal with an unbound tab", async () => {
+    const task = "team-cloud-answer";
+    connect(HOST_A, "Pro").teams.add(task);
+    useHostLocalTasksStore.getState().beginTaskSync(USER_1, task, HOST_A, {
+      teamId: TEAM.ownerId,
+      environmentId: TEAM.environmentId,
+    });
+    renderList([{ epicId: task, hostId: null }]);
+    await waitFor(() =>
+      expect(useHostLocalTasksStore.getState().syncingTasks.has(task)).toBe(
+        false,
+      ),
+    );
+    expect(heldRead(USER_1, HOST_A, task)?.local).toBe(false);
+    expect(askedOf(HOST_B).flat()).not.toContain(task);
+    expect(groupKeys()).toEqual([`task:${TEAM.environmentId}`]);
+  });
+
   it("keeps a personal task in Personal from opening through a local answer and cloud listing", async () => {
     const task = "new-personal";
     connect(HOST_A, "Pro").keeps.add(task);
@@ -724,7 +808,7 @@ describe("a new task syncing to its environment", () => {
   it("returns a stale syncing task to its computer after the create race window", async () => {
     const task = "stale-sync";
     connect(HOST_A, "Pro").keeps.add(task);
-    renderList([{ epicId: task, hostId: HOST_A }]);
+    const rerender = renderList([{ epicId: task, hostId: HOST_A }]);
     await waitFor(() =>
       expect(heldRead(USER_1, HOST_A, task)?.local).toBe(true),
     );
@@ -735,6 +819,7 @@ describe("a new task syncing to its environment", () => {
           teamId: null,
           environmentId: null,
         });
+        rerender([{ epicId: task, hostId: null }]);
       });
       expect(groupKeys()).toEqual(["task:personal"]);
       act(() => {

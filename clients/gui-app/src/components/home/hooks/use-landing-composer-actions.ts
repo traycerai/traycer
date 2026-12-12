@@ -431,6 +431,49 @@ export function useLandingComposerActions(
     },
     [auth, localHostId, queryClient],
   );
+  /**
+   * The create owner already accounts for the draft's choice or the host's
+   * default. A computer-only draft deliberately stays under its computer.
+   */
+  const taskEnvironmentForCreate = useCallback(
+    (
+      userId: string | null,
+      intro: LandingDraftIntro | null,
+      owner: LandingOwnerTeam | null,
+      hostId: string,
+    ): TaskSyncTarget | undefined => {
+      const { status, contextMetadata } = useAuthStore.getState();
+      if (
+        intro?.environment.bucket === "local" ||
+        userId !== contextMetadata?.userId ||
+        !authorizesCloudCapability(status)
+      ) {
+        return undefined;
+      }
+      if (owner === null) return { teamId: null, environmentId: null };
+      const { teamId } = owner;
+      if (
+        intro?.environment.bucket === "team" &&
+        intro.accountId === userId &&
+        !intro.provisional &&
+        intro.environment.ownerId === teamId
+      ) {
+        return { teamId, environmentId: intro.environment.id };
+      }
+      const binding = localOwnerQuery(hostId)?.state.data;
+      // The query is keyed by the dispatch host and account. Only its matching
+      // owner can supply an environment for an unmarked or provisional draft.
+      return {
+        teamId,
+        environmentId:
+          binding?.owner.kind === "team" && binding.owner.id === teamId
+            ? binding.environmentId
+            : null,
+      };
+    },
+    [localOwnerQuery],
+  );
+
   const ownerForCreate = useCallback(
     (
       hostId: string,
@@ -941,6 +984,7 @@ export function useLandingComposerActions(
               userId,
               introAtSend,
               owner,
+              activeHostId,
             );
 
             // A message this device did not save is not sent; the draft stays, and
@@ -1419,7 +1463,13 @@ export function useLandingComposerActions(
         if (!ownerContinuationOwnsLaunch) launchIds.close();
       }
     },
-    [createLandingEpic, navigate, ownerForCreate, submitClient],
+    [
+      createLandingEpic,
+      navigate,
+      ownerForCreate,
+      submitClient,
+      taskEnvironmentForCreate,
+    ],
   );
 
   // On the desktop main's copy of the draft is brought up to date first: the
@@ -2031,7 +2081,7 @@ export function useLandingComposerActions(
         dispatchUserId,
         epicId,
         hostId,
-        taskEnvironmentForCreate(dispatchUserId, intro, args.owner),
+        taskEnvironmentForCreate(dispatchUserId, intro, args.owner, hostId),
       );
       const finishLaunch = openEpicBeforeCreate(navigate, {
         epicId,
@@ -2157,6 +2207,7 @@ export function useLandingComposerActions(
       attachEnvironmentAsync,
       createLandingEpic,
       discardCreatedIfEmpty,
+      taskEnvironmentForCreate,
       navigate,
       resolveAdmittedPlacement,
       takeOperation,
@@ -2500,35 +2551,6 @@ function lastRunSettingsOf(
   return toolbar.profileIdForHistory === undefined
     ? settings
     : { ...settings, profileId: toolbar.profileIdForHistory };
-}
-
-/**
- * The create owner already accounts for the draft's choice or the host's
- * default. A computer-only draft deliberately stays under its computer.
- */
-function taskEnvironmentForCreate(
-  userId: string | null,
-  intro: LandingDraftIntro | null,
-  owner: LandingOwnerTeam | null,
-): TaskSyncTarget | undefined {
-  const { status, contextMetadata } = useAuthStore.getState();
-  if (
-    intro?.environment.bucket === "local" ||
-    userId !== contextMetadata?.userId ||
-    !authorizesCloudCapability(status)
-  ) {
-    return undefined;
-  }
-  return {
-    teamId: owner?.teamId ?? null,
-    environmentId:
-      intro?.environment.bucket === "team" &&
-      intro.accountId === userId &&
-      !intro.provisional &&
-      intro.environment.ownerId === owner?.teamId
-        ? intro.environment.id
-        : null,
-  };
 }
 
 function discardRetiredLandingEpic(input: {

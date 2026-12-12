@@ -219,10 +219,35 @@ export function useOpenTaskFacts(
   const syncingTasks = useHostLocalTasksStore((state) =>
     state.accountId === viewerId ? state.syncingTasks : null,
   );
+  const unboundTaskHosts = useHostLocalTasksStore((state) =>
+    state.accountId === viewerId ? state.unboundTaskHosts : null,
+  );
+  // A tab may still be opening when the create is recorded. Once its
+  // display hint ends, keep the host only for an open, unbound tab.
+  useEffect(() => {
+    if (unboundTaskHosts === null || unboundTaskHosts.size === 0) return;
+    const open = new Set(openEpicIds);
+    const remaining = new Map(unboundTaskHosts);
+    for (const id of unboundTaskHosts.keys()) {
+      if (
+        servingHostById.has(id) ||
+        (!open.has(id) && !syncingTasks?.has(id))
+      ) {
+        remaining.delete(id);
+      }
+    }
+    if (remaining.size < unboundTaskHosts.size) {
+      useHostLocalTasksStore.setState((state) =>
+        state.unboundTaskHosts === unboundTaskHosts
+          ? { unboundTaskHosts: remaining }
+          : state,
+      );
+    }
+  }, [openEpicIds, servingHostById, syncingTasks, unboundTaskHosts]);
   const servingHostOf = useCallback(
     (id: string): string | null =>
-      servingHostById.get(id) ?? syncingTasks?.get(id)?.hostId ?? listHostId,
-    [listHostId, servingHostById, syncingTasks],
+      servingHostById.get(id) ?? unboundTaskHosts?.get(id) ?? listHostId,
+    [listHostId, servingHostById, unboundTaskHosts],
   );
   // Encoded so a new listing that asks the same leaves the probes alone.
   const askKey = JSON.stringify(

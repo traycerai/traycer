@@ -33,7 +33,13 @@ const NO_LOCAL_HOSTS: readonly TaskListLocalHost[] = [];
  * still two groups.
  */
 export function useTaskListEnvironments(): readonly TaskListEnvironmentOption[] {
-  const { environments, answered } = useTaskListEnvironmentsRead();
+  return useTaskListEnvironmentsRead().environments;
+}
+
+function useConfirmedTeamsWhileLoading(
+  environments: readonly TaskListEnvironmentOption[],
+  answered: boolean,
+): readonly TaskListEnvironmentOption[] {
   const viewerId = useAuthStore((state) => state.profile?.userId ?? null);
   const teams = useAuthStore((state) => state.shareableTeams);
   const drafts = useLandingDraftStore((state) =>
@@ -101,11 +107,12 @@ export function useTaskListEnvironmentsRead(): TaskListEnvironmentsRead {
     [appHostId, filedHostIds],
   );
   const localHosts = useHostNames(hostIds);
-  const environments = useMemo(
+  const listed = useMemo(
     () => taskListEnvironments(directory, localHosts),
     [directory, localHosts],
   );
   const answered = query.data !== undefined;
+  const environments = useConfirmedTeamsWhileLoading(listed, answered);
   return useMemo(() => ({ environments, answered }), [environments, answered]);
 }
 

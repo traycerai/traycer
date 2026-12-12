@@ -17,7 +17,7 @@ export const NO_TASK_IDS: TaskIdSet = {};
 export interface TaskSyncTarget {
   /** The team chosen at Send, or Personal. This says nothing about durability. */
   readonly teamId: string | null;
-  /** Only a confirmed team draft knows its directory id before the list loads. */
+  /** The team directory id confirmed by the draft or the host binding. */
   readonly environmentId: string | null;
 }
 
@@ -48,6 +48,8 @@ interface HostLocalTasksState {
   readonly cloudTaskIds: TaskIdSet;
   /** Where a new task should be displayed until its first cloud sync. */
   readonly syncingTasks: ReadonlyMap<string, SyncingTask>;
+  /** A background tab can stay unbound even after its first sync settles. */
+  readonly unboundTaskHosts: ReadonlyMap<string, string>;
   /** A cloud answer can precede the directory. Keep confirmed ids by team. */
   readonly teamEnvironmentIds: ReadonlyMap<string, string>;
   readonly beginTaskSync: (
@@ -96,6 +98,7 @@ function forAccount(
   | "byHost"
   | "cloudTaskIds"
   | "syncingTasks"
+  | "unboundTaskHosts"
   | "teamEnvironmentIds"
 > {
   if (state.accountId === userId) return state;
@@ -104,6 +107,7 @@ function forAccount(
     byHost: NO_HOST_TASK_READS_BY_HOST,
     cloudTaskIds: NO_TASK_IDS,
     syncingTasks: new Map(),
+    unboundTaskHosts: new Map(),
     teamEnvironmentIds: new Map(),
   };
 }
@@ -113,6 +117,7 @@ export const useHostLocalTasksStore = create<HostLocalTasksState>()((set) => ({
   byHost: NO_HOST_TASK_READS_BY_HOST,
   cloudTaskIds: NO_TASK_IDS,
   syncingTasks: new Map(),
+  unboundTaskHosts: new Map(),
   teamEnvironmentIds: new Map(),
   beginTaskSync: (userId, taskId, hostId, target) => {
     set((state) => {
@@ -129,15 +134,19 @@ export const useHostLocalTasksStore = create<HostLocalTasksState>()((set) => ({
           environmentId,
         );
       }
+      const unboundTaskHosts = new Map(account.unboundTaskHosts).set(
+        taskId,
+        hostId,
+      );
       if (Object.hasOwn(account.cloudTaskIds, taskId))
-        return { teamEnvironmentIds };
+        return { teamEnvironmentIds, unboundTaskHosts };
       const syncingTasks = new Map(account.syncingTasks);
       syncingTasks.set(taskId, {
         hostId,
         teamId,
         expiresAt: Date.now() + CREATE_RACE_WINDOW_MS,
       });
-      return { ...account, syncingTasks, teamEnvironmentIds };
+      return { ...account, syncingTasks, teamEnvironmentIds, unboundTaskHosts };
     });
   },
   endTaskSync: (userId, taskId) => {
