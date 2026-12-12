@@ -94,6 +94,11 @@ export interface PreparedBrowserTabOpen extends PendingBrowserTabRequest {
 }
 
 export interface BrowserSessionsState {
+  readonly retryCrashedTab?: (
+    sessionId: string,
+    tabId: string,
+    viewerId: string,
+  ) => Promise<void>;
   readonly supportsNativeBrowserShape?: boolean;
   readonly takeOverTab?: (
     sessionId: string,
@@ -800,6 +805,7 @@ function createBrowserSessionsCoordinator(args: {
 }): BrowserSessionsCoordinator {
   const pendingCloses: PendingRequests<void> = new Map();
   const pendingAttaches: PendingRequests<void> = new Map();
+  const pendingCrashRetries: PendingRequests<void> = new Map();
   const pendingMoves: PendingRequests<void> = new Map();
   const pendingViewports: PendingRequests<void> = new Map();
   const pendingOpens: PendingRequests<BrowserOpenedTab> = new Map();
@@ -1041,6 +1047,20 @@ function createBrowserSessionsCoordinator(args: {
       tabId,
     }));
 
+  const retryCrashedTab = (
+    sessionId: string,
+    tabId: string,
+    viewerId: string,
+  ): Promise<void> =>
+    sendRequest(pendingCrashRetries, ATTACH_TAB_TIMEOUT_MS, (requestId) => ({
+      kind: "retryCrashedTab",
+      hasBinaryPayload: false,
+      requestId,
+      sessionId,
+      tabId,
+      viewerId,
+    }));
+
   const moveTab = (tabId: string): Promise<void> =>
     sendRequest(pendingMoves, ATTACH_TAB_TIMEOUT_MS, (requestId) => ({
       kind: "moveTab",
@@ -1173,6 +1193,7 @@ function createBrowserSessionsCoordinator(args: {
     const closed = new Error("Browser sessions stream closed.");
     rejectPendingRequests(pendingCloses, closed);
     rejectPendingRequests(pendingAttaches, closed);
+    rejectPendingRequests(pendingCrashRetries, closed);
     rejectPendingRequests(pendingMoves, closed);
     rejectPendingRequests(pendingViewports, closed);
     rejectPendingRequests(pendingOpens, closed);
@@ -1313,6 +1334,7 @@ function createBrowserSessionsCoordinator(args: {
       },
       pendingCloses,
       pendingAttaches,
+      pendingCrashRetries,
       pendingMoves,
       pendingViewports,
       pendingOpens,
@@ -1430,6 +1452,7 @@ function createBrowserSessionsCoordinator(args: {
       prepareOpenTabOnWindow,
       closeTab,
       attachTab,
+      retryCrashedTab,
       moveTab,
     },
     upsertConsumer: (consumerId, nextRuntime) => {
@@ -1533,6 +1556,7 @@ function handleBrowserSessionsFrame(args: {
   readonly setItems: (items: readonly BrowserSessionInfo[]) => void;
   readonly pendingCloses: PendingRequests<void>;
   readonly pendingAttaches: PendingRequests<void>;
+  readonly pendingCrashRetries: PendingRequests<void>;
   readonly pendingMoves: PendingRequests<void>;
   readonly pendingViewports: PendingRequests<void>;
   readonly pendingOpens: PendingRequests<BrowserOpenedTab>;
@@ -1563,6 +1587,7 @@ function handleBrowserSessionsFrame(args: {
       handleActionAck(frame, [
         args.pendingCloses,
         args.pendingAttaches,
+        args.pendingCrashRetries,
         args.pendingMoves,
         args.pendingViewports,
       ]);

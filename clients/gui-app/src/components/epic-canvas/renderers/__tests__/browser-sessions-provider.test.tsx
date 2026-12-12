@@ -12,6 +12,7 @@ import { createContext, useContext, useState, type ReactNode } from "react";
 import { Editor } from "@tiptap/core";
 import { EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import {
   PaneSurfaceActivityContext,
@@ -41,7 +42,10 @@ import {
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
-import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
+import type {
+  StreamConnectionStatus,
+  StreamContinuity,
+} from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
 import {
   hostRpcRegistry,
@@ -56,9 +60,13 @@ import {
   tabInfo,
 } from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
+import { BrowserTabTile } from "@/components/browser-tile/browser-tab-tile";
+import { browserTabId } from "@/lib/browser-tab-identity";
+import { clearAllBrowserPeekFrames } from "@/lib/browser-view/sessions/peek-frame-cache";
 
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
+  screencastClient: null as FakeStreamClient | null,
   durableTransport: null as FakeDurableTransport | null,
   durableTransportsByHostId: new Map<string, FakeDurableTransport>(),
   durableTransportQueuesByHostId: new Map<string, FakeDurableTransport[]>(),
@@ -91,9 +99,15 @@ vi.mock("@/hooks/browser/use-browser-catalog-inventory", () => ({
   useBrowserCatalogInventory: () => undefined,
 }));
 
-vi.mock("@/lib/browser-view/tiles/surface-host-opened-tab", () => ({
-  surfaceHostOpenedTab: surfaceHostOpenedTabMock,
-}));
+vi.mock(
+  "@/lib/browser-view/tiles/surface-host-opened-tab",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/lib/browser-view/tiles/surface-host-opened-tab")
+    >()),
+    surfaceHostOpenedTab: surfaceHostOpenedTabMock,
+  }),
+);
 
 vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
   useReactiveLocalHostId: () => hookState.localHostId,
@@ -149,7 +163,39 @@ vi.mock("@/hooks/host/use-host-stream-client-for", () => ({
     hostDirectoryEntryNeedsUpdate(hostEntry, MINIMUM_HOST_VERSION)
       ? null
       : hookState.transportKey,
+  useHostStreamClientFor: () => hookState.screencastClient,
 }));
+
+vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
+  useTabHostId: () => "host-test",
+}));
+
+vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/agent/use-host-reachability")
+  >()),
+  useHostReachability: () => ({
+    status: "reachable",
+    hostLabel: "Test host",
+    unavailability: null,
+    basis: "directory",
+    hostKind: "local",
+  }),
+}));
+
+vi.mock("@/lib/windows/desktop-window-id", () => ({
+  useDesktopWindowId: () => null,
+}));
+
+vi.mock(
+  "@/lib/browser-view/sessions/electron-tab-directory",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/lib/browser-view/sessions/electron-tab-directory")
+    >()),
+    useElectronTabBindingOnHost: () => null,
+  }),
+);
 
 vi.mock("@/hooks/epic/use-epic-session-host-client", () => ({
   useEpicSessionHostClient: () => hookState.hostClient,
@@ -189,12 +235,14 @@ vi.mock("@/lib/host/stream-auth-revalidator", () => ({
   useStreamAuthRevalidator: () => null,
 }));
 
-vi.mock("@/providers/use-runner-host", () => ({
+vi.mock("@/providers/use-runner-host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/providers/use-runner-host")>()),
   useRunnerHost: () => ({ browserView: hookState.browserView }),
 }));
 
 /** What a host serving the live `browser.sessions` line negotiates. */
 const LIVE_BROWSER_STREAM_VERSION: SchemaVersion = { major: 2, minor: 5 };
+const CURRENT_BROWSER_STREAM_VERSION: SchemaVersion = { major: 2, minor: 9 };
 
 /**
  * Fake browser.sessions transport. When `dropUntilLive` is true, every client
@@ -214,9 +262,14 @@ class FakeStreamSession {
       ) => void)
     | null = null;
   private statusHandler:
-    | ((status: StreamConnectionStatus, reason: null) => void)
+    | ((
+        status: StreamConnectionStatus,
+        reason: null,
+        continuity: StreamContinuity | null,
+      ) => void)
     | null = null;
   closed = false;
+  negotiatedSchemaVersion = LIVE_BROWSER_STREAM_VERSION;
 
   constructor(options: { readonly dropUntilLive: boolean }) {
     this.dropUntilLive = options.dropUntilLive;
@@ -248,7 +301,11 @@ class FakeStreamSession {
   }
 
   onStatusChange(
-    handler: (status: StreamConnectionStatus, reason: null) => void,
+    handler: (
+      status: StreamConnectionStatus,
+      reason: null,
+      continuity: StreamContinuity | null,
+    ) => void,
   ): void {
     this.statusHandler = handler;
   }
@@ -259,14 +316,17 @@ class FakeStreamSession {
 
   /** A peer on the live line; the wrapper reads this to pick lift or not. */
   getNegotiatedSchemaVersion(): SchemaVersion | null {
-    return LIVE_BROWSER_STREAM_VERSION;
+    return this.negotiatedSchemaVersion;
   }
 
-  emitStatus(status: StreamConnectionStatus): void {
+  emitStatus(
+    status: StreamConnectionStatus,
+    continuity: StreamContinuity | null,
+  ): void {
     if (this.dropUntilLive) {
       this.transportLive = status === "open";
     }
-    this.statusHandler?.(status, null);
+    this.statusHandler?.(status, null, continuity);
   }
 
   emit(
@@ -353,12 +413,12 @@ class FakeStreamClient {
     for (const session of this.sessions) {
       const subscription = this.subscriptionBySession.get(session);
       if (subscription === undefined) continue;
-      session.emitStatus("reconnecting");
+      session.emitStatus("reconnecting", null);
       this.wireSubscriptions.push({
         endpoint: this.endpoint,
         ...subscription,
       });
-      session.emitStatus("open");
+      session.emitStatus("open", null);
     }
   }
 
@@ -578,6 +638,9 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
 
   afterEach(() => {
     cleanup();
+    hookState.screencastClient = null;
+    clearAllBrowserPeekFrames();
+    vi.useRealTimers();
   });
 
   it("opens exactly one epic-scoped browser.sessions subscription", () => {
@@ -589,6 +652,244 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
         params: openRequest({}),
       },
     ]);
+  });
+
+  it("keeps a mounted BrowserTabTile viewport through coordinator disconnect and restores after fresh viewportState", () => {
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(
+      1_000,
+    );
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+    const screencastClient = new FakeStreamClient({
+      dropUntilLive: false,
+      endpoint: INITIAL_ENDPOINT,
+    });
+    hookState.screencastClient = screencastClient;
+    const hostClient = createTestHostClient("browser-tile-coordinator");
+    const session = sessionInfo({
+      hostId: "host-test",
+      sessionId: "session-1",
+      runtime: { kind: "headless", revision: 1 },
+      tabs: [
+        tabInfo({
+          tabId: "tab-1",
+          url: "https://example.com",
+          status: "ready",
+          agentDriven: true,
+        }),
+      ],
+    });
+    const viewportState = {
+      kind: "viewportState",
+      hasBinaryPayload: false,
+      sessionId: "session-1",
+      tabId: "tab-1",
+      intent: { mode: "fixed", width: 800, height: 600 },
+      applied: { width: 800, height: 600, dpr: 1 },
+      revision: 1,
+      source: "user",
+      fitOwnerId: JSON.stringify([browserTabId(), "browser-tile-instance"]),
+      touch: false,
+    } as const;
+    const tree = (
+      <QueryClientProvider client={new QueryClient()}>
+        <BrowserSessionsHostProvider
+          hostId="host-test"
+          hostClient={hostClient}
+          scope={epicScope("epic-1")}
+        >
+          <BrowserTabTile
+            placement={{
+              kind: "canvas",
+              epicId: "epic-1",
+              viewTabId: "view-1",
+              paneId: "pane-1",
+            }}
+            node={{
+              hostId: "host-test",
+              sessionId: "session-1",
+              tabId: "tab-1",
+              instanceId: "browser-tile-instance",
+              viewportPreset: "responsive",
+            }}
+            visible
+            pageSessionId="page-1"
+            onRequestClose={vi.fn()}
+            persistViewportPreset={null}
+            onOpenLinkInNewTile={null}
+            onRequestNewTab={null}
+            onNativeTileFocused={null}
+            onConvertToPip={null}
+          />
+        </BrowserSessionsHostProvider>
+      </QueryClientProvider>
+    );
+    const rendered = render(tree);
+    const hostTransport = hookState.durableTransport;
+    if (hostTransport === null)
+      throw new Error("expected the coordinator's durable transport");
+    const coordinatorStream = hostTransport.wsStreamClient.sessions.at(0);
+    if (coordinatorStream === undefined)
+      throw new Error("expected the coordinator's browser.sessions stream");
+    coordinatorStream.negotiatedSchemaVersion = CURRENT_BROWSER_STREAM_VERSION;
+    act(() => {
+      coordinatorStream.emitStatus("open", null);
+      coordinatorStream.emit(
+        { kind: "snapshot", hasBinaryPayload: false, sessions: [session] },
+        null,
+      );
+      coordinatorStream.emit(viewportState, null);
+    });
+    const screencastStream = screencastClient.sessions.at(0);
+    if (screencastStream === undefined)
+      throw new Error("expected the tile's screencast stream");
+    act(() => {
+      screencastStream.emitStatus("open", null);
+      screencastStream.emit(
+        {
+          kind: "started",
+          hasBinaryPayload: false,
+          frameWidth: 800,
+          frameHeight: 600,
+          deviceScaleFactor: 1,
+        },
+        null,
+      );
+      screencastStream.emit(
+        {
+          kind: "frame",
+          hasBinaryPayload: true,
+          sequence: 1,
+          metadata: {
+            offsetTop: 0,
+            pageScaleFactor: 1,
+            deviceWidth: 800,
+            deviceHeight: 600,
+            scrollOffsetX: 0,
+            scrollOffsetY: 0,
+            timestamp: 1,
+          },
+        },
+        new Uint8Array([1, 2, 3]),
+      );
+    });
+    const image = screen.getByAltText("Browser screencast");
+    if (!(image instanceof HTMLImageElement))
+      throw new Error("expected the tile's painted image");
+    Object.defineProperties(image, {
+      complete: { configurable: true, value: true },
+      currentSrc: { configurable: true, value: image.getAttribute("src") },
+      naturalWidth: { configurable: true, value: 800 },
+    });
+    fireEvent.load(image);
+    const surface = image.closest("[data-screencast-surface]");
+    const box = surface?.parentElement?.parentElement;
+    if (!(box instanceof HTMLElement))
+      throw new Error("expected the painted viewport box");
+    const width = screen.getByRole("spinbutton", { name: "Viewport width" });
+    const height = screen.getByRole("spinbutton", { name: "Viewport height" });
+    const release = screen.getByRole("button", { name: "Release control" });
+    const scale = screen.getByRole("button", { name: "Preview scale" });
+    const scaleLabel = scale.textContent;
+    expect(width).toHaveProperty("value", "800");
+    expect(height).toHaveProperty("value", "600");
+    expect(box.style.width).toBe("800px");
+    expect(box.style.height).toBe("600px");
+
+    vi.useFakeTimers();
+    act(() => {
+      coordinatorStream.emitStatus("reconnecting", "held");
+      coordinatorStream.emitStatus("reconnecting", null);
+      screencastStream.emitStatus("reconnecting", null);
+    });
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(screen.getByText("Reconnecting")).toBeTruthy();
+    expect(screen.getByAltText("Browser screencast")).toBe(image);
+    expect(screen.getByRole("spinbutton", { name: "Viewport width" })).toBe(
+      width,
+    );
+    expect(screen.getByRole("spinbutton", { name: "Viewport height" })).toBe(
+      height,
+    );
+    const heldSurface = image.closest("[data-screencast-surface]");
+    const heldBox = heldSurface?.parentElement?.parentElement;
+    if (!(heldBox instanceof HTMLElement))
+      throw new Error("expected the held viewport box");
+    expect(heldBox.style.width).toBe("800px");
+    expect(heldBox.style.height).toBe("600px");
+    expect(screen.getByRole("button", { name: "Preview scale" })).toBe(scale);
+    expect(scale.textContent).toBe(scaleLabel);
+    expect(width).toHaveProperty("value", "800");
+    expect(height).toHaveProperty("value", "600");
+    expect(width).toHaveProperty("disabled", true);
+    expect(height).toHaveProperty("disabled", true);
+    expect(release).toHaveProperty("disabled", true);
+
+    act(() => {
+      coordinatorStream.emitStatus("open", null);
+      coordinatorStream.emit(
+        { kind: "snapshot", hasBinaryPayload: false, sessions: [session] },
+        null,
+      );
+      screencastStream.emitStatus("open", null);
+    });
+    expect(screen.getByAltText("Browser screencast")).toBe(image);
+    const recoveringSurface = image.closest("[data-screencast-surface]");
+    const recoveringBox = recoveringSurface?.parentElement?.parentElement;
+    if (!(recoveringBox instanceof HTMLElement))
+      throw new Error("expected the recovering viewport box");
+    expect(recoveringBox.style.width).toBe("800px");
+    expect(recoveringBox.style.height).toBe("600px");
+    expect(scale.textContent).toBe(scaleLabel);
+    expect(width).toHaveProperty("disabled", true);
+    expect(height).toHaveProperty("disabled", true);
+    expect(release).toHaveProperty("disabled", true);
+
+    act(() => coordinatorStream.emit(viewportState, null));
+    expect(screen.getByAltText("Browser screencast")).toBe(image);
+    expect(width).toHaveProperty("disabled", true);
+    expect(height).toHaveProperty("disabled", true);
+    expect(release).toHaveProperty("disabled", true);
+    act(() => {
+      screencastStream.emit(
+        {
+          kind: "started",
+          hasBinaryPayload: false,
+          frameWidth: 800,
+          frameHeight: 600,
+          deviceScaleFactor: 1,
+        },
+        null,
+      );
+      screencastStream.emit(
+        {
+          kind: "frame",
+          hasBinaryPayload: true,
+          sequence: 2,
+          metadata: {
+            offsetTop: 0,
+            pageScaleFactor: 1,
+            deviceWidth: 800,
+            deviceHeight: 600,
+            scrollOffsetX: 0,
+            scrollOffsetY: 0,
+            timestamp: 2,
+          },
+        },
+        new Uint8Array([4, 5, 6]),
+      );
+    });
+    Object.defineProperties(image, {
+      complete: { configurable: true, value: true },
+      currentSrc: { configurable: true, value: image.getAttribute("src") },
+      naturalWidth: { configurable: true, value: 800 },
+    });
+    fireEvent.load(image);
+    expect(width).toHaveProperty("disabled", false);
+    expect(height).toHaveProperty("disabled", false);
+    expect(release).toHaveProperty("disabled", false);
+    rendered.unmount();
   });
 
   it("keeps an unknown local owner on the bridge until team ownership is learned", async () => {
@@ -742,7 +1043,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     });
     const stream = client.sessions[0];
     act(() => {
-      stream.emitStatus("open");
+      stream.emitStatus("open", null);
       stream.emit(
         {
           kind: "snapshot",
@@ -797,7 +1098,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     if (stream === undefined) throw new Error("expected shared stream");
 
     act(() => {
-      stream.emitStatus("open");
+      stream.emitStatus("open", null);
       stream.emit(
         {
           kind: "tabOpened",
@@ -851,7 +1152,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     if (stream === undefined) throw new Error("expected shared stream");
 
     act(() => {
-      stream.emitStatus("open");
+      stream.emitStatus("open", null);
       stream.emit(
         {
           kind: "tabOpened",
@@ -921,7 +1222,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     const hostAStream = hostATransport.wsStreamClient.sessions[0];
     const hostBStream = hostBTransport.wsStreamClient.sessions[0];
     act(() => {
-      hostAStream.emitStatus("open");
+      hostAStream.emitStatus("open", null);
       hostAStream.emit(
         {
           kind: "snapshot",
@@ -930,7 +1231,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
         },
         null,
       );
-      hostBStream.emitStatus("open");
+      hostBStream.emitStatus("open", null);
       hostBStream.emit(
         {
           kind: "snapshot",
@@ -1001,7 +1302,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     const ownerAStream = ownerATransport.wsStreamClient.sessions[0];
     const ownerBStream = ownerBTransport.wsStreamClient.sessions[0];
     act(() => {
-      ownerAStream.emitStatus("open");
+      ownerAStream.emitStatus("open", null);
       ownerAStream.emit(
         {
           kind: "snapshot",
@@ -1010,7 +1311,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
         },
         null,
       );
-      ownerBStream.emitStatus("open");
+      ownerBStream.emitStatus("open", null);
       ownerBStream.emit(
         {
           kind: "snapshot",
@@ -1066,7 +1367,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     const stream = client.sessions[0];
     expect(stream).toBeDefined();
     act(() => {
-      stream.emitStatus("open");
+      stream.emitStatus("open", null);
       stream.emit(
         { kind: "snapshot", hasBinaryPayload: false, sessions: [] },
         null,
@@ -1139,7 +1440,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     const stream = transport.wsStreamClient.sessions[0];
     expect(stream).toBeDefined();
     act(() => {
-      stream.emitStatus("open");
+      stream.emitStatus("open", null);
     });
 
     act(() => {
@@ -1191,8 +1492,11 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
   it("surfaces live snapshot sessions", () => {
     renderProvider();
     const stream = hookState.streamClient?.sessions[0];
+    if (stream === undefined)
+      throw new Error("expected browser sessions stream");
+    stream.negotiatedSchemaVersion = CURRENT_BROWSER_STREAM_VERSION;
     act(() => {
-      stream?.emit(
+      stream.emit(
         {
           kind: "snapshot",
           hasBinaryPayload: false,
@@ -1231,8 +1535,9 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     if (retiredTransport === null || retiredStream === undefined) {
       throw new Error("expected retired browser sessions stream");
     }
+    retiredStream.negotiatedSchemaVersion = CURRENT_BROWSER_STREAM_VERSION;
     act(() => {
-      retiredStream.emitStatus("open");
+      retiredStream.emitStatus("open", null);
       retiredStream.emit(
         {
           kind: "snapshot",
@@ -1293,7 +1598,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
 
     expect(screen.getByTestId("inventory-ready").textContent).toBe("loading");
     act(() => {
-      stream.emitStatus("open");
+      stream.emitStatus("open", null);
     });
     expect(screen.getByTestId("inventory-ready").textContent).toBe("loading");
 
@@ -1306,7 +1611,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     expect(screen.getByTestId("inventory-ready").textContent).toBe("ready");
 
     act(() => {
-      stream.emitStatus("reconnecting");
+      stream.emitStatus("reconnecting", null);
     });
     expect(screen.getByTestId("inventory-ready").textContent).toBe("loading");
   });
@@ -1315,7 +1620,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     renderProvider();
     const stream = hookState.streamClient?.sessions[0];
     act(() => {
-      stream?.emitStatus("open");
+      stream?.emitStatus("open", null);
     });
     act(() => {
       screen.getByRole("button", { name: "close-tab" }).click();
@@ -1355,7 +1660,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     renderProvider();
     const stream = hookState.streamClient?.sessions[0];
     act(() => {
-      stream?.emitStatus("open");
+      stream?.emitStatus("open", null);
     });
     act(() => {
       screen.getByRole("button", { name: "close-tab" }).click();
@@ -1390,14 +1695,14 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     renderProvider();
     const stream = hookState.streamClient?.sessions[0];
     act(() => {
-      stream?.emitStatus("open");
+      stream?.emitStatus("open", null);
     });
     act(() => {
       screen.getByRole("button", { name: "close-tab" }).click();
     });
     expect(screen.getByTestId("close-tab-status").textContent).toBe("pending");
     act(() => {
-      stream?.emitStatus("closed");
+      stream?.emitStatus("closed", null);
     });
     await waitFor(() => {
       expect(screen.getByTestId("close-tab-status").textContent).toBe(
@@ -1410,10 +1715,10 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     renderProvider();
     const stream = hookState.streamClient?.sessions[0];
     act(() => {
-      stream?.emitStatus("open");
+      stream?.emitStatus("open", null);
     });
     act(() => {
-      stream?.emitStatus("reconnecting");
+      stream?.emitStatus("reconnecting", null);
     });
     const before = (stream?.sentFrames ?? []).filter(
       (frame) => frame.kind === "closeTab",
@@ -1435,7 +1740,7 @@ describe("BrowserSessionsProvider (ticket 08 epic subscription)", () => {
     renderProvider();
     const stream = hookState.streamClient?.sessions[0];
     act(() => {
-      stream?.emitStatus("open");
+      stream?.emitStatus("open", null);
     });
     if (stream === undefined) throw new Error("expected stream");
     stream.throwOnNextSend = new Error("send failed");

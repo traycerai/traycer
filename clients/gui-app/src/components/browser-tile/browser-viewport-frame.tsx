@@ -416,11 +416,18 @@ function ViewportGateLayer(props: {
 
 export function BrowserReleaseButton(props: {
   readonly shown: boolean;
+  readonly disabled?: boolean;
   readonly onRelease: () => void;
 }): ReactNode {
   if (!props.shown) return null;
   return (
-    <Button type="button" variant="ghost" size="xs" onClick={props.onRelease}>
+    <Button
+      type="button"
+      variant="ghost"
+      size="xs"
+      disabled={props.disabled}
+      onClick={props.onRelease}
+    >
       Release
     </Button>
   );

@@ -21,6 +21,9 @@ interface BrowserPeekFrame {
  * {@link clearLastBrowserPeekFrame}.
  */
 const lastFrameCache = new Map<string, BrowserPeekFrame>();
+const frameOwners = new Map<string, Set<object>>();
+const generationListeners = new Set<() => void>();
+let frameGeneration = 0;
 
 /**
  * Every tile open/close cycle mints a fresh `instanceId`, so keys are never
@@ -61,13 +64,68 @@ export function clearLastBrowserPeekFrame(key: string): void {
   lastFrameCache.delete(key);
 }
 
+export function clearAllBrowserPeekFrames(): void {
+  frameGeneration += 1;
+  lastFrameCache.clear();
+  frameOwners.clear();
+  for (const listener of generationListeners) listener();
+}
+
+function subscribeFrameGeneration(listener: () => void): () => void {
+  generationListeners.add(listener);
+  return () => {
+    generationListeners.delete(listener);
+  };
+}
+
+function readFrameGeneration(): number {
+  return frameGeneration;
+}
+
+export function useBrowserPeekFrameGeneration(): number {
+  return useSyncExternalStore(
+    subscribeFrameGeneration,
+    readFrameGeneration,
+    readFrameGeneration,
+  );
+}
+
+export function isBrowserPeekFrameGenerationCurrent(
+  generation: number,
+): boolean {
+  return frameGeneration === generation;
+}
+
+/** The tab tile outlives its peek viewer, including dormant/native transitions. */
+export function useBrowserPeekFrameOwner(
+  key: string,
+  generation: number,
+): void {
+  useEffect(() => {
+    const owners = frameOwners.get(key) ?? new Set<object>();
+    const owner = {};
+    owners.add(owner);
+    frameOwners.set(key, owners);
+    return () => {
+      owners.delete(owner);
+      queueMicrotask(() => {
+        if (frameOwners.get(key) !== owners || owners.size !== 0) return;
+        frameOwners.delete(key);
+        lastFrameCache.delete(key);
+      });
+    };
+  }, [key, generation]);
+}
+
 export function useRetainLastBrowserPeekFrame(
   key: string,
   image: BrowserPeekFrame | null,
+  generation: number,
 ): void {
   useEffect(() => {
-    if (image !== null) retainLastFrame(key, image);
-  }, [key, image]);
+    if (image !== null && isBrowserPeekFrameGenerationCurrent(generation))
+      retainLastFrame(key, image);
+  }, [key, image, generation]);
 }
 
 /** Never notifies: this cache is read at mount, not subscribed to. */
