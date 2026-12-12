@@ -116,5 +116,45 @@ for (const phone of PHONES) {
       await dialog.getByRole("button", { name: "Close", exact: true }).click();
       await expect(dialog).toBeHidden();
     });
+
+    test("a long task title is cut at the row's edge with a fade, not a hard clip", async ({
+      page,
+    }) => {
+      await openDrawer(page);
+      const title = page
+        .locator("[data-task-list-row]")
+        .filter({ hasText: "Staging CDP verification" })
+        .locator(".header-tab-title-text");
+      await expect(title).toHaveCount(1);
+      const cut = await title.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+          overflows: element.scrollWidth > element.clientWidth,
+          mask: style.maskImage === "none" ? style.webkitMaskImage : style.maskImage,
+        };
+      });
+      expect(cut.overflows).toBe(true);
+      expect(cut.mask).not.toBe("none");
+      expect(cut.mask).not.toBe("");
+    });
+
+    test.describe("by touch", () => {
+      test.use({ hasTouch: true });
+
+      test("the open task's card opener is a finger wide and a tap on it opens the row's card", async ({
+        page,
+      }) => {
+        await openDrawer(page);
+        const opener = page
+          .locator("[data-task-list-row]")
+          .first()
+          .getByTestId("task-list-row-card-opener");
+        const box = await opener.boundingBox();
+        expect(box).not.toBeNull();
+        if (box !== null) expect(box.width).toBeGreaterThanOrEqual(34);
+        await opener.tap();
+        await expect(page.getByTestId("task-row-hover-card")).toBeVisible();
+      });
+    });
   });
 }
