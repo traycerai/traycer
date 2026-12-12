@@ -285,8 +285,13 @@ test("a worker row of the Agents panel dragged onto the box mentions the worker"
   const testInfo = test.info();
   const page = getPage();
   await page.getByTestId("epic-rail-chats").click();
+  await page.getByTestId("chat-tree-bot-picker").click();
+  await page.getByRole("option", { name: /^Build runner/ }).click();
   await expect(treeRow(page, WORKER_ID)).toBeVisible();
-  const end = await centreOf(composerField(page));
+  const releaseComposer = page
+    .locator(`[data-testid="chat-layer"][data-chat-id="${BOT_ID}"]`)
+    .getByRole("textbox", { name: /^Ask anything/ });
+  const end = await centreOf(releaseComposer);
   await dragTo(page, {
     from: treeRow(page, WORKER_ID),
     to: end,
@@ -296,7 +301,7 @@ test("a worker row of the Agents panel dragged onto the box mentions the worker"
     },
   });
   await expect.poll(() => mentions(page)).toEqual([WORKER_ID]);
-  await expect(composerField(page)).toContainText(WORKER_NAME);
+  await expect(releaseComposer).toContainText(WORKER_NAME);
   await picture(page, testInfo, "worker-row-dropped");
 });
 
