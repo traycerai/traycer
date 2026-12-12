@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import type { NotificationForegroundDisplay } from "@traycer-clients/shared/platform/runner-host";
@@ -12,6 +12,7 @@ import { NOTIFICATION_BATCH_REPLACE_KEY } from "@traycer-clients/shared/notifica
 import { buildNotificationActivationEnvelope } from "@/lib/notifications/notification-activation-envelope";
 import {
   displayForwardedForegroundNotification,
+  displayHostChannelEmission,
   displayNotificationRows,
   resetNotificationFeedDisplayReceiptsForTests,
   type NotificationDisplayTarget,
@@ -261,7 +262,8 @@ describe("toast chat mark", () => {
       ).not.toBeNull();
     });
 
-    it("has no icon for a browser request that carries no sender", async () => {
+    it("has no icon for a browser request that carries no sender, even where an open task holds a same-id chat", async () => {
+      openTask();
       act(() => {
         displayForwardedForegroundNotification(
           forwardedBrowserRequest(null),
@@ -272,7 +274,7 @@ describe("toast chat mark", () => {
       expect(await toastIcon("Relayed bot")).toBeNull();
     });
 
-    it("draws the sender's own look from an occurrence the display path emitted", async () => {
+    it("draws the sender's own look from an occurrence a host emission produced", async () => {
       const shown: NotificationForegroundDisplay[] = [];
       const recording: NotificationDisplayTarget = {
         ...target,
@@ -285,17 +287,33 @@ describe("toast chat mark", () => {
             deliveryKey: request.deliveryKey,
             feedSource: request.feedSource,
             foregroundAppLocal: request.foregroundAppLocal,
+            feedOccurrences: request.feedOccurrences,
           });
           return Promise.resolve<NotificationShowOutcome>("presented");
         },
       };
-      act(() => {
-        displayNotificationRows(
-          [
-            {
-              ...buildRow("n-7", "bot", "Emitted bot done"),
-              chatSender: {
-                ...BOT_SENDER,
+      await displayHostChannelEmission(
+        [
+          {
+            id: "n-emitted",
+            updatedAt: 10,
+            readAt: null,
+            kind: "agent.stopped",
+            sourceRef: "n-emitted",
+            severity: "done",
+            outcome: "completed",
+            epicId: EPIC_ID,
+            chatId: "bot",
+            payload: {
+              kind: "chat",
+              epicId: EPIC_ID,
+              chatId: "bot",
+              agentName: "Docs bot",
+              taskTitle: "Emitted task",
+              outcome: "completed",
+              sender: {
+                chatKind: "bot",
+                hostId: "host-a",
                 bot: {
                   chatId: "docs-bot",
                   title: "Docs bot",
@@ -303,23 +321,26 @@ describe("toast chat mark", () => {
                 },
               },
             },
-          ],
-          recording,
-          null,
-        );
-      });
-      await screen.findByText("Emitted bot done");
-      toast.dismiss();
+          },
+        ],
+        recording,
+        "origin-host-1",
+      );
       expect(shown).toHaveLength(1);
+      expect(shown[0].feedOccurrences).toHaveLength(1);
+      // The emitting window's own toast goes; the relay reaches another
+      // window, whose receipts are its own.
+      toast.dismiss();
+      await waitFor(() =>
+        expect(screen.queryByText(shown[0].title)).toBeNull(),
+      );
+      resetNotificationFeedDisplayReceiptsForTests();
 
       act(() => {
-        displayForwardedForegroundNotification(
-          { ...shown[0], title: "Relayed from emission" },
-          relayTarget,
-        );
+        displayForwardedForegroundNotification(shown[0], relayTarget);
       });
 
-      const icon = await requiredToastIcon("Relayed from emission");
+      const icon = await requiredToastIcon(shown[0].title);
       const custom = icon.querySelector('[data-testid="bot-mascot-docs-bot"]');
       expect(custom).not.toBeNull();
 

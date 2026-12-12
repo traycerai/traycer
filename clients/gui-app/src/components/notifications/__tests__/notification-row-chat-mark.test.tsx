@@ -12,7 +12,10 @@ import {
 } from "@/lib/registries/test-support/epic-session-swap-test-support";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { NOTIFICATION_STATUS_TONES } from "@/components/notifications/notification-indicator-tones";
-import type { MergedNotificationRow } from "@/stores/notifications/merged-notifications";
+import {
+  rowFromHostEntry,
+  type MergedNotificationRow,
+} from "@/stores/notifications/merged-notifications";
 
 interface RowState {
   row: MergedNotificationRow | null;
@@ -471,11 +474,41 @@ describe("<NotificationRow /> chat mark", () => {
       expect(within(entry).queryByTestId("bot-mascot-docs-bot")).not.toBeNull();
     });
 
-    it("keeps the plain glyph when the row carries no sender", () => {
+    it("keeps the plain glyph when the row carries no sender, even where an open task holds a same-id chat", () => {
+      warmEpic(EPIC_ID, CHATS);
       const entry = renderRow(
         buildRow({
           hostKind: "browser.human.needed",
           payload: requestFrom("bot"),
+        }),
+      );
+
+      expect(within(entry).queryByTestId("notification-chat-mark")).toBeNull();
+    });
+
+    it("keeps the plain glyph when the sender's kind is unknown to this build", () => {
+      warmEpic(EPIC_ID, CHATS);
+      const entry = renderRow(
+        rowFromHostEntry({
+          id: "browser-unknown-sender",
+          updatedAt: 10,
+          readAt: null,
+          kind: "browser.human.needed",
+          sourceRef: "session-1",
+          severity: "needs_action",
+          outcome: null,
+          resolvedAt: null,
+          epicId: EPIC_ID,
+          chatId: "bot",
+          payload: {
+            kind: "browser_human_needed",
+            epicId: EPIC_ID,
+            chatId: "bot",
+            sessionId: "session-1",
+            tabId: "tab-1",
+            reason: "sign in",
+            sender: { chatKind: "channel", hostId: "host-a", bot: null },
+          },
         }),
       );
 
