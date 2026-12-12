@@ -308,7 +308,11 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
 }
 
 function setCloudRows(rows: CloudChatSummaryV13[]): void {
-  cloud.result = { data: { chats: rows }, dataUpdatedAt: Date.now() };
+  // Fetched after the computer's manifest is first read, whenever that is.
+  cloud.result = {
+    data: { chats: rows },
+    dataUpdatedAt: Date.now() + 60_000,
+  };
 }
 
 function cloudRow(

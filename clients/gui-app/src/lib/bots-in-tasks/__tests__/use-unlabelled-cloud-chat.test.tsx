@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -71,6 +71,10 @@ function row(chatId: string, extra: Partial<CloudChatSummaryV13>) {
 
 let queryClient: QueryClient;
 let client: HostClient<HostRpcRegistry>;
+/** The moment `Date.now()` reads: the suite sets the fetch and version-change times itself. */
+let clock = 0;
+/** How many times the host was asked for the task's list. */
+let listRequests = 0;
 
 function Providers(props: { readonly children: ReactNode }): ReactNode {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -99,6 +103,9 @@ function unlabelledAnswer(chatId: string) {
 }
 
 beforeEach(() => {
+  clock = 1000;
+  listRequests = 0;
+  vi.spyOn(Date, "now").mockImplementation(() => clock);
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -110,9 +117,12 @@ beforeEach(() => {
     registry: hostRpcRegistry,
     requestId: () => "unlabelled-hook",
     handlers: {
-      "epic.listCloudChats": () => ({
-        chats: [row(LABELLED, { chatKind: "bot" }), row(UNLABELLED, {})],
-      }),
+      "epic.listCloudChats": () => {
+        listRequests += 1;
+        return {
+          chats: [row(LABELLED, { chatKind: "bot" }), row(UNLABELLED, {})],
+        };
+      },
     },
   });
   const spine = new HostClient<HostRpcRegistry>({
@@ -135,14 +145,31 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   queryClient.clear();
+  // The computer is forgotten, so the next test reads it for the first time.
   resetNegotiatedManifests();
+  vi.mocked(Date.now).mockRestore();
 });
+
+/** The hook mounted at the current time, whose list then answers a millisecond later. */
+function mountThenFetchAfter(chatId: string) {
+  const mounted = unlabelledAnswer(chatId);
+  clock += 1;
+  return mounted;
+}
+
+/** A reader of the list that is not the hook, as the side list is. */
+function mountListReader() {
+  return renderHook(
+    () => useCloudChatList({ client, taskId: EPIC_ID, enabled: true }),
+    { wrapper: Providers },
+  );
+}
 
 describe("useUnlabelledCloudChat", () => {
   it("is true for a teammate's chat with no label, and false for a labelled one, from a host that states kinds", async () => {
     recordNegotiatedHostManifest(HOST_ID, STATES_KINDS);
 
-    const unlabelled = unlabelledAnswer(UNLABELLED);
+    const unlabelled = mountThenFetchAfter(UNLABELLED);
     const labelled = unlabelledAnswer(LABELLED);
 
     await waitFor(() => {
@@ -154,7 +181,7 @@ describe("useUnlabelledCloudChat", () => {
   it("is false for a chat the list does not hold", async () => {
     recordNegotiatedHostManifest(HOST_ID, STATES_KINDS);
 
-    const unlabelled = unlabelledAnswer(UNLABELLED);
+    const unlabelled = mountThenFetchAfter(UNLABELLED);
     const missing = unlabelledAnswer("not-in-the-list");
 
     await waitFor(() => {
@@ -165,48 +192,82 @@ describe("useUnlabelledCloudChat", () => {
 
   it("is false from a host whose list states no kinds", async () => {
     recordNegotiatedHostManifest(HOST_ID, NOT_STATING_KINDS);
-    // Something else reads the list at this host, as the sidebar does.
-    renderHook(
-      () => useCloudChatList({ client, taskId: EPIC_ID, enabled: true }),
-      { wrapper: Providers },
-    );
+    const reader = mountListReader();
     await waitFor(() => {
-      expect(queryClient.isFetching()).toBe(0);
+      expect(reader.result.current.data).toBeDefined();
     });
 
     const unlabelled = unlabelledAnswer(UNLABELLED);
 
-    expect(
-      queryClient
-        .getQueryCache()
-        .getAll()
-        .some((query) => query.state.data),
-    ).toBe(true);
     expect(unlabelled.result.current).toBe(false);
+    expect(listRequests).toBe(1);
+  });
+
+  it("is false for rows fetched in the same millisecond the host's kinds were first read", async () => {
+    recordNegotiatedHostManifest(HOST_ID, STATES_KINDS);
+
+    const unlabelled = unlabelledAnswer(UNLABELLED);
+
+    // The list answers at the very time the host was read, and the hook asks again.
+    await waitFor(() => {
+      expect(listRequests).toBe(2);
+    });
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    expect(unlabelled.result.current).toBe(false);
+  });
+
+  it("is true for rows fetched a millisecond after the host's kinds were first read", async () => {
+    recordNegotiatedHostManifest(HOST_ID, STATES_KINDS);
+
+    const unlabelled = mountThenFetchAfter(UNLABELLED);
+
+    await waitFor(() => {
+      expect(unlabelled.result.current).toBe(true);
+    });
+    expect(listRequests).toBe(1);
+  });
+
+  it("is false for rows cached before the hook first mounted, then fetches the list again by itself and is true", async () => {
+    recordNegotiatedHostManifest(HOST_ID, STATES_KINDS);
+    const reader = mountListReader();
+    await waitFor(() => {
+      expect(reader.result.current.data).toBeDefined();
+    });
+    expect(listRequests).toBe(1);
+    clock = 2000;
+
+    const unlabelled = mountThenFetchAfter(UNLABELLED);
+
+    expect(unlabelled.result.current).toBe(false);
+    await waitFor(() => {
+      expect(listRequests).toBe(2);
+    });
+    await waitFor(() => {
+      expect(unlabelled.result.current).toBe(true);
+    });
   });
 
   it("stays false for rows fetched before the host began to state kinds, until the list is fetched again", async () => {
     recordNegotiatedHostManifest(HOST_ID, NOT_STATING_KINDS);
-    const seeder = renderHook(
-      () => useCloudChatList({ client, taskId: EPIC_ID, enabled: true }),
-      { wrapper: Providers },
-    );
+    const reader = mountListReader();
     await waitFor(() => {
-      expect(seeder.result.current.data).toBeDefined();
+      expect(reader.result.current.data).toBeDefined();
     });
     const unlabelled = unlabelledAnswer(UNLABELLED);
+    expect(unlabelled.result.current).toBe(false);
     // The host's list now states kinds: a later negotiation, after the fetch.
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    clock = 2000;
     act(() => {
       recordNegotiatedHostManifest(HOST_ID, STATES_KINDS);
     });
+    clock = 2001;
 
     expect(unlabelled.result.current).toBe(false);
-
-    await act(async () => {
-      await queryClient.invalidateQueries();
+    await waitFor(() => {
+      expect(listRequests).toBe(2);
     });
-
     await waitFor(() => {
       expect(unlabelled.result.current).toBe(true);
     });
