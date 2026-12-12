@@ -1,0 +1,352 @@
+import type { ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
+import {
+  chatProjection,
+  coolAllEpics,
+  warmEpic,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { TooltipsSuppressedProvider } from "@/components/ui/tooltip-wrapper";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { TaskPanelBotsTab } from "../task-panel-bots-tab";
+import type { TaskBotActivity, TaskBotState } from "../task-bots-model";
+import { useOpenTaskBots } from "../use-task-bots";
+
+/**
+ * A bot's row in the Bots panel, drawn from each combination of what it is
+ * doing, Needs you and Failed. Where a press lands is in the
+ * `task-panel-bot-row` browser spec.
+ */
+
+const EPIC_ID = "task-bot-row-states";
+const HOST_ID = mockLocalHostEntry.hostId;
+const OWNER_ID = "row-states-owner";
+const BOT_ID = "row-states-bot";
+const SEEN_AT = 1_000;
+const UPDATED_AT = 2_000;
+
+let queryClient: QueryClient;
+let client: HostClient<HostRpcRegistry>;
+let tabId = "";
+let current: TaskBotState = restState();
+
+function restState(): TaskBotState {
+  return { activity: "idle", needsYou: null, failed: false, activeWorkers: 0 };
+}
+
+function warmTask(): void {
+  warmEpic(EPIC_ID, [
+    chatProjection(BOT_ID, {
+      title: "Needle helper",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "bot",
+      updatedAt: UPDATED_AT,
+    }),
+  ]);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  handleHostIds.set(handle, HOST_ID);
+  handle.store.setState({ snapshotLoaded: true });
+  tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
+}
+
+function Panel(): ReactNode {
+  const bots = useOpenTaskBots(EPIC_ID);
+  return (
+    <TaskPanelBotsTab
+      epicId={EPIC_ID}
+      tabId={tabId}
+      sessionHostId={HOST_ID}
+      bots={bots.map((bot) => ({ ...bot, state: current }))}
+      frontBotId={null}
+    />
+  );
+}
+
+function Providers(props: { readonly children: ReactNode }): ReactNode {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  return (
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <TooltipsSuppressedProvider value>
+          <EpicSessionContext.Provider value={handle}>
+            <EpicSessionHostClientContext.Provider value={client}>
+              <EpicViewTabContext.Provider value={tabId}>
+                {props.children}
+              </EpicViewTabContext.Provider>
+            </EpicSessionHostClientContext.Provider>
+          </EpicSessionContext.Provider>
+        </TooltipsSuppressedProvider>
+      </TooltipProvider>
+    </QueryClientProvider>
+  );
+}
+
+function renderRow(state: Partial<TaskBotState>): HTMLElement {
+  current = { ...restState(), ...state };
+  render(<Panel />, { wrapper: Providers });
+  return screen.getByTestId("task-panel-bot-row");
+}
+
+/** The chats open in the task's bots pane, over every canvas the task has. */
+function botsPaneChatIds(): string[] {
+  return Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
+    (canvas) => {
+      const pane = findPaneByRole(canvas.root, "bots");
+      if (pane === null) return [];
+      return pane.tabInstanceIds.flatMap((instanceId) => {
+        const tile = canvas.tilesByInstanceId[instanceId];
+        return tile === undefined ? [] : [tile.id];
+      });
+    },
+  );
+}
+
+beforeEach(() => {
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  warmTask();
+  const messenger = new MockHostMessenger<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    requestId: () => "task-bot-row-states",
+    handlers: {},
+  });
+  const spine = new HostClient<HostRpcRegistry>({
+    registry: hostRpcRegistry,
+    invalidator: createHostQueryInvalidator(queryClient),
+    findHostById: (hostId) => (hostId === HOST_ID ? mockLocalHostEntry : null),
+    messenger,
+  });
+  spine.setRequestContext(
+    createRequestContextFixture({ origin: "renderer", bearerToken: "token" }),
+  );
+  client = spine.createRequester(mockLocalHostEntry);
+  current = restState();
+});
+
+afterEach(() => {
+  cleanup();
+  disposeAllChatSessions();
+  coolAllEpics();
+  queryClient.clear();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
+  act(() => {
+    useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
+  });
+});
+
+function activityWord(row: HTMLElement): string {
+  return within(row).getByTestId("bot-activity-word").textContent;
+}
+
+describe("a bot's row for each activity, Needs you and Failed", () => {
+  const ACTIVITIES: ReadonlyArray<readonly [TaskBotActivity, string]> = [
+    ["working", "Working"],
+    ["waiting", "Waiting"],
+    ["idle", "Idle"],
+  ];
+  const COMBINATIONS = ACTIVITIES.flatMap(([activity, word]) =>
+    [false, true].flatMap((needsYou) =>
+      [false, true].map(
+        (failed) => [activity, word, needsYou, failed] as const,
+      ),
+    ),
+  );
+
+  it.each(COMBINATIONS)(
+    "%s, needs you %s, failed %s: says its word and the labels that hold, with no count",
+    (activity, word, needsYou, failed) => {
+      const row = renderRow({
+        activity,
+        needsYou: needsYou ? "reply" : null,
+        failed,
+        activeWorkers: activity === "idle" ? 0 : 3,
+      });
+
+      const words = activityWord(row);
+      if (activity === "idle") {
+        expect(words).toMatch(new RegExp(`^${word} · \\S`));
+      } else {
+        expect(words).toBe(word);
+      }
+      const marks = within(row).getByTestId("bot-state-marks");
+      expect(marks.getAttribute("data-bot-activity")).toBe(activity);
+      expect(row.querySelectorAll(".working-dots")).toHaveLength(
+        activity === "working" ? 1 : 0,
+      );
+      expect(within(row).queryAllByTestId("bot-needs-you-label")).toHaveLength(
+        needsYou ? 1 : 0,
+      );
+      expect(within(row).queryAllByTestId("side-tab-failed-chip")).toHaveLength(
+        failed ? 1 : 0,
+      );
+      // No digit anywhere on the line but in a resting bot's time.
+      const line = marks.textContent.replace(words, "");
+      expect(line).not.toMatch(/\d/);
+      if (activity !== "idle") expect(words).not.toMatch(/\d/);
+      expect(row.textContent).not.toMatch(/workers?\b/i);
+    },
+  );
+
+  it("reads its marks left to right: the activity, then Needs you, then Failed", () => {
+    const row = renderRow({
+      activity: "waiting",
+      needsYou: "reply",
+      failed: true,
+    });
+
+    const word = within(row).getByTestId("bot-activity-word");
+    const label = within(row).getByTestId("bot-needs-you-label");
+    const chip = within(row).getByTestId("side-tab-failed-chip");
+    const follows = (first: Element, second: Element): boolean =>
+      (first.compareDocumentPosition(second) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+      0;
+    expect(follows(word, label)).toBe(true);
+    expect(follows(label, chip)).toBe(true);
+  });
+});
+
+describe("a bot's resting words", () => {
+  it("says Idle with its time for a bot the person has not looked at", () => {
+    const row = renderRow({});
+
+    expect(activityWord(row)).toMatch(/^Idle · \S+/);
+  });
+
+  it("says Replied with its time for a bot that moved since the person saw it, only at rest", () => {
+    act(() => {
+      useThreadReadStore.setState({
+        byChatId: {
+          [BOT_ID]: { following: undefined, lastSeenAt: SEEN_AT },
+        },
+      });
+    });
+    const resting = renderRow({});
+    expect(activityWord(resting)).toMatch(/^Replied · \S+/);
+    cleanup();
+
+    const working = renderRow({ activity: "working" });
+    expect(activityWord(working)).toBe("Working");
+    cleanup();
+
+    const waiting = renderRow({ activity: "waiting" });
+    expect(activityWord(waiting)).toBe("Waiting");
+  });
+
+  it("keeps the resting word and its time beside both labels", () => {
+    act(() => {
+      useThreadReadStore.setState({
+        byChatId: {
+          [BOT_ID]: { following: undefined, lastSeenAt: SEEN_AT },
+        },
+      });
+    });
+    const row = renderRow({ needsYou: "approval", failed: true });
+
+    expect(activityWord(row)).toMatch(/^Replied · \S+/);
+    expect(within(row).getByTestId("bot-needs-you-label")).toBeTruthy();
+    expect(within(row).getByTestId("side-tab-failed-chip")).toBeTruthy();
+  });
+
+  it("does not say Replied for a bot the person saw after its last move", () => {
+    act(() => {
+      useThreadReadStore.setState({
+        byChatId: {
+          [BOT_ID]: { following: undefined, lastSeenAt: UPDATED_AT },
+        },
+      });
+    });
+
+    expect(activityWord(renderRow({}))).toMatch(/^Idle /);
+  });
+});
+
+describe("a bot's Needs you label", () => {
+  it.each([
+    ["approval", "approve an action"],
+    ["reply", "a question"],
+    ["secret", "approve a secret"],
+  ] as const)(
+    "names what a %s asks in its hover title and for a screen reader, on the label and on the row's own button",
+    (reason, ask) => {
+      const row = renderRow({ needsYou: reason });
+
+      const label = within(row).getByTestId("bot-needs-you-label");
+      expect(label.getAttribute("title")).toBe(`Needs you: ${ask}`);
+      expect(label.textContent).toBe(`Needs you: ${ask}`);
+      expect(label.querySelector(".sr-only")?.textContent).toBe(`: ${ask}`);
+      expect(
+        within(row)
+          .getByRole("button", { name: "Needle helper" })
+          .getAttribute("title"),
+      ).toBe(`Needs you: ${ask}`);
+    },
+  );
+
+  it("gives the row's button no title while nothing is asked", () => {
+    const row = renderRow({ activity: "working", failed: true });
+
+    expect(
+      within(row)
+        .getByRole("button", { name: "Needle helper" })
+        .hasAttribute("title"),
+    ).toBe(false);
+  });
+});
+
+describe("a bot's row as something to press", () => {
+  it.each([
+    { activity: "working", activeWorkers: 2 },
+    { activity: "waiting", activeWorkers: 1 },
+    { activity: "working", activeWorkers: 0 },
+  ] as const)(
+    "has no worker count, tooltip or button of its own while $activity with $activeWorkers workers",
+    (state) => {
+      const row = renderRow({ ...state, needsYou: "reply", failed: true });
+
+      const marks = within(row).getByTestId("bot-state-marks");
+      expect(marks.querySelector("button, a, [role=button]")).toBeNull();
+      expect(row.textContent).not.toMatch(/worker/i);
+      expect(row.innerHTML).not.toMatch(/show these workers|open bot/i);
+      expect(
+        within(row).queryByRole("button", { name: /workers|open bot/i }),
+      ).toBeNull();
+    },
+  );
+
+  it("opens the bot with one press on its name and opens no list", async () => {
+    const row = renderRow({ activity: "working", activeWorkers: 2 });
+
+    await userEvent
+      .setup()
+      .click(within(row).getByRole("button", { name: "Needle helper" }));
+
+    expect(botsPaneChatIds()).toEqual([BOT_ID]);
+    expect(useTaskPanelStore.getState().pendingViewByEpicId).toEqual({});
+  });
+});

@@ -1,7 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { taskChatRowOf, type TaskThreadSummary } from "../task-bots-model";
-import { newestStartedFirst } from "../task-thread-state";
+import {
+  taskChatRowOf,
+  type TaskBotState,
+  type TaskThreadSummary,
+} from "../task-bots-model";
+import {
+  agentCountWords,
+  botActivityParts,
+  botStateParts,
+  botStateWord,
+  needsYouAsk,
+  newestStartedFirst,
+  panelTimeLabel,
+} from "../task-thread-state";
 
 function thread(
   id: string,
@@ -42,5 +54,120 @@ describe("newestStartedFirst", () => {
       "b",
     ]);
     expect(given.map((entry) => entry.chat.id)).toEqual(["b", "a"]);
+  });
+});
+
+const NOW = Date.UTC(2026, 5, 1, 12, 0);
+const BOT_ROW = taskChatRowOf(
+  chatProjection("bot-1", {
+    title: "A bot",
+    chatKind: "bot",
+    updatedAt: NOW - 60_000,
+  }),
+);
+const NEVER_SEEN = { byChatId: {} };
+const SEEN_BEFORE = {
+  byChatId: {
+    "bot-1": { following: undefined, lastSeenAt: BOT_ROW.updatedAt - 1 },
+  },
+};
+const SEEN_SINCE = {
+  byChatId: {
+    "bot-1": { following: undefined, lastSeenAt: BOT_ROW.updatedAt },
+  },
+};
+
+function state(overrides: Partial<TaskBotState>): TaskBotState {
+  return {
+    activity: "idle",
+    needsYou: null,
+    failed: false,
+    activeWorkers: 0,
+    ...overrides,
+  };
+}
+
+describe("botActivityParts", () => {
+  it.each(["working", "waiting"] as const)(
+    "says %s with no detail, whatever else holds and however recently it moved",
+    (activity) => {
+      const parts = botActivityParts(
+        state({ activity, needsYou: "reply", failed: true, activeWorkers: 3 }),
+        BOT_ROW,
+        SEEN_BEFORE,
+        NOW,
+      );
+      expect(parts).toEqual({
+        word: activity === "working" ? "Working" : "Waiting",
+        detail: null,
+      });
+    },
+  );
+
+  it("says Idle with the time for a bot never looked at, and Replied for one that moved since it was seen", () => {
+    const time = panelTimeLabel(BOT_ROW.updatedAt, NOW);
+    expect(botActivityParts(state({}), BOT_ROW, NEVER_SEEN, NOW)).toEqual({
+      word: "Idle",
+      detail: time,
+    });
+    expect(botActivityParts(state({}), BOT_ROW, SEEN_BEFORE, NOW)).toEqual({
+      word: "Replied",
+      detail: time,
+    });
+    expect(botActivityParts(state({}), BOT_ROW, SEEN_SINCE, NOW).word).toBe(
+      "Idle",
+    );
+  });
+
+  it("keeps the resting word and time with Needs you and Failed set", () => {
+    expect(
+      botActivityParts(
+        state({ needsYou: "approval", failed: true }),
+        BOT_ROW,
+        SEEN_BEFORE,
+        NOW,
+      ).word,
+    ).toBe("Replied");
+  });
+});
+
+describe("botStateWord, the hover card's word", () => {
+  it("is Working, Waiting, Idle or Replied with the time, and never Needs you or Failed", () => {
+    const time = panelTimeLabel(BOT_ROW.updatedAt, NOW);
+    expect(
+      botStateWord(state({ activity: "working", failed: true }), BOT_ROW, NEVER_SEEN, NOW),
+    ).toBe("Working");
+    expect(
+      botStateWord(state({ activity: "waiting", needsYou: "reply" }), BOT_ROW, NEVER_SEEN, NOW),
+    ).toBe("Waiting");
+    expect(
+      botStateWord(state({ needsYou: "reply", failed: true }), BOT_ROW, NEVER_SEEN, NOW),
+    ).toBe("Idle");
+    expect(botStateWord(state({}), BOT_ROW, SEEN_BEFORE, NOW)).toBe(
+      `Replied \u00b7 ${time}`,
+    );
+  });
+});
+
+describe("the words a Tasks-list slot keeps", () => {
+  it("says a working bot's workers, a needs-you ask and a bare Failed", () => {
+    expect(
+      botStateParts({ kind: "working", agents: 2 }, BOT_ROW, NEVER_SEEN, NOW),
+    ).toEqual({ word: "Working", detail: "2 workers" });
+    expect(
+      botStateParts({ kind: "working", agents: 0 }, BOT_ROW, NEVER_SEEN, NOW),
+    ).toEqual({ word: "Working", detail: null });
+    expect(
+      botStateParts(
+        { kind: "needs-you", reason: "approval" },
+        BOT_ROW,
+        NEVER_SEEN,
+        NOW,
+      ),
+    ).toEqual({ word: "Needs you", detail: needsYouAsk("approval") });
+    expect(
+      botStateParts({ kind: "failed" }, BOT_ROW, NEVER_SEEN, NOW),
+    ).toEqual({ word: "Failed", detail: null });
+    expect(agentCountWords(1)).toBe("1 worker");
   });
 });
