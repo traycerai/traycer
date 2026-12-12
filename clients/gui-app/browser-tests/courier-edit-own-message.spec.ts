@@ -62,7 +62,9 @@ async function waitForListAtRest(page: Page): Promise<void> {
  */
 async function scrollToMiddleRow(page: Page): Promise<Locator> {
   await expect(page.locator(SCROLLER)).toBeVisible();
-  await expect(page.locator("[data-message-id]").first()).toBeVisible();
+  await expect(
+    page.locator(`${SCROLLER} [data-message-id]`).first(),
+  ).toBeVisible();
   await page.evaluate((selector) => {
     const node = document.querySelector(selector);
     if (!(node instanceof HTMLElement)) throw new Error("no scroller");
@@ -75,7 +77,7 @@ async function scrollToMiddleRow(page: Page): Promise<Locator> {
     const frame = node.getBoundingClientRect();
     const middle = frame.top + frame.height / 2;
     let best: { id: string; distance: number } | null = null;
-    for (const row of document.querySelectorAll("[data-message-id]")) {
+    for (const row of node.querySelectorAll("[data-message-id]")) {
       const box = row.getBoundingClientRect();
       const distance = Math.abs(box.top + box.height / 2 - middle);
       const rowId = row.getAttribute("data-message-id");
@@ -86,7 +88,7 @@ async function scrollToMiddleRow(page: Page): Promise<Locator> {
     if (best === null) throw new Error("no message in the list");
     return best.id;
   }, SCROLLER);
-  return page.locator(`[data-message-id="${id}"]`);
+  return page.locator(`${SCROLLER} [data-message-id="${id}"]`);
 }
 
 /**

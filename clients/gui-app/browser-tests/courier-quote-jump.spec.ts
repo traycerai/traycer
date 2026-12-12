@@ -77,7 +77,7 @@ function blockOf(page: Page, blockId: string): Locator {
 }
 
 function rowOf(page: Page, messageId: string): Locator {
-  return page.locator(`[data-message-id="${messageId}"]`);
+  return page.locator(`${SCROLLER} [data-message-id="${messageId}"]`);
 }
 
 async function topOf(target: Locator): Promise<number> {

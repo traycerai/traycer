@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { unacceptedLocalSend } from "@/stores/chats/__tests__/unaccepted-local-send";
 import { useLayoutStore } from "@/stores/layout/layout-store";
@@ -133,7 +133,6 @@ describe("the turn rail in a bot's bubble view", () => {
     useLayoutStore.getState().setRegionValues("minimap", { shown: "hidden" });
     mount(scene(null, [userRow(0, "First question", 100)]));
     await settle();
-    await act(async () => undefined);
 
     expect(screen.queryByTestId("chat-turn-minimap")).toBeNull();
   });
