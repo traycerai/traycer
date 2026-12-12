@@ -11,6 +11,8 @@ import {
   useStreamMethodSchemaVersionFor,
   useStreamMethodSupportFor,
 } from "@/lib/host/stream-runtime-context";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 import {
   NotificationFeedModeContext,
   NotificationFeedModeSettlingContext,
@@ -31,16 +33,19 @@ type StreamInputAnswer = "pass" | "fail" | "unanswered";
  * the client-wide support map says, because a live session keeps its version
  * while a sibling's reconnect clears that map. With no version the input is
  * unanswered, unless the host said `unsupported`, which holds whatever version
- * the client predicts for the method. `null` support (no client at all) is a
+ * the client predicts for the method, or the input's own feed session has
+ * ended (`sessionEnded`): no acknowledgement is coming from it, so it is a
+ * known failure. The session's status is read only for an unanswered input. `null` support (no client at all) is a
  * settled `fail`: no handshake is in flight to wait for.
  */
 function answerStreamInput(
+  sessionEnded: boolean,
   support: StreamMethodSupport | null,
   version: SchemaVersion | null,
   meetsFloor: (version: SchemaVersion) => boolean,
 ): StreamInputAnswer {
   if (support === null || support === "unsupported") return "fail";
-  if (version === null) return "unanswered";
+  if (version === null) return sessionEnded ? "fail" : "unanswered";
   return meetsFloor(version) ? "pass" : "fail";
 }
 
@@ -197,14 +202,14 @@ export interface HeldNotificationFeedModeResult {
  * would send B the `home: "local"` selector before B negotiated it. A missing
  * client is a decided `local` and is never held.
  *
- * Every undecided state ends on the next event on the serving or cloud feed
- * client that answers the unanswered input: an acknowledged open (the
- * provider's own feed session, or any other session on that client, which
- * restores the client-wide support and manifest versions), an explicit
- * `unsupported` (which includes a terminal `INCOMPATIBLE` refusal the client
- * records for the method), or the client going away. A retried refusal such as
- * `UNAUTHORIZED` keeps the input pending until an open is acknowledged: that
- * is a retry in progress, not a terminal state.
+ * Every undecided state ends on the next event that answers the unanswered
+ * input: an acknowledged open on that client (the provider's own feed
+ * session, or any other session on it, which restores the client-wide support
+ * and manifest versions), an explicit `unsupported`, that input's own feed
+ * session closing (the stores' `closed` / `unavailable` status, which makes
+ * the input a known failure and the answer `local`), or the client going away.
+ * A retried refusal such as `UNAUTHORIZED` is a close until its reopen
+ * acknowledges.
  *
  * Derived state, adjusted during render rather than in an effect, so the
  * settled mode is visible in the same commit as the negotiation change.
@@ -248,6 +253,10 @@ export function useHeldNotificationFeedMode(
  * negotiated. An older host may advertise the relay but still expose whole
  * origin summaries; selecting both there would double-count replicas. In that
  * case local remains the single safe view until the host upgrades.
+ *
+ * An unanswered stream input whose own feed session has closed is a known
+ * failure too, so the answer is `local`; the status is read only for an
+ * unanswered input.
  *
  * SIX methods are consulted, across BOTH transports, because RPC versions are
  * negotiated per method and the two stream minors do not imply the four unary
@@ -327,6 +336,15 @@ export function useNotificationFeedModeFor(
   const cloudFeedVersion =
     liveCloudFeedVersion ??
     (liveCloudFeedSupport === "unknown" ? cachedCloudFeedVersion : null);
+  // The stores' own connection status, which the provider's feed sessions
+  // already keep: the host store says `closed` when its session closes, the
+  // cloud store `unavailable` (its initial and post-close value).
+  const localFeedSessionEnded = useHostNotificationsStore(
+    (state) => state.connectionStatus === "closed",
+  );
+  const cloudFeedSessionEnded = useCloudNotificationsStore(
+    (state) => state.connectionState === "unavailable",
+  );
   const localFeedSupport = useStreamMethodSupportFor(
     client,
     "host.notifications.feed.subscribe",
@@ -370,11 +388,17 @@ export function useNotificationFeedModeFor(
    */
   const streamAnswers = [
     answerStreamInput(
+      cloudFeedSessionEnded,
       liveCloudFeedSupport,
       cloudFeedVersion,
       servesCloudNotificationPartition,
     ),
-    answerStreamInput(localFeedSupport, localFeedVersion, meetsLocalFeedFloor),
+    answerStreamInput(
+      localFeedSessionEnded,
+      localFeedSupport,
+      localFeedVersion,
+      meetsLocalFeedFloor,
+    ),
   ];
   const hasPartitionedList = meetsHostFloor(
     listVersions,

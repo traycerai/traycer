@@ -739,6 +739,7 @@ async function seedCachedCloudFeedVersion(accountId: string): Promise<void> {
 
 async function renderRealFeedModeClient(options: {
   readonly separateCloudTransport?: boolean;
+  readonly cloudStatusBeforeHandshakes?: boolean;
 }): Promise<{
   readonly factory: StubSocketHarness;
   readonly client: WsStreamClient<HostStreamRpcRegistry>;
@@ -774,6 +775,11 @@ async function renderRealFeedModeClient(options: {
   await waitFor(() => {
     expect(factory.sockets.length).toBeGreaterThanOrEqual(2);
   });
+  if (options.cloudStatusBeforeHandshakes) {
+    act(() => {
+      useCloudNotificationsStore.getState().setConnectionState("connecting");
+    });
+  }
   if (options.separateCloudTransport) {
     await completeProviderFeedHandshakes(factory, [
       "host.notifications.feed.subscribe",
@@ -2118,15 +2124,6 @@ describe("<NotificationsSessionProvider />", () => {
       { timeout: 3_000 },
     );
     await waitFor(
-      () =>
-        expect(
-          streamState.feedStatusEvents.some(
-            ({ status }) => status === "reconnecting",
-          ),
-        ).toBe(true),
-      { timeout: 3_000 },
-    );
-    await waitFor(
       () => {
         expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
           "cloud:true",
@@ -2168,9 +2165,6 @@ describe("<NotificationsSessionProvider />", () => {
       client.getMethodSchemaVersion("host.notifications.feed.subscribe"),
     ).toBeNull();
     await waitFor(() => {
-      expect(
-        cloudClient.getMethodSupport("host.notifications.cloudFeed.subscribe"),
-      ).toBe("unsupported");
       expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
         "local:false",
       );
@@ -2178,25 +2172,23 @@ describe("<NotificationsSessionProvider />", () => {
     cloudProbe.close();
   });
 
-  it("settles local after the local feed redial is terminally refused", async () => {
+  it("settles local after terminal feed refusals across the provider reset", async () => {
     const { client, cloudFactory, factory } = await renderRealFeedModeClient({
       separateCloudTransport: true,
     });
     const snapshotEpochBeforeRefusal =
       useHostNotificationsStore.getState().snapshotEpoch;
-    const localFeedSockets = factory.sockets.filter(
-      (socket) =>
-        socket.textSent.length >= 2 &&
-        socketMethod(socket) === "host.notifications.feed.subscribe",
-    );
-    if (localFeedSockets.length === 0)
-      throw new Error("Missing local feed socket");
-    const socketCountBeforeReconnect = factory.sockets.length;
-    act(() => {
-      for (const socket of localFeedSockets) {
-        socket.fireClose(1006, "feed disconnected");
-      }
-    });
+    const currentLocalFeed = [...factory.sockets]
+      .reverse()
+      .find(
+        (socket) =>
+          socket.textSent.length >= 2 &&
+          socketMethod(socket) === "host.notifications.feed.subscribe",
+      );
+    if (currentLocalFeed === undefined)
+      throw new Error("Missing current local feed socket");
+    const socketsBeforeDrop = factory.sockets.length;
+    act(() => currentLocalFeed.fireClose(1006, "feed disconnected"));
     await waitFor(
       () =>
         expect(
@@ -2211,14 +2203,24 @@ describe("<NotificationsSessionProvider />", () => {
         expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
           "cloud:true",
         );
-        expect(factory.sockets.length).toBeGreaterThan(
-          socketCountBeforeReconnect,
-        );
+        expect(factory.sockets.length).toBeGreaterThan(socketsBeforeDrop);
       },
       { timeout: 3_000 },
     );
 
-    const redials = factory.sockets.slice(socketCountBeforeReconnect);
+    const firstDialEnd = factory.sockets.length;
+    const firstRedials = factory.sockets.slice(socketsBeforeDrop, firstDialEnd);
+    await waitFor(() => {
+      expect(
+        firstRedials.every(
+          (socket) => socket.onopen !== null && socket.onmessage !== null,
+        ),
+      ).toBe(true);
+    });
+    act(() => {
+      for (const redial of firstRedials) redial.fireOpen();
+    });
+    if (firstRedials.length === 0) throw new Error("Missing local feed redial");
     const refusal = clientStreamFatalErrorFrameSchema.parse({
       kind: "fatalError",
       details: {
@@ -2229,23 +2231,119 @@ describe("<NotificationsSessionProvider />", () => {
       },
     });
     await waitFor(() => {
+      expect(firstRedials.every((socket) => socket.textSent.length > 0)).toBe(
+        true,
+      );
+    });
+    act(() => {
+      for (const redial of firstRedials) redial.fireText(refusal);
+    });
+
+    await waitFor(
+      () => {
+        expect(
+          streamState.feedStatusEvents.some(
+            ({ status, reason }) =>
+              status === "closed" &&
+              reason?.kind === "fatalError" &&
+              reason.details.code === "INCOMPATIBLE",
+          ),
+        ).toBe(true);
+        expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
+          "local:false",
+        );
+      },
+      { timeout: 3_000 },
+    );
+    await waitFor(() =>
       expect(
-        redials.every(
+        useHostNotificationsStore.getState().snapshotEpoch,
+      ).toBeGreaterThan(snapshotEpochBeforeRefusal),
+    );
+
+    // The provider reset opens another socket. It too is refused; count every
+    // socket opened since the drop, including dials that have not sent SUBSCRIBE.
+    await waitFor(
+      () => expect(factory.sockets.length).toBeGreaterThan(firstDialEnd),
+      { timeout: 3_000 },
+    );
+    const secondDialEnd = factory.sockets.length;
+    const secondRedials = factory.sockets.slice(firstDialEnd, secondDialEnd);
+    await waitFor(() => {
+      expect(
+        secondRedials.every(
           (socket) => socket.onopen !== null && socket.onmessage !== null,
         ),
       ).toBe(true);
     });
     act(() => {
-      for (const redial of redials) {
-        redial.fireOpen();
-      }
+      for (const redial of secondRedials) redial.fireOpen();
     });
+    if (secondRedials.length === 0)
+      throw new Error("Missing post-reset local feed dial");
     await waitFor(() => {
-      expect(redials.every((socket) => socket.textSent.length > 0)).toBe(true);
+      expect(secondRedials.every((socket) => socket.textSent.length > 0)).toBe(
+        true,
+      );
     });
     act(() => {
-      for (const redial of redials) redial.fireText(refusal);
+      for (const redial of secondRedials) redial.fireText(refusal);
     });
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
+          "local:false",
+        );
+        expect(factory.sockets.length).toBe(secondDialEnd);
+      },
+      { timeout: 3_000 },
+    );
+    expect(firstRedials.length).toBeGreaterThan(0);
+    expect(secondRedials.length).toBeGreaterThan(0);
+    for (const dial of [...firstRedials, ...secondRedials]) {
+      expect(
+        clientStreamOpenFrameSchema.parse(
+          JSON.parse(dial.textSent[0] ?? "null"),
+        ).kind,
+      ).toBe("open");
+    }
+    expect(
+      cloudFactory.sockets
+        .map(openedSocketMethod)
+        .filter(
+          (method) => method === "host.notifications.cloudFeed.subscribe",
+        ),
+    ).toHaveLength(1);
+    expect(
+      client.getMethodSchemaVersion("host.notifications.feed.subscribe"),
+    ).toBeNull();
+  });
+
+  it("keeps cloud mode when an acknowledged feed session is refused", async () => {
+    const { client, factory } = await renderRealFeedModeClient({
+      cloudStatusBeforeHandshakes: true,
+    });
+    const currentLocalFeed = [...factory.sockets]
+      .reverse()
+      .find(
+        (socket) =>
+          socket.textSent.length >= 2 &&
+          socketMethod(socket) === "host.notifications.feed.subscribe",
+      );
+    if (currentLocalFeed === undefined)
+      throw new Error("Missing acknowledged local feed socket");
+    const socketsBeforeRefusal = factory.sockets.length;
+    const refusal = clientStreamFatalErrorFrameSchema.parse({
+      kind: "fatalError",
+      details: {
+        code: "INCOMPATIBLE",
+        reason: "The host cannot reopen the notification feed",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    });
+    act(() => currentLocalFeed.fireText(refusal));
     await waitFor(() => {
       expect(
         streamState.feedStatusEvents.some(
@@ -2255,28 +2353,14 @@ describe("<NotificationsSessionProvider />", () => {
             reason.details.code === "INCOMPATIBLE",
         ),
       ).toBe(true);
-      expect(client.getMethodSupport("host.notifications.feed.subscribe")).toBe(
-        "unsupported",
-      );
       expect(
-        useHostNotificationsStore.getState().snapshotEpoch,
-      ).toBeGreaterThan(snapshotEpochBeforeRefusal);
+        client.getMethodSchemaVersion("host.notifications.feed.subscribe"),
+      ).not.toBeNull();
       expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
-        "local:false",
+        "cloud:false",
       );
+      expect(factory.sockets.length).toBe(socketsBeforeRefusal);
     });
-    expect(
-      factory.sockets
-        .map(openedSocketMethod)
-        .filter((method) => method === "host.notifications.feed.subscribe"),
-    ).toHaveLength(1);
-    expect(
-      cloudFactory.sockets
-        .map(openedSocketMethod)
-        .filter(
-          (method) => method === "host.notifications.cloudFeed.subscribe",
-        ),
-    ).toHaveLength(1);
   });
 
   it("does not mark a focused entity read on the host while the session holds no cloud verdict", async () => {

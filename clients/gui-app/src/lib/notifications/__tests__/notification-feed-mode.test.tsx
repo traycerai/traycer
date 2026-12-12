@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, renderHook } from "@testing-library/react";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { ParamsOf } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -9,6 +9,8 @@ import type { StreamParamsProvider } from "@traycer-clients/shared/host-transpor
 import type { StreamMethodSupport } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { useNotificationFeedModeFor } from "@/lib/notifications/notification-feed-mode";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
 
 const HOST_ID = "host-1";
 
@@ -161,6 +163,11 @@ vi.mock("@/hooks/host/use-host-negotiated-method-version", async () => {
 });
 
 describe("useNotificationFeedMode", () => {
+  beforeEach(() => {
+    useHostNotificationsStore.setState({ connectionStatus: "connecting" });
+    useCloudNotificationsStore.setState({ connectionState: "connecting" });
+  });
+
   afterEach(() => {
     useAuthStore.setState({ subscriptionStatus: null });
     cloudFeedSupport.value = null;
@@ -468,6 +475,31 @@ describe("useNotificationFeedMode", () => {
 
     feedVersions.cloud = { major: 1, minor: 2 };
     unaryVersions.list = null;
+    hook.rerender();
+    expect(hook.result.current).toBe("local");
+  });
+
+  it("turns an unanswered input into a failure once its own feed session has ended, and never reads that status for an answered one", () => {
+    cloudFeedSupport.value = "supported";
+    feedVersions.local = null;
+    const hook = renderHook(() =>
+      useNotificationFeedModeFor(null, null, HOST_ID, null),
+    );
+    expect(hook.result.current).toBe("undecided");
+
+    act(() => {
+      useHostNotificationsStore.setState({ connectionStatus: "closed" });
+    });
+    expect(hook.result.current).toBe("local");
+
+    feedVersions.local = { major: 1, minor: 2 };
+    hook.rerender();
+    expect(hook.result.current).toBe("cloud");
+
+    feedVersions.cloud = null;
+    act(() => {
+      useCloudNotificationsStore.setState({ connectionState: "unavailable" });
+    });
     hook.rerender();
     expect(hook.result.current).toBe("local");
   });
