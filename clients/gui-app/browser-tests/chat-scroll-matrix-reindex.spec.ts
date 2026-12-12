@@ -27,7 +27,7 @@ const TAIL_MARGIN_ROWS = 20;
 const MAX_WHEEL_STEPS = 80;
 
 type AtIntent = Extract<ReaderIntent, { readonly kind: "at" }>;
-type ParkPosition = "cold" | "near the tail";
+type ParkPosition = "cold" | "near the tail" | "hydrated near the tail";
 
 interface FollowWatch {
   readonly followingFrames: number;
@@ -105,10 +105,16 @@ async function parkNearTail(page: Page): Promise<ChatScrollView> {
 }
 
 async function park(page: Page, position: ParkPosition): Promise<AtIntent> {
-  const view =
+  let view =
     position === "cold"
       ? await parkOnPlaceholderRow(page)
       : await parkNearTail(page);
+  if (position === "hydrated near the tail") {
+    // The preceding wheel may have parked on a placeholder. Take the
+    // reading point on the loaded text before probing a no-motion wheel.
+    await wheel(page, [-60], 0);
+    view = await restHydrated(page);
+  }
   const intent = intentOf(view);
   if (intent.kind !== "at") throw new Error("the reader is not parked");
   return intent;
@@ -395,6 +401,43 @@ async function wheelThatMovesNothing(page: Page): Promise<void> {
   expect(await scrollTop(), "the wheel moved the view").toBe(before);
 }
 
+interface ReadingParagraph {
+  readonly messageId: string;
+  readonly text: string;
+  readonly top: number;
+}
+
+/** Find the paragraph crossing the reading line, or that same text after reflow. */
+function readingParagraph(
+  page: Page,
+  saved: ReadingParagraph | null,
+): Promise<ReadingParagraph | null> {
+  return page.evaluate((target) => {
+    const node = document.querySelector<HTMLElement>(
+      '[data-testid="chat-messages-scroll"]',
+    );
+    const messageId =
+      target?.messageId ?? window.__chatScrollProbe.readingRow()?.messageId;
+    if (node === null || messageId === null || messageId === undefined)
+      return null;
+    const top = node.getBoundingClientRect().top;
+    const row = node.querySelector<HTMLElement>(
+      `[data-message-id="${CSS.escape(messageId)}"]`,
+    );
+    for (const paragraph of row?.querySelectorAll<HTMLElement>("p, li") ?? []) {
+      const rect = paragraph.getBoundingClientRect();
+      if (
+        target === null
+          ? rect.top <= top && rect.bottom > top
+          : paragraph.textContent === target.text
+      ) {
+        return { messageId, text: paragraph.textContent, top: rect.top - top };
+      }
+    }
+    return null;
+  }, saved);
+}
+
 async function expectStillAway(
   page: Page,
   intent: AtIntent,
@@ -546,17 +589,35 @@ test.describe("R2: a reader parked while the pane changes under a running turn",
   test("a wheel that moves nothing, then the pane narrows while the index is void: the reading row is held (near the tail)", async ({
     page,
   }) => {
+    let paragraph: ReadingParagraph | null = null;
     await parkedCase(page, {
-      position: "near the tail",
+      position: "hydrated near the tail",
       label:
         "R2 near the tail a wheel that moves nothing, then the pane narrows while the index is void",
       query: "",
       assertsNoFollow: true,
       events: async (p) => {
+        paragraph = await readingParagraph(p, null);
         await wheelThatMovesNothing(p);
         await narrowThroughVoidIndex(p);
       },
-      check: expectAtRest,
+      check: async (p, intent, label) => {
+        await expectStillAway(p, intent, label);
+        // Narrowing wraps preceding paragraphs. The start of the row can
+        // move even while the exact paragraph being read stays put.
+        if (paragraph === null) {
+          await expectAtRest(p, intent, label);
+          return;
+        }
+        expect(paragraph.messageId).toBe(intent.messageId);
+        const after = await readingParagraph(p, paragraph);
+        if (after === null)
+          throw new Error(`${label}: reading paragraph disappeared`);
+        expect(
+          Math.abs(after.top - paragraph.top),
+          `${label}: reading paragraph drift`,
+        ).toBeLessThanOrEqual(2);
+      },
     });
   });
 

@@ -479,7 +479,8 @@ function courierRowView(
     hidesUnloadedRow: (entry, ordinal) => {
       if (
         cut?.kind === "fold" &&
-        (entry === null || entry.createdAt < cut.before)
+        entry !== null &&
+        entry.createdAt < cut.before
       ) {
         return false;
       }
