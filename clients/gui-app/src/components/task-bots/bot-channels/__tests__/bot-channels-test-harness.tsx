@@ -10,11 +10,8 @@ import {
   type BotSettingsFieldWrite,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
-import { BotAvatarPublisherProvider } from "@/hooks/bot-connectors/bot-avatar-publisher-provider";
-import {
-  AMBER_LOOK,
-  BLUE_LOOK,
-} from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
+import { BotPictureRoutesContext } from "@/hooks/bot-connectors/bot-picture-upload";
+import { BLUE_SAVED } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
 
 /** Runs each write in order; answers what landed, as `Field:true,Other:false`. */
 async function saveAll(
@@ -39,7 +36,7 @@ function Harness(props: HarnessOptions): ReactNode {
   const form = useBotChannelsForm({
     bot: props.bot,
     botName: props.botName,
-    look: BLUE_LOOK,
+    saved: BLUE_SAVED,
     canEdit: props.canEdit,
   });
   const read = readOf(form.channels);
@@ -53,22 +50,6 @@ function Harness(props: HarnessOptions): ReactNode {
         aria-label="Pending writes"
         data-fields={form.writes.map((write) => write.field).join(",")}
       />
-      <button
-        type="button"
-        onClick={() => {
-          form.appearanceSaved(BLUE_LOOK);
-        }}
-      >
-        Mascot saved: blue
-      </button>
-      <button
-        type="button"
-        onClick={() => {
-          form.appearanceSaved(AMBER_LOOK);
-        }}
-      >
-        Mascot saved: amber
-      </button>
       <button
         type="button"
         disabled={form.saveBlocked}
@@ -91,9 +72,9 @@ export function HarnessTree(props: {
   return (
     <QueryClientProvider client={props.queryClient}>
       <BotConnectorSettingsClientContext value={props.server.client}>
-        <BotAvatarPublisherProvider publisher={props.options.publisher}>
+        <BotPictureRoutesContext value={props.options.pictureRoutes}>
           <Harness {...props.options} />
-        </BotAvatarPublisherProvider>
+        </BotPictureRoutesContext>
       </BotConnectorSettingsClientContext>
     </QueryClientProvider>
   );

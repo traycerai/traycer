@@ -179,6 +179,10 @@ interface ServerState {
   writeFailure: BotConnectorSettingsFailure | null;
   listHold: Promise<void> | null;
   removeHold: Promise<void> | null;
+  /** Holds bindings.update until it settles, so a late failure can be aimed. */
+  writeHold: Promise<void> | null;
+  /** Holds later options pages, one promise each, in the order they are asked. */
+  optionsHolds: Array<Promise<void>>;
 }
 
 /**
@@ -251,6 +255,8 @@ interface Server {
   readonly state: ServerState;
   readonly requests: BotConnectorSettingsRequest[];
   readonly client: FakeClient;
+  /** Another client instance over the same answers. */
+  readonly anotherClient: () => FakeClient;
 }
 
 function createServer(init: Partial<ServerState>): Server {
@@ -268,6 +274,8 @@ function createServer(init: Partial<ServerState>): Server {
     writeFailure: null,
     listHold: null,
     removeHold: null,
+    writeHold: null,
+    optionsHolds: [],
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
@@ -331,7 +339,9 @@ function createServer(init: Partial<ServerState>): Server {
         return { kind: "unavailable" };
     }
   };
-  const client = new FakeClient(async (request) => {
+  const respond = async (
+    request: BotConnectorSettingsRequest,
+  ): Promise<BotConnectorSettingsResult> => {
     requests.push(request);
     if (request.op === "bindings.list" && state.listHold !== null) {
       await state.listHold;
@@ -339,9 +349,22 @@ function createServer(init: Partial<ServerState>): Server {
     if (request.op === "bindings.remove" && state.removeHold !== null) {
       await state.removeHold;
     }
+    if (request.op === "bindings.update" && state.writeHold !== null) {
+      await state.writeHold;
+    }
+    if (request.op === "options.list" && request.query.cursor !== undefined) {
+      const hold = state.optionsHolds.shift();
+      if (hold !== undefined) await hold;
+    }
     return answer(request);
-  });
-  return { state, requests, client };
+  };
+  const client = new FakeClient(respond);
+  return {
+    state,
+    requests,
+    client,
+    anotherClient: () => new FakeClient(respond),
+  };
 }
 
 function readScope(client: FakeClient) {
@@ -406,7 +429,11 @@ interface MountOptions {
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly onConnectors: () => void;
   readonly canEdit?: boolean;
+  /** When set, this client is the session instead of `server.client`. */
+  readonly client?: FakeClient;
 }
+
+let capturedWrite: (() => Promise<boolean>) | null = null;
 
 const BASE: MountOptions = {
   injected: true,
@@ -430,6 +457,26 @@ function Harness(props: MountOptions) {
       <span data-testid="triggers-save-blocked">
         {controller.saveBlocked ? "blocked" : "open"}
       </span>
+      <button
+        type="button"
+        data-testid="triggers-capture-write"
+        onClick={() => {
+          const write = controller.writes.at(0);
+          capturedWrite = write === undefined ? null : write.write;
+        }}
+      >
+        Capture write
+      </button>
+      <button
+        type="button"
+        data-testid="triggers-run-captured"
+        onClick={() => {
+          if (capturedWrite === null) return;
+          void capturedWrite();
+        }}
+      >
+        Run captured
+      </button>
       <BotTriggersSection
         controller={controller}
         bot={props.bot}
@@ -448,7 +495,7 @@ function triggerTree(
   return (
     <QueryClientProvider client={queryClient}>
       <BotConnectorSettingsClientContext
-        value={options.injected ? server.client : null}
+        value={options.injected ? (options.client ?? server.client) : null}
       >
         <Harness {...options} />
       </BotConnectorSettingsClientContext>
@@ -500,6 +547,7 @@ function signOut(): void {
 
 beforeEach(() => {
   issued = 0;
+  capturedWrite = null;
   signIn("user-1");
 });
 
@@ -1656,5 +1704,270 @@ describe("Triggers scope labels", () => {
     await scopeLoaded();
 
     expect(screen.getByText("repo:2")).toBeTruthy();
+  });
+});
+
+function deferred(): { readonly promise: Promise<void>; resolve: () => void } {
+  let resolve = (): void => undefined;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+describe("Triggers page, save, and conflict races", () => {
+  it("ignores a stale later options page after the first page recovers", async () => {
+    const first = deferred();
+    const second = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      optionsCursor: "next",
+      closedOnCursor: ["linear"],
+      optionsHolds: [first.promise, second.promise],
+    });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, BASE);
+    await screen.findByTestId("bot-trigger-more-linear");
+    await user.click(screen.getByTestId("bot-trigger-more-linear"));
+    await waitFor(() => {
+      expect(only(server, "options.list")).toHaveLength(2);
+    });
+
+    server.state.closedOnCursor = [];
+    await act(async () => {
+      await invalidateOptions(queryClient, server);
+    });
+    await waitFor(() => {
+      expect(
+        controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+      ).toBe(false);
+    });
+    server.state.closedOnCursor = ["linear"];
+    await user.click(screen.getByTestId("bot-trigger-more-linear"));
+    expect(
+      await screen.findByTestId("bot-trigger-more-spinner-linear"),
+    ).toBeTruthy();
+
+    first.resolve();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(
+      controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+    ).toBe(false);
+    expect(screen.queryByTestId("bot-trigger-connectors-linear")).toBeNull();
+    expect(screen.getByTestId("bot-trigger-more-spinner-linear")).toBeTruthy();
+
+    server.state.closedOnCursor = [];
+    second.resolve();
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("bot-trigger-more-spinner-linear"),
+      ).toBeNull();
+    });
+    expect(
+      controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+    ).toBe(false);
+  });
+
+  it("ignores a stale later options page after the client is replaced", async () => {
+    const later = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      optionsCursor: "next",
+      closedOnCursor: ["linear"],
+      optionsHolds: [later.promise],
+    });
+    const user = userEvent.setup();
+    const { rerender } = renderTriggers(server, BASE);
+    await screen.findByTestId("bot-trigger-more-linear");
+    await user.click(screen.getByTestId("bot-trigger-more-linear"));
+    await waitFor(() => {
+      expect(only(server, "options.list")).toHaveLength(2);
+    });
+
+    rerender({ ...BASE, client: server.anotherClient() });
+    await screen.findByTestId("bot-trigger-kind-b1-push");
+    later.resolve();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(
+      controlDisabled(screen.getByTestId("bot-trigger-kind-b1-push")),
+    ).toBe(false);
+    expect(screen.queryByTestId("bot-trigger-connectors-linear")).toBeNull();
+  });
+
+  it("does not send a captured write once the bindings read is unsettled", async () => {
+    const held = deferred();
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const queryClient = mount(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    expect(saveButton().disabled).toBe(false);
+    fireEvent.click(screen.getByTestId("triggers-capture-write"));
+
+    server.state.listHold = held.promise;
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    await waitFor(() => {
+      expect(saveGateText()).toBe("blocked");
+    });
+    fireEvent.click(screen.getByTestId("triggers-run-captured"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(only(server, "bindings.update")).toHaveLength(0);
+    expect(only(server, "bindings.create")).toHaveLength(0);
+    held.resolve();
+    server.state.listHold = null;
+    await waitFor(() => {
+      expect(saveButton().disabled).toBe(false);
+    });
+    expect(branchInput().value).toBe("release");
+    expect(
+      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeNull();
+  });
+
+  it("does not send a later update after bindings leave the settled state", async () => {
+    const removeHeld = deferred();
+    const listHeld = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY, SECOND],
+      removeHold: removeHeld.promise,
+    });
+    const user = userEvent.setup();
+    const queryClient = mount(server, BASE);
+    await screen.findByTestId("bot-trigger-param-b2-push-branch");
+    await user.click(screen.getByTestId("bot-trigger-remove-b1"));
+    fireEvent.change(screen.getByTestId("bot-trigger-param-b2-push-branch"), {
+      target: { value: "topic" },
+    });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.remove")).toHaveLength(1);
+    });
+
+    server.state.listHold = listHeld.promise;
+    act(() => {
+      void queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    await waitFor(() => {
+      expect(only(server, "bindings.list").length).toBeGreaterThan(1);
+    });
+    removeHeld.resolve();
+    server.state.removeHold = null;
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(only(server, "bindings.update")).toHaveLength(0);
+    expect(
+      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeNull();
+    listHeld.resolve();
+    server.state.listHold = null;
+    await waitFor(() => {
+      expect(branchValue("bot-trigger-param-b2-push-branch")).toBe("topic");
+    });
+  });
+
+  it("forgets an edit once a settled conflict reload shows its row gone", async () => {
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    const queryClient = mount(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    server.state.bindings = [];
+    server.state.writeFailure = { kind: "stale" };
+
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+      expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+    });
+    server.state.bindings = [MAIN_ONLY];
+    server.state.writeFailure = null;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+
+    await waitFor(() => {
+      expect(branchInput().value).toBe("main");
+    });
+    expect(saveButton().disabled).toBe(true);
+    expect(only(server, "bindings.update")).toHaveLength(1);
+    expect(only(server, "bindings.create")).toHaveLength(0);
+  });
+
+  it("keeps an edit when the conflict reload settles while disconnected", async () => {
+    const held = deferred();
+    const server = createServer({ bindings: [MAIN_ONLY] });
+    const user = userEvent.setup();
+    const { queryClient, rerender } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    server.state.bindings = [];
+    server.state.writeFailure = { kind: "stale" };
+    server.state.listHold = held.promise;
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(2);
+    });
+
+    rerender({ ...BASE, services: [LINEAR_DISCONNECTED] });
+    held.resolve();
+    server.state.listHold = null;
+    await waitFor(() => {
+      expect(screen.queryByRole("textbox", { name: "branch" })).toBeNull();
+    });
+
+    server.state.bindings = [MAIN_ONLY];
+    server.state.writeFailure = null;
+    rerender(BASE);
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: bindingsKey(server) });
+    });
+    await waitFor(() => {
+      expect(branchInput().value).toBe("release");
+    });
+    expect(saveButton().disabled).toBe(false);
+  });
+
+  it("does not mark the next sign-in when an earlier save fails late", async () => {
+    const held = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      writeHold: held.promise,
+    });
+    const user = userEvent.setup();
+    mount(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "release" } });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+
+    signIn("user-2");
+    act(() => {
+      server.client.notify();
+    });
+    server.state.writeFailure = { kind: "unavailable" };
+    held.resolve();
+    await waitFor(() => {
+      expect(branchInput().value).toBe("main");
+    });
+    expect(
+      screen.queryByText("Couldn't save Triggers. Save again to retry."),
+    ).toBeNull();
+    expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+    expect(saveButton().disabled).toBe(true);
   });
 });

@@ -318,7 +318,9 @@ for (const line of ["legacy", "windowed"] as const) {
 
     for (const [name, headerY] of [
       ["straddle", 100],
-      ["control", 552],
+      // Clear of the message box's strip at the list's foot: a click on a
+      // header under it first scrolls the header out from under the box.
+      ["control", 536],
     ] as const) {
       test(`B4 ${name}: opening then closing the card moves nothing`, async ({
         page,

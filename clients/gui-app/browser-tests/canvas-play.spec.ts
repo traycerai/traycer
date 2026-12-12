@@ -1163,6 +1163,78 @@ test.describe("comments mode and the shared sidebar", () => {
   });
 });
 
+test.describe("comment pins without comment mode", () => {
+  // A pin is the only sign that feedback is there, so the canvas shows them
+  // always; a board being tried out hides its own until comment mode is on,
+  // since they would cover it.
+  test("the canvas shows every board's pins with comment mode off, and Escape keeps them", async ({
+    page,
+  }) => {
+    await open(page);
+
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "false");
+    await expect(commentPin(page, 1)).toBeVisible();
+    await expect(commentPin(page, 2)).toBeVisible();
+
+    await canvasSurface(page).focus();
+    await page.keyboard.press("Escape");
+    await expect(commentPin(page, 1)).toBeVisible();
+    await expect(commentPin(page, 2)).toBeVisible();
+  });
+
+  test("a board playing in place hides its own pins, not the other board's", async ({
+    page,
+  }) => {
+    await open(page);
+
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    await expect(
+      page.getByRole("button", { name: "Stop A (Escape)" }),
+    ).toBeVisible();
+    await expect(commentPin(page, 1)).toHaveCount(0);
+    await expect(commentPin(page, 2)).toBeVisible();
+
+    await page.getByRole("button", { name: "Stop A (Escape)" }).click();
+    await expect(commentPin(page, 1)).toBeVisible();
+  });
+
+  test("board full view hides the pins and counts the board's open threads on Comments, until comment mode is on", async ({
+    page,
+  }) => {
+    await open(page);
+    await page.getByRole("button", { name: "Play A fullscreen" }).click();
+    await expect(fullscreenBoardChoice(page)).toHaveText("A");
+
+    await expect(commentPin(page, 1)).toHaveCount(0);
+    const counted = page.getByRole("button", { name: "Comments, 1 open" });
+    await expect(counted).toBeVisible();
+    await expect(counted).toContainText("1");
+
+    await counted.click();
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "true");
+    await expect(commentPin(page, 1)).toBeVisible();
+    await expect(commentsToggle(page)).not.toContainText("1");
+
+    await commentsToggle(page).click();
+    await expect(commentPin(page, 1)).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Comments, 1 open" }),
+    ).toBeVisible();
+  });
+
+  test("a pin clicked on the canvas opens its thread and leaves comment mode off", async ({
+    page,
+  }) => {
+    await open(page);
+    await expect(commentsSidebar(page)).toBeHidden();
+
+    await commentPin(page, 2).click();
+
+    await expect(commentsSidebar(page)).toBeVisible();
+    await expect(commentsToggle(page)).toHaveAttribute("aria-pressed", "false");
+  });
+});
+
 test.describe("the comment draft composer", () => {
   async function openArtifactDraft(page: Page): Promise<void> {
     // Focus the canvas and arm comments with its shortcut.

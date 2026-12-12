@@ -3,7 +3,7 @@
  * ambiguous name that lists ids, no silent fallback, and team billing on a
  * local placement.
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
   HostTransportFailureError,
   RetryableTransportError,
@@ -13,8 +13,18 @@ import {
   withEarlierRefusal,
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { markReleasedSignInRefusal } from "@traycer-clients/shared/host-transport/released-sign-on";
-import { fetchRegisteredHostsViaHttp } from "../../../../shared/host-client/remote-fetcher";
+import { fetchRegisteredHostsUnpinned } from "../../../../shared/host-client/remote-fetcher";
+import {
+  clearHostKeyPinStore,
+  type HostKeyPinMismatchError,
+  installHostKeyPinStore,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { CLI_ERROR_CODES, CliError } from "../../runner/errors";
+import { acquireCliSignIn } from "../cli-host-tokens";
 import {
   callHostRpcAtResolvedEndpoint,
   PLAIN_DISPATCH,
@@ -50,14 +60,27 @@ vi.mock(
       await importOriginal<
         typeof import("../../../../shared/host-client/remote-fetcher")
       >();
-    return {
-      ...actual,
-      fetchRegisteredHostsViaHttp: vi.fn(),
-    };
+    return { ...actual, fetchRegisteredHostsUnpinned: vi.fn() };
   },
 );
 
-const hostsMock = vi.mocked(fetchRegisteredHostsViaHttp);
+vi.mock("../cli-host-tokens", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../cli-host-tokens")>();
+  return { ...actual, acquireCliSignIn: vi.fn() };
+});
+
+const remoteTransport = vi.hoisted(() => ({ create: vi.fn() }));
+vi.mock(
+  "@traycer-clients/shared/host-transport/remote/index",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@traycer-clients/shared/host-transport/remote/index")
+    >()),
+    createRemoteHostTransport: remoteTransport.create,
+  }),
+);
+
+const hostsMock = vi.mocked(fetchRegisteredHostsUnpinned);
 const endpointMock = vi.mocked(resolveEndpoint);
 const placedRpcMock = vi.mocked(callHostRpcAtResolvedEndpoint);
 const AUTH = {
@@ -102,6 +125,7 @@ function placedTarget() {
 
 afterEach(() => {
   vi.clearAllMocks();
+  clearHostKeyPinStore();
 });
 
 async function rejection(run: () => unknown): Promise<CliError> {
@@ -167,6 +191,113 @@ describe("readTaskHosts", () => {
     });
     expect(await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL))).toEqual(rows);
     expect(hostsMock).toHaveBeenCalledWith("https://authn.test", "tok");
+  });
+
+  it("preserves the K a current answer carries", async () => {
+    const hostS = staticKeyHex("cli-read-hosts");
+    const key = pqKeyWire("cli-read-hosts");
+    hostsMock.mockResolvedValue({
+      kind: "ok",
+      response: {
+        hosts: [
+          hostRow("host-keyed", "keyed", {
+            publicKey: hostS,
+            pqPublicKey: key,
+          }),
+        ],
+      },
+    });
+
+    const hosts = await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL));
+
+    expect(hosts.map((row) => row.pqPublicKey)).toEqual([key]);
+  });
+
+  it("pins the S of a first-sight row it accepts, and refuses a later answer whose S for that host changed", async () => {
+    const pins = new Map<string, string>();
+    const mismatches: HostKeyPinMismatchError[] = [];
+    installHostKeyPinStore({
+      store: {
+        read: async (hostId) => pins.get(hostId) ?? null,
+        pin: async (hostId, key) => {
+          if (!pins.has(hostId)) pins.set(hostId, key);
+          return pins.get(hostId) ?? key;
+        },
+        readPq: async () => null,
+        pinPq: async (_hostId, _publicKey, key) => key,
+        describeLocation: () => "/tmp/host-key-pins.json",
+      },
+      onMismatch: (error) => mismatches.push(error),
+      onPinWriteFailed: () => undefined,
+    });
+    const firstS = staticKeyHex("cli-pinned-s");
+    const changedS = staticKeyHex("cli-changed-s");
+    const key = pqKeyWire("cli-pinned-s");
+
+    hostsMock.mockResolvedValueOnce({
+      kind: "ok",
+      response: {
+        hosts: [
+          hostRow("host-pinned", "pinned", {
+            publicKey: firstS,
+            pqPublicKey: key,
+          }),
+        ],
+      },
+    });
+    const first = await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL));
+    expect(first.map((row) => row.hostId)).toEqual(["host-pinned"]);
+    expect(pins.get("host-pinned")).toBe(firstS);
+
+    hostsMock.mockResolvedValueOnce({
+      kind: "ok",
+      response: {
+        hosts: [
+          hostRow("host-pinned", "pinned", {
+            publicKey: changedS,
+            pqPublicKey: key,
+          }),
+        ],
+      },
+    });
+    const second = await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL));
+
+    expect(second).toEqual([]);
+    expect(mismatches.map((error) => error.hostId)).toEqual(["host-pinned"]);
+    expect(pins.get("host-pinned")).toBe(firstS);
+  });
+
+  it("holds no K and yields no rows for an answer that arrives after the sign-in's bearer changed", async () => {
+    const hostS = staticKeyHex("cli-read-hosts-late");
+    const key = pqKeyWire("cli-read-hosts-late");
+    let bearer = "tok";
+    const cloud = { ...taskCloud(TASK_CLOUD_EMAIL), bearer: () => bearer };
+    hostsMock.mockImplementation(async () => {
+      bearer = "tok-b";
+      return {
+        kind: "ok",
+        response: {
+          hosts: [
+            hostRow("host-late", "late", {
+              publicKey: hostS,
+              pqPublicKey: key,
+            }),
+          ],
+        },
+      };
+    });
+
+    const error = await rejection(() => readTaskHosts(cloud));
+
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_NETWORK);
+  });
+
+  it("maps an unauthorized directory read to a sign-in error", async () => {
+    hostsMock.mockResolvedValue({ kind: "unauthorized" });
+    const error = await rejection(() =>
+      readTaskHosts(taskCloud(TASK_CLOUD_EMAIL)),
+    );
+    expect(error.code).toBe(CLI_ERROR_CODES.AUTH_REJECTED);
   });
 
   it("maps a network directory read to AUTH_NETWORK", async () => {
@@ -334,5 +465,88 @@ describe("openTaskPlacement team billing", () => {
     );
     expect(placement.createdBy).toBe(TASK_CLOUD_EMAIL);
     expect(placement.teamId).toBeNull();
+  });
+});
+
+describe("openTaskPlacement on a remote computer", () => {
+  const S_HEX = "ef".repeat(32);
+
+  function useSignIn(): { readonly dispose: Mock<() => void> } {
+    const dispose = vi.fn<() => void>();
+    vi.mocked(acquireCliSignIn).mockResolvedValue({
+      lease: {},
+      tokens: { remoteSource: {} },
+      dispose,
+    } as never);
+    endpointMock.mockRejectedValue(new Error("No local host"));
+    return { dispose };
+  }
+
+  it("dials with the row's offered K", async () => {
+    useSignIn();
+    const start = vi.fn();
+    remoteTransport.create.mockReturnValue({
+      session: { start, close: vi.fn() },
+      messenger: {},
+      streamClient: {},
+    });
+    const key = pqKeyWire("cli-held");
+
+    const placement = await openTaskPlacement(
+      taskCloud(TASK_CLOUD_EMAIL),
+      hostRow("host-remote", "remote", { publicKey: S_HEX, pqPublicKey: key }),
+    );
+
+    const options = remoteTransport.create.mock.calls.at(0)?.[0];
+    if (options === undefined)
+      throw new Error("expected a remote transport build");
+    expect(options).toMatchObject({
+      hostId: "host-remote",
+      hostPublicKey: S_HEX,
+      hostPqPublicKey: key,
+    });
+    expect(start).toHaveBeenCalledTimes(1);
+    placement.close();
+  });
+
+  it("passes null K to the transport for a keyless row", async () => {
+    useSignIn();
+    const start = vi.fn();
+    remoteTransport.create.mockReturnValue({
+      session: { start, close: vi.fn() },
+      messenger: {},
+      streamClient: {},
+    });
+
+    const placement = await openTaskPlacement(
+      taskCloud(TASK_CLOUD_EMAIL),
+      hostRow("host-keyless", "keyless", { publicKey: S_HEX }),
+    );
+
+    const options = remoteTransport.create.mock.calls.at(0)?.[0];
+    if (options === undefined)
+      throw new Error("expected a remote transport build");
+    expect(options).toMatchObject({
+      hostId: "host-keyless",
+      hostPublicKey: S_HEX,
+      hostPqPublicKey: null,
+    });
+    expect(start).toHaveBeenCalledTimes(1);
+    placement.close();
+  });
+
+  it("is unreachable, and releases its sign-in, when the shared factory builds no transport for the row", async () => {
+    const { dispose } = useSignIn();
+    remoteTransport.create.mockReturnValue(null);
+
+    const error = await rejection(() =>
+      openTaskPlacement(
+        taskCloud(TASK_CLOUD_EMAIL),
+        hostRow("host-keyless", "keyless", { publicKey: S_HEX }),
+      ),
+    );
+
+    expect(error.code).toBe(CLI_ERROR_CODES.HOST_UNREACHABLE);
+    expect(dispose).toHaveBeenCalledTimes(1);
   });
 });

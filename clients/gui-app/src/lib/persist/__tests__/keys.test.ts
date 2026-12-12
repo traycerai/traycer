@@ -8,7 +8,6 @@ import {
   appLocalNotificationCompletionReceiptKey,
   appLocalNotificationCompletionReceiptPrefix,
   appLocalNotificationsKey,
-  botAvatarPendingKey,
   composerHarnessMemoryKey,
   composerRunSettingsKey,
   deliveryRestoreAckKey,
@@ -231,13 +230,6 @@ describe("persist key builders — output-preserving against current source", ()
     );
     expect(worktreeListingCacheKey("host-1")).toBe(
       "traycer-gui-app:worktree-listing-cache:host-1",
-    );
-  });
-
-  it("scopes pending bot pictures by account id", () => {
-    // Source: src/hooks/bot-connectors/bot-avatar-pending.ts
-    expect(botAvatarPendingKey("user-1")).toBe(
-      "traycer-gui-app:bot-avatar-pending:user-1",
     );
   });
 

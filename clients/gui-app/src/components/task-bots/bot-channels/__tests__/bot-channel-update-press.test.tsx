@@ -41,14 +41,14 @@ const CONNECT = {
 
 interface HookProps {
   readonly bot: ConnectorBotKey;
-  readonly onConnected: () => void;
+  readonly connectPicture: (() => Promise<boolean>) | null;
 }
 
 let queryClient: QueryClient;
 
 function mountHook(
   server: Server,
-  onConnected: () => void,
+  connectPicture: (() => Promise<boolean>) | null,
 ): RenderHookResult<
   UseMutationResult<SlackConnectedChannel, Error, BotChannelUpdate>,
   HookProps
@@ -65,8 +65,8 @@ function mountHook(
     HookProps
   >(
     (props: HookProps) =>
-      useBotChannelUpdateMutation(props.bot, props.onConnected),
-    { wrapper, initialProps: { bot: BOT, onConnected } },
+      useBotChannelUpdateMutation(props.bot, props.connectPicture),
+    { wrapper, initialProps: { bot: BOT, connectPicture } },
   );
 }
 
@@ -107,9 +107,9 @@ describe("a Connect pressed on a mounted mutation", () => {
   it("runs wholly for the bot it was pressed for, though the same hook is drawn for another bot before it answers", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createServer({ channelUpdateGate: gate.promise });
-    const connectedA = vi.fn<() => void>();
-    const connectedB = vi.fn<() => void>();
-    const hook = mountHook(server, connectedA);
+    const pictureA = vi.fn<() => Promise<boolean>>(() => Promise.resolve(true));
+    const pictureB = vi.fn<() => Promise<boolean>>(() => Promise.resolve(true));
+    const hook = mountHook(server, pictureA);
     const pressed = clientSignIn(server);
 
     act(() => {
@@ -118,7 +118,7 @@ describe("a Connect pressed on a mounted mutation", () => {
     await waitFor(() => {
       expect(opsOf(server, "channels.update")).toHaveLength(1);
     });
-    hook.rerender({ bot: BOT_B, onConnected: connectedB });
+    hook.rerender({ bot: BOT_B, connectPicture: pictureB });
     gate.resolve();
     await waitFor(() => {
       expect(queryClient.isMutating()).toBe(0);
@@ -134,15 +134,14 @@ describe("a Connect pressed on a mounted mutation", () => {
       { state: "connected", enabled: true, handle: "triage-bot" },
     ]);
     expect(channelsOf(server, pressed, BOT_B)).toBeUndefined();
-    expect(connectedA).toHaveBeenCalledTimes(1);
-    expect(connectedB).not.toHaveBeenCalled();
+    expect(pictureA).toHaveBeenCalledTimes(1);
+    expect(pictureB).not.toHaveBeenCalled();
   });
 
   it("puts its answer under the session it was pressed in when the same person signs in again before it answers", async () => {
     const gate = Promise.withResolvers<void>();
     const server = createServer({ channelUpdateGate: gate.promise });
-    const connected = vi.fn<() => void>();
-    const hook = mountHook(server, connected);
+    const hook = mountHook(server, null);
     const pressed = clientSignIn(server);
 
     act(() => {
@@ -164,6 +163,5 @@ describe("a Connect pressed on a mounted mutation", () => {
       { state: "connected", enabled: true },
     ]);
     expect(channelsOf(server, later, BOT)).toBeUndefined();
-    expect(connected).toHaveBeenCalledTimes(1);
   });
 });

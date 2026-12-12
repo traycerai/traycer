@@ -9,6 +9,7 @@ import {
   type ConnectorBindingSchema,
   type ConnectorProviderId,
 } from "@traycer/protocol/environment/connector-bindings";
+import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 
 const CHANNEL_PROVIDERS: ReadonlySet<string> = new Set([
@@ -37,6 +38,37 @@ export type BotTriggerServiceAdvertisement = {
   readonly connected: boolean;
   readonly descriptor: ConnectorBindingSchema;
 };
+
+/**
+ * Cards for one descriptor answer. A listed provider with no installs is
+ * still offered, disconnected, so a stored row can draw without an install
+ * entry. A provider the answer omits is not offered.
+ */
+export function advertisementsFromDescriptors(
+  providers: ConnectorTriggerDescriptors["providers"],
+): readonly BotTriggerServiceAdvertisement[] {
+  const cards: BotTriggerServiceAdvertisement[] = [];
+  for (const entry of providers) {
+    if (entry.installs.length === 0) {
+      cards.push({
+        provider: entry.provider,
+        installKey: null,
+        connected: false,
+        descriptor: entry.bindingSchema,
+      });
+      continue;
+    }
+    for (const install of entry.installs) {
+      cards.push({
+        provider: entry.provider,
+        installKey: install.installKey,
+        connected: true,
+        descriptor: entry.bindingSchema,
+      });
+    }
+  }
+  return cards;
+}
 
 export type TriggerDraft = ConnectorBindingRead["triggers"][number];
 

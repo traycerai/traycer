@@ -593,6 +593,71 @@ describe("chat.subscribe external user message compatibility", () => {
     expect(legacy.kind).toBe("user");
   });
 
+  it("keeps adjacent unavailable attachments separately readable for 1.54", () => {
+    const current = {
+      ...externalPayload("Priya", false, true),
+      content: {
+        type: "doc",
+        content: [
+          ...BODY,
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "externalUnavailableAttachment",
+                attrs: {
+                  ...UNAVAILABLE_ATTACHMENT,
+                  id: "missing-attachment-a",
+                  fileName: "a.csv",
+                },
+              },
+              {
+                type: "externalUnavailableAttachment",
+                attrs: {
+                  ...UNAVAILABLE_ATTACHMENT,
+                  id: "missing-attachment-b",
+                  fileName: "b.csv",
+                },
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const projected = projectChatServerFrameForVersion(
+      messageAcceptedFrame(current),
+      PRE_EXTERNAL_REPLY,
+    );
+    const legacy = asRecord(
+      messageOfFrame(projected),
+      "legacy external message",
+    );
+    const paragraphs = asArray(
+      asRecord(legacy.content, "legacy content").content,
+      "legacy paragraphs",
+    );
+    // However the projection separates them (a space, a break or its own
+    // paragraph), the reader sees two names, never one run-on word.
+    const visibleText = paragraphs
+      .map((paragraph) =>
+        asArray(
+          asRecord(paragraph, "legacy paragraph").content,
+          "legacy inline nodes",
+        )
+          .map((node) => {
+            const inline = asRecord(node, "legacy inline node");
+            return inline.type === "hardBreak" ? "\n" : inline.text;
+          })
+          .join(""),
+      )
+      .join("\n");
+
+    expect(visibleText).toMatch(/a\.csv unavailable\W+b\.csv unavailable/);
+    expect(JSON.stringify(legacy.content)).not.toContain(
+      "externalUnavailableAttachment",
+    );
+  });
+
   it("makes the released 1.52 schema reject the new payload before projection", () => {
     expect(
       chatSubscribeV152.serverFrameSchema.safeParse(

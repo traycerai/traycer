@@ -1,12 +1,19 @@
 import {
   useCallback,
+  useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  type QueryClient,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import type { ConnectorTriggerDescriptors } from "@traycer/protocol/environment/connector-trigger-descriptors";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
 import type {
   ConnectorBindingRead,
@@ -26,12 +33,17 @@ import {
   useBotConnectorViewer,
   type BotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import {
+  BotTriggerDescriptorsRouteContext,
+  useBotTriggerDescriptorsQuery,
+} from "@/hooks/bot-connectors/use-bot-trigger-descriptors-query";
 import { useBotConnectorBindings } from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import {
   botConnectorQueryKeys,
   type BotConnectorReadScope,
 } from "@/lib/query-keys";
 import {
+  advertisementsFromDescriptors,
   applyBindingTouch,
   bindingDirty,
   bindingWrite,
@@ -118,6 +130,12 @@ type Held = {
   readonly stamp: string;
   readonly client: BotConnectorSettingsClient;
   readonly touches: Readonly<Record<string, BindingTouch>>;
+  /** Provider of each touch, so a confirmed absence can tell a disconnect apart. */
+  readonly providers: Readonly<Record<string, string>>;
+  /** Existing rows a settled conflict reload proved gone while still connected. */
+  readonly pruned: Readonly<Record<string, true>>;
+  /** The next settled read is the reload after a stale or refused write. */
+  readonly staleConfirm: boolean;
   readonly newDrafts: Readonly<Record<string, NewTriggerDraft>>;
 };
 
@@ -143,6 +161,12 @@ function isOutage(error: unknown): boolean {
   );
 }
 
+const UNKEYED_BOT: ConnectorBotKey = {
+  taskId: "unkeyed",
+  botOwnerKey: "unkeyed",
+  botChatId: "unkeyed",
+};
+
 /**
  * Triggers for one bot. Touches are the only local state: a new read lays
  * them on the fresh rows, and a read that is pending or has failed leaves
@@ -161,13 +185,21 @@ export function useBotTriggers(input: {
   const viewer = useBotConnectorViewer();
   const allowed = mayEdit(input.canEdit ?? true, viewer);
   const queryClient = useQueryClient();
-  useConnectionRefresh(services, bot, viewer, queryClient);
+  const descriptorsServed = useContext(BotTriggerDescriptorsRouteContext);
+  const descriptors = useBotTriggerDescriptorsQuery(
+    bot ?? UNKEYED_BOT,
+    bot !== null && isBotKey(bot),
+  );
+  const offered = offeredTriggerServices(services, descriptors);
+  useConnectionRefresh(offered.services, bot, viewer, queryClient);
   const bindingsQuery = useBotConnectorBindings(bot);
   const read = triggerRead({
     bot,
     viewerReady: viewer.ready,
-    services,
+    services: offered.services,
     environmentKind,
+    descriptorOutage: offered.outage,
+    descriptorFetching: offered.fetching,
     isPending: bindingsQuery.isPending,
     isSuccess: bindingsQuery.isSuccess,
     isError: bindingsQuery.isError,
@@ -190,13 +222,31 @@ export function useBotTriggers(input: {
   const [saveFailed, setSaveFailed] = useState(false);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
+  const saveOwnerRef = useRef({ stamp, client: viewer.client });
+  const saveGenerationRef = useRef(0);
+  const seenSaveOwnerRef = useRef({ stamp, client: viewer.client });
+  const [saveEpoch, setSaveEpoch] = useState({ stamp, client: viewer.client });
+  // A late save from the previous viewer must not mark this one.
+  if (saveEpoch.stamp !== stamp || saveEpoch.client !== viewer.client) {
+    setSaveEpoch({ stamp, client: viewer.client });
+    if (saving) setSaving(false);
+    if (saveFailed) setSaveFailed(false);
+  }
+  useLayoutEffect(() => {
+    saveOwnerRef.current = { stamp, client: viewer.client };
+    const seen = seenSaveOwnerRef.current;
+    if (seen.stamp === stamp && seen.client === viewer.client) return;
+    seenSaveOwnerRef.current = { stamp, client: viewer.client };
+    savingRef.current = false;
+    saveGenerationRef.current += 1;
+  });
   const draft = reconcileHeld(held, read, {
     stamp,
     client: viewer.client,
     settled,
   });
   if (draft !== held) setHeld(draft);
-  const shown = shownDrafts(read.owned, draft.touches);
+  const shown = shownDrafts(read.owned, draft.touches, draft.pruned);
   const canSave =
     allowed &&
     read.phase === "ready" &&
@@ -219,6 +269,8 @@ export function useBotTriggers(input: {
   const save = (): Promise<BotTriggerSaveResult> =>
     runSave({
       savingRef,
+      saveOwnerRef,
+      saveGenerationRef,
       setSaving,
       setSaveFailed,
       setHeld,
@@ -230,6 +282,7 @@ export function useBotTriggers(input: {
       bot,
       owned: read.owned,
       touches: draft.touches,
+      pruned: draft.pruned,
       newDrafts: draft.newDrafts,
       planned,
       phase: read.phase,
@@ -252,6 +305,7 @@ export function useBotTriggers(input: {
     loadFetching: read.loadFetching,
     retryLoad: () => {
       void bindingsQuery.refetch();
+      if (descriptorsServed) void descriptors.refetch();
     },
     writes: canSave
       ? [
@@ -358,8 +412,15 @@ function useConnectionRefresh(
   }, [connection, bot, ready, client, userId, identity, session, queryClient]);
 }
 
+type SaveOwner = {
+  readonly stamp: string;
+  readonly client: BotConnectorSettingsClient;
+};
+
 type SaveRun = {
   readonly savingRef: { current: boolean };
+  readonly saveOwnerRef: { current: SaveOwner };
+  readonly saveGenerationRef: { current: number };
   readonly setSaving: Dispatch<SetStateAction<boolean>>;
   readonly setSaveFailed: Dispatch<SetStateAction<boolean>>;
   readonly setHeld: Dispatch<SetStateAction<Held>>;
@@ -371,6 +432,7 @@ type SaveRun = {
   readonly bot: ConnectorBotKey | null;
   readonly owned: readonly ConnectorBindingRead[];
   readonly touches: Readonly<Record<string, BindingTouch>>;
+  readonly pruned: Readonly<Record<string, true>>;
   readonly newDrafts: Readonly<Record<string, NewTriggerDraft>>;
   readonly planned: readonly BotTriggerServiceAdvertisement[];
   readonly phase: BotTriggersController["phase"];
@@ -409,7 +471,15 @@ function heldStamp(
 }
 
 function emptyHeld(stamp: string, client: BotConnectorSettingsClient): Held {
-  return { stamp, client, touches: {}, newDrafts: {} };
+  return {
+    stamp,
+    client,
+    touches: {},
+    providers: {},
+    pruned: {},
+    staleConfirm: false,
+    newDrafts: {},
+  };
 }
 
 function ownsHeld(
@@ -443,13 +513,9 @@ function reconcileHeld(
     read.phase,
     owner.settled,
   );
-  if (owned === held && newDrafts === held.newDrafts) return held;
-  return {
-    stamp: owner.stamp,
-    client: owner.client,
-    touches: owned.touches,
-    newDrafts,
-  };
+  const confirmed = confirmAbsentTouches(owned, read, owner.settled);
+  if (confirmed === held && newDrafts === held.newDrafts) return held;
+  return { ...confirmed, newDrafts };
 }
 
 function idleRead(): TriggerRead {
@@ -462,11 +528,34 @@ function idleRead(): TriggerRead {
   };
 }
 
+function offeredTriggerServices(
+  injected: readonly BotTriggerServiceAdvertisement[],
+  descriptors: UseQueryResult<ConnectorTriggerDescriptors>,
+): {
+  readonly services: readonly BotTriggerServiceAdvertisement[];
+  readonly outage: boolean;
+  readonly fetching: boolean;
+} {
+  if (descriptors.isSuccess) {
+    return {
+      services: advertisementsFromDescriptors(descriptors.data.providers),
+      outage: false,
+      fetching: false,
+    };
+  }
+  if (descriptors.isError && isOutage(descriptors.error)) {
+    return { services: [], outage: true, fetching: descriptors.isFetching };
+  }
+  return { services: injected, outage: false, fetching: false };
+}
+
 function triggerRead(input: {
   readonly bot: ConnectorBotKey | null;
   readonly viewerReady: boolean;
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly environmentKind: "personal" | "team" | null;
+  readonly descriptorOutage: boolean;
+  readonly descriptorFetching: boolean;
   readonly isPending: boolean;
   readonly isSuccess: boolean;
   readonly isError: boolean;
@@ -477,6 +566,16 @@ function triggerRead(input: {
   if (!input.viewerReady || input.bot === null || !isBotKey(input.bot)) {
     return idleRead();
   }
+  if (input.descriptorOutage) {
+    return {
+      ...idleRead(),
+      loadFailed: true,
+      loadFetching: input.descriptorFetching,
+    };
+  }
+  // Triggers reports a bindings outage only when a card is advertised.
+  const visible = visibleTriggerServices(input.services, input.environmentKind);
+  if (visible.length === 0) return idleRead();
   if (input.isPending) return { ...idleRead(), phase: "loading" };
   if (!input.isSuccess || input.data === undefined) {
     const loadFailed = input.isError && isOutage(input.error);
@@ -486,7 +585,6 @@ function triggerRead(input: {
       loadFetching: loadFailed && input.isFetching,
     };
   }
-  const visible = visibleTriggerServices(input.services, input.environmentKind);
   return {
     phase: "ready",
     loadFailed: false,
@@ -544,12 +642,80 @@ function fillNewDrafts(
   return next;
 }
 
+function withoutId<T>(
+  record: Readonly<Record<string, T>>,
+  id: string,
+): Readonly<Record<string, T>> {
+  if (!Object.hasOwn(record, id)) return record;
+  const next: Record<string, T> = { ...record };
+  delete next[id];
+  return next;
+}
+
+function providerOf(
+  providers: Readonly<Record<string, string>>,
+  id: string,
+): string | null {
+  if (!Object.hasOwn(providers, id)) return null;
+  return providers[id];
+}
+
+function serviceConnected(
+  services: readonly BotTriggerServiceAdvertisement[],
+  provider: string,
+): boolean {
+  return services.some(
+    (service) => service.provider === provider && service.connected,
+  );
+}
+
+/** A touch a settled conflict reload proved gone, while its provider stayed connected. */
+function confirmAbsentTouches(
+  held: Held,
+  read: TriggerRead,
+  settled: boolean,
+): Held {
+  if (!held.staleConfirm) return held;
+  if (!settled || read.phase !== "ready") return held;
+  return { ...pruneConfirmed(held, read), staleConfirm: false };
+}
+
+function pruneConfirmed(held: Held, read: TriggerRead): Held {
+  const touches: Record<string, BindingTouch> = { ...held.touches };
+  const providers: Record<string, string> = { ...held.providers };
+  const pruned: Record<string, true> = { ...held.pruned };
+  let changed = false;
+  for (const id of Object.keys(held.touches)) {
+    if (read.owned.some((binding) => binding.id === id)) continue;
+    const provider = providerOf(held.providers, id);
+    if (provider === null || !serviceConnected(read.visible, provider)) {
+      continue;
+    }
+    delete touches[id];
+    delete providers[id];
+    pruned[id] = true;
+    changed = true;
+  }
+  if (!changed) return held;
+  return { ...held, touches, providers, pruned };
+}
+
+function activeTouch(
+  touches: Readonly<Record<string, BindingTouch>>,
+  pruned: Readonly<Record<string, true>>,
+  bindingId: string,
+): BindingTouch | null {
+  if (Object.hasOwn(pruned, bindingId)) return null;
+  return touchAt(touches, bindingId);
+}
+
 function shownDrafts(
   owned: readonly ConnectorBindingRead[],
   touches: Readonly<Record<string, BindingTouch>>,
+  pruned: Readonly<Record<string, true>>,
 ): readonly ExistingBindingDraft[] {
   return owned.map((binding) =>
-    applyBindingTouch(binding, touchAt(touches, binding.id)),
+    applyBindingTouch(binding, activeTouch(touches, pruned, binding.id)),
   );
 }
 
@@ -566,6 +732,7 @@ function hasHeldEdit(input: {
   readonly settled: boolean;
   readonly owned: readonly ConnectorBindingRead[];
   readonly touches: Readonly<Record<string, BindingTouch>>;
+  readonly pruned: Readonly<Record<string, true>>;
   readonly newDrafts: Readonly<Record<string, NewTriggerDraft>>;
   readonly services: readonly BotTriggerServiceAdvertisement[];
 }): boolean {
@@ -581,7 +748,10 @@ function hasHeldEdit(input: {
   }
   return input.owned.some((binding) =>
     bindingDirty(
-      applyBindingTouch(binding, touchAt(input.touches, binding.id)),
+      applyBindingTouch(
+        binding,
+        activeTouch(input.touches, input.pruned, binding.id),
+      ),
       binding,
     ),
   );
@@ -603,6 +773,7 @@ function sectionSaveBlocked(input: {
       settled: input.settled,
       owned: input.owned,
       touches: input.held.touches,
+      pruned: input.held.pruned,
       newDrafts: input.held.newDrafts,
       services: input.visible,
     })
@@ -676,7 +847,7 @@ function withExistingTouch(
   if (binding === undefined) return current;
   const shown = applyBindingTouch(
     binding,
-    touchAt(current.touches, next.bindingId),
+    activeTouch(current.touches, current.pruned, next.bindingId),
   );
   if (
     !next.removed &&
@@ -687,15 +858,30 @@ function withExistingTouch(
     return current;
   }
   const touch = touchFromEdit(draftFromBinding(binding), shown, next);
-  if (touch === null) {
-    if (!Object.hasOwn(current.touches, next.bindingId)) return current;
-    const touches: Record<string, BindingTouch> = { ...current.touches };
-    delete touches[next.bindingId];
-    return { ...current, touches };
+  if (touch === null) return dropTouch(current, next.bindingId);
+  return storeTouch(current, next.bindingId, binding.provider, touch);
+}
+
+function dropTouch(current: Held, bindingId: string): Held {
+  const touches = withoutId(current.touches, bindingId);
+  const providers = withoutId(current.providers, bindingId);
+  if (touches === current.touches && providers === current.providers) {
+    return current;
   }
+  return { ...current, touches, providers };
+}
+
+function storeTouch(
+  current: Held,
+  bindingId: string,
+  provider: string,
+  touch: BindingTouch,
+): Held {
   return {
     ...current,
-    touches: { ...current.touches, [next.bindingId]: touch },
+    touches: { ...current.touches, [bindingId]: touch },
+    providers: { ...current.providers, [bindingId]: provider },
+    pruned: withoutId(current.pruned, bindingId),
   };
 }
 
@@ -819,7 +1005,7 @@ function saveGate(input: SaveRun): SaveGate {
   if (!isBotKey(input.bot) || !isIdentifier(viewer.userId)) {
     return { kind: "idle" };
   }
-  const shown = shownDrafts(input.owned, input.touches);
+  const shown = shownDrafts(input.owned, input.touches, input.pruned);
   if (!saveIsReady(shown, input.owned, input.newDrafts, input.planned)) {
     return { kind: "idle" };
   }
@@ -852,42 +1038,80 @@ function saveGate(input: SaveRun): SaveGate {
   };
 }
 
+function saveStillOwned(input: SaveRun, generation: number): boolean {
+  const owner = input.saveOwnerRef.current;
+  return (
+    input.saveGenerationRef.current === generation &&
+    owner.stamp === input.stamp &&
+    owner.client === input.client
+  );
+}
+
 async function runSave(input: SaveRun): Promise<BotTriggerSaveResult> {
+  const generation = input.saveGenerationRef.current;
+  const mine = (): boolean => saveStillOwned(input, generation);
   const gate = saveGate(input);
+  if (!mine()) return "idle";
   if (gate.kind === "refused") {
     input.setSaveFailed(true);
     return "refused";
   }
   if (gate.kind !== "go") return "idle";
   const target = gate.io;
+  // The write was captured while the read looked settled. It may no longer be.
+  if (settledBindingList(target) === null) return "idle";
   input.savingRef.current = true;
   input.setSaving(true);
   try {
     const outcome = await writeDrafts({
       io: target,
-      drafts: shownDrafts(input.owned, input.touches),
-      owned: input.owned,
+      touches: input.touches,
+      pruned: input.pruned,
       newDrafts: input.newDrafts,
       services: input.planned,
       now: input.now,
       newId: input.newId,
     });
+    if (!mine()) return outcome;
     if (outcome === "saved") {
       input.setSaveFailed(false);
       await refreshBindings(target);
-    } else {
+    } else if (outcome !== "idle") {
       input.setSaveFailed(true);
     }
     return outcome;
   } catch (error) {
-    input.setSaveFailed(true);
     const outcome = stopOf(error);
-    if (outcome !== "unavailable") await refreshBotReads(target);
+    if (outcome !== "unavailable") {
+      if (mine()) target.setHeld(markStaleConfirm);
+      await refreshBotReads(target);
+    }
+    if (mine()) input.setSaveFailed(true);
     return outcome;
   } finally {
-    input.savingRef.current = false;
-    input.setSaving(false);
+    if (mine()) {
+      input.savingRef.current = false;
+      input.setSaving(false);
+    }
   }
+}
+
+function markStaleConfirm(current: Held): Held {
+  if (current.staleConfirm) return current;
+  return { ...current, staleConfirm: true };
+}
+
+/** The bindings read this write may send against. Null once it is not a settled list. */
+function settledBindingList(
+  io: WriteIO,
+): readonly ConnectorBindingRead[] | null {
+  const state = io.queryClient.getQueryState<readonly ConnectorBindingRead[]>(
+    botConnectorQueryKeys.bindings(io.scope, io.bot),
+  );
+  if (state === undefined) return null;
+  if (state.status !== "success" || state.fetchStatus !== "idle") return null;
+  if (state.isInvalidated || state.data === undefined) return null;
+  return state.data;
 }
 
 function refreshBindings(io: WriteIO): Promise<void> {
@@ -921,22 +1145,52 @@ type PlannedCreate = {
   readonly write: ConnectorBindingWrite;
 };
 
+type DraftWriteResult = "saved" | "unavailable" | "idle";
+
 async function writeDrafts(input: {
   readonly io: WriteIO;
-  readonly drafts: readonly ExistingBindingDraft[];
-  readonly owned: readonly ConnectorBindingRead[];
+  readonly touches: Readonly<Record<string, BindingTouch>>;
+  readonly pruned: Readonly<Record<string, true>>;
   readonly newDrafts: Readonly<Record<string, NewTriggerDraft>>;
   readonly services: readonly BotTriggerServiceAdvertisement[];
   readonly now: () => string;
   readonly newId: () => string;
-}): Promise<Exclude<BotTriggerSaveResult, "idle" | "stale" | "refused">> {
-  const { io, drafts, owned, newDrafts, services, now, newId } = input;
+}): Promise<DraftWriteResult> {
+  const listed = settledBindingList(input.io);
+  if (listed === null) return "idle";
+  const planned = planDraftWrites({
+    drafts: shownDrafts(listed, input.touches, input.pruned),
+    owned: listed,
+    services: input.services,
+  });
+  if (planned === "unavailable") return "unavailable";
+  const creates = planCreates(input);
+  if (creates === "unavailable") return "unavailable";
+  const removed = await sendRemovals(input.io, planned.removals);
+  if (removed !== "saved") return removed;
+  const updated = await sendUpdates(input.io, planned.updates);
+  if (updated !== "saved") return updated;
+  return sendCreates(input.io, creates);
+}
+
+function planDraftWrites(input: {
+  readonly drafts: readonly ExistingBindingDraft[];
+  readonly owned: readonly ConnectorBindingRead[];
+  readonly services: readonly BotTriggerServiceAdvertisement[];
+}):
+  | {
+      readonly removals: readonly ExistingBindingDraft[];
+      readonly updates: readonly ConnectorBindingWrite[];
+    }
+  | "unavailable" {
   const removals: ExistingBindingDraft[] = [];
   const updates: ConnectorBindingWrite[] = [];
-  for (const draft of drafts) {
-    const binding = owned.find((item) => item.id === draft.bindingId);
+  for (const draft of input.drafts) {
+    const binding = input.owned.find((item) => item.id === draft.bindingId);
     if (binding === undefined || !bindingDirty(draft, binding)) continue;
-    if (connectedService(services, binding.provider) === undefined) continue;
+    if (connectedService(input.services, binding.provider) === undefined) {
+      continue;
+    }
     if (draft.removed) {
       removals.push(draft);
       continue;
@@ -945,23 +1199,43 @@ async function writeDrafts(input: {
     if (write === null) return "unavailable";
     updates.push(write);
   }
+  return { removals, updates };
+}
+
+function planCreates(input: {
+  readonly io: WriteIO;
+  readonly newDrafts: Readonly<Record<string, NewTriggerDraft>>;
+  readonly services: readonly BotTriggerServiceAdvertisement[];
+  readonly now: () => string;
+  readonly newId: () => string;
+}): readonly PlannedCreate[] | "unavailable" {
   const creates: PlannedCreate[] = [];
-  for (const [key, draft] of Object.entries(newDrafts)) {
-    if (!openNewDraft(services, draft) || draft.scopeKey === null) continue;
+  for (const [key, draft] of Object.entries(input.newDrafts)) {
+    if (!openNewDraft(input.services, draft) || draft.scopeKey === null) {
+      continue;
+    }
     const write = createBindingWrite({
-      id: newId(),
-      bot: io.bot,
-      viewerUserId: io.userId,
+      id: input.newId(),
+      bot: input.io.bot,
+      viewerUserId: input.io.userId,
       provider: draft.provider,
       installKey: draft.installKey,
       scopeKey: draft.scopeKey,
       triggers: draft.triggers,
-      now: now(),
+      now: input.now(),
     });
     if (write === null) return "unavailable";
     creates.push({ key, draft, write });
   }
+  return creates;
+}
+
+async function sendRemovals(
+  io: WriteIO,
+  removals: readonly ExistingBindingDraft[],
+): Promise<DraftWriteResult> {
   for (const draft of removals) {
+    if (settledBindingList(io) === null) return "idle";
     const listed = listedBinding(io, draft.bindingId);
     if (listed === "absent") {
       io.setHeld(retireTouch(draft.bindingId));
@@ -981,7 +1255,15 @@ async function writeDrafts(input: {
     );
     io.setHeld(retireTouch(draft.bindingId));
   }
+  return "saved";
+}
+
+async function sendUpdates(
+  io: WriteIO,
+  updates: readonly ConnectorBindingWrite[],
+): Promise<DraftWriteResult> {
   for (const binding of updates) {
+    if (settledBindingList(io) === null) return "idle";
     const answer = await sendBotConnectorCall(
       io.client,
       { op: "bindings.update", binding },
@@ -992,7 +1274,15 @@ async function writeDrafts(input: {
     );
     io.setHeld(retireTouch(binding.id));
   }
+  return "saved";
+}
+
+async function sendCreates(
+  io: WriteIO,
+  creates: readonly PlannedCreate[],
+): Promise<DraftWriteResult> {
   for (const created of creates) {
+    if (settledBindingList(io) === null) return "idle";
     const answer = await sendBotConnectorCall(
       io.client,
       { op: "bindings.create", binding: created.write },
@@ -1036,12 +1326,7 @@ function holdBindings(
 }
 
 function retireTouch(bindingId: string): (current: Held) => Held {
-  return (current) => {
-    if (!Object.hasOwn(current.touches, bindingId)) return current;
-    const touches: Record<string, BindingTouch> = { ...current.touches };
-    delete touches[bindingId];
-    return { ...current, touches };
-  };
+  return (current) => dropTouch(current, bindingId);
 }
 
 function retireNewDraft(

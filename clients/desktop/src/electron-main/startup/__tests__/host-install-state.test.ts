@@ -73,32 +73,44 @@ describe("readHostInstalledForBootstrap", () => {
 // still green.
 describe("bootstrapHostWithInstallState", () => {
   it("bootstraps with hostInstalled false when nothing is installed", async () => {
-    const bootstrap = vi.fn(() => Promise.resolve());
-    await bootstrapHostWithInstallState(
-      { bootstrap },
-      { getStatus: () => Promise.resolve(statusWith(null)) },
+    const bootstrap = vi.fn(
+      (_options: { readonly hostInstalled: () => Promise<boolean> }) =>
+        Promise.resolve(),
     );
-    expect(bootstrap).toHaveBeenCalledWith({ hostInstalled: false });
+    const getStatus = vi.fn(() => Promise.resolve(statusWith(null)));
+    await bootstrapHostWithInstallState({ bootstrap }, { getStatus });
+    const [options] = bootstrap.mock.calls[0] ?? [];
+    if (options === undefined) throw new Error("Expected bootstrap options");
+    await expect(options.hostInstalled()).resolves.toBe(false);
+    expect(getStatus).toHaveBeenCalledOnce();
   });
 
   it("bootstraps with hostInstalled true for an installed host", async () => {
-    const bootstrap = vi.fn(() => Promise.resolve());
-    await bootstrapHostWithInstallState(
-      { bootstrap },
-      { getStatus: () => Promise.resolve(statusWith("1.1.9")) },
+    const bootstrap = vi.fn(
+      (_options: { readonly hostInstalled: () => Promise<boolean> }) =>
+        Promise.resolve(),
     );
-    expect(bootstrap).toHaveBeenCalledWith({ hostInstalled: true });
+    const getStatus = vi.fn(() => Promise.resolve(statusWith("1.1.9")));
+    await bootstrapHostWithInstallState({ bootstrap }, { getStatus });
+    const [options] = bootstrap.mock.calls[0] ?? [];
+    if (options === undefined) throw new Error("Expected bootstrap options");
+    await expect(options.hostInstalled()).resolves.toBe(true);
+    expect(getStatus).toHaveBeenCalledOnce();
   });
 
   it("still bootstraps - and keeps the wait - when the status read rejects", async () => {
     // The failure that matters most: `timed()` swallows a rejection from this
     // step, so a status error escaping instead of being absorbed would skip
     // bootstrap entirely and leave no pid-metadata watcher installed.
-    const bootstrap = vi.fn(() => Promise.resolve());
-    await bootstrapHostWithInstallState(
-      { bootstrap },
-      { getStatus: () => Promise.reject(new Error("EACCES")) },
+    const bootstrap = vi.fn(
+      (_options: { readonly hostInstalled: () => Promise<boolean> }) =>
+        Promise.resolve(),
     );
-    expect(bootstrap).toHaveBeenCalledWith({ hostInstalled: true });
+    const getStatus = vi.fn(() => Promise.reject(new Error("EACCES")));
+    await bootstrapHostWithInstallState({ bootstrap }, { getStatus });
+    const [options] = bootstrap.mock.calls[0] ?? [];
+    if (options === undefined) throw new Error("Expected bootstrap options");
+    await expect(options.hostInstalled()).resolves.toBe(true);
+    expect(getStatus).toHaveBeenCalledOnce();
   });
 });

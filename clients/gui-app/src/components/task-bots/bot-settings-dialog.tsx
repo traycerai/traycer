@@ -13,6 +13,12 @@ import {
   useBotChannelsForm,
   type BotChannelsForm,
 } from "@/components/task-bots/bot-channels/use-bot-channels-form";
+import { BotTriggersSection } from "@/components/task-bots/bot-triggers/bot-triggers-section";
+import {
+  useBotTriggers,
+  type BotTriggersController,
+} from "@/hooks/bot-triggers/use-bot-triggers";
+import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { MascotEditor } from "@/components/task-bots/mascot-editor";
@@ -204,6 +210,7 @@ const SHEET_FORM_BOXES: FormBoxes = {
  */
 interface BotConnectorForms {
   readonly channels: BotChannelsForm;
+  readonly triggers: BotTriggersController;
 }
 
 interface BotSettingsFormProps {
@@ -219,7 +226,8 @@ interface BotSettingsFormProps {
 function connectorWritesOf(
   connectors: BotConnectorForms | null,
 ): ReadonlyArray<FieldWrite> {
-  return connectors === null ? [] : connectors.channels.writes;
+  if (connectors === null) return [];
+  return [...connectors.channels.writes, ...connectors.triggers.writes];
 }
 
 /** Save is off while a field holds what it cannot send. */
@@ -233,7 +241,9 @@ function isSaveBlocked(state: {
     state.nameTaken ||
     state.memoryOverBy > 0 ||
     state.runsOnPickPending ||
-    (state.connectors !== null && state.connectors.channels.saveBlocked)
+    (state.connectors !== null &&
+      (state.connectors.channels.saveBlocked ||
+        state.connectors.triggers.saveBlocked))
   );
 }
 
@@ -242,11 +252,26 @@ function ConnectorSections(props: {
   readonly saving: boolean;
 }): ReactNode {
   if (props.connectors === null) return null;
+  const { channels, triggers } = props.connectors;
+  const showTriggers = triggers.services.length > 0 || triggers.loadFailed;
   return (
-    <BotChannelsSection
-      form={props.connectors.channels}
-      disabled={props.saving}
-    />
+    <>
+      <BotChannelsSection form={channels} disabled={props.saving} />
+      {showTriggers ? (
+        <BotTriggersSection
+          controller={{
+            ...triggers,
+            saving: triggers.saving || props.saving,
+            canEdit: triggers.canEdit && !props.saving,
+          }}
+          bot={channels.bot}
+          showSave={false}
+          onConnectors={() => {
+            navigateToSettingsSection("mcp-servers");
+          }}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -261,13 +286,25 @@ function BotSettingsFormWithConnectors(
   props: BotSettingsFormProps & { readonly bot: ConnectorBotKey },
 ): ReactNode {
   const { bot, ...formProps } = props;
+  const canEdit = useCanWriteOwn(props.chat);
   const channels = useBotChannelsForm({
     bot,
     botName: props.chat.title,
-    look: chatMascot(props.chat.id, props.chat.appearance ?? null),
-    canEdit: useCanWriteOwn(props.chat),
+    saved: {
+      appearance: props.chat.appearance ?? null,
+      look: chatMascot(props.chat.id, props.chat.appearance ?? null),
+    },
+    canEdit,
   });
-  return <BotSettingsForm {...formProps} connectors={{ channels }} />;
+  const triggers = useBotTriggers({
+    bot,
+    environmentKind: null,
+    services: [],
+    now: () => new Date().toISOString(),
+    newId: () => crypto.randomUUID(),
+    canEdit,
+  });
+  return <BotSettingsForm {...formProps} connectors={{ channels, triggers }} />;
 }
 
 function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
@@ -298,6 +335,10 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     enabled: ownsChat && memorySupported,
   });
   const memory = useMemoryDraft(memoryQuery.data?.memory);
+  const writesLook =
+    canWriteOwn &&
+    appearanceSupported &&
+    (appearance === null || !drawsSameMascot(chat.id, appearance, mascot));
   const [runSettings, setRunSettings] = useState<ChatRunSettings | null>(null);
   const [runsOnPickPending, setRunsOnPickPending] = useState(false);
 
@@ -344,31 +385,23 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           ),
       });
     }
-    if (
-      canWriteOwn &&
-      appearanceSupported &&
-      (appearance === null || !drawsSameMascot(chat.id, appearance, mascot))
-    ) {
-      writes.push({
-        field: "Mascot",
-        write: () =>
-          setAppearance
-            .mutateAsync({
-              epicId,
-              chatId: chat.id,
-              hostId,
-              appearance: mascot,
-            })
-            .then((answer) => {
-              if (answer.updated) {
-                connectors?.channels.appearanceSaved(
-                  chatMascot(chat.id, mascot),
-                );
-              }
-              return answer.updated;
-            }),
-      });
-    }
+    const mascotField = mascotFieldOf({
+      connectors: canWriteOwn ? connectors : null,
+      saved: writesLook ? mascot : appearance,
+      chatId: chat.id,
+      writeLook: writesLook
+        ? async () =>
+            (
+              await setAppearance.mutateAsync({
+                epicId,
+                chatId: chat.id,
+                hostId,
+                appearance: mascot,
+              })
+            ).updated
+        : null,
+    });
+    if (mascotField !== null) writes.push(mascotField);
     const trimmedMemory = memory.text.trim();
     if (
       canWriteOwn &&
@@ -705,6 +738,7 @@ function closeSettingsOf(botChatId: string): void {
 
 /** The rename's entry among a Save's fields. */
 const NAME_FIELD = "Name";
+const MASCOT_FIELD = "Mascot";
 
 /** A byte count as the Memory limit says it. */
 function byteSize(bytes: number): string {
@@ -717,6 +751,39 @@ function byteSize(bytes: number): string {
 interface FieldWrite {
   readonly field: string;
   readonly write: () => Promise<boolean>;
+}
+
+/**
+ * The Mascot field of a Save: the look, when it changed, and the bot's
+ * picture. The look saved on the host is what the bot is, so it is written
+ * first; only once the host applied it does the picture step run for the
+ * look the host now holds (`saved`), sending its picture when the stored one
+ * does not show it. Every Save runs that step while the bot is live on a
+ * chat platform, so a picture that did not land is sent by the next Save,
+ * with nothing undone or sent on its own. Null when the Save has neither.
+ */
+function mascotFieldOf(args: {
+  readonly connectors: BotConnectorForms | null;
+  readonly saved: ChatAppearance | null;
+  readonly chatId: string;
+  readonly writeLook: (() => Promise<boolean>) | null;
+}): FieldWrite | null {
+  const picture =
+    args.connectors === null
+      ? null
+      : args.connectors.channels.pictureStep({
+          appearance: args.saved,
+          look: chatMascot(args.chatId, args.saved),
+        });
+  const { writeLook } = args;
+  if (writeLook === null && picture === null) return null;
+  return {
+    field: MASCOT_FIELD,
+    write: async () => {
+      if (writeLook !== null && !(await writeLook())) return false;
+      return picture === null || picture();
+    },
+  };
 }
 
 /** Runs every write and answers the fields that did not land. */

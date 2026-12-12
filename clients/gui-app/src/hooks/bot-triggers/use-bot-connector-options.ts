@@ -5,7 +5,10 @@ import type {
   ConnectorBotKey,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
-import { liveSignIn } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import {
+  liveSignIn,
+  type BotConnectorSettingsClient,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   BotConnectorSettingsError,
   retryBotConnectorRead,
@@ -128,6 +131,48 @@ function listedOptions(
   return uniqueOptions([...page.options, ...extra]);
 }
 
+/** The first page and the client a later page was asked under. */
+type PageWatch = {
+  readonly client: BotConnectorSettingsClient;
+  readonly requestKey: string;
+  readonly stamp: string;
+};
+
+function isNotConnected(error: unknown): boolean {
+  return (
+    error instanceof BotConnectorSettingsError &&
+    error.failure.kind === "not_connected"
+  );
+}
+
+function pageIsCurrent(
+  generationRef: { readonly current: number },
+  watchRef: { readonly current: PageWatch },
+  generation: number,
+  captured: PageWatch,
+): boolean {
+  const watch = watchRef.current;
+  return (
+    generationRef.current === generation &&
+    watch.client === captured.client &&
+    watch.requestKey === captured.requestKey &&
+    watch.stamp === captured.stamp
+  );
+}
+
+function appendPage(
+  current: ExtraOptionPages,
+  stamp: string,
+  page: ConnectorBindingOptionsResponse,
+): ExtraOptionPages {
+  if (current.stamp !== stamp) return current;
+  return {
+    stamp,
+    options: [...current.options, ...page.options],
+    nextCursor: page.nextCursor,
+  };
+}
+
 /** First page is the shared query. Later pages stay local and drop when the key changes. */
 export function useBotTriggerScopeOptions(input: {
   readonly bot: ConnectorBotKey;
@@ -157,7 +202,18 @@ export function useBotTriggerScopeOptions(input: {
     input.installKey,
     input.scopeKind,
   ].join("\u0000");
-  const stamp = `${requestKey}\u0000${query.dataUpdatedAt}`;
+  // Bumps when the client instance changes, so a later page cannot land on
+  // the replacement. The bump is during render, the same way a save owner
+  // changes: a ref write during render is rejected, and this effect only
+  // publishes the watch.
+  const [clientEpoch, setClientEpoch] = useState({
+    client: viewer.client,
+    epoch: 0,
+  });
+  if (clientEpoch.client !== viewer.client) {
+    setClientEpoch({ client: viewer.client, epoch: clientEpoch.epoch + 1 });
+  }
+  const stamp = `${requestKey}\u0000${query.dataUpdatedAt}\u0000${clientEpoch.epoch}`;
   const [extra, setExtra] = useState<ExtraOptionPages>({
     stamp,
     options: [],
@@ -166,11 +222,18 @@ export function useBotTriggerScopeOptions(input: {
   const [loadingMore, setLoadingMore] = useState(false);
   const [laterClosed, setLaterClosed] = useState(false);
   const [closedStamp, setClosedStamp] = useState(stamp);
-  const requestKeyRef = useRef(requestKey);
-  // A ref write during render trips react-hooks/refs. The layout effect
-  // publishes the key before paint, so a late page can see this commit.
+  const pageWatchRef = useRef<PageWatch>({
+    client: viewer.client,
+    requestKey,
+    stamp,
+  });
+  const pageGenerationRef = useRef(0);
   useLayoutEffect(() => {
-    requestKeyRef.current = requestKey;
+    pageWatchRef.current = {
+      client: viewer.client,
+      requestKey,
+      stamp,
+    };
   });
   if (extra.stamp !== stamp) {
     setExtra({ stamp, options: [], nextCursor: null });
@@ -205,8 +268,13 @@ export function useBotTriggerScopeOptions(input: {
     ) {
       return;
     }
-    const capturedKey = requestKey;
-    const capturedStamp = stamp;
+    const generation = pageGenerationRef.current + 1;
+    pageGenerationRef.current = generation;
+    const captured: PageWatch = {
+      client: viewer.client,
+      requestKey,
+      stamp,
+    };
     setLoadingMore(true);
     try {
       const answer = await sendBotConnectorCall(
@@ -223,28 +291,30 @@ export function useBotTriggerScopeOptions(input: {
         },
         origin,
       );
-      if (requestKeyRef.current !== capturedKey) return;
-      if (liveSignIn(viewer.client, viewer.signIn) === null) return;
-      setExtra((currentExtra) => {
-        if (currentExtra.stamp !== capturedStamp) return currentExtra;
-        return {
-          stamp: capturedStamp,
-          options: [...currentExtra.options, ...answer.page.options],
-          nextCursor: answer.page.nextCursor,
-        };
-      });
-    } catch (error) {
-      // A late page is dropped. A not_connected page closes the provider.
-      if (requestKeyRef.current !== capturedKey) return;
-      if (liveSignIn(viewer.client, viewer.signIn) === null) return;
+      // A stale page, a replaced client, or a refreshed first page is dropped.
       if (
-        error instanceof BotConnectorSettingsError &&
-        error.failure.kind === "not_connected"
+        !pageIsCurrent(pageGenerationRef, pageWatchRef, generation, captured)
       ) {
-        setLaterClosed(true);
+        return;
       }
+      if (liveSignIn(viewer.client, viewer.signIn) === null) return;
+      setExtra((currentExtra) =>
+        appendPage(currentExtra, captured.stamp, answer.page),
+      );
+    } catch (error) {
+      if (
+        !pageIsCurrent(pageGenerationRef, pageWatchRef, generation, captured)
+      ) {
+        return;
+      }
+      if (liveSignIn(viewer.client, viewer.signIn) === null) return;
+      if (isNotConnected(error)) setLaterClosed(true);
     } finally {
-      setLoadingMore(false);
+      if (
+        pageIsCurrent(pageGenerationRef, pageWatchRef, generation, captured)
+      ) {
+        setLoadingMore(false);
+      }
     }
   };
   return {

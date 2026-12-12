@@ -473,47 +473,33 @@ describe("chat scrollbar + lower composer overlay pointer isolation", () => {
   });
 
   describe("ChatTile absolute lower interaction wrapper (source-shape)", () => {
-    // Why not render: the absolute lower wrapper only mounts inside
-    // ChatTileSessionView after snapshotLoaded, which requires the epic
-    // session harness, chat stream, auth, and draft stores used by
-    // chat-tile.test.tsx. Isolating the pointer-events split does not need
-    // that stack; the production JSX is the contract under test.
-
-    it("cannot capture input or paint over the full-width absolute lower layer", () => {
-      const source = sourceOf("components/epic-canvas/renderers/chat-tile.tsx");
-
-      const overlayMatch = source.match(
-        /className="([^"]*)"\s*\n\s*data-chat-lower-surfaces-overlay=""/,
+    it("keeps both dock overlays transparent and aligned with the transcript gutter", () => {
+      const source = sourceOf(
+        "components/chat/composer/restored-chat-composer.tsx",
       );
-      expect(overlayMatch).not.toBeNull();
-      const overlayClasses = overlayMatch?.[1] ?? "";
-      const overlayTokens = classTokens(overlayClasses);
-
-      // Outer absolute positioning layer is pointer- and paint-transparent
-      // across the full pane width (including the scrollbar edge lanes), and
-      // reserves the transcript's scrollbar gutter so the message box shares
-      // the transcript's column.
-      expect(overlayTokens).toEqual(
-        new Set([
-          "pointer-events-none",
-          "absolute",
-          "inset-x-0",
-          "bottom-0",
-          "z-10",
-          "overflow-hidden",
-          "[scrollbar-gutter:stable]",
-        ]),
+      const overlays = Array.from(
+        source.matchAll(
+          /className="([^"]*)"\s*\n\s*data-chat-lower-surfaces-overlay=""/g,
+        ),
+        ([, classes]) => classTokens(classes),
       );
-      expect(overlayClasses).not.toMatch(/(?:^|\s)(?:after:)?bg-/);
-      expect(overlayClasses).not.toContain("after:");
-      // Immediate child that used to re-enable hit testing across the full
-      // width must also stay transparent; only nested max-w-3xl chrome
-      // (dock/composer/shell) restores pointer-events-auto.
-      expect(source).toMatch(
-        /className="pointer-events-none absolute inset-x-0 bottom-0 z-10[^"]*"[\s\S]*?>\s*<div className="pointer-events-none">/,
-      );
-      expect(source).not.toMatch(
-        /className="pointer-events-none absolute inset-x-0 bottom-0 z-10[^"]*"[\s\S]*?>\s*<div className="pointer-events-auto">/,
+      const overlay = [
+        "pointer-events-none",
+        "absolute",
+        "inset-x-0",
+        "bottom-0",
+        "overflow-hidden",
+        "[scrollbar-gutter:stable]",
+      ];
+      // The restored overlay gets its stacking order from the pane wrapper.
+      expect(overlays).toEqual([
+        new Set(overlay),
+        new Set([...overlay, "z-10"]),
+      ]);
+      expect(
+        sourceOf("components/epic-canvas/renderers/chat-tile.tsx"),
+      ).toMatch(
+        /<ChatLowerDock\s+tile=\{startupTile\}\s+onElement=\{setLowerSurfacesElement\}\s+useRestoredDock=\{hasRestoredDock\}\s*>\s*<div className="pointer-events-none">/,
       );
     });
   });

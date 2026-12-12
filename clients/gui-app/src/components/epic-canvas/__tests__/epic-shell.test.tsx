@@ -27,8 +27,34 @@ import {
   __setEpicRuntimeWorkerFactoryForTests,
   getEpicRuntimeWorkerFactoryOverride,
 } from "@/lib/registries/epic-runtime-worker-factory-slot";
+import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
+import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
+import { TileSurfaceSlot } from "@/components/epic-canvas/surface-host/tile-surface-slot";
+import { resetTileSurfaceEnvironmentRegistryForTesting } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import { resetTileSurfaceMembershipForTesting } from "@/components/epic-canvas/surface-host/tile-surface-membership";
+import { resetTileSurfaceGeometryCoordinatorForTesting } from "@/components/epic-canvas/surface-host/tile-surface-geometry-coordinator";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useTabsStore } from "@/stores/tabs/store";
+import { pane } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { createInProcessEpicRuntimeWorker } from "@/stores/epics/open-epic/test-support/in-process-epic-runtime-worker";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
+
+// This window's claim on a tab, which the desktop grants. Absent unless a case
+// turns it on, so every other case keeps the browser's unclaimed tab.
+const desktopOwnership = vi.hoisted(() => ({ claims: false }));
+vi.mock("@/lib/windows/desktop-epic-ownership", () => ({
+  setDesktopEpicOwnershipBridge: () => undefined,
+  getDesktopEpicOwnershipBridge: () =>
+    desktopOwnership.claims ? { windowId: "window-a" } : null,
+  claimDesktopEpicOwnership: () => Promise.resolve({ ok: true }),
+  releaseDesktopEpicOwnership: () => Promise.resolve(),
+  releaseDesktopEpicOwnershipForEpic: () => Promise.resolve(),
+}));
+// The restored editor's body: the suite asks whether the shell mounts and
+// shows it, not what the composer draws.
+vi.mock("@/components/chat/composer/chat-composer", () => ({
+  ChatComposer: () => <input aria-label="Restored draft" />,
+}));
 
 vi.mock("@/components/epic-canvas/chat-stream-prewarm", () => ({
   ChatStreamPrewarm: (props: { readonly snapshotLoaded: boolean }) => (
@@ -104,9 +130,42 @@ vi.mock("@/components/epic-canvas/panels/epic-connection-toasts", () => ({
   EpicConnectionToasts: () => null,
 }));
 
-vi.mock("@/components/epic-canvas/canvas/tile-canvas", () => ({
-  TileCanvas: () => <div data-testid="tile-canvas-stub" />,
-}));
+// The live canvas is a stub that still publishes each seeded tile's real
+// slot; `RestoredCanvasGeometry` (the pre-handle canvas) stays real.
+vi.mock(
+  "@/components/epic-canvas/canvas/tile-canvas",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/components/epic-canvas/canvas/tile-canvas")
+    >()),
+    TileCanvas: (props: {
+      readonly epicId: string;
+      readonly tabId: string;
+    }) => {
+      const tiles = useEpicCanvasStore(
+        (state) => state.canvasByTabId[props.tabId]?.tilesByInstanceId ?? null,
+      );
+      return (
+        <div data-testid="tile-canvas-stub">
+          {Object.values(tiles ?? {}).map((node) => {
+            if (node === undefined) return null;
+            return (
+              <TileSurfaceSlot
+                key={node.instanceId}
+                node={node}
+                epicId={props.epicId}
+                paneId="restored-pane"
+                viewTabId={props.tabId}
+                tabSelected
+                canvasPaneActive
+              />
+            );
+          })}
+        </div>
+      );
+    },
+  }),
+);
 
 // A marker for the pane's `resources.subscribe` lease: the suite asks only
 // whether the shell holds one, not what the stream does.
@@ -688,6 +747,141 @@ describe("<EpicShell />", () => {
 
       queryClient.clear();
     });
+  });
+
+  describe("a restored chat before and after its session handle", () => {
+    const RESTORED = {
+      tile: {
+        epicId: EPIC_ID,
+        chatId: "restored-chat",
+        viewTabId: TAB_ID,
+        tileInstanceId: "restored-tile",
+      },
+      hostId: "host-test",
+      canRetain: () => true,
+      mayConfirm: () => true,
+      mayEdit: () => true,
+    };
+    const NODE = {
+      id: RESTORED.tile.chatId,
+      instanceId: RESTORED.tile.tileInstanceId,
+      type: "chat" as const,
+      name: "Restored chat",
+      hostId: RESTORED.hostId,
+    };
+
+    beforeEach(() => {
+      desktopOwnership.claims = true;
+      installControlledFactory();
+      useEpicCanvasStore.setState({
+        tabsById: {
+          [TAB_ID]: { tabId: TAB_ID, epicId: EPIC_ID, name: "Restored" },
+        },
+        canvasByTabId: {
+          [TAB_ID]: {
+            root: pane("restored-pane", [NODE.instanceId]),
+            activePaneId: "restored-pane",
+            tilesByInstanceId: { [NODE.instanceId]: NODE },
+            sizesByGroupId: {},
+          },
+        },
+        openTabOrder: [TAB_ID],
+        activeTabId: TAB_ID,
+      });
+      const ref = { kind: "epic" as const, id: TAB_ID };
+      useTabsStore.getState().ensurePresent(ref);
+      useTabsStore.getState().focusRef(ref);
+      // The geometry-only slot and the live slot are the only usable boxes;
+      // a record mounts its body on the first usable rect.
+      vi.spyOn(
+        HTMLElement.prototype,
+        "getBoundingClientRect",
+      ).mockImplementation(function (this: HTMLElement) {
+        const width = this.dataset.testid === "tile-surface-slot" ? 400 : 0;
+        return new DOMRect(0, 0, width, width === 0 ? 0 : 300);
+      });
+    });
+
+    afterEach(() => {
+      desktopOwnership.claims = false;
+      vi.restoreAllMocks();
+      useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+      useTabsStore.setState(useTabsStore.getInitialState(), true);
+      resetTileSurfaceMembershipForTesting();
+      resetTileSurfaceEnvironmentRegistryForTesting();
+      resetTileSurfaceGeometryCoordinatorForTesting();
+    });
+
+    function renderRestored(
+      presentation: EpicSessionPresentation,
+      queryClient: QueryClient,
+      withSession: boolean,
+    ) {
+      const shell = <EpicShell epicId={EPIC_ID} tabId={TAB_ID} active />;
+      return (
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider>
+            <EpicSessionPresentationContext.Provider
+              value={{ ...presentation, desktopOwnershipClaimed: true }}
+            >
+              <SelectedRestoredChatDraftContext value={RESTORED}>
+                <StableTileSurfaceHost
+                  renderRecordBody={() => <div data-testid="live-body" />}
+                />
+                {withSession ? (
+                  <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
+                    {shell}
+                  </TestEpicSessionTab>
+                ) : (
+                  shell
+                )}
+              </SelectedRestoredChatDraftContext>
+            </EpicSessionPresentationContext.Provider>
+          </TooltipProvider>
+        </QueryClientProvider>
+      );
+    }
+
+    it.each([
+      { kind: "establishing" as const, targetHostId: null, card: false },
+      { kind: "failed" as const, targetHostId: null, card: true },
+      { kind: "failed" as const, targetHostId: "host-b", card: true },
+    ])(
+      "keeps one dock and editor from the saved geometry through the live handle ($kind, target $targetHostId)",
+      async ({ kind, targetHostId, card }) => {
+        const queryClient = new QueryClient();
+        const presentation = buildPresentation({
+          kind,
+          targetHostId,
+          originalHostId: null,
+        });
+        const view = render(renderRestored(presentation, queryClient, false));
+
+        const editor = await screen.findByLabelText("Restored draft");
+        const dock = editor.closest("[data-restored-chat-composer]");
+        expect(
+          screen
+            .getByTestId("stable-tile-surface-record-restored-tile")
+            .contains(dock),
+        ).toBe(true);
+        expect(screen.getByTestId("tile-canvas-loading")).toBeTruthy();
+        expect(screen.queryByTestId("live-body")).toBeNull();
+        expect(screen.queryByTestId("epic-repoint-failure") !== null).toBe(
+          card,
+        );
+        const parent = editor.parentElement;
+
+        view.rerender(renderRestored(presentation, queryClient, true));
+
+        expect(await screen.findByTestId("live-body")).toBeTruthy();
+        expect(screen.getByLabelText("Restored draft")).toBe(editor);
+        expect(editor.parentElement).toBe(parent);
+        expect(editor.closest("[data-restored-chat-composer]")).toBe(dock);
+        expect(editor.isConnected).toBe(true);
+
+        queryClient.clear();
+      },
+    );
   });
 
   describe("the canvas frame's border (flush surface)", () => {

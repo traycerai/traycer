@@ -114,6 +114,8 @@ export type TerminalTitleSource = "default" | "manual";
 export interface EpicArtifactRef {
   /** The published row selected at open time, when the tile can read from the pool. */
   readonly ownerUserId?: string;
+  /** The account whose live local chat confirmed ownership of this tile's draft. */
+  readonly localDraftOwnerUserId?: string;
   /** A chosen immutable HTML bundle; absent means follow Latest. Per tab instance. */
   readonly htmlVersion?: HtmlArtifactVersionSelection;
   /** A chosen earlier version of a file; absent means follow Latest. Per tab instance. */

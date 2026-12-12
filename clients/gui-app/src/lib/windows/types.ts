@@ -7,10 +7,6 @@ import type {
   LandingDraftLineageEdit,
 } from "@traycer-clients/shared/landing-draft-lineage";
 import type {
-  RendererAccountRetirement,
-  RendererAccountRetirementStatus,
-} from "@traycer-clients/shared/auth/account-retirement";
-import type {
   GlobalShortcutId,
   GlobalShortcutIntent,
   GlobalShortcutStatus,
@@ -249,13 +245,10 @@ export interface DesktopAuthProjection extends DesktopAuthSessionSnapshot {
 }
 
 /** Local buckets to remove after main retires a credential. */
-export type DesktopAccountRetirement =
-  | {
-      readonly accountId: string;
-      readonly legacyEmail: string | null;
-      readonly retirementId?: string | undefined;
-    }
-  | { readonly accountHash: string };
+export interface DesktopAccountRetirement {
+  readonly accountId: string;
+  readonly legacyEmail: string | null;
+}
 
 /**
  * Why main refused to adopt a renderer-pushed auth session. Every value is a
@@ -275,6 +268,7 @@ export type DesktopAuthSessionRefusalReason =
 
 export type DesktopAuthSessionSetResult =
   | { readonly outcome: "accepted"; readonly credentialVersion: number }
+  | { readonly outcome: "superseded" }
   | {
       readonly outcome: "refused";
       readonly reason: DesktopAuthSessionRefusalReason;
@@ -1175,11 +1169,5 @@ export interface DesktopWindowsBridge {
     ): {
       dispose(): void;
     };
-    readonly readAccountRetirements?: () => Promise<
-      readonly RendererAccountRetirementStatus[] | null
-    >;
-    readonly acknowledgeAccountRetirements?: (
-      receipts: readonly RendererAccountRetirement[],
-    ) => Promise<void>;
   };
 }

@@ -282,7 +282,7 @@ function CommentControl(props: {
   if (!props.commentable)
     return <HtmlArtifactOlderVersionComments viewTabId={props.viewTabId} />;
   if (!props.commentsEnabled) return null;
-  return props.events.renderToolbarControls?.() ?? null;
+  return props.events.renderToolbarControls?.(null) ?? null;
 }
 
 /**
@@ -359,6 +359,7 @@ function HtmlArtifactCommentFrame(
     () => ({
       tool: commenting ? "comment" : "select",
       play: true,
+      playedBoard: page,
       commenting,
       setCommenting,
       order,

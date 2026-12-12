@@ -40,6 +40,14 @@ export interface WebSocketCloseEvent {
  */
 export interface DialStartSignal {
   readonly dialStarted?: Promise<void>;
+  /**
+   * Dequeues a socket still waiting for its turn, synchronously, and answers
+   * whether it did: `false` once the gate has granted it a slot, however soon
+   * after that `dialStarted` settles. A dequeued socket never dials and
+   * delivers no event; whoever dequeued it ends it. Absent where nothing
+   * queues.
+   */
+  cancelDial?(): boolean;
 }
 
 /**

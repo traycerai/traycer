@@ -20,6 +20,16 @@ import type {
 } from "@traycer-clients/shared/platform/runner-host";
 import { createInertSelectionAuthorityClient } from "@traycer-clients/shared/test-fixtures/selection-authority";
 import {
+  acceptHostPqKeyForDial,
+  clearHostKeyPinStore,
+  observeHostPqKeySignals,
+  type HostPqKeySignal,
+} from "@traycer-clients/shared/host-client/host-key-pin";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import {
   DesktopRunnerHost,
   type DesktopPreloadBridge,
 } from "../desktop-runner-host";
@@ -99,6 +109,8 @@ interface FakeBridgeHandle {
   emitSystemResumed(wake: DesktopSystemWake): void;
   systemResumedBridgeSubscriptionCount(): number;
   emitSystemSuspended(): void;
+  emitPqConflict(entry: HostPqKeySignal): void;
+  pqConflictBridgeSubscriptionCount(): number;
 }
 
 function buildFakeBridge(
@@ -112,6 +124,7 @@ function buildFakeBridge(
   >();
   const systemResumedHandlers = new Set<(wake: DesktopSystemWake) => void>();
   const systemSuspendedHandlers = new Set<() => void>();
+  const pqConflictHandlers = new Set<(entry: HostPqKeySignal) => void>();
 
   const tokenSlot = { value: null as string | null };
   const respawnCounter = { count: 0 };
@@ -806,6 +819,11 @@ function buildFakeBridge(
       },
       hostKeyPin: {
         onMismatch: () => ({ dispose: () => undefined }),
+        snapshotPqSignals: () => Promise.resolve([]),
+        onPqSignal: (handler) => {
+          pqConflictHandlers.add(handler);
+          return { dispose: () => pqConflictHandlers.delete(handler) };
+        },
       },
       display: {
         list: async () => ({ displays: [], primaryId: 0 }),
@@ -1068,8 +1086,86 @@ function buildFakeBridge(
         handler();
       }
     },
+    emitPqConflict(entry): void {
+      for (const handler of pqConflictHandlers) {
+        handler(entry);
+      }
+    },
+    pqConflictBridgeSubscriptionCount(): number {
+      return pqConflictHandlers.size;
+    },
   };
 }
+
+describe("DesktopRunnerHost post-quantum conflict fanout", () => {
+  it("forwards the conflict event from each renderer to the shared fence and disposes each listener", () => {
+    clearHostKeyPinStore();
+    const firstBridge = buildFakeBridge(null);
+    const secondBridge = buildFakeBridge(null);
+    const firstHost = new DesktopRunnerHost({
+      bridge: firstBridge.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const secondHost = new DesktopRunnerHost({
+      bridge: secondBridge.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    try {
+      const observed: HostPqKeySignal[] = [];
+      const stopObserving = observeHostPqKeySignals((signal) => {
+        observed.push(signal);
+      });
+      const conflict: HostPqKeySignal = {
+        kind: "conflict",
+        hostId: "host-pq-conflict",
+        publicKey: "static-key",
+      };
+
+      expect(firstBridge.pqConflictBridgeSubscriptionCount()).toBe(1);
+      expect(secondBridge.pqConflictBridgeSubscriptionCount()).toBe(1);
+      firstBridge.emitPqConflict(conflict);
+      secondBridge.emitPqConflict(conflict);
+
+      expect(observed).toEqual([conflict]);
+      stopObserving();
+    } finally {
+      firstHost.dispose();
+      secondHost.dispose();
+      clearHostKeyPinStore();
+    }
+    expect(firstBridge.pqConflictBridgeSubscriptionCount()).toBe(0);
+    expect(secondBridge.pqConflictBridgeSubscriptionCount()).toBe(0);
+  });
+
+  it("holds a K that main sends, so this window no longer accepts the host without it", () => {
+    clearHostKeyPinStore();
+    const bridge = buildFakeBridge(null);
+    const host = new DesktopRunnerHost({
+      bridge: bridge.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const publicKey = staticKeyHex("held-over-ipc");
+    const pqPublicKey = pqKeyWire("held-over-ipc");
+    try {
+      expect(acceptHostPqKeyForDial("host-held", publicKey, null)).toBe(true);
+
+      bridge.emitPqConflict({
+        kind: "held",
+        hostId: "host-held",
+        publicKey,
+        pqPublicKey,
+      });
+
+      expect(acceptHostPqKeyForDial("host-held", publicKey, null)).toBe(false);
+      expect(acceptHostPqKeyForDial("host-held", publicKey, pqPublicKey)).toBe(
+        true,
+      );
+    } finally {
+      host.dispose();
+      clearHostKeyPinStore();
+    }
+  });
+});
 
 const validSnapshot: LocalHostSnapshot = {
   hostId: "desktop-1",

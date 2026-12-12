@@ -1,3 +1,4 @@
+import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
 import { resolveHostSelector } from "@traycer/protocol/common/resolve-host-selector";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -15,8 +16,8 @@ import {
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   type RemoteHostDirectoryEntry,
-  fetchRegisteredHostsViaHttp,
-  fetchRegisteredHostsViaHttpWithSignal,
+  fetchRegisteredHostsUnpinned,
+  fetchRegisteredHostsUnpinnedWithSignal,
   hostListItemToDirectoryEntry,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
@@ -146,22 +147,44 @@ async function readTaskHostsWithin(
   cloud: TaskCloud,
   signal: AbortSignal | null,
 ): Promise<readonly HostListItem[]> {
-  const fetchHosts = (token: string) =>
-    signal === null
-      ? fetchRegisteredHostsViaHttp(cloud.authnBaseUrl, token)
-      : fetchRegisteredHostsViaHttpWithSignal(
-          cloud.authnBaseUrl,
-          token,
-          signal,
-        );
-  const answer = await cloud.sendTask({
-    signal,
-    bearer: null,
-    send: fetchHosts,
-    isUnauthorized: (result) =>
-      result.kind === "unauthorized" && result.status === 401,
-  });
+  let sentBearer: string | null = null;
+  const answer = await cloud
+    .sendTask({
+      signal,
+      bearer: null,
+      send: (token) => {
+        sentBearer = token;
+        return signal === null
+          ? fetchRegisteredHostsUnpinned(cloud.authnBaseUrl, token)
+          : fetchRegisteredHostsUnpinnedWithSignal(
+              cloud.authnBaseUrl,
+              token,
+              signal,
+            );
+      },
+      isUnauthorized: (result) =>
+        result.kind === "unauthorized" && result.status === 401,
+    })
+    .catch((error: unknown) => {
+      if (signal?.aborted) throw signInUnavailable();
+      throw error;
+    });
+  if (signal?.aborted) throw signInUnavailable();
   await checkedTaskBearer(cloud);
+  const current = (): boolean => {
+    try {
+      return (
+        !signal?.aborted && sentBearer !== null && cloud.bearer() === sentBearer
+      );
+    } catch {
+      return false;
+    }
+  };
+  if (!current()) {
+    if (signal?.aborted) throw signInUnavailable();
+    await checkedTaskBearer(cloud);
+    throw signInUnavailable();
+  }
   if (answer.kind === "unauthorized") {
     if (answer.status === 403) throw new TaskDirectoryRefusal();
     throw signInChanged();
@@ -174,7 +197,17 @@ async function readTaskHostsWithin(
       exitCode: 1,
     });
   }
-  return answer.response.hosts;
+  const admitted = await applyHostKeyPinsGuarded(
+    answer.response.hosts,
+    current,
+  );
+  if (!current()) {
+    if (signal?.aborted) throw signInUnavailable();
+    await checkedTaskBearer(cloud);
+    throw signInUnavailable();
+  }
+  admitted.notify();
+  return admitted.hosts;
 }
 
 export function selectTaskHost(
@@ -331,6 +364,7 @@ export async function openTaskPlacement(
     relayAttachUrl: config.relayBaseUrl,
     authnBaseUrl: auth.authnBaseUrl,
     hostPublicKey: entry.publicKey,
+    hostPqPublicKey: entry.pqPublicKey,
     mintSignal: lifetime.signal,
     sendGrant: async (token, send, sequence, stillAsked) => {
       try {

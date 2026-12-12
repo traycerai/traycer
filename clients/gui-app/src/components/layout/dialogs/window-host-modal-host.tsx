@@ -172,7 +172,7 @@ function NarratingWindowHostModal(props: {
   const settled = hasSettledFailure(
     narration,
     presentation,
-    controller.startPageAwaitingHost,
+    gateLatch(controller).startPageAwaitingHost,
   );
   const retry = resolveRetry({
     variant: narration.variant,
@@ -233,7 +233,7 @@ function NarratingWindowHostModal(props: {
   // keys typed after it go nowhere.
   const showStartupCard = showsStartupCard({
     gateBlocks: gateBlocksApp(predicateInput),
-    startPageAwaitingHost: controller.startPageAwaitingHost,
+    startPageAwaitingHost: predicateInput.startPageAwaitingHost,
     narration,
     settled,
   });

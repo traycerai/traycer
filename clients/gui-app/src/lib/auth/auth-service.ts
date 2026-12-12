@@ -2,6 +2,7 @@ import type {
   SandboxSetupApproval,
   SandboxSetupServerResult,
 } from "@traycer-clients/shared/platform/sandbox-setup-builds";
+import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
 import { retireStagedCreatesBeforeSignOut } from "@/stores/composer/staged-sandbox-store";
 import {
   recordSignInRequestViaHttp,
@@ -198,10 +199,7 @@ import type {
   DesktopCredentialEnd,
 } from "@/lib/windows/types";
 import { type AccountPreferenceTarget } from "@/lib/persist/preference-storage";
-import {
-  releaseRetiredAccountByHash,
-  releaseRetiredAccountLocally,
-} from "@/providers/account-preference-edge";
+import { releaseRetiredAccountLocally } from "@/providers/account-preference-edge";
 import {
   readVerifiedProfile,
   useVerifiedProfileCacheStore,
@@ -863,6 +861,7 @@ export class AuthService
    */
   private registeredHostsInFlight: {
     readonly bearer: string;
+    readonly era: AuthEra;
     readonly request: Promise<HostListResponse | null>;
   } | null = null;
   private currentProfile: AuthProfile | null = null;
@@ -3063,9 +3062,7 @@ export class AuthService
   /** Drops the named local buckets after main accepts a retirement. */
   ingestAccountRetired(retirement: DesktopAccountRetirement): void {
     if (this.disposed) return;
-    if ("accountHash" in retirement)
-      releaseRetiredAccountByHash(retirement.accountHash);
-    else releaseRetiredAccountLocally(retirement);
+    releaseRetiredAccountLocally(retirement);
   }
 
   /** The main-owned attempt changes only the displayed mode. */
@@ -3533,11 +3530,16 @@ export class AuthService
     // token for the SAME user is still a different request than the one in
     // flight, and cheap to just re-issue.
     const inFlight = this.registeredHostsInFlight;
-    if (inFlight !== null && inFlight.bearer === bearer) {
+    if (
+      inFlight !== null &&
+      inFlight.bearer === bearer &&
+      inFlight.era.identity === era.identity &&
+      inFlight.era.credentialGeneration === era.credentialGeneration
+    ) {
       return inFlight.request;
     }
-    const request = this.performFetchRegisteredHosts(bearer);
-    this.registeredHostsInFlight = { bearer, request };
+    const request = this.performFetchRegisteredHosts(bearer, era);
+    this.registeredHostsInFlight = { bearer, era, request };
     try {
       return await request;
     } finally {
@@ -3572,6 +3574,7 @@ export class AuthService
 
   private async performFetchRegisteredHosts(
     bearer: string,
+    era: AuthEra,
   ): Promise<HostListResponse | null> {
     const result = await this.runnerHost.listRegisteredHosts(bearer);
     if (result.kind === "unauthorized") {
@@ -3580,7 +3583,30 @@ export class AuthService
     if (result.kind === "network-error") {
       throw new Error("Couldn't reach Traycer to load your hosts.");
     }
-    return result.response;
+    const current = (): boolean => {
+      const live = this.currentAuthEra();
+      return (
+        live.identity === era.identity &&
+        live.credentialGeneration === era.credentialGeneration
+      );
+    };
+    if (!current()) throw new SupersededAuthEraError();
+    const pinned = await applyHostKeyPinsGuarded(
+      result.response.hosts,
+      current,
+    );
+    if (!current()) throw new SupersededAuthEraError();
+    pinned.notify();
+    if (!current()) throw new SupersededAuthEraError();
+    const unchanged =
+      pinned.hosts.length === result.response.hosts.length &&
+      pinned.hosts.every((host, index) => {
+        const original = result.response.hosts[index];
+        return host === original || host.pqPublicKey === original.pqPublicKey;
+      });
+    return unchanged
+      ? result.response
+      : { ...result.response, hosts: pinned.hosts };
   }
 
   /**

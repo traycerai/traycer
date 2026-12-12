@@ -7,12 +7,18 @@ import { SERVES_EVERY_INSTALLED_MAJOR } from "@traycer/protocol/framework/capabi
 import type { FatalErrorDetails } from "@traycer/protocol/framework/index";
 import {
   createResponderHandshake,
+  createResponderHandshakeV2,
   generateStaticKeyPair,
   DEFAULT_REPLAY_WINDOW_SIZE,
+  NOISE_V2_MESSAGE0_BYTES,
   NoiseSession,
   type NoiseHandshakeState,
   type NoiseKeyPair,
 } from "@traycer/protocol/crypto/noise";
+import {
+  generateXWingKeyPair,
+  xwingDecapsulate,
+} from "@traycer/protocol/crypto/pq";
 import {
   MuxFrameType,
   NOISE_PROLOGUE,
@@ -163,6 +169,14 @@ export function credentialUpdateOf(
 export class FakeRelayHost {
   readonly received = new ReceivedMessages();
   private readonly hostKeys: NoiseKeyPair = generateStaticKeyPair();
+  private readonly hostPqKeys = generateXWingKeyPair();
+  /**
+   * True answers as a released host: NK only, whatever message 0 it is sent,
+   * dropping the socket when it cannot open it.
+   */
+  releasedResponder = false;
+  /** Length of each Noise message 0 a client sent, in arrival order. */
+  readonly firstMessageLengths: number[] = [];
   private readonly connections: FakeConnection[] = [];
   readonly attachGrants: string[] = [];
   readonly relayControlFrames: string[] = [];
@@ -258,6 +272,15 @@ export class FakeRelayHost {
     return this.hostKeys.publicKey;
   }
 
+  get hostPqPublicKeyBytes(): Uint8Array {
+    return this.hostPqKeys.publicKey;
+  }
+
+  /** The host's X-Wing public key `K` in its published wire form. */
+  get hostPqPublicKeyWire(): string {
+    return btoa(String.fromCharCode(...this.hostPqKeys.publicKey));
+  }
+
   readonly factory: IStreamWebSocketFactory = {
     create: (url): StreamWebSocketLike => {
       this.attachGrants.push(new URL(url).searchParams.get("grant") ?? "");
@@ -327,6 +350,10 @@ export class FakeRelayHost {
     if (connection === undefined) {
       throw new Error("no live connection to drop");
     }
+    this.dropConnection(connection);
+  }
+
+  private dropConnection(connection: FakeConnection): void {
     connection.closed = true;
     connection.socket.onclose?.({
       code: 1006,
@@ -490,11 +517,29 @@ export class FakeRelayHost {
       return;
     }
     if (connection.noise === null) {
-      const handshake = await createResponderHandshake(
-        this.hostKeys,
-        NOISE_PROLOGUE,
-      );
-      await handshake.readMessage(data);
+      this.firstMessageLengths.push(data.byteLength);
+      // The responder is chosen by the exact length of message 0, as the host does.
+      const handshake =
+        data.byteLength === NOISE_V2_MESSAGE0_BYTES && !this.releasedResponder
+          ? await createResponderHandshakeV2(
+              this.hostKeys,
+              {
+                publicKey: this.hostPqKeys.publicKey,
+                decapsulate: (ciphertext) =>
+                  Promise.resolve(
+                    xwingDecapsulate(this.hostPqKeys.seed, ciphertext),
+                  ),
+              },
+              NOISE_PROLOGUE,
+            )
+          : await createResponderHandshake(this.hostKeys, NOISE_PROLOGUE);
+      try {
+        await handshake.readMessage(data);
+      } catch (error) {
+        if (!this.releasedResponder) throw error;
+        this.dropConnection(connection);
+        return;
+      }
       const msg1 = await handshake.writeMessage(new Uint8Array(0));
       connection.handshake = handshake;
       connection.noise = NoiseSession.fromHandshake(

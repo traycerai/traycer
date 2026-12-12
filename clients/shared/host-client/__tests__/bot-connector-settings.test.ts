@@ -298,6 +298,7 @@ describe("botConnectorSettingsViaHttp routes", () => {
       { op: "bindings.remove", query: { ...BOT, bindingId: "binding-1" } },
       { op: "channels.list", bot: BOT },
       { op: "audience.get", bot: BOT },
+      { op: "descriptors.list", bot: BOT },
     ];
     for (const request of requests) {
       const { transport, sent } = transportAnswering({ status: 500, text: "" });
@@ -595,5 +596,254 @@ describe("botConnectorSettingsViaHttp malformed requests", () => {
 
     expect(await call(transport, request)).toEqual({ kind: "unavailable" });
     expect(sent).toHaveLength(0);
+  });
+});
+
+describe("botConnectorSettingsViaHttp picture routes", () => {
+  const PICTURE = {
+    pictureId: "picture-1",
+    pictureUrl: "https://pictures.example.test/picture-1",
+    updatedAt: STAMP,
+    source: "look-1",
+  };
+  const UPLOAD = {
+    ...BOT,
+    pngBase64: "iVBORw0KGgo=",
+    expectedUpdatedAt: STAMP,
+    source: "look-1",
+  };
+  const WRITE = { ...BOT, pictureId: "picture-1", expectedUpdatedAt: STAMP };
+  const stageRequest: BotConnectorSettingsRequest = {
+    op: "picture.stage",
+    upload: UPLOAD,
+  };
+  const updateRequest: BotConnectorSettingsRequest = {
+    op: "picture.update",
+    write: WRITE,
+  };
+
+  it("reads the bot's picture by its key, keeping the fields it knows of a newer answer", async () => {
+    const { transport, sent } = transportAnswering(
+      json(200, { ...PICTURE, extra: 1 }),
+    );
+
+    const result = await call(transport, { op: "picture.get", bot: BOT });
+
+    expect(result).toEqual({
+      kind: "ok",
+      answer: { op: "picture.get", picture: PICTURE },
+    });
+    expect(sent[0]?.request.method).toBe("GET");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/picture");
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
+      BOT_QUERY,
+    );
+    expect(sent[0]?.request.body).toBeNull();
+  });
+
+  it("stages a picture with POST to the pending route, the upload as the whole body", async () => {
+    const pending = { pictureId: "picture-1", expectedUpdatedAt: STAMP };
+    const { transport, sent } = transportAnswering(json(200, pending));
+
+    const result = await call(transport, stageRequest);
+
+    expect(result).toEqual({
+      kind: "ok",
+      answer: { op: "picture.stage", pending },
+    });
+    expect(sent[0]?.request.method).toBe("POST");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-avatars/pending");
+    expect(sent[0]?.url.search).toBe("");
+    expect(sent[0]?.request.body).toEqual(UPLOAD);
+    expect(sent[0]?.request.headers["Content-Type"]).toBe("application/json");
+  });
+
+  it("names a staged picture with PUT, the write as the whole body", async () => {
+    const { transport, sent } = transportAnswering(json(200, PICTURE));
+
+    const result = await call(transport, updateRequest);
+
+    expect(result).toEqual({
+      kind: "ok",
+      answer: { op: "picture.update", picture: PICTURE },
+    });
+    expect(sent[0]?.request.method).toBe("PUT");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/picture");
+    expect(sent[0]?.url.search).toBe("");
+    expect(sent[0]?.request.body).toEqual(WRITE);
+  });
+
+  it("sends nothing for a picture that is not base64", async () => {
+    const { transport, sent } = transportAnswering(
+      json(200, { pictureId: "picture-1", expectedUpdatedAt: STAMP }),
+    );
+
+    expect(
+      await call(transport, {
+        op: "picture.stage",
+        upload: { ...UPLOAD, pngBase64: "not base64!" },
+      }),
+    ).toEqual({ kind: "unavailable" });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("refuses a stage answered for another version than the upload named", async () => {
+    const { transport } = transportAnswering(
+      json(200, {
+        pictureId: "picture-1",
+        expectedUpdatedAt: "2026-12-12T10:00:00.000Z",
+      }),
+    );
+
+    expect(await call(transport, stageRequest)).toEqual({
+      kind: "unavailable",
+    });
+  });
+
+  it("refuses an update answered with another picture than the one it named", async () => {
+    const { transport } = transportAnswering(
+      json(200, { ...PICTURE, pictureId: "picture-2" }),
+    );
+
+    expect(await call(transport, updateRequest)).toEqual({
+      kind: "unavailable",
+    });
+  });
+
+  describe.each([
+    ["picture.stage", stageRequest],
+    ["picture.update", updateRequest],
+  ])("failures of %s", (_op, request) => {
+    it.each([400, 413])(
+      "reads status %i as a picture the server will not take",
+      async (status) => {
+        const { transport } = transportAnswering(json(status, { code: "ANY" }));
+
+        expect(await call(transport, request)).toEqual({ kind: "invalid" });
+      },
+    );
+
+    it("reads a 409 stale as stale", async () => {
+      const { transport } = transportAnswering(
+        json(409, { code: "CONNECTOR_BOT_SETTINGS_STALE" }),
+      );
+
+      expect(await call(transport, request)).toEqual({ kind: "stale" });
+    });
+
+    it.each([
+      [401, { kind: "unauthorized" }],
+      [403, { kind: "forbidden" }],
+      [404, { kind: "not_found" }],
+      [503, { kind: "unavailable" }],
+    ])("maps status %i to %j", async (status, expected) => {
+      const { transport } = transportAnswering(json(status, { code: "ANY" }));
+
+      expect(await call(transport, request)).toEqual(expected);
+    });
+  });
+
+  it("does not read a 400 of the picture read as a refused picture", async () => {
+    const { transport } = transportAnswering(json(400, { code: "ANY" }));
+
+    expect(await call(transport, { op: "picture.get", bot: BOT })).toEqual({
+      kind: "unavailable",
+    });
+  });
+});
+
+describe("botConnectorSettingsViaHttp trigger descriptors", () => {
+  const DEFINITION = {
+    triggers: [
+      {
+        kind: "mention",
+        label: "Mention",
+        sender: "human",
+        requiresExistingConversation: false,
+        addressesBot: true,
+        parameters: [],
+      },
+    ],
+    scopeKinds: ["channel"],
+  };
+  const SLACK = {
+    provider: "slack",
+    bindingSchema: DEFINITION,
+    installs: [{ installKey: "T1", accountDisplayName: null }],
+  };
+  const GITHUB = {
+    provider: "github",
+    bindingSchema: DEFINITION,
+    installs: [{ installKey: "org-1", accountDisplayName: "Acme" }],
+  };
+  const request: BotConnectorSettingsRequest = {
+    op: "descriptors.list",
+    bot: BOT,
+  };
+
+  it("lists the descriptors by the bot's key alone, with GET and no body, and drops what a newer answer adds", async () => {
+    const { transport, sent } = transportAnswering(
+      json(200, { providers: [SLACK, GITHUB], extra: 1 }),
+    );
+
+    const result = await call(transport, request);
+
+    expect(result).toEqual({
+      kind: "ok",
+      answer: {
+        op: "descriptors.list",
+        descriptors: { providers: [SLACK, GITHUB] },
+      },
+    });
+    expect(sent[0]?.request.method).toBe("GET");
+    expect(sent[0]?.url.pathname).toBe("/api/connector-bindings/descriptors");
+    expect(Object.fromEntries(sent[0]?.url.searchParams ?? [])).toEqual(
+      BOT_QUERY,
+    );
+    expect(sent[0]?.request.body).toBeNull();
+  });
+
+  it("drops an extra key a newer answer adds to a provider or an install", async () => {
+    const { transport } = transportAnswering(
+      json(200, {
+        providers: [
+          {
+            ...SLACK,
+            extra: 1,
+            installs: [
+              { installKey: "T1", accountDisplayName: null, extra: 1 },
+            ],
+          },
+        ],
+      }),
+    );
+
+    expect(await call(transport, request)).toEqual({
+      kind: "ok",
+      answer: {
+        op: "descriptors.list",
+        descriptors: { providers: [SLACK] },
+      },
+    });
+  });
+
+  it.each([
+    [401, { kind: "unauthorized" }],
+    [403, { kind: "forbidden" }],
+    [404, { kind: "not_found" }],
+    [503, { kind: "unavailable" }],
+  ])("maps status %i to %j", async (status, expected) => {
+    const { transport } = transportAnswering(json(status, { code: "ANY" }));
+
+    expect(await call(transport, request)).toEqual(expected);
+  });
+
+  it.each([
+    ["an out-of-order answer", json(200, { providers: [GITHUB, SLACK] })],
+    ["an answer that is not JSON", { status: 200, text: "<html>" }],
+  ])("reads %s as unavailable", async (_name, answer) => {
+    const { transport } = transportAnswering(answer);
+
+    expect(await call(transport, request)).toEqual({ kind: "unavailable" });
   });
 });

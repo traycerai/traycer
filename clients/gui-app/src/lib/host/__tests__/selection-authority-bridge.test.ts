@@ -1,3 +1,4 @@
+import { keylessSessionPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import {
   afterEach,
   beforeEach,
@@ -1198,9 +1199,10 @@ describe("mountSelectionAuthorityBridge", () => {
       const { relay, session } = makeReturnRelay(kernel);
       relay.openAckHostInstanceId = "old-instance";
       const identity = {
+        ...keylessSessionPq,
         hostId: "host-1",
         userId: "long-outage",
-        hostPublicKey: "key",
+        hostPublicKey: "11".repeat(32),
         relayAttachUrl: "wss://relay.test/attach",
         authRecovery: "revalidate" as const,
         authEpoch: "lease",

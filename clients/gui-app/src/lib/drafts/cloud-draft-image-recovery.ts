@@ -86,6 +86,12 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { currentDraftBlobOwnerId } from "./draft-blob-transport";
+import {
+  claimCloudDraftTurn,
+  cloudDraftWorkPriority,
+  promoteCloudDraftImageRead,
+  waitCloudDraftTurn,
+} from "./cloud-draft-read-admission";
 
 import type { DraftBlobClient } from "./draft-blob-transport";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
@@ -532,11 +538,11 @@ async function drainCloudDraftImages(
       if (estimates === null) resolved.set(hash, local);
       continue;
     }
-    // The TRANSFER, not a bounded wait on it: a worker that stopped waiting
-    // early would take the next slot while its own download was still running,
-    // so the pool would bound starts rather than concurrent work. This pass is
-    // background warming with nobody blocked on it, so holding the slot for the
-    // real transfer is exactly right.
+    // The TRANSFER, not a caller's bounded wait on it: a worker that stopped
+    // waiting early would take the next slot while its own download was still
+    // running, so the pool would bound starts rather than concurrent work.
+    // This pass is background warming with nobody blocked on it, so the worker
+    // and its slot stay with the transfer until it ends or reaches its cap.
     // Idle warming may not spend relay bytes for a root the resident budget
     // already refuses. A render/submit reader can still fetch verified bytes
     // ephemerally on demand. The stash conversion deliberately has no early
@@ -624,8 +630,29 @@ function transferFor(hash: string): Promise<ImageBytes | null> {
   // renderer. Far longer than the
   // caller's wait, so it never fires on the merely-slow path the caller's
   // deadline is for.
+  const chatId = sourcesByHash.get(hash)?.[0]?.identity.chatId ?? "";
+  // A box, so the write in the transfer's own finally is visible to the
+  // read that may still be waiting for a slot. A boolean closed over here
+  // is narrowed to the value it has at this line.
+  const live = { value: true };
+  const turnInput = {
+    chatId,
+    identityKey: "",
+    headSha256: null,
+    hash,
+    priority: cloudDraftWorkPriority({ chatId, hash }),
+    isCurrent: () => live.value && stillServingIdentity(owner),
+  };
+  // Claimed before the async function awaits, so a free slot starts the
+  // byte read on this turn. A resolved gate would start it one turn later.
+  let turn = claimCloudDraftTurn(turnInput);
   const transfer = waitBounded(
-    readAndStoreFromAnyCloudSource(hash),
+    (async (): Promise<ImageBytes | null> => {
+      turn ??= await waitCloudDraftTurn(turnInput);
+      if (turn.status === "cancelled") return null;
+      if (!live.value || !stillServingIdentity(owner)) return null;
+      return readAndStoreFromAnyCloudSource(hash);
+    })(),
     CLOUD_DRAFT_IMAGE_TRANSFER_TIMEOUT_MS,
   )
     .then((settled) => {
@@ -636,6 +663,11 @@ function transferFor(hash: string): Promise<ImageBytes | null> {
       return null;
     })
     .finally(() => {
+      live.value = false;
+      // The slot ends with the transfer, including at its cap: a read that
+      // never answers must not hold a slot the next read is waiting for. A
+      // turn granted after this point is refused by `isCurrent`.
+      if (turn?.status === "go") turn.release();
       // Identity-checked: a flight started under a later owner may already own
       // the slot, and deleting by key alone would evict that one - leaving the
       // next ask to start a third. Same rule the blob transport's upload
@@ -658,6 +690,7 @@ function transferFor(hash: string): Promise<ImageBytes | null> {
  * successful reply followed by a stalled write holding a send open forever.
  */
 async function awaitTransferBounded(hash: string): Promise<ImageBytes | null> {
+  promoteCloudDraftImageRead(hash);
   const settled = await waitBounded(
     transferFor(hash),
     CLOUD_DRAFT_IMAGE_READ_TIMEOUT_MS,
