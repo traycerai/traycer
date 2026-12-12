@@ -42,7 +42,10 @@ import {
 } from "@/stores/task-bots/chat-greeting-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
   censusOf,
@@ -295,23 +298,9 @@ export function sideConversationOf(
   const handle = getOpenEpicRegistry().peek(taskId);
   if (handle === null) return FORK;
   const state = handle.store.getState();
-  const chats = state.chats.byId;
-  if (!Object.hasOwn(chats, chatId)) return FORK;
-  const kind = chatTitleKindIn(state, chatId);
-  const botChatId =
-    kind === "bot"
-      ? chatId
-      : kind === "thread"
-        ? (chats[chatId].threadOf ?? null)
-        : null;
-  if (botChatId === null || !Object.hasOwn(chats, botChatId)) return FORK;
-  const bot = chats[botChatId];
-  if (!bot.ownedByViewer || bot.archivedAt !== null) return FORK;
-  const census = censusOf({
-    chatIds: state.chats.allIds,
-    artifactIds: taskArtifactIds(state),
-  });
-  if (!isSettledBot(classifiableChat(bot), census)) return FORK;
+  const bot = viewersLiveBotAskedIn(state, chatId);
+  if (bot === null) return FORK;
+  const botChatId = bot.id;
   // A thread lives on its bot's host, the host this chat's tab is bound to.
   if ((bot.hostId ?? handle.hostId) !== hostId) return FORK;
   if (!createsThreads(readNegotiatedMethodVersion(hostId, "epic.createChat")))
@@ -328,6 +317,31 @@ export function sideConversationOf(
   const older = olderComputerCreateRefusal(taskId, hostId);
   if (older !== null) return { kind: "refused", message: older };
   return { kind: "thread", botChatId };
+}
+
+/**
+ * The bot a `/btw` asked in `chatId` starts a thread of - the chat itself for
+ * a bot, its bot for a thread - when that bot is a settled, live bot of the
+ * viewer's; `null` otherwise.
+ */
+function viewersLiveBotAskedIn(
+  state: OpenEpicState,
+  chatId: string,
+): ChatProjection | null {
+  const chats = state.chats.byId;
+  if (!Object.hasOwn(chats, chatId)) return null;
+  const kind = chatTitleKindIn(state, chatId);
+  let botChatId: string | null = null;
+  if (kind === "bot") botChatId = chatId;
+  if (kind === "thread") botChatId = chats[chatId].threadOf ?? null;
+  if (botChatId === null || !Object.hasOwn(chats, botChatId)) return null;
+  const bot = chats[botChatId];
+  if (!bot.ownedByViewer || bot.archivedAt !== null) return null;
+  const census = censusOf({
+    chatIds: state.chats.allIds,
+    artifactIds: taskArtifactIds(state),
+  });
+  return isSettledBot(classifiableChat(bot), census) ? bot : null;
 }
 
 /**

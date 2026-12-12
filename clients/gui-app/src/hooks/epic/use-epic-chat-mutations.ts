@@ -462,8 +462,9 @@ function useCreateChatForClient(
         )
           return;
         if (isInlineForkRefusal(error)) return;
+        const isThread = (variables.thread ?? null) !== null;
         if (
-          variables.thread != null &&
+          isThread &&
           reportThreadCreateRefusal(variables.epicId, variables.hostId, error)
         )
           return;
@@ -489,7 +490,10 @@ function useCreateChatForClient(
         // mapped copy claimed the error, so every branch above
         // (`E_HOST_UNSUPPORTED`, `WORKTREE_BUSY`, the transport arm) keeps its
         // written-for-a-person sentence and never gains a raw suffix.
-        toastFromHostErrorWithDetail(error, "Couldn't create agent.");
+        toastFromHostErrorWithDetail(
+          error,
+          isThread ? "Couldn't create the thread." : "Couldn't create agent.",
+        );
       },
     },
   });

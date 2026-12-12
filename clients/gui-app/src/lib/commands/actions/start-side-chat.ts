@@ -68,7 +68,8 @@ import {
  * `epic.createChat@1.1` - are the clone flow's two recoverable arms
  * (`classifyRecoverableForkFailure`), and get its recovery: retry EXACTLY once
  * without `forkSource`, so the question is still asked, just without history.
- * The shared create toast stays silent on those two by the same classifier. *
+ * The shared create toast stays silent on those two by the same classifier.
+ *
  * ## In a bot's chat, a thread
  *
  * Asked in a bot's or a thread's chat (`thread` set), the side conversation
@@ -105,7 +106,11 @@ export interface StartSideChatArgs {
   readonly createChat: CreateChatCommand;
   /** Fired right before the settings-only retry - the side chat still opens. */
   readonly onHistoryUnavailable: (reason: RecoverableForkFailure) => void;
-  /** The bot to start a thread of instead of forking, or `null` to fork. */
+  /**
+   * The bot to start a thread of instead of forking, or `null` to fork. Set
+   * only with a question: a bare `/btw` in a bot's chat is a fresh thread,
+   * which its caller opens as the bot's "+" does (`startFreshThread`).
+   */
   readonly thread: SideChatThread | null;
 }
 
@@ -268,10 +273,6 @@ export function startSideChat(args: StartSideChatArgs): CancelFn | null {
           }
           recordDesktopDraftDeliveries(args.draftDeliveries);
           if (cancelled) return;
-          if (thread !== null) {
-            thread.open(result.chatId);
-            return;
-          }
           projectionCancel = openCreatedChatWhenProjected(
             openIntentForPlacement(args, result.chatId),
           );
