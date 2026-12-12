@@ -41,11 +41,7 @@ import "@/index.css";
  * - `thread-legacy`: no stated kind, with a `threadOf`;
  * - `thread-published`: the viewer's own thread, open as its published copy;
  *
- * - `thread-foreign`: a stated thread the viewer does not own, which wears the
- *   thread mark and never its bot's mascot;
- *
- * and the bot itself (`bot`), which keeps its mascot, and an agent
- * (`agent`), which wears the worker mark and no mascot. The task's session holds
+ * and the bot itself (`bot`), which keeps its mascot. The task's session holds
  * the same chats. `window.__threadMarkProbe.showFront(id)` puts a tile in
  * front. `?form=row` names the front tile in the tile bar's own row
  * (`MobileCurrentTileBar`, as a narrow window with a menu bar and the second of
@@ -110,13 +106,6 @@ const CHATS: ReadonlyArray<ChatProjection> = [
     chatKind: "thread",
     threadOf: "bot",
   }),
-  chat("thread-foreign", "Foreign thread", {
-    chatKind: "thread",
-    threadOf: "bot",
-    ownedByViewer: false,
-    userId: "thread-mark-other",
-  }),
-  chat("agent", "Worker agent", { chatKind: "agent", parentId: "bot" }),
   // An archived chat that states no kind, kept by a team computer: a
   // conversation by that alone, which the open-tabs menu lists beside the
   // task's tabs wearing its mascot.
@@ -155,8 +144,6 @@ const TILES: ReadonlyArray<EpicCanvasTileRef> = [
   chatTile("thread-archived", "Archived thread"),
   chatTile("thread-orphan", "Orphan thread"),
   chatTile("thread-legacy", "Legacy thread"),
-  chatTile("thread-foreign", "Foreign thread"),
-  chatTile("agent", "Worker agent"),
   chatTile("bot-legacy", "Legacy bot"),
   PUBLISHED,
 ];

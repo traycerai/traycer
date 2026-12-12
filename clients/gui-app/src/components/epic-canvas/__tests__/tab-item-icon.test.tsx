@@ -116,6 +116,12 @@ describe("TabItemIcon for a chat tab", () => {
     expect(icon.querySelector('[data-testid="thread-mark"]')).not.toBeNull();
   });
 
+  it("draws the thread mark, no mascot, for a live thread tab", () => {
+    const icon = renderIcon(chatTile("thread-x"));
+    expect(icon.querySelector('[data-testid="thread-mark"]')).not.toBeNull();
+    expect(icon.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
+  });
+
   it.each(["bot-x", "bot-archived"])(
     "draws %s's own mascot for its live tab",
     (id) => {

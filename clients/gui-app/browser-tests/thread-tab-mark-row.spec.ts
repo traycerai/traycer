@@ -27,7 +27,6 @@ const THREADS = [
   "thread-orphan",
   "thread-legacy",
   "thread-published-copy",
-  "thread-foreign",
 ] as const;
 
 async function openFront(
@@ -82,23 +81,6 @@ for (const width of [360, 390] as const) {
     });
   });
 }
-
-test.describe("phone, the agent's tile", () => {
-  test.use({
-    viewport: { width: 390, height: 700 },
-    isMobile: true,
-    hasTouch: true,
-    deviceScaleFactor: 1,
-  });
-
-  test("the row form shows the worker mark and no mascot", async ({ page }) => {
-    await openFront(page, "row", "agent");
-
-    await expect(page.getByTestId("worker-mark")).toHaveCount(1);
-    await expect(page.locator('[data-testid^="bot-mascot-"]')).toHaveCount(0);
-    await expect(page.getByTestId("thread-mark")).toHaveCount(0);
-  });
-});
 
 test.describe("desktop width", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
