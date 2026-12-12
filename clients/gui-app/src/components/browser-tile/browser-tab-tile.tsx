@@ -27,6 +27,7 @@ import {
 import { offersContinueHere } from "./browser-native-elsewhere";
 import {
   BrowserPeekTile,
+  type BrowserCrashRecoveryChange,
   type BrowserPeekCompleteMeaning,
   type BrowserPeekNode,
 } from "./browser-peek-tile";
@@ -177,6 +178,8 @@ export function PendingBrowserTabTile(props: {
 }
 
 interface BrowserTabTileSurfaceProps extends BrowserTabTileProps {
+  readonly recoveryActive: boolean;
+  readonly onCrashRecoveryChange: (change: BrowserCrashRecoveryChange) => void;
   readonly hostUnreachable: boolean;
   readonly hostLabel: string;
   readonly frameGeneration: number;
@@ -406,6 +409,14 @@ function streamsTab(
   session: BrowserSessionInfo,
   tab: BrowserSessionInfo["tabs"][number],
 ): boolean {
+  if (props.recoveryActive) return true;
+  if (
+    tab.status === "crashed" &&
+    session.runtime.kind === "electron" &&
+    props.canMaterializeElectron &&
+    props.binding === null
+  )
+    return true;
   if (props.remoteWakeStatus === "placed") return false;
   if (session.runtime.kind !== "electron" || !props.canMaterializeElectron) {
     return true;
@@ -429,17 +440,27 @@ interface StreamedTabPresentation {
   readonly completeMeans: BrowserPeekCompleteMeaning;
 }
 
+function isPendingPlacement(
+  props: BrowserTabTileSurfaceProps,
+  session: BrowserSessionInfo,
+  tab: BrowserSessionInfo["tabs"][number],
+): boolean {
+  return (
+    tab.status !== "crashed" &&
+    !props.recoveryActive &&
+    (props.remoteWakeStatus === "pending" ||
+      (props.remoteDesktopPlacementPending &&
+        session.runtime.kind === "dormant"))
+  );
+}
+
 function currentStreamedTab(
   props: BrowserTabTileSurfaceProps,
 ): StreamedTabPresentation | null {
   const { session, tab } = props;
   if (!props.inventoryReady || session === undefined || tab === undefined)
     return null;
-  if (
-    props.remoteWakeStatus === "pending" ||
-    (props.remoteDesktopPlacementPending && session.runtime.kind === "dormant")
-  )
-    return null;
+  if (isPendingPlacement(props, session, tab)) return null;
   if (!streamsTab(props, session, tab)) return null;
   return {
     identity: browserPeekFrameKey(props.node),
@@ -495,6 +516,8 @@ function renderStreamedTab(
       scope={browserTileScope(props.placement)}
       node={stream.node}
       visible={props.visible}
+      recoveryActive={props.recoveryActive}
+      onCrashRecoveryChange={props.onCrashRecoveryChange}
       hostUnreachable={held}
       onConvertToPip={props.onConvertToPip}
       onRequestNewTab={props.onRequestNewTab}
@@ -544,11 +567,7 @@ function BrowserTabTileSurface(props: BrowserTabTileSurfaceProps) {
       </div>
     );
   }
-  if (
-    props.remoteWakeStatus === "pending" ||
-    (props.remoteDesktopPlacementPending &&
-      props.session.runtime.kind === "dormant")
-  ) {
+  if (isPendingPlacement(props, props.session, props.tab)) {
     return (
       <div className="flex h-full w-full items-center justify-center px-4 text-ui-sm text-muted-foreground">
         Loading browser session…
@@ -1304,8 +1323,33 @@ function useRemoteDormantSessionWake(args: {
   };
 }
 
+function useCrashRecovery(
+  node: BrowserTileNode,
+  frameGeneration: number,
+): {
+  readonly active: boolean;
+  readonly onChange: (change: BrowserCrashRecoveryChange) => void;
+} {
+  const recoveryIdentity = JSON.stringify([
+    browserPeekFrameKey(node),
+    frameGeneration,
+  ]);
+  const [recoveringIdentity, setRecoveringIdentity] = useState<string | null>(
+    null,
+  );
+  if (recoveringIdentity !== null && recoveringIdentity !== recoveryIdentity)
+    setRecoveringIdentity(null);
+  return {
+    active: recoveringIdentity === recoveryIdentity,
+    onChange: (change) =>
+      setRecoveringIdentity(change === "succeeded" ? null : recoveryIdentity),
+  };
+}
+
 export function BrowserTabTile(props: BrowserTabTileProps) {
   const frameGeneration = useBrowserPeekFrameGeneration();
+  const { active: recoveryActive, onChange: onCrashRecoveryChange } =
+    useCrashRecovery(props.node, frameGeneration);
   useBrowserPeekFrameOwner(browserPeekFrameKey(props.node), frameGeneration);
   const sessions = useBrowserSessionsContext();
   const attachTab = sessions.attachTab;
@@ -1489,26 +1533,28 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
       session,
       tab,
       tabId: props.node.tabId,
-      visible: props.visible,
+      visible: props.visible && !recoveryActive,
       hostReachable: reachability.status !== "unreachable",
       binding,
       wakeActive,
       wakeExpired,
     });
   const attachRequestedTabIdRef = useRef<string | null>(null);
-  const shouldRequestAttach = shouldRequestTabAttach({
-    canMaterializeElectron: sessions.canMaterializeElectron,
-    inventoryReady: sessions.inventoryReady,
-    visible: props.visible,
-    session,
-    tab,
-    binding,
-    desktopWindowId,
-    remoteDesktopAcceptance: sessions.remoteDesktopAcceptance,
-    hostReachable: reachability.status !== "unreachable",
-    attachUnsupported: attachUnsupportedReason !== null,
-    suppressRemoteTabAttach,
-  });
+  const shouldRequestAttach =
+    !recoveryActive &&
+    shouldRequestTabAttach({
+      canMaterializeElectron: sessions.canMaterializeElectron,
+      inventoryReady: sessions.inventoryReady,
+      visible: props.visible,
+      session,
+      tab,
+      binding,
+      desktopWindowId,
+      remoteDesktopAcceptance: sessions.remoteDesktopAcceptance,
+      hostReachable: reachability.status !== "unreachable",
+      attachUnsupported: attachUnsupportedReason !== null,
+      suppressRemoteTabAttach,
+    });
   // A LAYOUT effect, and that one word is the whole ordering guarantee.
   //
   // On the activation this effect exists for - a dormant tab, in the window
@@ -1592,6 +1638,8 @@ export function BrowserTabTile(props: BrowserTabTileProps) {
           hostUnreachable={reachability.status === "unreachable"}
           hostLabel={reachability.hostLabel}
           frameGeneration={frameGeneration}
+          recoveryActive={recoveryActive}
+          onCrashRecoveryChange={onCrashRecoveryChange}
           canMaterializeElectron={sessions.canMaterializeElectron}
           desktopWindowId={desktopWindowId}
           remoteDesktopAcceptance={sessions.remoteDesktopAcceptance}

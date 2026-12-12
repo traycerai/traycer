@@ -161,6 +161,8 @@ function sessionTileWithOptions(
     readonly retryCrashedTab?: BrowserSessionsState["retryCrashedTab"];
     readonly supportsNativeBrowserShape?: boolean;
     readonly viewports?: BrowserSessionsState["viewports"];
+    readonly openTab?: BrowserSessionsState["openTab"];
+    readonly attachTab?: BrowserSessionsState["attachTab"];
   },
 ) {
   const sessions: BrowserSessionsState = {
@@ -182,10 +184,10 @@ function sessionTileWithOptions(
     viewports: options.viewports ?? {},
     errorMessage: null,
     retry: vi.fn(),
-    openTab: vi.fn(),
+    openTab: options.openTab ?? vi.fn(),
     prepareOpenTab: vi.fn(),
     closeTab: vi.fn(),
-    attachTab: vi.fn(() => Promise.resolve()),
+    attachTab: options.attachTab ?? vi.fn(() => Promise.resolve()),
     moveTab: vi.fn(),
     setViewport: vi.fn(),
     reportViewport: vi.fn(),
@@ -353,8 +355,28 @@ function ownedViewport(
       applied: null,
       revision: 0,
       source: null,
-      fitOwnerId: JSON.stringify([browserTabId(), "instance-1"]),
+      fitOwnerId: JSON.stringify([
+        desk.windowId ?? browserTabId(),
+        "instance-1",
+      ]),
       touch: false,
+    },
+  };
+}
+
+function ownedFixedViewport(
+  sessionId: string,
+  tabId: string,
+): BrowserSessionsState["viewports"] {
+  const viewports = ownedViewport(sessionId, tabId);
+  const viewport = viewports[tabId];
+  if (viewport === undefined) throw new Error("expected the owned viewport");
+  return {
+    ...viewports,
+    [tabId]: {
+      ...viewport,
+      intent: { mode: "fixed", width: 800, height: 600 },
+      applied: { width: 800, height: 600, dpr: 1 },
     },
   };
 }
@@ -424,14 +446,23 @@ it("keeps the BrowserTabTile viewer, keyboard and painted frame through reachabi
     hostId: "host-test",
     sessionId: SESSION_ID,
     runtime: AWAKE,
-    tabs: [tabInfo({ tabId: "tab-1", url: PAGE, status: "ready" })],
+    tabs: [
+      tabInfo({
+        tabId: "tab-1",
+        url: PAGE,
+        status: "ready",
+        agentDriven: true,
+      }),
+    ],
   });
-  const renderTile = (inventoryReady: boolean) =>
+  const renderTile = (inventoryReady: boolean, viewportReady: boolean) =>
     sessionTileWithOptions(session, "tab-1", null, {
       client: VIEWER,
       inventoryReady,
+      supportsNativeBrowserShape: inventoryReady,
+      viewports: viewportReady ? ownedFixedViewport(SESSION_ID, "tab-1") : {},
     });
-  const view = renderPeekTile(renderTile(true));
+  const view = renderPeekTile(renderTile(true, true));
   const stream = liveStream({ streamClient });
   open(stream);
   act(() => {
@@ -449,17 +480,27 @@ it("keeps the BrowserTabTile viewer, keyboard and painted frame through reachabi
   });
   const image = paintFrame(stream);
   const ime = screen.getByRole("textbox", { name: "Browser IME input" });
+  const width = screen.getByRole("spinbutton", { name: "Viewport width" });
+  const height = screen.getByRole("spinbutton", { name: "Viewport height" });
+  const release = screen.getByRole("button", { name: "Release control" });
+  expect(width).toHaveProperty("value", "800");
+  expect(height).toHaveProperty("value", "600");
   act(() => ime.focus());
   const imageSrc = image.getAttribute("src");
   const navBeforeLoss = stream.sentFrames.filter(({ kind }) => kind === "nav");
 
   hooks.reachability = "unreachable";
-  view.rerender(renderTile(true));
+  view.rerender(renderTile(true, true));
   expect(screen.getByAltText("Browser screencast")).toBe(image);
   expect(screen.getByRole("textbox", { name: "Browser IME input" })).toBe(ime);
   expect(ime).toHaveProperty("disabled", false);
   expect(document.activeElement).toBe(ime);
   expect(image.getAttribute("src")).toBe(imageSrc);
+  expect(width).toHaveProperty("value", "800");
+  expect(height).toHaveProperty("value", "600");
+  expect(width).toHaveProperty("disabled", true);
+  expect(height).toHaveProperty("disabled", true);
+  expect(release).toHaveProperty("disabled", true);
   expect(screen.getByRole("button", { name: "Back" })).toHaveProperty(
     "disabled",
     true,
@@ -476,17 +517,41 @@ it("keeps the BrowserTabTile viewer, keyboard and painted frame through reachabi
   ).toEqual([]);
 
   hooks.reachability = "reachable";
-  view.rerender(renderTile(false));
+  view.rerender(renderTile(false, false));
   expect(screen.getByAltText("Browser screencast")).toBe(image);
   expect(screen.getByRole("textbox", { name: "Browser IME input" })).toBe(ime);
   expect(ime).toHaveProperty("disabled", false);
+  expect(screen.getByRole("spinbutton", { name: "Viewport width" })).toBe(
+    width,
+  );
+  expect(screen.getByRole("spinbutton", { name: "Viewport height" })).toBe(
+    height,
+  );
+  expect(width).toHaveProperty("value", "800");
+  expect(height).toHaveProperty("value", "600");
+  expect(width).toHaveProperty("disabled", true);
+  expect(height).toHaveProperty("disabled", true);
+  expect(release).toHaveProperty("disabled", true);
   await act(() => vi.advanceTimersByTimeAsync(4_999));
   expect(screen.queryByText("Reconnecting")).toBeNull();
   await act(() => vi.advanceTimersByTimeAsync(1));
   expect(screen.getByText("Reconnecting")).toBeTruthy();
   expect(screen.getByAltText("Browser screencast")).toBe(image);
-  view.rerender(renderTile(true));
+  view.rerender(renderTile(true, false));
   expect(screen.getByAltText("Browser screencast")).toBe(image);
+  expect(screen.getByRole("spinbutton", { name: "Viewport width" })).toBe(
+    width,
+  );
+  expect(screen.getByRole("spinbutton", { name: "Viewport height" })).toBe(
+    height,
+  );
+  expect(width).toHaveProperty("disabled", true);
+  expect(height).toHaveProperty("disabled", true);
+  expect(release).toHaveProperty("disabled", true);
+  view.rerender(renderTile(true, true));
+  expect(width).toHaveProperty("disabled", false);
+  expect(height).toHaveProperty("disabled", false);
+  expect(release).toHaveProperty("disabled", false);
   expect(screen.getByRole("textbox", { name: "Browser IME input" })).toBe(ime);
   expect(ime).toHaveProperty("disabled", false);
   expect(streamClient.sessions).toEqual([stream]);
@@ -562,7 +627,8 @@ it("keeps a dormant placeholder scoped to its frame identity and cache generatio
   expect(screen.queryByAltText("")).toBeNull();
 });
 
-it("waits for crashed-tab recovery acknowledgement before resubscribing", async () => {
+it("recovers a local Electron crash with no binding only after its acknowledgement", async () => {
+  desk.windowId = "window-1";
   const streamClient = new ScreencastLineStreamClient(
     true,
     CURRENT_SCREENCAST_LINE,
@@ -571,13 +637,168 @@ it("waits for crashed-tab recovery acknowledgement before resubscribing", async 
   const session = sessionInfo({
     hostId: "host-test",
     sessionId: SESSION_ID,
+    runtime: ELECTRON,
+    tabs: [tabInfo({ tabId: "tab-1", url: PAGE, status: "crashed" })],
+  });
+  const recovery = deferredVoid();
+  const retryCrashedTab = vi.fn<
+    (sessionId: string, tabId: string, viewerId: string) => Promise<void>
+  >(() => recovery.promise);
+  const openTab = vi.fn();
+  const attachTab = vi.fn(() => Promise.resolve());
+  const view = renderPeekTile(
+    sessionTileWithOptions(session, "tab-1", null, {
+      client: NATIVE_CLIENT,
+      inventoryReady: true,
+      retryCrashedTab,
+      supportsNativeBrowserShape: true,
+      viewports: ownedViewport(SESSION_ID, "tab-1"),
+      openTab,
+      attachTab,
+    }),
+  );
+  expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
+  expect(screen.queryByTestId("native-tab")).toBeNull();
+  expect(streamClient.sessions).toHaveLength(0);
+
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+  const [requestedSessionId, requestedTabId, viewerId] =
+    retryCrashedTab.mock.calls[0] ?? [];
+  expect(retryCrashedTab).toHaveBeenCalledExactlyOnceWith(
+    SESSION_ID,
+    "tab-1",
+    expect.any(String),
+  );
+  expect(viewerId).toEqual(expect.any(String));
+  expect(requestedSessionId).toBe(SESSION_ID);
+  expect(requestedTabId).toBe("tab-1");
+  expect(streamClient.sessions).toHaveLength(0);
+  expect(openTab).not.toHaveBeenCalled();
+  expect(attachTab).not.toHaveBeenCalled();
+
+  const recovered = sessionInfo({
+    hostId: "host-test",
+    sessionId: SESSION_ID,
+    runtime: { kind: "electron", revision: ELECTRON.revision + 1 },
+    tabs: [tabInfo({ tabId: "tab-1", url: PAGE, status: "ready" })],
+  });
+  const recoverySurface = screen.getByText("Couldn't show this tab.");
+  const retryButton = screen.getByRole("button", { name: "Retry" });
+  desk.binding = {
+    hostId: "host-test",
+    sessionId: SESSION_ID,
+    tabId: "tab-1",
+    registrationId: "native-1",
+    control: vi.fn(async () => {}),
+    bindSurface: vi.fn(),
+  };
+  view.rerender(
+    sessionTileWithOptions(recovered, "tab-1", null, {
+      client: NATIVE_CLIENT,
+      inventoryReady: true,
+      retryCrashedTab,
+      supportsNativeBrowserShape: true,
+      viewports: ownedViewport(SESSION_ID, "tab-1"),
+      openTab,
+      attachTab,
+    }),
+  );
+  expect(screen.getByText("Couldn't show this tab.")).toBe(recoverySurface);
+  expect(screen.getByRole("button", { name: "Retry" })).toBe(retryButton);
+  expect(screen.queryByTestId("native-tab")).toBeNull();
+  expect(streamClient.sessions).toHaveLength(0);
+  expect(openTab).not.toHaveBeenCalled();
+  expect(attachTab).not.toHaveBeenCalled();
+  await act(() => vi.advanceTimersByTimeAsync(10_000));
+  expect(screen.queryByRole("button", { name: "Reopen tab" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Retry" })).toBe(retryButton);
+
+  recovery.resolve();
+  await act(() => recovery.promise);
+  view.rerender(
+    sessionTileWithOptions(recovered, "tab-1", null, {
+      client: NATIVE_CLIENT,
+      inventoryReady: true,
+      retryCrashedTab,
+      supportsNativeBrowserShape: true,
+      viewports: ownedViewport(SESSION_ID, "tab-1"),
+      openTab,
+      attachTab,
+    }),
+  );
+  expect(screen.getByTestId("native-tab")).toBeTruthy();
+  expect(streamClient.sessions).toHaveLength(0);
+  expect(openTab).not.toHaveBeenCalled();
+  expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
+  view.unmount();
+});
+
+it("keeps Retry after a local Electron crash recovery acknowledgement is refused", async () => {
+  desk.windowId = "window-1";
+  const streamClient = new ScreencastLineStreamClient(
+    true,
+    CURRENT_SCREENCAST_LINE,
+  );
+  hooks.client = streamClient;
+  const session = sessionInfo({
+    hostId: "host-test",
+    sessionId: SESSION_ID,
+    runtime: ELECTRON,
+    tabs: [tabInfo({ tabId: "tab-1", url: PAGE, status: "crashed" })],
+  });
+  const retryCrashedTab = vi.fn(() => Promise.reject(new Error("refused")));
+  const openTab = vi.fn();
+  const attachTab = vi.fn(() => Promise.resolve());
+  const view = renderPeekTile(
+    sessionTileWithOptions(session, "tab-1", null, {
+      client: NATIVE_CLIENT,
+      inventoryReady: true,
+      retryCrashedTab,
+      supportsNativeBrowserShape: true,
+      viewports: ownedViewport(SESSION_ID, "tab-1"),
+      openTab,
+      attachTab,
+    }),
+  );
+  const retryButton = screen.getByRole("button", { name: "Retry" });
+
+  fireEvent.click(retryButton);
+  expect(retryCrashedTab).toHaveBeenCalledExactlyOnceWith(
+    SESSION_ID,
+    "tab-1",
+    expect.any(String),
+  );
+  expect(retryButton).toHaveProperty("disabled", true);
+  await vi.waitFor(() => expect(retryButton).toHaveProperty("disabled", false));
+  expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Retry" })).toBe(retryButton);
+  expect(screen.queryByRole("button", { name: "Reopen tab" })).toBeNull();
+  expect(screen.queryByTestId("native-tab")).toBeNull();
+  expect(streamClient.sessions).toHaveLength(0);
+  expect(openTab).not.toHaveBeenCalled();
+  expect(attachTab).not.toHaveBeenCalled();
+  view.unmount();
+});
+
+it("waits for a headless crash acknowledgement after inventory reports ready, then paints recovered pixels", async () => {
+  const streamClient = new ScreencastLineStreamClient(
+    true,
+    CURRENT_SCREENCAST_LINE,
+  );
+  hooks.client = streamClient;
+  const crashed = sessionInfo({
+    hostId: "host-test",
+    sessionId: SESSION_ID,
     runtime: AWAKE,
     tabs: [tabInfo({ tabId: "tab-1", url: PAGE, status: "crashed" })],
   });
   const recovery = deferredVoid();
-  const retryCrashedTab = vi.fn(() => recovery.promise);
+  const retryCrashedTab = vi.fn<
+    (sessionId: string, tabId: string, viewerId: string) => Promise<void>
+  >(() => recovery.promise);
   const view = renderPeekTile(
-    sessionTileWithOptions(session, "tab-1", null, {
+    sessionTileWithOptions(crashed, "tab-1", null, {
       client: VIEWER,
       inventoryReady: true,
       retryCrashedTab,
@@ -586,23 +807,16 @@ it("waits for crashed-tab recovery acknowledgement before resubscribing", async 
     }),
   );
   expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
+  expect(streamClient.sessions).toHaveLength(0);
 
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-
-  expect(retryCrashedTab).toHaveBeenCalledExactlyOnceWith(
-    SESSION_ID,
-    "tab-1",
-    expect.any(String),
-  );
-  expect(streamClient.sessions).toHaveLength(1);
-  const recovered = sessionInfo({
-    hostId: "host-test",
-    sessionId: SESSION_ID,
-    runtime: AWAKE,
+  const viewerId = retryCrashedTab.mock.calls[0]?.[2];
+  const ready = sessionInfo({
+    ...crashed,
     tabs: [tabInfo({ tabId: "tab-1", url: PAGE, status: "ready" })],
   });
   view.rerender(
-    sessionTileWithOptions(recovered, "tab-1", null, {
+    sessionTileWithOptions(ready, "tab-1", null, {
       client: VIEWER,
       inventoryReady: true,
       retryCrashedTab,
@@ -610,9 +824,17 @@ it("waits for crashed-tab recovery acknowledgement before resubscribing", async 
       viewports: ownedViewport(SESSION_ID, "tab-1"),
     }),
   );
+  expect(screen.queryByAltText("Browser screencast")).toBeNull();
+  expect(streamClient.sessions).toHaveLength(0);
+
   recovery.resolve();
   await act(() => recovery.promise);
-  expect(streamClient.sessions).toHaveLength(2);
+  expect(streamClient.sessions).toHaveLength(1);
+  expect(retryCrashedTab).toHaveBeenCalledExactlyOnceWith(
+    SESSION_ID,
+    "tab-1",
+    viewerId,
+  );
   const recoveredStream = liveStream({ streamClient });
   open(recoveredStream);
   const recoveredFrame = paintFrame(recoveredStream);
@@ -620,7 +842,88 @@ it("waits for crashed-tab recovery acknowledgement before resubscribing", async 
     "data:image/jpeg;base64,AQID",
   );
   expect(screen.queryByText("Couldn't show this tab.")).toBeNull();
-  view.unmount();
+});
+
+it("resubscribes once after a failed screencast crash recovers across a runtime revision", async () => {
+  const streamClient = new ScreencastLineStreamClient(
+    true,
+    CURRENT_SCREENCAST_LINE,
+  );
+  hooks.client = streamClient;
+  const sessionAtRevision = (revision: number, status: "ready" | "crashed") =>
+    sessionInfo({
+      hostId: "host-test",
+      sessionId: SESSION_ID,
+      runtime: { kind: "headless", revision },
+      tabs: [tabInfo({ tabId: "tab-1", url: PAGE, status })],
+    });
+  const recovery = deferredVoid();
+  const retryCrashedTab = vi.fn(() => recovery.promise);
+  const view = renderPeekTile(
+    sessionTileWithOptions(
+      sessionAtRevision(AWAKE.revision, "ready"),
+      "tab-1",
+      null,
+      {
+        client: VIEWER,
+        inventoryReady: true,
+        retryCrashedTab,
+        supportsNativeBrowserShape: true,
+        viewports: ownedViewport(SESSION_ID, "tab-1"),
+      },
+    ),
+  );
+  const failedStream = liveStream({ streamClient });
+  open(failedStream);
+  failedStream.emitFatal("screencast failed");
+
+  view.rerender(
+    sessionTileWithOptions(
+      sessionAtRevision(AWAKE.revision, "crashed"),
+      "tab-1",
+      null,
+      {
+        client: VIEWER,
+        inventoryReady: true,
+        retryCrashedTab,
+        supportsNativeBrowserShape: true,
+        viewports: ownedViewport(SESSION_ID, "tab-1"),
+      },
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(retryCrashedTab).toHaveBeenCalledExactlyOnceWith(
+    SESSION_ID,
+    "tab-1",
+    expect.any(String),
+  );
+  expect(streamClient.sessions).toHaveLength(1);
+
+  view.rerender(
+    sessionTileWithOptions(
+      sessionAtRevision(AWAKE.revision + 1, "ready"),
+      "tab-1",
+      null,
+      {
+        client: VIEWER,
+        inventoryReady: true,
+        retryCrashedTab,
+        supportsNativeBrowserShape: true,
+        viewports: ownedViewport(SESSION_ID, "tab-1"),
+      },
+    ),
+  );
+  expect(streamClient.sessions).toHaveLength(1);
+  expect(screen.queryByAltText("Browser screencast")).toBeNull();
+
+  recovery.resolve();
+  await act(() => recovery.promise);
+  expect(streamClient.sessions).toHaveLength(2);
+  expect(retryCrashedTab).toHaveBeenCalledExactlyOnceWith(
+    SESSION_ID,
+    "tab-1",
+    expect.any(String),
+  );
 });
 
 it("does not resubscribe a crashed tab when its recovery acknowledgement arrives after rebind", async () => {
@@ -647,6 +950,7 @@ it("does not resubscribe a crashed tab when its recovery acknowledgement arrives
       viewports: ownedViewport(SESSION_ID, "tab-1"),
     }),
   );
+  expect(streamClient.sessions).toHaveLength(0);
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   const subscriptionsAfterRebind = streamClient.sessions.length;
   view.rerender(
@@ -662,9 +966,8 @@ it("does not resubscribe a crashed tab when its recovery acknowledgement arrives
   recovery.resolve();
   await act(() => recovery.promise);
   expect(streamClient.sessions).toHaveLength(subscriptionsForNewTab);
-  expect(streamClient.sessions.length).toBeGreaterThan(
-    subscriptionsAfterRebind,
-  );
+  expect(subscriptionsAfterRebind).toBe(0);
+  expect(subscriptionsForNewTab).toBe(0);
 });
 
 it("replays a tap and typing held during wake with the same outcome as after open", () => {

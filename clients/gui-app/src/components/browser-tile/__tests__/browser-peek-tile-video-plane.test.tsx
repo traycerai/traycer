@@ -1652,7 +1652,7 @@ describe("BrowserPeekTile video plane", () => {
       stream.emitContinuityStatus("reconnecting", "held");
     });
     expect(screen.queryByText("Stale")).toBeNull();
-    expect(screen.queryByText("Reconnecting")).toBeNull();
+    expect(screen.getByText("Reconnecting")).toBeTruthy();
 
     const nextFrame = callbacks.findLast((queued) => queued.source === source);
     if (nextFrame === undefined || nextFrame === firstFrame) {
@@ -1692,7 +1692,7 @@ describe("BrowserPeekTile video plane", () => {
       stream.emitContinuityStatus("reconnecting", "held");
     });
     expect(screen.queryByText("Stale")).toBeNull();
-    expect(screen.queryByText("Reconnecting")).toBeNull();
+    expect(screen.getByText("Reconnecting")).toBeTruthy();
 
     paintJpeg(2, [4, 5, 6]);
     const freshImage = screencastImage();
@@ -1799,7 +1799,7 @@ describe("BrowserPeekTile video plane", () => {
     });
     fireEvent.load(image);
     expect(screen.queryByText("Stale")).toBeNull();
-    expect(screen.queryByText("Reconnecting")).toBeNull();
+    expect(screen.getByText("Reconnecting")).toBeTruthy();
 
     await act(async () => {
       jpegFrame(2, [1, 2, 3]);

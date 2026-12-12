@@ -3221,9 +3221,6 @@ describe("BrowserPeekTile quiet stream status", () => {
     const stream = liveStream();
     act(() => stream.emitContinuityStatus("reconnecting", "held"));
     expect(screen.getByAltText("Browser screencast")).toBe(image);
-    advance(4_999);
-    expect(screen.queryByText("Reconnecting")).toBeNull();
-    advance(1);
     expect(screen.getByText("Reconnecting")).toBeTruthy();
     act(() => stream.emitContinuityStatus("open", "continued"));
     expect(screen.getByAltText("Browser screencast")).toBe(image);
@@ -3250,6 +3247,31 @@ describe("BrowserPeekTile quiet stream status", () => {
     expect(screen.getByAltText("Browser screencast")).toBe(image);
     expect(screen.queryByText("Reconnecting")).toBeNull();
     expect(screen.queryByTestId("screencast-connecting")).toBeNull();
+  });
+
+  it("keeps one five-second reconnect deadline as loss causes change", () => {
+    renderPeekTile(tile(true, 1));
+    receiveJpeg();
+    const image = screen.getByAltText("Browser screencast");
+    fireEvent.load(image);
+    const stream = liveStream();
+    armPeekTile(stream);
+    fireEvent.keyDown(imeInput(), { key: "Enter", code: "Enter" });
+
+    advance(2_000);
+    act(() => stream.emitContinuityStatus("reconnecting", null));
+    advance(4_999);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
+    expect(screen.getByAltText("Browser screencast")).toBe(image);
+
+    advance(1);
+    expect(screen.getByText("Reconnecting")).toBeTruthy();
+    expect(screen.getByAltText("Browser screencast")).toBe(image);
+
+    act(() => emitJpeg(8));
+    const fresh = screen.getByAltText("Browser screencast");
+    fireEvent.load(fresh);
+    expect(screen.queryByText("Reconnecting")).toBeNull();
   });
 
   it.each([
@@ -3477,51 +3499,67 @@ describe("BrowserPeekTile quiet stream status", () => {
     const openTab = vi.fn(() => Promise.reject(new Error("not expected")));
     const recovery = deferredVoid();
     const retryCrashedTab = vi.fn(() => recovery.promise);
+    const crashed = sessionInfo({
+      sessionId: PEEK_NODE.sessionId,
+      hostId: PEEK_NODE.hostId,
+      tabs: [tabInfo({ tabId: PEEK_NODE.tabId, status: "crashed" })],
+    });
+    const value: BrowserSessionsState = {
+      ...sessions,
+      openTab,
+      retryCrashedTab,
+      supportsNativeBrowserShape: true,
+      viewports: {
+        [PEEK_NODE.tabId]: {
+          sessionId: PEEK_NODE.sessionId,
+          tabId: PEEK_NODE.tabId,
+          intent: { mode: "fit" },
+          applied: null,
+          revision: 0,
+          source: null,
+          fitOwnerId: JSON.stringify([browserTabId(), PEEK_NODE.instanceId]),
+          touch: false,
+        },
+      },
+      items: [crashed],
+    };
     const rendered = renderPeekTile(
-      <BrowserSessionsContext.Provider
-        value={{
-          ...sessions,
-          openTab,
-          retryCrashedTab,
-          supportsNativeBrowserShape: true,
-          viewports: {
-            [PEEK_NODE.tabId]: {
-              sessionId: PEEK_NODE.sessionId,
-              tabId: PEEK_NODE.tabId,
-              intent: { mode: "fit" },
-              applied: null,
-              revision: 0,
-              source: null,
-              fitOwnerId: JSON.stringify([
-                browserTabId(),
-                PEEK_NODE.instanceId,
-              ]),
-              touch: false,
-            },
-          },
-          items: [
-            sessionInfo({
-              sessionId: PEEK_NODE.sessionId,
-              hostId: PEEK_NODE.hostId,
-              tabs: [tabInfo({ tabId: PEEK_NODE.tabId, status: "crashed" })],
-            }),
-          ],
-        }}
-      >
+      <BrowserSessionsContext.Provider value={value}>
         {peekTileElement()}
       </BrowserSessionsContext.Provider>,
     );
     expect(screen.getByText("Couldn't show this tab.")).toBeTruthy();
+    expect(client.subscribes).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(retryCrashedTab).toHaveBeenCalledExactlyOnceWith(
       PEEK_NODE.sessionId,
       PEEK_NODE.tabId,
       JSON.stringify([browserTabId(), PEEK_NODE.instanceId]),
     );
-    expect(client.subscribes).toHaveLength(1);
+    expect(client.subscribes).toHaveLength(0);
+    rendered.rerender(
+      <BrowserSessionsContext.Provider
+        value={{
+          ...value,
+          items: [
+            {
+              ...crashed,
+              runtime: {
+                ...crashed.runtime,
+                revision: crashed.runtime.revision + 1,
+              },
+              tabs: [tabInfo({ tabId: PEEK_NODE.tabId, status: "ready" })],
+            },
+          ],
+        }}
+      >
+        {peekTileElement()}
+      </BrowserSessionsContext.Provider>,
+    );
+    expect(client.subscribes).toHaveLength(0);
     recovery.resolve();
     await act(() => recovery.promise);
-    expect(client.subscribes).toHaveLength(2);
+    expect(client.subscribes).toHaveLength(1);
     expect(openTab).not.toHaveBeenCalled();
     rendered.unmount();
   });

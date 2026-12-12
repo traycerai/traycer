@@ -154,6 +154,7 @@ export interface ScreencastSession {
   /** Union of every condition that prevents page input. React re-renders when it changes. */
   readonly inputHeld: boolean;
   readonly reconnecting: boolean;
+  readonly reconnectingAfterMask: boolean;
   readonly retry: () => void;
   readonly details: string | null;
   readonly frameSize: ScreencastFrameSize | null;
@@ -217,6 +218,7 @@ function scopedToClient<T>(
 
 interface ScreencastRenderState {
   readonly hostSilent: boolean;
+  readonly reconnectingAfterMask: boolean;
   readonly captureMode: BrowserScreencastCaptureMode;
   readonly logicalViewport: ScreencastFrameSize | null;
   readonly client: ScreencastHostClient | null;
@@ -239,6 +241,7 @@ interface ScreencastRenderState {
 const CONNECTING_PRESENTATION = {
   captureMode: "jpeg",
   hostSilent: false,
+  reconnectingAfterMask: false,
   image: null,
   lifecycle: "connecting",
   heldPresentation: null,
@@ -272,6 +275,7 @@ export interface ScreencastSessionOptions {
   readonly visible: boolean;
   readonly hasRetainedPicture?: boolean | undefined;
   readonly pageCrashed?: boolean | undefined;
+  readonly suppressSubscription?: boolean | undefined;
   readonly hostUnreachable?: boolean | undefined;
   /**
    * Called from the `<video>` attach effect's cleanup, before `srcObject` is
@@ -360,6 +364,32 @@ function useAppliedNativeTouch(tabId: string): RefObject<boolean> {
     current.current = touch;
   }, [touch]);
   return current;
+}
+
+function isScreencastSubscribed(
+  client: ScreencastHostClient | null,
+  visible: boolean,
+  suppressed: boolean | undefined,
+): boolean {
+  return client !== null && visible && suppressed !== true;
+}
+
+function isReconnectingAfterMask(
+  state: ScreencastRenderState,
+  client: ScreencastHostClient | null,
+): boolean {
+  return state.client === client && state.reconnectingAfterMask;
+}
+
+function transportContinuity(
+  status: StreamConnectionStatus,
+  continuity: StreamContinuity,
+  wasOpen: boolean,
+): { readonly wasOpen: boolean; readonly afterMask: boolean } {
+  return {
+    wasOpen: status === "open" || (continuity === "held" && wasOpen),
+    afterMask: continuity === "held" && wasOpen,
+  };
 }
 
 /**
@@ -590,7 +620,11 @@ export function useScreencastSession(
   // No subscription means no plane: the last round's view would otherwise
   // keep a dead `srcObject` painting and keep reporting video geometry until
   // the tile subscribes again. Derived rather than reset in the effect.
-  const subscribed = client !== null && visible;
+  const subscribed = isScreencastSubscribed(
+    client,
+    visible,
+    options.suppressSubscription,
+  );
   const hostUpdateRetries = useRetryOnHostUpdate(
     hostId,
     () => !canPresentPixels(streamState.lifecycle),
@@ -682,6 +716,7 @@ export function useScreencastSession(
     );
   });
   useEffect(() => {
+    if (options.suppressSubscription === true) return;
     if (visible && shouldDeferRetryOpen(client !== null)) return;
     if (client === null || !visible) {
       streamRef.current = null;
@@ -811,6 +846,7 @@ export function useScreencastSession(
 
     let agentCursorSerial = 0;
     let attemptedVideo = false;
+    let streamWasOpen = false;
 
     const onConnectionStatus = (
       status: StreamConnectionStatus,
@@ -819,6 +855,12 @@ export function useScreencastSession(
       continuity: StreamContinuity,
     ): void => {
       if (stream !== null && !isCurrent()) return;
+      const nextContinuity = transportContinuity(
+        status,
+        continuity,
+        streamWasOpen,
+      );
+      streamWasOpen = nextContinuity.wasOpen;
       if (status !== "open") {
         captureVideo();
         freshJpegReceipts.current = null;
@@ -860,11 +902,12 @@ export function useScreencastSession(
         patchStreamState((base) => {
           const saved = base.heldPresentation;
           return saved === null
-            ? {}
+            ? { reconnectingAfterMask: false }
             : {
                 lifecycle: saved.lifecycle,
                 details: saved.details,
                 heldPresentation: null,
+                reconnectingAfterMask: false,
               };
         });
       } else if (continuity === "held") {
@@ -874,6 +917,7 @@ export function useScreencastSession(
           lifecycle: "stale",
           switchingPlane: false,
           details: RECONNECTING_DETAILS,
+          reconnectingAfterMask: nextContinuity.afterMask,
           heldPresentation: base.heldPresentation ?? {
             lifecycle: base.lifecycle,
             details: base.details,
@@ -887,6 +931,7 @@ export function useScreencastSession(
           captureMode: "jpeg",
           heldPresentation: null,
           hostSilent: false,
+          reconnectingAfterMask: false,
         });
         handleStreamStatus(status, reason, patchStreamState);
       }
@@ -1167,6 +1212,7 @@ export function useScreencastSession(
     hostId,
     hostUpdateRetries,
     networkGeneration,
+    options.suppressSubscription,
     patchStreamState,
     profile,
     readControlPlaneRttMs,
@@ -1497,6 +1543,7 @@ export function useScreencastSession(
     presentation,
     inputHeld,
     reconnecting: reconnecting && presentation === "held",
+    reconnectingAfterMask: isReconnectingAfterMask(streamState, client),
     retry: () => {
       setRetryGeneration((generation) => generation + 1);
       patchStreamState({ lifecycle: "waiting", details: null });

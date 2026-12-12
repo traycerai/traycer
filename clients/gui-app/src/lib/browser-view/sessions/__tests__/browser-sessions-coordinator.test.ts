@@ -801,6 +801,7 @@ describe("browser sessions coordinator registry", () => {
       revision: 1,
       source: null,
       fitOwnerId: null,
+      touch: false,
     } as const;
 
     function openWithState() {
@@ -890,6 +891,20 @@ describe("browser sessions coordinator registry", () => {
       session.emitContinuityStatus("open", null);
       expect(read().connectionGeneration).toBeGreaterThan(generation);
       expect(read().inventoryReady).toBe(false);
+
+      session.emit(
+        {
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          sessions: [sessionInfo({ sessionId: "session-1" })],
+        },
+        null,
+      );
+      expect(read().inventoryReady).toBe(true);
+      expect(read().viewports).toEqual({});
+
+      session.emit(VIEWPORT_FRAME, null);
+      expect(Object.keys(read().viewports)).toEqual(["tab-1"]);
     });
   });
 
