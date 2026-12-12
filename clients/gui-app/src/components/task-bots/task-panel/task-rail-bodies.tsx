@@ -1,34 +1,28 @@
-import { createContext, use, type ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { addBotAction } from "@/components/task-bots/task-panel-actions";
 import { Button } from "@/components/ui/button";
+import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicSnapshotLoaded } from "@/lib/epic-selectors";
 import type { TaskPanelView } from "@/stores/task-bots/task-panel-store";
-import type { TaskBotSummary } from "./task-bots-model";
 import { useTaskPanelFooterText } from "./task-panel-footer-text";
-import { ListNamedByPanelHeaderContext, PanelFooter } from "./task-panel-parts";
+import { PanelFooter } from "./task-panel-parts";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
+import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
+import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
+import {
+  ListNamedByPanelHeaderContext,
+  TaskBotsSearchingContext,
+  TaskRailBotsContext,
+  type TaskRailBots,
+} from "./task-rail-context";
 import {
   ADD_SKILL_LABEL,
-  TaskPanelSkillsTab,
   useAskToAddSkill,
   useTaskSkills,
-} from "./task-panel-skills-tab";
-import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
+} from "./task-skills";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
-
-/**
- * What the task's bots surfaces read, computed once for the whole column: the
- * task's bots, the bot whose tab is in front, and the host serving the task.
- */
-export interface TaskRailBots {
-  readonly bots: ReadonlyArray<TaskBotSummary>;
-  readonly frontBotId: string | null;
-  readonly sessionHostId: string;
-}
-
-export const TaskRailBotsContext = createContext<TaskRailBots | null>(null);
 
 function useTaskRailBots(): TaskRailBots {
   const value = use(TaskRailBotsContext);
@@ -88,17 +82,23 @@ export function SkillsRailBody(props: RailBodyProps): ReactNode {
   );
 }
 
-/** The Bots header's count: the task's bots, teammates' included, as listed. */
+/**
+ * The Bots header's count: the task's bots, teammates' included, as listed.
+ * While a search's results stand in for the list there is no list to count.
+ */
 export function BotsRailCount(): ReactNode {
   const { bots } = useTaskRailBots();
   const teammateBots = use(TeammateTaskBotsContext);
+  const searching = use(TaskBotsSearchingContext)?.searching === true;
+  if (searching) return null;
   return <RailHeaderCount count={bots.length + teammateBots.length} />;
 }
 
-/** The Bots header's add control. */
+/** The Bots header's add control, gone with the list while folded. */
 export function BotsRailAdd(props: RailBodyProps): ReactNode {
   const addBot = addBotAction;
-  if (addBot === null) return null;
+  const folded = use(PanelSectionFoldedContext);
+  if (addBot === null || folded) return null;
   return (
     <RailHeaderAdd
       label="Add a bot"
@@ -114,7 +114,10 @@ export function SkillsRailCount(): ReactNode {
   return <RailHeaderCount count={useTaskSkills().length} />;
 }
 
-/** The Skills header's add control, there while the task has a bot to ask. */
+/**
+ * The Skills header's add control, there while the task has a bot to ask and
+ * gone with the list while folded.
+ */
 export function SkillsRailAdd(props: RailBodyProps): ReactNode {
   const { bots, frontBotId, sessionHostId } = useTaskRailBots();
   const askToAddSkill = useAskToAddSkill({
@@ -123,7 +126,8 @@ export function SkillsRailAdd(props: RailBodyProps): ReactNode {
     bots,
     frontBotId,
   });
-  if (askToAddSkill === null) return null;
+  const folded = use(PanelSectionFoldedContext);
+  if (askToAddSkill === null || folded) return null;
   return <RailHeaderAdd label={ADD_SKILL_LABEL} onClick={askToAddSkill} />;
 }
 

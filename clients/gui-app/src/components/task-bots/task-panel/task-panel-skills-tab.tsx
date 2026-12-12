@@ -1,59 +1,27 @@
 import { useMemo, type ReactNode } from "react";
 import { BookOpen, Plus } from "lucide-react";
 import { useArtifactObjectTextQuery } from "@/hooks/files/use-artifact-object-text-query";
-import { useEpicStore } from "@/hooks/use-epic-store";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type { TaskBotSummary } from "./task-bots-model";
 import {
   skillSummaryOf,
-  taskSkillEntries,
   type SkillSummary,
   type TaskSkillEntry,
 } from "./task-artifacts-model";
-import { openBotWithDraft, openTaskArtifact } from "./task-panel-open";
+import { openTaskArtifact } from "./task-panel-open";
 import {
   PanelEmpty,
   PanelIconButton,
   PanelListHeading,
   PanelRow,
 } from "./task-panel-parts";
+import {
+  ADD_SKILL_LABEL,
+  useAskToAddSkill,
+  useTaskSkills,
+} from "./task-skills";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
 import { useInFrontOnCanvas } from "./use-task-bots";
-
-const ADD_SKILL_PROMPT = "Add a skill to this task: ";
-/** What the add control does: it starts a request to a bot, not an editor. */
-export const ADD_SKILL_LABEL = "Ask a bot to add a skill";
-
-/** The skills the list draws, for its rows and its header's count. */
-export function useTaskSkills(): ReadonlyArray<TaskSkillEntry> {
-  const artifacts = useEpicStore((state) => state.artifacts);
-  return useMemo(() => taskSkillEntries(artifacts), [artifacts]);
-}
-
-/**
- * Opens the bot in front, else the task's first bot, with a request to add a
- * skill drafted in its box; `null` while the task has no bot to ask.
- */
-export function useAskToAddSkill(props: {
-  readonly epicId: string;
-  readonly sessionHostId: string;
-  readonly bots: ReadonlyArray<TaskBotSummary>;
-  readonly frontBotId: string | null;
-}): (() => void) | null {
-  const askBot =
-    props.bots.find((bot) => bot.chat.id === props.frontBotId) ??
-    props.bots.at(0) ??
-    null;
-  if (askBot === null) return null;
-  return () => {
-    openBotWithDraft(
-      props.epicId,
-      askBot.chat,
-      props.sessionHostId,
-      ADD_SKILL_PROMPT,
-    );
-  };
-}
 
 /** The task's skills, which every bot in it reads. */
 export function TaskPanelSkillsTab(props: {

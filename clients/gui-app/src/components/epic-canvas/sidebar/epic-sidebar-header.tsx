@@ -28,6 +28,7 @@ import { type LeftPanelDefinition } from "@/components/epic-canvas/sidebar/epic-
 import { type LeftPanelSlotProps } from "@/components/epic-canvas/sidebar/left-panel-registry";
 import { useCallback, useMemo, useRef, type ComponentType } from "react";
 import { cn } from "@/lib/utils";
+import { PanelSectionFoldedContext } from "@/components/epic-canvas/sidebar/panel-section-folded";
 import { useMaybeSidebarBulkSelection } from "@/components/epic-canvas/sidebar/epic-sidebar-selection";
 import {
   usePanelHeaderSearchOpen,
@@ -263,7 +264,9 @@ export function LeftPanelSectionHeader(props: LeftPanelSectionHeaderProps) {
         </div>
       )}
       {Add === null ? null : (
-        <Add epicId={props.epicId} tabId={props.tabId} mode="normal" />
+        <PanelSectionFoldedContext value={collapsed}>
+          <Add epicId={props.epicId} tabId={props.tabId} mode="normal" />
+        </PanelSectionFoldedContext>
       )}
       {Actions === null ? null : (
         <Actions epicId={props.epicId} tabId={props.tabId} mode="normal" />

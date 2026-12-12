@@ -1,4 +1,4 @@
-import { useEffect, useMemo, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { NoGitWorktreesActionContext } from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
@@ -11,7 +11,12 @@ import {
 } from "@/stores/task-bots/task-panel-store";
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
 import { useAddFolderAction } from "./task-panel-sections";
-import { TaskRailBotsContext, type TaskRailBots } from "./task-rail-bodies";
+import {
+  TaskBotsSearchingContext,
+  TaskRailBotsContext,
+  type TaskBotsSearching,
+  type TaskRailBots,
+} from "./task-rail-context";
 import {
   TeammateTaskBotsContext,
   useTeammateTaskBots,
@@ -67,13 +72,20 @@ function TaskRailBotsScope(props: {
     () => ({ bots, frontBotId, sessionHostId }),
     [bots, frontBotId, sessionHostId],
   );
+  const [botsSearching, setBotsSearching] = useState(false);
+  const searching = useMemo<TaskBotsSearching>(
+    () => ({ searching: botsSearching, setSearching: setBotsSearching }),
+    [botsSearching],
+  );
   useApplyPendingPanel(epicId, tabId);
   return (
     <TaskRailBotsContext value={railBots}>
       <TeammateTaskBotsContext value={teammateBots}>
-        <NoGitWorktreesActionContext value={addFolder}>
-          {props.children}
-        </NoGitWorktreesActionContext>
+        <TaskBotsSearchingContext value={searching}>
+          <NoGitWorktreesActionContext value={addFolder}>
+            {props.children}
+          </NoGitWorktreesActionContext>
+        </TaskBotsSearchingContext>
       </TeammateTaskBotsContext>
     </TaskRailBotsContext>
   );

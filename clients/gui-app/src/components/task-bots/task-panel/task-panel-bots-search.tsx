@@ -56,10 +56,8 @@ import {
 } from "./task-bots-search-model";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openAgentChat, openBotTab } from "./task-panel-open";
-import {
-  ListNamedByPanelHeaderContext,
-  PanelGroupHeading,
-} from "./task-panel-parts";
+import { PanelGroupHeading } from "./task-panel-parts";
+import { ListNamedByPanelHeaderContext } from "./task-rail-context";
 import {
   NotUpdatedLine,
   TeammateLine,
