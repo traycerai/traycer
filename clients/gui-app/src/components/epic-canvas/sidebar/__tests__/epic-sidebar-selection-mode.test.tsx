@@ -1002,6 +1002,31 @@ vi.mock("@/lib/tab-recovery/history", async (importOriginal) => ({
   },
 }));
 
+/** Who watches the fake task store, so a test can publish a change to it. */
+const storeListeners = vi.hoisted(() => new Set<(state: unknown) => void>());
+
+function handleState() {
+  const state = fakeEpicStoreState();
+  // The controller's real preflight routes through this handle union,
+  // so keep owner hosts and list authority aligned with the panel's
+  // store fixture.
+  return {
+    ...state,
+    ...idleWriteAdmission,
+    deleteArtifact: testState.localDeleteArtifact,
+    tree: testState.tree,
+    renameArtifact: vi.fn(),
+    beginRenameMutation: testState.beginRenameMutation,
+    retirePendingMutation: testState.retirePendingMutation,
+    isLatestRenameStamp: () => true,
+  };
+}
+
+/** Tells the store's watchers the task changed, as the projector would. */
+function publishStoreChange(): void {
+  for (const listener of [...storeListeners]) listener(handleState());
+}
+
 vi.mock("@/providers/use-open-epic-handle", () => ({
   // The row-level optional-session gate reads no mounted EpicSessionContext.
   // The deletion controller below gets its own store fixture for preflight.
@@ -1017,23 +1042,13 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
     return {
       epicId: "epic-1",
       store: {
-        getState: () => {
-          const state = fakeEpicStoreState();
-          // The controller's real preflight routes through this handle union,
-          // so keep owner hosts and list authority aligned with the panel's
-          // store fixture.
-          return {
-            ...state,
-            ...idleWriteAdmission,
-            deleteArtifact: testState.localDeleteArtifact,
-            tree: testState.tree,
-            renameArtifact: vi.fn(),
-            beginRenameMutation: testState.beginRenameMutation,
-            retirePendingMutation: testState.retirePendingMutation,
-            isLatestRenameStamp: () => true,
+        getState: handleState,
+        subscribe: (listener: (state: unknown) => void) => {
+          storeListeners.add(listener);
+          return () => {
+            storeListeners.delete(listener);
           };
         },
-        subscribe: () => () => undefined,
       },
     };
   },
@@ -1587,6 +1602,7 @@ import {
   INDENT_PX,
 } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { useBotLeavingStore } from "@/stores/task-bots/bot-leaving-store";
 import { EMPTY_RECORD_STAND_INS } from "@/stores/epics/open-epic/types";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 
@@ -1791,6 +1807,8 @@ afterEach(() => {
   useAuthStore.setState({ status: "signed-out" });
   useSelectionAuthorityStore.getState().reset();
   testState.survivingBot = true;
+  storeListeners.clear();
+  useBotLeavingStore.setState({ leaving: {} });
 });
 
 describe("epic sidebar selection mode", () => {
@@ -2091,6 +2109,89 @@ describe("epic sidebar selection mode", () => {
       "“Root chat” is the task's last bot. A task needs at least one bot.",
     );
     expect(testState.deleteChatMutateAsync).not.toHaveBeenCalled();
+  });
+
+  /** The task without its first root chat, as the projector leaves it once the host deleted it. */
+  function projectRootChatGone(): void {
+    act(() => {
+      testState.records = testState.records.filter(
+        (record) => record.id !== "chat-root",
+      );
+      publishStoreChange();
+    });
+  }
+
+  const leavingKey = `epic-1\u0000chat-root`;
+
+  it("records a bot deleted from its row as leaving until the task drops it, so the other bot is the task's last", async () => {
+    seedChatTree();
+    testState.survivingBot = false;
+    const held = Promise.withResolvers<{ readonly deleted: boolean }>();
+    testState.deleteChatMutateAsync.mockReturnValueOnce(held.promise);
+
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    expect(isMenuItemUnavailable(dropdownItem("delete-agent-root"))).toBe(
+      false,
+    );
+    fireEvent.click(dropdownItem("delete-chat-root"));
+    const dialog = await screen.findByTestId("confirm-destructive-dialog");
+    fireEvent.click(within(dialog).getByTestId("confirm-action"));
+
+    expect(useBotLeavingStore.getState().leaving).toEqual({
+      [leavingKey]: "delete",
+    });
+    expect(isMenuItemUnavailable(dropdownItem("delete-agent-root"))).toBe(true);
+
+    await act(async () => {
+      held.resolve({ deleted: true });
+      await held.promise;
+    });
+    // Deleted, but the task still lists it: it is still leaving.
+    expect(useBotLeavingStore.getState().leaving).toEqual({
+      [leavingKey]: "delete",
+    });
+    projectRootChatGone();
+
+    expect(useBotLeavingStore.getState().leaving).toEqual({});
+  });
+
+  it("records a bot deleted in bulk as leaving until the task drops it", async () => {
+    seedChatTree();
+    testState.survivingBot = false;
+    const held = Promise.withResolvers<{ readonly deleted: boolean }>();
+    testState.deleteChatMutateAsync.mockImplementation(
+      (input: { readonly chatId: string }) =>
+        input.chatId === "chat-root"
+          ? held.promise
+          : Promise.resolve({ deleted: true }),
+    );
+
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Select workers" }));
+    fireEvent.click(screen.getByTestId("epic-sidebar-select-chat-root"));
+    fireEvent.click(screen.getByTestId("epic-sidebar-delete-selected-chats"));
+    fireEvent.click(screen.getByTestId("confirm-action"));
+
+    await waitFor(() => {
+      expect(testState.deleteChatMutateAsync).toHaveBeenCalledWith({
+        epicId: EPIC_ID,
+        chatId: "chat-root",
+        hostId: null,
+      });
+    });
+    expect(useBotLeavingStore.getState().leaving).toEqual({
+      [leavingKey]: "delete",
+    });
+
+    await act(async () => {
+      held.resolve({ deleted: true });
+      await held.promise;
+    });
+    projectRootChatGone();
+
+    await waitFor(() => {
+      expect(useBotLeavingStore.getState().leaving).toEqual({});
+    });
   });
 
   it("keeps deleting the other selected agents when one delete fails", async () => {

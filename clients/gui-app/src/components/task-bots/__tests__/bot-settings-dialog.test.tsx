@@ -1024,6 +1024,25 @@ describe("a bot's Delete bot", () => {
       ).toBe(false);
     });
 
+    it("refuses an Archive when another bot came to sit under the bot after the confirm opened, and stops and archives nothing", async () => {
+      const mounted = mountScenario(scenarioOf(pair, {}));
+      await screen.findByRole("dialog");
+      fireEvent.click(screen.getByRole("button", { name: "Archive bot" }));
+      const confirm = await screen.findByRole("dialog", {
+        name: "Archive Release helper?",
+      });
+
+      act(() => {
+        seedTask(mounted.store, [...pair, nestedBot(BOT_ID)], []);
+      });
+      fireEvent.click(within(confirm).getByRole("button", { name: "Archive" }));
+
+      expect((await within(confirm).findByRole("alert")).textContent).toBe(
+        "Another bot is under this one. Release helper stays.",
+      );
+      expect(mounted.requested).toEqual([]);
+    });
+
     it("says the bot is being archived when its own settings are reopened", async () => {
       const mounted = mountScenario(scenarioOf(pair, {}));
       mounted.holdArchive(SIBLING_ID);

@@ -257,6 +257,49 @@ describe("useEpicDeleteAgentSubtree", () => {
     expect(deletionRuntime.calls[1]?.hostId).toBe("host-child");
   });
 
+  it("stops before a parent that gets a chat it is not deleting while an earlier delete is pending", async () => {
+    deletionRuntime.setHoldFirstChat(true);
+    const { result } = renderHook(() => useEpicDeleteAgentSubtree(), {
+      wrapper,
+    });
+    let deletion: Promise<boolean> | null = null;
+
+    act(() => {
+      deletion = result.current.deleteSubtree("root", CONFIRMED_IDS, null);
+    });
+    await waitFor(() => expect(deletionRuntime.calls).toHaveLength(1));
+    // A chat moves under the chat still to be deleted, outside the confirmed set.
+    deletionRuntime.state.tree.childrenByParent["chat-child"] = [
+      "chat-grandchild",
+      "chat-moved",
+    ];
+    Object.assign(deletionRuntime.state.tree.nodeById, {
+      "chat-moved": {
+        id: "chat-moved",
+        parentId: "chat-child",
+        title: "chat-moved",
+        type: "chat",
+        status: null,
+        createdAt: 0,
+        updatedAt: 0,
+      },
+    });
+
+    let deleted = true;
+    await act(async () => {
+      deletionRuntime.releaseFirst();
+      deleted = (await deletion) ?? true;
+    });
+
+    expect(deleted).toBe(false);
+    expect(result.current.mutation.error?.message).toBe(
+      "Deleted 1 of 3 agents; stopped at “chat-child”: “chat-child” has a chat under it that isn't being deleted.",
+    );
+    expect(deletionRuntime.calls.map(({ id }) => id)).toEqual([
+      "chat-grandchild",
+    ]);
+  });
+
   it("sends no later delete once the sign-in ended while an earlier one was held, and the error stays unshown", async () => {
     const signIn = await createRealSignInBinding();
     try {
