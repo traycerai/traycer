@@ -18,7 +18,7 @@ import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TileMinimapScope } from "@/components/epic-canvas/tile-minimap/tile-minimap-scope";
 import { ChatGreetingHeader } from "@/components/task-bots/intro-conversation";
 import { LiveGreetingContext } from "@/components/task-bots/new-bot-conversation";
-import { liveGreetingState } from "@/lib/bots-in-tasks/live-greeting";
+import { liveGreetingState } from "@/lib/bots-in-tasks/bot-greeting-row";
 import {
   EpicSessionContext,
   handleHostIds,
