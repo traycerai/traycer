@@ -362,6 +362,15 @@ describe("host RPC routing table", () => {
       "target-host",
     );
   });
+
+  it("sends the built-in skills list and read to the host serving the configuration", () => {
+    expect(hostRpcRouteOf("environment.builtInSkills.list")).toBe(
+      "target-host",
+    );
+    expect(hostRpcRouteOf("environment.builtInSkills.read")).toBe(
+      "target-host",
+    );
+  });
 });
 
 describe("decideHostRpcDispatch", () => {
