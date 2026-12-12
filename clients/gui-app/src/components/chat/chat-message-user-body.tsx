@@ -749,10 +749,12 @@ function UserMessageDisplayView({
   const courierSkin = useCourierSkin();
   const quoteColor = useCourierBubbleQuoteColor();
 
-  // The room a bot's conversation keeps for the time in the corner is part of
-  // the text's height, and its coming or going changes no box the observer
-  // sees once the text is clamped: measured again when the setting moves it.
+  // The room a bot's conversation keeps for the corner is part of the text's
+  // height, and its coming or going changes no box the observer sees once the
+  // text is clamped: measured again whenever it can change, with the setting
+  // or, while times are hidden, as the status goes.
   const timesShown = useTimestampsShown();
+  const waiting = userRowStatusLabel(message, actions) !== null;
   useLayoutEffect(() => {
     const el = contentRef.current;
     if (el === null) return;
@@ -764,7 +766,7 @@ function UserMessageDisplayView({
     observer.observe(el);
     check();
     return () => observer.disconnect();
-  }, [timesShown]);
+  }, [timesShown, waiting]);
 
   const toggleExpanded = useCallback(() => {
     setExpanded((prev) => !prev);

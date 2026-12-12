@@ -38,9 +38,9 @@ const PERSON_STAMP_MIN = "5.75em";
  *
  * The person's bubble keeps the same room whatever its corner reads, a status
  * or any clock this device writes, so its row keeps its height when the host
- * accepts it. The Layout setting that hides message times hides the corner,
- * status included, and then no room is kept at all; the status is still
- * announced, and the content still drawn fainter until accepted (`faded`).
+ * accepts it. The Layout setting that hides message times hides the time, not
+ * a status: with it, a message keeps room for its status while it waits and
+ * none once accepted. The content is drawn fainter until accepted (`faded`).
  * The time is a `<time>` naming the full instant, after the text in reading
  * order.
  */
@@ -53,10 +53,10 @@ export function CourierStampedBubble(props: {
   const { mark } = props;
   const timesShown = useTimestampsShown();
   const stamped =
-    timesShown &&
     mark !== null &&
-    (mark.kind === "status" || hasRenderableMessageTime(mark.time.at));
-  const room = stamped ? roomLabel(props.side, mark) : null;
+    (mark.kind === "status" ||
+      (timesShown && hasRenderableMessageTime(mark.time.at)));
+  const room = stamped ? roomLabel(props.side, mark, timesShown) : null;
   const frameRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   // Whether the copy is drawn on the last line decides where the time goes,
@@ -109,9 +109,15 @@ export function CourierStampedBubble(props: {
 /**
  * The label the last line of text keeps room for: on the person's side the
  * widest clock this device writes, whatever the corner reads now, and on the
- * bot's, whose times do not change, its own.
+ * bot's, whose times do not change, its own. With times hidden only a status
+ * is drawn, and the room is its own.
  */
-function roomLabel(side: "bot" | "person", mark: CourierBubbleMark): string {
+function roomLabel(
+  side: "bot" | "person",
+  mark: CourierBubbleMark,
+  timesShown: boolean,
+): string {
+  if (!timesShown && mark.kind === "status") return mark.label;
   if (side === "person" || mark.kind === "status") {
     return courierWidestClockLabel();
   }
