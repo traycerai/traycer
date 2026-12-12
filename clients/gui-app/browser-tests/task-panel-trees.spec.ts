@@ -33,6 +33,28 @@ const WORKER = "task-panel-tabs-worker";
 const BOT_DOCS = "task-panel-tabs-bot-docs";
 const WORKER_DOCS = "task-panel-tabs-worker-docs";
 
+/** Waits until the tree's rows stop moving: the same boxes over 10 frames, twice. */
+async function settled(page: Page): Promise<void> {
+  const boxes = () =>
+    page.locator('[data-testid^="epic-sidebar-item-"]').evaluateAll((rows) =>
+      JSON.stringify(
+        rows.map((node) => {
+          const { x, y, width, height } = node.getBoundingClientRect();
+          return [node.getAttribute("data-testid"), x, y, width, height];
+        }),
+      ),
+    );
+  let last = "";
+  let steady = 0;
+  for (let attempt = 0; attempt < 60 && steady < 2; attempt += 1) {
+    await nextFrames(page, 10);
+    const now = await boxes();
+    steady = now === last ? steady + 1 : 0;
+    last = now;
+  }
+  expect(steady).toBeGreaterThanOrEqual(2);
+}
+
 /**
  * A finger's press. On a phone the tree's drag sources are inert and dnd-kit
  * marks every row `aria-disabled`, which Playwright reads as "not enabled" for
@@ -42,11 +64,7 @@ const WORKER_DOCS = "task-panel-tabs-worker-docs";
 async function press(target: Locator): Promise<void> {
   // `force` also skips the wait for the row to stop moving, and a tree row
   // slides into place as its branch folds or unfolds.
-  const page = target.page();
-  await page.evaluate(() =>
-    Promise.allSettled(document.getAnimations().map((a) => a.finished)),
-  );
-  await nextFrames(page, 12);
+  await settled(target.page());
   await target.tap({ force: true });
 }
 
