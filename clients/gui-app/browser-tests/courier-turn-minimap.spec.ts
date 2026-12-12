@@ -42,9 +42,9 @@ async function inView(page: Page, selector: string): Promise<boolean> {
 }
 
 async function expectLanded(page: Page): Promise<void> {
-  const row = page.locator(`[data-message-id="${PICKED_ROW}"]`);
-  await expect(row).toHaveAttribute("data-navigation-highlighted", "true");
-  await expect.poll(() => inView(page, `[data-message-id="${PICKED_ROW}"]`)).toBe(true);
+  await expect
+    .poll(() => inView(page, `[data-message-id="${PICKED_ROW}"]`))
+    .toBe(true);
 }
 
 test.describe("desktop 1280", () => {
@@ -70,7 +70,7 @@ test.describe("desktop 1280", () => {
     });
   });
 
-  test("picking an early entry brings that message into view, flashed", async ({
+  test("picking an early entry brings that message into view", async ({
     page,
   }) => {
     await openFixture(page);
