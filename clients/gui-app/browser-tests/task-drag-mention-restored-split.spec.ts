@@ -136,13 +136,11 @@ for (const focusedFirst of [false, true]) {
     await page.waitForTimeout(1500);
     console.log(
       "VERDICT",
-      await page
-        .locator('[data-testid="restore-verdict"]')
-        .evaluateAll((all) =>
-          all.map((el) => ({
-            ...(el instanceof HTMLElement ? el.dataset : {}),
-          })),
-        ),
+      await page.locator('[data-testid="restore-verdict"]').evaluateAll((all) =>
+        all.map((el) => ({
+          ...(el instanceof HTMLElement ? el.dataset : {}),
+        })),
+      ),
       JSON.stringify(await draftOf(page, OTHER_BOT_ID)),
     );
     await expect
