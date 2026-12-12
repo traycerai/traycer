@@ -12,7 +12,7 @@ import { isMobileApp } from "@/lib/mobile-app";
 import { navigateToTabIntent } from "@/lib/tab-navigation";
 import {
   draftTabIntent,
-  newDraftTabIntent,
+  newMarkedDraftTabIntent,
 } from "@/lib/tab-navigation/intents";
 import {
   authorizesCloudCapability,
@@ -26,6 +26,7 @@ import {
 import {
   isLandingDraftEmpty,
   isOpenLandingDraft,
+  landingDraftMayTakeMarker,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -169,7 +170,7 @@ export function openIntroDraft(
   const before = new Set(
     useLandingDraftStore.getState().drafts.map((draft) => draft.id),
   );
-  navigateToTabIntent(navigate, newDraftTabIntent(null), options);
+  navigateToTabIntent(navigate, newMarkedDraftTabIntent(), options);
   claimOpenedDraft(before, spec, provisional);
 }
 
@@ -534,13 +535,18 @@ function openIntroDraftId(kind: IntroDraftKind): string | null {
 }
 
 /**
- * Whether a draft has nothing of the person's in it or on its way: its
- * stored row is empty and its editor has nothing waiting to be written there
- * (`workInFlight`, which also holds an upload, a dictation and a send).
+ * Whether a draft has nothing of the person's in it or on its way, and may
+ * carry a marker at all: its stored row is empty, its editor has nothing
+ * waiting to be written there (`workInFlight`, which also holds an upload, a
+ * dictation and a send), and the mirror never took it
+ * (`landingDraftMayTakeMarker`), whose next copy from the host would replace
+ * the row, marker and all.
  */
 function untouched(draft: LandingDraftTab): boolean {
   return (
-    isLandingDraftEmpty(draft) && !draftRuntimeRegistry.workInFlight(draft.id)
+    isLandingDraftEmpty(draft) &&
+    !draftRuntimeRegistry.workInFlight(draft.id) &&
+    landingDraftMayTakeMarker(draft)
   );
 }
 
@@ -662,5 +668,9 @@ function openedDraftId(before: ReadonlySet<string>): string | null {
   if (active === null) return null;
   const draft = state.drafts.find((candidate) => candidate.id === active);
   if (draft === undefined || !isOpenLandingDraft(draft)) return null;
-  return !before.has(active) || isMobileApp() ? active : null;
+  if (!before.has(active)) return active;
+  // The navigation mints over an empty draft the mirror holds: wait for that.
+  const mintsOver =
+    isLandingDraftEmpty(draft) && !landingDraftMayTakeMarker(draft);
+  return isMobileApp() && !mintsOver ? active : null;
 }

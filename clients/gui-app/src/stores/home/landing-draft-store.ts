@@ -618,6 +618,20 @@ function isDeviceOnlyLandingDraft(draft: {
   return draft.intro !== undefined;
 }
 
+/**
+ * Whether a marker may be written on `draft`: only on a row the mirror never
+ * took. A mirrored row is the host's, and the host's next copy of it replaces
+ * the row whole, marker and all, so the environment a person chose for it
+ * would be lost and what they add to it offered to that host. A New task or
+ * New factory opened over a mirrored draft takes a fresh draft instead.
+ */
+export function landingDraftMayTakeMarker(draft: {
+  readonly adoption: LandingDraftAdoption;
+  readonly origin: "own" | "replica" | null;
+}): boolean {
+  return draft.adoption.state === "unadopted" && draft.origin !== "replica";
+}
+
 function parseIntroField(value: unknown): Pick<LandingDraftTab, "intro"> {
   return introFieldOf(parseLandingDraftIntro(value) ?? undefined);
 }
@@ -4209,6 +4223,10 @@ function landingHostDocumentIsStale(
   existing: LandingDraftTab | undefined,
 ): boolean {
   if (!landingDraftMayRestore(document.draftId)) return true;
+  // A New task or New factory stays on this device, so no host copy may
+  // replace it: the copy would drop its marker, and with it the environment
+  // the person chose.
+  if (existing !== undefined && isDeviceOnlyLandingDraft(existing)) return true;
   // Revision zero is an unknown cloud frontier, not an older host revision.
   return (
     existing !== undefined &&

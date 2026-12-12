@@ -29,7 +29,9 @@ import {
   useEpicCanvasStore,
 } from "@/stores/epics/canvas/store";
 import {
+  isLandingDraftEmpty,
   isOpenLandingDraft,
+  landingDraftMayTakeMarker,
   resumableLandingDraftId,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -183,6 +185,12 @@ export type CoordinatedTabActivationTarget =
       readonly draftId: string | null;
       readonly settings: ChatRunSettings | null;
       readonly create: boolean;
+      /**
+       * The draft this opens is about to be marked a New task or New factory
+       * (`intro`), which keeps it on this device: an id-less create never
+       * lands it on a draft the mirror holds (`landingDraftMayTakeMarker`).
+       */
+      readonly forMarker?: true;
     }
   | {
       readonly kind: "epic";
@@ -1210,11 +1218,13 @@ export class TabCommandCoordinator {
   ): ResolvedCoordinatedActivation | null {
     // The installed mobile app has ONE stable composer (no tab strip to close
     // a second draft tab), so an id-less create lands on this device's own
-    // draft instead of minting.
+    // draft instead of minting. Not for a draft about to be marked when that
+    // one is empty and mirrored: the marked draft is minted, and the
+    // one-draft-tab rule closes the mirrored one here.
     const mobileNewTask =
       target.draftId === null && target.create && isMobileApp();
     const mobileStableDraftId = mobileNewTask
-      ? resumableLandingDraftId()
+      ? reusableMobileDraftId(target.forMarker === true)
       : null;
     const draftId =
       target.draftId ??
@@ -2369,4 +2379,23 @@ export function subscribeToTabCommandLedger(
   listener: CoordinatorListener,
 ): () => void {
   return tabCommandCoordinator.subscribe(listener);
+}
+
+/**
+ * The installed mobile app's own draft (`resumableLandingDraftId`) that an
+ * id-less create lands on, `null` to mint. A draft about to carry a marker
+ * (`forMarker`) is minted rather than written over an empty draft the mirror
+ * holds: the host's next copy of that row would replace it, marker and all.
+ * A draft with text is still resumed: nothing marks it.
+ */
+function reusableMobileDraftId(forMarker: boolean): string | null {
+  const id = resumableLandingDraftId();
+  if (id === null || !forMarker) return id;
+  const draft = useLandingDraftStore
+    .getState()
+    .drafts.find((candidate) => candidate.id === id);
+  if (draft === undefined) return id;
+  return isLandingDraftEmpty(draft) && !landingDraftMayTakeMarker(draft)
+    ? null
+    : id;
 }
