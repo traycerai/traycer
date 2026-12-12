@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode, type RefObject } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { useConfigurationIsPersonal } from "@/components/settings/environment/configuration-source";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -17,7 +18,6 @@ import {
   DropdownMenuShortcut,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import {
   useSkillWiden,
   useSkillWriteOnItsWay,
@@ -26,6 +26,7 @@ import {
 } from "@/hooks/skill-store/use-skill-store-writes";
 import type {
   SkillOwner,
+  SkillVersion,
   SkillWidening,
   SkillWithCopy,
 } from "@/lib/skill-store/skill-store-answers";
@@ -48,23 +49,20 @@ import { SkillPlaceChip } from "./skill-place-chip";
  * and nothing waits that the person can see, it opens Widen to with those
  * places alone, never another bot or task, and a choice asks once before it
  * is sent, since only an agent can narrow it again. Otherwise, and while the
- * version is read or where the server offers no widening, it is the plain
- * chip. A question already asked stays open whatever the chip becomes, and
- * its Widen meets the store's stale answer if the skill moved on.
+ * version is read, after its read fails, or where the server offers no
+ * widening, it is the plain chip. A question already asked stays open
+ * whatever the chip becomes, and its Widen meets the store's stale answer if
+ * the skill moved on.
  */
 export function SkillHeaderPlaceChip(props: {
   readonly environmentId: string;
   readonly skill: SkillWithCopy;
+  /** The copy in use, as the skill's dialog reads it for its files too. */
+  readonly version: UseQueryResult<SkillVersion>;
 }): ReactNode {
   const [chosen, setChosen] = useState<ChosenWidening | null>(null);
   const chipRef = useRef<HTMLButtonElement>(null);
-  // The Skill tab reads this same version for its files: one read serves both.
-  const version = useSkillVersionQuery(
-    props.environmentId,
-    props.skill.skillId,
-    props.skill.inUse.version,
-  );
-  const wider = version.data?.wider ?? [];
+  const wider = props.version.isError ? [] : (props.version.data?.wider ?? []);
   const base = widenBase(props.skill);
   return (
     <>
@@ -89,6 +87,7 @@ export function SkillHeaderPlaceChip(props: {
           skillId={props.skill.skillId}
           chosen={chosen}
           chip={chipRef}
+          onRefused={() => void props.version.refetch()}
           onClose={() => setChosen(null)}
         />
       )}
@@ -186,6 +185,8 @@ function WidenQuestion(props: {
   readonly skillId: string;
   readonly chosen: ChosenWidening;
   readonly chip: RefObject<HTMLButtonElement | null>;
+  /** The write failed, as one to a task served elsewhere now does: the menu reads its choices again. */
+  readonly onRefused: () => void;
   readonly onClose: () => void;
 }): ReactNode {
   const { chosen } = props;
@@ -225,6 +226,7 @@ function WidenQuestion(props: {
           <Button
             type="button"
             variant="outline"
+            className="pointer-coarse:min-h-11"
             disabled={widen.isPending}
             onClick={props.onClose}
           >
@@ -232,11 +234,12 @@ function WidenQuestion(props: {
           </Button>
           <Button
             type="button"
+            className="pointer-coarse:min-h-11"
             disabled={widen.isPending}
             onClick={() =>
               widen.mutate(
                 { to: chosen.to, base: chosen.base },
-                { onSuccess: props.onClose },
+                { onSuccess: props.onClose, onError: props.onRefused },
               )
             }
           >

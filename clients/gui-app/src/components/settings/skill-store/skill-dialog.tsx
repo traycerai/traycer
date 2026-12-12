@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { MoreHorizontal, XIcon } from "lucide-react";
 import { declineListSearchAutoFocus } from "@/hooks/ui/decline-list-search-autofocus";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -18,6 +19,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useSkillVersionQuery } from "@/hooks/skill-store/use-skill-store-reads";
 import {
   changeableSkill,
   useSkillFreeze,
@@ -27,6 +29,7 @@ import {
 } from "@/hooks/skill-store/use-skill-store-writes";
 import type {
   ListedSkill,
+  SkillVersion,
   SkillWithCopy,
   WaitingChange,
 } from "@/lib/skill-store/skill-store-answers";
@@ -75,6 +78,14 @@ export function SkillDialog(props: {
 }): ReactNode {
   // The oldest waiting change: its review also names the others it settles.
   const waiting = props.skill.waiting.at(0);
+  // The copy in use, read once while the skill is open: the Skill tab shows
+  // its files and the place chip its wider places, and switching tabs does
+  // not read it again.
+  const version = useSkillVersionQuery(
+    props.environmentId,
+    props.skill.skillId,
+    props.skill.inUse.version,
+  );
   return (
     <Dialog
       open
@@ -92,6 +103,7 @@ export function SkillDialog(props: {
         <SkillHeader
           environmentId={props.environmentId}
           skill={props.skill}
+          version={version}
           onClose={props.onClose}
         />
         {waiting === undefined ? null : (
@@ -140,6 +152,7 @@ export function SkillDialog(props: {
             <SkillFilesTab
               environmentId={props.environmentId}
               skill={props.skill}
+              version={version}
             />
           </TabsContent>
           <TabsContent value="history" className="flex min-h-0 flex-col">
@@ -157,6 +170,7 @@ export function SkillDialog(props: {
 function SkillHeader(props: {
   readonly environmentId: string;
   readonly skill: SkillWithCopy;
+  readonly version: UseQueryResult<SkillVersion>;
   readonly onClose: () => void;
 }): ReactNode {
   // Remove moves only the shared copy, so it waits until nothing is waiting;
@@ -175,6 +189,7 @@ function SkillHeader(props: {
           <SkillHeaderPlaceChip
             environmentId={props.environmentId}
             skill={props.skill}
+            version={props.version}
           />
         </div>
       </div>

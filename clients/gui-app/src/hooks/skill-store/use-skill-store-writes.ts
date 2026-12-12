@@ -329,7 +329,7 @@ function settledResult(
 }
 
 /** The reason a widening from the Skills page records, which History shows. */
-export const WIDENED_REASON = "Widened";
+const WIDENED_REASON = "Widened";
 
 /**
  * The version a widening of `skill` names as its base: the shared version for

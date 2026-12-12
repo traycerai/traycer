@@ -14,10 +14,8 @@ import { useCompactRelativeTime } from "@/lib/relative-time";
 import { HISTORY_DIFF_HEADINGS, READ_SKILL_FAILED } from "./skill-dialog-words";
 import type { SkillWithCopy } from "@/lib/skill-store/skill-store-answers";
 import { historyEntries, type HistoryEntry } from "./skill-history-entries";
-import {
-  SkillVersionComparison,
-  useComparedChange,
-} from "./skill-version-comparison";
+import { useComparedChange } from "./skill-version-change";
+import { SkillVersionComparison } from "./skill-version-comparison";
 
 export function SkillHistoryTab(props: {
   readonly environmentId: string;

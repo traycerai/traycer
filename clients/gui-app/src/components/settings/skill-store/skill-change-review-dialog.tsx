@@ -10,7 +10,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
-  WIDENED_REASON,
   useSkillSettle,
   useSkillWriteOnItsWay,
   type SkillSettlement,
@@ -34,11 +33,11 @@ import {
   otherChangesLine,
 } from "./skill-dialog-words";
 import {
-  SkillVersionComparison,
   movesOnly,
   useComparedChange,
   type VersionChange,
-} from "./skill-version-comparison";
+} from "./skill-version-change";
+import { SkillVersionComparison } from "./skill-version-comparison";
 
 /**
  * One waiting change against the skill's shared copy: Now on the left,
@@ -58,7 +57,11 @@ export function SkillChangeReviewDialog(props: {
     props.skill.shared,
     props.change.version,
   );
-  const [drawn, setDrawn] = useState(false);
+  // Readiness belongs to the two versions on screen: when the shared version
+  // moves on under the same request, the new comparison is drawn before
+  // either choice can be made.
+  const pair = `${props.skill.shared ?? ""}:${props.change.version}`;
+  const [drawnPair, setDrawnPair] = useState<string | null>(null);
   const failedRead = compared.kind === "failed";
   const [failedReadSeen, setFailedReadSeen] = useState(false);
   if (failedRead !== failedReadSeen) {
@@ -67,10 +70,10 @@ export function SkillChangeReviewDialog(props: {
     // Readiness from the draw before that failure would enable Accept and
     // Decline on the spinner. A later file, after a completed draw, never
     // leaves a failed read, so that decision stays.
-    if (failedReadSeen) setDrawn(false);
+    if (failedReadSeen) setDrawnPair(null);
   }
   // A re-read that fails replaces the comparison drawn before it.
-  const shown = drawn && compared.kind === "read";
+  const shown = drawnPair === pair && compared.kind === "read";
   return (
     <Dialog
       open
@@ -109,13 +112,9 @@ export function SkillChangeReviewDialog(props: {
           </DialogClose>
         </div>
         <div className="flex shrink-0 flex-col gap-1 px-4 pb-3">
-          {/* The Skills page's own widening records a fixed reason, which
-              History keeps; the move line below says it here. */}
-          {widenedFromSkillsPage(props.change) ? null : (
-            <p className="max-h-[20dvh] overflow-y-auto wrap-anywhere whitespace-pre-wrap">
-              {props.change.reason}
-            </p>
-          )}
+          <p className="max-h-[20dvh] overflow-y-auto wrap-anywhere whitespace-pre-wrap">
+            {props.change.reason}
+          </p>
           {/* What a choice does, before the person makes it. Only the
               reviewer has a choice. */}
           {props.skill.reviewer ? (
@@ -127,14 +126,16 @@ export function SkillChangeReviewDialog(props: {
           ) : null}
         </div>
         <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
+          {/* A new pair is a new comparison, and only this pane starts over. */}
           <SkillVersionComparison
+            key={pair}
             environmentId={props.environmentId}
             skill={props.skill}
             compared={compared}
             headings={REVIEW_DIFF_HEADINGS}
             readFailed={READ_CHANGE_FAILED}
             action={null}
-            onDrawn={() => setDrawn(true)}
+            onDrawn={() => setDrawnPair(pair)}
           />
         </div>
         {props.skill.reviewer ? (
@@ -155,11 +156,6 @@ export function SkillChangeReviewDialog(props: {
       </DialogContent>
     </Dialog>
   );
-}
-
-/** A person's widening from the Skills page, which records the fixed reason and no bot. */
-function widenedFromSkillsPage(change: WaitingChange): boolean {
-  return change.reason === WIDENED_REASON && change.by.bot === null;
 }
 
 /**
@@ -188,9 +184,7 @@ function DecisionNotes(props: {
       {otherCount === 0 ? null : (
         <p className="text-muted-foreground">{otherChangesLine(otherCount)}</p>
       )}
-      {/* A waiting removal does not restore, and a skill never shared has
-          nothing to restore. */}
-      {compared !== null && compared.restores && !props.change.gone ? (
+      {compared !== null && compared.restores ? (
         <p className="text-muted-foreground">{ACCEPTING_RESTORES}</p>
       ) : null}
     </>
