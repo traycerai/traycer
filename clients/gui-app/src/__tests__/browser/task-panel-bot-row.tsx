@@ -33,6 +33,7 @@ import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
   createFixtureRunnerHost,
+  fixtureTreeSlice,
   mountFixturePage,
   openFixtureSession,
 } from "./chat-tree-fixture-session";
@@ -335,6 +336,53 @@ useDesktopDialogStore.setState({ reportIssueAvailable: true });
 const WITH_SETTINGS_DIALOG = new URLSearchParams(window.location.search).has(
   "settings-dialog",
 );
+
+const SETTINGS_THREAD_ID = "bot-row-idle-thread";
+const SETTINGS_WORKER_ID = "bot-row-idle-worker";
+
+// The dialog's Delete bot reads the task's tree: every bot is a root chat, and
+// the idle bot has a thread with a worker under it for the confirm to count.
+if (WITH_SETTINGS_DIALOG) {
+  const titles = new Map<string, string>([
+    ...BOTS.map((bot) => [bot.chat.id, bot.chat.title] as const),
+    [SETTINGS_THREAD_ID, "Changelog thread"],
+    [SETTINGS_WORKER_ID, "Notes worker"],
+  ]);
+  const entry = (id: string, parentId: string | null) => ({
+    id,
+    parentId,
+    title: titles.get(id) ?? id,
+    type: "chat" as const,
+    createdAt: NOW,
+    updatedAt: NOW,
+  });
+  SESSION.store.setState((state) => ({
+    chats: {
+      allIds: [...state.chats.allIds, SETTINGS_THREAD_ID, SETTINGS_WORKER_ID],
+      byId: {
+        ...state.chats.byId,
+        [SETTINGS_THREAD_ID]: chatProjection(SETTINGS_THREAD_ID, {
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+          parentId: IDLE_BOT_ID,
+          threadOf: IDLE_BOT_ID,
+          chatKind: "thread",
+        }),
+        [SETTINGS_WORKER_ID]: chatProjection(SETTINGS_WORKER_ID, {
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+          parentId: SETTINGS_THREAD_ID,
+        }),
+      },
+    },
+    tree: fixtureTreeSlice([
+      ...BOTS.map((bot) => entry(bot.chat.id, null)),
+      entry(SETTINGS_THREAD_ID, IDLE_BOT_ID),
+      entry(SETTINGS_WORKER_ID, SETTINGS_THREAD_ID),
+    ]),
+    chatRecordListAuthoritative: true,
+  }));
+}
 
 /** The bot's fresh-thread plus shows from `epic.createChat` 1.6 on. */
 recordNegotiatedHostManifest(HOST_ID, {

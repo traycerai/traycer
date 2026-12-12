@@ -62,6 +62,38 @@ for (const viewport of [
       await expect(dialog.getByRole("button", { name: "Save" })).toBeEnabled();
     });
 
+    test("draws Archive bot, Delete bot, Cancel and Save on one row inside the dialog", async ({
+      page,
+    }) => {
+      const dialog = await openSettings(page);
+      const dialogBox = await dialog.boundingBox();
+      if (dialogBox === null) throw new Error("the dialog has no layout box");
+
+      const centres = [];
+      for (const name of ["Archive bot", "Delete bot", "Cancel", "Save"]) {
+        const button = dialog.getByRole("button", { name, exact: true });
+        await expect(button).toBeVisible();
+        const box = await button.boundingBox();
+        if (box === null) throw new Error(`${name} has no layout box`);
+        expect(box.x).toBeGreaterThanOrEqual(dialogBox.x);
+        expect(box.x + box.width).toBeLessThanOrEqual(
+          dialogBox.x + dialogBox.width,
+        );
+        expect(box.y).toBeGreaterThanOrEqual(dialogBox.y);
+        expect(box.y + box.height).toBeLessThanOrEqual(
+          dialogBox.y + dialogBox.height,
+        );
+        centres.push(box.y + box.height / 2);
+      }
+      expect(Math.max(...centres) - Math.min(...centres)).toBeLessThanOrEqual(
+        2,
+      );
+      // Offered here: the bot and its chats are the viewer's, and the task has other bots.
+      await expect(
+        dialog.getByRole("button", { name: "Delete bot", exact: true }),
+      ).toBeEnabled();
+    });
+
     test("leaves no gap between two fields bigger than the form's own", async ({
       page,
     }) => {

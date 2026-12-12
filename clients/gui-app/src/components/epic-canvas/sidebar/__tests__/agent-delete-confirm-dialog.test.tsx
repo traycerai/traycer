@@ -227,7 +227,7 @@ describe("AgentDeleteConfirmDialog", () => {
 
   it("disables the subtree option and names the busy descendant while keeping single delete available", () => {
     dialogRuntime.blockedReason =
-      "“nested-terminal” is working. You can still delete only the selected agent.";
+      "“nested-terminal” is working. Stop it first.";
     const props = dialogProps({});
     render(<AgentDeleteConfirmDialog {...props} />);
 
