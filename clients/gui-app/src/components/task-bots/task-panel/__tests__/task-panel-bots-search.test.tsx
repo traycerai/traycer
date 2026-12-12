@@ -776,7 +776,7 @@ describe("TaskPanelBotsTab task search", () => {
       await screen.findByRole("region", { name: "Results" }),
     );
     const agent = results.getByRole("button", {
-      name: /^Agent of Needle helper:\s*Omega runner$/,
+      name: /^Worker of Needle helper:\s*Omega runner$/,
     });
     expect(agent.querySelector(".lucide-bot-message-square")).not.toBeNull();
     const thread = results.getByRole("button", {
