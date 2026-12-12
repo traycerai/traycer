@@ -1079,6 +1079,11 @@ describe("a bot's Delete bot", () => {
         }),
       );
       const release = mounted.hold(BOT_ID);
+      // The row's confirm is pressed with no settings open: the scenario's
+      // modal settings would hide it.
+      act(() => {
+        closeBotSettings();
+      });
       const confirm = await screen.findByRole("dialog", {
         name: 'Delete agent "Release helper"?',
       });
