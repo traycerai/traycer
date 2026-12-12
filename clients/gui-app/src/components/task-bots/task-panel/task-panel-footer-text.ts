@@ -28,9 +28,7 @@ function footerText(
     case "skills":
       return `What every bot in this ${factory ? "factory" : "task"} knows how to do. ${oneTile ? "Choose" : "Click"} one to read or change it.`;
     case "threads":
-      return myThreads
-        ? "Threads you follow."
-        : "Every thread in this task, followed or not.";
+      return myThreads ? "Threads you started." : "Every thread in this task.";
     case "bots":
     case "agents":
     case "artifacts":

@@ -101,7 +101,7 @@ export function TeammateBotRow(props: {
 
 /**
  * A teammate's threads under "All threads", grouped by their bot after the
- * person's own groups. Not among "My threads": the person follows none of
+ * person's own groups. Not among "My threads": the person started none of
  * them.
  */
 export function TeammateThreadGroups(props: {

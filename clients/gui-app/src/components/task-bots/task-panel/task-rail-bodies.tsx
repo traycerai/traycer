@@ -38,7 +38,7 @@ interface RailBodyProps {
   readonly tabId: string;
 }
 
-/** The Bots rail panel: the task's bots with the threads the person follows. */
+/** The Bots rail panel: the task's bots with the threads the person started. */
 export function BotsRailBody(props: RailBodyProps): ReactNode {
   const { bots, frontBotId, sessionHostId } = useTaskRailBots();
   return (

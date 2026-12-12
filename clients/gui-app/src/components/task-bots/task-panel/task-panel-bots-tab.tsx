@@ -62,7 +62,10 @@ import {
   type BotsWorkersView,
 } from "@/stores/epics/left-panel-store";
 import { useSidebarNodeRevealRequest } from "@/stores/epics/sidebar-node-reveal-store";
-import { useThreadReads } from "@/stores/task-bots/thread-read-store";
+import {
+  useThreadReadStore,
+  useThreadReads,
+} from "@/stores/task-bots/thread-read-store";
 import type {
   ArchivedTaskBot,
   TaskBotSummary,
@@ -107,7 +110,7 @@ import { useDrawerChatTreeSurface } from "./use-drawer-chat-tree-surface";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
 
 /**
- * Each bot with the threads the person follows nested under it, its workers
+ * Each bot with the threads the person started nested under it, its workers
  * under those as the filter asks (its failed ones always), and the removed
  * bots while the task's archive view asks for them, under a search box whose
  * results take the list's place while it holds a query.
@@ -602,9 +605,10 @@ function TaskBotBlock(props: {
     bot.chat.id,
     ...bot.threads.map((thread) => thread.chat.id),
   ]);
+  const viewerId = useThreadReadStore((state) => state.viewerId);
   const readState = { byChatId };
   const threads = newestStartedFirst(
-    bot.threads.filter((thread) => inMyThreads(readState, thread)),
+    bot.threads.filter((thread) => inMyThreads(thread, viewerId)),
   );
   const startsThreads = botStartsThreads(bot.chat.hostId, props.sessionHostId);
   // With no hover in the phone's drawer, the gear and + are always drawn.
