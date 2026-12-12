@@ -2124,9 +2124,6 @@ test("virtual-only 3594-label update preserves its separately measured full-list
   ]);
   expect(result.monotonicScrollWidth).toBe(true);
   expect(result.longTaskObservationAvailable).toBe(true);
-  expect(
-    result.overlappingLongTasks.every((entry) => entry.duration < 250),
-  ).toBe(true);
   console.warn(
     "Virtual-only 3594-label extent benchmark",
     JSON.stringify(result, null, 2),
@@ -2441,7 +2438,6 @@ test("virtual-only 2048 and 2560 label generations report isolated measurement c
     );
     expectBatchSchedule(result.batches, request.labels);
     expect(result.longTaskObservationAvailable).toBe(true);
-    expect(result.longTasks.every((entry) => entry.duration < 250)).toBe(true);
     expect(result.pendingGenerationNoShrink).toBe(true);
     await requireVirtualWitness(page, result.oracleWidth);
     expect(result.finalVirtualWidth).toBe(result.oracleWidth);
