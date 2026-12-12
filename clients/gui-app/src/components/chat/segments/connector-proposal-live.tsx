@@ -1,19 +1,6 @@
-import {
-  use,
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { EnvironmentConnectorsResponse } from "@traycer/protocol/environment/connector-installs";
+import { use, useMemo, useRef, useState } from "react";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
-import { listConfigurationConnectors } from "@traycer-clients/shared/environment/configuration-connectors";
-import type {
-  EnvironmentCloud,
-  EnvironmentCloudSource,
-} from "@traycer-clients/shared/environment/environment-cloud";
 import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import {
   useChatTileSession,
@@ -26,9 +13,16 @@ import {
   useHostOwnEnvironment,
   type HostPlacement,
 } from "@/hooks/environment/use-host-own-environment";
+import {
+  captureConnectorServicesContinuation,
+  connectorServicesScopeKey,
+  connectorServicesViewAllowed,
+  useConnectorServices,
+  type ConnectorServicesContinuation,
+  type ConnectorServicesResult,
+} from "@/hooks/environment/use-connector-services";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { signInReadMeta, subscribeSignInMoved } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import {
@@ -54,26 +48,6 @@ import {
   type ProposalEnvironmentResolver,
   type ProposalServicesRead,
 } from "./connector-proposal-policy";
-import {
-  loadProposalServices,
-  proposalAuthFromMeta,
-  proposalAuthInstanceKey,
-  proposalAuthorizationEpoch,
-  proposalServicesMeta,
-  proposalServicesQueryKey,
-  proposalServicesRefused,
-  proposalServicesViewAllowed,
-  readProposalServicesRefusal,
-  retryProposalServicesRead,
-  subscribeProposalAuthorizationEpoch,
-  type ProposalServicesAnswer,
-  type ProposalServicesLoad,
-} from "./connector-proposal-services-era";
-
-export type ProposalServicesReader = (
-  cloud: EnvironmentCloud,
-  environmentId: string,
-) => Promise<EnvironmentConnectorsResponse>;
 
 function chatIdOf(address: ChatSessionAddress): string {
   return typeof address === "string" ? address : address.chatId;
@@ -92,20 +66,19 @@ function environmentReadOf(
   return query.data;
 }
 
-function servicesReadOf(
-  enabled: boolean,
-  refused: boolean,
-  query: {
-    readonly isError: boolean;
-    readonly isPending: boolean;
-    readonly data: ProposalServicesAnswer | undefined;
-  },
+function proposalServicesOf(
+  environmentId: string | null,
+  services: ConnectorServicesResult,
 ): ProposalServicesRead {
-  if (!enabled) return { kind: "idle" };
-  if (refused) return { kind: "closed" };
-  if (query.isPending) return { kind: "pending" };
-  if (query.isError || query.data === undefined) return { kind: "closed" };
-  return { kind: "success", connectors: query.data.value.connectors };
+  if (environmentId === null) return { kind: "idle" };
+  if (!services.isViewAllowed() || services.accessRefused) {
+    return { kind: "closed" };
+  }
+  if (services.isPending) return { kind: "pending" };
+  if (services.isError || services.data === undefined) {
+    return { kind: "closed" };
+  }
+  return { kind: "success", connectors: services.data.connectors };
 }
 
 function proposalPlacementRead(
@@ -191,110 +164,6 @@ function useTranscriptPlacement(
   return proposalPlacementRead(asked, placement);
 }
 
-interface ProposalServicesGate {
-  readonly services: ProposalServicesRead;
-  readonly allowedNow: () => boolean;
-}
-
-function useProposalServicesRead(
-  environmentId: string | null,
-  cloudSource: EnvironmentCloudSource | null,
-  viewerId: string,
-  reader: ProposalServicesReader,
-): ProposalServicesGate {
-  const auth = useHostBinding()?.auth ?? null;
-  const queryClient = useQueryClient();
-  const subscribeGeneration = useCallback(
-    (listener: () => void) =>
-      auth === null ? () => undefined : subscribeSignInMoved(auth, listener),
-    [auth],
-  );
-  const generation = useSyncExternalStore(
-    subscribeGeneration,
-    () => auth?.currentAuthEra().credentialGeneration ?? -1,
-    () => -1,
-  );
-  const authzEpoch = useSyncExternalStore(
-    subscribeProposalAuthorizationEpoch,
-    proposalAuthorizationEpoch,
-    proposalAuthorizationEpoch,
-  );
-  const authorized = useAuthStore((state) =>
-    authorizesCloudCapability(state.status),
-  );
-  const instance = proposalAuthInstanceKey(auth);
-  const scope: Omit<ProposalServicesLoad, "signal"> = {
-    environmentId,
-    cloudSource,
-    reader,
-    authorized,
-    viewerId,
-    generation,
-    authzEpoch,
-    instance,
-    auth,
-    client: queryClient,
-  };
-  const enabled =
-    environmentId !== null &&
-    cloudSource !== null &&
-    viewerId.length > 0 &&
-    authorized &&
-    auth !== null;
-  const query = useQuery(
-    queryOptions({
-      queryKey: proposalServicesQueryKey({
-        environmentId,
-        viewerId,
-        instance,
-        generation,
-        authzEpoch,
-        authorized,
-        cloudSource,
-        reader,
-      }),
-      enabled,
-      retry: retryProposalServicesRead,
-      meta: proposalServicesMeta(
-        signInReadMeta(viewerId.length > 0 ? viewerId : null, null),
-        auth,
-      ),
-      queryFn: ({ signal, client, meta }) =>
-        loadProposalServices({
-          environmentId,
-          cloudSource,
-          reader,
-          authorized,
-          viewerId,
-          generation,
-          authzEpoch,
-          instance,
-          auth: proposalAuthFromMeta(meta),
-          client,
-          signal,
-        }),
-    }),
-  );
-  const cached = queryClient.getQueryCache().find({
-    queryKey: proposalServicesQueryKey(scope),
-    exact: true,
-  });
-  const refused =
-    enabled &&
-    proposalServicesRefused({
-      auth,
-      environmentId,
-      viewerId,
-      query: cached,
-      data: query.data,
-      error: query.error,
-    });
-  const allowedNow = (): boolean =>
-    proposalServicesViewAllowed({ auth, environmentId, viewerId }) &&
-    !readProposalServicesRefusal(scope);
-  return { services: servicesReadOf(enabled, refused, query), allowedNow };
-}
-
 function proposalDismissDisabled(
   busy: boolean,
   session: ChatTileSessionValue | null,
@@ -316,12 +185,10 @@ export function ConnectorProposalLive(props: {
   readonly catalogueId: string;
   readonly dismissed: boolean;
   readonly environmentResolver: ProposalEnvironmentResolver | undefined;
-  readonly servicesReader: ProposalServicesReader | undefined;
   readonly connect: UnifiedConnectorConnect | null | undefined;
   readonly dismiss:
     | ((request: ChatConnectorProposalRequest) => void)
     | undefined;
-  readonly cloudSource: EnvironmentCloudSource | null | undefined;
 }) {
   const session = useChatTileSession();
   const readOnly = use(ChatStatusReadOnlyContext);
@@ -336,13 +203,13 @@ export function ConnectorProposalLive(props: {
   );
   const environmentCloud = useEnvironmentCloud();
   const viewerId = useCloudChatViewerId();
+  const auth = binding?.auth ?? null;
+  const authorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
   const registeredConnect = useUnifiedConnectorConnect();
   const [connecting, setConnecting] = useState(false);
   const connectingRef = useRef(false);
-
-  const reader = props.servicesReader ?? listConfigurationConnectors;
-  const cloudSource =
-    props.cloudSource !== undefined ? props.cloudSource : environmentCloud;
   const connect =
     props.connect !== undefined ? props.connect : registeredConnect;
   const livePlacement = props.environmentResolver === undefined;
@@ -362,13 +229,8 @@ export function ConnectorProposalLive(props: {
   const environment = livePlacement ? placed : injected;
   const environmentId =
     environment.kind === "environment" ? environment.environmentId : null;
-  const servicesRead = useProposalServicesRead(
-    environmentId,
-    cloudSource,
-    viewerId,
-    reader,
-  );
-  const services = servicesRead.services;
+  const connectorServices = useConnectorServices(environmentId);
+  const services = proposalServicesOf(environmentId, connectorServices);
   const view = proposalCardView({
     catalogueId: props.catalogueId,
     dismissed: props.dismissed,
@@ -416,26 +278,37 @@ export function ConnectorProposalLive(props: {
   }
 
   function captureConnectPress(_input: void): {
-    readonly environmentId: string;
+    readonly continuation: ConnectorServicesContinuation;
     readonly catalogueId: string;
-    readonly viewerId: string;
     readonly connect: UnifiedConnectorConnect;
   } {
+    const cloud = environmentCloud === null ? null : environmentCloud();
+    const viewAllowed = connectorServicesViewAllowed({
+      auth,
+      environmentId,
+      viewerId,
+    });
+    const continuation = captureConnectorServicesContinuation({
+      environmentId,
+      viewerId,
+      auth,
+      cloud,
+      authorized,
+    });
     if (
       connectDisabled ||
       connect === null ||
-      environmentId === null ||
-      connectingRef.current ||
-      !servicesRead.allowedNow()
+      !viewAllowed ||
+      continuation === null ||
+      connectingRef.current
     ) {
       throw new Error("Could not connect.");
     }
     connectingRef.current = true;
     setConnecting(true);
     return {
-      environmentId,
+      continuation,
       catalogueId: props.catalogueId,
-      viewerId,
       connect,
     };
   }
@@ -443,17 +316,20 @@ export function ConnectorProposalLive(props: {
   const connectPress = usePressCapturedMutation(captureConnectPress, {
     mutationFn: async (_input: void, captured, context) => {
       try {
+        if (!captured.continuation.current()) {
+          throw new Error("Could not connect.");
+        }
         await Promise.resolve(
           captured.connect({
-            environmentId: captured.environmentId,
+            environmentId: captured.continuation.environmentId,
             catalogueId: captured.catalogueId,
           }),
         );
         await context.client.invalidateQueries({
-          queryKey: connectorProposalQueryKeys.services({
-            environmentId: captured.environmentId,
-            viewerId: captured.viewerId,
-          }),
+          queryKey: connectorServicesScopeKey(
+            captured.continuation.environmentId,
+            captured.continuation.viewerId,
+          ),
         });
       } finally {
         connectingRef.current = false;
