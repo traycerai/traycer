@@ -42,7 +42,12 @@ import { Editor } from "@tiptap/core";
 import * as Y from "yjs";
 import type { SnapshotMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { setMobileApp } from "@/lib/mobile-app";
-import { useChatSessionHandle } from "@/lib/registries/chat-session-registry";
+import {
+  __setChatStreamClientFactoryForTests,
+  useChatSessionHandle,
+} from "@/lib/registries/chat-session-registry";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   settleChatComposerFocusRequest,
   subscribeChatComposerFocusRequests,
@@ -92,7 +97,7 @@ declare global {
 }
 
 const EPIC_ID = "worker-bot-epic";
-const HOST_ID = "worker-bot-host";
+const HOST_ID = mockLocalHostEntry.hostId;
 const OWNER_ID = "worker-bot-owner";
 const RELEASE_ID = "worker-bot-release";
 const BUILD_ID = "worker-bot-build";
@@ -133,6 +138,25 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
 const runnerHost = createFixtureRunnerHost();
+// The bots' computer is listed, and the person is signed in, so a tab's chat
+// binding is allowed to take its session; its stream goes nowhere.
+runnerHost.setHosts([mockLocalHostEntry]);
+useAuthStore.setState({
+  status: "signed-in",
+  profile: {
+    userId: "worker-bot-owner",
+    userName: "worker-bot-owner",
+    email: "owner@example.com",
+  },
+});
+__setChatStreamClientFactoryForTests(() => ({
+  sendAction: () => undefined,
+  sameTurnSteeringProtocolSupported: () => true,
+  draftBlobBridgeSupported: () => false,
+  requestTranscriptRange: () => undefined,
+  requestResnapshot: () => undefined,
+  close: () => undefined,
+}));
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "worker-message-bot",
   extra: {},
