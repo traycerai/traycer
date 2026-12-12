@@ -24,6 +24,7 @@ import {
   widenBase,
   type SkillWidenWrite,
 } from "@/hooks/skill-store/use-skill-store-writes";
+import { useIsNarrowWindow } from "@/hooks/ui/use-narrow-window";
 import type {
   SkillOwner,
   SkillVersion,
@@ -166,6 +167,7 @@ function WidenMenu(props: {
 }): ReactNode {
   const personal = useConfigurationIsPersonal();
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
+  const narrow = useIsNarrowWindow();
   const { skill } = props;
   // Said before the store answers: a member's widening waits for an admin on
   // a frozen skill and on its way to Everywhere. The notice afterwards says
@@ -181,7 +183,7 @@ function WidenMenu(props: {
         owner={skill.owner}
         control={{ menu: props.chip }}
       />
-      <DropdownMenuContent align="start">
+      <DropdownMenuContent align="start" className="w-max">
         <DropdownMenuLabel>{WIDEN_TO}</DropdownMenuLabel>
         {props.wider.map((to) => {
           const words = wideningWords(to, skill.owner, personal);
@@ -189,7 +191,7 @@ function WidenMenu(props: {
             <TooltipWrapper
               key={to.kind}
               label={words.tooltip}
-              side="right"
+              side={narrow ? "top" : "right"}
               sideOffset={undefined}
               align={undefined}
             >
@@ -207,9 +209,11 @@ function WidenMenu(props: {
                   })
                 }
               >
-                <span className="min-w-0 truncate">{words.text}</span>
+                <span className="min-w-0 wrap-anywhere">{words.text}</span>
                 {to.kind === "factory" ? (
-                  <DropdownMenuShortcut>{TASK_LEVEL}</DropdownMenuShortcut>
+                  <DropdownMenuShortcut className="shrink-0">
+                    {TASK_LEVEL}
+                  </DropdownMenuShortcut>
                 ) : null}
               </DropdownMenuItem>
             </TooltipWrapper>
