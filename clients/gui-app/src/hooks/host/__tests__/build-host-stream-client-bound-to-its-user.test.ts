@@ -37,6 +37,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import {
   WsStreamClient,
   type StreamDiscoveryObserver,
+  type StreamMethodSupport,
 } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { buildHostStreamClient } from "@/hooks/host/use-host-stream-client-for";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
@@ -58,6 +59,7 @@ import {
   decodeMuxFrame,
   encodeMuxFrame,
   MuxFrameType,
+  type MuxFrameTypeValue,
   QosClass,
   SESSION_CONTROL_STREAM_ID,
 } from "@traycer/protocol/host-transport/mux";
@@ -94,6 +96,26 @@ function observeFreshHostInstance(hostId: string): void {
     hostId,
     `test-instance-${hostInstanceSeq}`,
   );
+}
+
+function encodeHostMuxMessage(
+  type: MuxFrameTypeValue,
+  streamId: number,
+  seq: number,
+  json: Record<string, unknown>,
+): Uint8Array {
+  return encodeMuxFrame({
+    type,
+    streamId,
+    seq,
+    qos: QosClass.INTERACTIVE,
+    chunked: false,
+    chunkFirst: false,
+    chunkLast: false,
+    compressed: false,
+    json: null,
+    binary: encodeMuxMessageBody(json, null),
+  });
 }
 
 describe("buildHostStreamClient for a local host", () => {
@@ -151,6 +173,7 @@ describe("buildHostStreamClient for a local host", () => {
     return buildForWithWakeEligibility(provider, cloudAuthorized, target, {
       auth,
       proactiveWakeEligible: false,
+      endpointUrl: () => target.websocketUrl,
     });
   }
 
@@ -163,6 +186,7 @@ describe("buildHostStreamClient for a local host", () => {
     return buildForWithWakeEligibility(provider, cloudAuthorized, target, {
       auth,
       proactiveWakeEligible: true,
+      endpointUrl: () => target.websocketUrl,
     });
   }
 
@@ -173,13 +197,14 @@ describe("buildHostStreamClient for a local host", () => {
     options: {
       readonly auth: StreamAuthRevalidator | null;
       readonly proactiveWakeEligible: boolean;
+      readonly endpointUrl: () => string | null;
     },
   ) {
     const client = buildHostStreamClient({
       target,
       endpoint: () => ({
         hostId: target.hostId,
-        websocketUrl: target.websocketUrl,
+        websocketUrl: options.endpointUrl(),
       }),
       bearer: liveBearer(provider),
       cloudAuthorized,
@@ -337,6 +362,18 @@ describe("buildHostStreamClient for a local host", () => {
       return null;
     const epicId = (params as Record<string, unknown>).epicId;
     return typeof epicId === "string" ? epicId : null;
+  }
+
+  function worktreePathFromSubscribe(
+    message: ReassembledMessage,
+  ): string | null {
+    if (message.type !== MuxFrameType.SUBSCRIBE || message.json === null)
+      return null;
+    const params = message.json.params;
+    if (typeof params !== "object" || params === null || Array.isArray(params))
+      return null;
+    const worktreePath = (params as Record<string, unknown>).worktreePath;
+    return typeof worktreePath === "string" ? worktreePath : null;
   }
 
   function muxMessagesSent(socket: FakeNativeWebSocket): ReassembledMessage[] {
@@ -998,7 +1035,19 @@ describe("buildHostStreamClient for a local host", () => {
       });
       expect(replacementContext.identity.userId).toBe(context.identity.userId);
       context = replacementContext;
+      const waitingSocketCreated = nextCreatedSocket();
       contextHostClient.setRequestContext(replacementContext);
+
+      const waitingSocket = await waitingSocketCreated;
+      const waitingOpen = waitForTextFrame(waitingSocket, "open");
+      waitingSocket.fireOpen();
+      await waitingOpen;
+      expect(
+        sentFramesOfKind(waitingSocket, "open")[0].capabilities,
+      ).not.toContain("stream.mux.v1");
+      const waitingSubscribe = waitForTextFrame(waitingSocket, "subscribe");
+      waitingSocket.fireMessage(openAckFrame([], null));
+      await waitingSubscribe;
 
       const rediscoverySocketCreated = nextCreatedSocket();
       rediscoveredStream = client.subscribe("epic.subscribe", {
@@ -1009,17 +1058,13 @@ describe("buildHostStreamClient for a local host", () => {
       rediscoverySocket.fireOpen();
       await rediscoveryOpen;
 
-      const firstSubscribe = waitForTextFrame(firstSocket, "subscribe");
-      const waitingSocketCreated = nextCreatedSocket();
       firstSocket.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
-      await firstSubscribe;
-      const waitingSocket = await waitingSocketCreated;
-      const waitingOpen = waitForTextFrame(waitingSocket, "open");
-      waitingSocket.fireOpen();
-      await waitingOpen;
-      const waitingSubscribe = waitForTextFrame(waitingSocket, "subscribe");
-      waitingSocket.fireMessage(openAckFrame([], null));
-      await waitingSubscribe;
+      const muxSocketCreated = nextCreatedSocket();
+      muxStream = client.subscribe("epic.subscribe", {
+        epicId: "epic-after-context-rediscovery",
+      });
+      expect(muxStream.hasSentOpenRequest()).toBe(false);
+      expect(FakeNativeWebSocket.instances).toHaveLength(3);
 
       const rediscoverySubscribe = waitForTextFrame(
         rediscoverySocket,
@@ -1028,10 +1073,6 @@ describe("buildHostStreamClient for a local host", () => {
       rediscoverySocket.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
       await rediscoverySubscribe;
 
-      const muxSocketCreated = nextCreatedSocket();
-      muxStream = client.subscribe("epic.subscribe", {
-        epicId: "epic-after-context-rediscovery",
-      });
       const muxSocket = await muxSocketCreated;
       await openMuxAndWaitForSubscription(muxSocket);
 
@@ -1484,7 +1525,7 @@ describe("buildHostStreamClient for a local host", () => {
     }
   });
 
-  it("moves a first owner's replay-safe stream onto the second owner's new-generation carrier", async () => {
+  it("replays both durable owners onto the new-generation mux carrier after instance observation", async () => {
     const target: HostDirectoryEntry = {
       ...mockLocalHostEntry,
       hostId: "two-owner-replay-safe-host-restart",
@@ -1510,10 +1551,12 @@ describe("buildHostStreamClient for a local host", () => {
     let firstOwnerReplayStream: IStreamSession | null = null;
     let secondOwnerReplayStream: IStreamSession | null = null;
     let secondDiscoveryStream: IStreamSession | null = null;
-    let secondOwnerNewStream: IStreamSession | null = null;
-    let firstOwnerNewStream: IStreamSession | null = null;
     let initialMuxSocket: FakeNativeWebSocket | null = null;
     let newGenerationMuxSocket: FakeNativeWebSocket | null = null;
+    const methodSupportChanges: StreamMethodSupport[] = [];
+    const unsubscribeMethodSupport = firstClient.subscribeMethodSupport(() => {
+      methodSupportChanges.push(firstClient.getMethodSupport("epic.subscribe"));
+    });
     try {
       const initialDiscoverySocketCreated = nextCreatedSocket();
       firstDiscoveryStream = firstClient.subscribe("epic.subscribe", {
@@ -1554,6 +1597,7 @@ describe("buildHostStreamClient for a local host", () => {
         initialMuxSocket,
       ).filter(({ type }) => type === MuxFrameType.SUBSCRIBE).length;
       expect(oldGenerationSubscribeCount).toBe(2);
+      expect(firstClient.getMethodSupport("epic.subscribe")).toBe("supported");
       expect(FakeNativeWebSocket.instances).toHaveLength(2);
 
       firstDiscoveryStream.close();
@@ -1572,59 +1616,22 @@ describe("buildHostStreamClient for a local host", () => {
         newDiscoverySocket,
         "subscribe",
       );
+      const newGenerationMuxSocketCreated = nextCreatedSocket();
       newDiscoverySocket.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
       await newDiscoverySubscribe;
       secondDiscoveryStream.close();
       secondDiscoveryStream = null;
 
-      const newGenerationMuxSocketCreated = nextCreatedSocket();
-      secondOwnerNewStream = secondClient.subscribe("epic.subscribe", {
-        epicId: "epic-owner-two-new-generation",
-      });
       newGenerationMuxSocket = await newGenerationMuxSocketCreated;
-      const newGenerationMessages = await openMuxAndWaitForSubscriptions(
-        newGenerationMuxSocket,
-        2,
-      );
-      expect(
-        newGenerationMessages.map(epicIdFromSubscribe).filter(Boolean),
-      ).toEqual(
-        expect.arrayContaining([
-          "epic-owner-two-replay",
-          "epic-owner-two-new-generation",
-        ]),
-      );
-
-      const firstOwnerSubscriptions = Promise.withResolvers<void>();
-      const firstOwnerReader = new ChunkReassembler(undefined);
-      const firstOwnerEpicIds: string[] = [];
-      newGenerationMuxSocket.onBinarySend = (bytes) => {
-        const message = firstOwnerReader.accept(decodeMuxFrame(bytes));
-        if (message?.type !== MuxFrameType.SUBSCRIBE) return;
-        const epicId = epicIdFromSubscribe(message);
-        if (epicId !== null) firstOwnerEpicIds.push(epicId);
-        if (firstOwnerEpicIds.length === 2) firstOwnerSubscriptions.resolve();
-      };
-
-      firstClient.reconnectAll("host-endpoint-change", {
-        probeFirst: false,
-        wakeProbe: null,
-      });
-      firstOwnerNewStream = firstClient.subscribe("epic.subscribe", {
-        epicId: "epic-owner-one-new-generation",
-      });
-      await firstOwnerSubscriptions.promise;
-
+      expect(firstClient.getMethodSupport("epic.subscribe")).toBe("unknown");
+      expect(methodSupportChanges).toContain("unknown");
+      await openMuxAndWaitForSubscriptions(newGenerationMuxSocket, 2);
+      expect(firstClient.getMethodSupport("epic.subscribe")).toBe("supported");
       const replayedIds = muxMessagesSent(newGenerationMuxSocket)
         .map(epicIdFromSubscribe)
         .filter((epicId): epicId is string => epicId !== null);
       expect(replayedIds.sort()).toEqual(
-        [
-          "epic-owner-two-replay",
-          "epic-owner-two-new-generation",
-          "epic-owner-one-replay",
-          "epic-owner-one-new-generation",
-        ].sort(),
+        ["epic-owner-one-replay", "epic-owner-two-replay"].sort(),
       );
       expect(FakeNativeWebSocket.instances).toHaveLength(4);
       expect(initialMuxSocket.closed).not.toBeNull();
@@ -1635,16 +1642,426 @@ describe("buildHostStreamClient for a local host", () => {
       ).toHaveLength(oldGenerationSubscribeCount);
       expect(newGenerationMuxSocket.closed).toBeNull();
     } finally {
+      unsubscribeMethodSupport();
       firstDiscoveryStream?.close();
       firstOwnerReplayStream?.close();
       secondOwnerReplayStream?.close();
       secondDiscoveryStream?.close();
-      secondOwnerNewStream?.close();
-      firstOwnerNewStream?.close();
       firstClient.close("test-finished");
       secondClient.close("test-finished");
     }
   });
+
+  it("reconnects a durable owner directly through legacy when the new generation lacks mux", async () => {
+    const target: HostDirectoryEntry = {
+      ...mockLocalHostEntry,
+      hostId: "two-owner-legacy-host-restart",
+      version: "2.0.0",
+    };
+    observeFreshHostInstance(target.hostId);
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+    const firstClient = await buildDurableFor(
+      provider,
+      cloudVerdictOf(provider),
+      target,
+      null,
+    );
+    const secondClient = await buildDurableFor(
+      provider,
+      cloudVerdictOf(provider),
+      target,
+      null,
+    );
+
+    let firstDiscoveryStream: IStreamSession | null = null;
+    let firstOwnerReplayStream: IStreamSession | null = null;
+    let secondDiscoveryStream: IStreamSession | null = null;
+    let initialMuxSocket: FakeNativeWebSocket | null = null;
+    let replacementLegacySocket: FakeNativeWebSocket | null = null;
+    try {
+      const initialDiscoveryCreated = nextCreatedSocket();
+      firstDiscoveryStream = firstClient.subscribe("epic.subscribe", {
+        epicId: "epic-legacy-generation-discovery-initial",
+      });
+      const initialDiscoverySocket = await initialDiscoveryCreated;
+      const initialOpen = waitForTextFrame(initialDiscoverySocket, "open");
+      initialDiscoverySocket.fireOpen();
+      await initialOpen;
+      const initialSubscribe = waitForTextFrame(
+        initialDiscoverySocket,
+        "subscribe",
+      );
+      initialDiscoverySocket.fireMessage(
+        openAckFrame(["stream.mux.v1"], "active"),
+      );
+      await initialSubscribe;
+
+      const initialMuxCreated = nextCreatedSocket();
+      firstOwnerReplayStream = firstClient.subscribe("epic.subscribe", {
+        epicId: "epic-legacy-generation-owner-one",
+      });
+      initialMuxSocket = await initialMuxCreated;
+      await openMuxAndWaitForSubscription(initialMuxSocket);
+      expect(
+        muxMessagesSent(initialMuxSocket)
+          .map(epicIdFromSubscribe)
+          .filter((epicId): epicId is string => epicId !== null),
+      ).toEqual(["epic-legacy-generation-owner-one"]);
+
+      firstDiscoveryStream.close();
+      firstDiscoveryStream = null;
+      observeFreshHostInstance(target.hostId);
+
+      const newDiscoveryCreated = nextCreatedSocket();
+      secondDiscoveryStream = secondClient.subscribe("epic.subscribe", {
+        epicId: "epic-legacy-generation-discovery-next",
+      });
+      const newDiscoverySocket = await newDiscoveryCreated;
+      const discoveryOpen = waitForTextFrame(newDiscoverySocket, "open");
+      newDiscoverySocket.fireOpen();
+      await discoveryOpen;
+      const discoverySubscribe = waitForTextFrame(
+        newDiscoverySocket,
+        "subscribe",
+      );
+      const replacementLegacyCreated = nextCreatedSocket();
+      newDiscoverySocket.fireMessage(openAckFrame([], "active"));
+      firstClient.reconnectAll("host-endpoint-change", {
+        probeFirst: false,
+        wakeProbe: null,
+      });
+      await discoverySubscribe;
+
+      replacementLegacySocket = await replacementLegacyCreated;
+      const replacementOpen = waitForTextFrame(replacementLegacySocket, "open");
+      replacementLegacySocket.fireOpen();
+      await replacementOpen;
+      expect(
+        sentFramesOfKind(replacementLegacySocket, "open")[0].capabilities,
+      ).not.toContain("stream.mux.v1");
+      const replacementSubscribe = waitForTextFrame(
+        replacementLegacySocket,
+        "subscribe",
+      );
+      replacementLegacySocket.fireMessage(openAckFrame([], "active"));
+      await replacementSubscribe;
+      expect(
+        sentFramesOfKind(replacementLegacySocket, "subscribe"),
+      ).toHaveLength(1);
+      expect(
+        sentFramesOfKind(replacementLegacySocket, "subscribe")[0].params,
+      ).toEqual({ epicId: "epic-legacy-generation-owner-one" });
+      expect(
+        sentFramesOfKind(newDiscoverySocket, "open")[0].capabilities,
+      ).not.toContain("stream.mux.v1");
+      expect(FakeNativeWebSocket.instances).toHaveLength(4);
+      expect(initialMuxSocket.closed).not.toBeNull();
+      expect(replacementLegacySocket.closed).toBeNull();
+    } finally {
+      firstDiscoveryStream?.close();
+      firstOwnerReplayStream?.close();
+      secondDiscoveryStream?.close();
+      firstClient.close("test-finished");
+      secondClient.close("test-finished");
+    }
+  });
+
+  it("delivers an admitted one-shot result on its original mux after an endpoint-only move", async () => {
+    const target: HostDirectoryEntry = {
+      ...mockLocalHostEntry,
+      hostId: "one-shot-endpoint-move-host",
+      version: "2.0.0",
+    };
+    observeFreshHostInstance(target.hostId);
+    const instanceBeforeMove = processReleasedHosts.currentInstance(
+      target.hostId,
+    );
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+    const initialUrl = target.websocketUrl;
+    if (initialUrl === null)
+      throw new Error("the endpoint-only move fixture needs a websocket URL");
+    let websocketUrl = initialUrl;
+    const client = await buildForWithWakeEligibility(
+      provider,
+      cloudVerdictOf(provider),
+      target,
+      {
+        auth: null,
+        proactiveWakeEligible: false,
+        endpointUrl: () => websocketUrl,
+      },
+    );
+
+    let discoveryStream: IStreamSession | null = null;
+    let oneShot: IStreamSession | null = null;
+    let newWork: IStreamSession | null = null;
+    let originalMuxSocket: FakeNativeWebSocket | null = null;
+    try {
+      const discoverySocketCreated = nextCreatedSocket();
+      discoveryStream = client.subscribe("worktree.deleteByPath", {
+        worktreePath: "/tmp/window-mux/endpoint-discovery",
+        scripts: null,
+        stopOwners: false,
+      });
+      const discoverySocket = await discoverySocketCreated;
+      const discoveryOpen = waitForTextFrame(discoverySocket, "open");
+      discoverySocket.fireOpen();
+      await discoveryOpen;
+      const discoverySubscribe = waitForTextFrame(discoverySocket, "subscribe");
+      discoverySocket.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
+      await discoverySubscribe;
+
+      const originalMuxSocketCreated = nextCreatedSocket();
+      oneShot = client.subscribe("worktree.deleteByPath", {
+        worktreePath: "/tmp/window-mux/endpoint-one-shot",
+        scripts: null,
+        stopOwners: false,
+      });
+      originalMuxSocket = await originalMuxSocketCreated;
+      await openMuxAndWaitForSubscription(originalMuxSocket);
+      expect(oneShot.hasSentOpenRequest()).toBe(true);
+      expect(sentFramesOfKind(originalMuxSocket, "open")[0].token).toBe(
+        HOST_TOKEN_A,
+      );
+      const originalSubscribe = muxMessagesSent(originalMuxSocket).find(
+        ({ type }) => type === MuxFrameType.SUBSCRIBE,
+      );
+      if (originalSubscribe === undefined)
+        throw new Error("the original mux did not receive its subscription");
+
+      const delivered = Promise.withResolvers<void>();
+      const receivedFrames: unknown[] = [];
+      oneShot.onServerFrame((frame) => {
+        receivedFrames.push(frame);
+        delivered.resolve();
+      });
+      const originalWrites = originalMuxSocket.sentBinary.length;
+      const movedUrl = new URL(initialUrl);
+      movedUrl.port = movedUrl.port === "4765" ? "4766" : "4765";
+      websocketUrl = movedUrl.toString();
+
+      const replacementMuxSocketCreated = nextCreatedSocket();
+      newWork = client.subscribe("worktree.deleteByPath", {
+        worktreePath: "/tmp/window-mux/endpoint-new-work",
+        scripts: null,
+        stopOwners: false,
+      });
+      const replacementMuxSocket = await replacementMuxSocketCreated;
+      await openMuxAndWaitForSubscription(replacementMuxSocket);
+
+      expect(processReleasedHosts.currentInstance(target.hostId)).toBe(
+        instanceBeforeMove,
+      );
+      expect(replacementMuxSocket).not.toBe(originalMuxSocket);
+      expect(originalMuxSocket.closed).toBeNull();
+      expect(originalMuxSocket.sentBinary).toHaveLength(originalWrites);
+      expect(
+        muxMessagesSent(replacementMuxSocket)
+          .map(worktreePathFromSubscribe)
+          .filter((path): path is string => path !== null),
+      ).toEqual(["/tmp/window-mux/endpoint-new-work"]);
+
+      originalMuxSocket.fireMessage(
+        encodeHostMuxMessage(
+          MuxFrameType.STREAM_FRAME,
+          originalSubscribe.streamId,
+          0,
+          { kind: "complete", deleted: true, hasBinaryPayload: false },
+        ),
+      );
+      await delivered.promise;
+      expect(receivedFrames).toEqual([
+        { kind: "complete", deleted: true, hasBinaryPayload: false },
+      ]);
+      expect(
+        muxMessagesSent(originalMuxSocket)
+          .map(worktreePathFromSubscribe)
+          .filter((path): path is string => path !== null),
+      ).toEqual(["/tmp/window-mux/endpoint-one-shot"]);
+    } finally {
+      discoveryStream?.close();
+      oneShot?.close();
+      newWork?.close();
+      client.close("test-finished");
+    }
+  });
+
+  it.each(["host-instance", "credential-source", "account"] as const)(
+    "withholds a one-shot result after %s retirement and keeps new work off its old mux",
+    async (retirement) => {
+      const target: HostDirectoryEntry = {
+        ...mockLocalHostEntry,
+        hostId: `one-shot-${retirement}-retirement`,
+        version: "2.0.0",
+      };
+      observeFreshHostInstance(target.hostId);
+      const originalInstance = processReleasedHosts.currentInstance(
+        target.hostId,
+      );
+      const provider = newProvider();
+      signIn(provider, USER_A, "token-a");
+      const initialUrl = target.websocketUrl;
+      if (initialUrl === null)
+        throw new Error("the retirement fixture needs a websocket URL");
+      let websocketUrl = initialUrl;
+      const client = await buildForWithWakeEligibility(
+        provider,
+        cloudVerdictOf(provider),
+        target,
+        {
+          auth: null,
+          proactiveWakeEligible: false,
+          endpointUrl: () => websocketUrl,
+        },
+      );
+
+      let discoveryStream: IStreamSession | null = null;
+      let oneShot: IStreamSession | null = null;
+      let retirementDiscovery: IStreamSession | null = null;
+      let newWork: IStreamSession | null = null;
+      let originalMuxSocket: FakeNativeWebSocket | null = null;
+      let replacementMuxSocket: FakeNativeWebSocket | null = null;
+      try {
+        const discoverySocketCreated = nextCreatedSocket();
+        discoveryStream = client.subscribe("worktree.deleteByPath", {
+          worktreePath: `/tmp/window-mux/${retirement}-discovery`,
+          scripts: null,
+          stopOwners: false,
+        });
+        const discoverySocket = await discoverySocketCreated;
+        const discoveryOpen = waitForTextFrame(discoverySocket, "open");
+        discoverySocket.fireOpen();
+        await discoveryOpen;
+        const discoverySubscribe = waitForTextFrame(
+          discoverySocket,
+          "subscribe",
+        );
+        discoverySocket.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
+        await discoverySubscribe;
+
+        const originalMuxSocketCreated = nextCreatedSocket();
+        oneShot = client.subscribe("worktree.deleteByPath", {
+          worktreePath: `/tmp/window-mux/${retirement}-original`,
+          scripts: null,
+          stopOwners: false,
+        });
+        originalMuxSocket = await originalMuxSocketCreated;
+        await openMuxAndWaitForSubscription(originalMuxSocket);
+        expect(oneShot.hasSentOpenRequest()).toBe(true);
+        const originalWrites = originalMuxSocket.sentBinary.length;
+        const originalSubscribe = muxMessagesSent(originalMuxSocket).find(
+          ({ type }) => type === MuxFrameType.SUBSCRIBE,
+        );
+        if (originalSubscribe === undefined)
+          throw new Error(
+            "the original mux did not receive its delete request",
+          );
+
+        const receivedFrames: unknown[] = [];
+        const reconnecting = Promise.withResolvers<void>();
+        oneShot.onServerFrame((frame) => receivedFrames.push(frame));
+        oneShot.onStatusChange((status) => {
+          if (status === "reconnecting") reconnecting.resolve();
+        });
+
+        const movedUrl = new URL(initialUrl);
+        movedUrl.port = movedUrl.port === "4765" ? "4766" : "4765";
+        websocketUrl = movedUrl.toString();
+
+        if (retirement === "host-instance") {
+          discoveryStream.close();
+          discoveryStream = null;
+          observeFreshHostInstance(target.hostId);
+          expect(processReleasedHosts.currentInstance(target.hostId)).not.toBe(
+            originalInstance,
+          );
+
+          const nextDiscoverySocketCreated = nextCreatedSocket();
+          retirementDiscovery = client.subscribe("worktree.deleteByPath", {
+            worktreePath: "/tmp/window-mux/host-instance-discovery",
+            scripts: null,
+            stopOwners: false,
+          });
+          const nextDiscoverySocket = await nextDiscoverySocketCreated;
+          const nextDiscoveryOpen = waitForTextFrame(
+            nextDiscoverySocket,
+            "open",
+          );
+          nextDiscoverySocket.fireOpen();
+          await nextDiscoveryOpen;
+          const nextDiscoverySubscribe = waitForTextFrame(
+            nextDiscoverySocket,
+            "subscribe",
+          );
+          nextDiscoverySocket.fireMessage(
+            openAckFrame(["stream.mux.v1"], "active"),
+          );
+          await nextDiscoverySubscribe;
+          retirementDiscovery.close();
+          retirementDiscovery = null;
+        } else if (retirement === "credential-source") {
+          signIn(provider, USER_A, "token-a-rotated");
+        } else {
+          signIn(provider, USER_B, "token-b");
+        }
+
+        const originalSocketCount = FakeNativeWebSocket.instances.length;
+        if (retirement === "account") {
+          newWork = client.subscribe("worktree.deleteByPath", {
+            worktreePath: "/tmp/window-mux/account-new-work",
+            scripts: null,
+            stopOwners: false,
+          });
+          expect(newWork.hasSentOpenRequest()).toBe(false);
+          expect(FakeNativeWebSocket.instances).toHaveLength(
+            originalSocketCount,
+          );
+          expect(sentTokens()).not.toContain("token-b");
+        } else {
+          const replacementMuxSocketCreated = nextCreatedSocket();
+          newWork = client.subscribe("worktree.deleteByPath", {
+            worktreePath: `/tmp/window-mux/${retirement}-new-work`,
+            scripts: null,
+            stopOwners: false,
+          });
+          replacementMuxSocket = await replacementMuxSocketCreated;
+          await openMuxAndWaitForSubscription(replacementMuxSocket);
+          expect(replacementMuxSocket).not.toBe(originalMuxSocket);
+          expect(originalMuxSocket.sentBinary).toHaveLength(originalWrites);
+          expect(
+            muxMessagesSent(replacementMuxSocket)
+              .map(worktreePathFromSubscribe)
+              .filter((path): path is string => path !== null),
+          ).toEqual([`/tmp/window-mux/${retirement}-new-work`]);
+        }
+
+        originalMuxSocket.fireMessage(
+          encodeHostMuxMessage(
+            MuxFrameType.STREAM_FRAME,
+            originalSubscribe.streamId,
+            0,
+            { kind: "complete", deleted: true, hasBinaryPayload: false },
+          ),
+        );
+        await reconnecting.promise;
+        expect(receivedFrames).toEqual([]);
+        expect(originalMuxSocket.sentBinary).toHaveLength(originalWrites);
+        expect(
+          muxMessagesSent(originalMuxSocket)
+            .map(worktreePathFromSubscribe)
+            .filter((path): path is string => path !== null),
+        ).toEqual([`/tmp/window-mux/${retirement}-original`]);
+      } finally {
+        discoveryStream?.close();
+        oneShot?.close();
+        retirementDiscovery?.close();
+        newWork?.close();
+        client.close("test-finished");
+      }
+    },
+  );
 
   it("keeps the first subscription on discovery and shares one mux carrier for fourteen more", async () => {
     const discoverySocketCreated = nextCreatedSocket();

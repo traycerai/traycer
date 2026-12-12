@@ -735,6 +735,8 @@ export interface LocalPreparedStreamOpen {
   readonly frame: ClientStreamOpenFrame;
   readonly mayWrite: () => boolean;
   readonly mayContinue: () => boolean;
+  /** An admitted local one-shot may finish on its existing socket after an address move. */
+  readonly mayDrainSentReplies?: () => boolean;
   readonly mayWriteCredential: (bearer: string) => boolean;
   readonly onWritten: () => void;
   readonly onAcknowledged: () => void;
@@ -1467,6 +1469,9 @@ export class RemoteSession<
     ActiveConnection,
     {
       readonly mayContinue: () => boolean;
+      // hasSentOpenRequest is sticky across reconnects and stream id changes.
+      // A retiring socket can answer only its own writes.
+      readonly sent: WeakMap<LogicalStream, number>;
       readonly mayWriteCredential: (bearer: string) => boolean;
     }
   >();
@@ -3650,6 +3655,14 @@ export class RemoteSession<
     this.localPreparedOpens.set(connection, prepared);
   }
 
+  private canDrainLocalReplies(connection: ActiveConnection): boolean {
+    return (
+      this.phase === "ready" &&
+      this.connection === connection &&
+      this.localPreparedOpens.get(connection)?.mayDrainSentReplies?.() === true
+    );
+  }
+
   private sendLocalPing(generation: number): boolean | null {
     const connection = this.connection;
     if (!this.isCurrent(generation) || connection === null) return false;
@@ -3709,6 +3722,7 @@ export class RemoteSession<
     }
     this.localWriteGuards.set(connection, {
       mayContinue: prepared.mayContinue,
+      sent: new WeakMap(),
       mayWriteCredential: prepared.mayWriteCredential,
     });
     this.armPhaseTimer(
@@ -4217,16 +4231,18 @@ export class RemoteSession<
         if (!this.isCurrent(generation) || connection.channelRetired) {
           return;
         }
-        if (this.dial.kind === "local") {
-          const guards = this.localWriteGuards.get(connection);
-          if (guards === undefined || !guards.mayContinue()) {
-            this.handleConnectionLost(
-              generation,
-              "local-carrier-no-longer-current",
-              "not-host-evidence",
-            );
-            return;
-          }
+        const guards =
+          this.dial.kind === "local"
+            ? this.localWriteGuards.get(connection)
+            : undefined;
+        const draining = this.dial.kind === "local" && !guards?.mayContinue();
+        if (draining && !this.canDrainLocalReplies(connection)) {
+          this.handleConnectionLost(
+            generation,
+            "local-carrier-no-longer-current",
+            "not-host-evidence",
+          );
+          return;
         }
         // Here, before anything can drop the frame: the count is of frames that
         // passed the AEAD check, or a frame lost to a tombstone below would be
@@ -4236,6 +4252,27 @@ export class RemoteSession<
           connection.ledger.receive(muxBytes);
         }
         const frame = decodeMuxFrame(muxBytes);
+        if (draining) {
+          // No new exchange or credential state on a retiring socket. A
+          // session FATAL still terminates the admitted connection.
+          if (frame.streamId === SESSION_CONTROL_STREAM_ID) {
+            if (
+              frame.type !== MuxFrameType.FATAL &&
+              frame.type !== MuxFrameType.LOCAL_PONG
+            )
+              return;
+          } else {
+            const stream = this.subscriptions.get(frame.streamId);
+            if (
+              stream === undefined ||
+              guards?.sent.get(stream) !== frame.streamId ||
+              (frame.type !== MuxFrameType.STREAM_FRAME &&
+                frame.type !== MuxFrameType.CLOSE &&
+                frame.type !== MuxFrameType.FATAL)
+            )
+              return;
+          }
+        }
         this.traffic?.classifyMux(
           frame,
           bytes.byteLength,
@@ -8616,9 +8653,16 @@ export class RemoteSession<
     }
     if (this.dial.kind === "local") {
       const guards = this.localWriteGuards.get(connection);
+      // Credit and liveness keep a pending response flowing. The old
+      // endpoint never receives a new request or credential.
+      const drainControl =
+        muxFrame[1] === MuxFrameType.CREDIT ||
+        muxFrame[1] === MuxFrameType.LOCAL_PING ||
+        muxFrame[1] === MuxFrameType.CLOSE;
       if (
         guards === undefined ||
-        !guards.mayContinue() ||
+        (!guards.mayContinue() &&
+          !(drainControl && this.canDrainLocalReplies(connection))) ||
         (sealedBearer !== null && !guards.mayWriteCredential(sealedBearer))
       ) {
         this.dropUnwritableCredential(generation);
@@ -8657,7 +8701,14 @@ export class RemoteSession<
     // ledger resend pass through here.
     const subscribeStreamId = encodedSubscribeStreamId(muxFrame);
     if (subscribeStreamId !== null) {
-      this.subscriptions.get(subscribeStreamId)?.noteOpenRequestSent();
+      const stream = this.subscriptions.get(subscribeStreamId);
+      if (stream !== undefined) {
+        stream.noteOpenRequestSent();
+        if (this.dial.kind === "local")
+          this.localWriteGuards
+            .get(connection)
+            ?.sent.set(stream, subscribeStreamId);
+      }
       this.inboundTransfers.noteSubscribeSent(subscribeStreamId, Date.now());
     }
     // Charged whatever `sendData` answers: the bytes may have left.

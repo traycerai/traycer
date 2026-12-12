@@ -117,27 +117,25 @@ class FallbackStreamSession implements IStreamSession {
   }
 
   switchToLegacy(): void {
-    this.switchTo(this.reopen);
+    if (this.prepareToMove()) this.start(this.reopen());
   }
 
-  /** Moves this subscription onto a different underlying session, replaying
-   * its open on whatever `reopen` dials. Callers must only pass a `reopen`
-   * that is safe to replay for this session - see `hasSentOpenRequest()`. */
-  switchTo(reopen: () => IStreamSession): void {
-    if (this.closed) return;
+  /** Detach before rediscovery, which can park until another socket's ACK. */
+  prepareToMove(): boolean {
+    if (this.closed) return false;
     const previous = this.current;
-    if (previous === null) return;
+    if (previous === null) return false;
     this.sent ||= previous.hasSentOpenRequest();
     this.detachBackoff?.();
     this.detachBackoff = null;
     // Let a side-effecting consumer stop itself before any new open can go out.
     this.statusHandler?.("reconnecting", null, null, null);
-    if (this.closed) return;
+    if (this.closed) return false;
+    this.current = null;
     previous.onStatusChange(() => undefined);
     previous.onServerFrame(() => undefined);
     previous.close();
-    this.current = reopen();
-    this.attach(this.current);
+    return !this.closed;
   }
 
   sendClientFrame(
@@ -499,6 +497,7 @@ export function acquireLocalStreamClient<
     onLegacyRequired: () => void,
     hasObserver: () => boolean,
     identityCurrent: () => boolean,
+    mayFinishLocalWork: () => boolean,
   ) => IRemoteSession<RpcRegistry, StreamRegistry>,
 ): IHostStreamClient<StreamRegistry> & {
   readonly isIdentityCurrent?: () => boolean;
@@ -513,8 +512,16 @@ export function acquireLocalStreamClient<
   }
   let session;
   try {
-    session = acquireRemoteSession(identity, policy, (hasObserver, current) =>
-      create(latch.onLegacyRequired, hasObserver, current),
+    session = acquireRemoteSession(
+      identity,
+      policy,
+      (hasObserver, current, mayFinishLocalWork) =>
+        create(
+          latch.onLegacyRequired,
+          hasObserver,
+          current,
+          mayFinishLocalWork,
+        ),
     );
   } catch (error) {
     latch.release();
@@ -561,6 +568,8 @@ interface DiscoverySlot {
 // Reassigned, not mutated in place, by `forgetLocalDiscovery` - see there for
 // why a process restart alone does not already clear it.
 let localDiscoveryByInstance = new WeakMap<HostInstance, DiscoverySlot>();
+// Only unresolved slots with live subscribers need an enumerable reference.
+const slotsWithWaiters = new Set<DiscoverySlot>();
 
 /**
  * Drops every discovery slot this process has learned. `HostInstance`
@@ -577,12 +586,17 @@ let localDiscoveryByInstance = new WeakMap<HostInstance, DiscoverySlot>();
  */
 export function forgetLocalDiscovery(): void {
   localDiscoveryByInstance = new WeakMap<HostInstance, DiscoverySlot>();
+  for (const slot of [...slotsWithWaiters]) {
+    slot.discoverer = null;
+    releaseDiscoveryWaiters(slot, "legacy");
+  }
 }
 
 function releaseDiscoveryWaiters(
   slot: DiscoverySlot,
   verdict: "legacy" | "mux",
 ): void {
+  slotsWithWaiters.delete(slot);
   const waiters = [...slot.waiters];
   slot.waiters.clear();
   for (const waiter of waiters) {
@@ -615,6 +629,11 @@ function localDiscoverySlot(
   return slot;
 }
 
+interface LocalSubscription<Registry extends VersionedStreamRpcRegistry> {
+  readonly open: (client: IHostStreamClient<Registry>) => IStreamSession;
+  readonly discover: (observer: StreamDiscoveryObserver) => IStreamSession;
+}
+
 interface LocalMuxLease<Registry extends VersionedStreamRpcRegistry> {
   readonly client: IHostStreamClient<Registry>;
   readonly isCurrent: () => boolean;
@@ -628,6 +647,10 @@ export class LocalDiscoveryStreamClient<
   private readonly legacy: WsStreamClient<Registry>;
   private readonly replaySafe: boolean;
   private readonly createMux: () => LocalMuxLease<Registry>;
+  private readonly subscribeInstanceChange: (
+    listener: () => void,
+  ) => () => void;
+  private stopObserving: (() => void) | null = null;
   private readonly currentInstance: () => HostInstance;
   private readonly isCurrentInstance: (instance: HostInstance) => boolean;
   private readonly currentVersion: () => string | null;
@@ -638,7 +661,15 @@ export class LocalDiscoveryStreamClient<
   // Preserve the original version and live params provider across a move.
   private readonly muxSessions = new Map<
     FallbackStreamSession,
-    (client: IHostStreamClient<Registry>) => IStreamSession
+    LocalSubscription<Registry>
+  >();
+  private readonly waiting = new Map<
+    FallbackStreamSession,
+    {
+      readonly instance: HostInstance;
+      readonly request: LocalSubscription<Registry>;
+      readonly cancel: () => void;
+    }
   >();
   private readonly closedListeners = new Set<() => void>();
   private readonly supportListeners = new Set<() => void>();
@@ -668,6 +699,7 @@ export class LocalDiscoveryStreamClient<
     readonly legacy: WsStreamClient<Registry>;
     readonly replaySafe: boolean;
     readonly createMux: () => LocalMuxLease<Registry>;
+    readonly subscribeInstanceChange: (listener: () => void) => () => void;
     readonly currentInstance: () => HostInstance;
     readonly isCurrentInstance: (instance: HostInstance) => boolean;
     readonly currentVersion: () => string | null;
@@ -675,6 +707,7 @@ export class LocalDiscoveryStreamClient<
     this.legacy = options.legacy;
     this.replaySafe = options.replaySafe;
     this.createMux = options.createMux;
+    this.subscribeInstanceChange = options.subscribeInstanceChange;
     this.currentInstance = options.currentInstance;
     this.isCurrentInstance = options.isCurrentInstance;
     this.currentVersion = options.currentVersion;
@@ -706,41 +739,66 @@ export class LocalDiscoveryStreamClient<
     }
   }
 
-  private muxClient(): IHostStreamClient<Registry> {
-    const previous = this.mux;
-    if (previous !== null && !previous.isClosed() && this.lease?.isCurrent())
-      return previous;
-
-    let acquired: LocalMuxLease<Registry>;
-    try {
-      acquired = this.createMux();
-    } catch (error) {
-      // A missing or cross-user bearer cannot authorize an acquire. Preserve
-      // the old reference for its owners and retry only on fresh demand.
-      if (error instanceof UnusableRemoteIdentityError) return this.legacy;
-      throw error;
-    }
-    this.lease = acquired;
-    this.watchClient(acquired.client, true);
-    if (previous !== null) {
+  private refreshGeneration(): void {
+    if (this.closed) return;
+    const previous = this.lease;
+    if (
+      previous !== null &&
+      (previous.client.isClosed() || !previous.isCurrent())
+    ) {
+      this.lease = null;
+      this.detachMux?.();
+      this.detachMux = null;
+      const moving = [...this.muxSessions];
+      this.muxSessions.clear();
+      // Register all outstanding one-shots before any reconnect callback can
+      // close a sibling and release its last reference to the old carrier.
       const left = new Set<FallbackStreamSession>();
-      for (const [wrapped, open] of [...this.muxSessions]) {
-        if (wrapped.isClosed()) continue;
-        if (!this.replaySafe && wrapped.hasSentOpenRequest()) {
-          this.muxSessions.delete(wrapped);
-          left.add(wrapped);
-          continue;
-        }
+      if (!this.replaySafe)
+        for (const [wrapped] of moving)
+          if (wrapped.hasSentOpenRequest()) left.add(wrapped);
+      const retiring = left.size > 0;
+      if (retiring) this.retiringMux.set(previous.client, left);
+      for (const [wrapped, request] of moving) {
+        if (left.has(wrapped)) continue;
         try {
-          wrapped.switchTo(() => open(acquired.client));
+          if (wrapped.prepareToMove()) this.route(wrapped, request);
         } catch {
           wrapped.close();
         }
       }
-      if (left.size === 0) previous.close("local-mux-superseded");
-      else this.retiringMux.set(previous, left);
+      if (!retiring) previous.client.close("local-mux-superseded");
+      // muxClient announces a new lease. A pending or legacy replacement
+      // has no mux lease, but also invalidates the previous verdict.
+      if (this.lease === null)
+        for (const listener of this.supportListeners) listener();
     }
-    return acquired.client;
+    // An old discovery socket might never answer after a restart.
+    for (const [wrapped, waiting] of [...this.waiting]) {
+      if (this.isCurrentInstance(waiting.instance)) continue;
+      waiting.cancel();
+      try {
+        this.route(wrapped, waiting.request);
+      } catch {
+        wrapped.close();
+      }
+    }
+  }
+
+  private muxClient(): IHostStreamClient<Registry> {
+    this.refreshGeneration();
+    if (this.closed) return this.legacy;
+    if (this.lease !== null) return this.lease.client;
+    try {
+      this.lease = this.createMux();
+    } catch (error) {
+      if (error instanceof UnusableRemoteIdentityError) return this.legacy;
+      throw error;
+    }
+    const client = this.lease.client;
+    this.watchClient(client, true);
+    for (const listener of this.supportListeners) listener();
+    return client;
   }
 
   private releaseFromRetiringMux(ended: FallbackStreamSession): void {
@@ -760,13 +818,16 @@ export class LocalDiscoveryStreamClient<
     requiredVersion: SchemaVersion | null,
     open: (client: IHostStreamClient<Registry>) => IStreamSession,
   ): IStreamSession {
-    let cancelWait = (): void => undefined;
     const wrapped = new FallbackStreamSession(
       null,
       () => open(this.legacy),
       (ended) => {
-        cancelWait();
+        this.waiting.get(ended)?.cancel();
         this.sessions.delete(ended);
+        if (this.sessions.size === 0) {
+          this.stopObserving?.();
+          this.stopObserving = null;
+        }
         this.legacySessions.delete(ended);
         this.muxSessions.delete(ended);
         this.releaseFromRetiringMux(ended);
@@ -777,6 +838,32 @@ export class LocalDiscoveryStreamClient<
       return wrapped;
     }
     this.sessions.add(wrapped);
+    this.stopObserving ??= this.subscribeInstanceChange(() =>
+      this.refreshGeneration(),
+    );
+    try {
+      this.route(wrapped, {
+        open,
+        discover: (observer) =>
+          this.legacy.subscribeForCapabilityDiscovery(
+            method,
+            provider,
+            requiredVersion,
+            observer,
+          ),
+      });
+    } catch (error) {
+      wrapped.close();
+      throw error;
+    }
+    return wrapped;
+  }
+
+  private route(
+    wrapped: FallbackStreamSession,
+    request: LocalSubscription<Registry>,
+  ): void {
+    if (wrapped.isClosed()) return;
     const instance = this.currentInstance();
     const slot = localDiscoverySlot(instance, this.currentVersion());
     const start = (verdict: "legacy" | "mux"): void => {
@@ -786,30 +873,22 @@ export class LocalDiscoveryStreamClient<
       // `this.legacy` (a user-mismatched acquire), and a session tracked
       // under the wrong lane would corrupt `isReady`'s per-lane readiness.
       const client = verdict === "mux" ? this.muxClient() : this.legacy;
+      if (wrapped.isClosed()) return;
       if (client === this.legacy) this.legacySessions.add(wrapped);
-      else this.muxSessions.set(wrapped, open);
-      wrapped.start(open(client));
+      else this.muxSessions.set(wrapped, request);
+      wrapped.start(request.open(client));
     };
     if (slot.verdict !== "unknown") {
-      try {
-        start(slot.verdict);
-      } catch (error) {
-        // `start` can throw after already registering `wrapped` in
-        // `sessions`/its lane set (`subscribeAtVersion` on a client that
-        // doesn't support it): close it so that registration is undone
-        // rather than left counting toward `isReady` forever with no
-        // session the caller can reach to close it itself.
-        wrapped.close();
-        throw error;
-      }
-      return wrapped;
+      start(slot.verdict);
+      return;
     }
     if (slot.discoverer !== null) {
       if (!slot.socketStarted) {
         start("legacy");
-        return wrapped;
+        return;
       }
       const waiting = (verdict: "legacy" | "mux"): void => {
+        this.waiting.delete(wrapped);
         try {
           start(verdict);
         } catch {
@@ -817,8 +896,17 @@ export class LocalDiscoveryStreamClient<
         }
       };
       slot.waiters.add(waiting);
-      cancelWait = () => slot.waiters.delete(waiting);
-      return wrapped;
+      slotsWithWaiters.add(slot);
+      this.waiting.set(wrapped, {
+        instance,
+        request,
+        cancel: () => {
+          this.waiting.delete(wrapped);
+          slot.waiters.delete(waiting);
+          if (slot.waiters.size === 0) slotsWithWaiters.delete(slot);
+        },
+      });
+      return;
     }
 
     const ticket = {};
@@ -886,23 +974,14 @@ export class LocalDiscoveryStreamClient<
     try {
       // The discovery dial itself is a legacy-lane socket.
       this.legacySessions.add(wrapped);
-      wrapped.start(
-        this.legacy.subscribeForCapabilityDiscovery(
-          method,
-          provider,
-          requiredVersion,
-          observer,
-        ),
-      );
+      wrapped.start(request.discover(observer));
     } catch (error) {
       end();
-      wrapped.close();
       throw error;
     }
     // Token preparation can park before a socket exists. It must not park
     // unrelated streams behind a discovery that has not begun dialing.
     if (slot.discoverer === ticket && !slot.socketStarted) end();
-    return wrapped;
   }
 
   subscribe<Method extends keyof Registry & string>(
@@ -997,16 +1076,18 @@ export class LocalDiscoveryStreamClient<
   }
   reconnectAll(reason: string, options: ReconnectAllOptions): void {
     if (this.closed) return;
-    this.legacy.reconnectAll(reason, options);
+    if (this.replaySafe) this.legacy.reconnectAll(reason, options);
     const previous = this.mux;
     // No speculative acquire before discovery. Reopening on a replacement
     // already dials it or joins a live sibling's carrier. Forcing it again
     // would disconnect that sibling.
-    if (previous !== null && this.muxClient() === previous)
+    this.refreshGeneration();
+    if (previous !== null && previous === this.mux && this.replaySafe)
       previous.reconnectAll(reason, options);
   }
   noteHostMayHaveRestarted(reason: string): void {
     this.legacy.noteHostMayHaveRestarted?.(reason);
+    this.refreshGeneration();
     this.mux?.noteHostMayHaveRestarted?.(reason);
   }
   isReady(): boolean {

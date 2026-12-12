@@ -68,6 +68,7 @@ export interface LocalStreamAdmissionOptions {
   readonly door: StreamDoorObserver | null;
   /** Includes cache-identity retirement and this session's own lifetime. */
   readonly isCurrent: () => boolean;
+  readonly mayFinishLocalWork?: () => boolean;
 }
 
 const HOST_TOKEN_PLAN: LocalSignInPlan = { kind: "host-token" };
@@ -202,6 +203,23 @@ export class LocalStreamAdmission {
           ? probing || token === this.readHostToken()
           : token === this.readSignIn() && this.planMayWrite(plan, true)),
       mayContinue: current,
+      mayDrainSentReplies: () => {
+        if (
+          !stillCurrent() ||
+          !attempt.acknowledged ||
+          this.attempt !== attempt ||
+          !this.hosts.isCurrent(owner) ||
+          !this.options.mayFinishLocalWork?.()
+        )
+          return false;
+        const endpoint = this.options.endpoint();
+        return (
+          this.options.currentUserId() === this.options.userId &&
+          endpoint?.hostId === this.options.hostId &&
+          endpoint.websocketUrl !== null &&
+          toStreamDialUrl(endpoint.websocketUrl) !== attempt.url
+        );
+      },
       mayWriteCredential: credentialAllowed,
       onWritten: () => {
         if (plan.kind === "invited") {

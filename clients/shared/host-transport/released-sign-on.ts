@@ -340,6 +340,10 @@ type ObservedReleasedHostMemory = Omit<
   "currentInstance"
 > & {
   readonly currentInstance: (hostId: string) => Required<HostInstance>;
+  readonly subscribeInstanceChange: (
+    hostId: string,
+    listener: () => void,
+  ) => () => void;
 };
 
 export function createReleasedHostMemory(): ObservedReleasedHostMemory {
@@ -350,6 +354,7 @@ export function createReleasedHostMemory(): ObservedReleasedHostMemory {
   const currentRegistrationEra = (): object => registrationEra;
   /** Per host id: its current instance. */
   const instances = new Map<string, ObservedHostInstance>();
+  const listeners = new Map<string, Set<() => void>>();
   const marks = new WeakMap<HostInstance, InstanceMarks>();
   const marksOf = (instance: HostInstance): InstanceMarks => {
     const known = marks.get(instance);
@@ -393,24 +398,32 @@ export function createReleasedHostMemory(): ObservedReleasedHostMemory {
   return {
     currentInstance,
     isCurrent,
+    subscribeInstanceChange: (hostId, listener) => {
+      const subscribed = listeners.get(hostId) ?? new Set<() => void>();
+      listeners.set(hostId, subscribed);
+      subscribed.add(listener);
+      return () => {
+        if (subscribed.delete(listener) && subscribed.size === 0)
+          listeners.delete(hostId);
+      };
+    },
     observeInstance: (hostId, observed) => {
       const known = instances.get(hostId);
-      if (known === undefined) {
+      if (known?.observed === observed) return;
+      if (known?.observed === null) known.adopt(observed);
+      else
         instances.set(
           hostId,
           new ObservedHostInstance(hostId, observed, currentRegistrationEra),
         );
-        return;
-      }
-      if (known.observed === null) {
-        known.adopt(observed);
-        return;
-      }
-      if (known.observed === observed) return;
-      instances.set(
-        hostId,
-        new ObservedHostInstance(hostId, observed, currentRegistrationEra),
-      );
+      // The directory updates the endpoint and version just after observing
+      // the PID. Read that row once the synchronous update has finished.
+      const subscribed = listeners.get(hostId);
+      if (subscribed !== undefined)
+        for (const listener of subscribed)
+          queueMicrotask(() => {
+            if (subscribed.has(listener)) listener();
+          });
     },
     opensReleasedWay: (userId, hostId) => {
       if (person !== userId) forgetPerson();

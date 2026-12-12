@@ -229,6 +229,9 @@ interface CacheEntry {
    * forward itself, since nothing sweeps again after it is released.
    */
   superseded: boolean;
+  /** A held one-shot can finish only across a local generation change.
+   * Admission further requires the same process and a different address. */
+  localGenerationOnly: boolean;
   keyRetired: boolean;
   /**
    * Tears down this entry's readiness wiring (its `onClosed` and
@@ -400,6 +403,7 @@ export function acquireRemoteSession<
   createSession: (
     hasObserver: () => boolean,
     identityCurrent: () => boolean,
+    mayFinishLocalWork: () => boolean,
   ) => IRemoteSession<RpcRegistry, StreamRegistry>,
 ): IRemoteSession<RpcRegistry, StreamRegistry> & {
   readonly isIdentityCurrent: () => boolean;
@@ -475,6 +479,13 @@ export function acquireRemoteSession<
     const session = createSession(
       () => entry !== undefined && !entry.superseded && entry.refCount > 0,
       () => entry !== undefined && !entry.superseded,
+      () =>
+        entry !== undefined &&
+        entry.refCount > 0 &&
+        entry.identity.openAuth === "local-host" &&
+        !entry.proactiveWakeEligible &&
+        !entry.keyRetired &&
+        (!entry.superseded || entry.localGenerationOnly),
     );
     const created: CacheEntry = {
       session,
@@ -484,6 +495,7 @@ export function acquireRemoteSession<
       borrowCount: 0,
       lingerTimer: null,
       superseded: false,
+      localGenerationOnly: false,
       keyRetired: false,
       disposeReadinessWiring: () => undefined,
     };
@@ -879,11 +891,10 @@ function closeSupersededIdentities(
             )))
     );
   });
-  const parallelToAcquirer = (entry: CacheEntry): boolean =>
-    // Same user, same physical identity AND the same auth context. A key
-    // other than `currentKey` therefore differs ONLY in `authRecovery` - the
-    // deliberate one-shot/durable split, both current, neither superseding
-    // the other.
+  const sameAuthority = (entry: CacheEntry): boolean =>
+    // Same user and auth context. For local hosts the process and
+    // endpoint are checked separately below so an address-only change
+    // can preserve outstanding replies without authorizing a new dial.
     //
     // Every one of those equalities has to hold for that reasoning to apply.
     // Two entries from DIFFERENT auth contexts are not parallel: the older
@@ -926,7 +937,9 @@ function closeSupersededIdentities(
         ))) &&
     entry.identity.relayAttachUrl === identity.relayAttachUrl &&
     entry.identity.authEpoch === identity.authEpoch &&
-    entry.identity.openAuth === identity.openAuth &&
+    entry.identity.openAuth === identity.openAuth;
+  const parallelToAcquirer = (entry: CacheEntry): boolean =>
+    sameAuthority(entry) &&
     entry.identity.localGeneration === identity.localGeneration;
   const superseded = snapshot.filter(
     ([key, entry]) =>
@@ -936,7 +949,13 @@ function closeSupersededIdentities(
       !keyChanges.some(([changed]) => changed === key) &&
       !parallelToAcquirer(entry),
   );
-  for (const [, entry] of superseded) entry.superseded = true;
+  for (const [, entry] of superseded) {
+    entry.localGenerationOnly =
+      (!entry.superseded || entry.localGenerationOnly) &&
+      identity.openAuth === "local-host" &&
+      sameAuthority(entry);
+    entry.superseded = true;
+  }
   // A held pool session keeps its legs until its release: it parks on no
   // relay and dials no grant.
   withdrawQueuedLegs([
@@ -1115,6 +1134,7 @@ function retireEntry(key: string, entry: CacheEntry): void {
   // what refuses an accelerated redial from a holder that has not noticed
   // the close yet.
   entry.superseded = true;
+  entry.localGenerationOnly = false;
   if (entry.lingerTimer !== null) {
     clearTimeout(entry.lingerTimer);
     entry.lingerTimer = null;

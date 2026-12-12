@@ -103,6 +103,7 @@ import {
 } from "@/lib/host/stream-runtime-context";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
+  dialableHostEndpoint,
   hostTransportKey,
   remoteAwareOwnerIdentity,
 } from "@/lib/host/transport-key";
@@ -584,6 +585,7 @@ export function buildHostStreamClient(
     localStreamMuxSourceUsable(source) &&
     !localStreamMuxDisabled()
   ) {
+    const row = liveLocalRow(params.target);
     const currentLocalGeneration = (): string =>
       [
         processReleasedHosts.currentInstance(hostId).observed ?? "unobserved",
@@ -592,9 +594,11 @@ export function buildHostStreamClient(
     client = new LocalDiscoveryStreamClient({
       legacy,
       replaySafe: params.proactiveWakeEligible,
+      subscribeInstanceChange: (listener) =>
+        processReleasedHosts.subscribeInstanceChange(hostId, listener),
       currentInstance: () => processReleasedHosts.currentInstance(hostId),
       isCurrentInstance: (instance) => processReleasedHosts.isCurrent(instance),
-      currentVersion: () => liveLocalRow(params.target)()?.version ?? null,
+      currentVersion: () => row()?.version ?? null,
       createMux: () => {
         // Read fresh at `createMux` call time, not `source` above: a pinned
         // discovery client (cached across a sign-out/sign-in of the same
@@ -629,6 +633,10 @@ export function buildHostStreamClient(
         // owner cannot adopt a carrier whose closures still answer for the
         // departed instance.
         const localGeneration = currentLocalGeneration();
+        const instance = processReleasedHosts.currentInstance(hostId);
+        const sameGeneration = (): boolean =>
+          processReleasedHosts.isCurrent(instance) &&
+          currentLocalGeneration() === localGeneration;
         const client = acquireLocalStreamClient<
           HostRpcRegistry,
           HostStreamRpcRegistry
@@ -647,17 +655,23 @@ export function buildHostStreamClient(
           { proactiveWakeEligible: params.proactiveWakeEligible },
           makeLegacy(),
           false,
-          (onLegacyRequired, _hasObserver, identityCurrent) => {
+          (
+            onLegacyRequired,
+            _hasObserver,
+            identityCurrent,
+            mayFinishLocalWork,
+          ) => {
             let closed = false;
             let session: RemoteSession<
               HostRpcRegistry,
               HostStreamRpcRegistry
             > | null = null;
-            const live = (): boolean =>
+            const sameAccount = (): boolean =>
               !closed &&
-              identityCurrent() &&
               params.bearer() === bearerAtAcquire &&
               bearerAtAcquire.identity.userId === params.userId;
+            const live = (): boolean =>
+              sameAccount() && identityCurrent() && sameGeneration();
             const admission = new LocalStreamAdmission({
               hostId,
               userId: params.userId,
@@ -669,6 +683,10 @@ export function buildHostStreamClient(
               allowAdmittedRecovery: params.auth !== null,
               door: streamAuth.door,
               isCurrent: live,
+              mayFinishLocalWork: () =>
+                sameAccount() &&
+                mayFinishLocalWork() &&
+                localStreamMuxSourceUsable(bearerAtAcquire),
             });
             const provisioner = new LocalCredentialProvisioner({
               hostId,
@@ -726,7 +744,7 @@ export function buildHostStreamClient(
           isCurrent: () =>
             (client.isIdentityCurrent?.() ?? true) &&
             params.bearer() === bearerAtAcquire &&
-            currentLocalGeneration() === localGeneration,
+            sameGeneration(),
         };
       },
     });
@@ -1016,6 +1034,9 @@ export function useHostStreamClientBindingFor(
             transportDialability: "dialable",
           } satisfies HostDirectoryEntry);
 
+    // A pin can outlive the hook's lease after an address change. A retained
+    // local client must acquire and dial against the directory's live row.
+    const localRow = liveLocalRow(memoizedTarget);
     // ONE reference on the SHARED client for this hook instance, taken here
     // and returned by `releaseHeldLease`. `buildHostStreamClient` runs only on
     // a cache miss: a second surface naming the same host adopts this exact
@@ -1038,7 +1059,15 @@ export function useHostStreamClientBindingFor(
       () =>
         buildHostStreamClient({
           target: memoizedTarget,
-          endpoint: () => endpoint,
+          endpoint:
+            endpointKind === "local"
+              ? () => {
+                  const row = localRow();
+                  return row?.kind === "local"
+                    ? dialableHostEndpoint(row)
+                    : null;
+                }
+              : () => endpoint,
           bearer: () => globalClient.getRequestContext()?.credentials ?? null,
           // Read at mint time, not captured: a session outlives the verdict it
           // was built under, in both directions.
