@@ -156,6 +156,7 @@ describe("a shared folder's skill on a host that runs environments", () => {
     render(<ProviderSkillsTab state={state()} />);
 
     const dialog = within(openRow("Open own (Cursor)"));
+    expect(dialog.getByText("Cursor")).toBeDefined();
     expect(dialog.getByRole("button", { name: "Edit" })).toBeDefined();
     expect(dialog.getByRole("button", { name: "Remove" })).toBeDefined();
   });
