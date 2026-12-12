@@ -788,8 +788,14 @@ test.describe("desktop 1000x900", () => {
 
     const heightsAfter = await heightsOfRowsOf(page, runningId);
     expect(Object.keys(heightsAfter)).toHaveLength(4);
+    // The send that was last drew 10px of room under it that a part with a
+    // send after it does not (main's own layout), so it now matches the other
+    // parts; every other earlier row keeps its height.
+    const wasLastKey = `${runningId}#running-three`;
     for (const [key, height] of Object.entries(heightsBefore)) {
-      expect(heightsAfter[key]).toBe(height);
+      expect(heightsAfter[key]).toBe(
+        key === wasLastKey ? heightsAfter[`${runningId}#running-two`] : height,
+      );
     }
 
     // Every part, the earlier ones and the new last, keeps its pill in its row.
