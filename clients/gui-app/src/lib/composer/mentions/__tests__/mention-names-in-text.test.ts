@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { createLegacyMentionAttachment } from "@/lib/composer/mentions/legacy";
+import {
+  extractPlainTextFromComposerJSONContent,
+  mentionAttrsFromAttachment,
+} from "@/lib/composer/tiptap-json-content";
 import REGRESSION from "@/lib/composer/mentions/__tests__/mention-names-in-text.cases.json";
 import {
   mentionedEpicIds,
@@ -242,6 +247,147 @@ describe("mentionNamesInText: a regression set", () => {
   );
 });
 
+describe("mentionNamesInText: long lines and caps", () => {
+  const LONG_ID = "a".repeat(128);
+  const LONG_BRANCH = "b".repeat(256);
+  const lookup: MentionNameLookup = {
+    chatTitle: (epicId, chatId) =>
+      epicId === "t" && chatId === "b"
+        ? "Ada"
+        : epicId === "t" && chatId === LONG_ID
+          ? "Long"
+          : null,
+    artifactTitle: () => null,
+    taskTitle: () => null,
+  };
+
+  it.each([
+    [
+      "a word then a token at the end of 100k characters",
+      `${"x".repeat(100_000)} @chat:t/b`,
+      `${"x".repeat(100_000)} @Ada`,
+    ],
+    [
+      "a token at the start of 90k characters",
+      `@chat:t/b${" ok".repeat(30_000)} `,
+      `@Ada${" ok".repeat(30_000)} `,
+    ],
+    ["2,000 tokens in a row", "@chat:t/b ".repeat(2000), "@Ada ".repeat(2000)],
+  ])("reads %s", (_what, text, read) => {
+    expect(mentionNamesInText(text, lookup, "kept")).toBe(read);
+    expect(mentionNamesInText(text, lookup, "dropped")).toBe(read);
+  });
+
+  it.each([
+    ["a scope of 129 characters", `@chat:${"s".repeat(129)}/chat-123`],
+    ["a chat id of 129 characters before a full stop", `@chat:t/${LONG_ID}a.`],
+    [
+      "a branch of 257 characters before a comma",
+      `@git:branch:${LONG_BRANCH}b,`,
+    ],
+    ["a pull request number of 11 digits", "@github-pr:o/r#12345678901"],
+  ])("leaves %s as written", (_what, text) => {
+    expect(mentionNamesInText(text, lookup, "kept")).toBe(text);
+    expect(mentionNamesInText(text, lookup, "dropped")).toBe(text);
+  });
+
+  it.each([
+    [
+      "a chat id of 128 characters before a full stop",
+      `@chat:t/${LONG_ID}.`,
+      "@Long.",
+    ],
+    [
+      "a branch of 256 characters before a comma",
+      `@git:branch:${LONG_BRANCH},`,
+      `@${LONG_BRANCH},`,
+    ],
+  ])("reads %s", (_what, text, read) => {
+    expect(mentionNamesInText(text, lookup, "kept")).toBe(read);
+  });
+});
+
+describe("mentionNamesInText: the tasks a line is read from", () => {
+  it.each(["_@epic:t__", "_@epic:t_.", "@git:branch:main,@chat:t/b"])(
+    "are all in mentionedEpicIds for %s",
+    (input) => {
+      const asked: string[] = [];
+      const recording: MentionNameLookup = {
+        chatTitle: (epicId) => {
+          asked.push(epicId);
+          return null;
+        },
+        artifactTitle: (epicId) => {
+          asked.push(epicId);
+          return null;
+        },
+        taskTitle: (epicId) => {
+          asked.push(epicId);
+          return null;
+        },
+      };
+
+      mentionNamesInText(input, recording, "kept");
+      mentionNamesInText(input, recording, "dropped");
+
+      expect(asked.length).toBeGreaterThan(0);
+      for (const epicId of asked) {
+        expect(mentionedEpicIds(input)).toContain(epicId);
+      }
+    },
+  );
+});
+
+describe("mentionNamesInText: a line projected from composer nodes", () => {
+  const BRANCH = {
+    kind: "mention" as const,
+    contextType: "git" as const,
+    path: "git:branch:main",
+    pathKind: null,
+    relPath: null,
+    absolutePath: null,
+    workspacePath: null,
+    label: "main",
+    description: "",
+    gitType: "against_branch" as const,
+    branchName: "main",
+    commitHash: null,
+  };
+  const lookup: MentionNameLookup = {
+    chatTitle: (epicId, chatId) =>
+      epicId === "t" && chatId === "b" ? "Ada" : null,
+    artifactTitle: () => null,
+    taskTitle: () => null,
+  };
+
+  it("keeps the text between two mention nodes and reads both as names", () => {
+    const line = extractPlainTextFromComposerJSONContent({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "mention", attrs: mentionAttrsFromAttachment(BRANCH) },
+            { type: "text", text: ",thanks " },
+            {
+              type: "mention",
+              attrs: mentionAttrsFromAttachment(
+                createLegacyMentionAttachment("chat:t/b"),
+              ),
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(line).toBe("@git:branch:main,thanks @chat:t/b");
+    expect(mentionNamesInText(line, lookup, "kept")).toBe("@main,thanks @Ada");
+    expect(mentionNamesInText(line, lookup, "dropped")).toBe(
+      "@main,thanks @Ada",
+    );
+  });
+});
+
 describe("mentionNamesInText: long adversarial input", () => {
   const N = 100_000;
   // Each call measured 2-7 ms here; the budget leaves room for a slow machine.
@@ -257,6 +403,14 @@ describe("mentionNamesInText: long adversarial input", () => {
     ["at signs", "@".repeat(N)],
     ["slashes", "/".repeat(N)],
     ["mixed marks", "_*@/".repeat(N / 4)],
+    ["a task id of underscores", `@epic:t${"_".repeat(N)}`],
+    ["a task id of underscores in emphasis", `_@epic:t${"_".repeat(N)}`],
+    ["a task id of dots and underscores", `@epic:t${"._".repeat(N / 2)}`],
+    ["a chat id of full stops", `@chat:t/b${".".repeat(N)}`],
+    ["a branch of commas", `@git:branch:m${",".repeat(N)}`],
+    ["a path before many chats", `@src/x${",@chat:t/b".repeat(N / 10)}`],
+    ["a link of open brackets", `[a](${"(".repeat(N)}`],
+    ["a scope of CJK characters", `@chat:${"\u4f60".repeat(N)}/x`],
   ];
 
   function elapsed(run: () => unknown): number {
