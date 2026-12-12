@@ -2119,6 +2119,7 @@ function untitledChatTabName(
 function isUntitledChatName(name: string): boolean {
   return (
     name === displayTitle("", "agent") ||
+    name === displayTitle("", "chat") ||
     name === displayTitle("", "bot") ||
     name === displayTitle("", "thread") ||
     // The fallback older clients saved.
