@@ -1,4 +1,10 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  use,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   ChatSearchMessageHit,
@@ -50,7 +56,10 @@ import {
 } from "./task-bots-search-model";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { openAgentChat, openBotTab } from "./task-panel-open";
-import { PanelGroupHeading } from "./task-panel-parts";
+import {
+  ListNamedByPanelHeaderContext,
+  PanelGroupHeading,
+} from "./task-panel-parts";
 import {
   NotUpdatedLine,
   TeammateLine,
@@ -75,6 +84,9 @@ export function TaskBotsSearchField(props: {
   const inputRef = useRef<HTMLInputElement>(null);
   const phone = useIsMobileViewport();
   const inDrawer = useTaskPanelDrawerClose() !== null;
+  // With no list heading under it, the box keeps the heading's room from
+  // the first row.
+  const headingless = use(ListNamedByPanelHeaderContext);
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     // An empty box leaves Escape to whatever holds the panel. The phone's
     // drawer hears Escape before the box does, and leaves a box with text
@@ -89,7 +101,8 @@ export function TaskBotsSearchField(props: {
     // it, in the surface it sits on.
     <div
       className={cn(
-        "sticky top-0 z-10 -mt-1.5 pt-1.5 pb-1",
+        "sticky top-0 z-10 -mt-1.5 pt-1.5",
+        headingless ? "pb-2" : "pb-1",
         inDrawer ? "bg-popover" : "bg-background",
       )}
     >
