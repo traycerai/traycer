@@ -5,7 +5,7 @@
  * still the previous one, and a restored chat that takes only its own edits
  * refuses this one.
  */
-import { useState, type ReactNode } from "react";
+import { createRef, useState, type ReactNode, type RefObject } from "react";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { MentionAttachment } from "@/lib/composer/types";
@@ -41,16 +41,14 @@ const MENTION: MentionAttachment = {
 };
 
 function Harness(props: {
-  readonly handleRef: { current: ComposerPromptEditorHandle | null };
+  readonly handleRef: RefObject<ComposerPromptEditorHandle | null>;
 }): ReactNode {
   const [pickerStore] = useState(() => createComposerPickerStore());
   return (
     <>
       <input aria-label="elsewhere" />
       <ComposerPromptEditor
-        ref={(handle) => {
-          props.handleRef.current = handle;
-        }}
+        ref={props.handleRef}
         initialContent={{ type: "doc", content: [{ type: "paragraph" }] }}
         initialSelection={null}
         pickerStore={pickerStore}
@@ -79,9 +77,7 @@ function Harness(props: {
 
 /** A box that is ready and not focused, with the focus held by another control. */
 async function unfocusedEditor(): Promise<ComposerPromptEditorHandle> {
-  const handleRef: { current: ComposerPromptEditorHandle | null } = {
-    current: null,
-  };
+  const handleRef = createRef<ComposerPromptEditorHandle>();
   render(<Harness handleRef={handleRef} />);
   await waitFor(() => {
     expect(handleRef.current?.isReady()).toBe(true);
