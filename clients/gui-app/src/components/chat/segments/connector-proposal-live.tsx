@@ -1,4 +1,4 @@
-import { use, useEffect, useMemo, useRef, useState } from "react";
+import { use, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
 import {
@@ -22,7 +22,7 @@ import {
   retireConnectorServicesRead,
   useConnectorServices,
   type ConnectorServicesAuth,
-  type ConnectorServicesContinuation,
+  type ConnectorServicesRenderedContinuation,
   type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
 import { useHostMutation } from "@/hooks/host/use-host-query";
@@ -190,6 +190,18 @@ function connectorReadMissing(error: unknown): boolean {
   );
 }
 
+interface ConnectPlacement {
+  readonly hostId: string | null;
+  readonly environmentId: string | null;
+  readonly mounted: boolean;
+}
+
+const detachedPlacement: ConnectPlacement = {
+  hostId: null,
+  environmentId: null,
+  mounted: false,
+};
+
 export function ConnectorProposalLive(props: {
   readonly blockId: string;
   readonly catalogueId: string;
@@ -240,11 +252,16 @@ export function ConnectorProposalLive(props: {
     environment.kind === "environment" ? environment.environmentId : null;
   const transcript = useMaybeChatTranscript();
   const placementHostId = transcript === null ? null : transcript.hostId;
-  const placementHostRef = useRef(placementHostId);
-  const environmentRef = useRef(environmentId);
-  useEffect(() => {
-    placementHostRef.current = placementHostId;
-    environmentRef.current = environmentId;
+  const placementRef = useRef<ConnectPlacement>(detachedPlacement);
+  useLayoutEffect(() => {
+    placementRef.current = {
+      hostId: placementHostId,
+      environmentId,
+      mounted: true,
+    };
+    return () => {
+      placementRef.current = detachedPlacement;
+    };
   }, [placementHostId, environmentId]);
   const queryClient = useQueryClient();
   const connectorServices = useConnectorServices(environmentId);
@@ -296,7 +313,7 @@ export function ConnectorProposalLive(props: {
   }
 
   function captureConnectPress(_input: void): {
-    readonly continuation: ConnectorServicesContinuation;
+    readonly continuation: ConnectorServicesRenderedContinuation;
     readonly catalogueId: string;
     readonly connect: UnifiedConnectorConnect;
     readonly current: () => boolean;
@@ -311,7 +328,9 @@ export function ConnectorProposalLive(props: {
       authorized,
       client: queryClient,
     });
+    const placement = placementRef.current;
     if (
+      !placement.mounted ||
       auth === null ||
       cloud === null ||
       connectDisabled ||
@@ -321,11 +340,16 @@ export function ConnectorProposalLive(props: {
     ) {
       throw new Error("Could not connect.");
     }
-    const hostAtPress = placementHostRef.current;
-    const current = (): boolean =>
-      continuation.current() &&
-      placementHostRef.current === hostAtPress &&
-      environmentRef.current === continuation.environmentId;
+    const hostAtPress = placement.hostId;
+    const current = (): boolean => {
+      const livePlacement = placementRef.current;
+      return (
+        continuation.current() &&
+        livePlacement.mounted &&
+        livePlacement.hostId === hostAtPress &&
+        livePlacement.environmentId === continuation.environmentId
+      );
+    };
     connectingRef.current = true;
     setConnecting(true);
     return {
@@ -366,8 +390,8 @@ export function ConnectorProposalLive(props: {
             client: context.client,
             auth: captured.auth,
             cloud: captured.cloud,
-            environmentId: captured.continuation.environmentId,
-            viewerId: captured.continuation.viewerId,
+            answer: captured.continuation.answer,
+            query: captured.continuation.query,
           });
         }
         throw error;
