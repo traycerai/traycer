@@ -550,6 +550,7 @@ const rootRoute = createRootRoute({
                                   instanceId: TILE_INSTANCE_ID,
                                 }}
                                 onSwitched={null}
+                                separatorBefore={false}
                               />
                             </DropdownMenuContent>
                           </DropdownMenu>
