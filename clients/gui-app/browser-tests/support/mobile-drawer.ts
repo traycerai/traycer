@@ -111,7 +111,9 @@ const PARENT_ROWS = [
 /** Resolves once a menu has finished opening: its rows are scaled while it does. */
 function menuSettled(menu: Locator): Promise<unknown> {
   return menu.evaluate((element) =>
-    Promise.all(element.getAnimations({ subtree: true }).map((a) => a.finished)),
+    Promise.all(
+      element.getAnimations({ subtree: true }).map((a) => a.finished),
+    ),
   );
 }
 
@@ -121,20 +123,36 @@ function readRow(row: Locator, name: string): Promise<MenuRowReading> {
     const box = element.getBoundingClientRect();
     let overflow = element.scrollWidth - element.clientWidth;
     for (const child of element.querySelectorAll("*")) {
-      overflow = Math.max(overflow, child.getBoundingClientRect().right - box.right);
+      overflow = Math.max(
+        overflow,
+        child.getBoundingClientRect().right - box.right,
+      );
     }
     let lines = 1;
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    for (
+      let node = walker.nextNode();
+      node !== null;
+      node = walker.nextNode()
+    ) {
       const range = document.createRange();
       range.selectNodeContents(node);
-      overflow = Math.max(overflow, range.getBoundingClientRect().right - box.right);
+      overflow = Math.max(
+        overflow,
+        range.getBoundingClientRect().right - box.right,
+      );
       lines = Math.max(
         lines,
-        new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size,
+        new Set([...range.getClientRects()].map((rect) => Math.round(rect.top)))
+          .size,
       );
     }
-    return { name: label, height: box.height, overflow: Math.max(0, overflow), lines };
+    return {
+      name: label,
+      height: box.height,
+      overflow: Math.max(0, overflow),
+      lines,
+    };
   }, name);
 }
 
@@ -160,7 +178,9 @@ export async function readNarrowMenus(
     // The browser's menu has no Duplicate Tab or Top: the desktop's does.
     if ((await row.count()) > 0) parent.push(await readRow(row, name));
   }
-  await menu.getByRole("menuitem", { name: "Add to group", exact: true }).hover();
+  await menu
+    .getByRole("menuitem", { name: "Add to group", exact: true })
+    .hover();
   await expect(page.getByRole("menu")).toHaveCount(2);
   await menuSettled(page.getByRole("menu").last());
   const rows = page.getByRole("menu").last().getByRole("menuitem");
