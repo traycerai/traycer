@@ -880,7 +880,10 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
 });
 
 describe("mentionAttachmentFromDragSource for a workspace file's tab", () => {
-  const FILE_REF = {
+  const FILE_REF: Extract<
+    EpicCanvasDragSourceData,
+    { readonly kind: typeof WORKSPACE_FILE_DND_TYPE }
+  >["ref"] = {
     id: "file-tab",
     instanceId: "tab-1",
     type: "workspace-file",
