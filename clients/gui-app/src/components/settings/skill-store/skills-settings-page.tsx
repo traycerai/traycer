@@ -83,7 +83,11 @@ export function SkillsSettingsPage(props: {
             environmentId={props.environmentId}
             list={list}
             review={review}
-            onReviewAnswered={() => setReview(null)}
+            onReviewAnswered={(answered) =>
+              setReview((current) =>
+                current?.id === answered ? null : current,
+              )
+            }
             filter={filter}
             search={search}
             onFilter={setFilter}

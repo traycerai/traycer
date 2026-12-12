@@ -501,6 +501,7 @@ describe("the bell's skill requests", () => {
   });
 
   it("shows a shared proposal once, on the team, and two versions as two items", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const notes = proposal("Notes", "w1", 1_000, true);
     const draft = listedSkill({
       skillId: "draft",
@@ -536,7 +537,7 @@ describe("the bell's skill requests", () => {
     signIn(USER_A);
     mountBell(personalAndTeam(), LIST_ONLY);
 
-    expect(await screen.findAllByRole("listitem")).toHaveLength(3);
+    await waitFor(() => expect(needsYouItems()).toHaveLength(3));
     expect(
       screen.getByRole("listitem", { name: "Notes w1 env-team" }),
     ).toBeTruthy();
@@ -554,6 +555,7 @@ describe("the bell's skill requests", () => {
   });
 
   it("shows the bell's list on the Skills page while that page's own read is still out", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     lists.set(PERSONAL, { kind: "skills", skills: [] });
     lists.set(TEAM, {
       kind: "skills",
@@ -626,40 +628,31 @@ describe("the bell's skill requests", () => {
     lists.set(PERSONAL, { kind: "skills", skills: [notes] });
     lists.set(TEAM, { kind: "skills", skills: [notes] });
     signIn(USER_A);
-    mountBell(personalAndTeam(), { page: false, accept: notes });
+    const harness = mountBell(personalAndTeam(), {
+      page: false,
+      accept: notes,
+    });
     await screen.findByRole("listitem", { name: "Notes w1 env-team" });
     holdLists = true;
     await vi.advanceTimersByTimeAsync(THREE_MINUTES);
     await waitFor(() => expect(heldCalls).toHaveLength(2));
+    const beforeWrite = heldCalls.splice(0);
     lists.set(PERSONAL, settled(notes));
     lists.set(TEAM, settled(notes));
     readGeneration += 1;
 
     fireEvent.click(screen.getByRole("button", { name: "Accept" }));
     expect(await screen.findByText("Accepted")).toBeTruthy();
-    await act(async () => {
-      await Promise.resolve();
-      const earlier = heldCalls.filter((call) => call.generation === 0);
-      const later = heldCalls.filter((call) => call.generation > 0);
-      for (const call of earlier) {
-        heldCalls.splice(heldCalls.indexOf(call), 1);
-        call.release();
-      }
-      await Promise.resolve();
-      for (const call of later) {
-        heldCalls.splice(heldCalls.indexOf(call), 1);
-        call.release();
-      }
-      await Promise.resolve();
-    });
+    // The reads sent after the write answer first; the two from before it
+    // answer last.
+    await waitFor(() => expect(heldCalls).toHaveLength(2));
+    for (const call of heldCalls.splice(0)) call.release();
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    for (const call of beforeWrite) call.release();
+    await vi.advanceTimersByTimeAsync(1_000);
 
     expect(writes).toHaveLength(1);
-    expect(
-      screen.queryAllByRole("listitem").flatMap((item) => {
-        const label = item.getAttribute("aria-label");
-        return label === null ? [] : [label];
-      }),
-    ).toEqual([]);
+    expect(needsYouItems()).toEqual([]);
   });
 
   it("drops a decided request when Review closes before the write answers, and a later Personal outage keeps it gone", async () => {
@@ -706,19 +699,47 @@ describe("the bell's skill requests", () => {
     act(() => signOut());
     lists.set(TEAM, settled(notes));
     act(() => signIn(USER_A));
-    // Fresh reads of their own, not the two still out from before.
+    // Fresh reads of their own, not the two still out from before. They
+    // answer first; the two from before sign-out answer last.
     await waitFor(() => expect(heldCalls).toHaveLength(2));
-    await act(async () => {
-      for (const call of beforeSignOut) call.release();
-      await Promise.resolve();
-    });
-    await act(async () => {
-      for (const call of heldCalls.splice(0)) call.release();
-      await Promise.resolve();
-    });
+    for (const call of heldCalls.splice(0)) call.release();
+    await waitFor(() => expect(needsYouItems()).toEqual([]));
+    for (const call of beforeSignOut) call.release();
+    await vi.advanceTimersByTimeAsync(1_000);
 
-    await waitFor(() => expect(screen.queryByRole("listitem")).toBeNull());
+    expect(needsYouItems()).toEqual([]);
     expect(listCalls.every((call) => call.userId === USER_A)).toBe(true);
+  });
+
+  it("reads a list again after a write drops its read in the bell's first round", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const notes = proposal("Notes", "w1", 1_000, true);
+    lists.set(PERSONAL, { kind: "skills", skills: [notes] });
+    lists.set(TEAM, { kind: "skills", skills: [notes] });
+    holdLists = true;
+    signIn(USER_A);
+    mountBell(personalAndTeam(), { page: false, accept: notes });
+    await waitFor(() => expect(heldCalls).toHaveLength(2));
+    const beforeWrite = heldCalls.splice(0);
+    // What the store holds once the write has landed: Personal has gained a
+    // change of its own.
+    lists.set(PERSONAL, {
+      kind: "skills",
+      skills: [proposal("Fresh", "w2", 2_000, true)],
+    });
+    lists.set(TEAM, settled(notes));
+    readGeneration += 1;
+
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+
+    await waitFor(() =>
+      expect(heldCalls.map((call) => call.environmentId)).toContain(PERSONAL),
+    );
+    for (const call of heldCalls.splice(0)) call.release();
+    for (const call of beforeWrite) call.release();
+    expect(
+      await screen.findByRole("listitem", { name: "Fresh w2 personal" }),
+    ).toBeTruthy();
   });
 
   it("reads a list it skipped while the person was away when they come back after the round ended", async () => {
@@ -767,6 +788,7 @@ describe("the bell's skill requests", () => {
 async function expectQueuedConfigurationsStayPut(
   leave: () => void,
 ): Promise<void> {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
   holdLists = true;
   signIn(USER_A);
   mountBell(manyTeams(6), LIST_ONLY);
@@ -774,13 +796,10 @@ async function expectQueuedConfigurationsStayPut(
   const dispatched = listCalls.map((call) => call.environmentId);
 
   leave();
-  await act(async () => {
-    const first = heldCalls.shift();
-    if (first === undefined) throw new Error("no list was in flight");
-    first.release();
-    await Promise.resolve();
-    await Promise.resolve();
-  });
+  const first = heldCalls.shift();
+  if (first === undefined) throw new Error("no list was in flight");
+  first.release();
+  await vi.advanceTimersByTimeAsync(1_000);
 
   expect(listCalls.map((call) => call.environmentId)).toEqual(dispatched);
 }

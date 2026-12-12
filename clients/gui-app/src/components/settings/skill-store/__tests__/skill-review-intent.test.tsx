@@ -30,6 +30,7 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 
 const ENVIRONMENT_ID = "env-a";
 const CHANGED = "This changed while you were looking.";
+const REFUSED = /^Couldn't read .+'s skills\.$/;
 
 interface PendingList {
   readonly generation: number;
@@ -40,6 +41,7 @@ const pendingLists: PendingList[] = [];
 let listGeneration = 0;
 let listCalls = 0;
 let holdLists = false;
+let refusing = false;
 
 function skillWith(waiting: ListedSkill["waiting"]): ListedSkill {
   return listedSkill({
@@ -80,9 +82,17 @@ function answeredList(skills: readonly ListedSkill[]): SkillsRequestResult {
   };
 }
 
+/** The store's answer once the person has lost their seat in the team. */
+const REFUSED_LIST: SkillsRequestResult = {
+  kind: "answered",
+  status: 403,
+  text: JSON.stringify({ code: "environment_action_forbidden" }),
+};
+
 /**
  * List answers are fixed when the call starts. A read already in flight keeps
- * the list it asked for, and one that starts afterwards sees the list now.
+ * the list or refusal it asked for, and one that starts afterwards sees the
+ * store as it is now.
  */
 function holdSnapshots(harness: TeamPageHarness, shell: SkillStoreShell): void {
   const skillsRequest = vi.spyOn(harness.auth, "skillsRequest");
@@ -92,14 +102,12 @@ function holdSnapshots(harness: TeamPageHarness, shell: SkillStoreShell): void {
       ...skill,
       waiting: [...skill.waiting],
     }));
+    const answer = refusing ? REFUSED_LIST : answeredList(skills);
     const generation = listGeneration;
     listCalls += 1;
-    if (!holdLists) return answeredList(skills);
+    if (!holdLists) return answer;
     return new Promise((resolve) => {
-      pendingLists.push({
-        generation,
-        release: () => resolve(answeredList(skills)),
-      });
+      pendingLists.push({ generation, release: () => resolve(answer) });
     });
   });
 }
@@ -130,6 +138,7 @@ async function openDeleted(user: UserEvent): Promise<void> {
 
 afterEach(() => {
   holdLists = false;
+  refusing = false;
   for (const call of pendingLists.splice(0)) call.release();
   listGeneration = 0;
   listCalls = 0;
@@ -179,17 +188,111 @@ describe("a review opened from the bell onto the Skills page", () => {
   it("opens nothing when the confirmation read fails", async () => {
     const user = userEvent.setup();
     const shell = shellWith([CHANGE]);
-    mountSkillsPage(shell, "team", "admin");
+    const mounted = mountSkillsPage(shell, "team", "admin");
     await screen.findByRole("searchbox", { name: "Search skills" });
     await openDeleted(user);
     shell.failing.set("list", { kind: "no_response" });
+    const before = shell.callsTo("list").length;
+
+    act(() => armNotes());
+    await waitFor(() =>
+      expect(shell.callsTo("list").length).toBeGreaterThan(before),
+    );
+    await waitFor(() =>
+      expect(mounted.harness.queryClient.isFetching()).toBe(0),
+    );
+
+    expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+
+  it("opens a change the confirmation finds when the page's list is from before it was proposed", async () => {
+    const shell = shellWith([]);
+    mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    shell.skills = [skillWith([CHANGE])];
 
     act(() => armNotes());
 
+    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+
+  it("keeps a list that reached the page after the press over the confirmation", async () => {
+    const shell = shellWith([CHANGE]);
+    const mounted = mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    holdSnapshots(mounted.harness, shell);
+    holdLists = true;
+    act(() => armNotes());
+    await waitFor(() => expect(listCalls).toBe(1));
+    shell.skills = [skillWith([])];
+    listGeneration = 1;
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(listCalls).toBe(2));
+
+    await releaseGeneration(1);
     await waitFor(() =>
-      expect(useSettingsOpenIntentStore.getState().intent).toBeNull(),
+      expect(
+        screen.queryByRole("region", { name: "Needs approval" }),
+      ).toBeNull(),
     );
+    await releaseGeneration(0);
+
+    expect(await screen.findByText(CHANGED)).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Needs approval" })).toBeNull();
+  });
+
+  it("clears the page's list when the confirmation is refused, and a read from before the press cannot bring it back", async () => {
+    const shell = shellWith([CHANGE]);
+    const mounted = mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    holdSnapshots(mounted.harness, shell);
+    holdLists = true;
+    window.dispatchEvent(new Event("focus"));
+    await waitFor(() => expect(listCalls).toBe(1));
+    refusing = true;
+    listGeneration = 1;
+
+    act(() => armNotes());
+    await waitFor(() => expect(listCalls).toBe(2));
+    await releaseGeneration(1);
+
+    expect(await screen.findByText(REFUSED)).toBeTruthy();
+    // The read from before the press, which the refusal dropped, answers
+    // last.
+    await releaseGeneration(0);
+    await waitFor(() =>
+      expect(mounted.harness.queryClient.isFetching()).toBe(0),
+    );
+
+    expect(screen.getByText(REFUSED)).toBeTruthy();
+    expect(
+      screen.queryByRole("searchbox", { name: "Search skills" }),
+    ).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("opens only the newer review when the bell is pressed again before the first is confirmed", async () => {
+    const shell = shellWith([CHANGE]);
+    const mounted = mountSkillsPage(shell, "team", "admin");
+    await screen.findByRole("searchbox", { name: "Search skills" });
+    holdSnapshots(mounted.harness, shell);
+    holdLists = true;
+    act(() => armNotes());
+    await waitFor(() => expect(listCalls).toBe(1));
+    listGeneration = 1;
+    act(() => armNotes());
+    await waitFor(() => expect(listCalls).toBe(2));
+
+    await releaseGeneration(0);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(CHANGED)).toBeNull();
+    await releaseGeneration(1);
+
+    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
     expect(screen.queryByText(CHANGED)).toBeNull();
   });
 

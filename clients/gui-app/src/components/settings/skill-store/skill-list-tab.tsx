@@ -21,7 +21,7 @@ import {
 } from "@/components/ui/input-group";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
-  useFreshSkillListRead,
+  useConfirmedSkillList,
   type SkillListAnswer,
 } from "@/hooks/skill-store/use-skill-store-reads";
 import { useSkillWriteOnItsWay } from "@/hooks/skill-store/use-skill-store-writes";
@@ -74,8 +74,19 @@ type OpenOverList =
       readonly kind: "review";
       readonly skillId: string;
       readonly version: string;
+      readonly standIn: ConfirmedStandIn | null;
     }
   | { readonly kind: "gone" };
+
+/**
+ * The entry a review from the bell was confirmed on, shown while the page
+ * still has the list it had then (`over`): the confirmed list reaches the
+ * page's read a moment after the confirmation answers.
+ */
+interface ConfirmedStandIn {
+  readonly skill: ListedSkill;
+  readonly over: readonly ListedSkill[];
+}
 
 type ShownOverList =
   | { readonly kind: "skill"; readonly skill: SkillWithCopy }
@@ -90,7 +101,11 @@ function shownOverList(
   skills: readonly ListedSkill[],
 ): ShownOverList | null {
   if (open === null || open.kind === "gone") return null;
-  const skill = skills.find((entry) => entry.skillId === open.skillId);
+  const skill =
+    skills.find((entry) => entry.skillId === open.skillId) ??
+    (open.kind === "review" && open.standIn?.over === skills
+      ? open.standIn.skill
+      : undefined);
   if (skill === undefined) return null;
   if (open.kind === "skill")
     return skill.inUse === null ? null : { kind: "skill", skill };
@@ -109,7 +124,7 @@ export function SkillListTab(props: {
   readonly list: UseQueryResult<SkillListAnswer>;
   /** The review the bell asked this visit to open, until it is answered. */
   readonly review: SkillReviewIntent | null;
-  readonly onReviewAnswered: () => void;
+  readonly onReviewAnswered: (reviewId: number) => void;
   readonly filter: LevelFilter;
   readonly search: string;
   readonly onFilter: (filter: LevelFilter) => void;
@@ -148,7 +163,7 @@ function SkillList(props: {
   readonly environmentId: string;
   readonly skills: readonly ListedSkill[];
   readonly review: SkillReviewIntent | null;
-  readonly onReviewAnswered: () => void;
+  readonly onReviewAnswered: (reviewId: number) => void;
   readonly filter: LevelFilter;
   readonly search: string;
   readonly onFilter: (filter: LevelFilter) => void;
@@ -161,7 +176,13 @@ function SkillList(props: {
   useAskedReview(
     props.environmentId,
     props.review,
-    (skillId, version) => setOpen({ kind: "review", skillId, version }),
+    (skill, version) =>
+      setOpen({
+        kind: "review",
+        skillId: skill.skillId,
+        version,
+        standIn: { skill, over: props.skills },
+      }),
     props.onReviewAnswered,
   );
   const rows = useMemo(
@@ -196,7 +217,7 @@ function SkillList(props: {
         personal={personal}
         onOpenSkill={(skillId) => setOpen({ kind: "skill", skillId })}
         onOpenReview={(skillId, version) =>
-          setOpen({ kind: "review", skillId, version })
+          setOpen({ kind: "review", skillId, version, standIn: null })
         }
       />
       <div className="flex flex-wrap items-center gap-2">
@@ -242,6 +263,7 @@ function SkillList(props: {
               kind: "review",
               skillId: shownOver.skill.skillId,
               version: change.version,
+              standIn: null,
             })
           }
         />
@@ -264,40 +286,50 @@ function SkillList(props: {
 /**
  * Opens the review the bell asked this visit for once a list read that
  * starts here, after the press, confirms this person still reviews that
- * waiting version. A read already on its way is dropped, not used. A current
- * list without that version says the change went; a read that fails or is
- * itself dropped opens nothing. Leaving Skills before the answer, or a pick
- * or another account since the press, drops the answer too.
+ * waiting version (`useConfirmedSkillList`). A read already on its way is
+ * dropped, not used. A current list without that version says the change
+ * went; a read that fails or is itself dropped opens nothing. A newer press,
+ * leaving Skills, or a pick or another account since the press drops the
+ * answer too.
  */
 function useAskedReview(
   environmentId: string,
   review: SkillReviewIntent | null,
-  openReview: (skillId: string, version: string) => void,
-  onAnswered: () => void,
+  openReview: (skill: ListedSkill, version: string) => void,
+  onAnswered: (reviewId: number) => void,
 ): void {
-  const freshRead = useFreshSkillListRead(environmentId);
-  const readFresh = useEffectEvent(freshRead);
+  const confirm = useConfirmedSkillList(environmentId);
+  const confirmPress = useEffectEvent(confirm);
+  const stillAsked = useEffectEvent(
+    (asked: SkillReviewIntent) =>
+      review?.id === asked.id && skillReviewStillAsked(asked),
+  );
   const answer = useEffectEvent(
-    (asked: SkillReviewIntent, read: SkillListAnswer | undefined) => {
-      onAnswered();
-      if (!skillReviewStillAsked(asked) || read === undefined || read === null)
+    (asked: SkillReviewIntent, list: SkillListAnswer | undefined) => {
+      // A newer press or leaving Skills has replaced this one before the
+      // effect that asked for it was cleaned up: its answer says nothing.
+      if (review?.id !== asked.id) return;
+      onAnswered(asked.id);
+      if (!skillReviewStillAsked(asked) || list === undefined || list === null)
         return;
       const { skillId, version } = asked.review;
-      const skill = read.skills.find((entry) => entry.skillId === skillId);
+      const skill = list.skills.find((entry) => entry.skillId === skillId);
       if (
         skill?.reviewer === true &&
         skill.waiting.some((change) => change.version === version)
       )
-        openReview(skillId, version);
+        openReview(skill, version);
       else sayChangedWhileLooking();
     },
   );
   useEffect(() => {
     if (review === null) return undefined;
     let current = true;
-    void readFresh(review.id).then((read) => {
-      if (current) answer(review, read);
-    });
+    void confirmPress(review.id, () => current && stillAsked(review)).then(
+      (list) => {
+        if (current) answer(review, list);
+      },
+    );
     return () => {
       current = false;
     };

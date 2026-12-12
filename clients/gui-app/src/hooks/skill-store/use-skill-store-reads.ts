@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import {
+  matchQuery,
   queryOptions,
   useQuery,
   useQueryClient,
@@ -187,21 +188,53 @@ export function skillListQueryOptions(
 }
 
 /**
- * The list read for one Review press (`reviewId`), started by it under a key
- * of its own rather than the list's shared entry: no read already on its way
- * can answer for it, no write's refresh can drop it, and the same press asked
- * twice joins its own read. Resolves with its answer, or `undefined` when it
- * fails.
+ * The list a Review press (`reviewId`) is confirmed against.
+ *
+ * The press reads the list itself, under a key of its own rather than the
+ * shared entry: no read already on its way can answer for it, no write's
+ * refresh can drop it, and the same press asked twice joins its own read.
+ *
+ * While `stillAsked()` holds when it answers, the answer, a list or the
+ * store's refusal, replaces the shared list, unless that list has since
+ * taken something newer: a read sent after the press, or the person's own
+ * write, stays. A shared read sent before the press is older, whenever it
+ * lands; one still on its way is dropped, so it cannot land over the answer.
+ *
+ * Resolves with the shared list as it then stands, or `undefined` when the
+ * press's read failed or is no longer asked.
  */
-export function useFreshSkillListRead(
+export function useConfirmedSkillList(
   environmentId: string,
-): (reviewId: number) => Promise<SkillListAnswer | undefined> {
+): (
+  reviewId: number,
+  stillAsked: () => boolean,
+) => Promise<SkillListAnswer | undefined> {
   const { auth, userId } = useSkillStoreViewer();
   const queryClient = useQueryClient();
-  return async (reviewId) => {
+  return async (reviewId, stillAsked) => {
     if (auth === null || userId === null) return undefined;
-    return (
-      queryClient
+    const sharedKey = skillStoreQueryKeys.list(userId, environmentId);
+    const queryCache = queryClient.getQueryCache();
+    // Each read of a query has a promise of its own, so the one current at
+    // the press tells a read sent before it from every read sent after.
+    const readAtPress = queryCache.find({
+      queryKey: sharedKey,
+      exact: true,
+    })?.promise;
+    let newerLanded = false;
+    // Read through a call: a cache event sets it while the read is out.
+    const newerSincePress = (): boolean => newerLanded;
+    const stopWatching = queryCache.subscribe((event) => {
+      if (
+        event.type === "updated" &&
+        event.action.type === "success" &&
+        matchQuery({ queryKey: sharedKey, exact: true }, event.query) &&
+        (event.action.manual === true || event.query.promise !== readAtPress)
+      )
+        newerLanded = true;
+    });
+    try {
+      const answer = await queryClient
         .fetchQuery(
           // `auth` only sends as the person the key already names.
           // eslint-disable-next-line @tanstack/query/exhaustive-deps
@@ -219,8 +252,22 @@ export function useFreshSkillListRead(
           }),
         )
         // A failed confirmation opens nothing, whatever the failure.
-        .catch(() => undefined)
-    );
+        .catch(() => undefined);
+      if (answer === undefined || !stillAsked()) return undefined;
+      if (!newerSincePress()) {
+        const shared = queryCache.find({ queryKey: sharedKey, exact: true });
+        if (
+          shared?.state.fetchStatus === "fetching" &&
+          shared.promise === readAtPress
+        )
+          await queryClient.cancelQueries({ queryKey: sharedKey, exact: true });
+        if (!newerSincePress())
+          queryClient.setQueryData<SkillListAnswer>(sharedKey, answer);
+      }
+      return queryClient.getQueryData<SkillListAnswer>(sharedKey);
+    } finally {
+      stopWatching();
+    }
   };
 }
 
