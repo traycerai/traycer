@@ -121,6 +121,8 @@ interface Scenario {
   readonly gate: "proceed" | "stay-open";
   /** A window registered after the review, before the quit commits. */
   readonly windowJoined: boolean;
+  /** No join at the first check; one by the check inside the flush callback. */
+  readonly joinsDuringFlush: boolean;
   /** Whether the gate grants its seal: it does not once a window has joined. */
   readonly seal: "grant" | "refuse";
   readonly stops: readonly StopScript[];
@@ -172,6 +174,7 @@ const DEFAULT_SCENARIO: Scenario = {
   installing: false,
   gate: "proceed",
   windowJoined: false,
+  joinsDuringFlush: false,
   seal: "grant",
   stops: [],
   prompts: [],
@@ -237,6 +240,7 @@ function buildRigWithForegroundReader(
 ): Rig {
   const events: string[] = [];
   const stopRequests: StopHostRequest[] = [];
+  let joinChecks = 0;
   const prompts: HostQuitPrompt[] = [];
   const states: HostQuitStateEvent[] = [];
   const setModeRequests: HostLifecycleSetRequest[] = [];
@@ -557,7 +561,13 @@ function buildRigWithForegroundReader(
           return scenario.seal === "grant" ? () => undefined : undefined;
         },
         restorePresentation: () => undefined,
-        windowJoined: () => scenario.windowJoined,
+        windowJoined: () => {
+          joinChecks += 1;
+          return (
+            scenario.windowJoined ||
+            (scenario.joinsDuringFlush && joinChecks > 1)
+          );
+        },
       }),
       runUpdateInstallSequence: (received) => {
         hooks = received;
@@ -1374,11 +1384,11 @@ describe("user quit: unsynced-edits gate", () => {
       expect(rig.counts.stayOpen).toBe(1);
     });
 
-    it(`${mode}: a window that registered after the review stops the commit`, async () => {
+    it(`${mode}: a window that registered during the flush stops the commit`, async () => {
       const rig = buildRig(
         scenario({
           mode,
-          windowJoined: true,
+          joinsDuringFlush: true,
           prompts:
             mode === "ask"
               ? [

@@ -4605,7 +4605,6 @@ exit 1
     await setSnapshotHandler(sender(101), [
       {
         epicId: "epic-a",
-        workRevision: "epic-a-1",
         title: "Alpha",
         queueSize: 1,
         isDirty: true,
@@ -8125,7 +8124,6 @@ exit 1
       feedSource: "cloud" as const,
       originHostId: null,
       epicId: "epic-b",
-      workRevision: "epic-b-1",
       chatId: "chat-b",
       chimeEventType: "done" as const,
       userId: null,
