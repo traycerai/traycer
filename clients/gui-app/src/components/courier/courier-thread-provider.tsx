@@ -15,7 +15,7 @@ import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open
 import { useOwnerPrItems } from "@/hooks/pr/use-owner-pr-references";
 import { useSampledNow } from "@/lib/relative-time";
 import { chatRow } from "@/components/task-bots/chat-rows";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   useCourierGroupChat,
@@ -92,8 +92,10 @@ export function CourierThreadProvider(props: {
   const greetedAt = useChatGreeting(chatId)?.at ?? null;
   const shownGroup = useCourierGroupChat(chatId);
   const viewerUserId = useAuthStore((s) => s.profile?.userId ?? null);
-  const ownerUserId = useEpicStore(
+  // Read where a task is open; a conversation drawn outside one names no owner.
+  const ownerUserId = useMaybeEpicStore(
     (s) => chatRow(s.chats.byId, chatId)?.userId ?? null,
+    null,
   );
   const marks = useMemo(
     () =>
