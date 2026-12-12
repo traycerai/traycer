@@ -18,6 +18,7 @@ import {
   groupInputInEnvironment,
   localEnvironmentId,
   TASK_LIST_PERSONAL_ID,
+  taskOwnerEnvironmentId,
   type TaskListEnvironmentOption,
   type TaskListGroupInput,
   type TaskListPlacementTarget,
@@ -185,6 +186,8 @@ export interface OpenTaskFacts {
    * task no read has a row for yet as well.
    */
   readonly localHostById: ReadonlyMap<string, string>;
+  /** Pending creates in this window. A null team means Personal. */
+  readonly syncingTeamById: ReadonlyMap<string, string | null>;
   /**
    * The open tasks to read on the host that serves each, by that host: what
    * each host's probe asks about (`HostLocalTasksProbes`).
@@ -214,6 +217,9 @@ export function useOpenTaskFacts(
   const cloudTaskIds = useHostLocalTasksStore((state) =>
     cloudTaskIdsForAccount(state, viewerId),
   );
+  const syncingTasks = useHostLocalTasksStore((state) =>
+    state.accountId === viewerId ? state.syncingTasks : null,
+  );
   const servingHostOf = (id: string): string | null =>
     servingHostById.get(id) ?? listHostId;
   // Encoded so a new listing that asks the same leaves the probes alone.
@@ -234,12 +240,14 @@ export function useOpenTaskFacts(
     }
     return byHost;
   }, [askKey]);
-  const { byId, localHostById, cloudSaid } = useMemo(() => {
+  const { byId, localHostById, syncingTeamById, cloudSaid } = useMemo(() => {
     const rows = new Map<string, TaskListGroupInput>();
     const local = new Map<string, string>();
+    const syncing = new Map<string, string | null>();
     const cloud: string[] = [];
     for (const id of openEpicIds) {
-      const hostId = servingHostById.get(id) ?? listHostId;
+      const servingHost = servingHostById.get(id);
+      const hostId = servingHost ?? listHostId;
       const read = hostTaskReadOf(readsOfHost(reads, hostId), id);
       const placement = placedOpenTask({
         id,
@@ -257,15 +265,37 @@ export function useOpenTaskFacts(
         (read !== undefined && read.row !== null && read.local === false)
       ) {
         cloud.push(id);
+      } else {
+        const target = syncingTasks?.get(id);
+        if (
+          target !== undefined &&
+          (servingHost === undefined || servingHost === target.hostId)
+        ) {
+          syncing.set(id, target.teamId);
+        }
       }
     }
-    return { byId: rows, localHostById: local, cloudSaid: cloud };
-  }, [cloudTaskIds, listHostId, listing, openEpicIds, reads, servingHostById]);
+    return {
+      byId: rows,
+      localHostById: local,
+      syncingTeamById: syncing,
+      cloudSaid: cloud,
+    };
+  }, [
+    cloudTaskIds,
+    listHostId,
+    listing,
+    openEpicIds,
+    reads,
+    servingHostById,
+    syncingTasks,
+  ]);
   useKeptInCloud(viewerId, cloudSaid);
   return {
     openEpicIds,
     byId,
     localHostById,
+    syncingTeamById,
     unkindedIdsByHost,
     viewerId,
     listHostId,
@@ -346,6 +376,7 @@ export function useTaskListRows(input: {
         items,
         facts: facts.byId,
         localHostById: facts.localHostById,
+        syncingTeamById: facts.syncingTeamById,
         introDrafts,
         environments,
         tickedIds,
@@ -355,6 +386,7 @@ export function useTaskListRows(input: {
       environments,
       facts.byId,
       facts.localHostById,
+      facts.syncingTeamById,
       facts.viewerId,
       introDrafts,
       items,
@@ -376,7 +408,11 @@ function useLocalGroupHosts(rows: ReadonlyArray<TaskListGroupInput>): void {
       [
         ...new Set(
           rows.flatMap((row) =>
-            row.homeLocal && row.localHostId !== null ? [row.localHostId] : [],
+            row.homeLocal &&
+            row.localHostId !== null &&
+            row.syncingEnvironmentId === undefined
+              ? [row.localHostId]
+              : [],
           ),
         ),
       ].sort(),
@@ -400,7 +436,8 @@ function useLocalGroupHosts(rows: ReadonlyArray<TaskListGroupInput>): void {
 /**
  * The strip's items in strip order, each with the facts that place it.
  *
- * A task's tab takes its task's row; one no read has a row for yet stands
+ * A new task keeps its destination during its first sync. Otherwise a
+ * task's tab takes its task's row. One no read has a row for yet stands
  * under the computer it is kept on (`localHostById`, which holds a task
  * another computer serves until anything says otherwise), and under Personal
  * otherwise. A new task or factory draft goes where it was
@@ -413,6 +450,7 @@ export function taskListTabRows(input: {
   readonly facts: ReadonlyMap<string, TaskListGroupInput>;
   /** The computer each open task is kept only on (`OpenTaskFacts`). */
   readonly localHostById: ReadonlyMap<string, string>;
+  readonly syncingTeamById?: ReadonlyMap<string, string | null>;
   readonly introDrafts: readonly IntroDraft[];
   readonly environments: readonly TaskListEnvironmentOption[];
   readonly tickedIds: ReadonlySet<string>;
@@ -444,8 +482,17 @@ export function taskListTabRows(input: {
       fallback: firstTicked ?? null,
       viewerId: input.viewerId,
     });
+    // The host saves locally before uploading. Keep the real home for
+    // actions that require a cloud copy, and change only the list section.
+    const teamId =
+      tab.kind === "epic" ? input.syncingTeamById?.get(tab.epicId) : undefined;
+    const syncingEnvironmentId =
+      teamId === undefined
+        ? undefined
+        : taskOwnerEnvironmentId(input.environments, teamId);
     rows.push({
       ...placed,
+      ...(syncingEnvironmentId === undefined ? {} : { syncingEnvironmentId }),
       itemId: stripRow.itemId,
       stripIndex: stripRow.stripIndex,
       tab,

@@ -63,6 +63,7 @@ import { readChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
+import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { tabItemId, type SplitStripItem } from "@/stores/tabs/layout";
@@ -3263,6 +3264,10 @@ describe("useLandingComposerActions", () => {
     afterEach(() => {
       pollMocks.pollEpicExistence.mockReset();
       pollMocks.pollEpicExistence.mockResolvedValue("unknown");
+      useHostLocalTasksStore.setState(
+        useHostLocalTasksStore.getInitialState(),
+        true,
+      );
     });
 
     it("sends a factory draft closed and restored by a reload as it was opened: under Personal, a factory, in its colour", async () => {
@@ -3354,7 +3359,44 @@ describe("useLandingComposerActions", () => {
       await waitFor(() => {
         expect(readChatGreeting(chatId)?.script).toBe("task");
       });
+      const epicId = epicIdFromCreateEpicPayload(createPayload());
+      if (epicId === null) throw new Error("expected an epic id");
+      expect(useHostLocalTasksStore.getState().accountId).toBe("user-landing");
+      expect(
+        useHostLocalTasksStore.getState().syncingTasks.get(epicId),
+      ).toEqual({
+        hostId: TEST_HOST_ID,
+        teamId: null,
+      });
       expect(hasDraft(draftId)).toBe(false);
+      queryClient.clear();
+    });
+
+    it("does not record an explicitly computer-only task as syncing", async () => {
+      const draftId = markedDraft(
+        "draft-local",
+        {
+          ...TASK_INTRO,
+          environment: {
+            id: `local:${TEST_HOST_ID}`,
+            bucket: "local",
+            ownerId: null,
+            hostId: TEST_HOST_ID,
+          },
+        },
+        "Plan it",
+      );
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(draftId, queryClient);
+      submitDraft(result.current, draftId, "Plan it");
+      await waitFor(() => expect(hasDraft(draftId)).toBe(false));
+      const epicId = epicIdFromCreateEpicPayload(createPayload());
+      if (epicId === null) throw new Error("expected an epic id");
+      expect(useHostLocalTasksStore.getState().syncingTasks.has(epicId)).toBe(
+        false,
+      );
       queryClient.clear();
     });
 
