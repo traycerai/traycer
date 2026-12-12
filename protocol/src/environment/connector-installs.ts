@@ -171,11 +171,26 @@ export const connectorServiceDisconnectBodySchema = z.strictObject({
 export type ConnectorServiceDisconnectBody = z.infer<
   typeof connectorServiceDisconnectBodySchema
 >;
+const sentryUninstallUrl = z
+  .string()
+  .regex(
+    /^https:\/\/sentry\.io\/settings\/[a-z0-9][a-z0-9_-]{0,49}\/sentry-apps\/[a-z0-9][a-z0-9_-]{0,63}\/$/,
+  );
 export const connectorServiceDisconnectResponseSchema = z.strictObject({
   status: z.literal("disconnected"),
+  sentryUninstallUrl: sentryUninstallUrl.optional(),
 });
 export const connectorServiceDisconnectResponseReaderSchema =
-  connectorServiceDisconnectResponseSchema.strip();
+  connectorServiceDisconnectResponseSchema
+    .strip()
+    .extend({
+      sentryUninstallUrl: sentryUninstallUrl.optional().catch(undefined),
+    })
+    .transform(({ status, sentryUninstallUrl }) =>
+      sentryUninstallUrl === undefined
+        ? { status }
+        : { status, sentryUninstallUrl },
+    );
 export type ConnectorServiceDisconnectResponse = z.infer<
   typeof connectorServiceDisconnectResponseSchema
 >;
