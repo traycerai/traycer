@@ -45,7 +45,7 @@ function renameChat(session: OpenEpicStoreHandle, title: string): void {
   });
 }
 
-function renderStrip(session: OpenEpicStoreHandle, text: string = TEXT): void {
+function renderStrip(session: OpenEpicStoreHandle, text: string): void {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <BotChat
@@ -84,7 +84,7 @@ afterEach(() => {
 describe("a mention in a reply's quote", () => {
   it("reads as the open chat's title, follows a rename, and still jumps", async () => {
     const session = openBotSession("Release helper");
-    renderStrip(session);
+    renderStrip(session, TEXT);
     const strip = screen.getByTestId("courier-bubble-quote");
 
     expect(strip.textContent).toContain("ask @Release helper to retry");
