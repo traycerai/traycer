@@ -1,0 +1,1903 @@
+import type { ReactNode } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { EnvironmentConnectorsResponse } from "@traycer/protocol/environment/connector-installs";
+import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
+import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
+import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
+import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
+import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
+import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import { ConnectorProposalLive } from "@/components/chat/segments/connector-proposal-live";
+import {
+  registerUnifiedConnectorConnect,
+  type UnifiedConnectorConnect,
+  type UnifiedConnectorConnectInput,
+} from "@/components/chat/segments/connector-proposal-connect";
+import type {
+  ProposalEnvironmentAnswer,
+  ProposalEnvironmentResolver,
+} from "@/components/chat/segments/connector-proposal-policy";
+import {
+  buildEnvironmentClient,
+  environmentStatusFixture,
+} from "@/lib/environment/__tests__/environment-test-support";
+import type { HostRpcRegistry } from "@/lib/host";
+import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
+import { OwnEnvironmentAuthProvider } from "@/hooks/environment/__tests__/own-environment-auth-provider";
+import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
+import {
+  authnHostRowFixture,
+  createOwnEnvironmentAuthRuntime,
+  installOwnEnvironmentTransport,
+  jsonResponse,
+  signInOwnEnvironment,
+  signInOwnEnvironmentAs,
+  WINDOW_HOST,
+  type OwnEnvironmentAuthRuntime,
+  type OwnEnvironmentTransport,
+  type OwnEnvironmentTransportRequest,
+} from "@/hooks/environment/__tests__/own-environment-authn-test-support";
+import {
+  useAuthStore,
+  type AuthContextMetadata,
+  type AuthProfile,
+  type AuthStatus,
+  type EpicShareableTeam,
+} from "@/stores/auth/auth-store";
+
+const EPIC_ID = "epic-1";
+const CHAT_ID = "chat-1";
+const HOST_ID = "host-1";
+const BLOCK_ID = "block-1";
+const ENVIRONMENT_ID = "env-1";
+const VIEWER_ID = "user-1";
+const CATALOGUE_ID = "slack";
+const SERVER_ID = "11111111-1111-4111-8111-111111111111";
+
+const ENVIRONMENT_QUERY = {
+  taskId: EPIC_ID,
+  chatId: CHAT_ID,
+  ownerUserId: null,
+} as const;
+
+interface AuthSnapshot {
+  readonly status: AuthStatus;
+  readonly contextMetadata: AuthContextMetadata | null;
+  readonly profile: AuthProfile | null;
+  readonly shareableTeams: ReadonlyArray<EpicShareableTeam>;
+}
+
+let previousAuth: AuthSnapshot | null = null;
+let queryClient: QueryClient | null = null;
+let runtime: OwnEnvironmentAuthRuntime | null = null;
+let transport: OwnEnvironmentTransport | null = null;
+let servicesCalls: string[] = [];
+let servicesRoute: (
+  environmentId: string,
+  nth: number,
+) => Response | Promise<Response> | undefined = () => undefined;
+
+function releaseRegistration(): void {
+  const unregister = registerUnifiedConnectorConnect(() => undefined);
+  unregister();
+}
+
+beforeEach(async () => {
+  releaseRegistration();
+  servicesCalls = [];
+  servicesRoute = () => undefined;
+  const state = useAuthStore.getState();
+  previousAuth = {
+    status: state.status,
+    contextMetadata: state.contextMetadata,
+    profile: state.profile,
+    shareableTeams: state.shareableTeams,
+  };
+  transport = installOwnEnvironmentTransport(
+    (request) => servicesAnswer(request),
+    { environments: [] },
+  );
+  runtime = createOwnEnvironmentAuthRuntime();
+  await signInOwnEnvironment(runtime);
+});
+
+afterEach(() => {
+  cleanup();
+  queryClient?.clear();
+  queryClient = null;
+  releaseRegistration();
+  transport?.restore();
+  transport = null;
+  runtime?.dispose();
+  runtime = null;
+  resetNegotiatedManifests();
+  if (previousAuth !== null) {
+    useAuthStore.setState({
+      status: previousAuth.status,
+      contextMetadata: previousAuth.contextMetadata,
+      profile: previousAuth.profile,
+      shareableTeams: previousAuth.shareableTeams,
+    });
+    previousAuth = null;
+  }
+});
+
+interface Deferred<T> {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve: ((value: T) => void) | null = null;
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return {
+    promise,
+    resolve: (value) => {
+      if (resolve === null) throw new Error("deferred resolve missing");
+      resolve(value);
+    },
+  };
+}
+
+function servicesAnswer(
+  request: OwnEnvironmentTransportRequest,
+): Response | Promise<Response> | undefined {
+  if (request.method !== "GET") return undefined;
+  if (!request.url.pathname.endsWith("/connector-services")) return undefined;
+  const environmentId = request.url.pathname.split("/")[4] ?? "";
+  servicesCalls.push(environmentId);
+  return servicesRoute(environmentId, servicesCalls.length);
+}
+
+function endOriginSignIn(): void {
+  if (runtime === null) throw new Error("auth runtime was not started");
+  const auth = runtime.auth;
+  const current = auth.environmentCloud.bind(auth);
+  auth.environmentCloud = () => {
+    const cloud = current();
+    return { ...cloud, onOriginSignIn: () => false };
+  };
+}
+
+const UPDATED_AT = "2026-01-01T00:00:00.000Z";
+
+function listed(
+  catalogueId: string,
+  toolsStatus: "connected" | "disconnected",
+): EnvironmentConnectorsResponse {
+  if (toolsStatus === "connected") {
+    return {
+      connectors: [
+        {
+          catalogueId,
+          tools: { status: "connected", serverId: SERVER_ID },
+          events: null,
+          actionSnapshot: {
+            tools: { serverId: SERVER_ID, updatedAt: UPDATED_AT },
+            install: null,
+          },
+        },
+      ],
+    };
+  }
+  return {
+    connectors: [
+      {
+        catalogueId,
+        tools: { status: "disconnected", serverId: null },
+        events: null,
+        actionSnapshot: { tools: null, install: null },
+      },
+    ],
+  };
+}
+
+function jsonListed(
+  catalogueId: string,
+  toolsStatus: "connected" | "disconnected",
+): Response {
+  return jsonResponse(200, listed(catalogueId, toolsStatus));
+}
+
+function serveListed(
+  catalogueId: string,
+  toolsStatus: "connected" | "disconnected",
+): void {
+  servicesRoute = () => jsonListed(catalogueId, toolsStatus);
+}
+
+function heldBody(
+  gate: Deferred<EnvironmentConnectorsResponse>,
+): Promise<Response> {
+  return gate.promise.then((body) => jsonResponse(200, body));
+}
+
+interface LiveRender {
+  readonly queryClient: QueryClient;
+  rebind(binding: HostRuntimeBinding<HostRpcRegistry>): void;
+  moveHost(hostId: string): void;
+  dismissPrimary(): void;
+  makeReadOnly(): void;
+  replacePrimaryBlock(blockId: string): void;
+  unmount(): void;
+  unmountPrimary(): void;
+}
+
+function renderLive(props: {
+  readonly blockId?: string;
+  readonly peerBlockId?: string;
+  readonly environmentResolver: ProposalEnvironmentResolver | undefined;
+  readonly connect: UnifiedConnectorConnect | null | undefined;
+  readonly dismiss:
+    | ((request: ChatConnectorProposalRequest) => void)
+    | undefined;
+  readonly transcriptHostId?: string;
+  readonly binding?: HostRuntimeBinding<HostRpcRegistry>;
+}): LiveRender {
+  if (runtime === null) throw new Error("auth runtime was not started");
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        retryDelay: 0,
+        gcTime: Number.POSITIVE_INFINITY,
+      },
+      mutations: { retry: false },
+    },
+  });
+  queryClient = client;
+  const holder: { binding: HostRuntimeBinding<HostRpcRegistry> } = {
+    binding: props.binding ?? runtime.binding,
+  };
+  const hostHolder: { hostId: string | undefined } = {
+    hostId: props.transcriptHostId,
+  };
+  const shown = {
+    primary: true,
+    primaryBlockId: props.blockId ?? BLOCK_ID,
+    primaryDismissed: false,
+    readOnly: false,
+  };
+  const proposal = (blockId: string, dismissed: boolean): ReactNode => (
+    <ConnectorProposalLive
+      blockId={blockId}
+      catalogueId={CATALOGUE_ID}
+      dismissed={dismissed}
+      environmentResolver={props.environmentResolver}
+      connect={props.connect}
+      dismiss={props.dismiss}
+    />
+  );
+  const tree = (): ReactNode => (
+    <QueryClientProvider client={client}>
+      <OwnEnvironmentAuthProvider binding={holder.binding}>
+        <ChatTileSessionContext
+          value={{ epicId: EPIC_ID, address: CHAT_ID, hostId: HOST_ID }}
+        >
+          <ChatStatusReadOnlyContext value={shown.readOnly}>
+            <TranscriptHost hostId={hostHolder.hostId}>
+              {shown.primary
+                ? proposal(shown.primaryBlockId, shown.primaryDismissed)
+                : null}
+              {props.peerBlockId === undefined
+                ? null
+                : proposal(props.peerBlockId, false)}
+            </TranscriptHost>
+          </ChatStatusReadOnlyContext>
+        </ChatTileSessionContext>
+      </OwnEnvironmentAuthProvider>
+    </QueryClientProvider>
+  );
+  const rendered = render(tree());
+  return {
+    queryClient: client,
+    rebind(binding: HostRuntimeBinding<HostRpcRegistry>): void {
+      holder.binding = binding;
+      rendered.rerender(tree());
+    },
+    moveHost(hostId: string): void {
+      hostHolder.hostId = hostId;
+      rendered.rerender(tree());
+    },
+    dismissPrimary(): void {
+      shown.primaryDismissed = true;
+      rendered.rerender(tree());
+    },
+    makeReadOnly(): void {
+      shown.readOnly = true;
+      rendered.rerender(tree());
+    },
+    replacePrimaryBlock(blockId: string): void {
+      shown.primaryBlockId = blockId;
+      rendered.rerender(tree());
+    },
+    unmount(): void {
+      rendered.unmount();
+    },
+    unmountPrimary(): void {
+      shown.primary = false;
+      rendered.rerender(tree());
+    },
+  };
+}
+
+function TranscriptHost(props: {
+  readonly hostId: string | undefined;
+  readonly children: ReactNode;
+}): ReactNode {
+  if (props.hostId === undefined) return props.children;
+  return (
+    <ChatTranscriptProvider
+      value={{ chatId: CHAT_ID, hostId: props.hostId, payerHostId: null }}
+    >
+      {props.children}
+    </ChatTranscriptProvider>
+  );
+}
+
+function environmentAnswer(environmentId: string): ProposalEnvironmentResolver {
+  return {
+    resolve: () => Promise.resolve({ kind: "environment", environmentId }),
+  };
+}
+
+const PERSONAL_ID = "env-personal";
+const TEAM_A_ID = "env-team-a";
+const TEAM_B_ID = "env-team-b";
+
+const windowHost = authnHostRowFixture({
+  hostId: WINDOW_HOST,
+  hostName: "window host",
+  hostPlatform: "linux",
+  enrolledByUserId: null,
+  hostKind: "personal",
+  boundAt: null,
+  online: true,
+  reportedAt: null,
+  items: [],
+  hasLocalRow: null,
+});
+
+const personalDirectory: EnvironmentListResponseV11 = {
+  environments: [
+    {
+      environmentId: PERSONAL_ID,
+      ownerKind: "user",
+      ownerId: VIEWER_ID,
+      roomId: "room-personal",
+      label: "Personal",
+      effectiveRole: "owner",
+      kind: "personal",
+      hostCount: 1,
+      providerHandle: null,
+    },
+  ],
+};
+
+const teamDirectory: EnvironmentListResponseV11 = {
+  environments: [
+    {
+      environmentId: TEAM_A_ID,
+      ownerKind: "organization",
+      ownerId: "team-1",
+      roomId: "room-a",
+      label: "Team A",
+      effectiveRole: "owner",
+      kind: "team",
+      hostCount: 1,
+      providerHandle: null,
+    },
+    {
+      environmentId: TEAM_B_ID,
+      ownerKind: "organization",
+      ownerId: "team-2",
+      roomId: "room-b",
+      label: "Team B",
+      effectiveRole: "owner",
+      kind: "team",
+      hostCount: 1,
+      providerHandle: null,
+    },
+  ],
+};
+
+function serveDirectory(
+  directory: EnvironmentListResponseV11,
+  route: (url: URL, method: string) => Response | undefined,
+): void {
+  transport?.restore();
+  transport = installOwnEnvironmentTransport(
+    (request) => {
+      const services = servicesAnswer(request);
+      if (services !== undefined) return services;
+      const routed = route(request.url, request.method);
+      if (routed !== undefined) return routed;
+      if (request.url.pathname === "/api/environments") {
+        return jsonResponse(200, { environments: directory.environments });
+      }
+      return undefined;
+    },
+    { environments: directory.environments },
+  );
+}
+
+function placementBinding(
+  handlers: MockHandlerMap<HostRpcRegistry>,
+  methods: readonly string[],
+): HostRuntimeBinding<HostRpcRegistry> {
+  if (runtime === null) throw new Error("auth runtime was not started");
+  const built = buildEnvironmentClient({ hostId: WINDOW_HOST, handlers });
+  recordNegotiatedHostMethods(WINDOW_HOST, methods);
+  return { ...runtime.binding, hostClient: built.spine, hostId: WINDOW_HOST };
+}
+
+function expectConnectArguments(
+  calls: ReadonlyArray<readonly [UnifiedConnectorConnectInput]>,
+  environmentId: string,
+): void {
+  const input = calls[0][0];
+  expect(input.environmentId).toBe(environmentId);
+  expect(input.catalogueId).toBe(CATALOGUE_ID);
+  expect(typeof input.current).toBe("function");
+  const client = queryClient;
+  if (client === null) throw new Error("query client was not started");
+  const mounted = client.getQueryCache().findAll({
+    queryKey: connectorServicesScopeKey(environmentId, VIEWER_ID),
+  });
+  if (mounted.length !== 1) throw new Error("expected one services query");
+  expect(input.captured.client).toBe(client);
+  expect(input.captured.query).toBe(mounted[0]);
+  expect(input.captured.answer.environmentId).toBe(environmentId);
+  expect(input.captured.answer.viewerId).toBe(VIEWER_ID);
+  const answer = client.getQueryData<{
+    readonly value: EnvironmentConnectorsResponse;
+    readonly sequence: number;
+  }>(mounted[0].queryKey);
+  if (answer === undefined || mounted[0].state.data !== answer) {
+    throw new Error("expected the rendered services answer");
+  }
+  const row = answer.value.connectors.find(
+    (connector) => connector.catalogueId === CATALOGUE_ID,
+  );
+  if (row === undefined) throw new Error("expected the rendered connector row");
+  expect(input.actionSnapshot).toBe(row.actionSnapshot);
+}
+
+interface HeldConnect {
+  readonly connect: UnifiedConnectorConnect;
+  entered(): Promise<void>;
+  /** Lets the held Connect continue; true when its guard still admits a send. */
+  release(): Promise<boolean>;
+}
+
+function holdConnect(environmentId: string): HeldConnect {
+  const gate = deferred<void>();
+  const entered = deferred<void>();
+  let run: Promise<boolean> | null = null;
+  const connect: UnifiedConnectorConnect = (input) => {
+    expect(input.environmentId).toBe(environmentId);
+    expect(input.current()).toBe(true);
+    const held = gate.promise.then(() => input.current());
+    run = held;
+    entered.resolve();
+    return held.then(() => undefined);
+  };
+  return {
+    connect,
+    async entered(): Promise<void> {
+      await act(async () => {
+        await entered.promise;
+      });
+    },
+    async release(): Promise<boolean> {
+      const held = run;
+      if (held === null) throw new Error("Connect was not entered");
+      let admitted = false;
+      await act(async () => {
+        gate.resolve();
+        admitted = await held;
+      });
+      return admitted;
+    },
+  };
+}
+
+function expectNoUrlOrReason(): void {
+  expect(document.body.textContent).not.toMatch(/https?:\/\//);
+  expect(document.body.textContent).not.toMatch(/reason/i);
+}
+
+async function settleResolver(
+  gate: Deferred<ProposalEnvironmentAnswer>,
+  answer: ProposalEnvironmentAnswer,
+): Promise<void> {
+  await act(async () => {
+    gate.resolve(answer);
+    await gate.promise;
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+}
+
+function scopeKey() {
+  return connectorServicesScopeKey(ENVIRONMENT_ID, VIEWER_ID);
+}
+
+function mountedServicesQuery(client: QueryClient) {
+  const found = client.getQueryCache().findAll({ queryKey: scopeKey() });
+  if (found.length !== 1) throw new Error("expected one services query");
+  return found[0];
+}
+
+function observedServicesQuery(client: QueryClient) {
+  const observed = client
+    .getQueryCache()
+    .findAll({ queryKey: scopeKey() })
+    .filter((query) => query.getObserversCount() > 0);
+  if (observed.length !== 1) {
+    throw new Error("expected one observed services query");
+  }
+  return observed[0];
+}
+
+function readRefusalKind(error: unknown): string {
+  if (!(error instanceof EnvironmentCloudError)) {
+    throw new Error("expected a connector read error");
+  }
+  return error.kind;
+}
+
+function bumpCachedServicesSequence(client: QueryClient): void {
+  const found = client.getQueryCache().findAll({ queryKey: scopeKey() });
+  if (found.length !== 1) throw new Error("expected one services query");
+  const query = found[0];
+  const answer = client.getQueryData<{
+    readonly value: EnvironmentConnectorsResponse;
+    readonly sequence: number;
+  }>(query.queryKey);
+  if (answer === undefined) throw new Error("missing services answer");
+  query.state.data = { value: answer.value, sequence: answer.sequence + 1 };
+}
+
+describe("ConnectorProposalLive", () => {
+  it("shows Slack with Dismiss when the resolver is unavailable", async () => {
+    const gate = deferred<ProposalEnvironmentAnswer>();
+    const resolve = vi.fn(() => gate.promise);
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    renderLive({
+      environmentResolver: { resolve },
+      connect,
+      dismiss: vi.fn(),
+    });
+
+    await waitFor(() => {
+      expect(resolve).toHaveBeenCalledWith(ENVIRONMENT_QUERY);
+    });
+    await settleResolver(gate, { kind: "unavailable" });
+
+    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(servicesCalls).toEqual([]);
+    expect(connect).not.toHaveBeenCalled();
+    expectNoUrlOrReason();
+  });
+
+  it("does not read services when origin sign-in is false", async () => {
+    endOriginSignIn();
+    const gate = deferred<ProposalEnvironmentAnswer>();
+    const resolve = vi.fn(() => gate.promise);
+    renderLive({
+      environmentResolver: { resolve },
+      connect: vi.fn(),
+      dismiss: vi.fn(),
+    });
+
+    await waitFor(() => {
+      expect(resolve).toHaveBeenCalledWith(ENVIRONMENT_QUERY);
+    });
+    await settleResolver(gate, {
+      kind: "environment",
+      environmentId: ENVIRONMENT_ID,
+    });
+
+    await waitFor(() => {
+      const reads =
+        queryClient?.getQueryCache().findAll({
+          predicate: (query) =>
+            query.queryKey[0] === "environment" &&
+            query.queryKey[1] === "connector-services",
+        }) ?? [];
+      expect(reads.some((query) => query.state.status === "error")).toBe(true);
+    });
+    expect(servicesCalls).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expectNoUrlOrReason();
+  });
+
+  it("does not read services when the viewer is empty", async () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "", username: "viewer" },
+    });
+    const gate = deferred<ProposalEnvironmentAnswer>();
+    const resolve = vi.fn(() => gate.promise);
+    renderLive({
+      environmentResolver: { resolve },
+      connect: vi.fn(),
+      dismiss: vi.fn(),
+    });
+
+    await waitFor(() => {
+      expect(resolve).toHaveBeenCalledWith(ENVIRONMENT_QUERY);
+    });
+    await settleResolver(gate, {
+      kind: "environment",
+      environmentId: ENVIRONMENT_ID,
+    });
+
+    expect(servicesCalls).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expectNoUrlOrReason();
+  });
+
+  it("does not read services when the status is not signed-in", async () => {
+    useAuthStore.setState({ status: "signed-out" });
+    const gate = deferred<ProposalEnvironmentAnswer>();
+    const resolve = vi.fn(() => gate.promise);
+    renderLive({
+      environmentResolver: { resolve },
+      connect: vi.fn(),
+      dismiss: vi.fn(),
+    });
+
+    await waitFor(() => {
+      expect(resolve).toHaveBeenCalledWith(ENVIRONMENT_QUERY);
+    });
+    await settleResolver(gate, {
+      kind: "environment",
+      environmentId: ENVIRONMENT_ID,
+    });
+
+    expect(servicesCalls).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expectNoUrlOrReason();
+  });
+
+  it("hides the card when the list omits the catalogue id", async () => {
+    serveListed("github", "connected");
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn(),
+      dismiss: vi.fn(),
+    });
+
+    await waitFor(() => {
+      expect(servicesCalls.length).toBeGreaterThan(0);
+      expect(screen.queryByTestId("connector-proposal")).toBeNull();
+    });
+    expect(screen.queryByText("Slack")).toBeNull();
+    expectNoUrlOrReason();
+  });
+
+  it("shows Connected and does not call connect when tools are connected", async () => {
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    serveListed(CATALOGUE_ID, "connected");
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Connected")).toBeTruthy();
+    });
+    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(connect).not.toHaveBeenCalled();
+    expectNoUrlOrReason();
+  });
+
+  it("calls connect with the rendered connector row after click", async () => {
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    serveListed(CATALOGUE_ID, "disconnected");
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+
+    const button = await screen.findByRole("button", { name: "Connect" });
+    expect(connect).not.toHaveBeenCalled();
+    fireEvent.click(button);
+
+    await waitFor(() => {
+      expect(connect).toHaveBeenCalledTimes(1);
+    });
+    expectConnectArguments(connect.mock.calls, ENVIRONMENT_ID);
+    expectNoUrlOrReason();
+  });
+
+  it("does not connect when the rendered list no longer has the catalogue row", async () => {
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+
+    const button = await screen.findByRole("button", { name: "Connect" });
+    const mounted = mountedServicesQuery(live.queryClient);
+    const answer = live.queryClient.getQueryData<{
+      readonly value: {
+        connectors: Array<{ readonly catalogueId: string }>;
+      };
+      readonly sequence: number;
+    }>(mounted.queryKey);
+    if (answer === undefined) throw new Error("missing services answer");
+    answer.value.connectors.splice(0, answer.value.connectors.length);
+    fireEvent.click(button);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(connect).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expectNoUrlOrReason();
+  });
+
+  it("does not connect when the sign-in era moves before the card rerenders", async () => {
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    serveListed(CATALOGUE_ID, "disconnected");
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+
+    const button = await screen.findByRole("button", { name: "Connect" });
+    const signedIn = runtime;
+    if (signedIn === null) throw new Error("auth runtime was not started");
+    const era = signedIn.auth.currentAuthEra();
+    signedIn.auth.currentAuthEra = () => ({
+      identity: era.identity,
+      credentialGeneration: era.credentialGeneration + 1,
+    });
+    fireEvent.click(button);
+
+    expect(connect).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expectNoUrlOrReason();
+  });
+
+  it("drops Connect when the action's connector read is refused", async () => {
+    let reads = 0;
+    servicesRoute = () => {
+      reads += 1;
+      if (reads === 1) return jsonListed(CATALOGUE_ID, "disconnected");
+      return jsonResponse(404, { code: "environment_not_found" });
+    };
+    const connect: UnifiedConnectorConnect = () => {
+      throw new EnvironmentCloudError(
+        "not_readable",
+        "Could not read connectors.",
+      );
+    };
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    });
+    expect(servicesCalls).toEqual([ENVIRONMENT_ID]);
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expectNoUrlOrReason();
+  });
+
+  it("drops Connect on the other mounted card when the action's read is refused", async () => {
+    const gate = deferred<void>();
+    let entered = false;
+    const connect: UnifiedConnectorConnect = async () => {
+      entered = true;
+      await gate.promise;
+      throw new EnvironmentCloudError(
+        "not_readable",
+        "Could not read connectors.",
+      );
+    };
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+      peerBlockId: "block-peer",
+    });
+
+    const buttons = await screen.findAllByRole("button", { name: "Connect" });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[0]);
+    await waitFor(() => {
+      expect(entered).toBe(true);
+    });
+    live.unmountPrimary();
+    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    const readsAtRefusal = servicesCalls.length;
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await gate.promise;
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    });
+    expect(servicesCalls).toHaveLength(readsAtRefusal);
+    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expectNoUrlOrReason();
+  });
+
+  it("retires the same answer when a refetch error still holds it", async () => {
+    const gate = deferred<void>();
+    let failRead = false;
+    let entered = false;
+    servicesRoute = () => {
+      if (failRead) return jsonResponse(503, { code: "server_error" });
+      return jsonListed(CATALOGUE_ID, "disconnected");
+    };
+    const connect: UnifiedConnectorConnect = async () => {
+      entered = true;
+      await gate.promise;
+      throw new EnvironmentCloudError(
+        "not_readable",
+        "Could not read connectors.",
+      );
+    };
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(entered).toBe(true);
+    });
+    failRead = true;
+    await act(async () => {
+      await live.queryClient
+        .refetchQueries({ queryKey: scopeKey() })
+        .catch(() => undefined);
+    });
+    const held = mountedServicesQuery(live.queryClient);
+    const retained = live.queryClient.getQueryData<{
+      readonly sequence: number;
+    }>(held.queryKey);
+    if (retained === undefined) throw new Error("missing services answer");
+    expect(held.state.status).toBe("error");
+    expect(readRefusalKind(held.state.error)).toBe("unavailable");
+    failRead = false;
+    const readsAtRefusal = servicesCalls.length;
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await gate.promise;
+    });
+    await waitFor(() => {
+      expect(mountedServicesQuery(live.queryClient).state.data).toBeUndefined();
+    });
+    expect(servicesCalls).toHaveLength(readsAtRefusal);
+    const refused = mountedServicesQuery(live.queryClient);
+    expect(refused.state.status).toBe("error");
+    expect(readRefusalKind(refused.state.error)).toBe("not_readable");
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+
+    await act(async () => {
+      await live.queryClient.refetchQueries({ queryKey: scopeKey() });
+    });
+    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    const restored = live.queryClient.getQueryData<{
+      readonly sequence: number;
+    }>(refused.queryKey);
+    if (restored === undefined) throw new Error("missing restored answer");
+    expect(restored.sequence).not.toBe(retained.sequence);
+    expectNoUrlOrReason();
+  });
+
+  it("keeps an action refusal when a held read finishes late", async () => {
+    const held = deferred<Response>();
+    const rotated = deferred<Response>();
+    let phase: "list" | "held" | "rotated" = "list";
+    servicesRoute = () => {
+      if (phase === "held") return held.promise;
+      if (phase === "rotated") return rotated.promise;
+      return jsonListed(CATALOGUE_ID, "disconnected");
+    };
+    const connect: UnifiedConnectorConnect = () => {
+      throw new EnvironmentCloudError(
+        "not_readable",
+        "Could not read connectors.",
+      );
+    };
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+    if (runtime === null) throw new Error("auth runtime was not started");
+    const signedIn = runtime;
+
+    await screen.findByRole("button", { name: "Connect" });
+    phase = "held";
+    void live.queryClient
+      .refetchQueries({ queryKey: scopeKey() })
+      .catch(() => undefined);
+    await waitFor(() => {
+      expect(servicesCalls).toHaveLength(2);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    });
+    const readsAtRefusal = servicesCalls.length;
+
+    await act(async () => {
+      held.resolve(jsonListed(CATALOGUE_ID, "connected"));
+      await held.promise;
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(servicesCalls).toHaveLength(readsAtRefusal);
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
+    const refused = mountedServicesQuery(live.queryClient);
+    expect(refused.state.data).toBeUndefined();
+    expect(readRefusalKind(refused.state.error)).toBe("not_readable");
+
+    phase = "rotated";
+    await act(async () => {
+      await signInOwnEnvironmentAs(signedIn, VIEWER_ID, "user-1-rotated-token");
+    });
+    await waitFor(() => {
+      expect(servicesCalls.length).toBeGreaterThan(readsAtRefusal);
+    });
+    const rotatedQuery = observedServicesQuery(live.queryClient);
+    act(() => {
+      rotatedQuery.setState({
+        ...rotatedQuery.state,
+        data: { value: listed(CATALOGUE_ID, "disconnected"), sequence: 50 },
+        error: null,
+        status: "success",
+        fetchStatus: "fetching",
+      });
+    });
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+
+    await act(async () => {
+      rotated.resolve(jsonListed(CATALOGUE_ID, "disconnected"));
+      await rotated.promise;
+    });
+    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    expectNoUrlOrReason();
+  });
+
+  it("connects after a refused read is replaced by a fresh list", async () => {
+    let reads = 0;
+    servicesRoute = () => {
+      reads += 1;
+      if (reads === 1) return jsonResponse(401, { code: "unauthorized" });
+      if (reads === 2) {
+        return jsonResponse(403, { code: "environment_action_forbidden" });
+      }
+      return jsonListed(CATALOGUE_ID, "disconnected");
+    };
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+
+    await waitFor(() => {
+      expect(servicesCalls).toEqual([ENVIRONMENT_ID]);
+      expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    });
+    expect(screen.getByText("Slack")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+
+    await act(async () => {
+      await live.queryClient.refetchQueries({ queryKey: scopeKey() });
+    });
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+
+    await act(async () => {
+      await live.queryClient.refetchQueries({ queryKey: scopeKey() });
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(connect).toHaveBeenCalledTimes(1);
+    });
+    expectConnectArguments(connect.mock.calls, ENVIRONMENT_ID);
+    expectNoUrlOrReason();
+  });
+
+  it("does not connect from a rendered answer older than the cached list", async () => {
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+
+    const button = await screen.findByRole("button", { name: "Connect" });
+    bumpCachedServicesSequence(live.queryClient);
+    fireEvent.click(button);
+
+    expect(connect).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Connect" })).toBe(button);
+    expect(screen.queryByText("Connected")).toBeNull();
+    expectNoUrlOrReason();
+  });
+
+  it("keeps a newer list when an older connect read is not readable", async () => {
+    const gate = deferred<void>();
+    let calls = 0;
+    const connect: UnifiedConnectorConnect = async () => {
+      calls += 1;
+      if (calls > 1) return;
+      await gate.promise;
+      throw new EnvironmentCloudError(
+        "not_readable",
+        "Could not read connectors.",
+      );
+    };
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(calls).toBe(1);
+    });
+    const readsAtPress = servicesCalls.length;
+    await act(async () => {
+      await live.queryClient.refetchQueries({ queryKey: scopeKey() });
+    });
+    expect(servicesCalls.length).toBeGreaterThan(readsAtPress);
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await gate.promise;
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(calls).toBe(2);
+    });
+    expect(screen.queryByText("Connected")).toBeNull();
+    expectNoUrlOrReason();
+  });
+
+  it("keeps a newer sign-in list when an older connect read is not readable", async () => {
+    const gate = deferred<void>();
+    let calls = 0;
+    const connect: UnifiedConnectorConnect = async () => {
+      calls += 1;
+      if (calls > 1) return;
+      await gate.promise;
+      throw new EnvironmentCloudError(
+        "not_readable",
+        "Could not read connectors.",
+      );
+    };
+    serveListed(CATALOGUE_ID, "disconnected");
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+    if (runtime === null) throw new Error("auth runtime was not started");
+    const signedIn = runtime;
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(calls).toBe(1);
+    });
+    const readsAtPress = servicesCalls.length;
+    await act(async () => {
+      await signInOwnEnvironmentAs(signedIn, VIEWER_ID, "user-1-next-token");
+    });
+    await waitFor(() => {
+      expect(servicesCalls.length).toBeGreaterThan(readsAtPress);
+      expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    });
+
+    await act(async () => {
+      gate.resolve(undefined);
+      await gate.promise;
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(calls).toBe(2);
+    });
+    expectNoUrlOrReason();
+  });
+
+  it("leaves Connect disabled when connect is null", async () => {
+    const dismiss = vi.fn();
+    serveListed(CATALOGUE_ID, "disconnected");
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: null,
+      dismiss,
+    });
+
+    const button = await screen.findByRole("button", { name: "Connect" });
+    expect(button).toHaveProperty("disabled", true);
+    fireEvent.click(button);
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Connect" })).toBe(button);
+    expectNoUrlOrReason();
+  });
+
+  it("dismisses with the block id only after click", async () => {
+    const dismiss = vi.fn();
+    const blockId = "block-dismiss";
+    renderLive({
+      blockId,
+      environmentResolver: {
+        resolve: () => Promise.resolve({ kind: "unavailable" }),
+      },
+      connect: vi.fn(),
+      dismiss,
+    });
+
+    const button = await screen.findByRole("button", { name: "Dismiss" });
+    expect(dismiss).not.toHaveBeenCalled();
+    fireEvent.click(button);
+
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    expect(dismiss).toHaveBeenCalledWith({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      blockId,
+      action: "dismiss",
+    });
+    expectNoUrlOrReason();
+  });
+
+  it("enables Connect from the registration and keeps a newer one", async () => {
+    serveListed(CATALOGUE_ID, "disconnected");
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: undefined,
+      dismiss: vi.fn(),
+    });
+
+    const button = await screen.findByRole("button", { name: "Connect" });
+    expect(button).toHaveProperty("disabled", true);
+
+    const older = vi.fn<UnifiedConnectorConnect>();
+    const newer = vi.fn<UnifiedConnectorConnect>();
+    let unregisterOlder: () => void = () => undefined;
+    let unregisterNewer: () => void = () => undefined;
+    act(() => {
+      unregisterOlder = registerUnifiedConnectorConnect(older);
+    });
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+
+    act(() => {
+      unregisterNewer = registerUnifiedConnectorConnect(newer);
+    });
+    act(() => {
+      unregisterOlder();
+    });
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(newer).toHaveBeenCalledTimes(1);
+    });
+    expect(older).not.toHaveBeenCalled();
+    expectConnectArguments(newer.mock.calls, ENVIRONMENT_ID);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    });
+    act(() => {
+      unregisterNewer();
+    });
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expectNoUrlOrReason();
+  });
+
+  it("drops Connected when the viewer signs out", async () => {
+    serveListed(CATALOGUE_ID, "connected");
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn(),
+      dismiss: vi.fn(),
+    });
+    expect(await screen.findByText("Connected")).toBeTruthy();
+
+    act(() => {
+      useAuthStore.setState({ status: "signed-out" });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText("Connected")).toBeNull();
+    });
+    expect(servicesCalls).toEqual([ENVIRONMENT_ID]);
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expectNoUrlOrReason();
+  });
+
+  it("does not keep Connected across a same-viewer sign-in", async () => {
+    const fresh = deferred<EnvironmentConnectorsResponse>();
+    servicesRoute = (_environmentId, nth) => {
+      if (nth === 1) return jsonListed(CATALOGUE_ID, "connected");
+      return heldBody(fresh);
+    };
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn(),
+      dismiss: vi.fn(),
+    });
+    expect(await screen.findByText("Connected")).toBeTruthy();
+    if (runtime === null) throw new Error("auth runtime was not started");
+    const signedIn = runtime;
+
+    await act(async () => {
+      await signInOwnEnvironmentAs(signedIn, VIEWER_ID, "user-1-next-token");
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("Connected")).toBeNull();
+      expect(servicesCalls.length).toBeGreaterThanOrEqual(2);
+    });
+
+    await act(async () => {
+      fresh.resolve(listed(CATALOGUE_ID, "connected"));
+      await fresh.promise;
+    });
+    expect(await screen.findByText("Connected")).toBeTruthy();
+    expectNoUrlOrReason();
+  });
+
+  it("does not reuse Connected after a store-only unverified round trip", async () => {
+    const fresh = deferred<EnvironmentConnectorsResponse>();
+    servicesRoute = (_environmentId, nth) => {
+      if (nth === 1) return jsonListed(CATALOGUE_ID, "connected");
+      return heldBody(fresh);
+    };
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn(),
+      dismiss: vi.fn(),
+    });
+    expect(await screen.findByText("Connected")).toBeTruthy();
+    const generation = runtime?.auth.currentAuthEra().credentialGeneration;
+
+    act(() => {
+      useAuthStore.setState({ status: "unverified" });
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("Connected")).toBeNull();
+    });
+    expect(servicesCalls).toEqual([ENVIRONMENT_ID]);
+
+    act(() => {
+      useAuthStore.setState({ status: "signed-in" });
+    });
+    await waitFor(() => {
+      expect(servicesCalls.length).toBeGreaterThanOrEqual(2);
+    });
+    expect(screen.queryByText("Connected")).toBeNull();
+    expect(runtime?.auth.currentAuthEra().credentialGeneration).toBe(
+      generation,
+    );
+
+    await act(async () => {
+      fresh.resolve(listed(CATALOGUE_ID, "disconnected"));
+      await fresh.promise;
+    });
+    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expectNoUrlOrReason();
+  });
+
+  it("hides Connected after an access refusal until a fresh list", async () => {
+    let mode: "connected" | "refused" | "fresh" = "connected";
+    servicesRoute = () => {
+      if (mode === "refused") {
+        return jsonResponse(401, { code: "unauthorized" });
+      }
+      if (mode === "fresh") return jsonListed(CATALOGUE_ID, "disconnected");
+      return jsonListed(CATALOGUE_ID, "connected");
+    };
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn(),
+      dismiss: vi.fn(),
+    });
+    expect(await screen.findByText("Connected")).toBeTruthy();
+
+    mode = "refused";
+    await act(async () => {
+      await live.queryClient.invalidateQueries({ queryKey: scopeKey() });
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("Connected")).toBeNull();
+    });
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+
+    mode = "fresh";
+    await act(async () => {
+      await live.queryClient.invalidateQueries({ queryKey: scopeKey() });
+    });
+    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expectNoUrlOrReason();
+  });
+
+  it("keeps a fresh list when an older refused read settles later", async () => {
+    const held = deferred<Response>();
+    servicesRoute = (_environmentId, nth) => {
+      if (nth === 1) return jsonListed(CATALOGUE_ID, "connected");
+      if (nth === 2) return held.promise;
+      return jsonListed(CATALOGUE_ID, "disconnected");
+    };
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn(),
+      dismiss: vi.fn(),
+    });
+    expect(await screen.findByText("Connected")).toBeTruthy();
+
+    let older = Promise.resolve();
+    act(() => {
+      older = live.queryClient.invalidateQueries({ queryKey: scopeKey() });
+    });
+    await waitFor(() => {
+      expect(servicesCalls).toHaveLength(2);
+    });
+    await act(async () => {
+      await live.queryClient.invalidateQueries({ queryKey: scopeKey() });
+    });
+    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+
+    await act(async () => {
+      held.resolve(jsonResponse(403, { code: "environment_action_forbidden" }));
+      await older;
+    });
+    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expectNoUrlOrReason();
+  });
+
+  it("does not let an old-generation refusal hide the new sign-in", async () => {
+    const held = deferred<Response>();
+    servicesRoute = (_environmentId, nth) => {
+      if (nth === 1) return jsonListed(CATALOGUE_ID, "connected");
+      if (nth === 2) return held.promise;
+      return jsonListed(CATALOGUE_ID, "disconnected");
+    };
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn(),
+      dismiss: vi.fn(),
+    });
+    expect(await screen.findByText("Connected")).toBeTruthy();
+    if (runtime === null) throw new Error("auth runtime was not started");
+    const signedIn = runtime;
+
+    act(() => {
+      void live.queryClient.invalidateQueries({ queryKey: scopeKey() });
+    });
+    await waitFor(() => {
+      expect(servicesCalls).toHaveLength(2);
+    });
+    await act(async () => {
+      await signInOwnEnvironmentAs(signedIn, VIEWER_ID, "user-1-rotated-token");
+    });
+    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+
+    await act(async () => {
+      held.resolve(jsonResponse(401, { code: "unauthorized" }));
+      await held.promise;
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
+    });
+    expect(screen.queryByText("Connected")).toBeNull();
+    expectNoUrlOrReason();
+  });
+
+  it("does not reuse Connected when the same viewer gets a new auth service", async () => {
+    const fresh = deferred<EnvironmentConnectorsResponse>();
+    servicesRoute = (_environmentId, nth) => {
+      if (nth === 1) return jsonListed(CATALOGUE_ID, "connected");
+      return heldBody(fresh);
+    };
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: vi.fn(),
+      dismiss: vi.fn(),
+    });
+    expect(await screen.findByText("Connected")).toBeTruthy();
+    const previous = runtime;
+    const next = createOwnEnvironmentAuthRuntime();
+    await signInOwnEnvironment(next);
+    runtime = next;
+    live.rebind(next.binding);
+    previous?.dispose();
+
+    await waitFor(() => {
+      expect(screen.queryByText("Connected")).toBeNull();
+      expect(servicesCalls.length).toBeGreaterThanOrEqual(2);
+    });
+    await act(async () => {
+      fresh.resolve(listed(CATALOGUE_ID, "connected"));
+      await fresh.promise;
+    });
+    expect(await screen.findByText("Connected")).toBeTruthy();
+    expectNoUrlOrReason();
+  });
+
+  it("connects a member computer to the environment that lists it", async () => {
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    serveListed(CATALOGUE_ID, "disconnected");
+    serveDirectory(personalDirectory, (url, method) => {
+      if (url.pathname.endsWith("/hosts") && method === "GET") {
+        return jsonResponse(200, { hosts: [windowHost] });
+      }
+      if (url.pathname.endsWith("/members") && method === "GET") {
+        return jsonResponse(200, { viewer: { effectiveRole: "owner" } });
+      }
+      return undefined;
+    });
+    useAuthStore.setState({ shareableTeams: [] });
+    renderLive({
+      environmentResolver: undefined,
+      connect,
+      dismiss: vi.fn(),
+      transcriptHostId: WINDOW_HOST,
+      binding: placementBinding(
+        {
+          "environment.status": () =>
+            environmentStatusFixture({ principal: { kind: "personal" } }),
+        },
+        ["environment.status"],
+      ),
+    });
+
+    const button = await screen.findByRole("button", { name: "Connect" });
+    expect(servicesCalls).toEqual([PERSONAL_ID]);
+    fireEvent.click(button);
+    await waitFor(() => {
+      expect(connect).toHaveBeenCalledTimes(1);
+    });
+    expectConnectArguments(connect.mock.calls, PERSONAL_ID);
+    expectNoUrlOrReason();
+  });
+
+  it("does not open an environment after the transcript host moves during Connect", async () => {
+    const gate = deferred<boolean>();
+    let entered = false;
+    let opened = false;
+    const connect: UnifiedConnectorConnect = async (input) => {
+      entered = true;
+      expect(input.environmentId).toBe(PERSONAL_ID);
+      expect(input.catalogueId).toBe(CATALOGUE_ID);
+      expect(input.current()).toBe(true);
+      const stillHere = await gate.promise;
+      if (!stillHere || !input.current()) return;
+      opened = true;
+    };
+    serveListed(CATALOGUE_ID, "disconnected");
+    serveDirectory(personalDirectory, (url, method) => {
+      if (url.pathname.endsWith("/hosts") && method === "GET") {
+        return jsonResponse(200, { hosts: [windowHost] });
+      }
+      if (url.pathname.endsWith("/members") && method === "GET") {
+        return jsonResponse(200, { viewer: { effectiveRole: "owner" } });
+      }
+      return undefined;
+    });
+    useAuthStore.setState({ shareableTeams: [] });
+    const live = renderLive({
+      environmentResolver: undefined,
+      connect,
+      dismiss: vi.fn(),
+      transcriptHostId: WINDOW_HOST,
+      binding: placementBinding(
+        {
+          "environment.status": () =>
+            environmentStatusFixture({ principal: { kind: "personal" } }),
+        },
+        ["environment.status"],
+      ),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(entered).toBe(true);
+    });
+    live.moveHost("host-moved");
+    await act(async () => {
+      gate.resolve(true);
+      await gate.promise;
+    });
+    expect(opened).toBe(false);
+    expectNoUrlOrReason();
+  });
+
+  it("does not open an environment after the card unmounts during Connect", async () => {
+    const gate = deferred<boolean>();
+    let entered = false;
+    let opened = false;
+    const connect: UnifiedConnectorConnect = async (input) => {
+      entered = true;
+      expect(input.environmentId).toBe(ENVIRONMENT_ID);
+      expect(input.catalogueId).toBe(CATALOGUE_ID);
+      expect(input.current()).toBe(true);
+      const stillHere = await gate.promise;
+      if (!stillHere || !input.current()) return;
+      opened = true;
+    };
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(entered).toBe(true);
+    });
+    live.unmount();
+    await act(async () => {
+      gate.resolve(true);
+      await gate.promise;
+    });
+    expect(opened).toBe(false);
+  });
+
+  it("does not open an environment after the transcript host returns during Connect", async () => {
+    const gate = deferred<boolean>();
+    let entered = false;
+    let opened = false;
+    const connect: UnifiedConnectorConnect = async (input) => {
+      entered = true;
+      expect(input.environmentId).toBe(ENVIRONMENT_ID);
+      expect(input.catalogueId).toBe(CATALOGUE_ID);
+      expect(input.current()).toBe(true);
+      const stillHere = await gate.promise;
+      if (!stillHere || !input.current()) return;
+      opened = true;
+    };
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+      transcriptHostId: WINDOW_HOST,
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(entered).toBe(true);
+    });
+    live.moveHost("host-moved");
+    live.moveHost(WINDOW_HOST);
+    await act(async () => {
+      gate.resolve(true);
+      await gate.promise;
+    });
+    expect(opened).toBe(false);
+    expectNoUrlOrReason();
+  });
+
+  it("does not open an environment after the auth binding is replaced during Connect", async () => {
+    const gate = deferred<boolean>();
+    let entered = false;
+    let opened = false;
+    const connect: UnifiedConnectorConnect = async (input) => {
+      entered = true;
+      expect(input.environmentId).toBe(ENVIRONMENT_ID);
+      expect(input.catalogueId).toBe(CATALOGUE_ID);
+      expect(input.current()).toBe(true);
+      const stillHere = await gate.promise;
+      if (!stillHere || !input.current()) return;
+      opened = true;
+    };
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+    if (runtime === null) throw new Error("auth runtime was not started");
+    const signedIn = runtime;
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => {
+      expect(entered).toBe(true);
+    });
+    live.rebind({ ...signedIn.binding });
+    await act(async () => {
+      gate.resolve(true);
+      await gate.promise;
+    });
+    expect(opened).toBe(false);
+    expectNoUrlOrReason();
+  });
+
+  it("keeps a held Connect current while its own press is busy", async () => {
+    const held = holdConnect(ENVIRONMENT_ID);
+    serveListed(CATALOGUE_ID, "disconnected");
+    renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: held.connect,
+      dismiss: vi.fn(),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await held.entered();
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(await held.release()).toBe(true);
+  });
+
+  it("retires a held Connect when another window dismisses the proposal", async () => {
+    const held = holdConnect(ENVIRONMENT_ID);
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: held.connect,
+      dismiss: vi.fn(),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await held.entered();
+    live.dismissPrimary();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(await held.release()).toBe(false);
+  });
+
+  it("retires a held Connect when the chat becomes read-only", async () => {
+    const held = holdConnect(ENVIRONMENT_ID);
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: held.connect,
+      dismiss: vi.fn(),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await held.entered();
+    live.makeReadOnly();
+    expect(await held.release()).toBe(false);
+  });
+
+  it("retires a held Connect when the card shows another proposal block", async () => {
+    const held = holdConnect(ENVIRONMENT_ID);
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: held.connect,
+      dismiss: vi.fn(),
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await held.entered();
+    live.replacePrimaryBlock("block-2");
+    expect(await held.release()).toBe(false);
+  });
+
+  it("connects the named team computer, not the session host", async () => {
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    serveListed(CATALOGUE_ID, "disconnected");
+    serveDirectory(teamDirectory, (url, method) => {
+      if (url.pathname.endsWith("/hosts") && method === "GET") {
+        const environmentId = url.pathname.split("/")[4];
+        return jsonResponse(200, {
+          hosts: environmentId === TEAM_B_ID ? [windowHost] : [],
+        });
+      }
+      if (url.pathname.endsWith("/members") && method === "GET") {
+        return jsonResponse(200, { viewer: { effectiveRole: "editor" } });
+      }
+      return undefined;
+    });
+    useAuthStore.setState({
+      shareableTeams: [
+        { teamId: "team-1", slug: "team-a", avatarUrl: null },
+        { teamId: "team-2", slug: "team-b", avatarUrl: null },
+      ],
+    });
+    const named = placementBinding(
+      {
+        "environment.status": () =>
+          environmentStatusFixture({
+            principal: { kind: "team", teamName: "Team B" },
+          }),
+      },
+      ["environment.status"],
+    );
+    renderLive({
+      environmentResolver: undefined,
+      connect,
+      dismiss: vi.fn(),
+      transcriptHostId: WINDOW_HOST,
+      binding: { ...named, hostId: HOST_ID },
+    });
+
+    const button = await screen.findByRole("button", { name: "Connect" });
+    expect(servicesCalls).toEqual([TEAM_B_ID]);
+    fireEvent.click(button);
+    await waitFor(() => {
+      expect(connect).toHaveBeenCalledTimes(1);
+    });
+    expectConnectArguments(connect.mock.calls, TEAM_B_ID);
+    expectNoUrlOrReason();
+  });
+
+  it("sends nothing for a computer that is not a member", async () => {
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    serveDirectory(teamDirectory, (url, method) => {
+      if (url.pathname.endsWith("/hosts") && method === "GET") {
+        return jsonResponse(200, { hosts: [] });
+      }
+      if (url.pathname.endsWith("/members") && method === "GET") {
+        return jsonResponse(200, { viewer: { effectiveRole: "editor" } });
+      }
+      return undefined;
+    });
+    useAuthStore.setState({
+      shareableTeams: [
+        { teamId: "team-1", slug: "team-a", avatarUrl: null },
+        { teamId: "team-2", slug: "team-b", avatarUrl: null },
+      ],
+    });
+    const live = renderLive({
+      environmentResolver: undefined,
+      connect,
+      dismiss: vi.fn(),
+      transcriptHostId: WINDOW_HOST,
+      binding: placementBinding(
+        {
+          "environment.status": () =>
+            environmentStatusFixture({
+              principal: { kind: "team", teamName: "Team B" },
+            }),
+        },
+        ["environment.status"],
+      ),
+    });
+
+    await waitFor(() => {
+      const lists = live.queryClient.getQueryCache().findAll({
+        predicate: (query) => query.queryKey.includes("environment.host.list"),
+      });
+      expect(lists.length).toBeGreaterThan(0);
+      expect(lists.every((query) => query.state.status === "success")).toBe(
+        true,
+      );
+    });
+    expect(servicesCalls).toEqual([]);
+    expect(connect).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expectNoUrlOrReason();
+  });
+
+  it("sends nothing when the chat names no computer", async () => {
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    renderLive({
+      environmentResolver: undefined,
+      connect,
+      dismiss: vi.fn(),
+    });
+
+    expect(await screen.findByText("Slack")).toBeTruthy();
+    expect(servicesCalls).toEqual([]);
+    expect(connect).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByText("Connected")).toBeNull();
+    expectNoUrlOrReason();
+  });
+
+  it("sends nothing while the computer's environment is still unresolved", async () => {
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    const live = renderLive({
+      environmentResolver: undefined,
+      connect,
+      dismiss: vi.fn(),
+      transcriptHostId: WINDOW_HOST,
+      binding: placementBinding(
+        {
+          "environment.status": () => new Promise(() => undefined),
+        },
+        ["environment.status"],
+      ),
+    });
+
+    expect(await screen.findByText("Slack")).toBeTruthy();
+    await waitFor(() => {
+      const pending = live.queryClient.getQueryCache().findAll({
+        predicate: (query) =>
+          query.state.fetchStatus === "fetching" &&
+          query.queryKey.includes("environment.status"),
+      });
+      expect(pending.length).toBeGreaterThan(0);
+    });
+    expect(servicesCalls).toEqual([]);
+    expect(connect).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expectNoUrlOrReason();
+  });
+});

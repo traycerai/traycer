@@ -13,6 +13,18 @@ import { createEnvironmentCloud } from "./environment-cloud-test-support";
 
 const ENVIRONMENT_ID = "team-a";
 const MCP_SERVER_ID = "550e8400-e29b-41d4-a716-446655440000";
+const INSTALL_KEY = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+const OWNERSHIP_GENERATION = "9b2f5c1e-3a4d-4e6f-8a7b-1c2d3e4f5a6b";
+const UPDATED_AT = "2026-12-12T08:30:00.000Z";
+const toolsSnapshot = {
+  serverId: MCP_SERVER_ID,
+  updatedAt: UPDATED_AT,
+} as const;
+const installSnapshot = {
+  installKey: INSTALL_KEY,
+  ownershipGeneration: OWNERSHIP_GENERATION,
+  credentialRevision: 3,
+} as const;
 const install = {
   id: "github:installation:opaque-7f4c",
   environmentId: ENVIRONMENT_ID,
@@ -24,7 +36,10 @@ const install = {
   statusReason: null,
 } as const;
 
-function cloudReturning(body: unknown): {
+function cloudAnswering(
+  status: number,
+  body: unknown,
+): {
   readonly cloud: EnvironmentCloud;
   readonly requests: EnvironmentTransportRequest[];
 } {
@@ -35,11 +50,18 @@ function cloudReturning(body: unknown): {
       ...cloud,
       transport: async (request) => {
         requests.push(request);
-        return { status: 200, text: JSON.stringify(body) };
+        return { status, text: JSON.stringify(body) };
       },
     },
     requests,
   };
+}
+
+function cloudReturning(body: unknown): {
+  readonly cloud: EnvironmentCloud;
+  readonly requests: EnvironmentTransportRequest[];
+} {
+  return cloudAnswering(200, body);
 }
 
 describe("listConfigurationConnectorInstalls", () => {
@@ -139,7 +161,8 @@ describe("listConfigurationConnectorProviders", () => {
 
 describe("listConfigurationConnectors", () => {
   it("requests combined connector status from the scoped environment route", async () => {
-    const response = {
+    const { cloud, requests } = cloudReturning({
+      futurePage: true,
       connectors: [
         {
           catalogueId: "github",
@@ -148,33 +171,17 @@ describe("listConfigurationConnectors", () => {
             serverId: MCP_SERVER_ID,
             futureToolsFact: true,
           },
-          events: { status: "connected", installs: [install] },
+          events: null,
+          actionSnapshot: { tools: toolsSnapshot, install: null },
           futureConnectorFact: true,
         },
         {
           catalogueId: "linear",
           tools: { status: "disconnected", serverId: null },
           events: null,
+          actionSnapshot: { tools: null, install: null },
         },
       ],
-    } as const;
-    const { cloud, requests } = cloudReturning({
-      ...response,
-      futurePage: true,
-      connectors: response.connectors.map((connector) => ({
-        ...connector,
-        events:
-          connector.events === null
-            ? null
-            : {
-                ...connector.events,
-                futureEventsFact: true,
-                installs: connector.events.installs.map((row) => ({
-                  ...row,
-                  futureInstallFact: true,
-                })),
-              },
-      })),
     });
 
     await expect(
@@ -184,12 +191,14 @@ describe("listConfigurationConnectors", () => {
         {
           catalogueId: "github",
           tools: { status: "connected", serverId: MCP_SERVER_ID },
-          events: { status: "connected", installs: [install] },
+          events: null,
+          actionSnapshot: { tools: toolsSnapshot, install: null },
         },
         {
           catalogueId: "linear",
           tools: { status: "disconnected", serverId: null },
           events: null,
+          actionSnapshot: { tools: null, install: null },
         },
       ],
     });
@@ -206,15 +215,60 @@ describe("listConfigurationConnectors", () => {
     const { cloud, requests } = cloudReturning({
       connectors: [
         {
-          catalogueId: "github",
+          catalogueId: "slack",
           tools: null,
           events: {
             status: "connected",
-            installs: [{ ...install, environmentId: "team-b" }],
+            installs: [
+              {
+                ...install,
+                id: INSTALL_KEY,
+                provider: "slack",
+                environmentId: "team-b",
+              },
+            ],
           },
+          actionSnapshot: { tools: null, install: installSnapshot },
         },
       ],
     });
+
+    const failure = await listConfigurationConnectors(
+      cloud,
+      ENVIRONMENT_ID,
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject({ kind: "invalid" });
+    expect(requests).toHaveLength(1);
+  });
+
+  it("masks a removed environment as not readable", async () => {
+    const { cloud, requests } = cloudAnswering(404, {
+      code: "environment_not_found",
+    });
+
+    const failure = await listConfigurationConnectors(
+      cloud,
+      ENVIRONMENT_ID,
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(failure).toBeInstanceOf(EnvironmentCloudError);
+    expect(failure).toMatchObject({
+      kind: "not_readable",
+      message: "Could not read connectors.",
+    });
+    expect(requests).toHaveLength(1);
+  });
+
+  it("keeps an unrelated 404 code invalid", async () => {
+    const { cloud, requests } = cloudAnswering(404, { code: "not_found" });
 
     const failure = await listConfigurationConnectors(
       cloud,
