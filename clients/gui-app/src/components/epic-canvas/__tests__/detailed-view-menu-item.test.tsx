@@ -205,7 +205,10 @@ describe("the task menu's Detailed view for an old bot chat", () => {
       <EpicSessionContext.Provider value={handle}>
         <DropdownMenu open>
           <DropdownMenuContent>
-            <DetailedViewMenuItem chat={{ chatId: OLD_BOT, hostId: HOST_ID }} />
+            <DetailedViewMenuItem
+              chat={{ chatId: OLD_BOT, hostId: HOST_ID }}
+              onSwitched={null}
+            />
           </DropdownMenuContent>
         </DropdownMenu>
       </EpicSessionContext.Provider>,
@@ -297,7 +300,10 @@ describe("the task menu's Detailed view for a new bot", () => {
       <EpicSessionContext.Provider value={handle}>
         <DropdownMenu open>
           <DropdownMenuContent>
-            <DetailedViewMenuItem chat={{ chatId: NEW_BOT, hostId: HOST_ID }} />
+            <DetailedViewMenuItem
+              chat={{ chatId: NEW_BOT, hostId: HOST_ID }}
+              onSwitched={null}
+            />
           </DropdownMenuContent>
         </DropdownMenu>
       </EpicSessionContext.Provider>,
