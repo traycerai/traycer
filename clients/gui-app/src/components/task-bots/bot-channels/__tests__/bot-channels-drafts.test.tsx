@@ -1,6 +1,7 @@
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import type { QueryClient } from "@tanstack/react-query";
+import type { BotConnectorSettingsRequest } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   BOT,
@@ -26,6 +27,7 @@ import {
   sectionLoaded,
   signIn,
   signOut,
+  type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 
 const REACTIONS = binding("b3", "channel:C1", [
@@ -699,5 +701,237 @@ describe("a channels read in error", () => {
     expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(true);
     expect(pendingFields()).toBe("Channels");
     expect(buttonNamed("Save").disabled).toBe(false);
+  });
+});
+
+/** What the server was asked to change since request number `since`. */
+function writeRequests(
+  server: Server,
+  since: number,
+): ReadonlyArray<BotConnectorSettingsRequest> {
+  return server.requests
+    .slice(since)
+    .filter(
+      (request) =>
+        !request.op.endsWith(".list") && request.op !== "audience.get",
+    );
+}
+
+describe("a Save and the sign-in it was made under", () => {
+  it("stops sending once another account is signed in, and answers the channels field failed", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [MENTION_ONLY, BUSY],
+      removeGate: gate.promise,
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    await screen.findByText("C9");
+    await user.click(nth(screen.getAllByRole("button", { name: "Remove" }), 0));
+    await user.click(nth(checkboxes("Mention"), 0));
+    expect(pendingFields()).toBe("Channels");
+    await user.click(buttonNamed("Save"));
+    await waitFor(() => {
+      expect(opsOf(server, "bindings.remove")).toHaveLength(1);
+    });
+    signIn("user-2");
+    gate.resolve();
+
+    await waitFor(() => {
+      expect(saveResult()).toBe("Channels:false");
+    });
+    expect(opsOf(server, "bindings.update")).toEqual([]);
+    expect(opsOf(server, "bindings.create")).toEqual([]);
+  });
+
+  it("does not send a draft from before the same person signed out and in again", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [MENTION_ONLY],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    await screen.findByText("general");
+    await user.click(nth(checkboxes("Every message"), 0));
+    expect(pendingFields()).toBe("Channels");
+    act(() => {
+      signOut();
+    });
+    signIn("user-1");
+
+    await screen.findByText("general");
+    expect(pendingFields()).toBe("");
+    expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(false);
+    const sentBefore = server.requests.length;
+    await user.click(buttonNamed("Save"));
+
+    expect(writeRequests(server, sentBefore)).toEqual([]);
+  });
+
+  it("starts clean under a replacement client for the same account and server", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [MENTION_ONLY],
+    });
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+
+    await screen.findByText("general");
+    await user.click(nth(checkboxes("Every message"), 0));
+    expect(pendingFields()).toBe("Channels");
+    view.rerender(EDITABLE, { ...server, client: server.newClient() });
+
+    await screen.findByText("general");
+    expect(pendingFields()).toBe("");
+    expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(false);
+  });
+});
+
+describe("what a lost write leaves held", () => {
+  it("does not send a toggle that was undone, so it cannot override another writer's newer value", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [MENTION_ONLY],
+      bindingUpdateFailure: { kind: "stale" },
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    await screen.findByText("general");
+    await user.click(nth(checkboxes("Mention"), 0));
+    await user.click(nth(checkboxes("Mention"), 0));
+    expect(pendingFields()).toBe("");
+    await user.click(nth(checkboxes("Every message"), 0));
+    expect(pendingFields()).toBe("Channels");
+    server.state.bindings = [
+      {
+        ...MENTION_ONLY,
+        triggers: [{ kind: "thread_reply", parameters: {} }],
+        updatedAt: LATER,
+      },
+    ];
+    await user.click(buttonNamed("Save"));
+
+    await waitFor(() => {
+      expect(saveResult()).toBe("Channels:false");
+    });
+    await waitFor(() => {
+      expect(isChecked(nth(checkboxes("Mention"), 0))).toBe(false);
+    });
+    expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(true);
+    const sentBefore = server.requests.length;
+    server.state.bindingUpdateFailure = null;
+    await user.click(buttonNamed("Save"));
+
+    await waitFor(() => {
+      expect(saveResult()).toBe("Channels:true");
+    });
+    expect(writeRequests(server, sentBefore)).toEqual([
+      {
+        op: "bindings.update",
+        binding: {
+          ...MENTION_ONLY,
+          updatedAt: LATER,
+          triggers: [
+            { kind: "thread_reply", parameters: {} },
+            { kind: "every_message", parameters: {} },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it("does not create a channel again that already landed, even after another writer removed it", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [MENTION_ONLY],
+      bindingUpdateFailure: { kind: "stale" },
+    });
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+
+    await screen.findByText("general");
+    await addChannelNamed(user, /random/);
+    await user.click(nth(checkboxes("Every message"), 0));
+    expect(pendingFields()).toBe("Channels");
+    await user.click(buttonNamed("Save"));
+
+    await waitFor(() => {
+      expect(saveResult()).toBe("Channels:false");
+    });
+    expect(opsOf(server, "bindings.create")).toHaveLength(1);
+    await waitFor(() => {
+      expect(checkboxes("Mention")).toHaveLength(2);
+    });
+    expect(screen.getByText("random")).not.toBeNull();
+    expect(pendingFields()).toBe("Channels");
+    server.state.bindings = server.state.bindings.filter(
+      (row) => row.scopeKey !== "channel:C2",
+    );
+    await refetch(view.queryClient, "bindings");
+
+    await waitFor(() => {
+      expect(checkboxes("Mention")).toHaveLength(1);
+    });
+    const sentBefore = server.requests.length;
+    server.state.bindingUpdateFailure = null;
+    await user.click(buttonNamed("Save"));
+
+    await waitFor(() => {
+      expect(saveResult()).toBe("Channels:true");
+    });
+    expect(opsOf(server, "bindings.create")).toHaveLength(1);
+    expect(writeRequests(server, sentBefore)).toEqual([
+      {
+        op: "bindings.update",
+        binding: {
+          ...MENTION_ONLY,
+          triggers: [
+            { kind: "thread_reply", parameters: {} },
+            { kind: "mention", parameters: {} },
+            { kind: "every_message", parameters: {} },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it("does not send an audience pick again that already landed while Channels failed", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [MENTION_ONLY],
+      bindingUpdateFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+
+    await screen.findByText("general");
+    await user.click(nth(checkboxes("Every message"), 0));
+    await chooseAudience(user, "Everyone in the environment");
+    expect(pendingFields()).toBe("Channels,Who can message");
+    await user.click(buttonNamed("Save"));
+
+    await waitFor(() => {
+      expect(saveResult()).toBe("Channels:false,Who can message:true");
+    });
+    expect(pendingFields()).toBe("Channels");
+    server.state.audience = { audience: "bot_access", updatedAt: LATER };
+    await refetch(view.queryClient, "audience");
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("combobox", { name: "Who can message" }).textContent,
+      ).toContain("People with access to this bot");
+    });
+    server.state.bindingUpdateFailure = null;
+    await user.click(buttonNamed("Save"));
+
+    await waitFor(() => {
+      expect(saveResult()).toBe("Channels:true");
+    });
+    expect(opsOf(server, "audience.update")).toHaveLength(1);
   });
 });

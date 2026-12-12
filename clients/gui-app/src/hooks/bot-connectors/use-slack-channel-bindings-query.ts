@@ -26,7 +26,7 @@ function botBindingsQueryOptions(
     queryKey: botConnectorQueryKeys.bindings(client, userId, bot),
     meta: signInReadMeta(userId, null),
     queryFn: async () =>
-      (await sendBotConnectorCall(client, { op: "bindings.list", bot }))
+      (await sendBotConnectorCall(client, { op: "bindings.list", bot }, null))
         .bindings,
     enabled: enabled && viewer.ready,
     retry: retryBotConnectorRead,

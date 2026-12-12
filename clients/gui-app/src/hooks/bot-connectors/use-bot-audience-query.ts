@@ -24,7 +24,7 @@ function botAudienceQueryOptions(
     queryKey: botConnectorQueryKeys.audience(client, userId, bot),
     meta: signInReadMeta(userId, null),
     queryFn: async () =>
-      (await sendBotConnectorCall(client, { op: "audience.get", bot }))
+      (await sendBotConnectorCall(client, { op: "audience.get", bot }, null))
         .audience,
     enabled: enabled && viewer.ready,
     retry: retryBotConnectorRead,

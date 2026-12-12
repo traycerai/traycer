@@ -6,6 +6,7 @@ import type {
 import {
   useBotConnectorSettingsClient,
   type BotConnectorSettingsClient,
+  type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -34,6 +35,7 @@ export function retryBotConnectorRead(
 
 /** Answers every call as signed out; what a read holds while no client exists. */
 const SIGNED_OUT_CLIENT: BotConnectorSettingsClient = {
+  signIn: () => null,
   send: () => Promise.resolve({ kind: "unauthorized" }),
 };
 
@@ -41,6 +43,8 @@ const SIGNED_OUT_CLIENT: BotConnectorSettingsClient = {
 export interface BotConnectorViewer {
   readonly client: BotConnectorSettingsClient;
   readonly userId: string | null;
+  /** The client's sign-in as of this render; null while signed out. */
+  readonly signIn: BotConnectorSignIn | null;
   /** Whether a read may be sent now. */
   readonly ready: boolean;
 }
@@ -49,9 +53,11 @@ export function useBotConnectorViewer(): BotConnectorViewer {
   const client = useBotConnectorSettingsClient();
   const signedIn = useAuthStore((state) => state.status === "signed-in");
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const live = client ?? SIGNED_OUT_CLIENT;
   return {
-    client: client ?? SIGNED_OUT_CLIENT,
+    client: live,
     userId,
+    signIn: live.signIn(),
     ready: client !== null && signedIn && userId !== null,
   };
 }
@@ -64,15 +70,17 @@ type AnswerFor<Request extends BotConnectorSettingsRequest> = Extract<
 
 /**
  * Sends one call and answers its `ok` body; any other answer throws a
- * {@link BotConnectorSettingsError}.
+ * {@link BotConnectorSettingsError}. A write names the sign-in it was made
+ * under (`origin`) and is not sent under any other; a read names none.
  */
 export async function sendBotConnectorCall<
   Request extends BotConnectorSettingsRequest,
 >(
   client: BotConnectorSettingsClient,
   request: Request,
+  origin: BotConnectorSignIn | null,
 ): Promise<AnswerFor<Request>> {
-  const result = await client.send(request);
+  const result = await client.send(request, origin);
   if (result.kind !== "ok") throw new BotConnectorSettingsError(result);
   const answer = result.answer;
   if (!isAnswerFor(answer, request)) {

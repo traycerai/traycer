@@ -25,7 +25,7 @@ function botChannelsQueryOptions(
     queryKey: botConnectorQueryKeys.channels(client, userId, bot),
     meta: signInReadMeta(userId, null),
     queryFn: async () =>
-      (await sendBotConnectorCall(client, { op: "channels.list", bot }))
+      (await sendBotConnectorCall(client, { op: "channels.list", bot }, null))
         .channels,
     enabled: viewer.ready,
     retry: retryBotConnectorRead,

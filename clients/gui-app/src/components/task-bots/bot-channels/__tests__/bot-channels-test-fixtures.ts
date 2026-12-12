@@ -15,7 +15,11 @@ import type {
   SlackConnectedChannel,
 } from "@traycer/protocol/environment/connector-bot-settings";
 import { HarnessTree } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-harness";
-import type { BotConnectorSettingsClient } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import {
+  sameSignIn,
+  type BotConnectorSettingsClient,
+  type BotConnectorSignIn,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -97,13 +101,29 @@ interface ServerState {
 }
 
 /**
+ * The sign-in the fake clients answer for: the session moves on every change
+ * of who is signed in, so the same person signing out and in is a new one.
+ */
+let signInSession = 0;
+let liveIdentity: string | null = null;
+
+function moveIdentity(next: string | null): void {
+  if (liveIdentity === next) return;
+  liveIdentity = next;
+  signInSession += 1;
+}
+
+/**
  * A class instance, as the session's client is: the app keys a query by an
  * instance's identity, where a plain object would be hashed by its fields.
+ * It refuses a write whose sign-in is no longer the live one, as the app's
+ * client does.
  */
 class FakeClient implements BotConnectorSettingsClient {
   readonly #respond: (
     request: BotConnectorSettingsRequest,
   ) => Promise<BotConnectorSettingsResult>;
+  credential = 0;
 
   constructor(
     respond: (
@@ -113,9 +133,20 @@ class FakeClient implements BotConnectorSettingsClient {
     this.#respond = respond;
   }
 
+  signIn(): BotConnectorSignIn | null {
+    const { status, contextMetadata } = useAuthStore.getState();
+    const identity = contextMetadata?.userId ?? null;
+    if (status !== "signed-in" || identity === null) return null;
+    return { identity, session: signInSession, credential: this.credential };
+  }
+
   send(
     request: BotConnectorSettingsRequest,
+    origin: BotConnectorSignIn | null,
   ): Promise<BotConnectorSettingsResult> {
+    if (origin !== null && !sameSignIn(this.signIn(), origin)) {
+      return Promise.resolve({ kind: "unauthorized" });
+    }
     return this.#respond(request);
   }
 }
@@ -124,6 +155,8 @@ export interface Server {
   readonly state: ServerState;
   readonly requests: BotConnectorSettingsRequest[];
   readonly client: BotConnectorSettingsClient;
+  /** Another client instance for this same server, as a replaced session has. */
+  readonly newClient: () => BotConnectorSettingsClient;
 }
 
 /** Slack holds (or retires) the handle the write names, unless told to fail. */
@@ -252,7 +285,12 @@ export function createServer(init: Partial<ServerState>): Server {
     }
     return answer(request);
   };
-  return { state, requests, client: new FakeClient(respond) };
+  return {
+    state,
+    requests,
+    client: new FakeClient(respond),
+    newClient: () => new FakeClient(respond),
+  };
 }
 
 export function opsOf(server: Server, op: BotConnectorSettingsRequest["op"]) {
@@ -348,6 +386,7 @@ export function isChecked(element: HTMLElement): boolean {
 }
 
 export function signIn(userId: string): void {
+  moveIdentity(userId);
   act(() => {
     useAuthStore.setState({
       status: "signed-in",
@@ -359,5 +398,6 @@ export function signIn(userId: string): void {
 }
 
 export function signOut(): void {
+  moveIdentity(null);
   useAuthStore.setState(useAuthStore.getInitialState(), true);
 }

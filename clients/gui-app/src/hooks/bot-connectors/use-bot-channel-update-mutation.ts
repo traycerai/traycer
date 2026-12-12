@@ -13,7 +13,10 @@ import {
   sendBotConnectorCall,
   useBotConnectorViewer,
 } from "@/hooks/bot-connectors/bot-connector-settings-read";
-import type { BotConnectorSettingsClient } from "@/hooks/bot-connectors/bot-connector-settings-client";
+import {
+  writeSignIn,
+  type BotConnectorSettingsClient,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   botConnectorMutationKeys,
   botConnectorQueryKeys,
@@ -49,19 +52,29 @@ export function useBotChannelUpdateMutation(
   return useMutation({
     mutationKey: botConnectorMutationKeys.updateChannel(),
     onMutate: () => ({ client: viewer.client, viewerUserId: viewer.userId }),
-    mutationFn: async (update) =>
-      (
-        await sendBotConnectorCall(viewer.client, {
-          op: "channels.update",
-          write: {
-            ...bot,
-            provider: "slack",
-            installKey: update.installKey,
-            enabled: update.enabled,
-            handle: update.handle,
+    // Sent only under the sign-in the section was drawn for.
+    mutationFn: async (update) => {
+      const origin = writeSignIn(viewer.client, viewer.signIn);
+      if (origin === null) {
+        throw new BotConnectorSettingsError({ kind: "unauthorized" });
+      }
+      return (
+        await sendBotConnectorCall(
+          viewer.client,
+          {
+            op: "channels.update",
+            write: {
+              ...bot,
+              provider: "slack",
+              installKey: update.installKey,
+              enabled: update.enabled,
+              handle: update.handle,
+            },
           },
-        })
-      ).channel,
+          origin,
+        )
+      ).channel;
+    },
     onSuccess: (channel, _update, context) => {
       queryClient.setQueryData<ReadonlyArray<SlackBotChannel>>(
         botConnectorQueryKeys.channels(
