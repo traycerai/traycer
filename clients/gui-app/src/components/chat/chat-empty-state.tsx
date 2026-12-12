@@ -1,11 +1,11 @@
-import { NewBotIntro } from "@/components/task-bots/intro-conversation";
+import { NewBotGreetingView } from "@/components/task-bots/intro-conversation";
 import { useNewBotGreeting } from "@/components/task-bots/new-bot-conversation";
 import { EPIC_NODE_ICONS } from "@/lib/artifacts/node-display";
 
 export function ChatEmptyState() {
   const ChatIcon = EPIC_NODE_ICONS.chat;
   const newBot = useNewBotGreeting();
-  if (newBot !== null) return <NewBotIntro greeting={newBot} />;
+  if (newBot !== null) return <NewBotGreetingView greeting={newBot} />;
 
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">

@@ -1,7 +1,7 @@
 import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import type {
-  CreateChatRequestV16,
+  CreateChatRequestV17,
   CreateChatThread,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
@@ -41,10 +41,17 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   forgetChatGreeting,
+  markChatGreetingFixed,
   markChatGreetingOpened,
   readChatGreeting,
   recordChatGreeting,
 } from "@/stores/task-bots/chat-greeting-store";
+import {
+  createsLiveGreetings,
+  LIVE_GREETING,
+  liveGreetingAsk,
+  type LiveGreetingAsk,
+} from "./live-greeting";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type {
@@ -285,6 +292,7 @@ export function createBotThread(
       anchorAt:
         anchor === null || anchor.at === null ? null : Math.round(anchor.at),
     },
+    liveGreeting: null,
     // The host gives a thread its bot's folders.
     workspaceMode: null,
     failure: "Couldn't create the thread.",
@@ -475,6 +483,13 @@ export function createTaskBot(taskId: string): boolean {
   if (reused) return true;
   const hostId = handle.hostId;
   const chatId = uuidv4();
+  // The bot greets with a turn of its own where its computer can start one;
+  // anywhere else, and when no model is known yet, with the fixed greeting.
+  const liveGreeting =
+    LIVE_GREETING.bot &&
+    createsLiveGreetings(readNegotiatedMethodVersion(hostId, "epic.createChat"))
+      ? liveGreetingAsk(taskId, hostId)
+      : null;
   // Recorded before the create leaves, so the bot is known as this device's
   // new bot, and the tab that asked for it opens it, even when a reload loses
   // the create's answer.
@@ -482,6 +497,7 @@ export function createTaskBot(taskId: string): boolean {
     chatId,
     taskId,
     script: "bot",
+    mode: liveGreeting === null ? "fixed" : "live",
     at: Date.now(),
     opensInTabId: useEpicCanvasStore.getState().resolveTabIdForEpic(taskId),
   });
@@ -493,12 +509,14 @@ export function createTaskBot(taskId: string): boolean {
     title: "",
     parentId: null,
     thread: undefined,
+    liveGreeting,
     workspaceMode: (client) => taskWorkspaceMode(client, taskId),
     failure: "Couldn't add the bot.",
     failed: () => {
       forgetChatGreeting(chatId);
     },
-    created: (ownerUserId) => {
+    created: (ownerUserId, greetingStarted) => {
+      if (!greetingStarted) markChatGreetingFixed(chatId);
       freshBots.add(chatId);
       markChatGreetingOpened(chatId);
       openInBotsPaneOnLeft(
@@ -576,6 +594,8 @@ function sendTaskChatCreate(input: {
   readonly parentId: string | null;
   /** The bot thread to open, or `undefined` for any other chat. */
   readonly thread: CreateChatThread | undefined;
+  /** The live greeting a new bot asks for, or `null` for none. */
+  readonly liveGreeting: LiveGreetingAsk | null;
   /** Reads how the chat takes the task's folders, or `null` to let the host decide. */
   readonly workspaceMode:
     | ((
@@ -584,7 +604,11 @@ function sendTaskChatCreate(input: {
     | null;
   readonly failure: string;
   readonly failed: () => void;
-  readonly created: (ownerUserId: string | null) => void;
+  /** `greetingStarted`: the host started the live greeting that was asked for. */
+  readonly created: (
+    ownerUserId: string | null,
+    greetingStarted: boolean,
+  ) => void;
 }): void {
   const { handle, key, chatId, hostId, title, parentId, thread } = input;
   const client = resolveNamedHostClient(getHostBindingSnapshot(), hostId);
@@ -593,13 +617,19 @@ function sendTaskChatCreate(input: {
     return;
   }
   const taskId = handle.epicId;
-  const request: CreateChatRequestV16 = {
+  const request: CreateChatRequestV17 = {
     epicId: taskId,
     parentId,
     hostId,
     title,
     chatId,
     ...(thread === undefined ? {} : { thread }),
+    ...(input.liveGreeting === null
+      ? {}
+      : {
+          settings: input.liveGreeting.settings,
+          greeting: input.liveGreeting.greeting,
+        }),
   };
   const ownerUserId = useAuthStore.getState().profile?.userId ?? null;
   creating.add(key);
@@ -640,7 +670,9 @@ function sendTaskChatCreate(input: {
         ownerUserId,
         thread,
       });
-      input.created(ownerUserId);
+      // A host whose code predates the greeting answers without the key:
+      // no turn runs, and the bot greets with the fixed greeting.
+      input.created(ownerUserId, response.greetingStarted === true);
       releaseOnceProjected(handle, chatId, release);
       invalidateEpicChatRecords(queryClient, hostId);
     })

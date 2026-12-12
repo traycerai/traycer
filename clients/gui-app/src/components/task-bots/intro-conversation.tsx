@@ -1,4 +1,4 @@
-import { use, useMemo, useRef, type ReactNode } from "react";
+import { use, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { ChatTimelineHeaderContext } from "@/components/chat/chat-timeline-header-context";
 import {
   COURIER_BOT_OUTLINE,
@@ -18,8 +18,13 @@ import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useTimestampsShown } from "@/components/chat/use-timestamp-drawn";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useChatGreeting } from "@/stores/task-bots/chat-greeting-store";
+import { useEpicStore } from "@/hooks/use-epic-store";
+import {
+  markChatGreetingFixed,
+  useChatGreeting,
+} from "@/stores/task-bots/chat-greeting-store";
 import { BotMascot } from "./bot-mascot";
+import { chatRow } from "./chat-rows";
 import { FactoryBadge } from "./factory-badge";
 import {
   chooseIntroChoice,
@@ -76,15 +81,50 @@ export function IntroDraftHero(props: {
   );
 }
 
+/** A new top-level bot's empty chat: its fixed greeting, or its mascot while it greets. */
+export function NewBotGreetingView(props: {
+  readonly greeting: NewBotGreeting;
+}): ReactNode {
+  return props.greeting.kind === "waiting" ? (
+    <NewBotWaiting chatId={props.greeting.composerKey} />
+  ) : (
+    <NewBotIntro greeting={props.greeting} />
+  );
+}
+
+/**
+ * A new bot greeting the person with a turn of its own, before its first
+ * message: only its mascot. The line above the message box says it is working.
+ */
+function NewBotWaiting(props: { readonly chatId: string }): ReactNode {
+  // Drawn only for a bot of an open task (`useNewBotGreeting`), so its store
+  // is there.
+  const appearance = useEpicStore(
+    (state) => chatRow(state.chats.byId, props.chatId)?.appearance ?? null,
+  );
+  return (
+    <div
+      data-testid="new-bot-waiting"
+      className="my-auto flex h-full w-full flex-col items-center justify-center px-4 pb-15"
+    >
+      <BotMascot chatId={props.chatId} appearance={appearance} size="lg" />
+    </div>
+  );
+}
+
 /**
  * A new top-level bot's greeting, in its empty chat: at the top of the tile,
  * in the column its message box takes.
  */
-export function NewBotIntro(props: {
-  readonly greeting: NewBotGreeting;
-}): ReactNode {
+function NewBotIntro(props: { readonly greeting: NewBotGreeting }): ReactNode {
   const readingWidth = useReadingWidthStyle();
-  const { composerKey } = props.greeting;
+  const { composerKey, liveGreetingFailed } = props.greeting;
+  // In place of a live greeting that reached the person with nothing: from
+  // now on this chat greets with the fixed greeting, above its first message
+  // too.
+  useEffect(() => {
+    if (liveGreetingFailed) markChatGreetingFixed(composerKey);
+  }, [composerKey, liveGreetingFailed]);
   const nameBot = useNameNewBot(composerKey);
   const naming = useRef(false);
   // The choice goes in the box at once and is sent once the bot is named
@@ -131,7 +171,10 @@ export function ChatGreetingHeader(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const outer = use(ChatTimelineHeaderContext);
-  const greeting = useChatGreeting(props.chatId);
+  const recorded = useChatGreeting(props.chatId);
+  // A live greeting is the bot's own first message; only the fixed one is
+  // drawn above the conversation.
+  const greeting = recorded?.mode === "fixed" ? recorded : null;
   const script = greeting === null ? null : greeting.script;
   const at = greeting === null ? null : greeting.at;
   const header = useMemo(

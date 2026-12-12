@@ -1,4 +1,7 @@
-import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import {
+  COURIER_PERSON_RECIPIENT,
+  isBotGreetingMessageId,
+} from "@traycer/protocol/host/courier/constants";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
@@ -49,6 +52,10 @@ export interface CourierTranscriptInput {
  *   and a file change stamped with one (an edit's permission), open or
  *   settled, drawn by the request card.
  *
+ * A new bot's greeting turn that sent the person nothing keeps none of its
+ * rows, its error included: the fixed greeting is drawn in its place, and the
+ * error stays in the Detailed view.
+ *
  * Dropped: everything else, including every plain text the agent wrote,
  * reasoning, subagent cards, every other tool call, a question or an approval
  * still open (the lower surface draws those), an approval still with the
@@ -70,17 +77,31 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
 ) => {
   const judging = input.judgingApprovalIds;
   const projected: ChatMessage[] = [];
+  let inGreetingTurn = false;
   for (const row of input.messages) {
+    if (row.role === "user") inGreetingTurn = isBotGreetingMessageId(row.id);
     const decisionKey = rowDecisionKey(row, judging);
     let entry = projectedRows.get(row);
     if (entry === undefined || entry.decisionKey !== decisionKey) {
       entry = { row: projectRow(row, { judging }), decisionKey };
       projectedRows.set(row, entry);
     }
-    if (entry.row !== null) projected.push(entry.row);
+    if (entry.row === null) continue;
+    if (inGreetingTurn && !reachesPerson(entry.row)) continue;
+    projected.push(entry.row);
   }
   return projected;
 };
+
+/**
+ * Whether a kept row of a greeting turn carries something for the person:
+ * anything but the error or notice the turn ended on.
+ */
+function reachesPerson(row: ChatMessage): boolean {
+  return row.segments.some(
+    (segment) => segment.kind !== "error" && segment.kind !== "provider_notice",
+  );
+}
 
 /** What a row's projection reads beyond the row itself. */
 interface RowDecision {
