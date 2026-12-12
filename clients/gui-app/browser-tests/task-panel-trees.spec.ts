@@ -1,0 +1,382 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+declare global {
+  interface Window {
+    __taskPanelProbe?: {
+      readonly showView: (view: string) => void;
+      readonly closeCount: () => number;
+      readonly reopenDrawer: () => void;
+      readonly openedTiles: () => ReadonlyArray<string>;
+    };
+  }
+}
+
+// The phone drawer's Agents and Artifacts tabs draw the desktop column's own
+// trees. Nesting, folding, what a tap or a long press does, and the sizes of
+// rows and controls under a finger are layout and real input, so a real
+// browser with touch on (`pointer: coarse`); a 390 window with a mouse keeps
+// the desktop's compact rows. The fixture's task holds three levels of
+// artifacts (a spec, its ticket, the ticket's sub-item) and two bots that each
+// hold a worker.
+
+const SHOTS_DIR = process.env.PHONE_DRAWER_TREES_SHOTS_DIR;
+const INDENT = 16;
+
+const PLAN = "task-panel-tabs-plan";
+const TICKET = "task-panel-tabs-ticket";
+const SUB = "task-panel-tabs-sub";
+const LONG = "task-panel-tabs-long";
+const BOT = "task-panel-tabs-bot";
+const WORKER = "task-panel-tabs-worker";
+const BOT_DOCS = "task-panel-tabs-bot-docs";
+const WORKER_DOCS = "task-panel-tabs-worker-docs";
+
+async function openTree(
+  page: Page,
+  view: "artifacts" | "agents",
+): Promise<void> {
+  await page.goto(`${fixture("task-panel-tabs")}?drawer=1&view=${view}&tree=1`);
+  await page.waitForFunction(() => window.__taskPanelProbe !== undefined);
+  await expect(
+    page.getByTestId(
+      view === "artifacts"
+        ? "epic-left-panel-section-artifacts"
+        : "epic-left-panel-section-chats",
+    ),
+  ).toBeVisible();
+  await nextFrames(page, 4);
+}
+
+function row(page: Page, id: string): Locator {
+  return page.getByTestId(`epic-sidebar-item-${id}`);
+}
+
+function menuOf(page: Page, id: string): Locator {
+  return page.getByTestId(`epic-sidebar-more-${id}`);
+}
+
+function chevronOf(page: Page, id: string): Locator {
+  return row(page, id).getByTestId("tree-finger-chevron");
+}
+
+async function boxOf(target: Locator) {
+  const found = await target.boundingBox();
+  if (found === null) throw new Error("the element has no box");
+  return found;
+}
+
+function opacityOf(target: Locator): Promise<number> {
+  return target.evaluate((node) => Number(getComputedStyle(node).opacity));
+}
+
+/** Where a row's title text starts: it moves one indent step per level. */
+async function titleLeft(page: Page, id: string): Promise<number> {
+  const title = row(page, id).locator("span.truncate").first();
+  return (await boxOf(title)).x;
+}
+
+/**
+ * The right edge of the furthest box that holds the row's text: a truncated
+ * title's own box ends where it is cut, though its text runs on.
+ */
+function labelRight(target: Locator): Promise<number> {
+  return target.evaluate((node) => {
+    let right = 0;
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (
+      let text = walker.nextNode();
+      text !== null;
+      text = walker.nextNode()
+    ) {
+      if ((text.textContent ?? "").trim() === "") continue;
+      const holder = text.parentElement;
+      if (holder === null) continue;
+      right = Math.max(right, holder.getBoundingClientRect().right);
+    }
+    return right;
+  });
+}
+
+function closeCount(page: Page): Promise<number> {
+  return page.evaluate(() => window.__taskPanelProbe?.closeCount() ?? -1);
+}
+
+function openedTiles(page: Page): Promise<ReadonlyArray<string>> {
+  return page.evaluate(() => window.__taskPanelProbe?.openedTiles() ?? []);
+}
+
+/** A touch press held past the menu's long-press delay, then released. */
+async function longPress(target: Locator): Promise<void> {
+  const box = await boxOf(target);
+  const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const init = {
+    pointerType: "touch",
+    pointerId: 7,
+    isPrimary: true,
+    clientX: point.x,
+    clientY: point.y,
+  };
+  await target.dispatchEvent("pointerdown", init);
+  await target.page().waitForTimeout(900);
+  await target.dispatchEvent("pointerup", init);
+}
+
+for (const width of [360, 390] as const) {
+  test.describe(`touch phone ${String(width)} wide`, () => {
+    test.use({
+      viewport: { width, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+      deviceScaleFactor: 1,
+    });
+
+    test("Artifacts nests three levels, one indent step each", async ({
+      page,
+    }) => {
+      await openTree(page, "artifacts");
+      await expect(row(page, SUB)).toBeVisible();
+      if (SHOTS_DIR !== undefined && width === 390) {
+        await page.screenshot({
+          path: `${SHOTS_DIR}/after-artifacts-3-levels.png`,
+        });
+      }
+
+      const plan = await titleLeft(page, PLAN);
+      const ticket = await titleLeft(page, TICKET);
+      const sub = await titleLeft(page, SUB);
+      expect(Math.abs(ticket - plan - INDENT)).toBeLessThanOrEqual(1);
+      expect(Math.abs(sub - ticket - INDENT)).toBeLessThanOrEqual(1);
+    });
+
+    test("Agents nests a worker one indent step under its bot", async ({
+      page,
+    }) => {
+      await openTree(page, "agents");
+      await expect(row(page, WORKER)).toBeVisible();
+      await expect(row(page, WORKER_DOCS)).toBeVisible();
+      if (SHOTS_DIR !== undefined && width === 390) {
+        await page.screenshot({
+          path: `${SHOTS_DIR}/after-agents-2-bots.png`,
+        });
+      }
+
+      for (const [bot, worker] of [
+        [BOT, WORKER],
+        [BOT_DOCS, WORKER_DOCS],
+      ] as const) {
+        const parent = await titleLeft(page, bot);
+        const child = await titleLeft(page, worker);
+        expect(Math.abs(child - parent - INDENT)).toBeLessThanOrEqual(1);
+      }
+    });
+
+    test("an artifact's chevron folds and unfolds its children, leaving the drawer and the tiles alone", async ({
+      page,
+    }) => {
+      await openTree(page, "artifacts");
+      await expect(row(page, TICKET)).toBeVisible();
+
+      await chevronOf(page, PLAN).tap();
+      await expect(row(page, TICKET)).toHaveCount(0);
+      await expect(row(page, SUB)).toHaveCount(0);
+      await chevronOf(page, PLAN).tap();
+      await expect(row(page, TICKET)).toBeVisible();
+
+      expect(await closeCount(page)).toBe(0);
+      expect(await openedTiles(page)).toEqual([]);
+      await expect(page.getByTestId("task-panel-column")).toBeVisible();
+    });
+
+    test("an agent's chevron folds and unfolds its workers, leaving the drawer and the tiles alone", async ({
+      page,
+    }) => {
+      await openTree(page, "agents");
+      await expect(row(page, WORKER)).toBeVisible();
+
+      await chevronOf(page, BOT).tap();
+      await expect(row(page, WORKER)).toHaveCount(0);
+      await chevronOf(page, BOT).tap();
+      await expect(row(page, WORKER)).toBeVisible();
+
+      expect(await closeCount(page)).toBe(0);
+      expect(await openedTiles(page)).toEqual([]);
+      await expect(page.getByTestId("task-panel-column")).toBeVisible();
+    });
+
+    test("a tap on an artifact opens it and closes the drawer, and again once it is in front", async ({
+      page,
+    }) => {
+      await openTree(page, "artifacts");
+
+      await row(page, TICKET).tap();
+
+      await expect(page.getByTestId("task-panel-drawer-closed")).toBeVisible();
+      await expect(page.getByTestId("task-panel-column")).toHaveCount(0);
+      expect(await closeCount(page)).toBe(1);
+      const opened = await openedTiles(page);
+      expect(opened).toHaveLength(1);
+      expect(opened[0]).toContain(TICKET);
+
+      await page.evaluate(() => {
+        window.__taskPanelProbe?.reopenDrawer();
+      });
+      await row(page, TICKET).tap();
+
+      await expect(page.getByTestId("task-panel-drawer-closed")).toBeVisible();
+      expect(await closeCount(page)).toBe(2);
+      expect(await openedTiles(page)).toEqual(opened);
+    });
+
+    test("a tap on an agent opens it and closes the drawer", async ({
+      page,
+    }) => {
+      await openTree(page, "agents");
+
+      await row(page, WORKER).tap();
+
+      await expect(page.getByTestId("task-panel-drawer-closed")).toBeVisible();
+      expect(await closeCount(page)).toBe(1);
+      const opened = await openedTiles(page);
+      expect(opened).toHaveLength(1);
+      expect(opened[0]).toContain(WORKER);
+    });
+
+    test("a long press on an artifact opens its menu, leaving the drawer and the tiles alone", async ({
+      page,
+    }) => {
+      await openTree(page, "artifacts");
+
+      await longPress(row(page, TICKET));
+
+      await expect(
+        page.getByRole("menuitem", { name: "Rename" }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("menuitem", { name: "Delete" }),
+      ).toBeVisible();
+      if (SHOTS_DIR !== undefined && width === 390) {
+        await page.screenshot({
+          path: `${SHOTS_DIR}/after-long-press-menu.png`,
+        });
+      }
+      expect(await closeCount(page)).toBe(0);
+      expect(await openedTiles(page)).toEqual([]);
+    });
+
+    test("a long press on an agent opens its menu, leaving the drawer and the tiles alone", async ({
+      page,
+    }) => {
+      await openTree(page, "agents");
+
+      await longPress(row(page, WORKER));
+
+      await expect(
+        page.getByRole("menuitem", { name: "Rename" }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("menuitem", { name: /^Archive/u }),
+      ).toBeVisible();
+      expect(await closeCount(page)).toBe(0);
+      expect(await openedTiles(page)).toEqual([]);
+    });
+
+    test("artifact rows and their controls are finger-sized, and a long title ends before the first control", async ({
+      page,
+    }) => {
+      await openTree(page, "artifacts");
+      await expect(row(page, LONG)).toBeVisible();
+
+      expect((await boxOf(row(page, PLAN))).height).toBeGreaterThanOrEqual(
+        43.5,
+      );
+      for (const control of [
+        menuOf(page, PLAN),
+        page.getByTestId(`epic-sidebar-add-${PLAN}`),
+      ]) {
+        expect(await opacityOf(control)).toBe(1);
+        const box = await boxOf(control);
+        expect(box.width).toBeGreaterThanOrEqual(43.5);
+        expect(box.height).toBeGreaterThanOrEqual(43.5);
+      }
+      expect(
+        await chevronOf(page, PLAN).evaluate((node) =>
+          parseFloat(getComputedStyle(node, "::before").height),
+        ),
+      ).toBeGreaterThanOrEqual(43.5);
+      const firstControl = await boxOf(
+        page.getByTestId(`epic-sidebar-add-${LONG}`),
+      );
+      expect(await labelRight(row(page, LONG))).toBeLessThanOrEqual(
+        firstControl.x + 0.5,
+      );
+    });
+
+    test("agent rows and their controls are finger-sized, and a worker's title ends before the first control", async ({
+      page,
+    }) => {
+      await openTree(page, "agents");
+      await expect(row(page, WORKER)).toBeVisible();
+
+      expect((await boxOf(row(page, WORKER))).height).toBeGreaterThanOrEqual(
+        43.5,
+      );
+      for (const control of [
+        menuOf(page, WORKER),
+        page.getByTestId(`epic-sidebar-archive-${WORKER}`),
+      ]) {
+        expect(await opacityOf(control)).toBe(1);
+        const box = await boxOf(control);
+        expect(box.width).toBeGreaterThanOrEqual(43.5);
+        expect(box.height).toBeGreaterThanOrEqual(43.5);
+      }
+      expect(
+        await chevronOf(page, BOT).evaluate((node) =>
+          parseFloat(getComputedStyle(node, "::before").height),
+        ),
+      ).toBeGreaterThanOrEqual(43.5);
+      const firstControl = await boxOf(
+        page.getByTestId(`epic-sidebar-archive-${WORKER}`),
+      );
+      expect(await labelRight(row(page, WORKER))).toBeLessThanOrEqual(
+        firstControl.x + 0.5,
+      );
+    });
+  });
+}
+
+test.describe("a 390 window with a mouse", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("artifact rows stay 28px and their menu waits for hover", async ({
+    page,
+  }) => {
+    await openTree(page, "artifacts");
+    await expect(row(page, PLAN)).toBeVisible();
+
+    expect(
+      Math.abs((await boxOf(row(page, PLAN))).height - 28),
+    ).toBeLessThanOrEqual(1);
+    expect(await opacityOf(menuOf(page, PLAN))).toBe(0);
+    await row(page, PLAN).hover();
+    await expect.poll(() => opacityOf(menuOf(page, PLAN))).toBe(1);
+    expect(
+      Math.abs((await boxOf(menuOf(page, PLAN))).width - 24),
+    ).toBeLessThanOrEqual(1);
+  });
+
+  test("agent rows stay 28px and their menu waits for hover", async ({
+    page,
+  }) => {
+    await openTree(page, "agents");
+    await expect(row(page, WORKER)).toBeVisible();
+
+    expect(
+      Math.abs((await boxOf(row(page, WORKER))).height - 28),
+    ).toBeLessThanOrEqual(1);
+    expect(await opacityOf(menuOf(page, WORKER))).toBe(0);
+    await row(page, WORKER).hover();
+    await expect.poll(() => opacityOf(menuOf(page, WORKER))).toBe(1);
+  });
+});

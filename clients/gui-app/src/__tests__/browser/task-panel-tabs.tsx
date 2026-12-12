@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -55,6 +55,12 @@ import "@/index.css";
 interface TaskPanelProbe {
   readonly ready: true;
   readonly showView: (view: TaskPanelView) => void;
+  /** How many times the drawer's close ran (a row's tap, the panel's own X). */
+  readonly closeCount: () => number;
+  /** Draws the drawer again after a close, as opening it from the header does. */
+  readonly reopenDrawer: () => void;
+  /** The tiles the task's canvas holds, as `type:id`. */
+  readonly openedTiles: () => ReadonlyArray<string>;
 }
 
 declare global {
@@ -223,14 +229,20 @@ const SESSION = openFixtureSessionAtHost(
 );
 handleHostIds.set(SESSION, HOST_ID);
 
-function artifact(id: string, title: string, age: number): ArtifactProjection {
+function artifact(
+  id: string,
+  title: string,
+  age: number,
+  kind: ArtifactProjection["kind"] = "spec",
+  parentId: string | null = null,
+): ArtifactProjection {
   return {
     id,
-    kind: "spec",
+    kind,
     title,
     layout: "file",
     folderName: id,
-    parentId: null,
+    parentId,
     artifactRoomId: `${id}-room`,
     createdAt: NOW - age,
     updatedAt: NOW - age,
@@ -249,6 +261,61 @@ const ARTIFACTS = [
     relativePath: "skills/greeter/SKILL.md",
   },
 ];
+
+// `?tree=1` nests the task: three levels of artifacts (a spec, its ticket, the
+// ticket's sub-item) and a title too long for a row, and two bots that each
+// hold a worker, for the drawer's Artifacts and Agents trees.
+const WITH_TREE =
+  new URLSearchParams(window.location.search).get("tree") === "1";
+const TREE_ARTIFACTS = [
+  artifact(
+    "task-panel-tabs-ticket",
+    "Ship checklist",
+    3_000_000,
+    "ticket",
+    "task-panel-tabs-plan",
+  ),
+  artifact(
+    "task-panel-tabs-sub",
+    "Verify the staging build",
+    2_900_000,
+    "ticket",
+    "task-panel-tabs-ticket",
+  ),
+  artifact(
+    "task-panel-tabs-long",
+    "A very long artifact title that has to be cut well before the row's controls begin",
+    9_000_000,
+  ),
+];
+const TREE_CHATS = {
+  "task-panel-tabs-bot-docs": chatProjection("task-panel-tabs-bot-docs", {
+    title: "Docs helper",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    chatKind: "bot",
+    createdAt: NOW - 110_000,
+    updatedAt: NOW - 55_000,
+  }),
+  "task-panel-tabs-worker": chatProjection("task-panel-tabs-worker", {
+    title: "Run the migration",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    parentId: "task-panel-tabs-bot",
+    chatKind: "agent",
+    createdAt: NOW - 100_000,
+    updatedAt: NOW - 50_000,
+  }),
+  "task-panel-tabs-worker-docs": chatProjection("task-panel-tabs-worker-docs", {
+    title: "Write the changelog",
+    hostId: HOST_ID,
+    userId: OWNER_ID,
+    parentId: "task-panel-tabs-bot-docs",
+    chatKind: "agent",
+    createdAt: NOW - 90_000,
+    updatedAt: NOW - 45_000,
+  }),
+};
 
 // `?thread=1` adds a thread of the bot and an agent the thread started, for the
 // Bots search; without it the Threads tab is empty, as its copy specs need.
@@ -275,14 +342,21 @@ const THREAD_CHATS = {
   }),
 };
 
+const SEEDED_ARTIFACTS = WITH_TREE
+  ? [...ARTIFACTS, ...TREE_ARTIFACTS]
+  : ARTIFACTS;
+
 SESSION.store.setState({
   artifacts: {
-    allIds: ARTIFACTS.map((entry) => entry.id),
-    byId: Object.fromEntries(ARTIFACTS.map((entry) => [entry.id, entry])),
+    allIds: SEEDED_ARTIFACTS.map((entry) => entry.id),
+    byId: Object.fromEntries(
+      SEEDED_ARTIFACTS.map((entry) => [entry.id, entry]),
+    ),
   },
   chats: {
     allIds: [
       "task-panel-tabs-bot",
+      ...(WITH_TREE ? Object.keys(TREE_CHATS) : []),
       ...(WITH_THREAD
         ? ["task-panel-tabs-thread", "task-panel-tabs-agent"]
         : []),
@@ -296,6 +370,7 @@ SESSION.store.setState({
         createdAt: NOW - 120_000,
         updatedAt: NOW - 60_000,
       }),
+      ...(WITH_TREE ? TREE_CHATS : {}),
       ...(WITH_THREAD ? THREAD_CHATS : {}),
     },
   },
@@ -318,13 +393,36 @@ if (OPENING_VIEW !== null) {
 const DRAWER =
   new URLSearchParams(window.location.search).get("drawer") === "1";
 
+function openedTiles(): ReadonlyArray<string> {
+  const tiles: string[] = [];
+  for (const canvas of Object.values(
+    useEpicCanvasStore.getState().canvasByTabId,
+  )) {
+    if (canvas === undefined) continue;
+    for (const ref of Object.values(canvas.tilesByInstanceId)) {
+      if (ref !== undefined) tiles.push(`${ref.type}:${ref.id}`);
+    }
+  }
+  return tiles;
+}
+
+let closeCount = 0;
+
 export function Panel(): ReactNode {
+  // The drawer's own close: the real drawer unmounts its panel, so the fixture
+  // does too and leaves a marker the specs can wait on.
+  const [drawerOpen, setDrawerOpen] = useState(true);
   useEffect(() => {
     window.__taskPanelProbe = {
       ready: true,
       showView: (view) => {
         useTaskPanelStore.getState().showView(VIEW_TAB_ID, view);
       },
+      closeCount: () => closeCount,
+      reopenDrawer: () => {
+        setDrawerOpen(true);
+      },
+      openedTiles,
     };
     return () => {
       window.__taskPanelProbe = undefined;
@@ -351,13 +449,19 @@ export function Panel(): ReactNode {
       </div>
     );
   }
+  if (!drawerOpen) return <div data-testid="task-panel-drawer-closed" />;
   return (
     <div
       data-testid="task-panel-column"
       data-mobile-shell-touch-scope=""
       className="flex h-full w-[87%] flex-col overflow-hidden bg-background pb-safe-bottom"
     >
-      <TaskPanelDrawerContext value={() => undefined}>
+      <TaskPanelDrawerContext
+        value={() => {
+          closeCount += 1;
+          setDrawerOpen(false);
+        }}
+      >
         {panel}
       </TaskPanelDrawerContext>
     </div>
