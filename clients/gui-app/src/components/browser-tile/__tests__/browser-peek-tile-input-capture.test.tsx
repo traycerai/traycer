@@ -405,6 +405,80 @@ describe("BrowserPeekTile input capture", () => {
     expect(readText).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["caret move", "typing"] as const)(
+    "drops a delayed same-target paste after %s",
+    async (interveningInput) => {
+      const matchMedia = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) => ({
+        ...matchMedia(query),
+        matches: query === "(pointer: coarse)",
+      }));
+      let resolveClipboard: (text: string) => void = () => {};
+      let signalReadStarted: () => void = () => {};
+      const readStarted = new Promise<void>((resolve) => {
+        signalReadStarted = resolve;
+      });
+      const clipboardResult = new Promise<string>((resolve) => {
+        resolveClipboard = resolve;
+      });
+      const readText = vi.fn(() => {
+        signalReadStarted();
+        return clipboardResult;
+      });
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: { readText },
+      });
+
+      const stream = renderInputTile();
+      armPeekTile(stream);
+      emitMirroredField(stream);
+      act(() => {
+        stream.emit(
+          textFieldFrame({
+            text: "abcd",
+            selectionStart: 1,
+            selectionEnd: 1,
+          }),
+          null,
+        );
+      });
+      const input = imeInput();
+      fireEvent.focus(input);
+      fireEvent.click(screen.getByRole("button", { name: "Paste" }));
+      await act(async () => {
+        await readStarted;
+      });
+      expect(readText).toHaveBeenCalledTimes(1);
+
+      if (interveningInput === "caret move") {
+        input.setSelectionRange(3, 3);
+        fireEvent.select(input);
+      } else {
+        input.value = "aebcd";
+        input.setSelectionRange(2, 2);
+        fireEvent(input, insertTextEvent("e"));
+      }
+
+      await act(async () => {
+        resolveClipboard("late paste");
+        await clipboardResult;
+      });
+
+      if (interveningInput === "caret move") {
+        expect(framesOfKind(stream, "textEdit")).toEqual([]);
+        expect(input.value).toBe("abcd");
+        expect(input.selectionStart).toBe(3);
+      } else {
+        expect(framesOfKind(stream, "textEdit")).toMatchObject([
+          { kind: "textEdit", editSeq: 1, text: "e" },
+        ]);
+        expect(framesOfKind(stream, "textEdit")).toHaveLength(1);
+        expect(input.value).toBe("aebcd");
+      }
+    },
+  );
+
   it("keeps native paste and hides toolbar Paste for keys-only and unsupported fields", () => {
     const matchMedia = window.matchMedia.bind(window);
     vi.spyOn(window, "matchMedia").mockImplementation((query) => ({

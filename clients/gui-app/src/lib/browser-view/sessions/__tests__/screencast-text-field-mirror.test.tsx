@@ -458,6 +458,9 @@ describe("remote text field mirror", () => {
     fireEvent.keyDown(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
     fireEvent.keyUp(imeInput, { key: "ArrowLeft", code: "ArrowLeft" });
     fireEvent.keyDown(imeInput, { key: "a", code: "KeyA" });
+    imeInput.value = "a";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("a", "insertText"));
     fireEvent.keyUp(imeInput, { key: "a", code: "KeyA" });
 
     fireEvent.keyDown(imeInput, {
@@ -493,7 +496,6 @@ describe("remote text field mirror", () => {
       { type: "keyUp", code: "KeyA", key: "a" },
     ]);
     expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
-      { text: "a", composing: false },
       { text: "日本語", composing: true },
       { text: "日本語", composing: false },
     ]);
@@ -502,6 +504,80 @@ describe("remote text field mirror", () => {
         (frame) => frame.kind === "keyboard" && frame.key === "Unidentified",
       ),
     ).toBe(false);
+  });
+
+  it("holds an identified physical key that starts composition and commits it once", () => {
+    const { imeInput, sent } = readyMirroredField();
+
+    fireEvent.keyDown(imeInput, { key: "a", code: "KeyA" });
+    expect(sent.filter((frame) => frame.kind === "keyboard")).toEqual([]);
+
+    fireEvent.compositionStart(imeInput);
+    imeInput.value = "á";
+    imeInput.setSelectionRange(1, 1);
+    fireEvent(imeInput, insert("á", "insertCompositionText"));
+    fireEvent.compositionEnd(imeInput, { data: "á" });
+    fireEvent.keyUp(imeInput, { key: "a", code: "KeyA" });
+
+    expect(sent.filter((frame) => frame.kind === "keyboard")).toEqual([]);
+    expect(sent.filter((frame) => frame.kind === "textEdit")).toMatchObject([
+      { kind: "textEdit", text: "á", composing: true },
+      { kind: "textEdit", text: "á", composing: false },
+    ]);
+    expect(
+      sent.filter((frame) => frame.kind === "textEdit" && !frame.composing),
+    ).toHaveLength(1);
+  });
+
+  it("uses AltGraph text while keeping real Ctrl+Alt shortcuts raw", () => {
+    const { imeInput, sent } = readyMirroredField();
+    const altGraphDown = new KeyboardEvent("keydown", {
+      key: "@",
+      code: "KeyQ",
+      ctrlKey: true,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(altGraphDown, "getModifierState", {
+      value: (modifier: string) => modifier === "AltGraph",
+    });
+
+    fireEvent(imeInput, altGraphDown);
+    expect(sent.filter((frame) => frame.kind === "keyboard")).toEqual([]);
+    fireEvent.keyUp(imeInput, {
+      key: "@",
+      code: "KeyQ",
+      ctrlKey: true,
+      altKey: true,
+    });
+
+    const shortcutDown = new KeyboardEvent("keydown", {
+      key: "q",
+      code: "KeyQ",
+      ctrlKey: true,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(shortcutDown, "getModifierState", {
+      value: () => false,
+    });
+    fireEvent(imeInput, shortcutDown);
+    fireEvent.keyUp(imeInput, {
+      key: "q",
+      code: "KeyQ",
+      ctrlKey: true,
+      altKey: true,
+    });
+
+    expect(sent.filter((frame) => frame.kind === "keyboard")).toMatchObject([
+      { type: "rawKeyDown", code: "KeyQ", key: "@" },
+      { type: "char", code: "KeyQ", key: "@" },
+      { type: "keyUp", code: "KeyQ", key: "@" },
+      { type: "rawKeyDown", code: "KeyQ", key: "q" },
+      { type: "keyUp", code: "KeyQ", key: "q" },
+    ]);
   });
 
   it("commits mirrored composition before a tap changes targets and preserves its word", () => {

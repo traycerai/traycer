@@ -834,6 +834,7 @@ export function createScreencastController(options: {
   let textFocusDocument: number | null = null;
   let localFocusVersion = 0;
   let pasteTargetVersion = 0;
+  let pasteEditRevision = 0;
   let nextFocusTap = 0;
   let pendingFocusTap: PendingTextFocusTap | null = null;
   let textFocusEditable: boolean | null = null;
@@ -1274,6 +1275,8 @@ export function createScreencastController(options: {
       cancelFieldSelection();
       return;
     }
+    if (pendingSelection?.start !== start || pendingSelection.end !== end)
+      pasteEditRevision += 1;
     pendingSelection = { start, end };
     if (selectionFrame === null)
       selectionFrame = requestAnimationFrame(flushFieldSelection);
@@ -1284,6 +1287,7 @@ export function createScreencastController(options: {
     beforeMirrorInput = null;
     if (before === null) return;
     const after = readMirrorControl(input);
+    if (before.text !== after.text) pasteEditRevision += 1;
     const edit = fieldMirror.edit(
       before,
       after,
@@ -1365,8 +1369,16 @@ export function createScreencastController(options: {
     }
   };
 
+  const fieldContentChanged = (previous: TextField, next: TextField): boolean =>
+    previous.text !== next.text ||
+    previous.windowStart !== next.windowStart ||
+    previous.selectionStart !== next.selectionStart ||
+    previous.selectionEnd !== next.selectionEnd;
+
   const noteTextField = (frame: TextField): void => {
     if (!streamOpen) return;
+    if (textField !== null && fieldContentChanged(textField, frame))
+      pasteEditRevision += 1;
     const changed = fieldTargetChanged(frame);
     if (!changed) flushFieldSelection();
     if (changed) {
@@ -1481,6 +1493,15 @@ export function createScreencastController(options: {
     const focusVersion = localFocusVersion;
     const targetVersion = pasteTargetVersion;
     const documentRevision = textFocusDocument;
+    const editRevision = pasteEditRevision;
+    const value = input.value;
+    const selectionStart = input.selectionStart;
+    const selectionEnd = input.selectionEnd;
+    const controlUnchanged = (): boolean =>
+      input.value === value &&
+      input.selectionStart === selectionStart &&
+      input.selectionEnd === selectionEnd &&
+      !composing;
     return (text) => {
       if (
         !isMirroring() ||
@@ -1489,6 +1510,8 @@ export function createScreencastController(options: {
         activeArmEpoch !== epoch ||
         localFocusVersion !== focusVersion ||
         pasteTargetVersion !== targetVersion ||
+        pasteEditRevision !== editRevision ||
+        !controlUnchanged() ||
         textFocusDocument !== documentRevision ||
         (textField?.documentToken ?? null) !== documentToken ||
         (textField?.targetToken ?? null) !== targetToken
@@ -3583,12 +3606,35 @@ export function createScreencastController(options: {
     )
       return false;
     flushFieldSelection();
-    event.preventDefault();
+    pasteEditRevision += 1;
     if (activeArmEpoch === null) armForGesture();
-    const { identity, down } = prepareKeyDown(event, typedStamp());
+    const stamp = typedStamp();
+    const { identity, down } = prepareKeyDown(event, stamp);
+    flushPendingKey();
+    const isText =
+      key.length === 1 &&
+      ((!event.ctrlKey && !event.metaKey) ||
+        event.getModifierState("AltGraph"));
+    if (isText) {
+      // iOS can report a printable key before starting an IME composition.
+      setPendingKey({
+        identity,
+        down,
+        stamp,
+        char: {
+          kind: "keyboard",
+          type: "char",
+          ...stamp,
+          code: down.frame.code,
+          key,
+          modifiers: inputModifiers(event),
+          autoRepeat: event.repeat,
+        },
+      });
+      return true;
+    }
+    event.preventDefault();
     forwardKeyDown(identity, down);
-    if (key.length === 1 && !event.ctrlKey && !event.metaKey)
-      sendInput({ ...down.frame, type: "char" });
     return true;
   };
 
@@ -3692,6 +3738,7 @@ export function createScreencastController(options: {
   ): void => {
     if (fieldIsFocused() && fieldOutputBlocked()) {
       const identity = keyReleaseIdentity(screencastKeyCode(event), event.key);
+      if (pendingKey?.identity === identity) flushPendingKey();
       const down = forwardedKeyDowns.get(identity);
       if (down !== undefined) {
         forwardedKeyDowns.delete(identity);
@@ -3752,6 +3799,7 @@ export function createScreencastController(options: {
     if (isMirroring()) {
       const input = keyInput();
       if (input === null) return true;
+      if (event.inputType === "insertCompositionText") setPendingKey(null);
       queueFieldSelection(input);
       flushFieldSelection();
       beforeMirrorInput = readMirrorControl(input);
@@ -3826,6 +3874,19 @@ export function createScreencastController(options: {
     )
       return true;
     if (!isMirroring()) return false;
+    if (pendingKey !== null && native instanceof InputEvent) {
+      if (
+        !native.isComposing &&
+        native.inputType === "insertText" &&
+        native.data === pendingKey.down.key
+      ) {
+        flushPendingKey();
+        beforeMirrorInput = null;
+        mirrorValue = readMirrorControl(event.currentTarget);
+        return true;
+      }
+      setPendingKey(null);
+    }
     recordMirrorInput(event.currentTarget);
     return true;
   };
@@ -4372,6 +4433,8 @@ export function createScreencastController(options: {
       onCompositionStart: (event) => {
         if (!inputEnabled) return;
         if (isMirroring()) {
+          setPendingKey(null);
+          pasteEditRevision += 1;
           discardCompositionEnd = false;
           queueFieldSelection(event.currentTarget);
           flushFieldSelection();
