@@ -42,6 +42,7 @@ declare global {
   interface Window {
     __threadMarkProbe?: {
       readonly ready: true;
+      readonly openTileIds: () => ReadonlyArray<string>;
       readonly showFront: (tileId: string) => void;
     };
   }
@@ -49,8 +50,8 @@ declare global {
 
 test.use({ viewport: PHONE, deviceScaleFactor: 1 });
 
-async function open(page: Page): Promise<void> {
-  await page.goto(fixture("thread-tab-mark-mobile"));
+async function open(page: Page, query = ""): Promise<void> {
+  await page.goto(`${fixture("thread-tab-mark-mobile")}${query}`);
   await page.waitForFunction(() => window.__threadMarkProbe?.ready === true);
   await expect(page.getByTestId("mobile-front-tab")).toBeVisible();
 }
@@ -154,4 +155,53 @@ test("the phone header draws only the task panel button, no ⋯ menu", async ({
   await expect(
     actions.getByRole("button", { name: "Show what is in this task" }),
   ).toBeVisible();
+});
+
+test("Add a bot in the drawer closes it and keeps the unused bot in front", async ({
+  page,
+}) => {
+  await open(page, "?newbot=1");
+  const front = page.getByTestId("mobile-front-tab");
+  await expect(front).toContainText("New bot");
+  const tilesBefore = await page.evaluate(() =>
+    window.__threadMarkProbe?.openTileIds(),
+  );
+
+  await page.getByTestId("mobile-task-panel-button").click();
+  const drawer = page.getByTestId("mobile-task-panel-drawer");
+  await expect(drawer).toBeVisible();
+  await drawer.getByRole("button", { name: "Add a bot" }).click();
+
+  await expect(drawer).toBeHidden();
+  await expect(front).toContainText("New bot");
+  expect(
+    await page.evaluate(() => window.__threadMarkProbe?.openTileIds()),
+  ).toEqual(tilesBefore);
+});
+
+test("the drawer's Detailed view switch acts on the thread in front, closes the drawer and hands focus back", async ({
+  page,
+}) => {
+  await open(page);
+  await page.evaluate(() => window.__threadMarkProbe?.showFront("thread-live"));
+  const panelButton = page.getByRole("button", {
+    name: "Show what is in this task",
+  });
+  const drawer = page.getByTestId("mobile-task-panel-drawer");
+  const switchItem = page.getByRole("menuitem", { name: /detailed view/i });
+
+  await panelButton.click();
+  await drawer.getByTestId("task-panel-more").click();
+  const before = (await switchItem.textContent())?.trim();
+  expect(["Detailed view", "Leave detailed view"]).toContain(before);
+  await switchItem.click();
+
+  await expect(drawer).toBeHidden();
+  await expect(panelButton).toBeFocused();
+
+  await panelButton.click();
+  await drawer.getByTestId("task-panel-more").click();
+  await expect(switchItem).toHaveText(
+    before === "Detailed view" ? "Leave detailed view" : "Detailed view",
+  );
 });

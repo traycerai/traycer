@@ -17,6 +17,11 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { useMobileHeaderStore } from "@/stores/layout/mobile-header-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import { createChatSessionStore } from "@/stores/chats/chat-session-store";
+import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
+import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
+import { recordChatGreeting } from "@/stores/task-bots/chat-greeting-store";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
@@ -43,13 +48,17 @@ import "@/index.css";
  *
  * and the bot itself (`bot`), which keeps its mascot. The task's session holds
  * the same chats. `window.__threadMarkProbe.showFront(id)` puts a tile in
- * front. `?form=row` names the front tile in the tile bar's own row
+ * front. `?newbot=1` adds one more bot, `new-bot`, that is unused: the
+ * viewer's own bot this device added, its session loaded with nothing in it,
+ * so "Add a bot" reuses its tab rather than opening another. `?form=row` names the front tile in the tile bar's own row
  * (`MobileCurrentTileBar`, as a narrow window with a menu bar and the second of
  * two panes draw it) instead of in the header.
  */
 
 interface ThreadMarkProbe {
   readonly ready: true;
+  /** The instance ids of the tiles open in the task's canvas, in order. */
+  readonly openTileIds: () => ReadonlyArray<string>;
   readonly showFront: (tileId: string) => void;
 }
 
@@ -89,7 +98,7 @@ function chat(
   };
 }
 
-const CHATS: ReadonlyArray<ChatProjection> = [
+const CHATS: ChatProjection[] = [
   chat("bot", "Builder", { chatKind: "bot" }),
   chat("thread-live", "Live thread", { chatKind: "thread", threadOf: "bot" }),
   chat("thread-archived", "Archived thread", {
@@ -138,7 +147,7 @@ const PUBLISHED: EpicCanvasTileRef = {
   instanceId: "thread-published-copy",
 };
 
-const TILES: ReadonlyArray<EpicCanvasTileRef> = [
+const TILES: EpicCanvasTileRef[] = [
   chatTile("bot", "Builder"),
   chatTile("thread-live", "Live thread"),
   chatTile("thread-archived", "Archived thread"),
@@ -147,6 +156,13 @@ const TILES: ReadonlyArray<EpicCanvasTileRef> = [
   chatTile("bot-legacy", "Legacy bot"),
   PUBLISHED,
 ];
+
+const NEW_BOT = new URLSearchParams(window.location.search).has("newbot");
+const NEW_BOT_ID = "new-bot";
+if (NEW_BOT) {
+  CHATS.push(chat(NEW_BOT_ID, "New bot", { chatKind: "bot" }));
+  TILES.push(chatTile(NEW_BOT_ID, "New bot"));
+}
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -232,10 +248,55 @@ function seedCanvas(frontInstanceId: string): void {
     },
   });
 }
-seedCanvas("thread-live");
+seedCanvas(NEW_BOT ? NEW_BOT_ID : "thread-live");
+
+if (NEW_BOT) {
+  recordChatGreeting({
+    chatId: NEW_BOT_ID,
+    taskId: EPIC_ID,
+    script: "bot",
+    at: Date.now(),
+    opensInTabId: TAB_ID,
+  });
+  // The session the bot's open tab would hold, loaded and empty.
+  getChatSessionRegistry()
+    .acquire(
+      {
+        epicId: EPIC_ID,
+        chatId: NEW_BOT_ID,
+        hostId: HOST_ID,
+        scopeKey: "thread-mark-new-bot",
+      },
+      (epicId, chatId) =>
+        createChatSessionStore({
+          environment: CHAT_STORE_TEST_ENVIRONMENT,
+          hostId: HOST_ID,
+          epicId,
+          chatId,
+          userId: OWNER_ID,
+          onAuthError: null,
+          onProviderAuthError: null,
+          wakeTransport: null,
+          streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
+          streamClientFactory: () => ({
+            sendAction: () => undefined,
+            sameTurnSteeringProtocolSupported: () => true,
+            draftBlobBridgeSupported: () => true,
+            requestTranscriptRange: () => undefined,
+            requestResnapshot: () => undefined,
+            close: () => undefined,
+          }),
+        }),
+    )
+    .store.setState({ snapshotLoaded: true });
+}
 
 window.__threadMarkProbe = {
   ready: true,
+  openTileIds: () =>
+    Object.keys(
+      useEpicCanvasStore.getState().canvasByTabId[TAB_ID].tilesByInstanceId,
+    ),
   showFront: (tileId) => {
     const tile = TILES.find(
       (candidate) => candidate.id === tileId || candidate.instanceId === tileId,
