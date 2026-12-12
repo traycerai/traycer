@@ -31,7 +31,6 @@ import {
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 /**
  * The bot's dock asks each owning host about its workers' failures with no
@@ -131,7 +130,6 @@ afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   indicatorReadBehavior.hostId = null;
   indicatorReadBehavior.mode = "normal";
-  useSelectionAuthorityStore.setState({ leases: [] });
 });
 
 describe("a bot's workers on two hosts, with no panel open", () => {
