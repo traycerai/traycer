@@ -1,6 +1,19 @@
-import { use, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  use,
+  useId,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { useMutation } from "@tanstack/react-query";
 import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
+import {
+  archivedMount,
+  archivedRender,
+  archivedUnmount,
+  count,
+} from "./panel-scroll-probe";
 import { Lock, Plus, Settings } from "lucide-react";
 import {
   FailedIcon,
@@ -107,6 +120,7 @@ interface TaskPanelBotsTabProps {
 }
 
 export function TaskPanelBotsTab(props: TaskPanelBotsTabProps): ReactNode {
+  count(33, 1);
   const [query, setQuery] = useState("");
   const reveal = useSidebarNodeRevealRequest(useEpicViewTabId() ?? "");
   const [seenReveal, setSeenReveal] = useState(reveal);
@@ -123,6 +137,7 @@ function TaskBotsList(
     readonly setQuery: (query: string) => void;
   },
 ): ReactNode {
+  count(39, 1);
   const { epicId } = props;
   const isSetAside = usePanelSetAside();
   const reportAvailable = useDesktopDialogStore(
@@ -478,6 +493,14 @@ function ArchivedBotRow(props: {
   readonly bot: ArchivedTaskBot;
   readonly pending: boolean;
 }): ReactNode {
+  const probeId = useId();
+  archivedRender(probeId);
+  useLayoutEffect(() => {
+    archivedMount(probeId);
+    return () => {
+      archivedUnmount(probeId);
+    };
+  }, [probeId]);
   const { epicId, sessionHostId, bot } = props;
   const hostId = bot.chat.hostId ?? sessionHostId;
   const canRestore = useCanRestoreChats(hostId);

@@ -1,5 +1,6 @@
 import { Component, type ReactNode } from "react";
 import type { PanelExtentLabel } from "./use-panel-inline-extent";
+import { count, elapsed, startMeasure } from "./panel-scroll-probe";
 
 interface PanelExtentFloorProps {
   readonly pending: boolean;
@@ -27,15 +28,21 @@ export class PanelExtentFloor extends Component<PanelExtentFloorProps> {
   };
 
   private capture(): void {
-    const scroller = this.floor?.parentElement?.parentElement;
-    if (
-      scroller === null ||
-      scroller === undefined ||
-      scroller.clientWidth === 0
-    )
-      return;
-    this.lastWidth = scroller.scrollWidth;
-    this.lastClientWidth = scroller.clientWidth;
+    const started = startMeasure();
+    count(20, 1);
+    try {
+      const scroller = this.floor?.parentElement?.parentElement;
+      if (
+        scroller === null ||
+        scroller === undefined ||
+        scroller.clientWidth === 0
+      )
+        return;
+      this.lastWidth = scroller.scrollWidth;
+      this.lastClientWidth = scroller.clientWidth;
+    } finally {
+      elapsed(21, started);
+    }
   }
 
   private arm(width: number): void {
@@ -47,18 +54,24 @@ export class PanelExtentFloor extends Component<PanelExtentFloorProps> {
   }
 
   private retainGrowth(): void {
-    const scroller = this.floor?.parentElement?.parentElement;
-    if (
-      scroller === null ||
-      scroller === undefined ||
-      scroller.clientWidth === 0
-    )
-      return;
-    const width = scroller.scrollWidth;
-    if (width > scroller.clientWidth && width > this.lastWidth) {
-      this.lastWidth = width;
-      this.lastClientWidth = scroller.clientWidth;
-      this.arm(width);
+    const started = startMeasure();
+    count(20, 1);
+    try {
+      const scroller = this.floor?.parentElement?.parentElement;
+      if (
+        scroller === null ||
+        scroller === undefined ||
+        scroller.clientWidth === 0
+      )
+        return;
+      const width = scroller.scrollWidth;
+      if (width > scroller.clientWidth && width > this.lastWidth) {
+        this.lastWidth = width;
+        this.lastClientWidth = scroller.clientWidth;
+        this.arm(width);
+      }
+    } finally {
+      elapsed(21, started);
     }
   }
 

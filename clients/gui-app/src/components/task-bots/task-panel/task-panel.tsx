@@ -82,6 +82,7 @@ import {
 import { TaskPanelAgentsTab } from "./task-panel-agents-tab";
 import { TaskPanelArtifactsTab } from "./task-panel-artifacts-tab";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
+import { count } from "./panel-scroll-probe";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { PanelFooter } from "./task-panel-parts";
 import {
@@ -167,6 +168,7 @@ export function TaskPanel(props: {
   readonly epicId: string;
   readonly tabId: string;
 }): ReactNode {
+  count(34, 1);
   const chats = useOpenTaskChatRows();
   return (
     <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
@@ -181,6 +183,7 @@ function TaskPanelBody(props: {
   readonly epicId: string;
   readonly tabId: string;
 }): ReactNode {
+  count(35, 1);
   const { epicId, tabId } = props;
   const handle = useOpenEpicHandle();
   const view = useTaskPanelView(tabId);

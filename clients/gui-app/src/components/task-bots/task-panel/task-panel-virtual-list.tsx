@@ -10,6 +10,7 @@ import { flushSync } from "react-dom";
 import {
   defaultRangeExtractor,
   measureElement,
+  observeElementOffset,
   useVirtualizer,
   type Range,
   type VirtualItem,
@@ -36,6 +37,19 @@ import {
   type PanelExtentLabel,
 } from "./use-panel-inline-extent";
 import { PanelExtentFloor } from "./panel-extent-floor";
+import {
+  beginScroll,
+  beginUpdate,
+  count,
+  elapsed,
+  endGesture,
+  endScroll,
+  endUpdate,
+  shellMount,
+  shellRender,
+  startMeasure,
+  virtualizerChange,
+} from "./panel-scroll-probe";
 
 export interface PanelVirtualRow {
   readonly key: string;
@@ -57,17 +71,24 @@ function measureRow(
   instance: Virtualizer<HTMLElement, HTMLDivElement>,
   width: number | null,
 ): number {
-  const box = entry?.borderBoxSize.at(0);
-  const stale =
-    box !== undefined &&
-    (width === null || Math.abs(box.inlineSize - width) > 0.001);
-  const size = stale
-    ? Number.parseFloat(getComputedStyle(element).height)
-    : (box?.blockSize ?? measureElement(element, entry, instance));
-  return Number.isFinite(size) && size > 0
-    ? size
-    : (instance.measurementsCache.at(instance.indexFromElement(element))
-        ?.size ?? size);
+  const started = startMeasure();
+  count(11, 1);
+  if (entry !== undefined) count(13, 1);
+  try {
+    const box = entry?.borderBoxSize.at(0);
+    const stale =
+      box !== undefined &&
+      (width === null || Math.abs(box.inlineSize - width) > 0.001);
+    const size = stale
+      ? Number.parseFloat(getComputedStyle(element).height)
+      : (box?.blockSize ?? measureElement(element, entry, instance));
+    return Number.isFinite(size) && size > 0
+      ? size
+      : (instance.measurementsCache.at(instance.indexFromElement(element))
+          ?.size ?? size);
+  } finally {
+    elapsed(12, started);
+  }
 }
 
 function regionMargin(region: HTMLElement, scroller: HTMLElement): number {
@@ -159,20 +180,27 @@ function remeasureMountedRows(
   region: HTMLElement,
   instance: Virtualizer<HTMLElement, HTMLDivElement>,
 ): boolean {
-  let changed = false;
-  for (const shell of region.querySelectorAll<HTMLDivElement>(
-    "[data-row-key]",
-  )) {
-    const index = Number(shell.dataset.index);
-    const item = instance.measurementsCache.at(index);
-    const height = Number.parseFloat(getComputedStyle(shell).height);
-    if (item === undefined || !Number.isFinite(height) || height <= 0) continue;
-    if (Math.abs(item.size - height) < 0.001) continue;
-    instance.resizeItem(index, height);
-    changed = true;
+  const started = startMeasure();
+  count(14, 1);
+  try {
+    let changed = false;
+    for (const shell of region.querySelectorAll<HTMLDivElement>(
+      "[data-row-key]",
+    )) {
+      const index = Number(shell.dataset.index);
+      const item = instance.measurementsCache.at(index);
+      const height = Number.parseFloat(getComputedStyle(shell).height);
+      if (item === undefined || !Number.isFinite(height) || height <= 0)
+        continue;
+      if (Math.abs(item.size - height) < 0.001) continue;
+      instance.resizeItem(index, height);
+      changed = true;
+    }
+    if (changed) instance.getTotalSize();
+    return changed;
+  } finally {
+    elapsed(15, started);
   }
-  if (changed) instance.getTotalSize();
-  return changed;
 }
 
 /** Resample from shell starts when a scroll overtakes a queued resize. */
@@ -245,6 +273,7 @@ export function TaskPanelVirtualList(props: {
   readonly extentReportAvailable: boolean;
 }): ReactNode {
   "use no memo";
+  count(32, 1);
   const { rows, canFocusRow, canReveal } = props;
   const [region, setRegion] = useState<HTMLDivElement | null>(null);
   const regionRef = useRef<HTMLDivElement | null>(null);
@@ -309,7 +338,10 @@ export function TaskPanelVirtualList(props: {
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver((entries) => {
+      count(18, entries.length);
+      measure();
+    });
     observer.observe(scroller, { box: "border-box" });
     return () => observer.disconnect();
   }, [region, scroller]);
@@ -371,7 +403,66 @@ export function TaskPanelVirtualList(props: {
     rangeExtractor,
     measureElement: measurePanelRow,
     useAnimationFrameWithResizeObserver: true,
+    observeElementOffset: (instance, callback) => {
+      if (props.testId !== "task-panel-bots" || instance.scrollElement === null)
+        return observeElementOffset(instance, callback);
+      const element = instance.scrollElement;
+      let sample = -1;
+      const capture = (): void => {
+        sample = beginScroll(element.scrollTop);
+      };
+      element.addEventListener("scroll", capture, {
+        capture: true,
+        passive: true,
+      });
+      const unsubscribe = observeElementOffset(
+        instance,
+        (offset, scrolling) => {
+          if (!scrolling) {
+            try {
+              callback(offset, scrolling);
+            } finally {
+              endGesture();
+            }
+            return;
+          }
+          if (sample < 0) sample = beginScroll(offset);
+          try {
+            callback(offset, scrolling);
+          } finally {
+            endScroll(sample);
+            sample = -1;
+          }
+        },
+      );
+      return () => {
+        element.removeEventListener("scroll", capture, true);
+        unsubscribe?.();
+      };
+    },
+    onChange: (_instance, sync) => {
+      if (props.testId === "task-panel-bots") virtualizerChange(sync);
+    },
   });
+  useLayoutEffect(() => {
+    if (props.testId !== "task-panel-bots") return;
+    const notify: unknown = Reflect.get(virtualizer, "notify");
+    if (typeof notify !== "function")
+      throw new Error("virtualizer notify missing");
+    const timedNotify = (sync: boolean): void => {
+      const parent = beginUpdate();
+      try {
+        Reflect.apply(notify, virtualizer, [sync]);
+      } finally {
+        endUpdate(parent);
+      }
+    };
+    Reflect.set(virtualizer, "notify", timedNotify);
+    return () => {
+      if (Reflect.get(virtualizer, "notify") === timedNotify)
+        Reflect.set(virtualizer, "notify", notify);
+    };
+  }, [props.testId, virtualizer]);
   useLayoutEffect(() => {
     if (
       region === null ||
@@ -430,16 +521,22 @@ export function TaskPanelVirtualList(props: {
         // before the browser paints the changed width.
         flushSync(() => {
           setMargin(regionMargin(region, scroller));
-          virtualizer.measure();
-          virtualizer.getTotalSize();
-          for (const shell of region.querySelectorAll<HTMLDivElement>(
-            "[data-row-key]",
-          )) {
-            const height = Number.parseFloat(getComputedStyle(shell).height);
-            if (!Number.isFinite(height) || height <= 0) continue;
-            virtualizer.resizeItem(Number(shell.dataset.index), height);
+          const started = startMeasure();
+          count(14, 1);
+          try {
+            virtualizer.measure();
+            virtualizer.getTotalSize();
+            for (const shell of region.querySelectorAll<HTMLDivElement>(
+              "[data-row-key]",
+            )) {
+              const height = Number.parseFloat(getComputedStyle(shell).height);
+              if (!Number.isFinite(height) || height <= 0) continue;
+              virtualizer.resizeItem(Number(shell.dataset.index), height);
+            }
+            virtualizer.getTotalSize();
+          } finally {
+            elapsed(15, started);
           }
-          virtualizer.getTotalSize();
         });
       } catch (error) {
         widthTransaction.current = false;
@@ -471,6 +568,7 @@ export function TaskPanelVirtualList(props: {
       }
     };
     const observer = new ResizeObserver((entries) => {
+      count(18, entries.length);
       const next =
         entries.find((entry) => entry.target === scroller)?.contentRect.width ??
         0;
@@ -687,6 +785,7 @@ export function TaskPanelVirtualList(props: {
         measure={virtualizer.measureElement}
         pin={pins.pin}
         onLostFocus={clearFocusedKey}
+        track={props.testId === "task-panel-bots"}
       />
     ),
   }));
@@ -801,11 +900,20 @@ function VirtualPanelItem(props: {
   readonly measure: (element: HTMLDivElement | null) => void;
   readonly pin: (key: string) => () => void;
   readonly onLostFocus: (key: string) => void;
+  readonly track: boolean;
 }): ReactNode {
+  if (props.track) shellRender(props.index, props.top);
   const focusObserver = useRef<MutationObserver | null>(null);
   const releaseFocus = useRef<(() => void) | null>(null);
   const unregisterAnchor = useRef<(() => void) | null>(null);
   const { pin, row, index, top, measure } = props;
+  useLayoutEffect(() => {
+    if (!props.track) return;
+    shellMount(index, true);
+    return () => {
+      shellMount(index, false);
+    };
+  }, [index, props.track]);
   const hold = useCallback(() => pin(row.key), [pin, row.key]);
   const bindShell = useCallback(
     (element: HTMLDivElement | null) => {
