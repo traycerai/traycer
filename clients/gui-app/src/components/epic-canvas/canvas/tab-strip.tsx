@@ -51,7 +51,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { isTaskBotOrThread } from "@/components/task-bots/chat-rows";
-import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
+import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import {

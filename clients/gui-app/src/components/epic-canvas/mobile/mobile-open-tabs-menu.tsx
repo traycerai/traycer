@@ -16,7 +16,7 @@ import {
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { isTaskBotOrThread } from "@/components/task-bots/chat-rows";
-import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
+import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 import {
   agentCountWords,
   botStateParts,

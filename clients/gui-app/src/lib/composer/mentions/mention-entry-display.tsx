@@ -17,7 +17,7 @@ import {
   StaticEpicNodeIcon,
 } from "@/components/epic-canvas/epic-node-tab-icon";
 import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
-import { TaskChatMark } from "@/components/task-bots/task-chat-tab-icon";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { EPIC_NODE_ICONS } from "@/lib/artifacts/node-display";
 import type {
   MentionPreview,

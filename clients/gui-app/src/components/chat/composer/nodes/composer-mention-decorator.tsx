@@ -14,7 +14,7 @@ import type {
   MentionAttachment,
 } from "@/lib/composer/types";
 import { MaterialFileIcon } from "@/components/material-file-icon";
-import { TaskChatMark } from "@/components/task-bots/task-chat-tab-icon";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
 import { useLiveBrowserSession } from "@/lib/browser-view/sessions/use-live-browser-session";

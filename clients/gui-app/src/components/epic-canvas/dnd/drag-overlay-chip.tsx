@@ -54,7 +54,11 @@ import {
 } from "@/components/epic-canvas/dnd/dnd";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import type { HeaderTabDragData } from "@/components/layout/tabs/header-tab-dnd";
 import {
   isBlankTileRef,
@@ -480,17 +484,50 @@ function ArtifactNodeDragOverlay(props: {
   readonly node: EpicNodeRef;
   readonly epicId: string;
 }) {
+  const icon = (
+    <EpicNodeTabIcon
+      node={props.node}
+      epicId={props.epicId}
+      variant="static"
+      className="size-3.5 shrink-0"
+      defaultIcon={undefined}
+    />
+  );
   return (
     <m.div {...CHIP_MOTION} className={cn(CHIP_CLASS)}>
-      <EpicNodeTabIcon
-        node={props.node}
-        epicId={props.epicId}
-        variant="static"
-        className="size-3.5 shrink-0"
-        defaultIcon={undefined}
-      />
+      {props.node.type === "chat" ? (
+        <ChatTabDragMark
+          epicId={props.epicId}
+          chatId={props.node.id}
+          fallback={icon}
+        />
+      ) : (
+        icon
+      )}
       <span className="min-w-0 truncate font-medium">{props.node.name}</span>
     </m.div>
+  );
+}
+
+/**
+ * A chat tab's mark on its drag chip, read from the task the chip names: the
+ * overlay is drawn above every task, outside the dragged tab's own session.
+ */
+function ChatTabDragMark(props: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly fallback: ReactNode;
+}) {
+  const handle = getOpenEpicRegistry().peek(props.epicId);
+  if (handle === null) return props.fallback;
+  return (
+    <EpicSessionContext value={handle}>
+      <TaskChatMark
+        chatId={props.chatId}
+        className="size-3.5"
+        fallback={props.fallback}
+      />
+    </EpicSessionContext>
   );
 }
 

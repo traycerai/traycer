@@ -3,25 +3,25 @@ import { MessagesSquare } from "lucide-react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { chatRow, taskChatRole } from "@/components/task-bots/chat-rows";
 import {
-  taskChatTabFace,
+  taskChatMarkKind,
+  type TaskChatMarkKind,
   type TaskChatTabIdentity,
-  type TaskChatTabMark,
-} from "@/components/task-bots/task-chat-tab-mark";
+} from "@/components/task-bots/task-chat-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { cn } from "@/lib/utils";
 
 /**
- * What a chat of the open task wears, by {@link taskChatTabFace}. `null`
+ * What a chat of the open task wears, by {@link taskChatMarkKind}. `null`
  * outside a task, and for a chat the open task does not hold.
  */
 function useTaskChatFace(
   tab: TaskChatTabIdentity,
   lineage: boolean,
-): TaskChatTabMark | null {
+): TaskChatMarkKind | null {
   return useMaybeEpicStore(
     (state) =>
-      taskChatTabFace({
+      taskChatMarkKind({
         record: chatRow(state.chats.byId, tab.chatId),
         ownerUserId: tab.ownerUserId,
         role: taskChatRole(state, tab.chatId),
@@ -65,10 +65,11 @@ export function TaskChatTabIcon(props: {
 }
 
 /**
- * A chat of the open task where a list names it (the @-menu, a mention chip,
- * the Send to agent roster): a bot's mascot, a thread's mark, an agent's
- * worker mark, the same marks its tab wears without the tab's live status.
- * `fallback` is the list's own icon, for a chat the task does not place.
+ * A chat of the open task where a list or a chip names it (the @-menu, a
+ * mention chip, the Send to agent roster, a tab's drag chip): a bot's mascot,
+ * a thread's mark, an agent's worker mark, the marks its tab wears without
+ * the tab's live status. `fallback` is the surface's own icon, for a chat the
+ * task does not place or with no task open.
  */
 export function TaskChatMark(props: {
   readonly chatId: string;

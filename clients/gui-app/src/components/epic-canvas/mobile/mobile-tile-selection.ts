@@ -1,4 +1,4 @@
-import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-tab-mark";
+import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
 import { collectPanes, findPaneById } from "@/stores/epics/canvas/tile-tree";
 import {
   isPublishedChatTileRef,

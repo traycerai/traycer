@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 
 import { StaticEpicNodeIcon } from "@/components/epic-canvas/epic-node-tab-icon";
-import { TaskChatMark } from "@/components/task-bots/task-chat-tab-icon";
+import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import type { QuoteChatTarget } from "./quote-chat-targets";
 
 interface ChatTargetMenuProps {

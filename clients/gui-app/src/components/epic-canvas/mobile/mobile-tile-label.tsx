@@ -6,8 +6,8 @@ import {
 } from "@/components/epic-canvas/canvas/tab-strip";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
-import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
-import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-tab-mark";
+import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
+import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-mark";
 import {
   terminalTabDisplayTitle,
   terminalTabUsesLegacyReads,
