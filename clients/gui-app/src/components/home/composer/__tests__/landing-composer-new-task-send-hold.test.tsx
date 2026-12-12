@@ -9,6 +9,7 @@ import {
   act,
   fireEvent,
   screen,
+  within,
   type RenderResult,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -37,7 +38,7 @@ import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
-const { createEpic } = sharedComposerMocks();
+const { createEpic, host } = sharedComposerMocks();
 
 /** Who owns the computer the task is created on, as its directory row says. */
 const world = vi.hoisted(() => ({
@@ -456,5 +457,40 @@ describe("a held Send whose composer is gone, and one on a staged sandbox", () =
     });
     // The staged path: a task with no chat of its own yet.
     expect(payloadAt(request, ["chat"])).toBeNull();
+  });
+});
+
+describe("the Start a factory idea on a draft whose send is held", () => {
+  const EMPTY: JsonContent = { type: "doc", content: [{ type: "paragraph" }] };
+
+  function ideas(): HTMLElement {
+    return screen.getByTestId("new-task-ideas");
+  }
+
+  it("is not offered once the held send's box is emptied, takes no press, is offered again when the hold ends, and nothing it said reaches the create", async () => {
+    host.renderHeader = true;
+    await provisionalNewTask();
+    createEpic.mockImplementation(() =>
+      Promise.resolve({ refusal: { message: "not now" } }),
+    );
+    press();
+    await advance(500);
+
+    editComposerContent(EMPTY);
+
+    expect(ideas().getAttribute("data-offered")).toBe("false");
+    expect(ideas().firstElementChild?.hasAttribute("inert")).toBe(true);
+    // jsdom does not stop a click on an inert button as a browser does, so this
+    // press reaches the handler: its own re-check must refuse it.
+    fireEvent.click(within(ideas()).getByText("Start a factory"));
+    expect(host.dictated).toEqual([]);
+
+    await advance(NEW_TASK_SEND_HOLD_MS);
+
+    expect(JSON.stringify(createEpic.mock.calls)).not.toContain(
+      "/factory-onboarding",
+    );
+    expect(host.dictated).toEqual([]);
+    expect(ideas().getAttribute("data-offered")).toBe("true");
   });
 });
