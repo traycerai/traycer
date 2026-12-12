@@ -194,16 +194,19 @@ export function LandingDraftSurface() {
           the outer overflow-clip would clip the right edge instead of
           letting content reflow. */}
       {/* Desktop splits the window between the greeting and the composer row.
-          Current tasks share that composer row and scroll inside it.
-          Below md the body scrolls, and the composer track keeps its own
-          height so a grown composer and an expanded setup failure stay
-          reachable. With both the greeting and the recent list off there is
-          no pair to balance, so the hero row collapses and the composer
-          centres itself in the remainder. */}
+          Current tasks share that composer row and scroll inside it. A
+          composer taller than its row (a long draft in a short window) runs
+          past it and the page scrolls, so Send and the folder row stay
+          reachable; at any other height nothing overflows and nothing
+          scrolls. Below md the composer track keeps its own height so a
+          grown composer and an expanded setup failure stay reachable. With
+          both the greeting and the recent list off there is no pair to
+          balance, so the hero row collapses and the composer centres itself
+          in the remainder. */}
       <div
         ref={appearanceSurfaceRef}
         className={cn(
-          "landing-appearance-surface relative isolate grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-hidden max-md:overflow-y-auto max-md:short-landscape:content-start",
+          "landing-appearance-surface relative isolate grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-x-hidden overflow-y-auto max-md:short-landscape:content-start",
           layout.rows,
         )}
       >
@@ -286,7 +289,8 @@ export function LandingDraftSurface() {
             </div>
           ) : null}
         </div>
-        <CustomizeStartPageButton />
+        {/* Its settings are the start page's; a new factory has none. */}
+        {factory === null ? <CustomizeStartPageButton /> : null}
       </div>
       {draftId === null ? null : (
         <LandingTerminalPaneAnchor draftId={draftId} />
