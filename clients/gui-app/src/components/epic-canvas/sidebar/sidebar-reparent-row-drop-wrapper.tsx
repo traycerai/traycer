@@ -36,9 +36,10 @@ const LONG_PRESS_MS = 700;
  * holds it - focus, drag-and-drop, hover state, ids - is unaffected. Radix
  * places a context menu at the pointer, not at its trigger, so its trigger is
  * a hidden proxy in a portal. The row forwards every `contextmenu` it gets (a
- * right-click, the menu key, Shift+F10, a synthesized long-press) to the
- * proxy, and times a touch or pen long-press itself, the way Radix's trigger
- * does, since iOS fires no `contextmenu` for one.
+ * right-click, the menu key, Shift+F10) to the proxy, and times a touch or pen
+ * long-press itself, the way Radix's trigger does, since iOS fires no
+ * `contextmenu` for one. A finger's long press opens the row's "…" menu
+ * instead, where the row draws one (`openRowMenu`).
  */
 export function SidebarReparentRowDropWrapper(props: {
   readonly epicId: string;
@@ -133,11 +134,13 @@ export function SidebarReparentRowDropWrapper(props: {
     // Android's own long-press arrives here as a touch `contextmenu`.
     const pointerType =
       "pointerType" in event.nativeEvent ? event.nativeEvent.pointerType : null;
-    const byFinger = pointerType === "touch" || pointerType === "pen";
-    openAt(
-      byFinger ? trailingEdgeOf(event.currentTarget) : event.clientX,
-      event.clientY,
-    );
+    if (
+      (pointerType === "touch" || pointerType === "pen") &&
+      openRowMenu(event.currentTarget)
+    ) {
+      return;
+    }
+    openAt(event.clientX, event.clientY);
   };
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>): void => {
     if (
@@ -148,11 +151,11 @@ export function SidebarReparentRowDropWrapper(props: {
       return;
     }
     clearLongPress();
-    const { clientY } = event;
-    const x = trailingEdgeOf(event.currentTarget);
+    const row = event.currentTarget;
+    const { clientX, clientY } = event;
     longPressRef.current = window.setTimeout(() => {
       longPressRef.current = null;
-      openAt(x, clientY);
+      if (!openRowMenu(row)) openAt(clientX, clientY);
     }, LONG_PRESS_MS);
   };
   const handlePointerEnd = (event: PointerEvent<HTMLDivElement>): void => {
@@ -192,12 +195,23 @@ export function SidebarReparentRowDropWrapper(props: {
 }
 
 /**
- * Where a finger's menu opens: the row's trailing edge, not the finger. A
- * menu opens to the right of its point and turns to the left only where it
- * does not fit, and from a finger in the middle of a phone's row it fits on
- * neither side. From the trailing edge it turns left and sits over the row,
- * under the row's "…".
+ * A finger's menu is the row's "…" menu, opened as a tap on the "…" opens it:
+ * the same entries, under the "…", moved sideways to stay on screen. The menu
+ * at the finger opens beside its point, and on a phone's row the widest one
+ * fits on neither side of it. False where the row draws no "…".
  */
-function trailingEdgeOf(row: HTMLElement): number {
-  return row.getBoundingClientRect().right;
+function openRowMenu(row: HTMLElement): boolean {
+  const trigger = row.querySelector<HTMLButtonElement>(
+    "[data-row-menu-trigger]",
+  );
+  if (trigger === null) return false;
+  // Radix opens a dropdown on a primary pointerdown on its trigger.
+  trigger.dispatchEvent(
+    new window.MouseEvent("pointerdown", {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+    }),
+  );
+  return true;
 }

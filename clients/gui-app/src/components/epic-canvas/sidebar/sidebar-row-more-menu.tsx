@@ -47,6 +47,8 @@ export function SidebarRowMoreMenu(props: {
       data-state={open ? "open" : "closed"}
       data-slot="dropdown-menu-trigger"
       data-testid={`epic-sidebar-more-${props.nodeId}`}
+      // The row's long press opens this menu on touch (`openRowMenu`).
+      data-row-menu-trigger=""
       className={props.className}
       onPointerDown={onPointerDown}
       onKeyDown={onKeyDown}
