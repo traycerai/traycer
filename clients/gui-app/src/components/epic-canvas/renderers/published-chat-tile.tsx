@@ -33,6 +33,8 @@ import {
   useBoundedHostLoad,
 } from "@/hooks/host/use-bounded-host-load";
 import { useDeadlineReached } from "@/hooks/use-deadline-reached";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { forgetChatTileLoadEpisode } from "@/stores/chats/chat-tile-load-waits";
 import { CHAT_LOAD_DEADLINE_MS } from "./chat-pre-content";
 import {
   SubstitutedChatOccurrenceContext,
@@ -583,6 +585,7 @@ function useQualifiedReplicaCopy(
  */
 export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
   const setAside = usePublishedChatSetAside(props.node);
+  const [attempt, setAttempt] = useState(0);
   if (setAside) {
     return (
       <div className="flex h-full min-h-0 flex-col">
@@ -593,14 +596,22 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
       </div>
     );
   }
-  return <PublishedChatCopyTile {...props} />;
+  // Replace only this pending reader. Its queries consume their abort
+  // signals, so another tile sharing a read keeps its own subscription.
+  return (
+    <PublishedChatCopyTile
+      key={attempt}
+      {...props}
+      restartRead={() => setAttempt((value) => value + 1)}
+    />
+  );
 }
 
 function usePublishedCopyLoad(
-  props: PublishedChatTileProps,
+  props: CopyReaderProps,
   reader: PublishedChatSessionHandle | null,
   copyPending: boolean,
-): BoundedHostLoad {
+): { readonly load: BoundedHostLoad; readonly retry: () => void } {
   const { node } = props;
   // The host SERVING this copy - the one `client` addresses and the one whose
   // absence is what leaves the reads pending. Deliberately distinct from
@@ -609,13 +620,14 @@ function usePublishedCopyLoad(
   const servingHostId = useTabHostId();
   const servingReachability = useHostReachability(servingHostId);
   const occurrence = use(SubstitutedChatOccurrenceContext);
+  const identity = {
+    instanceId: occurrence ?? node.instanceId,
+    epicId: props.epicId,
+    chatId: node.chatId,
+    hostId: node.ownerHostId,
+  };
   const { wait } = useChatTileLoadWait({
-    identity: {
-      instanceId: occurrence ?? node.instanceId,
-      epicId: props.epicId,
-      chatId: node.chatId,
-      hostId: node.ownerHostId,
-    },
+    identity,
     viewTabId: props.viewTabId,
     handle: reader,
     snapshotLoaded: reader !== null,
@@ -633,13 +645,25 @@ function usePublishedCopyLoad(
     hostLabel: resolvedHostLabel(servingReachability),
     pending: copyPending,
   });
+  const retry = (): void => {
+    redialHostForRetry(servingHostId);
+    forgetChatTileLoadEpisode(identity);
+    props.restartRead();
+  };
   if (!overdue || boundedLoad.kind === "ready" || boundedLoad.kind === "dead") {
-    return boundedLoad;
+    return { load: boundedLoad, retry };
   }
-  return { kind: "timed-out", hostLabel: boundedLoad.hostLabel };
+  return {
+    load: { kind: "timed-out", hostLabel: boundedLoad.hostLabel },
+    retry,
+  };
 }
 
-function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
+type CopyReaderProps = PublishedChatTileProps & {
+  readonly restartRead: () => void;
+};
+
+function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
   const { node } = props;
   const chatKind = useChatTitleKind(node.chatId);
   const qualified = use(QualifiedPublishedCopyContext);
@@ -722,7 +746,7 @@ function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
     cloudUnpublished,
     replicaPending: replicaQuery.isPending,
   });
-  const boundedLoad = usePublishedCopyLoad(
+  const { load: boundedLoad, retry } = usePublishedCopyLoad(
     props,
     handle ?? replicaHandle,
     copyPending,
@@ -750,7 +774,7 @@ function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
         <TileHostLoadState
           load={boundedLoad}
           subject="agent"
-          onRetry={null}
+          onRetry={retry}
           testId={`published-chat-tile-load-${node.id}`}
         />
       </div>

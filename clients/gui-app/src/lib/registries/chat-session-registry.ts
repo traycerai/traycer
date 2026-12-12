@@ -15,6 +15,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   clearChatOwnerRetry,
   holdsPoolReader,
+  holdsRefusedReader,
   readChatOwnerRetry,
   recordPoolReader,
 } from "@/stores/chats/chat-tile-load-waits";
@@ -39,7 +40,10 @@ import { useAuthService, useHostClient } from "@/lib/host";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
-import { readHostOlderThanDataRefusalVersion } from "@/lib/chats/host-older-than-data-refusals";
+import {
+  hostRefusesEpicStore,
+  readHostOlderThanDataRefusalVersion,
+} from "@/lib/chats/host-older-than-data-refusals";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
@@ -792,7 +796,12 @@ function canRetryRefusalOnNewBuild(
   handle: ChatSessionStoreHandle,
   verdict: OwnerStreamVerdict,
 ): boolean {
-  if (typeof verdict !== "object") return false;
+  if (
+    typeof verdict !== "object" ||
+    verdict.code !== HOST_OLDER_THAN_DATA_FATAL_CODE
+  ) {
+    return false;
+  }
   const refusedVersion = readHostOlderThanDataRefusalVersion(verdict);
   const currentVersion = handle.readServingHostVersion?.() ?? null;
   return (
@@ -840,7 +849,7 @@ function canRestartOwnerRead(state: ChatSessionState): boolean {
   });
 }
 
-export function useOwnerProbeStoreRefusal(input: {
+interface OwnerProbeStoreRefusal {
   readonly hostId: string;
   readonly epicId: string;
   readonly hostVersion: string | null;
@@ -848,7 +857,45 @@ export function useOwnerProbeStoreRefusal(input: {
   readonly verdict: OwnerStreamVerdict;
   readonly observing: boolean;
   readonly clearOnSnapshot: boolean;
-}): (() => void) | null {
+  readonly refusedCopyInstanceId?: string;
+}
+
+function canRetryOwnerIndexRead(
+  input: OwnerProbeStoreRefusal,
+  handle: ChatSessionStoreHandle,
+): boolean {
+  const { refusedCopyInstanceId, verdict, hostId, epicId } = input;
+  if (
+    refusedCopyInstanceId === undefined ||
+    typeof verdict !== "object" ||
+    verdict.code !== "CHAT_INDEX_UNAVAILABLE" ||
+    !holdsRefusedReader(refusedCopyInstanceId, handle.sessionGeneration)
+  ) {
+    return false;
+  }
+  const expectation = readChatOpenExpectation({
+    epicId,
+    hostId,
+    chatId: handle.chatId,
+  });
+  const hostVersion =
+    handle.readServingHostVersion === undefined
+      ? input.hostVersion
+      : handle.readServingHostVersion();
+  return (
+    chatTileSessionStillServes({
+      epicId,
+      hostId,
+      address: handle.chatId,
+      handle,
+      expectationToken: expectation?.token ?? null,
+    }) && !hostRefusesEpicStore({ epicId, hostId, hostVersion })
+  );
+}
+
+export function useOwnerProbeStoreRefusal(
+  input: OwnerProbeStoreRefusal,
+): (() => void) | null {
   const { hostId, epicId, hostVersion, handle, verdict, observing } = input;
   const epic = useMaybeOpenEpicHandle();
   const retry = useCallback((): boolean => {
@@ -867,19 +914,16 @@ export function useOwnerProbeStoreRefusal(input: {
     isLiveSession: observing && handle !== null,
     retry,
   });
-  if (
-    !observing ||
-    handle === null ||
-    !canRetryRefusalOnNewBuild(handle, verdict)
-  ) {
-    return null;
-  }
-  // The automatic reopen may have failed before a stream was created. A
-  // click may retry only that close, still owned by the signed-in viewer.
+  if (!observing || handle === null) return null;
+  const mayRetry = () =>
+    canRetryRefusalOnNewBuild(handle, verdict) ||
+    canRetryOwnerIndexRead(input, handle);
+  if (!mayRetry()) return null;
+  // The click retries only this close, still owned by the signed-in viewer.
   return () => {
     if (
       useAuthStore.getState().profile?.userId !== handle.userId ||
-      !canRetryRefusalOnNewBuild(handle, verdict)
+      !mayRetry()
     )
       return;
     try {
@@ -952,7 +996,8 @@ function ownerStreamVerdict(
   expectedOwnerUserId: string | undefined,
 ): OwnerStreamVerdict {
   if (state.fatalClose !== null) {
-    return state.fatalClose.code === HOST_OLDER_THAN_DATA_FATAL_CODE
+    return state.fatalClose.code === HOST_OLDER_THAN_DATA_FATAL_CODE ||
+      state.fatalClose.code === "CHAT_INDEX_UNAVAILABLE"
       ? state.fatalClose
       : "failed";
   }

@@ -503,6 +503,9 @@ vi.mock("@/lib/chats/chat-owner-pool-state", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/chats/chat-owner-pool-state")>();
   return {
     ...actual,
+    readChatOwnerPoolState: (
+      ...args: Parameters<typeof actual.readChatOwnerPoolState>
+    ) => testState.ownerPoolState ?? actual.readChatOwnerPoolState(...args),
     useChatOwnerPoolState: (hostId: string | null) => {
       const real = actual.useChatOwnerPoolState(hostId);
       return testState.ownerPoolState ?? real;
@@ -4189,14 +4192,19 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       const remount = render(taggedView());
       expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
       expect(registry.peek("epic-1", CHAT.id, CHAT.hostId)).toBe(owner.handle);
-      testState.ownerPoolState = "holding";
-      testState.directoryEntries.set(CHAT.hostId, upgradedEntry);
-      remount.rerender(taggedView());
-      expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
-      expect(beforeCreateStream).toHaveBeenCalledTimes(1);
       expect(
         remount.queryByRole("button", { name: "Retry loading chat" }),
       ).toBeNull();
+      testState.directoryEntries.set(CHAT.hostId, upgradedEntry);
+      for (const ownerState of ["holding", "connecting"] as const) {
+        testState.ownerPoolState = ownerState;
+        remount.rerender(taggedView());
+        expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+        expect(beforeCreateStream).toHaveBeenCalledTimes(1);
+        expect(
+          remount.queryByRole("button", { name: "Retry loading chat" }),
+        ).toBeNull();
+      }
       if (recovery === "a failed factory") {
         beforeCreateStream.mockImplementationOnce(() => {
           throw new Error("owner stream failed to open");
@@ -4275,10 +4283,22 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
         expect(
           remount.container.querySelector(`[data-testid="tile-${copyId}"]`),
         ).not.toBeNull();
+        testState.directoryEntries.set(CHAT.hostId, initialEntry);
+        remount.rerender(taggedView());
+        expect(
+          remount.queryByRole("button", { name: "Retry loading chat" }),
+        ).toBeNull();
+        testState.directoryEntries.set(CHAT.hostId, upgradedEntry);
       }
-      testState.ownerPoolState = "holding";
-      remount.rerender(taggedView());
-      expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+      for (const ownerState of ["holding", "connecting"] as const) {
+        testState.ownerPoolState = ownerState;
+        remount.rerender(taggedView());
+        expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+        expect(owner.streamCreations()).toBe(2);
+        expect(
+          remount.queryByRole("button", { name: "Retry loading chat" }),
+        ).toBeNull();
+      }
       testState.ownerPoolState = "ready";
       remount.rerender(taggedView());
       expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
@@ -4301,10 +4321,31 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
         1,
       );
 
-      if (recovery === "a failed probe") return;
+      let proofStream = owner.callbacksAt(1);
+      if (recovery === "a failed probe") {
+        const retry = proofRemount.getByRole("button", {
+          name: "Retry loading chat",
+        });
+        testState.ownerPoolState = "connecting";
+        fireEvent.click(retry);
+        expect(owner.streamCreations()).toBe(2);
+        testState.ownerPoolState = "ready";
+        fireEvent.click(retry);
+        expect(owner.streamCreations()).toBe(3);
+        expect(proofRemount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+        const waiting = owner.handle.store.getState();
+        expect(waiting.transcriptBaselineEpoch).not.toBe(
+          waiting.connectionEpoch,
+        );
+        expect(waiting.pendingUserMessages).toHaveLength(1);
+        expect(
+          proofRemount.queryByRole("button", { name: "Retry loading chat" }),
+        ).toBeNull();
+        proofStream = owner.callbacksAt(2);
+      }
       act(() => {
-        owner.callbacksAt(1).onConnectionStatus("open", null, null, null);
-        owner.callbacksAt(1).onWindowedSnapshot(currentSnapshot);
+        proofStream.onConnectionStatus("open", null, null, null);
+        proofStream.onWindowedSnapshot(currentSnapshot);
       });
       await waitFor(() => {
         expect(testState.renderedTileRefs.get(CHAT.id)).toMatchObject({
@@ -4315,7 +4356,9 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
       expect(
         proofRemount.container.querySelector(`[data-testid="tile-${copyId}"]`),
       ).toBeNull();
-      expect(owner.handle.store.getState().pendingUserMessages).toHaveLength(0);
+      const proven = owner.handle.store.getState();
+      expect(proven.transcriptBaselineEpoch).toBe(proven.connectionEpoch);
+      expect(proven.pendingUserMessages).toHaveLength(0);
       expect(owner.sent.filter((frame) => frame.kind === "send")).toHaveLength(
         1,
       );

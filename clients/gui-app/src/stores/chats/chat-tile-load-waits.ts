@@ -50,6 +50,14 @@ export function recordChatTileLoadEpisode(
   episodes.set(identity.instanceId, { identity, episode });
 }
 
+/** Retrying a copy replaces the reader but leaves the owner probe intact. */
+export function forgetChatTileLoadEpisode(
+  identity: ChatTileWaitIdentity,
+): void {
+  if (readChatTileLoadEpisode(identity) !== null)
+    episodes.delete(identity.instanceId);
+}
+
 export function evictChatTileLoadEpisodes(
   instanceIds: readonly string[],
 ): void {

@@ -26,6 +26,7 @@ import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
 import * as durablePoolTransport from "@traycer-clients/shared/host-transport/remote/create-remote-transport";
 import * as poolReadiness from "@traycer-clients/shared/host-transport/remote";
+import * as sessionConnectivity from "@/lib/host/session-connectivity";
 import { clearChatPartCache } from "@/lib/chats/cloud-chat-part-cache";
 import { TILE_CONTENT_BUDGET_MS } from "@/lib/host/bounded-load-budgets";
 import { POOL_HOST_ID as POOL_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -604,6 +605,24 @@ describe("TabGroupView with the live and published chat renderers", () => {
       message: "Agent stream closed unexpectedly.",
       detail: fatalClose?.reason,
     });
+  });
+
+  it("retries a stalled copy on the serving pool and renders the fresh reply in place", async () => {
+    const pending = await startDeferredPoolCopyRead(
+      "retry-stalled-published-copy",
+    );
+    const redial = vi.spyOn(sessionConnectivity, "redialHostForRetry");
+    onTestFinished(() => redial.mockRestore());
+    await advanceLegendListTime(TILE_CONTENT_BUDGET_MS);
+    const reads = cloudResolverRequests.length;
+    fixtureState.cloudResolverDeferred = null;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(redial).toHaveBeenCalledExactlyOnceWith(POOL_ID);
+    await waitFor(() => expect(cloudResolverRequests).toHaveLength(reads + 1));
+    await waitFor(() => expect(cloudPartRequests.length).toBeGreaterThan(0));
+    await advanceLegendListTime(0);
+    expect(await screen.findByText("here is the change")).not.toBeNull();
+    expect(pending.pool.peer.opens).toHaveLength(1);
   });
 
   it("reports the refused pool close before applying status, then keeps the readable copy without a duplicate row", async () => {

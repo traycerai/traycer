@@ -8,6 +8,7 @@ import {
   POOL_HOST_ID,
 } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  readChatOwnerPoolState,
   type ChatOwnerPoolState,
   useChatOwnerPoolState,
 } from "@/lib/chats/chat-owner-pool-state";
@@ -1550,6 +1551,7 @@ function useOwnerStoreRefusal(input: {
     verdict,
     observing: ownerReady,
     clearOnSnapshot: false,
+    refusedCopyInstanceId: activeTab.instanceId,
   });
   const ownerRefusesStore = useHoldRefusedOwnerCopy({
     instanceId: activeTab.instanceId,
@@ -1558,7 +1560,7 @@ function useOwnerStoreRefusal(input: {
     refused:
       recordedRefusal ||
       fatalCode === "HOST_OLDER_THAN_DATA" ||
-      typeof verdict === "object",
+      (typeof verdict === "object" && verdict.code === "HOST_OLDER_THAN_DATA"),
     proven: verdict === "snapshot",
   });
   return {
@@ -1578,9 +1580,8 @@ function useHoldRefusedOwnerCopy(input: {
   const ready = ownerState === "ready";
   const readyRefusal = ready && refused;
   const generation = probe?.sessionGeneration ?? null;
-  // Keep the copy while an upgrade probe is pending, even if the directory
-  // temporarily lifts the ready lease. Returning needs both readiness and
-  // proof from the same store.
+  // Keep the copy through a reconnect or a lapse in the ready lease.
+  // Returning needs both readiness and proof from the same store.
   const holding =
     generation !== null &&
     (readyRefusal ||
@@ -1589,7 +1590,11 @@ function useHoldRefusedOwnerCopy(input: {
     if (generation !== null)
       recordRefusedReader(instanceId, holding ? generation : null);
   }, [instanceId, generation, holding]);
-  return readyRefusal || (holding && (ready || ownerState === "holding"));
+  return (
+    readyRefusal ||
+    (holding &&
+      (ready || ownerState === "holding" || ownerState === "connecting"))
+  );
 }
 
 function useCurrentOwnerProof(args: {
@@ -1660,10 +1665,20 @@ function RetryUpgradedOwner({
   readonly node: PublishedChatTileRef;
   readonly retry: () => void;
 }): ReactNode {
+  const directory = useHostBinding()?.directory ?? null;
   if (!useCopyOwnerAvailable(node)) return null;
   return (
     <div className="flex shrink-0 justify-end px-3 py-1">
-      <Button type="button" variant="outline" size="sm" onClick={retry}>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          if (readChatOwnerPoolState(node.ownerHostId, directory) === "ready") {
+            retry();
+          }
+        }}
+      >
         Retry loading chat
       </Button>
     </div>

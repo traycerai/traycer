@@ -37,9 +37,9 @@ export function useChatLoadDeadlineAnchor(
     elapsed: performance.now(),
   }));
   const start = wait?.elapsedStart;
-  if (beganAt === null || start === undefined || start >= mounted.elapsed)
+  if (beganAt === null || start === undefined || start > mounted.elapsed)
     return beganAt;
-  return Math.min(beganAt, mounted.wall - Math.floor(mounted.elapsed - start));
+  return mounted.wall - Math.floor(mounted.elapsed - start);
 }
 
 function elapsedStartFor(startedAt: number): number {

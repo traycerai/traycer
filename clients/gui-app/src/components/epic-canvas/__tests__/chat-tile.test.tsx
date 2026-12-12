@@ -4974,6 +4974,7 @@ describe("<ChatTile />", () => {
       await advanceLegendListTime(handoffAt);
       elapsed.mockReturnValue(handoffAt);
       if (handoffAt === 50_000) vi.setSystemTime(Date.now() - 120_000);
+      if (handoffAt === 19_000) vi.setSystemTime(Date.now() + 120_000);
       const poolTask = installPoolTaskTransportSpy(COMPLETE_TEST_LANE_MANIFEST);
       act(() => {
         const snapshot = authority.goCold(HOST_ID);
@@ -5008,6 +5009,7 @@ describe("<ChatTile />", () => {
       const servingRedial = vi.spyOn(sessionConnectivity, "redialHostForRetry");
       const routeBeforeServingRetry = authority.snapshot();
       const streamsBeforeRetry = chatHarness.streamCreations();
+      elapsed.mockReturnValue(60_000);
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
       expect(servingRedial).toHaveBeenCalledWith(POOL_HOST_ID);
       expect(chatHarness.streamCreations()).toBe(streamsBeforeRetry + 1);
