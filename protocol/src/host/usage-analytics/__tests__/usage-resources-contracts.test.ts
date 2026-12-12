@@ -11,6 +11,7 @@ const response = {
   at: [0],
   settledThroughMs: 0,
   asleep: [false],
+  running: [null],
   cpuUsed: gap,
   cpuGiven: gap,
   memoryUsed: gap,
@@ -39,6 +40,9 @@ describe("host.usage.sandboxResources@1.0", () => {
     expect(contract.responseSchema.parse(response)).toEqual(response);
     expect(
       contract.responseSchema.safeParse({ ...response, asleep: [] }).success,
+    ).toBe(false);
+    expect(
+      contract.responseSchema.safeParse({ ...response, running: [] }).success,
     ).toBe(false);
   });
 });
