@@ -17696,7 +17696,8 @@ describe("<ChatTile />", () => {
       await waitForChatTileLoaded();
 
       act(() => {
-        liveHandle().store.setState({
+        liveHandle().store.setState((session) => ({
+          transcriptWindow: { ...session.transcriptWindow, rowCount: 0 },
           messages: [
             storedRow(
               botGreetingMessageId(CHAT_ARTIFACT.id),
@@ -17715,7 +17716,7 @@ describe("<ChatTile />", () => {
               userId: "owner-1",
             }),
           ],
-        });
+        }));
       });
       await settleLegendList();
 
