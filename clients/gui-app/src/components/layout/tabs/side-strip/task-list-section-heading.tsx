@@ -15,7 +15,7 @@ const SECTION_ICON: Readonly<Record<TaskListSection["bucket"], LucideIcon>> = {
 /**
  * A task list section's title, as the task sidebar titles its sections: the
  * environment's icon, its name in capitals and how many open tabs it holds.
- * A computer's group says after them, muted, that its computer is connecting
+ * A computer's group says under them, muted, that its computer is connecting
  * or unavailable, in the account row's words, so its tasks read as not
  * answered rather than gone: they stay under it while it cannot answer.
  * Nothing while it is connected, and nothing for any other group (`hostId`
@@ -44,21 +44,22 @@ export function TaskListSectionHeading(props: {
           icon={SECTION_ICON[props.bucket]}
           title={props.heading}
           count={
-            <>
-              <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
-                {props.count}
-              </span>
-              {word === null ? null : (
-                <span
-                  data-testid="task-list-section-host-word"
-                  className="shrink-0 truncate text-ui-xs text-muted-foreground/70"
-                >
-                  {word}
-                </span>
-              )}
-            </>
+            <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
+              {props.count}
+            </span>
           }
-          subtitle={null}
+          // Under the name rather than beside it, so a narrow list still has
+          // room for the computer's name.
+          subtitle={
+            word === null ? null : (
+              <p
+                data-testid="task-list-section-host-word"
+                className="truncate text-ui-xs leading-tight text-muted-foreground/70"
+              >
+                {word}
+              </p>
+            )
+          }
           // The list is narrower than the sidebar, and the icon is how a
           // section reads at a glance there.
           iconGivesWay={false}
