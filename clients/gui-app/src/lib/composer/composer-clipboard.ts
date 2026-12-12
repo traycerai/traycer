@@ -207,9 +207,45 @@ function serializeComposerClipboardPayload(content: JsonContent): string {
   const payload: ComposerClipboardPayload = {
     schema: CLIPBOARD_SCHEMA,
     version: CLIPBOARD_VERSION,
-    content,
+    content: clipboardCompatibleContent(content),
   };
   return JSON.stringify(payload);
+}
+
+function unavailableAttachmentFileName(node: JsonContent): string {
+  const name = (stringValue(node.attrs?.fileName) ?? "").trim();
+  return name.length > 0 ? name : "File";
+}
+
+function clipboardCompatibleContent(node: JsonContent): JsonContent {
+  if (node.type === "externalUnavailableAttachment") {
+    return { type: "text", text: unavailableAttachmentFileName(node) };
+  }
+  if (node.content === undefined) return node;
+  return {
+    ...node,
+    content: clipboardCompatibleChildren(node.content),
+  };
+}
+
+/**
+ * A space at an attachment boundary when an unavailable file is on either
+ * side, so a paste does not glue `report.pdf`, a held `kept.pdf`, and
+ * `notes.txt` into one word. Two ordinary attachments get no extra space.
+ */
+function clipboardCompatibleChildren(
+  nodes: ReadonlyArray<JsonContent>,
+): JsonContent[] {
+  const content: JsonContent[] = [];
+  let previous: JsonContent | null = null;
+  for (const child of nodes) {
+    if (unavailableAttachmentBoundarySeparator(previous, child) === " ") {
+      content.push({ type: "text", text: " " });
+    }
+    content.push(clipboardCompatibleContent(child));
+    previous = child;
+  }
+  return content;
 }
 
 export function parseComposerClipboardHtml(html: string): JsonContent | null {
@@ -237,10 +273,55 @@ function composerClipboardPlainTextFromNodes(
   ctx: ClipboardTextContext,
   separator: string,
 ): string {
-  return nodes
-    .map((node) => composerClipboardPlainTextFromNode(node, ctx))
-    .filter((text) => text.length > 0)
-    .join(separator);
+  const parts: string[] = [];
+  let previous: JsonContent | null = null;
+  for (const node of nodes) {
+    const text = composerClipboardPlainTextFromNode(node, ctx);
+    if (text.length > 0) {
+      if (parts.length > 0) {
+        parts.push(clipboardInlineSeparator(previous, node, separator));
+      }
+      parts.push(text);
+    }
+    previous = node;
+  }
+  return parts.join("");
+}
+
+function clipboardInlineSeparator(
+  previous: JsonContent | null,
+  node: JsonContent,
+  separator: string,
+): string {
+  if (separator.length === 0) {
+    return unavailableAttachmentBoundarySeparator(previous, node);
+  }
+  return separator;
+}
+
+function isProjectedAttachment(node: JsonContent): boolean {
+  return (
+    node.type === "externalUnavailableAttachment" ||
+    node.type === "fileAttachment" ||
+    node.type === "imageAttachment"
+  );
+}
+
+function unavailableAttachmentBoundarySeparator(
+  previous: JsonContent | null,
+  node: JsonContent,
+): string {
+  if (previous === null) return "";
+  if (!isProjectedAttachment(previous) || !isProjectedAttachment(node)) {
+    return "";
+  }
+  if (
+    previous.type !== "externalUnavailableAttachment" &&
+    node.type !== "externalUnavailableAttachment"
+  ) {
+    return "";
+  }
+  return " ";
 }
 
 function composerClipboardPlainTextFromNode(
@@ -267,6 +348,9 @@ function composerClipboardInlinePlainText(
   if (node.type === "hardBreak") return "\n";
   if (node.type === "mention") return mentionPlainTextFromAttrs(node.attrs);
   if (node.type === "slashCommand") return ctx.slashText(node.attrs);
+  if (node.type === "externalUnavailableAttachment") {
+    return unavailableAttachmentFileName(node);
+  }
   if (node.type === "imageAttachment" || node.type === "fileAttachment") {
     return ctx.attachmentText(node);
   }

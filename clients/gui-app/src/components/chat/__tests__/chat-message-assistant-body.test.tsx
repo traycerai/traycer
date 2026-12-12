@@ -17,8 +17,15 @@ import {
   type OpenSubagentAsChat,
 } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { CourierThreadContext } from "@/components/courier/courier-thread-context";
+import {
+  courierSegmentKey,
+  type CourierThreadMarks,
+} from "@/components/courier/courier-thread-marks";
+import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import { formatMessageTimeWithSeconds } from "@/lib/relative-time";
 import type { AutonomousResumeTrigger } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -34,6 +41,7 @@ import type {
   SubagentSegment as SubagentSegmentModel,
   ToolSegment,
 } from "@/stores/composer/chat-store";
+import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 
 function render(ui: ReactNode) {
   return rtlRender(
@@ -1294,4 +1302,157 @@ describe("AssistantMessageBody, a bot's message to the person in the Detailed vi
     expect(screen.queryByTestId("person-message-text")).toBeNull();
     expect(screen.getByRole("button", { name: /Sent message/ })).toBeTruthy();
   });
+});
+
+type ExternalReplyStatus = ExternalReplyStamp["status"];
+type ExternalReplySource = "person send" | "recovery text";
+type ExternalReplySurface = "Detailed" | "Courier";
+
+function stampedReplySegment(
+  source: ExternalReplySource,
+  status: ExternalReplyStatus,
+): MessageSegment {
+  const externalReply: ExternalReplyStamp = {
+    sendId: "external-send-1",
+    status,
+  };
+  if (source === "recovery text") {
+    return {
+      id: "external-recovery-text",
+      kind: "text",
+      markdown: "The event was accepted.",
+      sentAt: 4_200,
+      externalReply,
+      isStreaming: false,
+    };
+  }
+  return {
+    id: "external-person-send",
+    kind: "tool",
+    toolName: "mcp__traycer_a2a__traycer_send_message",
+    inputSummary: null,
+    inputDetail: null,
+    taskTodoItems: null,
+    error: null,
+    agentMessageSend: {
+      receiverAgentId: COURIER_PERSON_RECIPIENT,
+      message: "The event was accepted.",
+      responseId: null,
+      expectReply: false,
+    },
+    externalReply,
+    managedCommand: null,
+    agentMessageReceipt: null,
+    agentMessageDelivery: null,
+    botSendReceipt: null,
+    status: "completed",
+    isStreaming: false,
+    endState: null,
+    stopped: false,
+    progress: null,
+    backgroundOutput: null,
+    backgroundTask: false,
+    startedAt: 4_200,
+    durationMs: null,
+    parentId: null,
+    imageResults: [],
+    artifact: null,
+    mcpApp: null,
+    feedbackDraft: null,
+  };
+}
+
+function courierRenderedSegment(segment: MessageSegment): MessageSegment {
+  const message = {
+    ...makeMessage(1, "assistant"),
+    segments: [segment],
+    completedAt: 5_000,
+  };
+  const projected = projectCourierTranscript({
+    messages: [message],
+    judgingApprovalIds: new Set(),
+  });
+  const projectedRow = projected.at(0);
+  if (projectedRow === undefined)
+    throw new Error(
+      "The external reply segment was not projected for Courier.",
+    );
+  const visibleSegment = projectedRow.segments.at(0);
+  if (visibleSegment === undefined)
+    throw new Error(
+      "The external reply segment was not projected for Courier.",
+    );
+  return visibleSegment;
+}
+
+function courierMarksFor(segmentId: string): CourierThreadMarks {
+  return {
+    dayBefore: new Map(),
+    botBubbleTime: new Map([
+      [
+        courierSegmentKey("assistant:turn-1", segmentId),
+        { label: "11:07", shown: true },
+      ],
+    ]),
+    runEnd: new Set(),
+    cardRunTime: new Map(),
+    unreadFrom: null,
+  };
+}
+
+function externalReplyView(
+  source: ExternalReplySource,
+  surface: ExternalReplySurface,
+  status: ExternalReplyStatus,
+) {
+  const sourceSegment = stampedReplySegment(source, status);
+  const segment =
+    surface === "Courier"
+      ? courierRenderedSegment(sourceSegment)
+      : sourceSegment;
+  return (
+    <CourierSkinContext value={surface === "Courier"}>
+      <CourierThreadContext.Provider value={courierMarksFor(segment.id)}>
+        <AssistantMessageBody
+          turnId={null}
+          {...bodyProps({
+            segments: [segment],
+            elapsedStartedAt: 0,
+            completedAt: 5_000,
+          })}
+        />
+      </CourierThreadContext.Provider>
+    </CourierSkinContext>
+  );
+}
+
+describe("external reply status across Detailed and Courier surfaces", () => {
+  it.each([
+    { source: "person send" as const, surface: "Detailed" as const },
+    { source: "recovery text" as const, surface: "Detailed" as const },
+    { source: "person send" as const, surface: "Courier" as const },
+    { source: "recovery text" as const, surface: "Courier" as const },
+  ])(
+    "$source updates its refused badge in $surface without moving the visible time",
+    ({ source, surface }) => {
+      const { rerender } = render(externalReplyView(source, surface, "queued"));
+      const readVisibleTime = (): string =>
+        surface === "Courier"
+          ? screen.getByText("11:07").textContent
+          : screen.getByTestId("assistant-elapsed-footer").textContent;
+      const initialTime = readVisibleTime();
+      expect(initialTime).not.toBe("");
+      expect(screen.queryByText("not delivered")).toBeNull();
+
+      rerender(externalReplyView(source, surface, "refused"));
+      expect(screen.getByText("not delivered")).toBeTruthy();
+      expect(readVisibleTime()).toBe(initialTime);
+
+      for (const status of ["posted", "unknown"] as const) {
+        rerender(externalReplyView(source, surface, status));
+        expect(screen.queryByText("not delivered")).toBeNull();
+        expect(readVisibleTime()).toBe(initialTime);
+      }
+    },
+  );
 });

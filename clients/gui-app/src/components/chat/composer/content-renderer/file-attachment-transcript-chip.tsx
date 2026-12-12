@@ -101,6 +101,35 @@ function StaticFileChip(props: {
   );
 }
 
+/** The bytes are permanently unavailable, so the chip has no download action. */
+export function MissingFileTranscriptChip(props: {
+  readonly fileName: string;
+  readonly classNames: ComposerInlineChipClassNames;
+  readonly clipboardTwin: ReactNode;
+}) {
+  const { fileName, classNames, clipboardTwin } = props;
+  return (
+    <TooltipWrapper
+      label="This file is no longer available."
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <span
+        aria-label={`${fileName}, file unavailable`}
+        className={cn(classNames.root, "text-muted-foreground")}
+        data-composer-chip="file-attachment"
+        data-file-attachment-state="missing"
+      >
+        <FileWarning className={classNames.mutedIcon} aria-hidden />
+        <span className={cn(classNames.text, "line-through")}>{fileName}</span>
+        <span className="shrink-0">File unavailable</span>
+        {clipboardTwin}
+      </span>
+    </TooltipWrapper>
+  );
+}
+
 function DownloadableFileChip(props: {
   readonly attrs: FileAttachmentAttrs;
   readonly epicId: string;
@@ -163,26 +192,11 @@ function DownloadableFileChip(props: {
 
   if (download.data?.ok === false) {
     return (
-      <TooltipWrapper
-        label="This file is no longer available."
-        side="top"
-        sideOffset={undefined}
-        align={undefined}
-      >
-        <span
-          aria-label={`${attrs.fileName}, file unavailable`}
-          className={cn(classNames.root, "text-muted-foreground")}
-          data-composer-chip="file-attachment"
-          data-file-attachment-state="missing"
-        >
-          <FileWarning className={classNames.mutedIcon} aria-hidden />
-          <span className={cn(classNames.text, "line-through")}>
-            {attrs.fileName}
-          </span>
-          <span className="shrink-0">File unavailable</span>
-          {clipboardTwin}
-        </span>
-      </TooltipWrapper>
+      <MissingFileTranscriptChip
+        fileName={attrs.fileName}
+        classNames={classNames}
+        clipboardTwin={clipboardTwin}
+      />
     );
   }
 

@@ -21,6 +21,7 @@ import type {
 import type {
   BotSendReceipt,
   ChatRequestStamp,
+  ExternalReplyStamp,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type {
   ChatActiveTurn,
@@ -364,7 +365,10 @@ function blockContentVersion(block: OpenContentBlock): number {
   // — this signature runs once per block per render during streaming.
   switch (block.type) {
     case "text":
-      return textBlockContentVersion(block);
+      return externalReplyVersion(
+        textBlockContentVersion(block),
+        block.externalReply,
+      );
     case "reasoning":
       return block.content.length;
     case "error":
@@ -374,13 +378,24 @@ function blockContentVersion(block: OpenContentBlock): number {
     case "plan":
       return planBlockContentVersion(block);
     case "tool_call":
-      return toolCallBlockContentVersion(block);
+      return externalReplyVersion(
+        toolCallBlockContentVersion(block),
+        block.externalReply,
+      );
     case "approval":
     case "file_change":
       return requestStampVersion(block);
     default:
       return 0;
   }
+}
+
+function externalReplyVersion(
+  previous: number,
+  stamp: ExternalReplyStamp | undefined,
+): number {
+  if (stamp === undefined) return previous;
+  return hashStringField(hashStringField(previous, stamp.sendId), stamp.status);
 }
 
 /** A request stamp lands, and settles, without a status change. */
@@ -4191,6 +4206,14 @@ function renderUserMessage(
     ...(message.message.kind === "slack"
       ? { slackMessage: message.message }
       : {}),
+    ...(message.message.kind === "external"
+      ? {
+          // Vendor `occurredAt` stays on `externalMessage` for the row's own
+          // clock. `sentAt` is an admission-ordered instant (a steer), and
+          // Courier's day dividers, floor and seen-watermark read it as one.
+          externalMessage: message.message,
+        }
+      : {}),
   };
 }
 
@@ -5612,17 +5635,24 @@ const BLOCK_HANDLERS: {
         parentId: block.parentBlockId ?? null,
       };
     }
-    return block.text.length === 0
-      ? null
-      : {
-          kind: "text",
-          markdown: block.text,
-          ...(block.browserSession === undefined
-            ? {}
-            : { browserSession: block.browserSession }),
-          isStreaming: block.status === "streaming",
-          ...parentIdField(block.parentBlockId),
-        };
+    if (block.text.length === 0 && block.externalReply === undefined) {
+      return null;
+    }
+    return {
+      kind: "text",
+      markdown: block.text,
+      ...(block.externalReply === undefined
+        ? {}
+        : {
+            externalReply: block.externalReply,
+            sentAt: block.timestamp,
+          }),
+      ...(block.browserSession === undefined
+        ? {}
+        : { browserSession: block.browserSession }),
+      isStreaming: block.status === "streaming",
+      ...parentIdField(block.parentBlockId),
+    };
   },
   reasoning: (block) =>
     block.content.length === 0
@@ -5648,6 +5678,9 @@ const BLOCK_HANDLERS: {
     taskTodoItems: block.taskTodoItems,
     error: block.error,
     agentMessageSend: absentAsNull(block.agentMessageSend),
+    ...(block.externalReply === undefined
+      ? {}
+      : { externalReply: block.externalReply }),
     managedCommand: block.managedCommand,
     agentMessageReceipt: absentAsNull(block.agentMessageReceipt),
     agentMessageDelivery: absentAsNull(block.agentMessageDelivery),

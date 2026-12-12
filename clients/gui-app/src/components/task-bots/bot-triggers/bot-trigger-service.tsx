@@ -1,0 +1,527 @@
+import { useLayoutEffect, useState } from "react";
+import type { ConnectorBindingSchema } from "@traycer/protocol/environment/connector-bindings";
+import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
+import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  installReady,
+  linksToConnectors,
+  showsStoredTriggers,
+  shownLabel,
+  withParameter,
+  withTriggerToggled,
+  type BotTriggerServiceAdvertisement,
+  type ExistingBindingDraft,
+  type TriggerDraft,
+} from "@/hooks/bot-triggers/bot-trigger-model";
+import {
+  useBotTriggerScopeOptions,
+  type BotTriggerScopeOptions,
+} from "@/hooks/bot-triggers/use-bot-connector-options";
+import {
+  serviceDraftKey,
+  type BotTriggersController,
+  type NewTriggerDraft,
+} from "@/hooks/bot-triggers/use-bot-triggers";
+
+export function BotTriggerService(props: {
+  readonly service: BotTriggerServiceAdvertisement;
+  readonly bot: ConnectorBotKey;
+  readonly controller: BotTriggersController;
+  readonly listKey: string;
+  readonly onConnectors: () => void;
+}) {
+  const { service, controller } = props;
+  const ready = installReady(service);
+  const draftKey =
+    service.installKey === null
+      ? ""
+      : serviceDraftKey(service.provider, service.installKey);
+  const newDraft = draftOf(controller.newDrafts, draftKey);
+  const scopeKind = scopeKindFor(newDraft, service.descriptor.scopeKinds);
+  const scope = useBotTriggerScopeOptions({
+    bot: props.bot,
+    provider: service.provider,
+    installKey: service.installKey ?? "",
+    scopeKind,
+    enabled: ready && newDraft !== null && scopeKind.length > 0,
+  });
+  const optionsClosed = scope.status === "not_connected";
+  const setProviderClosed = controller.setProviderClosed;
+  useLayoutEffect(() => {
+    if (service.installKey === null) return;
+    const key = serviceDraftKey(service.provider, service.installKey);
+    setProviderClosed(key, optionsClosed);
+    return () => {
+      setProviderClosed(key, false);
+    };
+  }, [setProviderClosed, optionsClosed, service.installKey, service.provider]);
+  const inactive = !service.connected || optionsClosed || !controller.canEdit;
+  const showConnectors =
+    linksToConnectors(service.provider) &&
+    (!service.connected || scope.status === "not_connected");
+  const rows = controller.bindings.filter(
+    (binding) => binding.provider === service.provider,
+  );
+  return (
+    <div
+      className="flex flex-col gap-3"
+      data-testid={`bot-trigger-service-${service.provider}`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="min-w-0 truncate text-ui-sm font-medium text-foreground">
+          {connectorProviderLabel(service.provider)}
+        </span>
+        {showConnectors ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-testid={`bot-trigger-connectors-${service.provider}`}
+            onClick={props.onConnectors}
+          >
+            Connectors
+          </Button>
+        ) : null}
+      </div>
+      {showsStoredTriggers(service)
+        ? rows.map((binding) => {
+            const draft = controller.drafts.find(
+              (item) => item.bindingId === binding.id,
+            );
+            if (draft === undefined || draft.removed) return null;
+            return (
+              <ExistingTrigger
+                key={binding.id}
+                draft={draft}
+                descriptor={service.descriptor}
+                options={scope.options}
+                disabled={controller.saving || inactive}
+                listKey={props.listKey}
+                onDraft={controller.setExisting}
+              />
+            );
+          })
+        : null}
+      {ready && newDraft !== null && scope.status !== "not_connected" ? (
+        <NewTrigger
+          draft={newDraft}
+          draftKey={draftKey}
+          descriptor={service.descriptor}
+          scope={scope}
+          disabled={controller.saving || !controller.canEdit}
+          listKey={props.listKey}
+          controller={controller}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function ExistingTrigger(props: {
+  readonly draft: ExistingBindingDraft;
+  readonly descriptor: ConnectorBindingSchema;
+  readonly options: BotTriggerScopeOptions["options"];
+  readonly disabled: boolean;
+  readonly listKey: string;
+  readonly onDraft: (draft: ExistingBindingDraft) => void;
+}) {
+  const match = props.options.find(
+    (option) => option.key === props.draft.scopeKey,
+  );
+  const label =
+    match === undefined
+      ? shownLabel(props.draft.scopeKey, props.draft.scopeKey)
+      : shownLabel(match.label, props.draft.scopeKey);
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="min-w-0 truncate text-ui-sm text-foreground">
+          {label}
+        </span>
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={props.disabled}
+          data-testid={`bot-trigger-remove-${props.draft.bindingId}`}
+          onClick={() => props.onDraft({ ...props.draft, removed: true })}
+        >
+          Remove
+        </Button>
+      </div>
+      <TriggerEditor
+        descriptor={props.descriptor}
+        triggers={props.draft.triggers}
+        disabled={props.disabled}
+        idPrefix={props.draft.bindingId}
+        listKey={props.listKey}
+        onTriggers={(triggers) => props.onDraft({ ...props.draft, triggers })}
+      />
+    </div>
+  );
+}
+
+function NewTrigger(props: {
+  readonly draft: NewTriggerDraft;
+  readonly draftKey: string;
+  readonly descriptor: ConnectorBindingSchema;
+  readonly scope: BotTriggerScopeOptions;
+  readonly disabled: boolean;
+  readonly listKey: string;
+  readonly controller: BotTriggersController;
+}) {
+  const kinds = uniqueStrings(props.descriptor.scopeKinds);
+  return (
+    <div className="flex flex-col gap-3">
+      {kinds.length > 1 ? (
+        <Select
+          value={props.draft.scopeKind}
+          onValueChange={(scopeKind) =>
+            props.controller.setScopeKind(props.draftKey, scopeKind)
+          }
+          disabled={props.disabled}
+        >
+          <SelectTrigger
+            size="sm"
+            className="w-full"
+            aria-label="Scope kind"
+            data-testid={`bot-trigger-scope-kind-${props.draft.provider}`}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {kinds.map((kind) => (
+              <SelectItem key={kind} value={kind}>
+                {shownLabel(kind, kind)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
+      <ScopePicker
+        provider={props.draft.provider}
+        scopeKey={props.draft.scopeKey}
+        scope={props.scope}
+        disabled={props.disabled}
+        onScopeKey={(scopeKey) =>
+          props.controller.setNewScopeKey(props.draftKey, scopeKey)
+        }
+      />
+      <TriggerEditor
+        descriptor={props.descriptor}
+        triggers={props.draft.triggers}
+        disabled={props.disabled}
+        idPrefix={`new-${props.draft.provider}`}
+        listKey={props.listKey}
+        onTriggers={(triggers) =>
+          props.controller.setNewTriggers(props.draftKey, triggers)
+        }
+      />
+    </div>
+  );
+}
+
+function ScopePicker(props: {
+  readonly provider: string;
+  readonly scopeKey: string | null;
+  readonly scope: BotTriggerScopeOptions;
+  readonly disabled: boolean;
+  readonly onScopeKey: (scopeKey: string) => void;
+}) {
+  if (props.scope.status === "loading") {
+    return (
+      <AgentSpinningDots
+        className={undefined}
+        testId={`bot-trigger-scope-loading-${props.provider}`}
+        variant={undefined}
+        tone="muted"
+      />
+    );
+  }
+  if (props.scope.status !== "ready") return null;
+  const known = props.scope.options.some(
+    (option) => option.key === props.scopeKey,
+  );
+  const options =
+    props.scopeKey !== null && !known
+      ? [{ key: props.scopeKey, label: props.scopeKey }, ...props.scope.options]
+      : props.scope.options;
+  return (
+    <div className="flex flex-col gap-1.5">
+      {options.length > 0 ? (
+        <Select
+          value={props.scopeKey ?? ""}
+          onValueChange={props.onScopeKey}
+          disabled={props.disabled}
+        >
+          <SelectTrigger
+            size="sm"
+            className="w-full"
+            aria-label="Scope"
+            data-testid={`bot-trigger-scope-${props.provider}`}
+          >
+            <SelectValue placeholder="Scope" />
+          </SelectTrigger>
+          <SelectContent>
+            {options.map((option) => (
+              <SelectItem key={option.key} value={option.key}>
+                {shownLabel(option.label, option.key)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
+      {props.scope.hasMore ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={props.disabled || props.scope.loadingMore}
+          data-testid={`bot-trigger-more-${props.provider}`}
+          onClick={() => {
+            void props.scope.loadMore();
+          }}
+        >
+          {props.scope.loadingMore ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId={`bot-trigger-more-spinner-${props.provider}`}
+              variant={undefined}
+              tone="inherit"
+            />
+          ) : null}
+          More
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function TriggerEditor(props: {
+  readonly descriptor: ConnectorBindingSchema;
+  readonly triggers: readonly TriggerDraft[];
+  readonly disabled: boolean;
+  readonly idPrefix: string;
+  readonly listKey: string;
+  readonly onTriggers: (triggers: readonly TriggerDraft[]) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-3">
+      {props.descriptor.triggers.map((definition) => {
+        const selected = props.triggers.some(
+          (trigger) => trigger.kind === definition.kind,
+        );
+        return (
+          <div key={definition.kind} className="flex flex-col gap-1.5">
+            <label className="flex items-center gap-2">
+              <Checkbox
+                checked={selected}
+                disabled={props.disabled}
+                data-testid={`bot-trigger-kind-${props.idPrefix}-${definition.kind}`}
+                onCheckedChange={(value) => {
+                  if (value === "indeterminate") return;
+                  props.onTriggers(
+                    withTriggerToggled(props.triggers, definition.kind, value),
+                  );
+                }}
+              />
+              <span className="min-w-0 text-ui-sm text-foreground">
+                {shownLabel(definition.label, definition.kind)}
+              </span>
+            </label>
+            {selected
+              ? definition.parameters.map((parameter) => (
+                  <ParameterField
+                    key={parameter.key}
+                    kind={definition.kind}
+                    parameterKey={parameter.key}
+                    parameterType={parameter.type}
+                    triggers={props.triggers}
+                    disabled={props.disabled}
+                    idPrefix={props.idPrefix}
+                    listKey={props.listKey}
+                    onTriggers={props.onTriggers}
+                  />
+                ))
+              : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function ParameterField(props: {
+  readonly kind: string;
+  readonly parameterKey: string;
+  readonly parameterType: "string" | "number" | "boolean" | "string-list";
+  readonly triggers: readonly TriggerDraft[];
+  readonly disabled: boolean;
+  readonly idPrefix: string;
+  readonly listKey: string;
+  readonly onTriggers: (triggers: readonly TriggerDraft[]) => void;
+}) {
+  const parameterType = props.parameterType;
+  const label = shownLabel(props.parameterKey, props.parameterKey);
+  const current = props.triggers.find((trigger) => trigger.kind === props.kind)
+    ?.parameters[props.parameterKey];
+  const setValue = (
+    value: string | number | boolean | readonly string[] | undefined,
+  ) => {
+    props.onTriggers(
+      withParameter(props.triggers, props.kind, props.parameterKey, value),
+    );
+  };
+  if (parameterType === "boolean") {
+    return (
+      <label className="flex items-center gap-2">
+        <Checkbox
+          checked={current === true}
+          disabled={props.disabled}
+          data-testid={`bot-trigger-param-${props.idPrefix}-${props.kind}-${props.parameterKey}`}
+          onCheckedChange={(value) => {
+            if (value === "indeterminate") return;
+            setValue(value);
+          }}
+        />
+        <span className="min-w-0 text-ui-sm text-foreground">{label}</span>
+      </label>
+    );
+  }
+  if (parameterType === "string-list") {
+    const listed = Array.isArray(current)
+      ? current.filter(isString)
+      : undefined;
+    return (
+      <StringListParameter
+        label={label}
+        value={listed}
+        disabled={props.disabled}
+        listKey={props.listKey}
+        onValue={setValue}
+      />
+    );
+  }
+  return (
+    <label className="flex flex-col gap-1.5">
+      <span className="text-ui-sm font-medium text-foreground">{label}</span>
+      <Input
+        size="sm"
+        variant="default"
+        type={parameterType === "number" ? "number" : "text"}
+        disabled={props.disabled}
+        value={inputValue(current, parameterType)}
+        data-testid={`bot-trigger-param-${props.idPrefix}-${props.kind}-${props.parameterKey}`}
+        onChange={(event) => {
+          setValue(readInput(event.target.value, parameterType));
+        }}
+      />
+    </label>
+  );
+}
+
+function StringListParameter(props: {
+  readonly label: string;
+  readonly value: readonly string[] | undefined;
+  readonly disabled: boolean;
+  readonly listKey: string;
+  readonly onValue: (value: readonly string[]) => void;
+}) {
+  const [seen, setSeen] = useState(props.listKey);
+  const [text, setText] = useState(joined(props.value));
+  if (seen !== props.listKey) {
+    setSeen(props.listKey);
+    setText(joined(props.value));
+  }
+  return (
+    <label className="flex flex-col gap-1.5">
+      <span className="text-ui-sm font-medium text-foreground">
+        {props.label}
+      </span>
+      <Input
+        size="sm"
+        variant="default"
+        type="text"
+        disabled={props.disabled}
+        value={text}
+        onChange={(event) => {
+          const next = event.target.value;
+          setText(next);
+          props.onValue(
+            next
+              .split(",")
+              .map((part) => part.trim())
+              .filter((part) => part.length > 0),
+          );
+        }}
+      />
+    </label>
+  );
+}
+
+function draftOf(
+  drafts: Readonly<Record<string, NewTriggerDraft>>,
+  key: string,
+): NewTriggerDraft | null {
+  if (!Object.hasOwn(drafts, key)) return null;
+  return drafts[key];
+}
+
+function scopeKindFor(
+  draft: NewTriggerDraft | null,
+  scopeKinds: readonly string[],
+): string {
+  if (draft !== null) return draft.scopeKind;
+  if (scopeKinds.length === 0) return "";
+  return scopeKinds[0];
+}
+
+function joined(value: readonly string[] | undefined): string {
+  return value === undefined ? "" : value.join(", ");
+}
+
+function uniqueStrings(values: readonly string[]): readonly string[] {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const value of values) {
+    if (value.length === 0 || seen.has(value)) continue;
+    seen.add(value);
+    unique.push(value);
+  }
+  return unique;
+}
+
+function isString(value: string | number | boolean | null): value is string {
+  return typeof value === "string";
+}
+
+function inputValue(
+  current: TriggerDraft["parameters"][string] | undefined,
+  parameterType: "string" | "number",
+): string {
+  if (parameterType === "number") {
+    return typeof current === "number" ? String(current) : "";
+  }
+  return typeof current === "string" ? current : "";
+}
+
+function readInput(
+  raw: string,
+  parameterType: "string" | "number",
+): string | number | undefined {
+  if (parameterType === "string") return raw;
+  if (raw.trim() === "") return undefined;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}

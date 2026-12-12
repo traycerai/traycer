@@ -1,0 +1,336 @@
+import { useLayoutEffect, useRef, useState } from "react";
+import { queryOptions, useQuery } from "@tanstack/react-query";
+import type {
+  ConnectorBindingOptionsResponse,
+  ConnectorBotKey,
+} from "@traycer/protocol/environment/connector-bot-settings";
+import type { ConnectorProviderId } from "@traycer/protocol/environment/connector-bindings";
+import {
+  liveSignIn,
+  type BotConnectorSettingsClient,
+} from "@/hooks/bot-connectors/bot-connector-settings-client";
+import {
+  BotConnectorSettingsError,
+  retryBotConnectorRead,
+  sendBotConnectorCall,
+  sendBotConnectorRead,
+  useBotConnectorViewer,
+  type BotConnectorViewer,
+} from "@/hooks/bot-connectors/bot-connector-settings-read";
+import { isBotKey, isIdentifier } from "@/hooks/bot-triggers/bot-trigger-model";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
+
+export type BotTriggerScopeOption = {
+  readonly key: string;
+  readonly label: string;
+};
+
+export type BotTriggerScopeOptions = {
+  readonly status:
+    | "closed"
+    | "loading"
+    | "not_connected"
+    | "unavailable"
+    | "ready";
+  readonly options: readonly BotTriggerScopeOption[];
+  readonly hasMore: boolean;
+  readonly loadingMore: boolean;
+  readonly loadMore: () => Promise<void>;
+};
+
+type ExtraOptionPages = {
+  readonly stamp: string;
+  readonly options: readonly BotTriggerScopeOption[];
+  readonly nextCursor: string | null;
+};
+
+function failureKind(error: unknown): string | null {
+  return error instanceof BotConnectorSettingsError ? error.failure.kind : null;
+}
+
+function uniqueOptions(
+  options: readonly BotTriggerScopeOption[],
+): readonly BotTriggerScopeOption[] {
+  const seen = new Set<string>();
+  const unique: BotTriggerScopeOption[] = [];
+  for (const option of options) {
+    if (seen.has(option.key)) continue;
+    seen.add(option.key);
+    unique.push(option);
+  }
+  return unique;
+}
+
+function scopeOptionsQuery(input: {
+  readonly viewer: BotConnectorViewer;
+  readonly bot: ConnectorBotKey;
+  readonly provider: ConnectorProviderId;
+  readonly installKey: string;
+  readonly scopeKind: string;
+  readonly enabled: boolean;
+}) {
+  const { viewer, bot, provider, installKey, scopeKind, enabled } = input;
+  return queryOptions<ConnectorBindingOptionsResponse>({
+    queryKey: botConnectorQueryKeys.options(viewer, bot, {
+      provider,
+      installKey,
+      scopeKind,
+    }),
+    meta: signInReadMeta(viewer.userId, null),
+    queryFn: async () =>
+      (
+        await sendBotConnectorRead(viewer, {
+          op: "options.list",
+          query: { ...bot, provider, installKey, scopeKind },
+        })
+      ).page,
+    enabled:
+      enabled &&
+      viewer.ready &&
+      isBotKey(bot) &&
+      isIdentifier(installKey) &&
+      isIdentifier(scopeKind),
+    retry: retryBotConnectorRead,
+    refetchOnWindowFocus: false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+}
+
+function scopeStatus(input: {
+  readonly enabled: boolean;
+  readonly ready: boolean;
+  readonly pending: boolean;
+  readonly kind: string | null;
+  readonly hasPage: boolean;
+  readonly laterClosed: boolean;
+}): BotTriggerScopeOptions["status"] {
+  if (!input.enabled || !input.ready) return "closed";
+  if (input.pending) return "loading";
+  if (input.kind === "not_connected" || input.laterClosed)
+    return "not_connected";
+  if (!input.hasPage) return "unavailable";
+  return "ready";
+}
+
+function cursorOf(
+  page: ConnectorBindingOptionsResponse | null,
+  extra: ExtraOptionPages,
+): string | null {
+  if (extra.options.length > 0) return extra.nextCursor;
+  if (page === null) return null;
+  return page.nextCursor;
+}
+
+function listedOptions(
+  status: BotTriggerScopeOptions["status"],
+  page: ConnectorBindingOptionsResponse | null,
+  extra: readonly BotTriggerScopeOption[],
+): readonly BotTriggerScopeOption[] {
+  if (status !== "ready" || page === null) return [];
+  return uniqueOptions([...page.options, ...extra]);
+}
+
+/** The first page and the client a later page was asked under. */
+type PageWatch = {
+  readonly client: BotConnectorSettingsClient;
+  readonly requestKey: string;
+  readonly stamp: string;
+};
+
+function isNotConnected(error: unknown): boolean {
+  return (
+    error instanceof BotConnectorSettingsError &&
+    error.failure.kind === "not_connected"
+  );
+}
+
+function pageIsCurrent(
+  generationRef: { readonly current: number },
+  watchRef: { readonly current: PageWatch },
+  generation: number,
+  captured: PageWatch,
+): boolean {
+  const watch = watchRef.current;
+  return (
+    generationRef.current === generation &&
+    watch.client === captured.client &&
+    watch.requestKey === captured.requestKey &&
+    watch.stamp === captured.stamp
+  );
+}
+
+function appendPage(
+  current: ExtraOptionPages,
+  stamp: string,
+  page: ConnectorBindingOptionsResponse,
+): ExtraOptionPages {
+  if (current.stamp !== stamp) return current;
+  return {
+    stamp,
+    options: [...current.options, ...page.options],
+    nextCursor: page.nextCursor,
+  };
+}
+
+/** First page is the shared query. Later pages stay local and drop when the key changes. */
+export function useBotTriggerScopeOptions(input: {
+  readonly bot: ConnectorBotKey;
+  readonly provider: ConnectorProviderId;
+  readonly installKey: string;
+  readonly scopeKind: string;
+  readonly enabled: boolean;
+}): BotTriggerScopeOptions {
+  const viewer = useBotConnectorViewer();
+  const query = useQuery(
+    scopeOptionsQuery({
+      viewer,
+      bot: input.bot,
+      provider: input.provider,
+      installKey: input.installKey,
+      scopeKind: input.scopeKind,
+      enabled: input.enabled,
+    }),
+  );
+  const requestKey = [
+    viewer.userId ?? "",
+    viewer.signIn === null ? "" : String(viewer.signIn.session),
+    input.bot.taskId,
+    input.bot.botOwnerKey,
+    input.bot.botChatId,
+    input.provider,
+    input.installKey,
+    input.scopeKind,
+  ].join("\u0000");
+  // Bumps when the client instance changes, so a later page cannot land on
+  // the replacement. The bump is during render, the same way a save owner
+  // changes: a ref write during render is rejected, and this effect only
+  // publishes the watch.
+  const [clientEpoch, setClientEpoch] = useState({
+    client: viewer.client,
+    epoch: 0,
+  });
+  if (clientEpoch.client !== viewer.client) {
+    setClientEpoch({ client: viewer.client, epoch: clientEpoch.epoch + 1 });
+  }
+  const stamp = `${requestKey}\u0000${query.dataUpdatedAt}\u0000${clientEpoch.epoch}`;
+  const [extra, setExtra] = useState<ExtraOptionPages>({
+    stamp,
+    options: [],
+    nextCursor: null,
+  });
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [laterClosed, setLaterClosed] = useState(false);
+  const [closedStamp, setClosedStamp] = useState(stamp);
+  const pageWatchRef = useRef<PageWatch>({
+    client: viewer.client,
+    requestKey,
+    stamp,
+  });
+  const pageGenerationRef = useRef(0);
+  const committedPageKeyRef = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    // A cached first page can restore this stamp. Retire the page that started earlier.
+    if (
+      committedPageKeyRef.current !== null &&
+      committedPageKeyRef.current !== stamp
+    ) {
+      pageGenerationRef.current += 1;
+    }
+    committedPageKeyRef.current = stamp;
+    pageWatchRef.current = {
+      client: viewer.client,
+      requestKey,
+      stamp,
+    };
+  });
+  if (extra.stamp !== stamp) {
+    setExtra({ stamp, options: [], nextCursor: null });
+    if (loadingMore) setLoadingMore(false);
+  }
+  if (closedStamp !== stamp) {
+    setClosedStamp(stamp);
+    if (laterClosed) setLaterClosed(false);
+  }
+  const pageClosed = laterClosed && closedStamp === stamp;
+  const page = query.status === "success" ? query.data : null;
+  const extraCurrent =
+    extra.stamp === stamp ? extra : { stamp, options: [], nextCursor: null };
+  const nextCursor = cursorOf(page, extraCurrent);
+  const kind = failureKind(query.error);
+  const status = scopeStatus({
+    enabled: input.enabled,
+    ready: viewer.ready,
+    pending: query.isPending,
+    kind,
+    hasPage: page !== null,
+    laterClosed: pageClosed,
+  });
+  const loadMore = async (): Promise<void> => {
+    const cursor = nextCursor;
+    const origin = liveSignIn(viewer.client, viewer.signIn);
+    if (
+      status !== "ready" ||
+      cursor === null ||
+      origin === null ||
+      loadingMore
+    ) {
+      return;
+    }
+    const generation = pageGenerationRef.current + 1;
+    pageGenerationRef.current = generation;
+    const captured: PageWatch = {
+      client: viewer.client,
+      requestKey,
+      stamp,
+    };
+    setLoadingMore(true);
+    try {
+      const answer = await sendBotConnectorCall(
+        viewer.client,
+        {
+          op: "options.list",
+          query: {
+            ...input.bot,
+            provider: input.provider,
+            installKey: input.installKey,
+            scopeKind: input.scopeKind,
+            cursor,
+          },
+        },
+        origin,
+      );
+      // A stale page, a replaced client, or a refreshed first page is dropped.
+      if (
+        !pageIsCurrent(pageGenerationRef, pageWatchRef, generation, captured)
+      ) {
+        return;
+      }
+      if (liveSignIn(viewer.client, viewer.signIn) === null) return;
+      setExtra((currentExtra) =>
+        appendPage(currentExtra, captured.stamp, answer.page),
+      );
+    } catch (error) {
+      if (
+        !pageIsCurrent(pageGenerationRef, pageWatchRef, generation, captured)
+      ) {
+        return;
+      }
+      if (liveSignIn(viewer.client, viewer.signIn) === null) return;
+      if (isNotConnected(error)) setLaterClosed(true);
+    } finally {
+      if (
+        pageIsCurrent(pageGenerationRef, pageWatchRef, generation, captured)
+      ) {
+        setLoadingMore(false);
+      }
+    }
+  };
+  return {
+    status,
+    options: listedOptions(status, page, extraCurrent.options),
+    hasMore: status === "ready" && nextCursor !== null,
+    loadingMore,
+    loadMore,
+  };
+}
