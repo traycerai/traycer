@@ -164,7 +164,14 @@ export function TaskListRow(props: {
                 box.title,
               )}
             >
-              {props.title}
+              {typeof props.title === "string" ? (
+                // Faded at its edge, as every title in the strip is cut.
+                <span className="header-tab-title-text min-w-0 flex-1">
+                  {props.title}
+                </span>
+              ) : (
+                props.title
+              )}
             </span>
             <RowTrailing
               leaderBadge={props.leaderBadge}
@@ -367,9 +374,10 @@ function CardOpener(props: {
       data-testid="task-list-row-card-opener"
       className={cn(
         "flex h-8.5 shrink-0 items-center justify-end rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
-        // The selected row's opener holds its state words; every other row's
-        // holds the mark alone, at least 34px wide so a finger can take it.
-        props.selected ? "px-1" : "min-w-8.5 pr-2 pl-1",
+        // The selected row's opener holds its state words, and every other
+        // row's the mark alone; each is at least 34px wide so a finger can
+        // take it, words or none.
+        props.selected ? "min-w-8.5 px-1" : "min-w-8.5 pr-2 pl-1",
       )}
       onPointerDown={(event) => {
         event.stopPropagation();
