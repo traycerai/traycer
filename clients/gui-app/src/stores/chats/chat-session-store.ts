@@ -902,6 +902,13 @@ export interface PendingUserMessage {
    */
   readonly restoreWorktreeIntent: WorktreeIntent | null;
   readonly worktreeWriteLifetime?: AccountWriteLifetime;
+  /**
+   * The host has acknowledged this send: it has the message, so the row is
+   * no longer on its way and reads as waiting for the bot. Kept on the row
+   * itself, because the accepted record that also says so can be consumed
+   * (an opening's handoff) or pruned before `messageAccepted` replaces it.
+   */
+  readonly hostAcknowledged: boolean;
 }
 
 /**
@@ -10333,7 +10340,10 @@ export function createChatSessionStoreWithNotificationDependencies(
           );
           const nextPendingUsers =
             frame.status === "accepted" && pending?.action === "send"
-              ? state.pendingUserMessages
+              ? withHostAcknowledged(
+                  state.pendingUserMessages,
+                  frame.clientActionId,
+                )
               : state.pendingUserMessages.filter(
                   (message) => message.clientActionId !== frame.clientActionId,
                 );
@@ -12346,6 +12356,7 @@ export function createChatSessionStoreWithNotificationDependencies(
                 accountContext: frame.accountContext,
                 deliveryPolicy: frame.deliveryPolicy,
                 restoreWorktreeIntent: worktreeIntent,
+                hostAcknowledged: false,
               }
             : null,
         });
@@ -12595,6 +12606,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             // copy dies with the ack, which is exactly the rejection window the
             // restore is for.
             restoreWorktreeIntent: null,
+            hostAcknowledged: false,
           },
         });
         if (sentClientActionId === null) {
@@ -15090,23 +15102,19 @@ export function unconfirmedSendActionIdsOf(
 }
 
 /**
- * The message ids of this device's sends the host has acknowledged: the host
- * has each one, in its queue or on its way into a turn, so its optimistic row
- * is no longer on its way.
+ * The client action ids still waiting for the host's answer: dispatched and
+ * not acknowledged, or refused for bytes the host lacked and being retried.
+ * A rejected action leaves both, and so does its queue echo.
  */
-export function acceptedSendMessageIds(
-  acceptedActions: ChatSessionState["acceptedActions"],
+export function unansweredActionIds(
+  pendingActions: ChatSessionState["pendingActions"],
+  hashOnlyRecoveries: ChatSessionState["hashOnlyRecoveries"],
 ): ReadonlySet<string> {
-  const ids = new Set<string>();
-  for (const action of Object.values(acceptedActions)) {
-    if (action.action === "send" && action.messageId !== null) {
-      ids.add(action.messageId);
-    }
-  }
-  return ids.size === 0 ? EMPTY_ACCEPTED_SEND_MESSAGE_IDS : ids;
+  return new Set([
+    ...Object.keys(pendingActions),
+    ...Object.keys(hashOnlyRecoveries),
+  ]);
 }
-
-const EMPTY_ACCEPTED_SEND_MESSAGE_IDS: ReadonlySet<string> = new Set();
 
 /**
  * Settle the cancel restorations whose acks died with an old connection.
@@ -15371,6 +15379,7 @@ function pendingDraftTakeMessage(
     accountContext,
     deliveryPolicy: null,
     restoreWorktreeIntent: null,
+    hostAcknowledged: false,
   };
   return { pending, user };
 }
@@ -18252,4 +18261,19 @@ function activeTurnStatusOf(
   turn: ChatActiveTurn | null,
 ): ChatActiveTurn["status"] | undefined {
   return turn?.status;
+}
+
+/**
+ * The pending rows with the one `clientActionId` names marked as acknowledged
+ * by the host; the same array when none is, or it already was.
+ */
+function withHostAcknowledged(
+  messages: ReadonlyArray<PendingUserMessage>,
+  clientActionId: string,
+): ReadonlyArray<PendingUserMessage> {
+  const index = messages.findIndex(
+    (message) => message.clientActionId === clientActionId,
+  );
+  if (index === -1 || messages[index].hostAcknowledged) return messages;
+  return messages.with(index, { ...messages[index], hostAcknowledged: true });
 }
