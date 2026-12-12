@@ -32,9 +32,14 @@ import {
   openWaitRigWithLocalHostClient,
   WAIT_RIG_BASE_TEXT,
   useWaitRigHooks,
+  waitForWorkerOutcome,
   type WaitRig,
 } from "@/lib/registries/test-support/epic-session-wait-rig";
-import { assertTestFixture } from "@/lib/registries/test-support/epic-session-pool-test-support";
+import {
+  assertPoolTaskLanes,
+  assertTestFixture,
+  poolStatusLaneSnapshot,
+} from "@/lib/registries/test-support/epic-session-pool-test-support";
 import {
   expectTypedWordsOnce,
   openAllOnPoolWithLocalHostClient,
@@ -45,6 +50,10 @@ import { appLogger, type AppLogValue } from "@/lib/logger";
 import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durable-stream-transport";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  __setEpicRuntimeWorkerFactoryForTests,
+  getEpicRuntimeWorkerFactoryOverride,
+} from "@/lib/registries/epic-runtime-worker-factory-slot";
 
 const advance = (ms: number) =>
   act(async () => {
@@ -100,7 +109,10 @@ describe("automatic return safety and progress", () => {
       hostId: "host-a",
     });
     await rig.fencePoolAndWait();
-    expect(rig.presentation().kind).not.toBe("ready");
+    expect(rig.presentation()).toMatchObject({
+      kind: "establishing",
+      targetHostId: "host-a",
+    });
     const commandId = await rig.poolHandle.store
       .getState()
       .enqueueWriteCommand({
@@ -123,7 +135,192 @@ describe("automatic return safety and progress", () => {
       "host-a",
     ]);
     expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+    const failure = { kind: "failed", targetHostId: "host-a" };
+    expect(rig.presentation()).toMatchObject(failure);
+
+    const next = rig.spy.sessions.length;
+    await advance(15_000);
+    expect(rig.presentation()).toMatchObject(failure);
+    await advance(4_999);
+    expect(records).toHaveLength(beforeDeadline + 1);
+    expect(rig.presentation()).toMatchObject(failure);
+    await advance(1);
+    expect(
+      records.slice(beforeDeadline + 1).map(({ hostId }) => hostId),
+    ).toEqual(["host-a"]);
+    expect(rig.presentation()).toMatchObject(failure);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+    await rig.openCandidateAndWait(next);
+    expect(rig.presentation()).toMatchObject({
+      kind: "ready",
+      targetHostId: "host-a",
+    });
+  });
+
+  it("lets controller Retry preempt the delayed redial after two construction failures on a fenced pool", async () => {
+    vi.useFakeTimers();
+    const rig = await startAutomaticReturn(
+      "return-fenced-construction-retry-preempts-wake",
+    );
+    const currentFactory = getEpicRuntimeWorkerFactoryOverride();
+    assertTestFixture(
+      currentFactory,
+      "expected the configured runtime worker factory",
+    );
+    let constructions = 0;
+    __setEpicRuntimeWorkerFactoryForTests(() => {
+      constructions += 1;
+      if (constructions < 3)
+        throw new Error(
+          "candidate worker construction is temporarily unavailable",
+        );
+      return currentFactory();
+    });
+
+    const info = vi.spyOn(appLogger, "info");
+    await rig.fencePoolAndWait();
+    expect(constructions).toBe(2);
+    expect(info).toHaveBeenCalledWith(
+      "[epic-return] retrying",
+      expect.objectContaining({ reason: "construction", delayMs: 5_000 }),
+    );
+    const failure = { kind: "failed", targetHostId: "host-a" };
+    expect(rig.presentation()).toMatchObject(failure);
+    const { records } = fakeDurableStreamTransports();
+    const before = records.length;
+    const next = rig.spy.sessions.length;
+    await advance(4_999);
+    expect(records).toHaveLength(before);
+    act(() => rig.controller.retry(rig.epicId));
+    expect(constructions).toBe(3);
+    expect(records.slice(before).map(({ hostId }) => hostId)).toEqual([
+      "host-a",
+    ]);
+    const retry = rig.candidateAt(next);
+    await advance(1);
+    expect(records).toHaveLength(before + 1);
+    expect(retry.session.statusClosed).toBe(false);
+    expect(rig.presentation()).toMatchObject(failure);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+  });
+
+  it("preserves the selected target and the delay when the pool worker dies during backoff", async () => {
+    vi.useFakeTimers();
+    const rig = await startAutomaticReturn("return-lost-pool-in-backoff");
+    await advance(15_000);
+    await advance(15_000);
+    expect(rig.presentation()).toMatchObject({
+      kind: "ready",
+      targetHostId: POOL_HOST_ID,
+    });
+    const { records } = fakeDurableStreamTransports();
+    const before = records.length;
+    const next = rig.spy.sessions.length;
+    rig.poolDies();
+    const failure = { kind: "failed", targetHostId: "host-a" };
+    expect(rig.presentation()).toMatchObject(failure);
+    await advance(4_999);
+    expect(records).toHaveLength(before);
+    await advance(1);
+    expect(records.slice(before).map(({ hostId }) => hostId)).toEqual([
+      "host-a",
+    ]);
+    expect(rig.presentation()).toMatchObject(failure);
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+    await rig.openCandidateAndWait(next);
+    expect(rig.presentation()).toMatchObject({
+      kind: "ready",
+      targetHostId: "host-a",
+    });
+  });
+
+  it("holds a connecting records-only candidate on a fenced pool, then safely installs the live ladder retry", async () => {
+    vi.useFakeTimers();
+    constructedHandles.length = 0;
+    const info = vi.spyOn(appLogger, "info");
+    const rig = await startAutomaticReturn(
+      "return-fenced-connecting-replacement",
+    );
+    await rig.fencePoolAndWait();
+    const transports = fakeDurableStreamTransports();
+    const replacement = rig.candidateAt(rig.spy.sessions.length - 1);
+    const connectingHandle = constructedHandles.at(-1);
+    assertTestFixture(connectingHandle, "expected the records-only candidate");
+    expect(connectingHandle.hostId).toBe("host-a");
+    expect(replacement.session.statusClosed).toBe(false);
+    rig.candidatePublishesRecords(replacement);
+    await waitForWorkerOutcome(Promise.resolve(), replacement.worker);
+    expect(connectingHandle.store.getState()).toMatchObject({
+      snapshotLoaded: true,
+      hostTransportStatus: "connecting",
+    });
+    expect(rig.registry.peek(rig.epicId)).toBe(rig.poolHandle);
+    expect(rig.poolHandle.store.getState().poolTaskStatus).toBe("replace");
     expect(rig.presentation().kind).not.toBe("ready");
+
+    const { session } = replacement;
+    assertPoolTaskLanes(session, "expected the returning computer's lanes");
+    act(() => session.status.onConnectionStatus("closed", null, null, null));
+    await waitForWorkerOutcome(Promise.resolve(), replacement.worker);
+    expect(replacement.session.statusClosed).toBe(true);
+    expect(transports.records.at(-1)?.hostId).toBe("host-a");
+    const retry = rig.candidateAt(replacement.index + 1);
+    await rig.computerDiesAndWait(retry);
+    expect(info).toHaveBeenCalledWith(
+      "[epic-return] retrying",
+      expect.objectContaining({ delayMs: 5_000 }),
+    );
+    const beforeWake = transports.records.length;
+    const nextCandidateIndex = rig.spy.sessions.length;
+    await advance(4_999);
+    expect(rig.spy.sessions).toHaveLength(nextCandidateIndex);
+    expect(transports.records).toHaveLength(beforeWake);
+    await advance(1);
+    expect(rig.spy.sessions).toHaveLength(nextCandidateIndex + 1);
+    expect(
+      transports.records.slice(beforeWake).map(({ hostId }) => hostId),
+    ).toEqual(["host-a"]);
+    await rig.openCandidateAndWait(nextCandidateIndex);
+    expect(rig.registry.peek(rig.epicId)?.hostId).toBe("host-a");
+    expect(rig.presentation().kind).toBe("ready");
+  });
+
+  it("does not redial a candidate after a terminal task refusal on a fenced pool", async () => {
+    vi.useFakeTimers();
+    const rig = await startAutomaticReturn("return-fenced-terminal-refusal");
+    await rig.fencePoolAndWait();
+    const candidate = rig.candidateAt(rig.spy.sessions.length - 1);
+    expect(candidate.session.stateClosed).toBe(false);
+    const { records } = fakeDurableStreamTransports();
+    const beforeRefusal = records.length;
+    const { session } = candidate;
+    assertPoolTaskLanes(session, "expected a live computer status lane");
+    act(() =>
+      session.status.onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          signInVerdict: null,
+          details: {
+            code: "FORBIDDEN",
+            reason: "Task access revoked",
+            incompatibleMethods: null,
+            upgradeGuidance: null,
+            retryable: false,
+          },
+        },
+        null,
+        null,
+      ),
+    );
+    await waitForWorkerOutcome(Promise.resolve(), candidate.worker);
+    const denied = rig.registry.peek(rig.epicId);
+    assertTestFixture(denied, "expected the denied candidate");
+    expect(denied.hostId).toBe("host-a");
+    expect(denied.store.getState().accessLost).toBe(true);
+    await advance(15_000);
+    expect(records).toHaveLength(beforeRefusal);
+    expect(rig.registry.peek(rig.epicId)).toBe(denied);
   });
 
   it("keeps an explicit home takeover through a pending automatic retry wake", async () => {
@@ -155,6 +352,69 @@ describe("automatic return safety and progress", () => {
     expect(manual.session.statusClosed).toBe(false);
     await rig.computerSeedsAndWait(manual, artifactId);
     expect(rig.servingHostId()).toBe("host-a");
+  });
+
+  it("counts the first cloud recovery at 80 seconds but not later cloud flaps", async () => {
+    vi.useFakeTimers();
+    const rig = await openAllOnPoolWithLocalHostClient(
+      "return-first-cloud-recovery-only-progress",
+      1,
+    );
+    const artifactId = rig.documents[0].artifactId;
+    rig.insert(artifactId, " w01");
+    await rig.waitForPoolUpdates(artifactId, 1);
+    expect(rig.poolTakes(artifactId)).toBe(1);
+    const candidate = await rig.triggerReturn({
+      sessionIndex: 2,
+      explicit: false,
+    });
+    const handle = constructedHandles.at(-1);
+    assertTestFixture(handle, "expected a computer candidate");
+    const { session } = candidate;
+    assertPoolTaskLanes(session, "expected the computer lanes");
+    act(() => {
+      session.status.onConnectionStatus("open", null, null, null);
+      session.status.onSnapshot(
+        {
+          ...poolStatusLaneSnapshot(candidate.epoch),
+          cloudSyncStatus: "disconnected",
+        },
+        true,
+      );
+    });
+    rig.candidatePublishesRecords(candidate);
+    await rig.computerSeedsAndWait(candidate, artifactId);
+    await rig.poolAnswersAndWait(artifactId);
+    expect(
+      documentParagraphs(artifactId, rig.doc(artifactId).computerDoc),
+    ).toEqual([WAIT_RIG_BASE_TEXT]);
+    expect(documentParagraphs(artifactId, rig.doc(artifactId).poolDoc)).toEqual(
+      [`${WAIT_RIG_BASE_TEXT} w01`],
+    );
+
+    expect(handle.store.getState()).toMatchObject({
+      snapshotLoaded: true,
+      hasFreshCloudSyncStatus: true,
+      cloudSyncStatus: "disconnected",
+    });
+    await advance(80_000);
+    rig.computerCloudBack(candidate);
+    await waitForWorkerOutcome(Promise.resolve(), candidate.worker);
+    expect(handle.store.getState().cloudSyncStatus).toBe("connected");
+    await advance(10_000);
+    expect(rig.spy.sessions).toHaveLength(3);
+    await advance(50_000);
+    rig.computerLosesCloud(candidate);
+    await waitForWorkerOutcome(Promise.resolve(), candidate.worker);
+    await advance(10_000);
+    rig.computerCloudBack(candidate);
+    await waitForWorkerOutcome(Promise.resolve(), candidate.worker);
+    await advance(19_999);
+    expect(rig.spy.sessions).toHaveLength(3);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
+    await advance(1);
+    expect(rig.spy.sessions).toHaveLength(4);
+    expect(rig.servingHostId()).toBe(POOL_HOST_ID);
   });
 
   it("retries a loaded candidate that stops serving an open document and keeps the pool writable", async () => {
@@ -613,10 +873,7 @@ describe("automatic return safety and progress", () => {
       candidateBodyLane.callbacks.onConnectionStatus("open", null, null, null);
     });
     setTaskLanes(rig, candidate.index, "open");
-    const candidateOpenCompleted = candidate.worker.flush();
-    await advance(0);
-    await candidateOpenCompleted;
-    await candidateInstalled;
+    await waitForWorkerOutcome(candidateInstalled, candidate.worker);
     expect(rig.registry.peek(rig.epicId)).toBe(candidateHandle);
   });
 

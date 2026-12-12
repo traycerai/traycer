@@ -244,6 +244,19 @@ export interface WaitRigComputer {
   readonly index: number;
 }
 
+export async function waitForWorkerOutcome<T>(
+  outcome: Promise<T>,
+  worker: InProcessEpicRuntimeWorker,
+): Promise<T> {
+  const workerCompletion = worker.flush();
+  if (vi.isFakeTimers())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  await Promise.all([outcome, workerCompletion]);
+  return outcome;
+}
+
 export interface WaitRig {
   readonly epicId: string;
   readonly tabId: string;
@@ -693,18 +706,6 @@ async function openWaitRigForHostClientKind(
         resolve();
       });
     });
-  };
-  const waitForWorkerOutcome = async <T>(
-    outcome: Promise<T>,
-    worker: InProcessEpicRuntimeWorker,
-  ): Promise<T> => {
-    const workerCompletion = worker.flush();
-    if (vi.isFakeTimers())
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(0);
-      });
-    await Promise.all([outcome, workerCompletion]);
-    return outcome;
   };
   // The task first opens on the computer, then the pool takes it over.
   const authority = mountTestSelectionAuthority({

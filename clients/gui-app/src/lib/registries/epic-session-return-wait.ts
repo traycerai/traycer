@@ -767,21 +767,19 @@ export function createEpicSessionReturnWait({
       sendAgain("the computer is too old for a document");
       return false;
     }
-    if (!poolServes()) {
-      blocker = "none";
-      return true;
+    const serving = poolServes();
+    if (serving) {
+      holdOpenDocuments(open);
+      statePublishedSeqNeeds(true);
     }
-    holdOpenDocuments(open);
-    statePublishedSeqNeeds(true);
-    // Local automatic returns only, and ahead of every ordinary success: a
-    // pool that still serves is never left for a computer whose connection is
-    // away at this moment, whatever the pool-away budget or the open set says.
+    // Even a fenced pool can only hand off to a live local computer. The
+    // records snapshot can arrive while the status lane is still connecting.
     if (poolAwayState !== undefined && !computerConnected()) {
       blocker = "target-transport";
       sendAgain("the computer's connection is away");
       return false;
     }
-    if (involved.length === 0) {
+    if (!serving || involved.length === 0) {
       blocker = "none";
       return true;
     }
