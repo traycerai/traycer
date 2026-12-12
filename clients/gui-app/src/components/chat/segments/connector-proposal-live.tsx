@@ -1,5 +1,15 @@
 import { use, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useQuery,
+  useQueryClient,
+  type Query,
+  type QueryClient,
+} from "@tanstack/react-query";
+import type {
+  ConnectorServiceActionSnapshot,
+  EnvironmentConnectorsResponse,
+} from "@traycer/protocol/environment/connector-installs";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
 import {
   EnvironmentCloudError,
@@ -42,6 +52,7 @@ import { ConnectorProposalCard } from "./connector-proposal-card";
 import {
   useUnifiedConnectorConnect,
   type UnifiedConnectorConnect,
+  type UnifiedConnectorConnectCapture,
 } from "./connector-proposal-connect";
 import {
   connectorCatalogueName,
@@ -68,6 +79,30 @@ function environmentReadOf(
   if (!enabled || query.isError) return { kind: "unavailable" };
   if (query.isPending || query.data === undefined) return { kind: "pending" };
   return query.data;
+}
+
+function renderedActionSnapshot(input: {
+  readonly client: QueryClient;
+  readonly query: Query;
+  readonly catalogueId: string;
+  readonly sequence: number;
+}): ConnectorServiceActionSnapshot | null {
+  const answer = input.client.getQueryData<{
+    readonly value: EnvironmentConnectorsResponse;
+    readonly sequence: number;
+  }>(input.query.queryKey);
+  if (
+    answer === undefined ||
+    input.query.state.data !== answer ||
+    answer.sequence !== input.sequence
+  ) {
+    return null;
+  }
+  const row = answer.value.connectors.find(
+    (connector) => connector.catalogueId === input.catalogueId,
+  );
+  if (row === undefined) return null;
+  return row.actionSnapshot;
 }
 
 function proposalServicesOf(
@@ -355,11 +390,28 @@ export function ConnectorProposalLive(props: {
         if (!captured.current()) {
           throw new Error("Could not connect.");
         }
+        const rendered: UnifiedConnectorConnectCapture = {
+          client: context.client,
+          auth: captured.auth,
+          answer: captured.continuation.answer,
+          query: captured.continuation.query,
+        };
+        const actionSnapshot = renderedActionSnapshot({
+          client: context.client,
+          query: captured.continuation.query,
+          catalogueId: captured.catalogueId,
+          sequence: captured.continuation.answer.sequence,
+        });
+        if (actionSnapshot === null) {
+          throw new Error("Could not connect.");
+        }
         await Promise.resolve(
           captured.connect({
             environmentId: captured.continuation.environmentId,
             catalogueId: captured.catalogueId,
             current: captured.current,
+            captured: rendered,
+            actionSnapshot,
           }),
         );
         if (!captured.current()) {

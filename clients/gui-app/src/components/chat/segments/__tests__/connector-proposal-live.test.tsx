@@ -430,6 +430,28 @@ function expectConnectArguments(
   expect(input.environmentId).toBe(environmentId);
   expect(input.catalogueId).toBe(CATALOGUE_ID);
   expect(typeof input.current).toBe("function");
+  const client = queryClient;
+  if (client === null) throw new Error("query client was not started");
+  const mounted = client.getQueryCache().findAll({
+    queryKey: connectorServicesScopeKey(environmentId, VIEWER_ID),
+  });
+  if (mounted.length !== 1) throw new Error("expected one services query");
+  expect(input.captured.client).toBe(client);
+  expect(input.captured.query).toBe(mounted[0]);
+  expect(input.captured.answer.environmentId).toBe(environmentId);
+  expect(input.captured.answer.viewerId).toBe(VIEWER_ID);
+  const answer = client.getQueryData<{
+    readonly value: EnvironmentConnectorsResponse;
+    readonly sequence: number;
+  }>(mounted[0].queryKey);
+  if (answer === undefined || mounted[0].state.data !== answer) {
+    throw new Error("expected the rendered services answer");
+  }
+  const row = answer.value.connectors.find(
+    (connector) => connector.catalogueId === CATALOGUE_ID,
+  );
+  if (row === undefined) throw new Error("expected the rendered connector row");
+  expect(input.actionSnapshot).toBe(row.actionSnapshot);
 }
 
 function expectNoUrlOrReason(): void {
@@ -634,7 +656,7 @@ describe("ConnectorProposalLive", () => {
     expectNoUrlOrReason();
   });
 
-  it("calls connect with the environment and catalogue only after click", async () => {
+  it("calls connect with the rendered connector row after click", async () => {
     const connect = vi.fn<UnifiedConnectorConnect>();
     serveListed(CATALOGUE_ID, "disconnected");
     renderLive({
@@ -651,6 +673,35 @@ describe("ConnectorProposalLive", () => {
       expect(connect).toHaveBeenCalledTimes(1);
     });
     expectConnectArguments(connect.mock.calls, ENVIRONMENT_ID);
+    expectNoUrlOrReason();
+  });
+
+  it("does not connect when the rendered list no longer has the catalogue row", async () => {
+    const connect = vi.fn<UnifiedConnectorConnect>();
+    serveListed(CATALOGUE_ID, "disconnected");
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect,
+      dismiss: vi.fn(),
+    });
+
+    const button = await screen.findByRole("button", { name: "Connect" });
+    const mounted = mountedServicesQuery(live.queryClient);
+    const answer = live.queryClient.getQueryData<{
+      readonly value: {
+        connectors: Array<{ readonly catalogueId: string }>;
+      };
+      readonly sequence: number;
+    }>(mounted.queryKey);
+    if (answer === undefined) throw new Error("missing services answer");
+    answer.value.connectors.splice(0, answer.value.connectors.length);
+    fireEvent.click(button);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(connect).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expectNoUrlOrReason();
   });
 
