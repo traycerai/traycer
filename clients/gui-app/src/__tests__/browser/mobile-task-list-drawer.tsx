@@ -256,16 +256,18 @@ function seedTasks(): void {
     id: tabItemId(ref),
     ref,
   }));
-  const customizations: TabCustomizations = {};
-  if (GROUPED) {
-    for (const index of GROUPED_TASKS) {
-      customizations[tabRefKey({ kind: "epic", id: taskId(index) })] = organizationCustomization({
-        color: null,
-        icon: null,
-        groupId: GROUP_ID,
-      });
-    }
-  }
+  const customizations: TabCustomizations = Object.fromEntries(
+    GROUPED
+      ? GROUPED_TASKS.map((index) => [
+          tabRefKey({ kind: "epic", id: taskId(index) }),
+          organizationCustomization({
+            color: null,
+            icon: null,
+            groupId: GROUP_ID,
+          }),
+        ])
+      : [],
+  );
   useTabsStore.setState({
     version: 2,
     items,
