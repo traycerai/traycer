@@ -233,52 +233,119 @@ const ARTIFACTS = [
   },
 ];
 
-function chat(
-  id: string,
-  title: string,
-  chatKind: "bot" | "thread" | "agent",
-  parentId: string | null,
-  age: number,
-) {
-  return chatProjection(id, {
-    title,
+/** A chat of the fixture task, `age` ms after the task began. */
+function chat(input: {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: "bot" | "thread" | "agent";
+  readonly parentId: string | null;
+  readonly age: number;
+}) {
+  return chatProjection(input.id, {
+    title: input.title,
     hostId: HOST_ID,
     // No owner user: the fixture lists no computers, so an owned row would
     // draw the offline lock of a chat whose computer is away.
     userId: null,
-    chatKind,
-    parentId,
-    createdAt: NOW - 3_600_000 + age,
-    updatedAt: NOW - age * 10,
+    chatKind: input.kind,
+    parentId: input.parentId,
+    createdAt: NOW - 3_600_000 + input.age,
+    updatedAt: NOW - input.age * 10,
   });
 }
 
 const CHATS = [
-  chat("wp-release-bot", "Release helper", "bot", null, 1000),
-  chat("wp-reviewer", "Release reviewer", "agent", "wp-release-bot", 2000),
-  chat("wp-changelog", "Changelog checker", "agent", "wp-reviewer", 3000),
-  chat(
-    "wp-links",
-    "Link validator for every page the release notes mention",
-    "agent",
-    "wp-changelog",
-    4000,
-  ),
-  chat(NEEDS_YOU_CHAT, "Anchor slug check", "agent", "wp-links", 5000),
-  chat("wp-migration", "Migration planner", "agent", "wp-release-bot", 6000),
-  chat("wp-deps", "Dependency audit", "agent", "wp-release-bot", 7000),
-  chat(
-    "wp-thread",
-    "Rollout timing question",
-    "thread",
-    "wp-release-bot",
-    8000,
-  ),
-  chat("wp-rehearsal", "Rollback rehearsal", "agent", "wp-thread", 9000),
-  chat("wp-docs-bot", "Docs writer", "bot", null, 500),
-  chat("wp-api-ref", "API reference pass", "agent", "wp-docs-bot", 1500),
-  chat("wp-screens", "Screenshot refresh", "agent", "wp-docs-bot", 2500),
-  chat("wp-glossary", "Glossary tidy", "agent", "wp-docs-bot", 3500),
+  chat({
+    id: "wp-release-bot",
+    title: "Release helper",
+    kind: "bot",
+    parentId: null,
+    age: 1000,
+  }),
+  chat({
+    id: "wp-reviewer",
+    title: "Release reviewer",
+    kind: "agent",
+    parentId: "wp-release-bot",
+    age: 2000,
+  }),
+  chat({
+    id: "wp-changelog",
+    title: "Changelog checker",
+    kind: "agent",
+    parentId: "wp-reviewer",
+    age: 3000,
+  }),
+  chat({
+    id: "wp-links",
+    title: "Link validator for every page the release notes mention",
+    kind: "agent",
+    parentId: "wp-changelog",
+    age: 4000,
+  }),
+  chat({
+    id: NEEDS_YOU_CHAT,
+    title: "Anchor slug check",
+    kind: "agent",
+    parentId: "wp-links",
+    age: 5000,
+  }),
+  chat({
+    id: "wp-migration",
+    title: "Migration planner",
+    kind: "agent",
+    parentId: "wp-release-bot",
+    age: 6000,
+  }),
+  chat({
+    id: "wp-deps",
+    title: "Dependency audit",
+    kind: "agent",
+    parentId: "wp-release-bot",
+    age: 7000,
+  }),
+  chat({
+    id: "wp-thread",
+    title: "Rollout timing question",
+    kind: "thread",
+    parentId: "wp-release-bot",
+    age: 8000,
+  }),
+  chat({
+    id: "wp-rehearsal",
+    title: "Rollback rehearsal",
+    kind: "agent",
+    parentId: "wp-thread",
+    age: 9000,
+  }),
+  chat({
+    id: "wp-docs-bot",
+    title: "Docs writer",
+    kind: "bot",
+    parentId: null,
+    age: 500,
+  }),
+  chat({
+    id: "wp-api-ref",
+    title: "API reference pass",
+    kind: "agent",
+    parentId: "wp-docs-bot",
+    age: 1500,
+  }),
+  chat({
+    id: "wp-screens",
+    title: "Screenshot refresh",
+    kind: "agent",
+    parentId: "wp-docs-bot",
+    age: 2500,
+  }),
+  chat({
+    id: "wp-glossary",
+    title: "Glossary tidy",
+    kind: "agent",
+    parentId: "wp-docs-bot",
+    age: 3500,
+  }),
 ];
 
 const WORKING = new Set([

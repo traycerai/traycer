@@ -33,6 +33,11 @@ const DEFAULT_CHAT_TREE_VIEW: ChatTreeView = {
 
 interface ChatTreeViewState {
   readonly viewByTabId: Readonly<Record<string, ChatTreeView>>;
+  /**
+   * The panel opened with a chat of `bot` in front (`null`: none): it follows
+   * that bot, and a pick made before it opened is dropped.
+   */
+  readonly followFront: (tabId: string, bot: string | null) => void;
   /** A chat of `bot` came to the front of `tabId`'s canvas. */
   readonly noteFrontBot: (tabId: string, bot: string) => void;
   readonly pickBot: (tabId: string, bot: string | null) => void;
@@ -48,6 +53,19 @@ function viewOf(
 
 export const useChatTreeViewStore = create<ChatTreeViewState>()((set) => ({
   viewByTabId: {},
+  followFront: (tabId, bot) => {
+    set((state) => {
+      const view = viewOf(state, tabId);
+      const followed = bot ?? view.followed;
+      if (view.pick === null && view.followed === followed) return state;
+      return {
+        viewByTabId: {
+          ...state.viewByTabId,
+          [tabId]: { ...view, followed, pick: null },
+        },
+      };
+    });
+  },
   noteFrontBot: (tabId, bot) => {
     set((state) => {
       const view = viewOf(state, tabId);

@@ -7,6 +7,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { BotMascot } from "@/components/task-bots/bot-mascot";
 import type { ChatTreeBotOption } from "./chat-tree-bot-scope";
 
 /** The picker's value for every bot; a bot's is its id behind a prefix. */
@@ -25,9 +26,9 @@ function optionKey(value: string): string | null {
 
 /**
  * The Workers tree's filter row, above its rows: which bot's workers it shows
- * ("All bots" first, then each bot with its worker count) and a "Working"
- * switch. A task with one bot gets the switch alone (`options` null). One line
- * tall; on touch both controls are finger-sized.
+ * ("All bots" first, then each bot with its mascot and worker count) and a
+ * "Working" switch. A task with one bot gets the switch alone (`options`
+ * null). One line tall; on touch both controls are finger-sized.
  */
 export function ChatTreeFilterBar(props: {
   readonly options: ReadonlyArray<ChatTreeBotOption> | null;
@@ -65,6 +66,13 @@ export function ChatTreeFilterBar(props: {
                 value={optionValue(option.key)}
                 data-testid="chat-tree-bot-option"
               >
+                {option.mascot === null ? null : (
+                  <BotMascot
+                    chatId={option.mascot.chatId}
+                    appearance={option.mascot.appearance}
+                    size="xs"
+                  />
+                )}
                 <span className="min-w-0 truncate">{option.label}</span>
                 <span className="text-muted-foreground tabular-nums">
                   · {String(option.count)}

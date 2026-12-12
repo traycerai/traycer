@@ -367,18 +367,21 @@ import {
   useRevealRowControls,
 } from "@/components/epic-canvas/sidebar/chat-tree-surface";
 import { useChatRowOpenRef } from "@/components/epic-canvas/sidebar/use-chat-row-open-ref";
+import { chatRow } from "@/components/task-bots/chat-rows";
 import { chatTitleKindIn } from "@/lib/bots-in-tasks/task-chat-census";
 import { displayTitle } from "@/lib/display-title";
+import { useActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
+import {
+  isPublishedChatTileRef,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
 import {
   chatTreeViewBot,
   useChatTreeView,
   useChatTreeViewStore,
 } from "@/stores/epics/chat-tree-view-store";
-import {
-  botOfChat,
-  chatIsWorking,
-  chatTreeBotOptions,
-} from "./chat-tree-bot-scope";
+import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
+import { chatIsWorking, chatTreeBots } from "./chat-tree-bot-scope";
 import { ChatTreeFilterBar } from "./chat-tree-filter-bar";
 
 interface ChatTreePanelBodyProps {
@@ -777,8 +780,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   // A mounting surface may own the query instead - see `ChatTreeSurface`. It
   // then owns the input too, so this panel's open/closed state says nothing
   // about whether a query is live and must not gate it.
-  const treeSurface = useChatTreeSurface();
-  const surfaceSearchQuery = treeSurface?.searchQuery ?? null;
+  const surfaceSearchQuery = useChatTreeSurface()?.searchQuery ?? null;
   const panelSearchQuery = searchOpen && !selectionMode ? rawSearchQuery : "";
   const searchQuery = surfaceSearchQuery ?? panelSearchQuery;
   const searchActive = searchQuery.trim().length > 0;
@@ -791,83 +793,20 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
       }),
     [searchQuery, tree],
   );
-  // The bot filter and the "Working" switch, where the panel draws its own
-  // header: the desktop column and the phone drawer. A surface owning its
-  // query (the tab switcher's sheet) brings its own chrome.
-  const ownsFilterBar = treeSurface?.searchQuery == null;
-  const treeView = useChatTreeView(tabId);
-  const noteFrontBot = useChatTreeViewStore((state) => state.noteFrontBot);
-  const pickBot = useChatTreeViewStore((state) => state.pickBot);
-  const setWorking = useChatTreeViewStore((state) => state.setWorking);
-  const chatKinds = useEpicStore(
-    useShallow(
-      (state: OpenEpicState): Readonly<Record<string, ChatTitleKind>> =>
-        Object.fromEntries(
-          state.chats.allIds.map((id) => [id, chatTitleKindIn(state, id)]),
-        ),
-    ),
-  );
-  const botRootIds = useMemo(
-    () =>
-      allRootIds.filter(
-        (id) => Object.hasOwn(chatKinds, id) && chatKinds[id] === "bot",
-      ),
-    [allRootIds, chatKinds],
-  );
-  const botIds = useMemo(() => new Set(botRootIds), [botRootIds]);
-  // The filter follows the bot whose chat, thread or worker is in front.
-  const frontBot = botOfChat(tree, botIds, useActiveEpicArtifactId(tabId));
-  useEffect(() => {
-    if (frontBot !== null) noteFrontBot(tabId, frontBot);
-  }, [frontBot, noteFrontBot, tabId]);
-  const showBotPicker = ownsFilterBar && botIds.size > 1;
-  const viewBot = chatTreeViewBot(treeView);
-  // A picked bot the task no longer lists shows every bot.
-  const shownBot =
-    showBotPicker && viewBot !== null && botIds.has(viewBot) ? viewBot : null;
-  const workingMatchIds =
-    ownsFilterBar && treeView.working ? props.workingIds : null;
-  // Intersect the narrowings as MATCHES, then expand ancestors once. Doing
+  // Intersect the two narrowings as MATCHES, then expand ancestors once. Doing
   // it the other way round lets a path-only ancestor of one narrowing satisfy
-  // another's predicate - see `intersectMatchIds`. So "Working" keeps the
-  // rows a working worker hangs under.
+  // the other's predicate - see `intersectMatchIds`.
   const narrowedMatchIds = useMemo(
-    () =>
-      intersectMatchIds(
-        intersectMatchIds(filterMatchIds, workingMatchIds),
-        searchMatchIds,
-      ),
-    [filterMatchIds, workingMatchIds, searchMatchIds],
+    () => intersectMatchIds(filterMatchIds, searchMatchIds),
+    [filterMatchIds, searchMatchIds],
   );
   const narrowedVisibleIds = useMemo(
     () =>
-      searchMatchIds === null && workingMatchIds === null
+      searchMatchIds === null
         ? filterVisibleIds
         : expandMatchesToVisibleIds(narrowedMatchIds, tree.nodeById),
-    [searchMatchIds, workingMatchIds, filterVisibleIds, narrowedMatchIds, tree],
+    [searchMatchIds, filterVisibleIds, narrowedMatchIds, tree],
   );
-  // A reveal of a chat the filter hides widens it: every bot when another bot
-  // is shown, "Working" off when the chat is not shown working. The reveal
-  // below then finds its row, and the row stays.
-  const revealNodeId =
-    revealRequest !== null && Object.hasOwn(tree.nodeById, revealRequest.nodeId)
-      ? revealRequest.nodeId
-      : null;
-  const revealHiddenByBot =
-    revealNodeId !== null &&
-    shownBot !== null &&
-    (revealNodeId === shownBot ||
-      botOfChat(tree, botIds, revealNodeId) !== shownBot);
-  const revealHiddenByWorking =
-    revealNodeId !== null &&
-    workingMatchIds !== null &&
-    expandMatchesToVisibleIds(workingMatchIds, tree.nodeById)?.has(
-      revealNodeId,
-    ) !== true;
-  useLayoutEffect(() => {
-    if (revealHiddenByBot) pickBot(tabId, null);
-    if (revealHiddenByWorking) setWorking(tabId, false);
-  }, [pickBot, revealHiddenByBot, revealHiddenByWorking, setWorking, tabId]);
   // Reveal is a transient visibility exception. It must be able to surface the
   // requested local row through the user's current narrowing without mutating
   // their search or filter state; once the row scrolls into view, the request
@@ -953,20 +892,9 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     staleTime: undefined,
   });
   const hasCollaborators = taskHasCollaborators(collaboratorsQuery.data);
-  // One bot picked: its workers and threads are the top of the tree, and the
-  // bot itself draws no row - the picker names it.
-  const scopedRootIds = useMemo(() => {
-    if (shownBot === null) return allRootIds;
-    if (!Object.hasOwn(tree.childrenByParent, shownBot)) return EMPTY_ROOT_IDS;
-    return tree.childrenByParent[shownBot].filter(
-      (id) =>
-        Object.hasOwn(tree.nodeById, id) &&
-        CHATS_TREE_FILTER(tree.nodeById[id].type),
-    );
-  }, [allRootIds, shownBot, tree]);
   const filterRootIds = useMemo(
-    () => applyVisibleFilter(scopedRootIds, revealVisibleIds),
-    [scopedRootIds, revealVisibleIds],
+    () => applyVisibleFilter(allRootIds, revealVisibleIds),
+    [allRootIds, revealVisibleIds],
   );
 
   const { litChats } = props;
@@ -1070,22 +998,15 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   // Search narrows them for the same reason: a cloud row is an agent in this
   // task's list, so a query that hides every local non-match while leaving
   // remote rows in place would be the list contradicting its own search box.
-  //
-  // A bot picked, or "Working" on, leaves them out: no listed bot holds a
-  // chat this device cannot reach, and whether one works is for its own
-  // computer to say.
-  const cloudChatsInScope = shownBot === null && workingMatchIds === null;
   const filterMatchingCloudChats = useMemo(
     () =>
-      cloudChatsInScope
-        ? filterCloudChatsBySearch(
-            unfoldedCloudChats.filter((chat) =>
-              cloudRowMatchesOwnershipFilter(chat, chatFilter),
-            ),
-            searchQuery,
-          )
-        : EMPTY_CLOUD_CHATS,
-    [cloudChatsInScope, unfoldedCloudChats, chatFilter, searchQuery],
+      filterCloudChatsBySearch(
+        unfoldedCloudChats.filter((chat) =>
+          cloudRowMatchesOwnershipFilter(chat, chatFilter),
+        ),
+        searchQuery,
+      ),
+    [unfoldedCloudChats, chatFilter, searchQuery],
   );
   const visibleCloudChats = useMemo(() => {
     const visible = filterMatchingCloudChats.filter((chat) =>
@@ -1126,17 +1047,147 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   // and is what actually renders. Collapsing them would make an all-archived
   // tree show the filter-empty state instead of the archived one, blaming a
   // filter that is not hiding anything.
-  const rootIds = useMemo(
+  const unscopedRootIds = useMemo(
     () =>
       hiddenIds.size === 0
         ? filterRootIds
         : filterRootIds.filter((id) => !hiddenIds.has(id)),
     [filterRootIds, hiddenIds],
   );
-  const visibleIds = useMemo(
+  const unscopedVisibleIds = useMemo(
     () => combineSidebarVisibleIds(revealVisibleIds, hiddenIds, tree),
     [revealVisibleIds, hiddenIds, tree],
   );
+
+  // The bot picker and the "Working" switch, under the header wherever the
+  // panel draws its own (the desktop column, the phone drawer); a surface
+  // that owns a query brings its own chrome. A control that is not shown
+  // filters nothing: while a search runs both step aside, and come back when
+  // it is cleared.
+  const ownsFilterBar = surfaceSearchQuery === null;
+  const treeView = useChatTreeView(tabId);
+  const followFront = useChatTreeViewStore((state) => state.followFront);
+  const noteFrontBot = useChatTreeViewStore((state) => state.noteFrontBot);
+  const pickBot = useChatTreeViewStore((state) => state.pickBot);
+  const setWorking = useChatTreeViewStore((state) => state.setWorking);
+  const chatKindState = useEpicStore(
+    useShallow((state: OpenEpicState) => ({
+      chats: state.chats,
+      artifacts: state.artifacts,
+      deletedArtifacts: state.deletedArtifacts,
+    })),
+  );
+  const bots = useMemo(
+    () =>
+      chatTreeBots({
+        tree,
+        rootIds: allRootIds,
+        cloudChats: visibleCloudChats,
+        kindOf: (id) => chatTitleKindIn(chatKindState, id),
+        appearanceOf: (id) =>
+          chatRow(chatKindState.chats.byId, id)?.appearance ?? null,
+        hiddenIds,
+        labelOf: (title) => displayTitle(title, "bot"),
+      }),
+    [allRootIds, chatKindState, hiddenIds, tree, visibleCloudChats],
+  );
+  // The picker follows the bot whose chat, thread or worker is in front. On
+  // mount it starts from that bot, whatever was picked while it was closed.
+  const frontBot = bots.botOfChat(frontChatIdOf(useActiveTileRef(tabId)));
+  const followMounted = useRef(false);
+  useEffect(() => {
+    if (!followMounted.current) {
+      followMounted.current = true;
+      followFront(tabId, frontBot);
+    } else if (frontBot !== null) {
+      noteFrontBot(tabId, frontBot);
+    }
+  }, [followFront, frontBot, noteFrontBot, tabId]);
+  const filterBarShown = ownsFilterBar && !searchActive && bots.keys.size > 0;
+  const viewBot = chatTreeViewBot(treeView);
+  // A picked bot the task no longer lists shows every bot.
+  const shownBot =
+    filterBarShown &&
+    bots.keys.size > 1 &&
+    viewBot !== null &&
+    bots.keys.has(viewBot)
+      ? viewBot
+      : null;
+  const workingVisibleIds = useMemo(
+    () =>
+      filterBarShown && treeView.working
+        ? expandMatchesToVisibleIds(props.workingIds, tree.nodeById)
+        : null,
+    [filterBarShown, props.workingIds, tree, treeView.working],
+  );
+  // With no bot left the switch is gone, so "Working" is switched off.
+  useEffect(() => {
+    if (bots.keys.size === 0 && treeView.working) setWorking(tabId, false);
+  }, [bots.keys.size, setWorking, tabId, treeView.working]);
+  // One bot picked: the rows under it, down to the next bot. Its children
+  // are the top of the tree, and the bot itself draws no row - the picker
+  // names it.
+  const scopeIds = shownBot === null ? null : bots.localRowsOf(shownBot);
+  const rootIds = useMemo(() => {
+    let roots = unscopedRootIds;
+    if (shownBot !== null) {
+      roots = [...(scopeIds ?? EMPTY_ID_SET)].filter(
+        (id) =>
+          tree.nodeById[id].parentId === shownBot &&
+          (revealVisibleIds === null || revealVisibleIds.has(id)),
+      );
+    }
+    if (workingVisibleIds !== null) {
+      roots = roots.filter((id) => workingVisibleIds.has(id));
+    }
+    return roots;
+  }, [
+    revealVisibleIds,
+    scopeIds,
+    shownBot,
+    tree,
+    unscopedRootIds,
+    workingVisibleIds,
+  ]);
+  const visibleIds = useMemo(
+    () =>
+      intersectVisibleIds(
+        intersectVisibleIds(unscopedVisibleIds, scopeIds),
+        workingVisibleIds,
+      ),
+    [scopeIds, unscopedVisibleIds, workingVisibleIds],
+  );
+  // A picked bot's cloud rows (a cloud bot's), none of another's; none while
+  // "Working" is on, since whether one works is for its own computer to say.
+  const drawnCloudChats = useMemo(() => {
+    if (workingVisibleIds !== null) return EMPTY_CLOUD_CHATS;
+    if (shownBot === null) return visibleCloudChats;
+    const scoped = new Set(
+      bots.cloudRowsOf(shownBot).map((chat) => cloudChatRowKey(chat.identity)),
+    );
+    return visibleCloudChats.filter((chat) =>
+      scoped.has(cloudChatRowKey(chat.identity)),
+    );
+  }, [bots, shownBot, visibleCloudChats, workingVisibleIds]);
+  // A reveal of a chat the filter hides widens it, as far as hides the chat:
+  // every bot when the chat is not the picked bot's, "Working" off when it
+  // does not work. Only a chat of this tree; another panel's reveal leaves it.
+  const revealChatId =
+    revealRequest !== null &&
+    Object.hasOwn(tree.nodeById, revealRequest.nodeId) &&
+    CHATS_TREE_FILTER(tree.nodeById[revealRequest.nodeId].type)
+      ? revealRequest.nodeId
+      : null;
+  const revealHiddenByBot =
+    revealChatId !== null && scopeIds !== null && !scopeIds.has(revealChatId);
+  const revealHiddenByWorking =
+    revealChatId !== null &&
+    workingVisibleIds !== null &&
+    !workingVisibleIds.has(revealChatId);
+  useLayoutEffect(() => {
+    if (revealHiddenByBot) pickBot(tabId, null);
+    if (revealHiddenByWorking) setWorking(tabId, false);
+  }, [pickBot, revealHiddenByBot, revealHiddenByWorking, setWorking, tabId]);
   const activeArtifactId = useActiveEpicArtifactId(tabId);
   const permissionRole = useEpicPermissionRole();
   const connectionStatus = useEpicConnectionStatus();
@@ -1183,9 +1234,10 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     () => pendingRootCreates.filter((entry) => !rootIds.includes(entry.id)),
     [pendingRootCreates, rootIds],
   );
-  // A chat being created is a new bot, so it waits for every bot to be shown.
+  // A chat being created is a new bot: it waits for every bot to be shown.
   const showPendingRootRows =
     shownBot === null &&
+    workingVisibleIds === null &&
     archiveVisibility !== CHAT_ARCHIVE_VISIBILITY.Archived &&
     matchesChatOwnershipFilter(true, chatFilter.ownership);
   const renderedLocalRootPending = showPendingRootRows
@@ -1208,10 +1260,18 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   const forcedExpandedIds = useMemo(
     () =>
       mergeForcedExpanded(
-        mergeForcedExpanded(ancestorIdsOfActive, ancestorIdsOfReveal),
-        revealVisibleIds,
+        mergeForcedExpanded(
+          mergeForcedExpanded(ancestorIdsOfActive, ancestorIdsOfReveal),
+          revealVisibleIds,
+        ),
+        workingVisibleIds,
       ),
-    [ancestorIdsOfActive, ancestorIdsOfReveal, revealVisibleIds],
+    [
+      ancestorIdsOfActive,
+      ancestorIdsOfReveal,
+      revealVisibleIds,
+      workingVisibleIds,
+    ],
   );
   // A shared orchestrator's subagents nest under it (`nestCloudChats`), and
   // the branch opens by default exactly as a local root does: its row key
@@ -1219,8 +1279,8 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
   // per-panel store. Only rows that HAVE children are entered, so a leaf
   // arriving or leaving does not re-mint the expanded set.
   const cloudBranchKeys = useMemo(
-    () => cloudChatBranchKeys(nestCloudChats(visibleCloudChats)),
-    [visibleCloudChats],
+    () => cloudChatBranchKeys(nestCloudChats(drawnCloudChats)),
+    [drawnCloudChats],
   );
   const implicitExpandedIds = useMemo(
     () =>
@@ -1376,11 +1436,11 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
       mergeChatListEntries({
         localRootIds: rootIds,
         nodeById: tree.nodeById,
-        cloudChats: visibleCloudChats,
+        cloudChats: drawnCloudChats,
         comparator,
         lastActiveAtByKey,
       }),
-    [rootIds, tree.nodeById, visibleCloudChats, comparator, lastActiveAtByKey],
+    [rootIds, tree.nodeById, drawnCloudChats, comparator, lastActiveAtByKey],
   );
   // The "being created" rows, after every agent, in the order they render.
   const pendingRoots = useMemo(() => {
@@ -1543,34 +1603,21 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
     canArchive,
   );
 
-  const botOptions = useMemo(
-    () =>
-      showBotPicker
-        ? chatTreeBotOptions({
-            tree,
-            botIds: botRootIds,
-            kindOf: (id) =>
-              Object.hasOwn(chatKinds, id) ? chatKinds[id] : "chat",
-            hiddenIds,
-            labelOf: (title) => displayTitle(title, "bot"),
-          })
-        : null,
-    [botRootIds, chatKinds, hiddenIds, showBotPicker, tree],
-  );
-  const filterBar =
-    ownsFilterBar && botIds.size > 0 && !selectionMode ? (
-      <ChatTreeFilterBar
-        options={botOptions}
-        bot={shownBot}
-        working={workingMatchIds !== null}
-        onPickBot={(bot) => {
-          pickBot(tabId, bot);
-        }}
-        onWorkingChange={(working) => {
-          setWorking(tabId, working);
-        }}
-      />
-    ) : null;
+  const scopedTreeEmpty =
+    rootIds.length === 0 && drawnCloudChats.length === 0 && !hasPendingRootRows;
+  const filterBar = filterBarShown ? (
+    <ChatTreeFilterBar
+      options={bots.keys.size > 1 ? bots.options : null}
+      bot={shownBot}
+      working={workingVisibleIds !== null}
+      onPickBot={(bot) => {
+        pickBot(tabId, bot);
+      }}
+      onWorkingChange={(working) => {
+        setWorking(tabId, working);
+      }}
+    />
+  ) : null;
 
   let panelContent: ReactNode;
   if (showEmptyState) {
@@ -1614,7 +1661,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
         testId="epic-chat-sidebar-search-empty"
       />
     );
-  } else if (filteredTreeEmpty && workingMatchIds !== null) {
+  } else if (scopedTreeEmpty && workingVisibleIds !== null) {
     panelContent = (
       <SidebarPanelEmptyState
         icon={MessagesSquare}
@@ -1624,7 +1671,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
         testId="epic-chat-sidebar-working-empty"
       />
     );
-  } else if (shownBot !== null && scopedRootIds.length === 0) {
+  } else if (scopedTreeEmpty && shownBot !== null) {
     panelContent = (
       <SidebarPanelEmptyState
         icon={MessagesSquare}
@@ -1747,7 +1794,7 @@ const MemoChatTreePanelBody = memo(function ChatTreePanelBodyContent(
 
 type ChatIndicatorRecords = SurfaceNotificationIndicators["chats"];
 
-const EMPTY_ROOT_IDS: readonly string[] = [];
+const EMPTY_ID_SET: ReadonlySet<string> = new Set<string>();
 
 const NO_LOCAL_FAILURES: UnreadLocalFailures = {
   terminal: false,
@@ -1762,6 +1809,23 @@ function sameIdSet(
   if (left.size !== right.size) return false;
   for (const id of left) if (!right.has(id)) return false;
   return true;
+}
+
+/** Rows both sets let through; `null` lets every row through. */
+function intersectVisibleIds(
+  left: ReadonlySet<string> | null,
+  right: ReadonlySet<string> | null,
+): ReadonlySet<string> | null {
+  if (right === null) return left;
+  if (left === null) return right;
+  return new Set([...right].filter((id) => left.has(id)));
+}
+
+/** The chat a tile in front shows, its published copy included. */
+function frontChatIdOf(ref: EpicCanvasTileRef | null): string | null {
+  if (ref === null) return null;
+  if (isPublishedChatTileRef(ref)) return ref.chatId;
+  return ref.type === "chat" ? ref.id : null;
 }
 
 function selectLitChats(
