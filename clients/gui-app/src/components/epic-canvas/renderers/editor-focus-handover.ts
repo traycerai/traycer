@@ -173,6 +173,15 @@ export function createEditorFocusScope(): EditorFocusScope {
               restore();
             }
             return () => {
+              // The view is already destroyed here, but its state still holds
+              // the caret as of its last edit; the scope may be remounted
+              // against a body that has moved on since focus.
+              if (owner?.binding === attached && view.editable) {
+                owner.doc = view.state.doc;
+                owner.selection = view.isDestroyed
+                  ? view.state.selection
+                  : readEditorSelection(view);
+              }
               dom.removeEventListener("focusin", onFocus);
               dom.removeEventListener("focusout", onBlur);
               if (binding === attached) binding = null;
