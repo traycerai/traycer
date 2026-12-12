@@ -3102,6 +3102,99 @@ recheckReaderAnchor(ctx);`,
       },
     );
 
+    it.each(["after-growth", "after-first-width", "after-second-width"])(
+      `${file} holds ordinary growth through accumulated width drift with layout %s`,
+      (layout) => {
+        const { apply, update, prepare, adjustments, state, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        const row = ctx.viewRefs.get(1)?.current;
+        if (!row) throw new Error("missing reader row");
+        row.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: state.positions[7] - 780, height: 240 });
+        const scroller = document.createElement("div");
+        scroller.scrollTop = 780;
+        scroller.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: 0, height: 400, width: 600 });
+        Object.assign(state, {
+          scroll: 780,
+          refScroller: {
+            current: {
+              getScrollableNode: () => scroller,
+              getCurrentScrollOffset: () => scroller.scrollTop,
+            },
+          },
+        });
+        apply(ctx, "r7", 400, 600);
+        if (layout === "after-growth")
+          update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        apply(ctx, "r7", 400, 600.375);
+        if (layout === "after-first-width")
+          update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        apply(ctx, "r7", 400, 600.75);
+        if (layout === "after-second-width")
+          update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        apply(ctx, "r7", 240, 600.75);
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        state.positions[7] = 550;
+        state.positions[8] = 790;
+        pass?.();
+        expect(adjustments).toEqual([-50]);
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([-50]);
+      },
+    );
+
+    it.each([
+      { finalWidth: 899.875, oldCrosses: true },
+      { finalWidth: 899.5625, oldCrosses: true },
+      { finalWidth: 899.6, oldCrosses: false },
+    ])(
+      `${file} selects an eligible later snapshot at $finalWidth, older geometry crosses $oldCrosses`,
+      ({ finalWidth, oldCrosses }) => {
+        const { apply, update, prepare, adjustments, state, edgeAnchor, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        const row = ctx.viewRefs.get(1)?.current;
+        if (!row) throw new Error("missing reader row");
+        row.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: state.positions[7] - 780, height: 235 });
+        const scroller = document.createElement("div");
+        scroller.scrollTop = 780;
+        scroller.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: 0, height: 400, width: 900 });
+        Object.assign(state, {
+          scroll: 780,
+          refScroller: {
+            current: {
+              getScrollableNode: () => scroller,
+              getCurrentScrollOffset: () => scroller.scrollTop,
+            },
+          },
+        });
+        edgeAnchor.measuredCross = oldCrosses ? 899.625 : 899;
+        edgeAnchor.cross = edgeAnchor.measuredCross;
+        if (!oldCrosses) state.positions[7] = 300;
+        apply(ctx, "r7", 240, oldCrosses ? 900.25 : 900);
+        update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        apply(ctx, "r7", 240, oldCrosses ? 900.6875 : 900.4);
+        apply(ctx, "r7", 235, finalWidth);
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        state.positions[7] = 550;
+        state.positions[8] = 785;
+        pass?.();
+        expect(adjustments).toEqual([-50]);
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([-50]);
+      },
+    );
+
     it(`${file} selects the saved row using unreported native scroll`, () => {
       const { prepare, adjustments } = loadPrepareEdgePass(
         readFileSync(join(packageDir, file), "utf8"),
