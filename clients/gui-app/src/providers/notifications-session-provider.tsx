@@ -170,6 +170,20 @@ function composeNotificationFeedMode(
   return cloudFeedSupport === "supported" ? "cloud" : "local";
 }
 
+/**
+ * The support `useHeldNotificationFeedMode` holds on: `unknown` while either
+ * stream input of the mode is not yet re-negotiated. A cloud-only session has
+ * no local projection, and `null` (no client) is never held.
+ */
+function feedModeHoldSupport(
+  cloudOnly: boolean,
+  cloudFeedSupport: StreamMethodSupport | null,
+  localFeedSupport: StreamMethodSupport | null,
+): StreamMethodSupport | null {
+  if (cloudOnly || cloudFeedSupport === null) return cloudFeedSupport;
+  return localFeedSupport === "unknown" ? "unknown" : cloudFeedSupport;
+}
+
 /** The host whose sign-in a cloud feed's auth error recovers. */
 function cloudFeedRecoveryHostId(
   cloudFeedPeerHostId: string | null,
@@ -355,15 +369,28 @@ function useNotificationsFeedComposition(requestContextUserId: string | null) {
     cloudFeedSupport === "unknown" && cachedCloudFeedVersion !== null
       ? "supported"
       : cloudFeedSupport;
+  // The local projection is a stream input of the mode too. Another session
+  // reconnecting on the serving client clears that client's support for every
+  // method, so `feed.subscribe` reads `unknown` (version `null`) until its
+  // next acknowledged open: not yet re-negotiated, not a downgrade.
+  const localFeedSupport = useStreamMethodSupportFor(
+    servingStreamClient,
+    "host.notifications.feed.subscribe",
+  );
   const composedFeedMode = composeNotificationFeedMode(
     cloudOnly,
     heldCloudFeedSupport,
     negotiatedFeedMode,
   );
+  const holdSupport = feedModeHoldSupport(
+    cloudOnly,
+    heldCloudFeedSupport,
+    localFeedSupport,
+  );
   const { mode: notificationFeedMode, settling: notificationFeedModeSettling } =
     useHeldNotificationFeedMode(
       composedFeedMode,
-      heldCloudFeedSupport,
+      holdSupport,
       // The hold is per serving host: a switch to another host settles to
       // that host's own negotiation instead of carrying the previous host's
       // mode.

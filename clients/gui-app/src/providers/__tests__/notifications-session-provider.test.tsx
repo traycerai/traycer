@@ -497,6 +497,10 @@ import {
   useAgentActivityStore,
 } from "@/stores/agent-activity-store";
 import { NotificationConsumptionContext } from "@/components/notifications/notification-consumption-context";
+import {
+  useNotificationFeedMode,
+  useNotificationFeedModeSettling,
+} from "@/lib/notifications/notification-feed-mode";
 import { OtherOriginCopyDeltaStreams } from "@/providers/other-origin-copy-delta-streams";
 import { __resetOriginStreamNotServedForTests } from "@/stores/notifications/origin-stream-not-served";
 import {
@@ -513,6 +517,14 @@ function NotificationsSessionProvider(props: {
     <RoutedNotificationsSessionProvider navigate={notificationNavigateMock}>
       {props.children}
     </RoutedNotificationsSessionProvider>
+  );
+}
+
+function NotificationFeedModeProbe(): ReactNode {
+  const mode = useNotificationFeedMode();
+  const settling = useNotificationFeedModeSettling();
+  return (
+    <output data-testid="notification-feed-mode">{`${mode}:${settling}`}</output>
   );
 }
 
@@ -1723,6 +1735,91 @@ describe("<NotificationsSessionProvider />", () => {
     // The same holds for the stream versions and refusals recorded here.
     resetNegotiatedStreamVersions();
     __resetOriginStreamNotServedForTests();
+  });
+
+  it("holds cloud feed mode while the serving client's method support is cleared", async () => {
+    const accountId = `feed-mode-reconnect-${Date.now()}`;
+    const streamClient = new MockWsStreamClient();
+    const queryClient = new QueryClient();
+    let methodsAvailable = true;
+    hostState.id = mockLocalHostEntry.hostId;
+    streamState.client = streamClient;
+    streamState.useClientSupport = true;
+    vi.spyOn(streamClient, "getMethodSupport").mockImplementation(() =>
+      methodsAvailable ? "supported" : "unknown",
+    );
+    vi.spyOn(streamClient, "getMethodSchemaVersion").mockImplementation(() =>
+      methodsAvailable ? { major: 1, minor: 2 } : null,
+    );
+    const replicaAddress = notificationFeedReplicaAddress(
+      accountId,
+      mockLocalHostEntry.hostId,
+    );
+    if (replicaAddress === null) {
+      throw new Error("Expected the serving host's replica address");
+    }
+    await viewReplicaStore.warm(accountId);
+    viewReplicaStore.write(
+      notificationFeedReplicaService,
+      replicaAddress,
+      {
+        rows: [],
+        summary: { totalCount: 0, unreadCount: 0, attentionCount: 0 },
+        cloudFeedVersion: { major: 1, minor: 2 },
+      },
+      { observedAt: Date.now(), sourceGeneration: 1 },
+    );
+    expect(
+      viewReplicaStore.read(notificationFeedReplicaService, replicaAddress)
+        ?.page.cloudFeedVersion,
+    ).toEqual({ major: 1, minor: 2 });
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <NotificationsSessionProvider>
+          <NotificationFeedModeProbe />
+        </NotificationsSessionProvider>
+      </QueryClientProvider>,
+    );
+    act(() => {
+      resetAuth("signed-in", accountId, "alice@example.com");
+    });
+    await waitFor(() => {
+      expect(streamClient.subscribedMethods).toContain(
+        "host.notifications.feed.subscribe",
+      );
+      expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
+        "cloud:false",
+      );
+    });
+
+    act(() => {
+      methodsAvailable = false;
+      view.rerender(
+        <QueryClientProvider client={queryClient}>
+          <NotificationsSessionProvider>
+            <NotificationFeedModeProbe />
+          </NotificationsSessionProvider>
+        </QueryClientProvider>,
+      );
+    });
+    expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
+      "cloud:true",
+    );
+
+    act(() => {
+      methodsAvailable = true;
+      view.rerender(
+        <QueryClientProvider client={queryClient}>
+          <NotificationsSessionProvider>
+            <NotificationFeedModeProbe />
+          </NotificationsSessionProvider>
+        </QueryClientProvider>,
+      );
+    });
+    expect(screen.getByTestId("notification-feed-mode").textContent).toBe(
+      "cloud:false",
+    );
   });
 
   it("does not mark a focused entity read on the host while the session holds no cloud verdict", async () => {
