@@ -217,17 +217,14 @@ describe("mentionNamesInText: a regression set", () => {
     Object.hasOwn(table, epicId) && Object.hasOwn(table[epicId], id)
       ? table[epicId][id]
       : null;
+  const TASKS: Readonly<Record<string, string>> = REGRESSION.lookup.tasks;
   const lookup: MentionNameLookup = {
     chatTitle: (epicId, chatId) =>
       titles(REGRESSION.lookup.chats, epicId, chatId),
     artifactTitle: (epicId, artifactId) =>
       titles(REGRESSION.lookup.artifacts, epicId, artifactId),
     taskTitle: (epicId) =>
-      Object.hasOwn(REGRESSION.lookup.tasks, epicId)
-        ? REGRESSION.lookup.tasks[
-            epicId as keyof typeof REGRESSION.lookup.tasks
-          ]
-        : null,
+      Object.hasOwn(TASKS, epicId) ? TASKS[epicId] : null,
   };
 
   it.each(REGRESSION.cases.map((row) => [row.input, row] as const))(
