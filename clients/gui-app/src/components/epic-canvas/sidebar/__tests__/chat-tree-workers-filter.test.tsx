@@ -10,7 +10,7 @@ import {
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import * as Y from "yjs";
-import type { ChatRecordSummaryV17 } from "@traycer/protocol/host/epic/chat-records";
+import type { ChatRecordSummaryV110 } from "@traycer/protocol/host/epic/chat-records";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { TILE_KIND_PUBLISHED_CHAT } from "@/stores/epics/canvas/tile-kinds";
 import { usePanelHeaderSearchStore } from "@/stores/epics/panel-header-search-store";
@@ -496,7 +496,7 @@ function stateKind(
   chat: SeedChat,
   chatKind: "bot" | "agent",
 ): void {
-  const record: ChatRecordSummaryV17 = {
+  const record: ChatRecordSummaryV110 = {
     chatId: chat.id,
     ownerUserId: "user-1",
     originHostId: HOST,
@@ -514,6 +514,7 @@ function stateKind(
     docResident: false,
     evicted: false,
     pendingMove: false,
+    publicId: null,
     chatKind,
   };
   act(() => {
