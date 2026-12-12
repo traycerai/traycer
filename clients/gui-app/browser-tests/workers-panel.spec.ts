@@ -86,7 +86,9 @@ test("a reveal in a long list scrolls to the row, which is drawn inside the pane
   await page.getByTestId("chat-tree-bot-picker").click();
   await page.getByRole("option", { name: /Docs writer/ }).click();
   await nextFrames(page, 4);
-  await expect(page.getByText("Late worker")).toBeVisible();
+  await expect(
+    page.getByRole("treeitem").filter({ hasText: "Late worker" }),
+  ).toBeVisible();
 
   await page.evaluate(() => {
     window.__workersPanelProbe?.reveal("wp-late");
