@@ -174,20 +174,26 @@ describe("merged notifications feed", () => {
       expect(row.chatSender).toEqual(sender);
     });
 
-    const withoutApprovalId = (): HostNotificationFeedEntry => {
-      const entry = approvalWithSender();
-      return {
-        ...entry,
-        payload: {
-          kind: "approval",
-          epicId: "epic-1",
-          chatId: "chat-1",
-          chatTitle: "Deploy checkout fix",
-          taskTitle: "Checkout notifications",
-          sender,
-        },
-      };
-    };
+    const withoutApprovalId = (): HostNotificationFeedEntry => ({
+      id: "approval",
+      updatedAt: 10,
+      readAt: null,
+      kind: "approval.requested",
+      sourceRef: "approval-1",
+      severity: "needs_action",
+      outcome: null,
+      resolvedAt: null,
+      epicId: "epic-1",
+      chatId: "chat-1",
+      payload: {
+        kind: "approval",
+        epicId: "epic-1",
+        chatId: "chat-1",
+        chatTitle: "Deploy checkout fix",
+        taskTitle: "Checkout notifications",
+        sender,
+      },
+    });
 
     it("is none on a malformed approval, which also has no route", () => {
       const row = rowFromHostEntry(withoutApprovalId());
