@@ -50,6 +50,8 @@ export interface PanelVirtualRow {
 }
 
 const NO_MOUNTED_KEYS: ReadonlySet<string> = new Set();
+// Keep rows ahead of fast scrolling while new shells mount.
+const PANEL_ROW_OVERSCAN = 16;
 
 function measureRow(
   element: HTMLDivElement,
@@ -119,8 +121,8 @@ function coversWindow(
 
 function withWindowOverscan(window: WidthWindow, count: number): WidthWindow {
   return {
-    first: Math.max(0, window.first - 8),
-    last: Math.min(count - 1, window.last + 8),
+    first: Math.max(0, window.first - PANEL_ROW_OVERSCAN),
+    last: Math.min(count - 1, window.last + PANEL_ROW_OVERSCAN),
   };
 }
 
@@ -366,7 +368,7 @@ export function TaskPanelVirtualList(props: {
     getScrollElement: () => scroller,
     getItemKey,
     estimateSize,
-    overscan: 8,
+    overscan: PANEL_ROW_OVERSCAN,
     scrollMargin: margin,
     rangeExtractor,
     measureElement: measurePanelRow,
