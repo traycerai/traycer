@@ -133,21 +133,20 @@ describe("curated core highlighter (smoke)", () => {
         expect(apiHtml).toContain("true");
       }
 
+      // Shiki's default wall-clock budget can leave a line partly tokenized.
       function assertCppOracleParity() {
         expect(core.ensureLanguage("cpp")).toBe(true);
-        expect(
-          hastToHtml(core.codeToHast("return true;", { lang: "cpp", theme })),
-        ).toBe(
-          hastToHtml(eager.codeToHast("return true;", { lang: "cpp", theme })),
+        const options = { lang: "cpp", theme, tokenizeTimeLimit: 0 };
+        expect(hastToHtml(core.codeToHast("return true;", options))).toBe(
+          hastToHtml(eager.codeToHast("return true;", options)),
         );
       }
 
       function assertMacroOracleParity() {
         expect(core.ensureLanguage("cpp-macro")).toBe(true);
-        expect(
-          hastToHtml(core.codeToHast(macroCode, { lang: "cpp-macro", theme })),
-        ).toBe(
-          hastToHtml(eager.codeToHast(macroCode, { lang: "cpp-macro", theme })),
+        const options = { lang: "cpp-macro", theme, tokenizeTimeLimit: 0 };
+        expect(hastToHtml(core.codeToHast(macroCode, options))).toBe(
+          hastToHtml(eager.codeToHast(macroCode, options)),
         );
       }
 
