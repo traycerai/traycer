@@ -11,10 +11,7 @@ import type {
   EnvironmentConnectorsResponse,
 } from "@traycer/protocol/environment/connector-installs";
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
-import {
-  EnvironmentCloudError,
-  type EnvironmentCloud,
-} from "@traycer-clients/shared/environment/environment-cloud";
+import { EnvironmentCloudError } from "@traycer-clients/shared/environment/environment-cloud";
 import { ChatStatusReadOnlyContext } from "@/components/chat/chat-status-capabilities";
 import {
   useChatTileSession,
@@ -32,7 +29,6 @@ import {
   connectorServicesScopeKey,
   retireConnectorServicesRead,
   useConnectorServices,
-  type ConnectorServicesAuth,
   type ConnectorServicesRenderedContinuation,
   type ConnectorServicesResult,
 } from "@/hooks/environment/use-connector-services";
@@ -53,7 +49,6 @@ import { ConnectorProposalCard } from "./connector-proposal-card";
 import {
   useUnifiedConnectorConnect,
   type UnifiedConnectorConnect,
-  type UnifiedConnectorConnectCapture,
 } from "./connector-proposal-connect";
 import {
   connectorCatalogueName,
@@ -250,8 +245,6 @@ interface CapturedConnectPress {
    * answer: what the press refreshed is not a reason to call it refused.
    */
   readonly lifetime: () => boolean;
-  readonly cloud: EnvironmentCloud;
-  readonly auth: ConnectorServicesAuth;
 }
 
 /**
@@ -268,12 +261,6 @@ async function runConnectPress(
     if (!captured.current()) {
       throw new Error("Could not connect.");
     }
-    const rendered: UnifiedConnectorConnectCapture = {
-      client,
-      auth: captured.auth,
-      answer: captured.continuation.answer,
-      query: captured.continuation.query,
-    };
     const actionSnapshot = renderedActionSnapshot({
       client,
       query: captured.continuation.query,
@@ -289,7 +276,7 @@ async function runConnectPress(
         catalogueId: captured.catalogueId,
         current: captured.current,
         lifetime: captured.lifetime,
-        captured: rendered,
+        captured: captured.continuation,
         actionSnapshot,
       }),
     );
@@ -304,13 +291,7 @@ async function runConnectPress(
     });
   } catch (error) {
     if (connectorReadMissing(error)) {
-      await retireConnectorServicesRead({
-        client,
-        auth: captured.auth,
-        cloud: captured.cloud,
-        answer: captured.continuation.answer,
-        query: captured.continuation.query,
-      });
+      await retireConnectorServicesRead(captured.continuation);
     }
     throw error;
   } finally {
@@ -485,8 +466,6 @@ export function ConnectorProposalLive(props: {
       connect,
       current,
       lifetime,
-      cloud,
-      auth,
     };
   }
 

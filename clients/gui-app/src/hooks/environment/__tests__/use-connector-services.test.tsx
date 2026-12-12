@@ -723,12 +723,7 @@ describe("useConnectorServices", () => {
           actionSnapshot: ROW_ACTION_SNAPSHOT,
           current: () => true,
           lifetime: () => true,
-          captured: {
-            client: queryClient,
-            auth: runtime.auth,
-            answer: heldCapture.answer,
-            query: heldCapture.query,
-          },
+          captured: heldCapture,
         }),
       ).rejects.toMatchObject({
         kind: "not_readable",
@@ -800,12 +795,7 @@ describe("useConnectorServices", () => {
           actionSnapshot: ROW_ACTION_SNAPSHOT,
           current: () => true,
           lifetime: () => true,
-          captured: {
-            client: queryClient,
-            auth: runtime.auth,
-            answer: captured.answer,
-            query: captured.query,
-          },
+          captured,
         }),
       ).rejects.toMatchObject({ kind: "not_readable" });
       expect(queryClient.getQueryData(issuedKey)).toEqual(newer);
@@ -868,12 +858,7 @@ describe("useConnectorServices", () => {
             actionSnapshot: ROW_ACTION_SNAPSHOT,
             current: () => true,
             lifetime: () => true,
-            captured: {
-              client: queryClient,
-              auth: runtime.auth,
-              answer: captured.answer,
-              query: captured.query,
-            },
+            captured,
           }),
         ).rejects.toMatchObject({ kind });
         await waitFor(() => expect(result.current.accessRefused).toBe(true));
@@ -938,12 +923,7 @@ describe("useConnectorServices", () => {
           actionSnapshot: ROW_ACTION_SNAPSHOT,
           current: () => true,
           lifetime: () => true,
-          captured: {
-            client: queryClient,
-            auth: runtime.auth,
-            answer: captured.answer,
-            query: captured.query,
-          },
+          captured,
         }),
       ).rejects.toMatchObject({ kind: "not_readable" });
       expect(result.current.accessRefused).toBe(false);

@@ -4,15 +4,20 @@ import {
   listConfigurationConnectors,
   startConfigurationConnectorInstall,
 } from "@traycer-clients/shared/environment/configuration-connectors";
-import type { ConnectorServiceActionSnapshot } from "@traycer/protocol/environment/connector-installs";
+import type {
+  ConnectorServiceActionSnapshot,
+  EnvironmentConnectorSummary,
+} from "@traycer/protocol/environment/connector-installs";
 import {
   EnvironmentCloudError,
   type EnvironmentCloud,
 } from "@traycer-clients/shared/environment/environment-cloud";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
-  connectorServiceConnected,
   connectorServicesScopeKey,
+  retireUnreplacedConnectorRead,
+  useConnectorServicesPressRead,
+  type ConnectorPressRollback,
 } from "@/hooks/environment/use-connector-services";
 import {
   onPressedSignIn,
@@ -31,6 +36,28 @@ import {
 /** Sentry's start waits for its start union and server to land together. */
 type DirectStartProvider = "slack";
 type DirectDisconnectCatalogue = "slack" | "sentry" | "github";
+
+/**
+ * What a service still owes once the part a hand-off wrote reads connected.
+ * A further direct provider is a variant beside this one, and every consumer
+ * is exhaustive over the union, so adding it is a type-checked change.
+ */
+export type ConnectorOwedStep = { readonly kind: "github-team" };
+
+/**
+ * One browser hand-off: which part of the service was written, the tools
+ * server that write connected, what the service still owes, and the press's
+ * own lifetime - its sign-in, its view, and for a card its committed
+ * proposal. The rendered answer the write was fenced to is deliberately not
+ * part of it: what follows a return fences against a freshly read row.
+ */
+export interface ConnectorHandoff {
+  readonly catalogueId: string;
+  readonly part: "tools" | "events";
+  readonly serverId: string | null;
+  readonly owed: ConnectorOwedStep | null;
+  readonly lifetime: () => boolean;
+}
 
 const CONNECT_FAILED = "Couldn't connect. Try again.";
 const DISCONNECT_FAILED = "Couldn't disconnect. Try again.";
@@ -71,6 +98,18 @@ function actionFailureLine(action: DirectConnectorAction): string {
 }
 
 /**
+ * A press that stopped before its request left: the rendered snapshot it
+ * holds was never sent, so the settle leaves that read in place. The line the
+ * row shows is the same either way.
+ */
+class UnsentDirectWriteError extends EnvironmentCloudError {
+  constructor(line: string) {
+    super("no_response", line);
+    this.name = "UnsentDirectWriteError";
+  }
+}
+
+/**
  * Channels and Triggers both key a bot's connector reads with this first
  * element. A service action has no one bot and no install filter.
  */
@@ -83,28 +122,50 @@ export async function invalidateBotConnectorSettings(
   await queries.invalidateQueries({ queryKey: BOT_CONNECTOR_SETTINGS });
 }
 
+/** The part a hand-off wrote, read back from a freshly read row. */
+function handoffPartConnected(
+  handoff: ConnectorHandoff,
+  row: EnvironmentConnectorSummary,
+): boolean {
+  if (handoff.part === "events") {
+    return row.events !== null && row.events.status === "connected";
+  }
+  return (
+    row.tools !== null &&
+    row.tools.status === "connected" &&
+    (handoff.serverId === null || row.tools.serverId === handoff.serverId)
+  );
+}
+
 /**
- * A browser return counts only when that catalogue's row now reads connected
- * on the same sign-in. Opening the page alone is not a connect.
+ * A browser return counts only when the part this hand-off wrote now reads
+ * connected on the same sign-in, and for a tools part only while the row
+ * still selects the server that write connected. Opening the page alone is
+ * not a connect, and a service that still owes a step is not connected as a
+ * whole, so the whole-service test would never pass for it.
+ *
+ * Answers with the row it read, which is the only snapshot a step owed after
+ * this return may fence against.
  */
-export async function returnedServiceConnected(
+export async function returnedHandoffRow(
   cloud: EnvironmentCloud,
   environmentId: string,
-  catalogueId: string,
+  handoff: ConnectorHandoff,
   current: () => boolean,
-): Promise<boolean> {
-  if (!current() || !cloud.onOriginSignIn()) return false;
+): Promise<EnvironmentConnectorSummary | null> {
+  if (!current() || !cloud.onOriginSignIn()) return null;
   let listed;
   try {
     listed = await listConfigurationConnectors(cloud, environmentId);
   } catch {
-    return false;
+    return null;
   }
-  if (!current() || !cloud.onOriginSignIn()) return false;
+  if (!current() || !cloud.onOriginSignIn()) return null;
   const row = listed.connectors.find(
-    (item) => item.catalogueId === catalogueId,
+    (item) => item.catalogueId === handoff.catalogueId,
   );
-  return row !== undefined && connectorServiceConnected(row);
+  if (row === undefined || !handoffPartConnected(handoff, row)) return null;
+  return row;
 }
 
 type DirectConnectorResult =
@@ -119,7 +180,7 @@ async function runDirectConnectorAction(
 ): Promise<DirectConnectorResult> {
   const failed = actionFailureLine(action);
   if (!current()) {
-    throw new EnvironmentCloudError("no_response", failed);
+    throw new UnsentDirectWriteError(failed);
   }
   if (action.kind === "disconnect") {
     await disconnectConfigurationConnectorService(
@@ -153,12 +214,15 @@ export function useDirectConnectorAction() {
   const openLink = useOpenLink();
   const viewerId = useCloudChatViewerId();
   const auth = useHostBinding()?.auth ?? null;
+  const pressRead = useConnectorServicesPressRead();
   return usePressCapturedMutation<
     DirectConnectorResult,
     Error,
     DirectConnectorAction,
-    PressedCloudSave
+    PressedCloudSave,
+    ConnectorPressRollback
   >(() => press(null), {
+    onMutate: (action) => ({ read: pressRead(action.environmentId) }),
     mutationFn: (action, pressed) =>
       onPressedSignIn(
         pressed,
@@ -166,10 +230,7 @@ export function useDirectConnectorAction() {
         actionFailureLine(action),
         async (cloud) => {
           if (cloud === null) {
-            throw new EnvironmentCloudError(
-              "no_response",
-              actionFailureLine(action),
-            );
+            throw new UnsentDirectWriteError(actionFailureLine(action));
           }
           return runDirectConnectorAction(
             cloud,
@@ -183,7 +244,7 @@ export function useDirectConnectorAction() {
       if ("url" in result) return;
       await invalidateBotConnectorSettings(queries);
     },
-    onSettled: async (_result, _error, action) => {
+    onSettled: async (_result, error, action, rollback) => {
       invalidateConfigurationReads(queries, action.environmentId, [
         "environment.configuration.mcpServers.list",
         "environment.configuration.items",
@@ -191,6 +252,19 @@ export function useDirectConnectorAction() {
       await queries.invalidateQueries({
         queryKey: connectorServicesScopeKey(action.environmentId, viewerId),
       });
+      // A request that left spends the snapshot it carried. When it failed
+      // and the reload above left the rendered answer in place - it failed
+      // too, or answered a body this build cannot read - a retry would send
+      // that same stamp again, so the row goes back to a read instead.
+      const read = rollback?.read ?? null;
+      if (
+        error === null ||
+        error instanceof UnsentDirectWriteError ||
+        read === null
+      ) {
+        return;
+      }
+      await retireUnreplacedConnectorRead(read);
     },
   });
 }

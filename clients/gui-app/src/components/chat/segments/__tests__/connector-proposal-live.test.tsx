@@ -32,6 +32,7 @@ import {
   connectUnifiedConnectorService,
   type UnifiedConnectorConnectRuntime,
 } from "@/components/settings/environment/unified-connector-connect";
+import { UnifiedConnectorConnectMount } from "@/components/settings/environment/unified-connector-connect-mount";
 import type {
   ProposalEnvironmentAnswer,
   ProposalEnvironmentResolver,
@@ -63,6 +64,21 @@ import {
   type AuthStatus,
   type EpicShareableTeam,
 } from "@/stores/auth/auth-store";
+
+/** The mounted runtime opens its hand-off through `useOpenLink`. */
+const openedLinks = vi.hoisted(() => ({
+  open: vi.fn(() => Promise.resolve()),
+}));
+
+vi.mock("@/lib/links/open-link", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/links/open-link")>()),
+  useOpenLink: () => openedLinks.open,
+}));
+
+vi.mock("@/providers/use-runner-host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/providers/use-runner-host")>()),
+  useRunnerHostOrNull: () => ({ signInUrl: "https://authn.example.test" }),
+}));
 
 const EPIC_ID = "epic-1";
 const CHAT_ID = "chat-1";
@@ -254,6 +270,9 @@ function renderLive(props: {
     | undefined;
   readonly transcriptHostId?: string;
   readonly binding?: HostRuntimeBinding<HostRpcRegistry>;
+  /** Mounts the signed-in app's own Connect runtime, watcher included. */
+  readonly mountRuntime?: boolean;
+  readonly catalogueId?: string;
 }): LiveRender {
   if (runtime === null) throw new Error("auth runtime was not started");
   const client = new QueryClient({
@@ -282,7 +301,7 @@ function renderLive(props: {
   const proposal = (blockId: string, dismissed: boolean): ReactNode => (
     <ConnectorProposalLive
       blockId={blockId}
-      catalogueId={CATALOGUE_ID}
+      catalogueId={props.catalogueId ?? CATALOGUE_ID}
       dismissed={dismissed}
       environmentResolver={props.environmentResolver}
       connect={props.connect}
@@ -297,6 +316,9 @@ function renderLive(props: {
         >
           <ChatStatusReadOnlyContext value={shown.readOnly}>
             <TranscriptHost hostId={hostHolder.hostId}>
+              {props.mountRuntime === true ? (
+                <UnifiedConnectorConnectMount />
+              ) : null}
               {shown.primary
                 ? proposal(shown.primaryBlockId, shown.primaryDismissed)
                 : null}
@@ -361,6 +383,22 @@ function environmentAnswer(environmentId: string): ProposalEnvironmentResolver {
     resolve: () => Promise.resolve({ kind: "environment", environmentId }),
   };
 }
+
+const githubTeam: EnvironmentListResponseV11 = {
+  environments: [
+    {
+      environmentId: ENVIRONMENT_ID,
+      ownerKind: "organization",
+      ownerId: "team-1",
+      roomId: "room-github",
+      label: "Acme",
+      effectiveRole: "owner",
+      kind: "team",
+      hostCount: 1,
+      providerHandle: "acme",
+    },
+  ],
+};
 
 const PERSONAL_ID = "env-personal";
 const TEAM_A_ID = "env-team-a";
@@ -743,6 +781,297 @@ describe("ConnectorProposalLive", () => {
     });
     expectConnectArguments(connect.mock.calls, ENVIRONMENT_ID);
     expectNoUrlOrReason();
+  });
+
+  const SLACK_INSTALL_KEY = "99999999-9999-4999-8999-999999999999";
+
+  /** Slack's own events, flipped to connected by `connected()`. */
+  function serveSlackEvents(connected: () => boolean): void {
+    servicesRoute = () =>
+      jsonResponse(200, {
+        connectors: [
+          connected()
+            ? {
+                catalogueId: CATALOGUE_ID,
+                tools: null,
+                events: {
+                  status: "connected",
+                  installs: [
+                    {
+                      id: SLACK_INSTALL_KEY,
+                      environmentId: ENVIRONMENT_ID,
+                      provider: "slack",
+                      vendorAccountId: null,
+                      vendorAccountLabel: null,
+                      botAddress: null,
+                      status: "connected",
+                      statusReason: null,
+                    },
+                  ],
+                },
+                actionSnapshot: {
+                  tools: null,
+                  install: {
+                    installKey: SLACK_INSTALL_KEY,
+                    ownershipGeneration: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                    credentialRevision: 1,
+                  },
+                },
+              }
+            : {
+                catalogueId: CATALOGUE_ID,
+                tools: null,
+                events: { status: "disconnected", installs: [] },
+                actionSnapshot: { tools: null, install: null },
+              },
+        ],
+      });
+  }
+
+  /** The press and its hand-off, driven through the mounted runtime's own watcher. */
+  async function pressMountedConnect(input: {
+    readonly connected: () => boolean;
+  }): Promise<{
+    readonly live: LiveRender;
+    readonly botRefreshes: () => number;
+    readonly focusWindow: () => void;
+  }> {
+    const startPath = `/api/v3/environments/${ENVIRONMENT_ID}/connector-installs/slack/start`;
+    transport?.restore();
+    transport = installOwnEnvironmentTransport(
+      (request) => {
+        const services = servicesAnswer(request);
+        if (services !== undefined) return services;
+        if (request.method === "POST" && request.url.pathname === startPath) {
+          return jsonResponse(200, {
+            url: "https://slack.com/oauth/v2/authorize?client_id=1",
+          });
+        }
+        return undefined;
+      },
+      { environments: [] },
+    );
+    serveSlackEvents(input.connected);
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      // The mount registers the real Connect, so the card presses it.
+      connect: undefined,
+      dismiss: vi.fn(),
+      mountRuntime: true,
+    });
+    const invalidate = vi.spyOn(live.queryClient, "invalidateQueries");
+    const button = await screen.findByRole("button", { name: "Connect" });
+    openedLinks.open.mockClear();
+    fireEvent.click(button);
+    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
+    expect(openedLinks.open).toHaveBeenCalledWith(
+      "https://slack.com/oauth/v2/authorize?client_id=1",
+      "auth",
+      null,
+    );
+    return {
+      live,
+      botRefreshes: () =>
+        invalidate.mock.calls.filter((call) => {
+          const key = call[0]?.queryKey;
+          return Array.isArray(key) && key[0] === "bot-connector-settings";
+        }).length,
+      focusWindow: () => {
+        act(() => {
+          window.dispatchEvent(new Event("focus"));
+        });
+      },
+    };
+  }
+
+  it("starts the GitHub step the service still owes on the return that connected its tools", async () => {
+    const connectPath = `/api/v3/environments/${ENVIRONMENT_ID}/mcp-servers/${SERVER_ID}/connect`;
+    let toolsConnected = false;
+    transport?.restore();
+    transport = installOwnEnvironmentTransport(
+      (request) => {
+        const services = servicesAnswer(request);
+        if (services !== undefined) return services;
+        if (request.method === "POST" && request.url.pathname === connectPath) {
+          return jsonResponse(200, {
+            server: {
+              id: SERVER_ID,
+              name: "GitHub",
+              transport: "http",
+              url: "https://api.githubcopilot.com/mcp/",
+              command: null,
+              args: [],
+              env: [],
+              toolToggles: {},
+              status: "CONNECTING",
+              authType: "OAUTH",
+              credentials: {
+                pat: { present: false, secretId: null },
+                customHeaders: { present: false, secretId: null },
+                oauth: { present: false },
+              },
+            },
+            authorizationUrl: "https://github.example.test/oauth/authorize",
+          });
+        }
+        if (request.url.pathname === "/api/environments") {
+          return jsonResponse(200, { environments: githubTeam.environments });
+        }
+        // The directory's rows are joined with each row's facts; a row whose
+        // facts went unread lists degraded, and names no team handle.
+        if (
+          request.method === "GET" &&
+          request.url.pathname.endsWith("/hosts")
+        ) {
+          return jsonResponse(200, { hosts: [] });
+        }
+        if (
+          request.method === "GET" &&
+          request.url.pathname.endsWith("/members")
+        ) {
+          return jsonResponse(200, { viewer: { effectiveRole: "admin" } });
+        }
+        return undefined;
+      },
+      { environments: githubTeam.environments },
+    );
+    // GitHub's events are finished in GitHub, so the tools write leaves a step
+    // owed and the whole service is never connected on this return.
+    servicesRoute = () =>
+      jsonResponse(200, {
+        connectors: [
+          {
+            catalogueId: "github",
+            tools: {
+              status: toolsConnected ? "connected" : "disconnected",
+              serverId: SERVER_ID,
+            },
+            events: {
+              kind: "managed_elsewhere",
+              status: "disconnected",
+              installs: [],
+            },
+            actionSnapshot: {
+              tools: { serverId: SERVER_ID, updatedAt: UPDATED_AT },
+              install: null,
+            },
+          },
+        ],
+      });
+    // The team page is named by the team's slug from the person's account.
+    useAuthStore.setState({
+      shareableTeams: [{ teamId: "team-1", slug: "acme", avatarUrl: null }],
+    });
+    const live = renderLive({
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
+      connect: undefined,
+      dismiss: vi.fn(),
+      mountRuntime: true,
+      catalogueId: "github",
+    });
+    const invalidate = vi.spyOn(live.queryClient, "invalidateQueries");
+    const botRefreshes = (): number =>
+      invalidate.mock.calls.filter((call) => {
+        const key = call[0]?.queryKey;
+        return Array.isArray(key) && key[0] === "bot-connector-settings";
+      }).length;
+    const focusWindow = (): void => {
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+    };
+
+    openedLinks.open.mockClear();
+    fireEvent.click(await screen.findByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(1));
+    expect(openedLinks.open).toHaveBeenCalledWith(
+      "https://github.example.test/oauth/authorize",
+      "auth",
+      null,
+    );
+
+    // Still disconnected: the watch holds, and the owed step does not start.
+    const readsBefore = servicesCalls.length;
+    focusWindow();
+    await waitFor(() =>
+      expect(servicesCalls.length).toBeGreaterThan(readsBefore),
+    );
+    expect(botRefreshes()).toBe(0);
+    expect(openedLinks.open).toHaveBeenCalledTimes(1);
+
+    toolsConnected = true;
+    focusWindow();
+
+    await waitFor(() => expect(botRefreshes()).toBe(1));
+    await waitFor(() => expect(openedLinks.open).toHaveBeenCalledTimes(2));
+    // The team's own GitHub page, where the install is finished.
+    expect(openedLinks.open).toHaveBeenLastCalledWith(
+      expect.stringContaining("/team/acme/environment/github"),
+      "account",
+      null,
+    );
+    expect(botRefreshes()).toBe(1);
+  });
+
+  it("refreshes bot reads on the mounted watcher's return that reads Slack connected", async () => {
+    let connected = false;
+    const press = await pressMountedConnect({ connected: () => connected });
+
+    // An early focus reads it disconnected: the watch holds and nothing else
+    // runs.
+    const readsBefore = servicesCalls.length;
+    press.focusWindow();
+    await waitFor(() =>
+      expect(servicesCalls.length).toBeGreaterThan(readsBefore),
+    );
+    expect(press.botRefreshes()).toBe(0);
+
+    connected = true;
+    press.focusWindow();
+    await waitFor(() => expect(press.botRefreshes()).toBe(1));
+
+    // The watch retired on that return: a further focus reads nothing.
+    const readsAfter = servicesCalls.length;
+    press.focusWindow();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(servicesCalls.length).toBe(readsAfter);
+    expect(press.botRefreshes()).toBe(1);
+  });
+
+  it("confirms nothing on a return once the card that pressed Connect is dismissed", async () => {
+    let connected = false;
+    const press = await pressMountedConnect({ connected: () => connected });
+
+    press.live.dismissPrimary();
+    connected = true;
+    const readsBefore = servicesCalls.length;
+    press.focusWindow();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // The press's own lifetime ended with its proposal: the watcher reads no
+    // combined list and refreshes nothing.
+    expect(servicesCalls.length).toBe(readsBefore);
+    expect(press.botRefreshes()).toBe(0);
+  });
+
+  it("confirms nothing on a return once the card shows another proposal block", async () => {
+    let connected = false;
+    const press = await pressMountedConnect({ connected: () => connected });
+
+    press.live.replacePrimaryBlock("block-2");
+    connected = true;
+    const readsBefore = servicesCalls.length;
+    press.focusWindow();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(servicesCalls.length).toBe(readsBefore);
+    expect(press.botRefreshes()).toBe(0);
   });
 
   it("presses a real connect through its write, its own refresh, and the return hand-off", async () => {

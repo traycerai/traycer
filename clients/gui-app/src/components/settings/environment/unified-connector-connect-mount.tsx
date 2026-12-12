@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent } from "react";
+import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type {
   EnvironmentCloud,
@@ -11,7 +12,9 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { invalidateConfigurationReads } from "@/hooks/environment/environment-host-list-key";
 import {
   invalidateBotConnectorSettings,
-  returnedServiceConnected,
+  returnedHandoffRow,
+  type ConnectorHandoff,
+  type ConnectorOwedStep,
 } from "@/hooks/environment/use-direct-connector-action";
 import {
   captureConnectorServicesContinuation,
@@ -30,6 +33,7 @@ import {
 import {
   bindUnifiedConnectorConnectRuntime,
   connectUnifiedConnectorService,
+  isManagedElsewhere,
   type UnifiedConnectorConnectRuntime,
 } from "./unified-connector-connect";
 
@@ -62,43 +66,52 @@ function signInStillCurrent(
 
 interface ConnectorReturnWatch {
   readonly environmentId: string;
-  readonly catalogueId: string;
-  readonly next: "github" | null;
-  readonly handoff: ConnectorServicesContinuation;
+  /** What the press wrote, with the press's own lifetime. */
+  readonly handoff: ConnectorHandoff;
+  /** The watch's sign-in and view, captured where it was placed. */
+  readonly watching: ConnectorServicesContinuation;
   readonly cloudSource: EnvironmentCloudSource | null;
-  readonly onConnected: (environmentId: string, next: "github" | null) => void;
+  readonly onConnected: (
+    environmentId: string,
+    handoff: ConnectorHandoff,
+    row: EnvironmentConnectorSummary,
+  ) => void;
 }
 
 /**
  * Watches for the return from a hand-off. An early focus - back in the app
  * before the vendor page is finished - leaves the watch in place; it is
- * retired by the return that reads connected, or by the sign-in it captured
- * ending. The watch holds no rendered answer, so the write's own refresh does
- * not end it.
+ * retired by the return that reads the written part connected, or by either
+ * lifetime ending: the watch's own sign-in and view, and the press's, which
+ * for a chat card includes the proposal it was pressed on. The watch holds no
+ * rendered answer, so the write's own refresh does not end it.
+ *
+ * The row it answers with is freshly read, and is the only snapshot a step
+ * owed after this return may be started against.
  */
 function watchConnectorReturn(watch: ConnectorReturnWatch): void {
   let checking = false;
+  const alive = (): boolean =>
+    watch.watching.current() && watch.handoff.lifetime();
   const returned = (): void => {
     if (checking) return;
-    if (!watch.handoff.current()) {
+    if (!alive()) {
       window.removeEventListener("focus", returned);
       return;
     }
     const cloud = watch.cloudSource?.() ?? null;
     if (cloud === null) return;
     checking = true;
-    void returnedServiceConnected(
+    void returnedHandoffRow(
       cloud,
       watch.environmentId,
-      watch.catalogueId,
-      watch.handoff.current,
-    ).then((connected) => {
+      watch.handoff,
+      alive,
+    ).then((row) => {
       checking = false;
-      if (!connected || !watch.handoff.current() || !cloud.onOriginSignIn()) {
-        return;
-      }
+      if (row === null || !alive() || !cloud.onOriginSignIn()) return;
       window.removeEventListener("focus", returned);
-      watch.onConnected(watch.environmentId, watch.next);
+      watch.onConnected(watch.environmentId, watch.handoff, row);
     });
   };
   window.addEventListener("focus", returned);
@@ -116,6 +129,74 @@ export function UnifiedConnectorConnectMount(): null {
     authorizesCloudCapability(state.status),
   );
   const environments = useEnvironmentListQuery(authorized);
+  function placeWatch(environmentId: string, handoff: ConnectorHandoff): void {
+    const watching = captureConnectorServicesContinuation({
+      environmentId,
+      viewerId,
+      auth,
+      cloud: cloudSource?.() ?? null,
+      authorized,
+    });
+    if (watching === null) return;
+    watchConnectorReturn({
+      environmentId,
+      handoff,
+      watching,
+      cloudSource,
+      onConnected: (returnedEnvironmentId, press, row) => {
+        void queries.invalidateQueries({
+          queryKey: connectorServicesScopeKey(returnedEnvironmentId, viewerId),
+        });
+        void invalidateBotConnectorSettings(queries);
+        startOwedStep(returnedEnvironmentId, press, row);
+      },
+    });
+  }
+  /**
+   * The step the service still owes, started against the row this return read
+   * and only while that row still owes it. The step opens a page of its own,
+   * so its own return is watched too, on the same press's lifetime.
+   */
+  function startOwedStep(
+    environmentId: string,
+    press: ConnectorHandoff,
+    row: EnvironmentConnectorSummary,
+  ): void {
+    const owed = press.owed;
+    if (owed === null) return;
+    const events = row.events;
+    // Whatever the step, the part it would write must still be owed.
+    if (events === null || events.status === "connected") return;
+    // One start per owed kind: a further variant of the union needs an entry
+    // here, which is a type-checked change rather than a silent fall-through.
+    // Each start decides what its own events shape must be.
+    const starts: Record<ConnectorOwedStep["kind"], () => void> = {
+      "github-team": () => {
+        const handle = teamHandleFor(environments.data, environmentId);
+        if (
+          row.catalogueId !== "github" ||
+          !isManagedElsewhere(events) ||
+          handle === null ||
+          runner === null
+        ) {
+          return;
+        }
+        placeWatch(environmentId, {
+          catalogueId: row.catalogueId,
+          part: "events",
+          serverId: null,
+          owed: null,
+          lifetime: press.lifetime,
+        });
+        void openLink(
+          teamGithubDashboardUrl(runner.signInUrl, handle),
+          "account",
+          null,
+        );
+      },
+    };
+    starts[owed.kind]();
+  }
   const runtime = useEffectEvent((): UnifiedConnectorConnectRuntime => ({
     cloud: () => cloudSource?.() ?? null,
     openLink: (url, kind) => openLink(url, kind, null),
@@ -135,41 +216,8 @@ export function UnifiedConnectorConnectMount(): null {
     invalidateBotConnectorSettings: () => {
       void invalidateBotConnectorSettings(queries);
     },
-    watchReturn: (environmentId, catalogueId, next) => {
-      const handoff = captureConnectorServicesContinuation({
-        environmentId,
-        viewerId,
-        auth,
-        cloud: cloudSource?.() ?? null,
-        authorized,
-      });
-      if (handoff === null) return;
-      watchConnectorReturn({
-        environmentId,
-        catalogueId,
-        next,
-        handoff,
-        cloudSource,
-        onConnected: (returnedEnvironmentId, owed) => {
-          void queries.invalidateQueries({
-            queryKey: connectorServicesScopeKey(
-              returnedEnvironmentId,
-              viewerId,
-            ),
-          });
-          void invalidateBotConnectorSettings(queries);
-          const handle = teamHandleFor(
-            environments.data,
-            returnedEnvironmentId,
-          );
-          if (owed !== "github" || handle === null || runner === null) return;
-          void openLink(
-            teamGithubDashboardUrl(runner.signInUrl, handle),
-            "account",
-            null,
-          );
-        },
-      });
+    watchReturn: (environmentId, handoff) => {
+      placeWatch(environmentId, handoff);
     },
   }));
   useEffect(() => {

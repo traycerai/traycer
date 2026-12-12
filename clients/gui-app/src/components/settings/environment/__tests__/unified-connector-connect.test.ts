@@ -12,6 +12,7 @@ import {
   type UnifiedConnectorConnectRuntime,
 } from "../unified-connector-connect";
 import type { UnifiedConnectorConnectInput } from "@/components/chat/segments/connector-proposal-connect";
+import type { ConnectorHandoff } from "@/hooks/environment/use-direct-connector-action";
 
 const ENVIRONMENT_ID = "env-connectors";
 const VIEWER_ID = "user-1";
@@ -134,6 +135,17 @@ function runtimeFor(
   };
 }
 
+/** The capture's own origin. The rollback reads its sign-in and nothing else. */
+function capturedOrigin(): EnvironmentCloud {
+  return {
+    authnBaseUrl: "https://authn.example.test",
+    bearer: { kind: "cloud", getBearerToken: () => "steady" },
+    onOriginSignIn: () => true,
+    transport: () =>
+      Promise.reject(new Error("the captured read sends no request")),
+  };
+}
+
 function renderedInput(
   catalogueId: string,
   actionSnapshot: ConnectorServiceActionSnapshot,
@@ -162,6 +174,7 @@ function renderedInput(
       auth: {
         currentAuthEra: () => ({ identity: null, credentialGeneration: 0 }),
       },
+      cloud: capturedOrigin(),
       answer: {
         environmentId: ENVIRONMENT_ID,
         viewerId: VIEWER_ID,
@@ -219,6 +232,17 @@ function listedOrNull(request: RecordedRequest): {
     return { status: 200, body: { secrets: [], removed: [] } };
   }
   return null;
+}
+
+/** The one hand-off a watch was registered with, for this environment. */
+function registeredHandoff(
+  watch: Mock<UnifiedConnectorConnectRuntime["watchReturn"]>,
+): ConnectorHandoff {
+  const call = watch.mock.calls.at(0);
+  if (call === undefined) throw new Error("no return watch was registered");
+  expect(call[0]).toBe(ENVIRONMENT_ID);
+  expect(typeof call[1].lifetime).toBe("function");
+  return call[1];
 }
 
 interface BotRefreshSpies {
@@ -845,6 +869,71 @@ describe("connectUnifiedConnectorService", () => {
     });
   });
 
+  it("reloads the spent absence when the read after a create cannot be used", async () => {
+    const trace: string[] = [];
+    const input = renderedInput(
+      "github",
+      ABSENT_SNAPSHOT,
+      () => true,
+      () => true,
+    );
+    const invalidate = vi.spyOn(input.captured.client, "invalidateQueries");
+    const cloud = cloudFor((request) => {
+      const listed = listedOrNull(request);
+      if (listed !== null) return listed;
+      if (request.path === SERVICES_PATH && request.method === "GET") {
+        // The read taken after the create answers a body this build cannot
+        // read: the create is committed, so the absence is spent either way.
+        return trace.some((line) => line === `POST ${MCP_SERVERS_PATH}`)
+          ? { status: 200, body: {} }
+          : { status: 200, body: { connectors: [absentGithubRow()] } };
+      }
+      if (request.path === MCP_SERVERS_PATH && request.method === "POST") {
+        return { status: 201, body: { server: mcpServer() } };
+      }
+      return { status: 500, body: {} };
+    }, trace);
+    unbind = bindUnifiedConnectorConnectRuntime(() => runtimeFor(cloud, trace));
+
+    await expect(connectUnifiedConnectorService(input)).rejects.toMatchObject({
+      kind: "unavailable",
+    });
+    expect(
+      trace.filter((line) => line === `POST ${MCP_SERVERS_PATH}`),
+    ).toHaveLength(1);
+    expect(trace.filter((line) => line === `POST ${CONNECT_PATH}`)).toEqual([]);
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: input.captured.query.queryKey,
+    });
+  });
+
+  it("reloads the captured read when the row pressed is not in the read it answers", async () => {
+    const trace: string[] = [];
+    const input = renderedInput(
+      "github",
+      SNAPSHOT,
+      () => true,
+      () => true,
+    );
+    const invalidate = vi.spyOn(input.captured.client, "invalidateQueries");
+    const cloud = cloudFor((request) => {
+      if (request.path === SERVICES_PATH && request.method === "GET") {
+        return { status: 200, body: { connectors: [] } };
+      }
+      return { status: 500, body: {} };
+    }, trace);
+    unbind = bindUnifiedConnectorConnectRuntime(() => runtimeFor(cloud, trace));
+
+    await expect(connectUnifiedConnectorService(input)).rejects.toMatchObject({
+      kind: "no_response",
+      message: "Couldn't connect. Try again.",
+    });
+    expect(trace.filter((line) => line.startsWith("POST"))).toEqual([]);
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: input.captured.query.queryKey,
+    });
+  });
+
   it("watches for the return before the Slack start opens and does not refresh bot reads", async () => {
     const trace: string[] = [];
     const cloud = cloudFor((request) => {
@@ -871,11 +960,12 @@ describe("connectUnifiedConnectorService", () => {
     );
 
     expect(spies.watchReturn).toHaveBeenCalledTimes(1);
-    expect(spies.watchReturn).toHaveBeenCalledWith(
-      ENVIRONMENT_ID,
-      "slack",
-      null,
-    );
+    expect(registeredHandoff(spies.watchReturn)).toMatchObject({
+      catalogueId: "slack",
+      part: "events",
+      serverId: null,
+      owed: null,
+    });
     expect(spies.invalidateBotConnectorSettings).not.toHaveBeenCalled();
     expect(
       trace.filter((line) => line === "watch" || line.startsWith("open")),
@@ -944,11 +1034,12 @@ describe("connectUnifiedConnectorService", () => {
     );
 
     expect(spies.watchReturn).toHaveBeenCalledTimes(1);
-    expect(spies.watchReturn).toHaveBeenCalledWith(
-      ENVIRONMENT_ID,
-      "github",
-      null,
-    );
+    expect(registeredHandoff(spies.watchReturn)).toMatchObject({
+      catalogueId: "github",
+      part: "tools",
+      serverId: SERVER_ID,
+      owed: null,
+    });
     expect(spies.invalidateBotConnectorSettings).not.toHaveBeenCalled();
     expect(
       trace.filter((line) => line === "watch" || line.startsWith("open")),
@@ -1086,11 +1177,14 @@ describe("connectUnifiedConnectorService", () => {
       ),
     ).rejects.toMatchObject({ kind: "no_response" });
 
-    expect(watchReturn).toHaveBeenCalledWith(
-      ENVIRONMENT_ID,
-      "github",
-      "github",
-    );
+    // The hand-off names the part that write connected and the step the
+    // service still owes, so the watch can read a fresh row for both.
+    expect(registeredHandoff(watchReturn)).toMatchObject({
+      catalogueId: "github",
+      part: "tools",
+      serverId: SERVER_ID,
+      owed: { kind: "github-team" },
+    });
     expect(trace.some((line) => line.startsWith("open"))).toBe(false);
   });
 

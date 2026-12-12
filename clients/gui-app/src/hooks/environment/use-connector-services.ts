@@ -301,11 +301,23 @@ export interface ConnectorServicesAnswerScope {
   readonly sequence: number;
 }
 
-/** The rendered list a Connect press checked, including its cache row. */
-export interface ConnectorServicesRenderedContinuation extends ConnectorServicesContinuation {
+/**
+ * The rendered combined read a fenced write is sent against: the cache row it
+ * came from and the sign-in that read it. Every write fenced to it rolls back
+ * through `retireUnreplacedConnectorRead`.
+ */
+export interface ConnectorServicesFencedRead {
+  readonly client: QueryClient;
+  readonly auth: ConnectorServicesAuth;
+  /** The origin the answer was read on, and the only one it is spent for. */
+  readonly cloud: EnvironmentCloud;
   readonly answer: ConnectorServicesAnswerScope;
   readonly query: Query;
 }
+
+/** The rendered list a press checked, including its cache row. */
+export interface ConnectorServicesRenderedContinuation
+  extends ConnectorServicesContinuation, ConnectorServicesFencedRead {}
 
 function renderedAnswerMatchesLive(
   answer: ConnectorServicesAnswerScope,
@@ -361,19 +373,6 @@ function renderedAnswerRetained(
   return data !== undefined && data.sequence === answer.sequence;
 }
 
-/**
- * True while the captured answer is still the row's current success: a
- * refresh that failed to replace it leaves its snapshot stale but readable,
- * so a caller that fenced against it must retire it rather than send again.
- */
-export function connectorServicesAnswerRetained(input: {
-  readonly client: QueryClient;
-  readonly answer: ConnectorServicesAnswerScope;
-  readonly query: Query;
-}): boolean {
-  return renderedAnswerRetained(input.client, input.answer, input.query);
-}
-
 function publishConnectorServicesRefusal(query: Query): void {
   const refused = new EnvironmentCloudError(
     "not_readable",
@@ -425,6 +424,9 @@ export function captureRenderedConnectorServices(input: {
   return {
     environmentId: answer.environmentId,
     viewerId: answer.viewerId,
+    client: input.client,
+    auth,
+    cloud,
     answer,
     query,
     current: () =>
@@ -493,6 +495,32 @@ export async function retireConnectorServicesRead(input: {
   publishConnectorServicesRefusal(input.query);
 }
 
+/**
+ * The one rollback every fenced write shares. A refused write spends the
+ * snapshot it carried, and a reload that did not replace the rendered answer
+ * leaves that spent snapshot readable with a success status, so a press made
+ * after it would send the refused stamp again. Retiring the answer the write
+ * was read from puts the row back on a read instead.
+ *
+ * A refresh that did replace the answer leaves it alone: the row then holds a
+ * usable combined read, which is what a retry needs.
+ */
+/**
+ * What a press read, carried to its own settle. A mutation's `onMutate` runs
+ * in the press, so the read it captures is the one the row on screen was
+ * rendered from - the read every fence in that press's variables came from.
+ */
+export interface ConnectorPressRollback {
+  readonly read: ConnectorServicesFencedRead | null;
+}
+
+export async function retireUnreplacedConnectorRead(
+  read: ConnectorServicesFencedRead,
+): Promise<void> {
+  if (!renderedAnswerRetained(read.client, read.answer, read.query)) return;
+  await retireConnectorServicesRead(read);
+}
+
 /** A direct authn read; this key is not a host RPC. */
 function connectorServicesKey(identity: {
   readonly environmentId: string;
@@ -540,6 +568,49 @@ function renderedServicesAnswer(input: {
     authorized: input.authorized,
     sequence: input.stored.sequence,
   };
+}
+
+/**
+ * The combined read a guarded press is fenced to, read when the press runs:
+ * the same cache row the rows on screen were rendered from. A write that is
+ * sent and refused spends it, and `retireUnreplacedConnectorRead` rolls it
+ * back when the reload that follows leaves it in place.
+ */
+export function useConnectorServicesPressRead(): (
+  environmentId: string,
+) => ConnectorServicesFencedRead | null {
+  const source = useEnvironmentCloud();
+  const client = useQueryClient();
+  const auth = useHostBinding()?.auth ?? null;
+  const viewerId = useCloudChatViewerId();
+  const authorized = useAuthStore((state) =>
+    authorizesCloudCapability(state.status),
+  );
+  return useCallback(
+    (environmentId: string): ConnectorServicesFencedRead | null => {
+      const identity = {
+        environmentId,
+        viewerId,
+        authInstance: authInstanceKey(auth),
+        generation: auth?.currentAuthEra().credentialGeneration ?? -1,
+        authzEpoch: authorizationEpoch,
+        authorized,
+      };
+      return captureRenderedConnectorServices({
+        answer: renderedServicesAnswer({
+          ...identity,
+          stored: client.getQueryData<ConnectorServicesAnswer>(
+            connectorServicesKey(identity),
+          ),
+        }),
+        auth,
+        cloud: source?.() ?? null,
+        authorized,
+        client,
+      });
+    },
+    [auth, authorized, client, source, viewerId],
+  );
 }
 
 /** A response may only enter the cache for the sign-in and environment that sent it. */

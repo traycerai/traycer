@@ -2328,6 +2328,69 @@ describe("Guarded catalogue writes from the combined list", () => {
     ]);
   });
 
+  it("retires the rendered read when a guarded Connect conflicts and its reload fails, and arms no retry on that snapshot", async () => {
+    const harness = mountLinear({
+      status: "disconnected",
+      snapshot: () => FIRST,
+      custom: [],
+    });
+    let readable = true;
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+      readable
+        ? {
+            status: 200,
+            text: JSON.stringify({
+              connectors: [
+                {
+                  catalogueId: "linear",
+                  tools: {
+                    status: "disconnected",
+                    serverId: SELECTED_TOOLS_SERVER_ID,
+                  },
+                  events: null,
+                  actionSnapshot: FIRST,
+                },
+              ],
+            }),
+          }
+        : { status: 500, text: JSON.stringify({}) },
+    );
+    harness.cloudResponses.set(`POST ${connectPath}`, () => {
+      // The conflict spends this snapshot, and the reload that follows it
+      // cannot replace the answer it was read from.
+      readable = false;
+      return {
+        status: 409,
+        text: JSON.stringify({ code: "revision_conflict" }),
+      };
+    });
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    await screen.findByRole("button", { name: "Remove Linear" });
+    fireEvent.click(
+      within(serverRow("Linear")).getByRole("button", { name: "Connect" }),
+    );
+
+    await waitFor(() => expect(postsTo(harness, connectPath)).toHaveLength(1));
+
+    // The spent read is retired rather than left readable with its refused
+    // snapshot: the page asks for the list again instead of offering a retry
+    // that would send that snapshot a second time. The combined read retries
+    // once on its own before the reload settles, so this waits for both.
+    expect(
+      await screen.findByText(/Couldn't read .*MCP servers\./u, undefined, {
+        timeout: 5000,
+      }),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Remove Linear" })).toBeNull();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(postsTo(harness, connectPath)).toHaveLength(1);
+  });
+
   it("keeps the typed token when Save conflicts, and the second Save sends the fresh snapshot", async () => {
     let fresh = false;
     const harness = mountLinear({
@@ -2692,6 +2755,69 @@ describe("Guarded catalogue writes from the combined list", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
     const row = await waitFor(() => serverRow("linear-dup"));
 
+    expect(within(row).getByRole("button", { name: "Connect" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(within(row).queryByRole("switch")).toBeNull();
+    expect(
+      within(row).queryByRole("button", { name: "Remove linear-dup" }),
+    ).toBeNull();
+    expect(
+      harness.cloudRequests.filter((request) => request.method === "POST"),
+    ).toEqual([]);
+  });
+
+  it("holds a server at the catalogue address while the server the combined row names sits at another address", async () => {
+    negotiateMethods(ALL_METHODS);
+    const entry = catalogueEntry("linear");
+    // The selected server is still listed, under its own id, but its URL was
+    // retargeted away from the catalogue address.
+    const retargeted = oauthDeclaration(
+      SELECTED_TOOLS_SERVER_ID,
+      "linear",
+      "https://mcp.example.test/elsewhere",
+    );
+    const atAddress = oauthDeclaration(
+      "22222222-2222-4222-8222-222222222222",
+      "linear-dup",
+      entry.url,
+    );
+    const harness = mountSignedInTeamPage(
+      poolSource("editor"),
+      handlers({ servers: () => [retargeted, atAddress], hostServers: [] }),
+    );
+    harness.cloudResponses.set(`GET ${base}/mcp-servers`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        servers: [
+          oauthAuthnServer(retargeted, "DISCONNECTED", false),
+          oauthAuthnServer(atAddress, "DISCONNECTED", false),
+        ],
+      }),
+    }));
+    harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
+      status: 200,
+      text: JSON.stringify({
+        connectors: [
+          {
+            catalogueId: entry.id,
+            tools: {
+              status: "disconnected",
+              serverId: SELECTED_TOOLS_SERVER_ID,
+            },
+            events: null,
+            actionSnapshot: FIRST,
+          },
+        ],
+      }),
+    }));
+
+    render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
+    const row = await waitFor(() => serverRow("linear-dup"));
+
+    // An unfenced write sent here is resolved by address, so it would reach
+    // the row the combined read still calls canonical.
     expect(within(row).getByRole("button", { name: "Connect" })).toHaveProperty(
       "disabled",
       true,

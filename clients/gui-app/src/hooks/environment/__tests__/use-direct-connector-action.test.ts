@@ -4,7 +4,185 @@ import {
   queryOptions,
 } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
-import { invalidateBotConnectorSettings } from "../use-direct-connector-action";
+import type {
+  EnvironmentCloud,
+  EnvironmentTransportRequest,
+} from "@traycer-clients/shared/environment/environment-cloud";
+import {
+  invalidateBotConnectorSettings,
+  returnedHandoffRow,
+  type ConnectorHandoff,
+} from "../use-direct-connector-action";
+
+const ENVIRONMENT_ID = "env-handoff";
+const TOOLS_SERVER_ID = "11111111-1111-4111-8111-111111111111";
+const SERVICES_PATH = `/api/v3/environments/${ENVIRONMENT_ID}/connector-services`;
+
+/** A cloud that answers the combined read with `connectors`, and records its reads. */
+function cloudServing(connectors: unknown, reads: string[]): EnvironmentCloud {
+  return {
+    authnBaseUrl: "https://authn.example.test",
+    bearer: { kind: "cloud", getBearerToken: () => "steady" },
+    onOriginSignIn: () => true,
+    transport: (request: EnvironmentTransportRequest) => {
+      const path = new URL(request.url).pathname;
+      reads.push(`${request.method} ${path}`);
+      if (path !== SERVICES_PATH) {
+        return Promise.resolve({ status: 500, text: "{}" });
+      }
+      return Promise.resolve({
+        status: 200,
+        text: JSON.stringify({ connectors }),
+      });
+    },
+  };
+}
+
+function githubHandoff(part: "tools" | "events"): ConnectorHandoff {
+  return {
+    catalogueId: "github",
+    part,
+    serverId: part === "tools" ? TOOLS_SERVER_ID : null,
+    owed: part === "tools" ? { kind: "github-team" } : null,
+    lifetime: () => true,
+  };
+}
+
+/** GitHub's row: its tools server, and its events finished in GitHub. */
+function githubRow(input: {
+  readonly tools: "connected" | "disconnected";
+  readonly events: "connected" | "disconnected";
+  readonly toolsServerId: string;
+}): unknown {
+  return {
+    catalogueId: "github",
+    tools: { status: input.tools, serverId: input.toolsServerId },
+    events: { kind: "managed_elsewhere", status: input.events, installs: [] },
+    actionSnapshot: {
+      tools: {
+        serverId: input.toolsServerId,
+        updatedAt: "2026-12-12T09:00:00.000Z",
+      },
+      install: null,
+    },
+  };
+}
+
+describe("returnedHandoffRow", () => {
+  it("answers the fresh row when the tools part connected and the service still owes its events", async () => {
+    const reads: string[] = [];
+    const cloud = cloudServing(
+      [
+        githubRow({
+          tools: "connected",
+          events: "disconnected",
+          toolsServerId: TOOLS_SERVER_ID,
+        }),
+      ],
+      reads,
+    );
+
+    const row = await returnedHandoffRow(
+      cloud,
+      ENVIRONMENT_ID,
+      githubHandoff("tools"),
+      () => true,
+    );
+
+    // The whole service is not connected here: a step it still owes is
+    // started from this row's own snapshot.
+    expect(row?.catalogueId).toBe("github");
+    expect(row?.tools?.serverId).toBe(TOOLS_SERVER_ID);
+    expect(row?.actionSnapshot.tools?.updatedAt).toBe(
+      "2026-12-12T09:00:00.000Z",
+    );
+    expect(reads).toEqual([`GET ${SERVICES_PATH}`]);
+  });
+
+  it("answers nothing when the fresh row connected a different tools server", async () => {
+    const reads: string[] = [];
+    const cloud = cloudServing(
+      [
+        githubRow({
+          tools: "connected",
+          events: "disconnected",
+          toolsServerId: "22222222-2222-4222-8222-222222222222",
+        }),
+      ],
+      reads,
+    );
+
+    await expect(
+      returnedHandoffRow(
+        cloud,
+        ENVIRONMENT_ID,
+        githubHandoff("tools"),
+        () => true,
+      ),
+    ).resolves.toBeNull();
+  });
+
+  it("answers nothing while the part the hand-off wrote still reads disconnected", async () => {
+    const reads: string[] = [];
+    const cloud = cloudServing(
+      [
+        githubRow({
+          tools: "connected",
+          events: "disconnected",
+          toolsServerId: TOOLS_SERVER_ID,
+        }),
+      ],
+      reads,
+    );
+
+    await expect(
+      returnedHandoffRow(
+        cloud,
+        ENVIRONMENT_ID,
+        githubHandoff("events"),
+        () => true,
+      ),
+    ).resolves.toBeNull();
+  });
+
+  it("answers the row once the events part reads connected, with its tools still disconnected", async () => {
+    const reads: string[] = [];
+    const cloud = cloudServing(
+      [
+        githubRow({
+          tools: "disconnected",
+          events: "connected",
+          toolsServerId: TOOLS_SERVER_ID,
+        }),
+      ],
+      reads,
+    );
+
+    const row = await returnedHandoffRow(
+      cloud,
+      ENVIRONMENT_ID,
+      githubHandoff("events"),
+      () => true,
+    );
+
+    expect(row?.events?.status).toBe("connected");
+  });
+
+  it("reads nothing once the lifetime that placed the watch has ended", async () => {
+    const reads: string[] = [];
+    const cloud = cloudServing([], reads);
+
+    await expect(
+      returnedHandoffRow(
+        cloud,
+        ENVIRONMENT_ID,
+        githubHandoff("tools"),
+        () => false,
+      ),
+    ).resolves.toBeNull();
+    expect(reads).toEqual([]);
+  });
+});
 
 describe("invalidateBotConnectorSettings", () => {
   it("cancels an in-flight bot read and fetches that prefix again", async () => {

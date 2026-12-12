@@ -19,15 +19,14 @@ import {
   EnvironmentCloudError,
   type EnvironmentCloud,
 } from "@traycer-clients/shared/environment/environment-cloud";
-import type {
-  UnifiedConnectorConnectCapture,
-  UnifiedConnectorConnectInput,
-} from "@/components/chat/segments/connector-proposal-connect";
+import type { UnifiedConnectorConnectInput } from "@/components/chat/segments/connector-proposal-connect";
 import {
   connectorServiceConnected,
-  connectorServicesAnswerRetained,
   retireConnectorServicesRead,
+  retireUnreplacedConnectorRead,
+  type ConnectorServicesFencedRead,
 } from "@/hooks/environment/use-connector-services";
+import type { ConnectorHandoff } from "@/hooks/environment/use-direct-connector-action";
 import { teamGithubDashboardUrl } from "@/lib/sandboxes/secrets-dashboard";
 
 const REFUSED = "Couldn't connect. Try again.";
@@ -55,15 +54,15 @@ export interface UnifiedConnectorConnectRuntime {
   readonly invalidate: (environmentId: string) => void;
   readonly invalidateBotConnectorSettings: () => void;
   /**
-   * After a browser hand-off: on its own captured sign-in and view lifetime,
-   * not the rendered answer the write was fenced to, which this attempt's own
-   * refresh retires. Refreshes bot reads only once the row reads connected,
-   * and takes the step this service still owes after that return.
+   * After a browser hand-off: on its own captured sign-in and view lifetime
+   * and the press's, not the rendered answer the write was fenced to, which
+   * this attempt's own refresh retires. Refreshes bot reads only once a fresh
+   * row reads the written part connected, and starts the step this service
+   * still owes against that fresh row.
    */
   readonly watchReturn: (
     environmentId: string,
-    catalogueId: string,
-    next: "github" | null,
+    handoff: ConnectorHandoff,
   ) => void;
 }
 
@@ -76,7 +75,7 @@ interface ConnectAttempt {
   readonly signInUrl: string | null;
   readonly teamHandle: string | null;
   readonly runtime: UnifiedConnectorConnectRuntime;
-  readonly captured: UnifiedConnectorConnectCapture;
+  readonly captured: ConnectorServicesFencedRead;
 }
 
 let readRuntime: (() => UnifiedConnectorConnectRuntime | null) | null = null;
@@ -210,15 +209,7 @@ async function refreshCapturedServices(attempt: ConnectAttempt): Promise<void> {
     await retireMissingRead(attempt);
     return;
   }
-  if (
-    connectorServicesAnswerRetained({
-      client: captured.client,
-      answer: captured.answer,
-      query: captured.query,
-    })
-  ) {
-    await retireMissingRead(attempt);
-  }
+  await retireUnreplacedConnectorRead(captured);
 }
 
 async function readConnectors(
@@ -256,6 +247,28 @@ function sameActionSnapshot(
   );
 }
 
+/** The part a hand-off wrote, and what the service still owes after it. */
+interface HandoffSubject {
+  readonly catalogueId: string;
+  readonly part: "tools" | "events";
+  readonly serverId: string | null;
+  readonly next: "github" | null;
+}
+
+/** The watch's own fence: the part written, and the press's lifetime. */
+function handoffOf(
+  attempt: ConnectAttempt,
+  subject: HandoffSubject,
+): ConnectorHandoff {
+  return {
+    catalogueId: subject.catalogueId,
+    part: subject.part,
+    serverId: subject.serverId,
+    owed: subject.next === "github" ? { kind: "github-team" } : null,
+    lifetime: attempt.lifetime,
+  };
+}
+
 /**
  * The hand-off: the watch is registered first, then the press's lifetime is
  * read again, so a sign-in that moved while the watch was being placed opens
@@ -263,12 +276,14 @@ function sameActionSnapshot(
  */
 async function openAuthorization(
   attempt: ConnectAttempt,
-  catalogueId: string,
+  subject: HandoffSubject,
   url: string,
-  next: "github" | null,
 ): Promise<void> {
   proceedAfterWrite(attempt);
-  attempt.runtime.watchReturn(attempt.environmentId, catalogueId, next);
+  attempt.runtime.watchReturn(
+    attempt.environmentId,
+    handoffOf(attempt, subject),
+  );
   proceedAfterWrite(attempt);
   await attempt.runtime.openLink(url, "auth");
 }
@@ -295,7 +310,12 @@ async function openStartedInstall(
   }
   proceedAfterWrite(attempt);
   attempt.runtime.invalidate(attempt.environmentId);
-  await openAuthorization(attempt, provider, answer.url, null);
+  // A provider start writes the install, which the row reads as its events.
+  await openAuthorization(
+    attempt,
+    { catalogueId: provider, part: "events", serverId: null, next: null },
+    answer.url,
+  );
 }
 
 /**
@@ -314,7 +334,15 @@ async function openGithubTeam(
   } else {
     proceed(attempt);
   }
-  attempt.runtime.watchReturn(attempt.environmentId, "github", null);
+  attempt.runtime.watchReturn(
+    attempt.environmentId,
+    handoffOf(attempt, {
+      catalogueId: "github",
+      part: "events",
+      serverId: null,
+      next: null,
+    }),
+  );
   proceedAfterWrite(attempt);
   await attempt.runtime.openLink(
     teamGithubDashboardUrl(attempt.signInUrl, attempt.teamHandle),
@@ -369,7 +397,13 @@ async function freshToolsFence(
       attempt.environmentId,
     );
   } catch (error) {
-    if (definitiveReadRefusal(error)) await retireMissingRead(attempt);
+    // The create is committed either way: the absence this press read may not
+    // fence another send, whether the read was refused or merely unreadable.
+    if (definitiveReadRefusal(error)) {
+      await retireMissingRead(attempt);
+    } else {
+      await refreshCapturedServices(attempt);
+    }
     throw error;
   }
   if (!attempt.lifetime()) return null;
@@ -432,9 +466,13 @@ async function connectTools(
   }
   await openAuthorization(
     attempt,
-    catalogueId,
+    {
+      catalogueId,
+      part: "tools",
+      serverId: createdId,
+      next: step.next,
+    },
     connected.authorizationUrl,
-    step.next,
   );
   return "opened";
 }
@@ -495,7 +533,12 @@ export async function connectUnifiedConnectorService(
   const service = listed.connectors.find(
     (row) => row.catalogueId === input.catalogueId,
   );
-  if (service === undefined) refuse();
+  if (service === undefined) {
+    // The read answered, and the pressed row is not in it: the snapshot the
+    // press holds names a row this environment no longer offers.
+    await refreshCapturedServices(attempt);
+    refuse();
+  }
   if (!sameActionSnapshot(service.actionSnapshot, input.actionSnapshot)) {
     await refreshCapturedServices(attempt);
     refuse();

@@ -19,7 +19,7 @@ import {
 } from "@/hooks/environment/use-environment-cloud";
 import {
   invalidateBotConnectorSettings,
-  returnedServiceConnected,
+  returnedHandoffRow,
   useDirectConnectorAction,
 } from "@/hooks/environment/use-direct-connector-action";
 import type {
@@ -239,17 +239,24 @@ interface ListedConnectorModel {
   readonly connected: boolean;
 }
 
+/** A listed server as the two reads are compared: its id and its address. */
+interface ListedServerAddress {
+  readonly serverId: string;
+  readonly url: string | null;
+}
+
 /**
  * The two reads of one catalogue address do not agree: the combined row
- * renders no tools server yet, or it names one the server list no longer
- * holds. Either way this address has no fence a write may carry, and a write
- * sent without one is resolved by address, so it would reach the row the
- * combined read still calls canonical.
+ * renders no tools server yet, or the server it names is gone from the list or
+ * no longer sits at this catalogue address. Either way this address has no
+ * fence a write may carry, and a write sent without one is resolved by
+ * address, so it would reach the row the combined read still calls canonical -
+ * which, after a retarget, is a different server than the one on screen.
  */
 function toolsReadsDisagree(input: {
   readonly url: string | null;
   readonly combined: readonly EnvironmentConnectorSummary[];
-  readonly listed: readonly { readonly serverId: string }[];
+  readonly listed: readonly ListedServerAddress[];
 }): boolean {
   const entry = catalogueEntry(input.url);
   if (entry === undefined) return false;
@@ -257,7 +264,10 @@ function toolsReadsDisagree(input: {
   if (row === undefined || row.tools === null) return false;
   const named = row.tools.serverId;
   if (named === null) return true;
-  return !input.listed.some((server) => server.serverId === named);
+  const selected = input.listed.find((server) => server.serverId === named);
+  return (
+    selected === undefined || catalogueEntry(selected.url)?.id !== entry.id
+  );
 }
 
 /** A catalogue create's rendered absence; "pending" while the read on screen predates a row. */
@@ -274,8 +284,8 @@ function renderedAbsenceFence(
 /** The selected tools row's rendered fence; "pending" while the two reads disagree. */
 function renderedToolsFence(
   combined: readonly EnvironmentConnectorSummary[],
-  server: { readonly serverId: string; readonly url: string | null },
-  listed: readonly { readonly serverId: string }[],
+  server: ListedServerAddress,
+  listed: readonly ListedServerAddress[],
 ): RenderedMcpServerFence | "pending" | null {
   const service = combined.find(
     (row) => row.tools?.serverId === server.serverId,
@@ -295,7 +305,7 @@ function listedConnectorModel(
   server: ConfigurationConnectorServer,
   combined: readonly EnvironmentConnectorSummary[],
   combinedUnavailable: boolean,
-  listed: readonly { readonly serverId: string }[],
+  listed: readonly ListedServerAddress[],
 ): ListedConnectorModel {
   const service = combined.find(
     (row) => row.tools?.serverId === server.serverId,
@@ -548,11 +558,12 @@ function pendingServerState(
 }
 
 /**
- * A browser hand-off is a connection only once the window comes back and the
- * combined read shows that catalogue connected. Opening the page is not, and
- * neither is coming back before the vendor page is finished: an early focus
- * refreshes the read and leaves the wait in place for the return that is a
- * connection.
+ * A browser hand-off is a connection only once the window comes back and a
+ * fresh combined read shows this catalogue's events connected - the part a
+ * provider start and a vendor install page both write. Opening the page is
+ * not, and neither is coming back before the vendor page is finished: an
+ * early focus refreshes the read and leaves the wait in place for the return
+ * that is a connection.
  */
 function useInstallReturnRefresh(input: {
   readonly catalogueId: string | null;
@@ -575,14 +586,21 @@ function useInstallReturnRefresh(input: {
       void held.refetch();
       const origin = held.cloudSource?.() ?? null;
       if (origin === null) return;
-      void returnedServiceConnected(
+      void returnedHandoffRow(
         origin,
         environmentId,
-        catalogueId,
+        {
+          catalogueId,
+          part: "events",
+          serverId: null,
+          owed: null,
+          lifetime: held.pageCurrent,
+        },
         held.pageCurrent,
-      ).then((connected) => {
-        if (!connected || !held.pageCurrent() || !origin.onOriginSignIn())
+      ).then((row) => {
+        if (row === null || !held.pageCurrent() || !origin.onOriginSignIn()) {
           return;
+        }
         held.onReturned();
         void invalidateBotConnectorSettings(held.queries);
       });
@@ -1013,7 +1031,12 @@ function EnvironmentMcpServers({
       };
       if (step.serverId !== null) {
         run(
-          { kind: "connect", environmentId, serverId: step.serverId, fence },
+          {
+            kind: "connect",
+            environmentId,
+            serverId: step.serverId,
+            fence,
+          },
           step.next,
         );
       } else if (entry !== undefined) {
