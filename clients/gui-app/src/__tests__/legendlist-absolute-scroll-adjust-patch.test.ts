@@ -2752,6 +2752,7 @@ recheckReaderAnchor(ctx);`,
     it.each([
       { scenario: "suspended prior", adjustment: -240 },
       { scenario: "verified transition before suspension", adjustment: -100 },
+      { scenario: "verified transition with expired lock", adjustment: -240 },
       {
         scenario: "verified transition with repeated suspension",
         adjustment: -100,
@@ -2759,9 +2760,17 @@ recheckReaderAnchor(ctx);`,
     ])(
       `${file} handles a detached reader with $scenario`,
       ({ scenario, adjustment }) => {
-        const { apply, prepare, adjustments, state, ctx } = widthReflowFixture(
-          readFileSync(join(packageDir, file), "utf8"),
-        );
+        const { apply, prepare, adjustments, state, lock, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        Object.assign(lock, {
+          expiresAt:
+            scenario === "verified transition with expired lock" ? 900 : 1100,
+          quietPasses: 0,
+        });
+        Object.assign(state, {
+          useInstalledLockResolver: true,
+          scheduledWork: { has: () => false, cancel: () => undefined },
+        });
         if (scenario === "suspended prior") apply(ctx, "r7", 380, undefined);
         apply(ctx, "r7", 240, 900);
         if (scenario !== "suspended prior") {
@@ -2772,6 +2781,61 @@ recheckReaderAnchor(ctx);`,
           }
           apply(ctx, "r7", 240, 900);
         }
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        state.positions[7] = 600;
+        state.positions[8] = 840;
+        pass?.();
+        expect(adjustments).toEqual([adjustment]);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([adjustment]);
+      },
+    );
+
+    it.each([
+      {
+        scenario: "suspended then verified width and later reflow",
+        suspend: true,
+        verified: true,
+        shrinkWidth: 1000,
+        adjustment: -100,
+      },
+      {
+        scenario: "verified width-only then later reflow",
+        suspend: false,
+        verified: true,
+        shrinkWidth: 1000,
+        adjustment: -100,
+      },
+      {
+        scenario: "verified fresh width then same-width shrink",
+        suspend: true,
+        verified: true,
+        shrinkWidth: 900,
+        adjustment: -240,
+      },
+      {
+        scenario: "suspended origin without verification",
+        suspend: true,
+        verified: false,
+        shrinkWidth: 900,
+        adjustment: -240,
+      },
+    ])(
+      `${file} handles $scenario for a detached reader`,
+      ({ suspend, verified, shrinkWidth, adjustment }) => {
+        const { apply, prepare, adjustments, state, lock, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        Object.assign(lock, { expiresAt: 1100, quietPasses: 0 });
+        Object.assign(state, {
+          useInstalledLockResolver: true,
+          scheduledWork: { has: () => false, cancel: () => undefined },
+        });
+        if (suspend) apply(ctx, "r7", 380, undefined);
+        if (verified) apply(ctx, "r7", 380, 900);
+        apply(ctx, "r7", 240, shrinkWidth);
         const pass = prepare(ctx);
         expect(pass).toBeDefined();
         state.positions[7] = 600;
