@@ -2700,6 +2700,7 @@ recheckReaderAnchor(ctx);`,
         expect(priorAfterInvalidation).toMatchObject({
           extent: 380,
           cross: 600,
+          widthReflowInvalidated: true,
         });
         expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
         const nextPass = prepare(ctx);
@@ -2738,6 +2739,55 @@ recheckReaderAnchor(ctx);`,
         expect(nextPass).toBeDefined();
         nextPass?.();
         expect(adjustments).toEqual([adjustment]);
+      },
+    );
+
+    it.each([
+      { newerBatch: true, adjustment: [] as number[] },
+      { newerBatch: false, adjustment: [] as number[] },
+    ])(
+      `${file} invalidates only the snapshot batch when a newer batch exists: $newerBatch`,
+      ({ newerBatch, adjustment }) => {
+        const { apply, update, prepare, adjustments, state, lock, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        const row = ctx.viewRefs.get(1)?.current;
+        if (!row) throw new Error("missing reader row");
+        row.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: -200, height: 230 });
+        const scroller = document.createElement("div");
+        scroller.scrollTop = 800;
+        scroller.getBoundingClientRect = () =>
+          DOMRect.fromRect({ y: 0, height: 400, width: 900 });
+        Object.assign(state, {
+          scroll: 800,
+          refScroller: {
+            current: {
+              getScrollableNode: () => scroller,
+              getCurrentScrollOffset: () => scroller.scrollTop,
+            },
+          },
+        });
+        apply(ctx, "r7", 240, 900);
+        update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        expect(lock.pendingWidthReflow).toMatchObject({
+          position: 700,
+          cross: 900,
+        });
+        const originalSnapshot = lock.pendingWidthReflow;
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        if (newerBatch) apply(ctx, "r7", 235, 900);
+        apply(ctx, "r7", 230, 1000);
+        expect(lock.pendingWidthReflow).not.toBe(originalSnapshot);
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        state.positions[8] = 830;
+        pass?.();
+        expect(adjustments).toEqual(adjustment);
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual(adjustment);
       },
     );
 
