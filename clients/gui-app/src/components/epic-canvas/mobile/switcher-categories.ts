@@ -60,3 +60,20 @@ export function switcherCategories(
   }
   return { bar, more };
 }
+
+/**
+ * The category a list shows for the task's chosen panel: that panel while the
+ * list has it, else the list's first. The choice itself stays as it is, so a
+ * list without the chosen panel (the sheet has no Bots, Threads or Skills) or
+ * one whose id this build does not know never overwrites it. `null` only for
+ * a list with no category at all.
+ */
+export function shownCategory(
+  categories: SwitcherCategories,
+  chosen: LeftPanelId | null,
+): LeftPanelId | null {
+  const listed = [...categories.bar, ...categories.more];
+  if (chosen !== null && listed.some((definition) => definition.id === chosen))
+    return chosen;
+  return listed.at(0)?.id ?? null;
+}

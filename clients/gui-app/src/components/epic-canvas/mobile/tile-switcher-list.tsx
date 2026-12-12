@@ -12,6 +12,7 @@ import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { SwitcherCategoryTabs } from "@/components/epic-canvas/mobile/switcher-category-tabs";
 import {
   listedInSheet,
+  shownCategory,
   switcherCategories,
 } from "@/components/epic-canvas/mobile/switcher-categories";
 import {
@@ -110,9 +111,10 @@ function isEmbedOriginatedTileRef(ref: EpicCanvasTileRef): boolean {
  */
 export function TileSwitcherList(props: TileSwitcherListProps) {
   const { epicId, tabId, onClose } = props;
-  // Every panel is reachable (a chip or under More), so the rail-shared
-  // selection is always one the list can show.
-  const activeCategory = useActiveLeftPanelId(tabId);
+  // The rail-shared selection can be a panel this list has no tab for (Bots,
+  // Threads and Skills live in the phone's drawer): the list then shows its
+  // first, and leaves the selection for the drawer to show again.
+  const chosenCategory = useActiveLeftPanelId(tabId);
   const setActivePanelId = useLeftPanelStore((s) => s.setActivePanelId);
   const rail = useLayoutRail();
   const visibilityOverrides = usePanelVisibilityOverrides();
@@ -120,6 +122,7 @@ export function TileSwitcherList(props: TileSwitcherListProps) {
     () => switcherCategories(rail, visibilityOverrides, listedInSheet),
     [rail, visibilityOverrides],
   );
+  const activeCategory = shownCategory(categories, chosenCategory);
 
   const handleCategoryChange = useCallback(
     (value: string) => {
@@ -174,7 +177,7 @@ export function TileSwitcherList(props: TileSwitcherListProps) {
 
   return (
     <Tabs
-      value={activeCategory}
+      value={activeCategory ?? ""}
       onValueChange={handleCategoryChange}
       className="min-h-0 flex-1 gap-0"
     >

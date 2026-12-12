@@ -28,8 +28,14 @@ import {
 import { EpicWriteCommandsDialog } from "@/components/epic-canvas/panels/epic-write-commands-dialog";
 import { EpicWriteCommandsMenuItem } from "@/components/epic-canvas/panels/epic-write-commands-entry-point";
 import { NoGitWorktreesActionContext } from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
-import { switcherCategories } from "@/components/epic-canvas/mobile/switcher-categories";
+import {
+  shownCategory,
+  switcherCategories,
+  type SwitcherCategories,
+} from "@/components/epic-canvas/mobile/switcher-categories";
+import { SwitcherBrowsersList } from "@/components/epic-canvas/mobile/switcher-browsers-list";
 import { SwitcherCategoryTabs } from "@/components/epic-canvas/mobile/switcher-category-tabs";
+import { SwitcherCommentsList } from "@/components/epic-canvas/mobile/switcher-comments-list";
 import { ArtifactReadLifecycleBridge } from "@/components/epic-canvas/sidebar/epic-sidebar-artifact-tree";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { Button } from "@/components/ui/button";
@@ -74,7 +80,8 @@ import {
 } from "./task-panel-drawer-context";
 import { PanelFooter } from "./task-panel-parts";
 import { useTaskPanelFooterText } from "./task-panel-footer-text";
-import { TaskPanelSection, useAddFolderAction } from "./task-panel-sections";
+import { TaskPanelSection } from "./task-panel-sections";
+import { useAddFolderAction } from "./use-add-folder-action";
 import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
 import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
 import {
@@ -118,6 +125,8 @@ function listEveryPanel(): boolean {
   return true;
 }
 
+function keepOpen(): void {}
+
 /**
  * The panel's row is the person's rail: one tab per panel in their rail
  * order, those they switched off under its More, as the phone's tab switcher
@@ -137,14 +146,14 @@ function TaskPanelBody(props: {
     () => switcherCategories(rail, visibilityOverrides, listEveryPanel),
     [rail, visibilityOverrides],
   );
-  // A task whose panel no one has chosen opens on the rail's first panel.
-  const chosenPanelId = useLeftPanelStore(
-    (state) => state.activePanelIdByTabId[tabId] ?? null,
+  // A task whose panel no one has chosen opens on the rail's first panel, as
+  // does one whose chosen panel this build does not list.
+  const chosenPanelId = useLeftPanelStore((state) =>
+    Object.hasOwn(state.activePanelIdByTabId, tabId)
+      ? state.activePanelIdByTabId[tabId]
+      : null,
   );
-  const panelId =
-    chosenPanelId ??
-    (categories.bar.at(0) ?? categories.more.at(0))?.id ??
-    "bots";
+  const panelId = shownCategory(categories, chosenPanelId);
   const select = useCallback(
     (value: string) => {
       if (isLeftPanelId(value)) setActivePanelId(tabId, value);
@@ -153,7 +162,7 @@ function TaskPanelBody(props: {
   );
   const tabRow = useRef<HTMLDivElement>(null);
   useFocusFollowsPanel(tabRow, panelId);
-  useShownTabInView(tabRow, panelId);
+  useShownTabInView(tabRow, panelId, categories);
   const bots = useOpenTaskBots(epicId);
   const teammateBots = useTeammateTaskBots(epicId);
   const frontBotId = useFrontBotChatId(tabId);
@@ -176,7 +185,7 @@ function TaskPanelBody(props: {
       <LinkTargetProvider epicId={epicId} viewTabId={tabId}>
         <NoGitWorktreesActionContext value={addFolder}>
           <Tabs
-            value={panelId}
+            value={panelId ?? ""}
             onValueChange={select}
             className="min-h-0 flex-1 gap-0"
           >
@@ -239,8 +248,9 @@ function TaskPanelPanelContent(props: {
 
 /**
  * One rail panel's body: the bots-era lists for Bots, Threads and Skills, the
- * desktop column's trees for Workers and Artifacts, and every other panel's
- * desktop body under its header.
+ * desktop column's trees for Workers and Artifacts, the phone's own lists for
+ * Browsers and Comments, and every other panel's desktop body under its
+ * header.
  */
 function TaskPanelPanelBody(props: {
   readonly epicId: string;
@@ -251,6 +261,7 @@ function TaskPanelPanelBody(props: {
   readonly frontBotId: string | null;
 }): ReactNode {
   const { epicId, tabId, panelId, sessionHostId, bots, frontBotId } = props;
+  const close = useTaskPanelDrawerClose() ?? keepOpen;
   switch (panelId) {
     case "bots":
       return (
@@ -277,13 +288,19 @@ function TaskPanelPanelBody(props: {
       return <TaskPanelAgentsTreeTab epicId={epicId} tabId={tabId} />;
     case "artifacts":
       return <TaskPanelArtifactsTreeTab epicId={epicId} tabId={tabId} />;
-    case "terminals":
+    // The phone's own lists, as its tab switcher drew them: Browsers with its
+    // search, and Comments for the artifact on screen.
     case "browsers":
+      return (
+        <SwitcherBrowsersList epicId={epicId} tabId={tabId} onClose={close} />
+      );
+    case "comments":
+      return <SwitcherCommentsList epicId={epicId} tabId={tabId} />;
+    case "terminals":
     case "simulators":
     case "git-diff":
     case "pull-requests":
     case "file-tree":
-    case "comments":
     case "sharing":
       return (
         <TaskPanelSection epicId={epicId} tabId={tabId} panelId={panelId} />
@@ -656,7 +673,7 @@ function ShowArchivedBotsItem(props: {
 function TaskPanelFooter(props: {
   readonly epicId: string;
   readonly tabId: string;
-  readonly panelId: LeftPanelId;
+  readonly panelId: LeftPanelId | null;
 }): ReactNode {
   const { panelId } = props;
   if (panelId !== "threads" && panelId !== "skills") return null;
@@ -687,7 +704,7 @@ function TaskPanelViewFooter(props: {
  */
 function useFocusFollowsPanel(
   tabRow: RefObject<HTMLDivElement | null>,
-  panelId: LeftPanelId,
+  panelId: LeftPanelId | null,
 ): void {
   useEffect(() => {
     const row = tabRow.current;
@@ -708,11 +725,12 @@ function useFocusFollowsPanel(
  * The row or its tabs can change width after the first layout (the web font
  * arriving widens every label), which would leave a tab brought to the row's
  * end partly cut off again, so the shown tab is brought back whenever one of
- * them is resized.
+ * them is resized, and whenever the rail reorders or hides the tabs.
  */
 function useShownTabInView(
   tabRow: RefObject<HTMLDivElement | null>,
-  panelId: LeftPanelId,
+  panelId: LeftPanelId | null,
+  categories: SwitcherCategories,
 ): void {
   useLayoutEffect(() => {
     const row = tabRow.current;
@@ -731,5 +749,5 @@ function useShownTabInView(
     return () => {
       observer.disconnect();
     };
-  }, [panelId, tabRow]);
+  }, [categories, panelId, tabRow]);
 }
