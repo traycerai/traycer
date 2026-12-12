@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
-import { LAST_BOT_REASON } from "@/components/task-bots/delete-bot-dialog";
+import { LAST_BOT_REASON } from "@/lib/task-bots/bot-delete-guard";
 import type { BotGroupMember } from "@/components/task-bots/task-panel/task-bots-model";
 import { useActiveBotGroup } from "@/components/task-bots/task-panel/use-task-bots";
 import { useEpicArchiveChats } from "@/hooks/epic/use-epic-chat-mutations";

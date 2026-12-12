@@ -97,7 +97,7 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
         }
         settleDetachedEpicMutation(
           (async () => {
-            if (await deletion.deleteSubtree(props.nodeId, ids))
+            if (await deletion.deleteSubtree(props.nodeId, ids, null))
               props.onOpenChange(false);
           })(),
           "sidebar tree",

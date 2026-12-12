@@ -19,10 +19,22 @@ import {
   type WritePress,
 } from "@/hooks/use-write-press";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+
+/**
+ * A caller's own check before each delete, against the task as it is then:
+ * why the delete must stop before `remainingIds` (the chats not deleted yet,
+ * in order), or `null` to go on.
+ */
+export type SubtreeDeleteRecheck = (
+  state: OpenEpicState,
+  remainingIds: readonly string[],
+) => string | null;
 
 interface SubtreeDeleteInput {
   readonly nodeId: string;
   readonly confirmedIds: readonly string[];
+  readonly recheck: SubtreeDeleteRecheck | null;
 }
 
 const DELETE_METHOD = "epic.deleteChat";
@@ -60,7 +72,7 @@ export function useEpicDeleteAgentSubtree() {
       ),
   });
   async function deleteSubtreeOnPress(
-    { nodeId, confirmedIds }: SubtreeDeleteInput,
+    { nodeId, confirmedIds, recheck }: SubtreeDeleteInput,
     write: WritePress,
   ): Promise<void> {
     const state = handle.store.getState();
@@ -82,12 +94,15 @@ export function useEpicDeleteAgentSubtree() {
     let deletedCount = 0;
     for (const target of targets) {
       // A member can start working or lose its route while an earlier delete waits.
-      const reason = agentSubtreeDeleteBlockedReason(
-        handle.store.getState(),
-        handle.epicId,
-        ids.slice(deletedCount),
-        sessionHostId,
-      );
+      const now = handle.store.getState();
+      const remaining = ids.slice(deletedCount);
+      const reason =
+        agentSubtreeDeleteBlockedReason(
+          now,
+          handle.epicId,
+          remaining,
+          sessionHostId,
+        ) ?? (recheck === null ? null : recheck(now, remaining));
       if (reason !== null) {
         failDeletion(
           write,
@@ -144,11 +159,12 @@ export function useEpicDeleteAgentSubtree() {
   const deleteSubtree = (
     nodeId: string,
     confirmedIds: readonly string[],
+    recheck: SubtreeDeleteRecheck | null,
   ): Promise<boolean> => {
     if (running.current) return Promise.resolve(false);
     running.current = true;
     return mutation
-      .mutateAsync({ nodeId, confirmedIds })
+      .mutateAsync({ nodeId, confirmedIds, recheck })
       .then(
         () => true,
         () => false,
