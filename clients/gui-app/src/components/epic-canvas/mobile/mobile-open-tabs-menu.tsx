@@ -15,7 +15,6 @@ import {
   NeedsYouDot,
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
-import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { isTaskBotOrThread } from "@/components/task-bots/chat-rows";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
 import {
@@ -258,7 +257,9 @@ function TaskTabRow(props: {
           >
             <TaskChatTabIcon
               tab={chat}
-              fallback={<TaskChatTabMascot chatId={chatId} />}
+              lineage
+              worker={label.icon}
+              fallback={label.icon}
             />
             <span className="min-w-0 flex-1 truncate">{label.title}</span>
             <TaskTabState state={props.state} />

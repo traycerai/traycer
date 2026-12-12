@@ -1,5 +1,6 @@
 import {
   Bot,
+  BotMessageSquare,
   Files,
   Folder,
   FolderGit2,
@@ -16,6 +17,7 @@ import {
   StaticEpicNodeIcon,
 } from "@/components/epic-canvas/epic-node-tab-icon";
 import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
+import { TaskChatMark } from "@/components/task-bots/task-chat-tab-icon";
 import { EPIC_NODE_ICONS } from "@/lib/artifacts/node-display";
 import type {
   MentionPreview,
@@ -191,8 +193,17 @@ export function iconForSuggestion(entry: MentionSuggestionEntry): ReactElement {
           className={NODE_ROW_ICON_CLASS}
         />
       );
+    // A bot, thread or agent wears the mark its tab does.
     case "epic-chat":
-      return <StaticEpicNodeIcon type="chat" className={NODE_ROW_ICON_CLASS} />;
+      return (
+        <TaskChatMark
+          chatId={entry.chatId}
+          className={NODE_ROW_ICON_CLASS}
+          fallback={
+            <StaticEpicNodeIcon type="chat" className={NODE_ROW_ICON_CLASS} />
+          }
+        />
+      );
     case "epic-terminal":
       return (
         <StaticEpicNodeIcon type="terminal" className={NODE_ROW_ICON_CLASS} />
@@ -202,9 +213,9 @@ export function iconForSuggestion(entry: MentionSuggestionEntry): ReactElement {
   }
 }
 
-/** Icon for the **Agents** mention category. */
+/** Icon for the **Agents** mention category: the task panel's Agents tab icon. */
 export function agentCategoryIcon(): ReactElement {
-  return <Bot className={MENU_ICON_CLASS} aria-hidden />;
+  return <BotMessageSquare className={MENU_ICON_CLASS} aria-hidden />;
 }
 
 /** Icon for the **Bots** mention category: the task panel's Bots tab icon. */

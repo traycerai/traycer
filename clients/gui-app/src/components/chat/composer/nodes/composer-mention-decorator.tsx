@@ -14,6 +14,7 @@ import type {
   MentionAttachment,
 } from "@/lib/composer/types";
 import { MaterialFileIcon } from "@/components/material-file-icon";
+import { TaskChatMark } from "@/components/task-bots/task-chat-tab-icon";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { BrowserFavicon } from "@/components/epic-canvas/browser-favicon";
 import { useLiveBrowserSession } from "@/lib/browser-view/sessions/use-live-browser-session";
@@ -71,6 +72,15 @@ function DecoratorIcon({
   if (mention.contextType === "epic") {
     return (
       <Layers className={cn(className, "text-muted-foreground")} aria-hidden />
+    );
+  }
+  if (mention.contextType === "chat" && mention.chatId !== null) {
+    return (
+      <TaskChatMark
+        chatId={mention.chatId}
+        className={className}
+        fallback={<StaticEpicNodeIcon type="chat" className={className} />}
+      />
     );
   }
   if (mention.contextType === "chat" || mention.contextType === "terminal") {

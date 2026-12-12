@@ -4,7 +4,12 @@ import type {
   ChatSearchMessageHit,
   ChatSearchMessageMatch,
 } from "@traycer/protocol/host/chat-search/schemas";
-import { ChevronRightIcon, CornerDownRight, Lock } from "lucide-react";
+import {
+  BotMessageSquare,
+  ChevronRightIcon,
+  Lock,
+  MessagesSquare,
+} from "lucide-react";
 import { ChatSearchExpandedRows } from "@/components/chat-search/chat-search-expanded-rows";
 import {
   ChatSearchCenteredSnippet,
@@ -438,9 +443,12 @@ function ownLead(
     );
   }
   if (powers !== "full") return <Lock className="size-3.5" aria-hidden />;
+  // The marks the tabs wear: the thread mark, and an agent's worker mark.
   return subject.kind === "thread" ? (
-    <CornerDownRight className="size-3.5" aria-hidden />
-  ) : null;
+    <MessagesSquare className="size-3.5" aria-hidden />
+  ) : (
+    <BotMessageSquare className="size-3.5" aria-hidden />
+  );
 }
 
 /** What a result is called as a thing, for its accessible name. */

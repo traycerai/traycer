@@ -1,10 +1,13 @@
 import { useChatTitleOwner } from "@/lib/chats/chat-open-expectations";
 import type { ReactNode } from "react";
-import { TabIcon } from "@/components/epic-canvas/canvas/tab-strip";
+import {
+  TabIcon,
+  WorkerTabIcon,
+} from "@/components/epic-canvas/canvas/tab-strip";
 import { tileChatIdentity } from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
-import { TaskChatTabMascot } from "@/components/task-bots/bot-mascot";
 import { TaskChatTabIcon } from "@/components/task-bots/task-chat-tab-icon";
+import type { TaskChatTabIdentity } from "@/components/task-bots/task-chat-tab-mark";
 import {
   terminalTabDisplayTitle,
   terminalTabUsesLegacyReads,
@@ -199,6 +202,13 @@ function TileLabelBody(props: {
             browserPresentation={browserPresentation}
           />
         }
+        worker={
+          <WorkerTabIcon
+            epicId={epicId}
+            tab={tile}
+            titleGenerationPending={titleGenerationPending}
+          />
+        }
       />
     ),
     title,
@@ -223,31 +233,38 @@ function browserAddress(url: string): string | null {
 
 /**
  * A tile's icon wherever the phone names it, the header and the tile bar's
- * row alike: a task's bot wears its mascot and a thread the thread mark, as
- * every tab surface draws them; any other tile its tab's own icon.
+ * row alike, as every tab surface draws it: an agent the worker mark over its
+ * status, a task's bot its mascot and a thread the thread mark; any other tile
+ * its tab's own icon.
  */
 function MobileTileIcon(props: {
   readonly tile: EpicCanvasTileRef;
   readonly icon: ReactNode;
+  readonly worker: ReactNode;
 }): ReactNode {
   const chat = tileChatIdentity(props.tile);
   if (chat === null) return props.icon;
   return (
-    <TaskChatTabIcon
-      tab={chat}
-      fallback={<CourierChatIcon chatId={chat.chatId} icon={props.icon} />}
-    />
+    <MobileChatTileIcon chat={chat} icon={props.icon} worker={props.worker} />
   );
 }
 
 /**
- * A chat whose record states no kind and names no bot it is a thread of: a
- * bot's chat wears the bot's mascot, any other chat its icon.
+ * A chat tile's icon. A bot's or a thread's conversation gets its face from its
+ * role when its row states no kind; an agent always wears the worker mark.
  */
-function CourierChatIcon(props: {
-  readonly chatId: string;
+function MobileChatTileIcon(props: {
+  readonly chat: TaskChatTabIdentity;
   readonly icon: ReactNode;
+  readonly worker: ReactNode;
 }): ReactNode {
-  const botOrThread = useIsCourierChat(props.chatId);
-  return botOrThread ? <TaskChatTabMascot chatId={props.chatId} /> : props.icon;
+  const courier = useIsCourierChat(props.chat.chatId);
+  return (
+    <TaskChatTabIcon
+      tab={props.chat}
+      lineage={courier}
+      worker={props.worker}
+      fallback={props.icon}
+    />
+  );
 }
