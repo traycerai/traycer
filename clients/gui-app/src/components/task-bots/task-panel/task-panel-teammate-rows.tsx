@@ -3,22 +3,6 @@ import { Lock } from "lucide-react";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { TooltipsSuppressedContext } from "@/components/ui/tooltip-wrapper";
-import { useCollaboratorDisplayName } from "@/hooks/epics/use-collaborator-display-name";
-import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { CHAT_POWERS_ROW_LINE } from "@/lib/bots-in-tasks/chat-powers";
-import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
-import {
-  useHostReportsCurrentTraycer,
-  useHostReportsOlderTraycer,
-} from "@/lib/bots-in-tasks/older-computer-version";
-import {
-  NOT_UPDATED_ROW_LINE,
-  ownUnlabelledNotice,
-  teammateUnlabelledNotice,
-} from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
-import { cloudChatOpensLive } from "@/lib/chats/chat-open-tile-ref";
-import { ChatServingWitnessContext } from "@/lib/chats/chat-serving-witness";
-import { hostNameFromLabel } from "@/lib/host/host-name";
 import { cloudChatLastActiveAt } from "@/lib/chats/unified-chat-list";
 import { displayTitle } from "@/lib/display-title";
 import { useSampledNow } from "@/lib/relative-time";
@@ -26,6 +10,10 @@ import { PanelGroupHeading, PanelRow } from "./task-panel-parts";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { panelTimeLabel } from "./task-thread-state";
 import type { TeammateTaskBot } from "./teammate-task-chats";
+import {
+  useNotUpdatedWords,
+  type NotUpdatedWords,
+} from "./use-not-updated-words";
 import {
   useOpenCloudTaskChat,
   useTeammateChatLine,
@@ -40,23 +28,7 @@ import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
  * and no state, since nothing here knows whether they need anyone or work.
  * One their computer has not labelled yet says so, and what makes it a bot.
  */
-export function TeammateBotRows(props: { readonly epicId: string }): ReactNode {
-  const bots = use(TeammateTaskBotsContext);
-  if (bots.length === 0) return null;
-  return <TeammateBotList epicId={props.epicId} bots={bots} />;
-}
-
-function TeammateBotList(props: {
-  readonly epicId: string;
-  readonly bots: ReadonlyArray<TeammateTaskBot>;
-}): ReactNode {
-  const open = useOpenCloudTaskChat(props.epicId);
-  return props.bots.map((bot) => (
-    <TeammateBotRow key={bot.key} epicId={props.epicId} bot={bot} open={open} />
-  ));
-}
-
-function TeammateBotRow(props: {
+export function TeammateBotRow(props: {
   readonly epicId: string;
   readonly bot: TeammateTaskBot;
   readonly open: (
@@ -182,68 +154,6 @@ export function TeammateChatLine(props: {
   return <TeammateLine line={useTeammateChatLine(props.epicId, props.chat)} />;
 }
 
-/** What a row says of a chat its own computer has not labelled yet. */
-export interface NotUpdatedWords {
-  /** The row's short line. */
-  readonly line: string;
-  /** Why, and what makes it a bot or an agent of one. */
-  readonly notice: string;
-}
-
-/**
- * The words for a cloud-listed chat's row while its own computer has not
- * labelled it (`unlabelled`), else `null`.
- *
- * A teammate's names its owner and both steps, since their computer's version
- * is not visible from here. The person's own names its computer and says only
- * the step that applies: on an older Traycer by the computers list, the update
- * there ({@link olderComputerNotice}); offline and on a current Traycer,
- * opening the task there, since its copy opens here; otherwise no step, since
- * opening it here reaches its computer, which labels it then, or nothing says
- * which step it needs.
- */
-export function useNotUpdatedWords(
-  epicId: string,
-  chat: CloudChatSummaryV13,
-  unlabelled: boolean,
-): NotUpdatedWords | null {
-  const theirs = !chat.isOwnedByViewer;
-  const ownerName = useCollaboratorDisplayName(
-    unlabelled && theirs ? epicId : "",
-    chat.identity.ownerUserId,
-  );
-  const hostId = unlabelled && !theirs ? chat.ownerHostId : null;
-  const entry = useHostDirectoryEntry(hostId);
-  const older = useHostReportsOlderTraycer(hostId);
-  const current = useHostReportsCurrentTraycer(hostId);
-  const servingWitnessPresent = use(ChatServingWitnessContext) !== null;
-  if (!unlabelled) return null;
-  if (theirs) {
-    return {
-      line: NOT_UPDATED_ROW_LINE,
-      notice: teammateUnlabelledNotice(ownerName),
-    };
-  }
-  const computerName = hostNameFromLabel(
-    entry?.label ?? null,
-    chat.ownerHostId,
-  );
-  if (older) {
-    return {
-      line: CHAT_POWERS_ROW_LINE.older,
-      notice: olderComputerNotice(computerName, "chat"),
-    };
-  }
-  return {
-    line: NOT_UPDATED_ROW_LINE,
-    notice: ownUnlabelledNotice({
-      computerName,
-      opensCopy: !cloudChatOpensLive(entry, servingWitnessPresent),
-      current,
-    }),
-  };
-}
-
 /**
  * A row's mark for a chat its own computer has not labelled yet: a lock and
  * its short line, and the notice once: under it where there is no hover (the
@@ -266,9 +176,8 @@ export function NotUpdatedLine(props: {
         <Lock className="mt-0.5 size-3 shrink-0" aria-hidden />
         <span className="min-w-0">{words.line}</span>
       </span>
-      {props.inDrawer ? (
-        <span className="min-w-0">{words.notice}</span>
-      ) : tooltipsOff ? (
+      {props.inDrawer ? <span className="min-w-0">{words.notice}</span> : null}
+      {!props.inDrawer && tooltipsOff ? (
         <span className="sr-only">{words.notice}</span>
       ) : null}
     </span>

@@ -177,7 +177,7 @@ function mountDialog(options: { readonly mascotWriteLands: boolean }): Mounted {
     </QueryClientProvider>,
   );
   act(() => {
-    openBotSettings(TASK_ID, BOT_ID);
+    openBotSettings(TASK_ID, BOT_ID, null);
   });
   return { requested, renames };
 }

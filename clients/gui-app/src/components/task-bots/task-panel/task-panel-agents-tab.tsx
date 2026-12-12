@@ -35,11 +35,8 @@ import { PanelFoldingGroupHeading } from "./task-panel-fold-heading";
 import { openAgentChat } from "./task-panel-open";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { PanelEmpty, PanelRow } from "./task-panel-parts";
-import {
-  NotUpdatedLine,
-  TeammateChatLine,
-  useNotUpdatedWords,
-} from "./task-panel-teammate-rows";
+import { NotUpdatedLine, TeammateChatLine } from "./task-panel-teammate-rows";
+import { useNotUpdatedWords } from "./use-not-updated-words";
 import { botStateLine, panelTimeLabel } from "./task-thread-state";
 import { useOpenCloudTaskChat } from "./use-open-cloud-task-chat";
 import { usePanelNodeReveal } from "./use-panel-node-reveal";
@@ -361,6 +358,12 @@ function CloudAgentRowView(props: {
   const inFront = useInFrontOnCanvas([agent.chat.identity.chatId]);
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const words = useNotUpdatedWords(props.epicId, agent.chat, agent.unlabelled);
+  let subtitle: ReactNode = null;
+  if (words !== null) {
+    subtitle = <NotUpdatedLine words={words} inDrawer={inDrawer} />;
+  } else if (agent.theirs) {
+    subtitle = <TeammateChatLine epicId={props.epicId} chat={agent.chat} />;
+  }
   return (
     <NestedRow
       depth={props.depth}
@@ -376,13 +379,7 @@ function CloudAgentRowView(props: {
         lead={null}
         title={title}
         bold={false}
-        subtitle={
-          words !== null ? (
-            <NotUpdatedLine words={words} inDrawer={inDrawer} />
-          ) : agent.theirs ? (
-            <TeammateChatLine epicId={props.epicId} chat={agent.chat} />
-          ) : null
-        }
+        subtitle={subtitle}
         right={<span>{props.time}</span>}
         active={inFront}
         onClick={() => {
