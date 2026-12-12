@@ -224,40 +224,34 @@ describe("the review of a change", () => {
 describe("the notes before a decision", () => {
   it.each([
     {
-      made: { kind: "team", name: "Acme" } as const,
-      by: byBot("Scribe"),
+      change: CHANGE,
       line: "Already in use on Acme's computers. Declining removes it there.",
     },
     {
-      made: { kind: "user", name: "Dana" } as const,
-      by: byPerson("Dana"),
+      change: {
+        ...CHANGE,
+        environment: { kind: "user", name: "Dana" } as const,
+        by: byPerson("Dana"),
+      },
       line: "Already in use on Dana's own computers. Declining removes it there.",
     },
     {
-      made: { kind: "team", name: null } as const,
-      by: byBot("Scribe"),
+      change: {
+        ...CHANGE,
+        environment: { kind: "team", name: null } as const,
+      },
       line: "Already in use on other computers. Declining removes it there.",
     },
   ])(
     "says where a change not held back is already in use: $line",
-    async ({ made, by, line }) => {
-      const shell = shellWaiting(
-        [
-          waitingChange({
-            version: "w1",
-            name: "notes",
-            environment: made,
-            by,
-          }),
-        ],
-        { frozen: false },
-      );
+    async ({ change, line }) => {
+      const shell = shellWaiting([change], { frozen: false });
       mountSkillsPage(shell, "team", "admin");
       const user = userEvent.setup();
 
       const review = await openReview(user);
 
-      expect(within(review).getByText(line)).toBeDefined();
+      within(review).getByText(line);
     },
   );
 
@@ -713,16 +707,14 @@ describe("a change filed by Traycer on a built-in", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const strip = await screen.findByRole("region", { name: "Needs approval" });
-    expect(within(strip).getByText(/^Traycer · /)).toBeDefined();
+    within(strip).getByText(/^Traycer · /);
 
     await user.click(within(strip).getByRole("button", { name: "notes" }));
     const skill = await screen.findByRole("dialog");
-    expect(
-      within(skill).getByText("Traycer wants to change this."),
-    ).toBeDefined();
+    within(skill).getByText("Traycer wants to change this.");
     await user.click(within(skill).getByRole("button", { name: "Review" }));
 
-    expect(await screen.findByText(/^Change from Traycer/)).toBeDefined();
+    await screen.findByText(/^Change from Traycer/);
     expect(screen.queryByText(/Already in use/)).toBeNull();
   });
 });
