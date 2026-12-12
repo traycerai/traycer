@@ -43,7 +43,7 @@ describe("<ChatFilterMenu />", () => {
     );
     // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
     fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Filter agents" }),
+      screen.getByRole("button", { name: "Filter workers" }),
       { button: 0 },
     );
   }
@@ -52,7 +52,7 @@ describe("<ChatFilterMenu />", () => {
     render(
       <ChatFilterMenu epicId={EPIC_ID} tabId={TAB_ID} canArchive={false} />,
     );
-    expect(screen.getByRole("button", { name: "Filter agents" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Filter workers" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Filter chats" })).toBeNull();
   });
 
@@ -90,7 +90,7 @@ describe("<ChatFilterMenu />", () => {
     );
 
     fireEvent.pointerDown(
-      screen.getByRole("button", { name: "Filter agents" }),
+      screen.getByRole("button", { name: "Filter workers" }),
       { button: 0 },
     );
     rerender(
@@ -147,7 +147,7 @@ describe("<ChatFilterMenu />", () => {
 
     expect(
       screen.getByRole("button", {
-        name: "Filter agents, 1 filter active",
+        name: "Filter workers, 1 filter active",
       }).textContent,
     ).toBe("1");
   });
@@ -168,7 +168,7 @@ describe("<ChatFilterMenu />", () => {
       expect.arrayContaining([
         "Unarchived only",
         "Archived only",
-        "All agents",
+        "All workers",
       ]),
     );
     expect(

@@ -60,7 +60,7 @@ describe("a tampered part", () => {
     const refusal = describeCloudChatRefusal(result.outcome, "agent");
     expect(refusal).not.toBeNull();
     if (refusal === null) return;
-    expect(refusal.title).toBe("This agent could not be opened");
+    expect(refusal.title).toBe("This worker could not be opened");
     expect(refusal.body.length).toBeGreaterThan(0);
     // No digest reaches the user - a corruption notice is a silly place to hand
     // back an object coordinate the read APIs deliberately withhold.
@@ -105,7 +105,7 @@ describe("the other refusals", () => {
     // The refusal exists to stop one person's chat showing under another
     // person's row; naming whose it was would be the same disclosure by prose.
     expect(refusal.body).not.toContain("someone-elses-user-id");
-    expect(refusal.title).toBe("This agent could not be identified");
+    expect(refusal.title).toBe("This worker could not be identified");
   });
 
   it("passes the protocol's own version phrasing through unchanged", () => {
@@ -113,7 +113,7 @@ describe("the other refusals", () => {
       kind: "needs-newer-app",
       reason: "reader-below-minimum",
       message:
-        "This agent requires a reader on 1.4 or newer; this reader is 1.0",
+        "This worker requires a reader on 1.4 or newer; this reader is 1.0",
     };
 
     // Not re-worded here: two surfaces describing the same refusal differently

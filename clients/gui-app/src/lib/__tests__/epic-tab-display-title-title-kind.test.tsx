@@ -190,7 +190,7 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
     ).toBe("New thread");
   });
 
-  it("keeps Untitled agent for a child agent's tab", () => {
+  it("reads a child agent's tab saved as Untitled agent as Untitled worker", () => {
     expect(
       titleOf(
         [
@@ -199,7 +199,7 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
         ],
         tabOf("Untitled agent", "chat"),
       ),
-    ).toBe("Untitled agent");
+    ).toBe("Untitled worker");
   });
 
   it.each(["New bot", "New thread", "Untitled chat"])(

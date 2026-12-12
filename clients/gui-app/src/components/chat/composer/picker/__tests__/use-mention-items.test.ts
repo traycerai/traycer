@@ -117,7 +117,7 @@ describe("epicAgentMentionEntriesFromEpic", () => {
     ]);
   });
 
-  it("falls back to 'Untitled agent' for an untitled chat under another chat", () => {
+  it("falls back to 'Untitled worker' for an untitled chat under another chat", () => {
     const entries = epicAgentMentionEntriesFromEpic(
       chatsSlice([chat("c0", "Parent", null, 1), chat("c1", "", "c0", 0)]),
       "epic-1",
@@ -125,7 +125,7 @@ describe("epicAgentMentionEntriesFromEpic", () => {
     );
     const chatEntry = entries.find((entry) => entry.chatId === "c1");
 
-    expect(chatEntry?.label).toBe("Untitled agent");
+    expect(chatEntry?.label).toBe("Untitled worker");
     expect(chatEntry?.epicTitle).toBe("Untitled task");
     expect(chatEntry?.description).toBe("Untitled task");
   });

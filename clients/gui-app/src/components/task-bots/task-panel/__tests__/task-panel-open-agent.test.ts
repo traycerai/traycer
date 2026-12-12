@@ -194,13 +194,13 @@ describe("openAgentChat", () => {
     ]);
   });
 
-  it("names an untitled chat Untitled agent, and one with no host on the session's", () => {
+  it("names an untitled chat Untitled worker, and one with no host on the session's", () => {
     const tabId = openBotsOnly();
 
     openAgentChat(TASK_ID, SESSION_HOST, agentRow({ title: "", hostId: null }));
 
     expect(tilesOf(tabId, "agent-1")[0]).toMatchObject({
-      name: "Untitled agent",
+      name: "Untitled worker",
       hostId: SESSION_HOST,
     });
   });

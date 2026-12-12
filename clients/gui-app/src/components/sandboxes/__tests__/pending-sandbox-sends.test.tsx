@@ -3554,12 +3554,12 @@ describe("a message for an existing chat whose sandbox rests", () => {
     );
 
     // The task is open here, so the held message's chat is named by the kind
-    // its row gives it: a bot's, a thread's, or an agent's own.
+    // its row gives it: a bot's, a thread's, or a worker's own.
     describe.each([
-      ["bot", {}],
-      ["thread", { chatKind: "thread" }],
-      ["agent", { parentId: "parent-chat" }],
-    ] as const)("for a %s the task holds", (kind, overrides) => {
+      ["bot", "bot", {}],
+      ["thread", "thread", { chatKind: "thread" }],
+      ["worker", "agent", { parentId: "parent-chat" }],
+    ] as const)("for a %s the task holds", (noun, kind, overrides) => {
       beforeEach(() => {
         warmEpic("epic-1", [
           chatProjection("existing-chat", overrides),
@@ -3598,7 +3598,7 @@ describe("a message for an existing chat whose sandbox rests", () => {
           });
           const [said, options] = warning.mock.calls[0];
           expect(said).toBe(chatPowersNotice(powers, kind));
-          expect(said).toMatch(new RegExp(`^.* ${kind}\\b`));
+          expect(said).toMatch(new RegExp(`^.* ${noun}\\b`));
           expect(options?.cancel ?? null).toEqual(
             report === null ? null : expect.objectContaining({ label: report }),
           );

@@ -988,7 +988,7 @@ describe("the chat's kind in the pre-content and set-aside sentences", () => {
   it.each([
     ["chat-1", "bot"],
     ["chat-2", "thread"],
-    ["chat-3", "agent"],
+    ["chat-3", "worker"],
   ] as const)("names %s a %s in the set-aside notice", (chatId, noun) => {
     inTask(
       taskWithKinds(),

@@ -287,7 +287,7 @@ describe("teamEpicPersonalNotice", () => {
   it("states the line, the action and the caution word for word", () => {
     expect(TEAM_EPIC_PERSONAL_LINE).toBe("Running on your Personal settings.");
     expect(teamEpicContinueLabel("acme")).toBe("Continue on a acme host");
-    expect(teamEpicContinueCaution("acme", "agent")).toBe(CAUTION);
+    expect(teamEpicContinueCaution("acme", "chat")).toBe(CAUTION);
   });
 
   it("names the chat's kind in the caution's first clause only", () => {
@@ -296,6 +296,9 @@ describe("teamEpicPersonalNotice", () => {
     );
     expect(teamEpicContinueCaution("acme", "thread")).toBe(
       "Everything in this thread, including what people outside acme wrote, becomes the working context of an agent that holds acme's secrets.",
+    );
+    expect(teamEpicContinueCaution("acme", "agent")).toContain(
+      "Everything in this worker,",
     );
     expect(teamEpicContinueCaution("acme", "chat")).toBe(CAUTION);
   });

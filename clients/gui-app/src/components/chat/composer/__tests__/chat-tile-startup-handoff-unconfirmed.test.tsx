@@ -444,7 +444,7 @@ describe("text typed before the chat's host answers", () => {
       expect(screen.queryByRole("textbox")).toBeNull();
       expect(
         screen.getByText(
-          "Agents take their work from their bot. Message the bot instead.",
+          "Workers take their work from their bot. Message the bot instead.",
         ),
       ).toBeTruthy();
       expect(savedDraft()).toBeUndefined();

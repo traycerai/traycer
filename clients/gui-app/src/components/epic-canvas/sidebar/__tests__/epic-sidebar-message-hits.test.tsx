@@ -334,7 +334,7 @@ describe("EpicSidebarMessageHits", () => {
     );
 
     expect(screen.getByLabelText("In messages")).not.toBeNull();
-    expect(screen.getByText("· 2 agents", { exact: false })).not.toBeNull();
+    expect(screen.getByText("· 2 workers", { exact: false })).not.toBeNull();
   });
 
   it("opens a hit on the session host, with the effective host as context", async () => {

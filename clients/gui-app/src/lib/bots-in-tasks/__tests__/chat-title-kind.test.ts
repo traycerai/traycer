@@ -303,11 +303,11 @@ describe("statedChatTitleKind", () => {
 });
 
 describe("CHAT_TITLE_KIND_LABELS", () => {
-  it("names each kind, and an unsettled chat an Agent", () => {
+  it("names each kind, a bot's chat a Worker and an unsettled chat an Agent", () => {
     expect(CHAT_TITLE_KIND_LABELS).toEqual({
       bot: "Bot",
       thread: "Thread",
-      agent: "Agent",
+      agent: "Worker",
       chat: "Agent",
     });
   });
@@ -317,7 +317,7 @@ describe("displayTitle by chat kind", () => {
   it.each([
     ["bot", "New bot"],
     ["thread", "New thread"],
-    ["agent", "Untitled agent"],
+    ["agent", "Untitled worker"],
     ["chat", "Untitled agent"],
   ] as const)("names an untitled %s %s", (kind, expected) => {
     expect(displayTitle("", kind)).toBe(expected);

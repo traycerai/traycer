@@ -182,7 +182,7 @@ test("a click at the plus does not open the bot", async () => {
 test("a click at a working bot's state link marks its agents open", async () => {
   const page = getPage();
   const link = rowOf(page, WORKING_BOT_ID).getByRole("button", {
-    name: /show these agents$/,
+    name: /show these workers$/,
   });
   await expect(link).toContainText("Working");
   const point = await centreOf(link);
@@ -270,7 +270,7 @@ test("a working bot that could not be checked says so behind a lock in its state
   await expect(line).toBeVisible();
   await expect(row.locator("svg.lucide-lock")).toHaveCount(1);
   await expect(
-    row.getByRole("button", { name: /show these agents$/ }),
+    row.getByRole("button", { name: /show these workers$/ }),
   ).toHaveCount(0);
   await pictureOf(row, test.info(), "task-panel-bot-row-unchecked");
 

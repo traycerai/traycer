@@ -51,7 +51,7 @@ const NOTICES: Readonly<Record<Reason, RegExp>> = {
 
 const SHOTS_DIR = process.env.CHAT_MIGRATION_COMPOSER_SHOTS_DIR;
 const AGENT_NOTICE =
-  "Agents take their work from their bot. Message the bot instead.";
+  "Workers take their work from their bot. Message the bot instead.";
 const THREAD_REFUSED =
   "This task's chats are still being updated. Try again after Traycer restarts on its computer.";
 

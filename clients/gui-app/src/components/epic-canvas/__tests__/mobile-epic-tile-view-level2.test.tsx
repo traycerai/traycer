@@ -94,7 +94,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 }));
 
 // The open task's raw state, which the bar reads to name a chat's kind (the
-// sync indicator says Bot, Thread or Agent). No chat by default, so a chat the
+// sync indicator says Bot, Thread, Worker or Agent). No chat by default, so a chat the
 // task does not hold keeps "Agent"; a test seeds `chats` to place one. Every
 // slice the label and the bar read is here as the real store's empty state has
 // it: the tile's label asks whether a chat is a bot's or a thread, which reads
@@ -553,7 +553,7 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
     expect(published?.label).toBe("Bot");
   });
 
-  it("names the chat stream's report Agent for a chat under another chat", () => {
+  it("names the chat stream's report Worker for a chat under another chat", () => {
     taskState.chats = {
       allIds: ["parent-1", "chat-1"],
       byId: {
@@ -566,7 +566,7 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
     const published = Object.values(
       useSurfaceSyncStore.getState().entries,
     ).find((entry) => entry.key === "chat:host-A:chat-1");
-    expect(published?.label).toBe("Agent");
+    expect(published?.label).toBe("Worker");
   });
 
   it("names the chat stream's report Thread for a stated thread", () => {

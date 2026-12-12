@@ -7,6 +7,7 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
+import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
@@ -738,6 +739,7 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
       // The container's own owner facts, collaborator name and clone target,
       // through the same hooks it reads; the role gate and the clone offer
       // stay stubbed below.
+      const chatKind = useChatTitleKind(props.chatId);
       const ownership = useChatOwnerCopyFacts(
         ownerUserId,
         props.sourceHostId,
@@ -747,7 +749,7 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
       const cloneTargetLabel = useChatCloneTargetLabel();
       return (
         <ChatDeadTileBanner
-          chatKind="agent"
+          chatKind={chatKind}
           hostLabel={props.hostLabel}
           reason={props.reason}
           ownedByViewer={ownership.ownedByViewer}

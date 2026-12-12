@@ -89,7 +89,7 @@ afterEach(() => {
 });
 
 describe("useEpicArtifactRecords names an untitled chat by its kind", () => {
-  it("reads New bot, New thread and Untitled agent", () => {
+  it("reads New bot, New thread, Untitled worker and Untitled agent", () => {
     const handle = openEpic("epic-records-kinds");
     handle.store.setState({
       chats: chatsOf([
@@ -110,8 +110,8 @@ describe("useEpicArtifactRecords names an untitled chat by its kind", () => {
     expect(nameOf("bot")).toBe("New bot");
     expect(nameOf("thread")).toBe("New thread");
     expect(nameOf("threadOf")).toBe("New thread");
-    expect(nameOf("child")).toBe("Untitled agent");
-    expect(nameOf("stated-agent")).toBe("Untitled agent");
+    expect(nameOf("child")).toBe("Untitled worker");
+    expect(nameOf("stated-agent")).toBe("Untitled worker");
     // Its parent is not (yet) a chat of the task: not settled.
     expect(nameOf("orphan")).toBe("Untitled agent");
   });
@@ -148,7 +148,7 @@ describe("useEpicArtifactRecords names an untitled chat by its kind", () => {
       });
     });
     expect(result.current.find((row) => row.id === "late")?.name).toBe(
-      "Untitled agent",
+      "Untitled worker",
     );
   });
 });
@@ -172,7 +172,7 @@ describe("epicTreeRecordForNodeId names an untitled chat by its kind", () => {
       "New thread",
     );
     expect(epicTreeRecordForNodeId(state, "child", "host-a")?.name).toBe(
-      "Untitled agent",
+      "Untitled worker",
     );
   });
 

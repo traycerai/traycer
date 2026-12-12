@@ -38,7 +38,7 @@ vi.mock("@/providers/use-resolved-theme", () => ({
 
 const UPDATING_NOTICE = "This bot is read-only until its update finishes.";
 const AGENT_NOTICE =
-  "Agents take their work from their bot. Message the bot instead.";
+  "Workers take their work from their bot. Message the bot instead.";
 
 const DONE: ChatMigrationResult = {
   runId: 1,

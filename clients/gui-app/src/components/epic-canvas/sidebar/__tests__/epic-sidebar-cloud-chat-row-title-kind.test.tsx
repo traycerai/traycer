@@ -82,9 +82,9 @@ describe("EpicSidebarCloudChatRow names an untitled chat by its stated kind", ()
     expect(rowText(chat)).toContain("New thread");
   });
 
-  it("reads Untitled agent for a stated agent", () => {
+  it("reads Untitled worker for a stated agent", () => {
     const chat: CloudChatSummaryV13 = { ...BASE, chatKind: "agent" };
-    expect(rowText(chat)).toContain("Untitled agent");
+    expect(rowText(chat)).toContain("Untitled worker");
   });
 
   it("reads Untitled agent for a row that states no kind, though it is top-level", () => {

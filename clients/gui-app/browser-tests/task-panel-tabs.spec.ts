@@ -26,7 +26,7 @@ const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
 const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
 const TABS = [
   ["bots", "Bots"],
-  ["agents", "Agents"],
+  ["agents", "Workers"],
   ["artifacts", "Artifacts"],
   ["skills", "Skills"],
   ["threads", "Threads"],

@@ -171,7 +171,7 @@ describe("SideTabHoverCardBody", () => {
       // `string`, never `null`) - not the sentinel `WarmAgentList` itself
       // shows a fallback for.
       // A sub-agent of a chat of the task: an agent by its position, so it
-      // reads "Untitled agent" (a top-level one would read "New bot").
+      // reads "Untitled worker" (a top-level one would read "New bot").
       chats: {
         allIds: ["parent-1", "agent-1"],
         byId: {
@@ -203,7 +203,7 @@ describe("SideTabHoverCardBody", () => {
 
     expect(
       screen.getByTestId("side-tab-hover-card-agents").textContent,
-    ).toContain("Untitled agent");
+    ).toContain("Untitled worker");
   });
 
   it("names an untitled top-level warm chat a bot", () => {
@@ -237,7 +237,7 @@ describe("SideTabHoverCardBody", () => {
 
     const text = screen.getByTestId("side-tab-hover-card-agents").textContent;
     expect(text).toContain("New bot");
-    expect(text).not.toContain("Untitled agent");
+    expect(text).not.toContain("Untitled worker");
   });
 
   it("shows no agent list, warm or cold, when there is nothing live", () => {
