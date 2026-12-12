@@ -33,9 +33,20 @@ const WORKER = "task-panel-tabs-worker";
 const BOT_DOCS = "task-panel-tabs-bot-docs";
 const WORKER_DOCS = "task-panel-tabs-worker-docs";
 
+/**
+ * A finger's press. On a phone the tree's drag sources are inert and dnd-kit
+ * marks every row `aria-disabled`, which Playwright reads as "not enabled" for
+ * the row and for the chevron inside it, so the press skips that check; the
+ * touch itself is still dispatched at the element's centre.
+ */
+async function press(target: Locator): Promise<void> {
+  await target.tap({ force: true });
+}
+
 async function openTree(
   page: Page,
   view: "artifacts" | "agents",
+  unfolded: boolean = true,
 ): Promise<void> {
   await page.goto(`${fixture("task-panel-tabs")}?drawer=1&view=${view}&tree=1`);
   await page.waitForFunction(() => window.__taskPanelProbe !== undefined);
@@ -47,6 +58,7 @@ async function openTree(
     ),
   ).toBeVisible();
   await nextFrames(page, 4);
+  if (!unfolded) return;
   if (view === "artifacts") {
     await unfold(page, PLAN, TICKET);
     await unfold(page, TICKET, SUB);
@@ -59,7 +71,7 @@ async function openTree(
 /** Unfolds `id` when the tree draws it folded, so its children show. */
 async function unfold(page: Page, id: string, child: string): Promise<void> {
   if ((await row(page, child).count()) > 0) return;
-  await chevronOf(page, id).tap();
+  await press(chevronOf(page, id));
   await expect(row(page, child)).toBeVisible();
 }
 
@@ -192,10 +204,10 @@ for (const width of [360, 390] as const) {
       await openTree(page, "artifacts");
       await expect(row(page, TICKET)).toBeVisible();
 
-      await chevronOf(page, PLAN).tap();
+      await press(chevronOf(page, PLAN));
       await expect(row(page, TICKET)).toHaveCount(0);
       await expect(row(page, SUB)).toHaveCount(0);
-      await chevronOf(page, PLAN).tap();
+      await press(chevronOf(page, PLAN));
       await expect(row(page, TICKET)).toBeVisible();
 
       expect(await closeCount(page)).toBe(0);
@@ -209,9 +221,9 @@ for (const width of [360, 390] as const) {
       await openTree(page, "agents");
       await expect(row(page, WORKER)).toBeVisible();
 
-      await chevronOf(page, BOT).tap();
+      await press(chevronOf(page, BOT));
       await expect(row(page, WORKER)).toHaveCount(0);
-      await chevronOf(page, BOT).tap();
+      await press(chevronOf(page, BOT));
       await expect(row(page, WORKER)).toBeVisible();
 
       expect(await closeCount(page)).toBe(0);
@@ -224,7 +236,7 @@ for (const width of [360, 390] as const) {
     }) => {
       await openTree(page, "artifacts");
 
-      await row(page, TICKET).tap();
+      await press(row(page, TICKET));
 
       await expect(page.getByTestId("task-panel-drawer-closed")).toBeVisible();
       await expect(page.getByTestId("task-panel-column")).toHaveCount(0);
@@ -236,7 +248,7 @@ for (const width of [360, 390] as const) {
       await page.evaluate(() => {
         window.__taskPanelProbe?.reopenDrawer();
       });
-      await row(page, TICKET).tap();
+      await press(row(page, TICKET));
 
       await expect(page.getByTestId("task-panel-drawer-closed")).toBeVisible();
       expect(await closeCount(page)).toBe(2);
@@ -248,7 +260,7 @@ for (const width of [360, 390] as const) {
     }) => {
       await openTree(page, "agents");
 
-      await row(page, WORKER).tap();
+      await press(row(page, WORKER));
 
       await expect(page.getByTestId("task-panel-drawer-closed")).toBeVisible();
       expect(await closeCount(page)).toBe(1);
