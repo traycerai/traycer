@@ -10,11 +10,13 @@ import { EpicUsageRequestDialog } from "@/components/epic-canvas/panels/epic-usa
 import { useCloseRealTabsWhenNotEditable } from "@/hooks/browser/use-close-real-tabs-when-not-editable";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { use, useEffect, useMemo, useState } from "react";
-import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
+import {
+  RestoredCanvasGeometry,
+  TileCanvas,
+} from "@/components/epic-canvas/canvas/tile-canvas";
 import { ChatStreamPrewarm } from "@/components/epic-canvas/chat-stream-prewarm";
 import { WorkspaceFileIconSpriteSheet } from "@/components/epic-canvas/workspace-file/workspace-file-icons";
 import { EpicConnectionToasts } from "@/components/epic-canvas/panels/epic-connection-toasts";
-import { CanvasSkeleton } from "@/components/epic-canvas/skeletons/canvas-skeleton";
 import {
   useEpicSnapshotFetchError,
   useEpicSnapshotLoaded,
@@ -22,6 +24,8 @@ import {
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { EpicSessionGate } from "@/providers/epic-session-gate";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
 import { EpicResourcesFallbackMount } from "@/providers/resources-stream-mount";
 import { ChatGreetingWatcher } from "@/components/task-bots/chat-greeting-watcher";
 import { ChatMigrationRow } from "@/components/epic-canvas/chat-migration-row";
@@ -75,19 +79,28 @@ export function EpicShell(props: EpicShellProps) {
   const { epicId, tabId, active } = props;
   const sessionReady = useMaybeOpenEpicHandle() !== null;
   const presentation = use(EpicSessionPresentationContext);
-  // Past the deadline, an attempt that is still running is only slow: it is
-  // presented `failed` with `successorPending`, and finishes by itself.
-  const stillConnecting =
-    presentation?.kind === "failed" && presentation.successorPending === true
-      ? presentation
-      : null;
-  const failure =
-    presentation?.kind === "failed" && stillConnecting === null
-      ? presentation
-      : null;
+  const { failure, successor, readOnly } = epicShellPresentation(presentation);
   // A restart can take the entire canvas out through the session gate.
   const [editorFocusScope] = useState(createEditorFocusScope);
   useEffect(() => editorFocusScope.clear, [editorFocusScope]);
+  const snapshotLoaded = useMaybeEpicStore(
+    (state) => state.snapshotLoaded,
+    false,
+  );
+  const snapshotFailed = useMaybeEpicStore(
+    (state) => state.snapshotFetchError !== null,
+    false,
+  );
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const hasActiveHandoff = useInitialChatHandoffStore((state) =>
+    selectHasActiveInitialChatHandoffForEpic(state, epicId, userId),
+  );
+  const openingHostId = useOpeningLocalHost(sessionReady, presentation);
+  const showPrewarm =
+    !snapshotFailed &&
+    failure === null &&
+    !hasActiveHandoff &&
+    (sessionReady || (active && openingHostId !== null));
 
   return (
     <div
@@ -98,18 +111,22 @@ export function EpicShell(props: EpicShellProps) {
       data-session-ready={sessionReady ? "true" : "false"}
     >
       <WorkspaceFileIconSpriteSheet />
+      {showPrewarm ? (
+        <ChatStreamPrewarm
+          epicId={epicId}
+          tabId={tabId}
+          snapshotLoaded={snapshotLoaded}
+          openingHostId={openingHostId}
+        />
+      ) : null}
       <EpicSessionGate
         fallback={
-          failure === null ? (
-            <>
-              <EpicShellLoadingBody />
-              {stillConnecting === null ? null : (
-                <EpicStillConnecting presentation={stillConnecting} />
-              )}
-            </>
-          ) : (
-            <EpicRepointFailure presentation={failure} />
-          )
+          <EpicShellFallback
+            epicId={epicId}
+            tabId={tabId}
+            failure={failure}
+            successor={successor}
+          />
         }
       >
         {/*
@@ -139,36 +156,69 @@ export function EpicShell(props: EpicShellProps) {
             epicId={epicId}
             tabId={tabId}
             active={active}
-            readOnly={
-              presentation?.kind === "establishing" ||
-              presentation?.kind === "failed"
-            }
+            readOnly={readOnly}
             blockAll={failure !== null}
           />
-          {stillConnecting === null ? null : (
-            <EpicStillConnecting presentation={stillConnecting} />
-          )}
-          {failure === null ? null : (
-            /*
-             * ⚠ `z-50` is a MEASURED floor, not a default. The canvas subtree
-             * carries positioned elements up to `z-40` and `tile-canvas.tsx`
-             * establishes no `isolate` boundary between them and this shell,
-             * so they share a stacking context with this overlay and anything
-             * at or below `z-40` would otherwise paint OVER the failure card.
-             *
-             * No test on this branch can see that: jsdom has no layout or
-             * paint engine, so a card rendered completely behind a tile
-             * satisfies every assertion in the suite below. Recorded here
-             * because the arms are green either way, and raise this if the
-             * canvas ever grows a higher layer.
-             */
-            <div className="absolute inset-0 z-50 flex items-center justify-center bg-background/70 p-6">
-              <EpicRepointFailureCard presentation={failure} />
-            </div>
-          )}
+          <EpicRepointOverlays successor={successor} failure={failure} />
         </>
       </EpicSessionGate>
     </div>
+  );
+}
+
+function useOpeningLocalHost(
+  sessionReady: boolean,
+  presentation: EpicSessionPresentation | null,
+) {
+  const desktopOwnershipClaimed =
+    presentation?.desktopOwnershipClaimed === true;
+  const targetHostId = presentation?.targetHostId ?? null;
+  const openingHost = useHostDirectoryEntry(
+    !sessionReady && desktopOwnershipClaimed ? targetHostId : null,
+  );
+  return openingHost?.kind === "local" ? targetHostId : null;
+}
+
+function epicShellPresentation(presentation: EpicSessionPresentation | null) {
+  const failed = presentation?.kind === "failed" ? presentation : null;
+  const waitsForSuccessor = failed?.successorPending === true;
+  return {
+    failure: waitsForSuccessor ? null : failed,
+    successor: waitsForSuccessor ? failed : null,
+    readOnly: failed !== null || presentation?.kind === "establishing",
+  };
+}
+
+function EpicRepointOverlays(props: {
+  readonly successor: Extract<
+    EpicSessionPresentation,
+    { kind: "failed" }
+  > | null;
+  readonly failure: Extract<EpicSessionPresentation, { kind: "failed" }> | null;
+}) {
+  const { failure, successor } = props;
+  if (failure !== null) {
+    return (
+      /*
+       * ⚠ `z-50` is a MEASURED floor, not a default. The canvas subtree
+       * carries positioned elements up to `z-40` and `tile-canvas.tsx`
+       * establishes no `isolate` boundary between them and this shell,
+       * so they share a stacking context with this overlay and anything
+       * at or below `z-40` would otherwise paint OVER the failure card.
+       *
+       * No test on this branch can see that: jsdom has no layout or
+       * paint engine, so a card rendered completely behind a tile
+       * satisfies every assertion in the suite below. Recorded here
+       * because the arms are green either way, and raise this if the
+       * canvas ever grows a higher layer.
+       */
+      <div className="absolute inset-0 z-50 flex items-center justify-center bg-background/70 p-6">
+        <EpicRepointFailureCard presentation={failure} />
+      </div>
+    );
+  }
+  return successor === null ? null : (
+    <EpicStillConnecting presentation={successor} />
   );
 }
 
@@ -183,10 +233,6 @@ function EpicShellSessionBody(
   const snapshotFetchError = useEpicSnapshotFetchError();
   useResumedFactoryLanding(props.epicId);
   useCloseRealTabsWhenNotEditable(props.epicId);
-  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
-  const hasActiveHandoff = useInitialChatHandoffStore((state) =>
-    selectHasActiveInitialChatHandoffForEpic(state, props.epicId, userId),
-  );
   const snapshotContextValue = useMemo(
     () => ({ snapshotLoaded, snapshotFetchError }),
     [snapshotLoaded, snapshotFetchError],
@@ -204,13 +250,6 @@ function EpicShellSessionBody(
           monitor is up. */}
       <EpicResourcesFallbackMount epicId={props.epicId} />
       <ChatGreetingWatcher epicId={props.epicId} tabId={props.tabId} />
-      {snapshotFetchError === null && !hasActiveHandoff ? (
-        <ChatStreamPrewarm
-          epicId={props.epicId}
-          tabId={props.tabId}
-          snapshotLoaded={snapshotLoaded}
-        />
-      ) : null}
       <CanvasColumn
         top={<ChatMigrationRow />}
         canvas={
@@ -235,8 +274,47 @@ function EpicShellSessionBody(
   );
 }
 
-function EpicShellLoadingBody() {
-  return <CanvasColumn top={null} canvas={<LoadingTileCanvas />} />;
+function EpicShellFallback(
+  props: Pick<EpicShellProps, "epicId" | "tabId"> & {
+    readonly failure: Extract<
+      EpicSessionPresentation,
+      { kind: "failed" }
+    > | null;
+    readonly successor: Extract<
+      EpicSessionPresentation,
+      { kind: "failed" }
+    > | null;
+  },
+) {
+  const { epicId, tabId, failure, successor } = props;
+  const restored = use(SelectedRestoredChatDraftContext);
+  const retainsGeometry =
+    restored?.tile.epicId === epicId && restored.tile.viewTabId === tabId;
+  if (failure !== null && !retainsGeometry)
+    return <EpicRepointFailure presentation={failure} />;
+  return (
+    <>
+      <CanvasColumn
+        top={null}
+        canvas={
+          <div
+            className="canvas-token-scope relative h-full min-h-0 w-full overflow-hidden bg-canvas text-canvas-foreground"
+            data-testid="tile-canvas-loading"
+          >
+            <RestoredCanvasGeometry epicId={epicId} tabId={tabId} />
+            {failure === null ? null : (
+              <div className="pointer-events-none absolute inset-0 flex">
+                <EpicRepointFailure presentation={failure} />
+              </div>
+            )}
+          </div>
+        }
+      />
+      {successor === null ? null : (
+        <EpicStillConnecting presentation={successor} />
+      )}
+    </>
+  );
 }
 
 /**
@@ -304,7 +382,7 @@ function EpicRepointFailureCard(props: {
   return (
     <div
       data-testid="epic-repoint-failure"
-      className="flex max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
+      className="pointer-events-auto flex max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
     >
       <p className="text-ui-sm font-medium">
         Couldn&apos;t load this task from {hostLabel}.
@@ -395,7 +473,7 @@ function EpicUnservedCard(props: {
   return (
     <div
       data-testid="epic-repoint-failure"
-      className="flex max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
+      className="pointer-events-auto flex max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
     >
       <p className="text-ui-sm font-medium">
         {updatesApp
@@ -429,7 +507,7 @@ function EpicOlderHostCard(props: {
   return (
     <div
       data-testid="epic-repoint-failure"
-      className="flex max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
+      className="pointer-events-auto flex max-w-md flex-col gap-3 rounded-lg border border-border bg-card p-5 text-card-foreground shadow-sm"
     >
       <p className="text-ui-sm font-medium">{HOST_UPDATE_SKEW_COPY.title}</p>
       <div className="flex flex-wrap gap-2">
@@ -448,17 +526,6 @@ function EpicOlderHostCard(props: {
           </Button>
         ) : null}
       </div>
-    </div>
-  );
-}
-
-function LoadingTileCanvas() {
-  return (
-    <div
-      className="canvas-token-scope relative h-full min-h-0 w-full overflow-hidden bg-canvas text-canvas-foreground"
-      data-testid="tile-canvas-loading"
-    >
-      <CanvasSkeleton />
     </div>
   );
 }

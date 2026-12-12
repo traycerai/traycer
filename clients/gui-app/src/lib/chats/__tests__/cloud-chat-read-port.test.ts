@@ -37,7 +37,11 @@ function wireRecorder(): {
 describe("createHostCloudChatReadPort", () => {
   it("forwards both calls while the session holds a cloud verdict", async () => {
     const wire = wireRecorder();
-    const port = createHostCloudChatReadPort(wire.client, () => true);
+    const port = createHostCloudChatReadPort(
+      wire.client,
+      () => true,
+      undefined,
+    );
 
     await expect(port.resolveHead(IDENTITY)).rejects.toThrow(
       "reached the wire",
@@ -59,6 +63,7 @@ describe("createHostCloudChatReadPort", () => {
     const port = createHostCloudChatReadPort(
       wire.client,
       () => verdict.authorized,
+      undefined,
     );
 
     await expect(port.resolveHead(IDENTITY)).rejects.toThrow(
@@ -77,7 +82,11 @@ describe("createHostCloudChatReadPort", () => {
 
   it("refuses the head itself when the session never held a verdict", async () => {
     const wire = wireRecorder();
-    const port = createHostCloudChatReadPort(wire.client, () => false);
+    const port = createHostCloudChatReadPort(
+      wire.client,
+      () => false,
+      undefined,
+    );
 
     await expect(port.resolveHead(IDENTITY)).rejects.toBeInstanceOf(
       HostRpcError,
