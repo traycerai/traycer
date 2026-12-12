@@ -1168,6 +1168,9 @@ describe("a bot's Delete bot", () => {
           ),
         }),
       );
+      act(() => {
+        closeBotSettings();
+      });
       const confirm = await screen.findByRole("dialog", {
         name: 'Delete agent "Notes worker"?',
       });
