@@ -4,6 +4,7 @@ import {
   botDeleteBlock,
   botDeleteBlockReason,
   botDeletePlan,
+  keepsBot,
 } from "@/lib/task-bots/bot-delete-guard";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
@@ -30,6 +31,18 @@ export function useBotRowDeleteReason(
     );
     return block === null ? null : botDeleteBlockReason(block);
   });
+}
+
+/**
+ * Whether the bot is the task's last: no other bot would be left were it
+ * archived or deleted, by the one rule every delete keeps ({@link keepsBot}),
+ * so a bot whose delete is running elsewhere does not count.
+ */
+export function useIsLastBot(taskId: string, botId: string): boolean {
+  const deleting = useBotDeleteStore((state) => state.deleting);
+  return useEpicStore(
+    (state) => !keepsBot(state, [botId], deletingBotIdsOf(deleting, taskId)),
+  );
 }
 
 /** A bot's settings' Delete bot: what it would take, and why it can't now. */

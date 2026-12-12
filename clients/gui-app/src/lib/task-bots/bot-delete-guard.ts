@@ -39,17 +39,35 @@ export function botDeleteBlock(
       return { botId, reason: "nested-bot" };
     }
   }
-  const doomed = new Set(ids);
+  return keepsBot(state, ids, deletingBotIds)
+    ? null
+    : { botId: doomedBots[0], reason: "last" };
+}
+
+/**
+ * Whether the task keeps a bot when `goneIds` go: another bot that is
+ * active and settled, not a stand-in for a record still to come (provisional,
+ * or a creation not landed yet), not among `goneIds` and not being deleted
+ * (`deletingBotIds`). Archive and every delete ask this one question.
+ */
+export function keepsBot(
+  state: OpenEpicState,
+  goneIds: readonly string[],
+  deletingBotIds: ReadonlySet<string>,
+): boolean {
+  const census = taskChatCensus(state);
+  const gone = new Set(goneIds);
+  const pending = new Set(state.recordStandIns.pendingChatIds);
   const records = state.chats.allIds
     .filter((id) => Object.hasOwn(state.chats.byId, id))
     .map((id) => classifiableChat(state.chats.byId[id]));
-  const survives = botsForPane(records, census).some(
+  return botsForPane(records, census).some(
     (bot) =>
-      !doomed.has(bot.id) &&
+      !gone.has(bot.id) &&
       !deletingBotIds.has(bot.id) &&
+      !pending.has(bot.id) &&
       !isProvisionalRecordRow(state, bot.id),
   );
-  return survives ? null : { botId: doomedBots[0], reason: "last" };
 }
 
 /** {@link botDeleteBlock}'s reason, for a surface that shows the one bot. */
@@ -62,10 +80,7 @@ export function describeBotDeleteBlock(
   state: OpenEpicState,
   block: BotDeleteBlock,
 ): string {
-  const title = Object.hasOwn(state.chats.byId, block.botId)
-    ? state.chats.byId[block.botId].title
-    : "";
-  const name = displayTitle(title, "bot");
+  const name = chatName(state, block.botId);
   return block.reason === "last"
     ? `“${name}” is the task's last bot. ${LAST_BOT_REASON}`
     : `“${name}” has another bot under it.`;
@@ -99,11 +114,16 @@ export function botDeletePlan(
     return { ids: [], threads: 0, workers: 0, blocked: "It is still loading." };
   }
   const census = taskChatCensus(state);
+  const pending = new Set(state.recordStandIns.pendingChatIds);
   const ids: string[] = [];
   let threads = 0;
   // Each chat under `id`, its own chats first; the first refusal met, if any.
   const visit = (id: string): string | null => {
     for (const childId of chatChildren(state, id)) {
+      // Its kind is not known until its record lands: it may be a bot.
+      if (pending.has(childId)) {
+        return `“${chatName(state, childId)}” is still being created.`;
+      }
       const kind = Object.hasOwn(state.chats.byId, childId)
         ? chatTitleKind(state.chats.byId[childId], census)
         : "chat";
@@ -137,6 +157,13 @@ export function botDeletePlan(
       refused ??
       (strayThread ? "One of its threads is under another chat." : null),
   };
+}
+
+function chatName(state: OpenEpicState, id: string): string {
+  const title = Object.hasOwn(state.chats.byId, id)
+    ? state.chats.byId[id].title
+    : "";
+  return displayTitle(title, "chat");
 }
 
 function isBotIn(

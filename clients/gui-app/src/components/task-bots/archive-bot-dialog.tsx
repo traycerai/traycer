@@ -2,7 +2,9 @@ import type { ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
-import { LAST_BOT_REASON } from "@/lib/task-bots/bot-delete-guard";
+import { keepsBot, LAST_BOT_REASON } from "@/lib/task-bots/bot-delete-guard";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { deletingBotIds } from "@/stores/task-bots/bot-delete-store";
 import type { BotGroupMember } from "@/components/task-bots/task-panel/task-bots-model";
 import { useActiveBotGroup } from "@/components/task-bots/task-panel/use-task-bots";
 import { useEpicArchiveChats } from "@/hooks/epic/use-epic-chat-mutations";
@@ -75,12 +77,19 @@ export function ArchiveBotDialog(props: {
   const busy = [self, ...threads, ...agents].filter((entry) =>
     working.has(entry.id),
   );
+  const handle = useOpenEpicHandle();
+  // The task keeps another bot, by the rule every delete keeps, asked again
+  // when the archive starts and before the bot itself goes: a bot whose
+  // delete is running is not one the task keeps.
+  const keepsAnotherBot = (): boolean =>
+    keepsBot(handle.store.getState(), [bot.id], deletingBotIds(epicId));
   const recordClient = useEpicRecordMutationClient();
   const archiveChats = useEpicArchiveChats();
   const hostOf = (entry: BotGroupMember): string => entry.hostId ?? hostId;
   const archive = useMutation<ArchiveBotResult>({
     mutationKey: epicMutationKeys.removeBot(),
     mutationFn: async () => {
+      if (!keepsAnotherBot()) return lastBot(botName);
       const stopped = await Promise.allSettled(
         busy.map(async (entry) => {
           const client = recordClient({ hostId: hostOf(entry) });
@@ -142,6 +151,7 @@ export function ArchiveBotDialog(props: {
             botName,
           );
         }
+        if (!keepsAnotherBot()) return lastBot(botName);
         if ((await archiveStep([self])) > 0) {
           return failed(`Couldn't archive ${botName}.`, botName);
         }
@@ -271,6 +281,10 @@ function groupSentence(
 
 function countOf(n: number, noun: string): string {
   return `${String(n)} ${noun}${n === 1 ? "" : "s"}`;
+}
+
+function lastBot(botName: string): ArchiveBotResult {
+  return { kind: "failed", reason: `${LAST_BOT_REASON} ${botName} stays.` };
 }
 
 function failed(what: string, botName: string): ArchiveBotResult {

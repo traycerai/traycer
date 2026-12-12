@@ -29,7 +29,10 @@ import { SET_CHAT_ARCHIVED_METHOD } from "@/hooks/epic/use-chat-archive-support"
 import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appearance-mutation";
-import { useBotDeleteOffer } from "@/hooks/epic/use-bot-delete-refusal";
+import {
+  useBotDeleteOffer,
+  useIsLastBot,
+} from "@/hooks/epic/use-bot-delete-refusal";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -199,7 +202,7 @@ function BotSettingsForm(props: {
   const saving = saveFields.isPending;
   const ownLocked = !canWriteOwn || saving;
   const unsaved = saveFields.data ?? [];
-  const last = useTaskBots().length < 2;
+  const last = useIsLastBot(epicId, chat.id);
   const deleteOffer = useBotDeleteOffer(epicId, chat);
   const footerNoteId = useId();
   // Why Archive or Delete is off, in the form rather than on hover, so a

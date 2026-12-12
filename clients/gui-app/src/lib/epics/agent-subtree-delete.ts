@@ -71,10 +71,8 @@ export function agentSubtreeDeleteBlockedReason(
       awareness.get(target.id) ??
       false;
     if (running !== false) return `“${target.name}” is working. Stop it first.`;
-    if (isProvisionalRecordRow(state, target.id))
-      return `“${target.name}” is still loading.`;
-    if (isChatPendingMove(state.chats, target.id))
-      return `“${target.name}” is still moving.`;
+    const notReady = notReadyReason(state, target);
+    if (notReady !== null) return notReady;
     const route = readChatWriteRoute({
       chatsById: state.chats.byId,
       isChatRow: true,
@@ -103,5 +101,19 @@ export function agentSubtreeDeleteBlockedReason(
       return `“${target.name}” is on an offline host. Delete it separately or wait for its host to reconnect.`;
     }
   }
+  return null;
+}
+
+/** Why the chat is not a record a delete can name yet, or `null`. */
+function notReadyReason(
+  state: OpenEpicState,
+  target: AgentDeleteTarget,
+): string | null {
+  if (isProvisionalRecordRow(state, target.id))
+    return `“${target.name}” is still loading.`;
+  if (state.recordStandIns.pendingChatIds.includes(target.id))
+    return `“${target.name}” is still being created.`;
+  if (isChatPendingMove(state.chats, target.id))
+    return `“${target.name}” is still moving.`;
   return null;
 }
