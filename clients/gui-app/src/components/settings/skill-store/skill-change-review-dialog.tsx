@@ -57,9 +57,7 @@ export function SkillChangeReviewDialog(props: {
     props.skill.shared,
     props.change.version,
   );
-  // Readiness belongs to the two versions on screen: when the shared version
-  // moves on under the same request, the new comparison is drawn before
-  // either choice can be made.
+  // Readiness belongs to the shared and proposed versions that were drawn.
   const pair = `${props.skill.shared ?? ""}:${props.change.version}`;
   const [drawnPair, setDrawnPair] = useState<string | null>(null);
   const failedRead = compared.kind === "failed";
@@ -126,7 +124,6 @@ export function SkillChangeReviewDialog(props: {
           ) : null}
         </div>
         <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
-          {/* A new pair is a new comparison, and only this pane starts over. */}
           <SkillVersionComparison
             key={pair}
             environmentId={props.environmentId}
