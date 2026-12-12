@@ -100,6 +100,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
   const watch = (doc) => {
     if (watched.has(doc)) return;
     watched.add(doc);
+    doc.addEventListener("focusout", (event) => { if (!running && event.composedPath()[0] === target) { target = null; targetToken = null; composingStart = composingEnd = null; } }, true);
     doc.addEventListener("compositionstart", () => { if (!running) { composingStart = composingEnd = null; return; } const sample = read(); composingStart = sample.selectionStart; composingEnd = sample.selectionEnd; }, true);
     doc.addEventListener("compositionupdate", (event) => { if (!running) { composingStart = composingEnd = null; return; } if (composingStart !== null) composingEnd = composingStart + event.data.length; }, true);
     doc.addEventListener("compositionend", () => { composingStart = composingEnd = null; }, true);
@@ -185,6 +186,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
     if (sample.documentToken !== input.documentToken || sample.targetToken !== input.targetToken || sample.mode !== "mirrored" || !target) return false;
     return select(target, input.selectionStart, input.selectionEnd);
   };
+  const matches = (identity) => documentToken === identity.documentToken && targetToken === identity.targetToken && target !== null && active().element === target && mode === "mirrored";
   const prepareEdit = (edit) => {
     const sample = read();
     if (sample.documentToken !== edit.documentToken || sample.targetToken !== edit.targetToken || sample.mode !== "mirrored" || !target) return null;
@@ -198,7 +200,7 @@ export const BROWSER_FIELD_READER_SOURCE = `(() => {
   };
   watch(document);
   globalThis.traycerFieldReader = {
-    read, prepareEdit, setSelection,
+    read, prepareEdit, setSelection, matches,
     start() { if (!running) { running = true; previous = ""; tick(); } },
     stop() { running = false; cancelAnimationFrame(animation); previous = ""; },
   };

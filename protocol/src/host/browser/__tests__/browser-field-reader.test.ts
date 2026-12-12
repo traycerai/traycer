@@ -1,0 +1,579 @@
+import { JSDOM } from "jsdom";
+import { describe, expect, it } from "vitest";
+import {
+  BROWSER_FIELD_READER_BINDING,
+  BROWSER_FIELD_READER_SOURCE,
+  browserFieldReaderSampleSchema,
+  type BrowserFieldReaderSample,
+} from "../field-reader";
+
+type PageWindow = JSDOM["window"];
+type FieldReader = {
+  readonly read: () => BrowserFieldReaderSample;
+  readonly start: () => void;
+  readonly stop: () => void;
+  readonly prepareEdit: (edit: {
+    readonly documentToken: string;
+    readonly targetToken: string;
+    readonly deleteBefore: number;
+    readonly deleteAfter: number;
+    readonly replaceComposing: boolean;
+  }) => { readonly deleteSelection: boolean } | null;
+  readonly setSelection: (input: {
+    readonly documentToken: string;
+    readonly targetToken: string;
+    readonly selectionStart: number;
+    readonly selectionEnd: number;
+  }) => boolean;
+  readonly matches: (identity: {
+    readonly documentToken: string;
+    readonly targetToken: string;
+  }) => boolean;
+};
+
+function isFieldReader(value: unknown): value is FieldReader {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "read" in value &&
+    typeof value.read === "function" &&
+    "start" in value &&
+    typeof value.start === "function" &&
+    "stop" in value &&
+    typeof value.stop === "function" &&
+    "prepareEdit" in value &&
+    typeof value.prepareEdit === "function" &&
+    "setSelection" in value &&
+    typeof value.setSelection === "function" &&
+    "matches" in value &&
+    typeof value.matches === "function"
+  );
+}
+
+function fieldReader(window: PageWindow): FieldReader {
+  const candidate: unknown = Object.getOwnPropertyDescriptor(
+    window,
+    "traycerFieldReader",
+  )?.value;
+  if (!isFieldReader(candidate))
+    throw new Error("field reader was not installed");
+  return candidate;
+}
+
+function useBrowserTextSecurityDefault(
+  window: Pick<PageWindow, "document" | "getComputedStyle">,
+): void {
+  const htmlElementPrototype = Object.getPrototypeOf(
+    Object.getPrototypeOf(window.document.createElement("div")),
+  );
+  Object.defineProperty(htmlElementPrototype, "isContentEditable", {
+    configurable: true,
+    get(this: HTMLElement) {
+      const editable = this.closest("[contenteditable]");
+      return (
+        editable !== null &&
+        editable.getAttribute("contenteditable") !== "false"
+      );
+    },
+  });
+  const getComputedStyle = window.getComputedStyle.bind(window);
+  Object.defineProperty(window, "getComputedStyle", {
+    configurable: true,
+    value: (element: Element) => {
+      const style = getComputedStyle(element);
+      const inlineTextSecurity =
+        /(?:^|;)\s*-webkit-text-security\s*:\s*([^;]+)/i
+          .exec(element.getAttribute("style") ?? "")?.[1]
+          ?.trim() ?? "";
+      const textSecurity =
+        style.getPropertyValue("-webkit-text-security") ||
+        inlineTextSecurity ||
+        "none";
+      if (textSecurity !== "none") {
+        Object.defineProperty(style, "webkitTextSecurity", {
+          value: textSecurity,
+        });
+      } else if (style.getPropertyValue("-webkit-text-security") === "") {
+        Object.defineProperty(style, "webkitTextSecurity", { value: "none" });
+      }
+      return style;
+    },
+  });
+}
+
+function installReader(window: PageWindow): {
+  readonly frame: () => void;
+  readonly reports: BrowserFieldReaderSample[];
+} {
+  const reports: BrowserFieldReaderSample[] = [];
+  let nextFrame = 1;
+  let callbacks = new Map<number, FrameRequestCallback>();
+  Object.defineProperty(window, "requestAnimationFrame", {
+    configurable: true,
+    value: (callback: FrameRequestCallback) => {
+      const id = nextFrame;
+      nextFrame += 1;
+      callbacks.set(id, callback);
+      return id;
+    },
+  });
+  Object.defineProperty(window, "cancelAnimationFrame", {
+    configurable: true,
+    value: (id: number) => callbacks.delete(id),
+  });
+  useBrowserTextSecurityDefault(window);
+  for (const frame of window.document.querySelectorAll("iframe")) {
+    const frameWindow = frame.contentWindow;
+    if (frameWindow !== null) useBrowserTextSecurityDefault(frameWindow);
+  }
+  Object.defineProperty(window, BROWSER_FIELD_READER_BINDING, {
+    value: (payload: string) => {
+      reports.push(browserFieldReaderSampleSchema.parse(JSON.parse(payload)));
+    },
+  });
+  window.eval(BROWSER_FIELD_READER_SOURCE);
+  return {
+    frame: () => {
+      const scheduled = callbacks;
+      callbacks = new Map<number, FrameRequestCallback>();
+      for (const callback of scheduled.values()) callback(0);
+    },
+    reports,
+  };
+}
+
+function page(markup: string): PageWindow {
+  return new JSDOM(`<!doctype html><body>${markup}</body>`, {
+    runScripts: "outside-only",
+  }).window;
+}
+
+function read(window: PageWindow): BrowserFieldReaderSample {
+  return fieldReader(window).read();
+}
+
+describe("injected browser field reader", () => {
+  it("mirrors field metadata and a bounded UTF-16 window, including script value changes", () => {
+    const window = page(
+      '<input id="entry" type="text" inputmode="search" enterkeyhint="go" autocapitalize="sentences" autocorrect="off" spellcheck="true">',
+    );
+    const { frame, reports } = installReader(window);
+    const field = window.document.querySelector<HTMLInputElement>("#entry");
+    if (field === null) throw new Error("missing field");
+    field.value = `a${"😀".repeat(1200)}z`;
+    field.setSelectionRange(2100, 2102);
+    field.focus();
+
+    const initial = read(window);
+    expect(initial).toMatchObject({
+      mode: "mirrored",
+      inputType: "text",
+      inputMode: "search",
+      enterKeyHint: "go",
+      autocapitalize: "sentences",
+      autocorrect: false,
+      spellcheck: true,
+      multiline: false,
+      selectionStart: 2100,
+      selectionEnd: 2102,
+    });
+    expect(initial.text).toHaveLength(2000);
+    expect(initial.windowStart).toBe(402);
+    expect(initial.text).toBe(field.value.slice(402, 2402));
+
+    fieldReader(window).start();
+    field.value = "updated by page script";
+    field.setSelectionRange(7, 7);
+    frame();
+    expect(reports.at(-1)).toMatchObject({
+      targetToken: initial.targetToken,
+      text: "updated by page script",
+      selectionStart: 7,
+      selectionEnd: 7,
+    });
+    fieldReader(window).stop();
+    window.close();
+  });
+
+  it.each([
+    {
+      name: "password input",
+      markup: '<input type="password" value="secret">',
+    },
+    {
+      name: "email input",
+      markup: '<input type="email" value="person@example.com">',
+    },
+    {
+      name: "payment card autocomplete",
+      markup:
+        '<input type="text" autocomplete="cc-number" value="4111111111111111">',
+    },
+    {
+      name: "one-time code autocomplete",
+      markup: '<input type="text" autocomplete="one-time-code" value="123456">',
+    },
+    {
+      name: "single-character code field",
+      markup: '<input type="text" maxlength="1" value="7">',
+    },
+  ])("never exposes text from a $name", ({ markup }) => {
+    const window = page(markup);
+    installReader(window);
+    const field = window.document.querySelector<HTMLInputElement>("input");
+    if (field === null) throw new Error("missing field");
+    field.focus();
+
+    expect(read(window)).toMatchObject({ mode: "keys", text: "" });
+    window.close();
+  });
+
+  it("changes target tokens on focus changes and reads focus through open shadow roots and same-origin frames", () => {
+    const window = page(
+      '<input id="first"><div id="host"></div><iframe></iframe>',
+    );
+    installReader(window);
+    const first = window.document.querySelector<HTMLInputElement>("#first");
+    const host = window.document.querySelector<HTMLElement>("#host");
+    const frame = window.document.querySelector<HTMLIFrameElement>("iframe");
+    if (
+      first === null ||
+      host === null ||
+      frame === null ||
+      frame.contentDocument === null
+    ) {
+      throw new Error("missing field fixture");
+    }
+    const shadow = host.attachShadow({ mode: "open" });
+    const shadowField = shadow.appendChild(
+      window.document.createElement("input"),
+    );
+    const framedField = frame.contentDocument.body.appendChild(
+      frame.contentDocument.createElement("textarea"),
+    );
+
+    first.focus();
+    const firstTarget = read(window).targetToken;
+    shadowField.focus();
+    const shadowSample = read(window);
+    expect(shadowSample.inputType).toBe("text");
+    expect(shadowSample.targetToken).not.toBe(firstTarget);
+
+    framedField.focus();
+    const frameSample = read(window);
+    expect(frameSample.mode).toBe("mirrored");
+    expect(frameSample.inputType).toBe("textarea");
+    expect(frameSample.targetToken).not.toBe(shadowSample.targetToken);
+
+    framedField.blur();
+    window.document.body.focus();
+    expect(read(window).targetToken).toBeNull();
+    window.close();
+  });
+
+  it("rejects stale edit targets and prepares deletion around the current selection end", () => {
+    const window = page('<input id="entry" value="abcdef">');
+    installReader(window);
+    const field = window.document.querySelector<HTMLInputElement>("#entry");
+    if (field === null) throw new Error("missing field");
+    field.focus();
+    const sample = read(window);
+    if (sample.targetToken === null)
+      throw new Error("reader did not identify the focused field");
+    const edit = {
+      documentToken: sample.documentToken,
+      targetToken: sample.targetToken,
+      deleteBefore: 2,
+      deleteAfter: 1,
+      replaceComposing: false,
+    };
+
+    expect(
+      fieldReader(window).prepareEdit({
+        ...edit,
+        targetToken: "stale-target",
+      }),
+    ).toBeNull();
+
+    field.setSelectionRange(2, 4);
+    expect(fieldReader(window).prepareEdit(edit)).toEqual({
+      deleteSelection: true,
+    });
+    const selectionStart = field.selectionStart;
+    const selectionEnd = field.selectionEnd;
+    if (selectionStart === null || selectionEnd === null) {
+      throw new Error("input selection was unavailable");
+    }
+    expect(selectionStart).toBe(2);
+    expect(selectionEnd).toBe(5);
+    field.setRangeText("", selectionStart, selectionEnd, "start");
+    expect(field.value).toBe("abf");
+    window.close();
+  });
+
+  it("reads contenteditable text and absolute selection across its text nodes", () => {
+    const window = page(
+      '<div id="editor" contenteditable="true" tabindex="0">alpha<strong>beta</strong>gamma</div>',
+    );
+    installReader(window);
+    const editor = window.document.querySelector<HTMLElement>("#editor");
+    const strong = editor?.querySelector("strong");
+    const startNode = editor?.firstChild;
+    const endNode = strong?.firstChild;
+    if (
+      editor === null ||
+      strong === null ||
+      startNode?.nodeType !== window.Node.TEXT_NODE ||
+      endNode?.nodeType !== window.Node.TEXT_NODE
+    ) {
+      throw new Error("missing editable text nodes");
+    }
+    editor.focus();
+    read(window);
+    const selection = window.document.getSelection();
+    if (selection === null) throw new Error("document has no selection");
+    const range = window.document.createRange();
+    range.setStart(startNode, 2);
+    range.setEnd(endNode, 2);
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    expect(read(window)).toMatchObject({
+      mode: "mirrored",
+      inputType: "contenteditable",
+      multiline: true,
+      text: "alphabetagamma",
+      selectionStart: 2,
+      selectionEnd: 7,
+    });
+    window.close();
+  });
+
+  it("tracks composition bounds in UTF-16 units for the focused contenteditable", () => {
+    const window = page(
+      '<div id="editor" contenteditable="true" tabindex="0">notes</div>',
+    );
+    installReader(window);
+    const editor = window.document.querySelector<HTMLElement>("#editor");
+    const text = editor?.firstChild;
+    if (editor === null || text?.nodeType !== window.Node.TEXT_NODE) {
+      throw new Error("missing editable text node");
+    }
+    editor.focus();
+    read(window);
+    const selection = window.document.getSelection();
+    if (selection === null) throw new Error("document has no selection");
+    const range = window.document.createRange();
+    range.setStart(text, 3);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const reader = fieldReader(window);
+    reader.start();
+
+    editor.dispatchEvent(
+      new window.CompositionEvent("compositionstart", {
+        bubbles: true,
+        data: "",
+      }),
+    );
+    expect(read(window)).toMatchObject({ composingStart: 3, composingEnd: 3 });
+    editor.dispatchEvent(
+      new window.CompositionEvent("compositionupdate", {
+        bubbles: true,
+        data: "😀",
+      }),
+    );
+    expect(read(window)).toMatchObject({ composingStart: 3, composingEnd: 5 });
+    editor.dispatchEvent(
+      new window.CompositionEvent("compositionend", {
+        bubbles: true,
+        data: "😀",
+      }),
+    );
+    expect(read(window)).toMatchObject({
+      composingStart: null,
+      composingEnd: null,
+    });
+    reader.stop();
+    window.close();
+  });
+
+  it("does not read a focused field for composition events while observation is stopped", () => {
+    const window = page('<input id="entry" value="draft">');
+    installReader(window);
+    const field = window.document.querySelector<HTMLInputElement>("#entry");
+    if (field === null) throw new Error("missing field");
+    field.focus();
+    fieldReader(window).read();
+
+    const reader = fieldReader(window);
+    const valueDescriptor = Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(field),
+      "value",
+    );
+    if (
+      valueDescriptor?.get === undefined ||
+      valueDescriptor.set === undefined
+    ) {
+      throw new Error("input value accessors were unavailable");
+    }
+    const nativeValueGetter = valueDescriptor.get;
+    const nativeValueSetter = valueDescriptor.set;
+    let valueReads = 0;
+    Object.defineProperty(field, "value", {
+      configurable: true,
+      get: () => {
+        valueReads += 1;
+        const value: unknown = nativeValueGetter.call(field);
+        if (typeof value !== "string")
+          throw new Error("input value was not text");
+        return value;
+      },
+      set: (value: string) => nativeValueSetter.call(field, value),
+    });
+    valueReads = 0;
+    reader.stop();
+    field.dispatchEvent(
+      new window.CompositionEvent("compositionstart", {
+        bubbles: true,
+        data: "",
+      }),
+    );
+    field.dispatchEvent(
+      new window.CompositionEvent("compositionupdate", {
+        bubbles: true,
+        data: "x",
+      }),
+    );
+
+    expect(valueReads).toBe(0);
+    window.close();
+  });
+
+  it("matches the stopped target by identity without reading its value, then fails after focus moves", () => {
+    const window = page(
+      '<input id="entry" value="draft"><input id="next" value="other">',
+    );
+    installReader(window);
+    const field = window.document.querySelector<HTMLInputElement>("#entry");
+    const next = window.document.querySelector<HTMLInputElement>("#next");
+    if (field === null || next === null) throw new Error("missing fields");
+    field.focus();
+    const reader = fieldReader(window);
+    const sample = reader.read();
+    if (sample.targetToken === null)
+      throw new Error("reader did not identify the focused field");
+
+    const valueDescriptor = Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(field),
+      "value",
+    );
+    if (
+      valueDescriptor?.get === undefined ||
+      valueDescriptor.set === undefined
+    ) {
+      throw new Error("input value accessors were unavailable");
+    }
+    const nativeValueGetter = valueDescriptor.get;
+    const nativeValueSetter = valueDescriptor.set;
+    let valueReads = 0;
+    Object.defineProperty(field, "value", {
+      configurable: true,
+      get: () => {
+        valueReads += 1;
+        const value: unknown = nativeValueGetter.call(field);
+        if (typeof value !== "string")
+          throw new Error("input value was not text");
+        return value;
+      },
+      set: (value: string) => nativeValueSetter.call(field, value),
+    });
+    const identity = {
+      documentToken: sample.documentToken,
+      targetToken: sample.targetToken,
+    };
+
+    reader.stop();
+    valueReads = 0;
+    expect(reader.matches(identity)).toBe(true);
+    expect(valueReads).toBe(0);
+
+    next.focus();
+    valueReads = 0;
+    expect(reader.matches(identity)).toBe(false);
+    expect(valueReads).toBe(0);
+    window.close();
+  });
+
+  it("retains an active composition mark across stop and restart", () => {
+    const window = page('<input id="entry" value="draft">');
+    const { reports } = installReader(window);
+    const field = window.document.querySelector<HTMLInputElement>("#entry");
+    if (field === null) throw new Error("missing field");
+    field.setSelectionRange(2, 2);
+    field.focus();
+    const reader = fieldReader(window);
+    reader.read();
+    reader.start();
+    field.dispatchEvent(
+      new window.CompositionEvent("compositionstart", {
+        bubbles: true,
+        data: "",
+      }),
+    );
+    field.dispatchEvent(
+      new window.CompositionEvent("compositionupdate", {
+        bubbles: true,
+        data: "ab",
+      }),
+    );
+    expect(reader.read()).toMatchObject({ composingStart: 2, composingEnd: 4 });
+
+    reader.stop();
+    reader.start();
+    expect(reader.read()).toMatchObject({ composingStart: 2, composingEnd: 4 });
+    expect(reports.at(-1)).toMatchObject({
+      composingStart: 2,
+      composingEnd: 4,
+    });
+    reader.stop();
+    window.close();
+  });
+
+  it("sets an absolute clamped selection and rejects a stale target", () => {
+    const window = page('<input id="entry" value="abcdef">');
+    installReader(window);
+    const field = window.document.querySelector<HTMLInputElement>("#entry");
+    if (field === null) throw new Error("missing field");
+    field.focus();
+    const sample = read(window);
+    if (sample.targetToken === null)
+      throw new Error("reader did not identify the focused field");
+
+    expect(
+      fieldReader(window).setSelection({
+        documentToken: sample.documentToken,
+        targetToken: "stale-target",
+        selectionStart: 2,
+        selectionEnd: 4,
+      }),
+    ).toBe(false);
+    expect(
+      fieldReader(window).setSelection({
+        documentToken: sample.documentToken,
+        targetToken: sample.targetToken,
+        selectionStart: 3,
+        selectionEnd: 99,
+      }),
+    ).toBe(true);
+    const selectionStart = field.selectionStart;
+    const selectionEnd = field.selectionEnd;
+    if (selectionStart === null || selectionEnd === null) {
+      throw new Error("input selection was unavailable");
+    }
+    expect(selectionStart).toBe(3);
+    expect(selectionEnd).toBe(6);
+    window.close();
+  });
+});
