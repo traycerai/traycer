@@ -256,9 +256,10 @@ async function expectRowsTight(
 }
 
 /**
- * Every control's hit area is 36×28 (scaled), inside its own row's height, and
- * a press 1px inside its top and bottom edges reaches it. The row's two
- * controls touch without overlapping, and no hit area meets another row's.
+ * Every control's hit area is 36 wide (scaled) and a pixel short of its row's
+ * height at each end, and a press 1px inside its top and bottom edges reaches
+ * it. The row's two controls touch without overlapping, and no hit area meets
+ * another row's.
  */
 async function expectControlsFillTheRow(
   page: Page,
@@ -279,13 +280,13 @@ async function expectControlsFillTheRow(
         hit: control.hit,
       });
       expect(Math.abs(control.hit.width - 36 * scale)).toBeLessThanOrEqual(0.5);
-      expect(Math.abs(control.hit.height - 28 * scale)).toBeLessThanOrEqual(
-        0.5,
-      );
-      expect(control.hit.y).toBeGreaterThanOrEqual(measured.box.y - 0.5);
-      expect(control.hit.y + control.hit.height).toBeLessThanOrEqual(
-        measured.box.y + measured.box.height + 0.5,
-      );
+      // The row's height less a pixel of margin above and below.
+      expect(
+        Math.abs(control.hit.height - (measured.box.height - 2)),
+      ).toBeLessThanOrEqual(0.5);
+      expect(
+        Math.abs(control.hit.y - (measured.box.y + 1)),
+      ).toBeLessThanOrEqual(0.5);
       expect(control.missed).toEqual([]);
       own.push(control.hit);
     }
@@ -537,7 +538,7 @@ for (const width of [360, 390] as const) {
           await expectRowsTight(page, AGENT_ROWS, [0, 2, 0, 0], scale);
         });
 
-        test("an artifact row's controls are 36×28 and reach only their own row, touching without overlapping", async ({
+        test("an artifact row's controls are 36 wide and a pixel short of their row's height, reach only their own row, and touch without overlapping", async ({
           page,
         }) => {
           await openTree(page, "artifacts", true, font);
@@ -545,7 +546,7 @@ for (const width of [360, 390] as const) {
           await expectControlsFillTheRow(page, ARTIFACT_ROWS, scale);
         });
 
-        test("an agent row's controls are 36×28 and reach only their own row, touching without overlapping", async ({
+        test("an agent row's controls are 36 wide and a pixel short of their row's height, reach only their own row, and touch without overlapping", async ({
           page,
         }) => {
           await openTree(page, "agents", true, font);
@@ -553,7 +554,7 @@ for (const width of [360, 390] as const) {
           await expectControlsFillTheRow(page, AGENT_ROWS, scale);
         });
 
-        test("the chevron's hit area is 26×28 and stops short of the row's icon", async ({
+        test("the chevron's hit area is 26 wide and a pixel short of the row's height at each end, and stops short of the row's icon", async ({
           page,
         }) => {
           await openTree(page, "artifacts", true, font);
@@ -561,7 +562,9 @@ for (const width of [360, 390] as const) {
           const hit = await hitAreaOf(chevronOf(page, PLAN));
           note("chevron", hit);
           expect(Math.abs(hit.width - 26 * scale)).toBeLessThanOrEqual(1);
-          expect(Math.abs(hit.height - 28 * scale)).toBeLessThanOrEqual(1);
+          expect(Math.abs(hit.height - (28 * scale - 2))).toBeLessThanOrEqual(
+            0.5,
+          );
           await expectChevronLeavesTheIcon(page, PLAN);
         });
       });
@@ -592,21 +595,21 @@ for (const width of [360, 390] as const) {
       ).toHaveAttribute("aria-expanded", "true");
     });
 
-    test("a press at the corner of the archive button's hit area, outside its drawn box, reaches it", async ({
+    test("one touch press at the corner of the archive button's hit area, outside its drawn box, archives", async ({
       page,
     }) => {
       await openTree(page, "agents", true, 16);
       const archive = page.getByTestId(`epic-sidebar-archive-${WORKER}`);
-      // Recorded on the document: the press may replace the button itself.
+      // Recorded on the document: archiving may replace the button itself.
       await page.evaluate((testId) => {
         document.addEventListener(
-          "pointerup",
+          "click",
           (event) => {
             if (
               event.target instanceof Element &&
               event.target.closest(`[data-testid="${testId}"]`) !== null
             ) {
-              document.documentElement.dataset.archiveReached = "true";
+              document.documentElement.dataset.archiveClicks = "1";
             }
           },
           true,
@@ -616,8 +619,8 @@ for (const width of [360, 390] as const) {
       await tapCorner(page, archive);
 
       await expect(page.locator("html")).toHaveAttribute(
-        "data-archive-reached",
-        "true",
+        "data-archive-clicks",
+        "1",
       );
       expect(await closeCount(page)).toBe(0);
     });

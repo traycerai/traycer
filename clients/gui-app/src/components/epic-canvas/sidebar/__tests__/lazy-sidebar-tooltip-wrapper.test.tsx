@@ -38,6 +38,41 @@ describe("LazySidebarTooltipWrapper", () => {
   });
 });
 
+describe("LazySidebarTooltipWrapper under a finger's tap", () => {
+  it("keeps the button its tap's click lands on, though the tap leaves before it focuses", () => {
+    const onClick = vi.fn();
+    render(
+      <TooltipProvider>
+        <LazySidebarTooltipWrapper
+          label="x"
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <button type="button" data-testid="leaf" onClick={onClick}>
+            leaf
+          </button>
+        </LazySidebarTooltipWrapper>
+      </TooltipProvider>,
+    );
+    const button = screen.getByTestId("leaf");
+
+    // The order a touch tap gives a button: down, up, leave, then the compat
+    // focus and the click.
+    fireEvent.pointerDown(button, { pointerType: "touch" });
+    fireEvent.pointerUp(button, { pointerType: "touch" });
+    fireEvent.pointerLeave(button, { pointerType: "touch" });
+    act(() => {
+      button.focus();
+    });
+    fireEvent.click(screen.getByTestId("leaf"));
+
+    expect(screen.getByTestId("leaf")).toBe(button);
+    expect(button.isConnected).toBe(true);
+    expect(onClick).toHaveBeenCalledOnce();
+  });
+});
+
 interface TooltipLeafProps {
   readonly label: string;
   readonly side: "top";
