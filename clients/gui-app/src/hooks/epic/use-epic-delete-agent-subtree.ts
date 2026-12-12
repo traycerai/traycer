@@ -105,12 +105,13 @@ export function useEpicDeleteAgentSubtree() {
           remaining,
           sessionHostId,
         ) ??
+        (recheck === null ? null : recheck(now, remaining)) ??
         // A chat moved under it while an earlier delete waited stays: its
-        // parent is not deleted from under it.
+        // parent is not deleted from under it. Last, so a caller's own
+        // reason for the same change is the one said.
         (hasChatThatStaysUnder(now, target.id, deletedIds)
           ? `“${target.name}” has a chat under it that isn't being deleted.`
-          : null) ??
-        (recheck === null ? null : recheck(now, remaining));
+          : null);
       if (reason !== null) {
         failDeletion(
           write,
