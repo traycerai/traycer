@@ -446,6 +446,26 @@ function inlineEditSendOutstanding(
 }
 
 /**
+ * The assistant message a fork from `message` starts at, or null. A completed
+ * assistant message exposes the plain footer fork. A stable message with a
+ * resolved interview also exposes its Q&A fork icons while the rest of that
+ * assistant turn may still be running.
+ */
+function assistantForkMessageId(message: ChatMessageModel): string | null {
+  const plainForkMessageId = forkableAssistantMessageId(message);
+  if (plainForkMessageId !== null) return plainForkMessageId;
+  const hasTerminalInterview = message.segments.some(
+    (segment) =>
+      segment.kind === "interview" &&
+      segment.status !== "streaming" &&
+      !segment.forkedWithoutAnswer,
+  );
+  return hasTerminalInterview
+    ? forkableInterviewAssistantMessageId(message)
+    : null;
+}
+
+/**
  * Encapsulates the inline-edit lifecycle (begin, update, submit, delete) and the
  * `messageActionsFor` factory that wires them into the per-message action surface.
  *
@@ -1173,20 +1193,7 @@ export function useChatMessageActions(
               },
             }
           : null;
-      // A completed assistant message exposes the plain footer fork. A stable
-      // message with a resolved interview also exposes its Q&A fork icons while
-      // the rest of that assistant turn may still be running.
-      const plainForkMessageId = forkableAssistantMessageId(message);
-      const hasTerminalInterview = message.segments.some(
-        (segment) =>
-          segment.kind === "interview" &&
-          segment.status !== "streaming" &&
-          !segment.forkedWithoutAnswer,
-      );
-      const interviewForkMessageId = hasTerminalInterview
-        ? forkableInterviewAssistantMessageId(message)
-        : null;
-      const assistantMessageId = plainForkMessageId ?? interviewForkMessageId;
+      const assistantMessageId = assistantForkMessageId(message);
       if (assistantMessageId !== null) {
         if (!canAct) return null;
         return {

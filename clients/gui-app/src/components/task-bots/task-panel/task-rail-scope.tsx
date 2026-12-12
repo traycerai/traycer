@@ -10,7 +10,7 @@ import {
   useTaskPanelStore,
 } from "@/stores/task-bots/task-panel-store";
 import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
-import { useAddFolderAction } from "./task-panel-sections";
+import { useAddFolderAction } from "./use-add-folder-action";
 import {
   TaskBotsSearchingContext,
   TaskRailBotsContext,

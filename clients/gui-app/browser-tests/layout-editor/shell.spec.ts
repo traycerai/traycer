@@ -19,6 +19,7 @@ import {
   viewportOf,
   violationLog,
   type Box,
+  type ViolationLog,
 } from "../support/layout-editor/dom.ts";
 import {
   moveInSteps,
@@ -2110,6 +2111,44 @@ const SIDEBAR_PANELS =
   '[data-layout-inspector] [role="group"][aria-label="Sidebar panels"]';
 
 /**
+ * The rail group that holds Artifacts paints its two members' count inside its
+ * own icon box.
+ */
+function checkArtifactsGroupCount(
+  violations: ViolationLog,
+  rail: RailGroupRead | null,
+): void {
+  const group =
+    rail?.groups.find(
+      (entry) => entry.id?.includes("railArtifacts") === true,
+    ) ?? null;
+  if (rail === null || group === null) {
+    violations.add(
+      `no group on the rail holds Artifacts (groups: ${rail === null ? "no rail" : rail.groups.map((entry) => entry.id ?? "?").join(", ")})`,
+    );
+    return;
+  }
+  // The count is the pair's two members, painted on the icon's own box.
+  if (group.count === null || group.count.text !== "2") {
+    violations.add(
+      `the group's count is ${group.count === null ? "missing" : `"${String(group.count.text)}"`}, expected "2"`,
+    );
+    return;
+  }
+  if (group.button === null) return;
+  const c = group.count.rect;
+  const b = group.button;
+  violations.check(
+    c.width > 0 &&
+      c.x >= b.x - 0.5 &&
+      c.x + c.width <= b.x + b.width + 0.5 &&
+      c.y >= b.y - 0.5 &&
+      c.y + c.height <= b.y + b.height + 0.5,
+    `the count ${boxText(c)} is not on its icon ${boxText(b)}`,
+  );
+}
+
+/**
  * While the editor customizes the rail the stacked pair's icon paints its
  * member count inside its own box; a click on the bottom member's row (it has
  * no icon of its own once stacked, so the row is its click target) rings the
@@ -2137,33 +2176,7 @@ async function assertGroupIconAndKeys(page: Page): Promise<void> {
   // The shipped rail stacks Bots with Artifacts, and Terminals with Browsers
   // (and Simulators where a task has one): the case is about the group that
   // holds Artifacts, whichever others the rail draws.
-  const group =
-    rail?.groups.find(
-      (entry) => entry.id?.includes("railArtifacts") === true,
-    ) ?? null;
-  if (rail === null || group === null) {
-    violations.add(
-      `no group on the rail holds Artifacts (groups: ${rail === null ? "no rail" : rail.groups.map((entry) => entry.id ?? "?").join(", ")})`,
-    );
-  } else {
-    // The count is the pair's two members, painted on the icon's own box.
-    if (group.count === null || group.count.text !== "2") {
-      violations.add(
-        `the group's count is ${group.count === null ? "missing" : `"${String(group.count.text)}"`}, expected "2"`,
-      );
-    } else if (group.button !== null) {
-      const c = group.count.rect;
-      const b = group.button;
-      violations.check(
-        c.width > 0 &&
-          c.x >= b.x - 0.5 &&
-          c.x + c.width <= b.x + b.width + 0.5 &&
-          c.y >= b.y - 0.5 &&
-          c.y + c.height <= b.y + b.height + 0.5,
-        `the count ${boxText(c)} is not on its icon ${boxText(b)}`,
-      );
-    }
-  }
+  checkArtifactsGroupCount(violations, rail);
 
   // Opening a row's disclosure selects its region (`toggleRow`), and the
   // selection rings the group's icon, the node that stands for it, never an

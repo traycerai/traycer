@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import type { GitListChangedFilesResponse } from "@traycer/protocol/host";
 import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-id";
@@ -18,13 +18,9 @@ import {
   useGitPanelStore,
 } from "@/stores/epics/git-panel-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
-import {
-  NoGitWorktreesActionContext,
-  type NoGitWorktreesAction,
-} from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
-import { requestAddFolder } from "@/stores/task-bots/add-folder-request-store";
+import { NoGitWorktreesActionContext } from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
 import type { TaskBotSummary } from "./task-bots-model";
-import { openBotTab } from "./task-panel-open";
+import { useAddFolderAction } from "./use-add-folder-action";
 import { PanelFooter, PanelGroupHeading } from "./task-panel-parts";
 
 /**
@@ -193,37 +189,6 @@ function useTaskPullRequestCount(epicId: string): number {
     enabled: false,
   });
   return data?.items.length ?? 0;
-}
-
-/**
- * The message box's Add folder, run in the chat of the bot in front (else the
- * most recent one), which opens: the folder joins that bot's folders as one
- * added from its box would. None when no bot of the person's can take it.
- */
-export function useAddFolderAction(props: {
-  readonly epicId: string;
-  readonly sessionHostId: string;
-  readonly bots: ReadonlyArray<TaskBotSummary>;
-  readonly frontBotId: string | null;
-}): NoGitWorktreesAction | null {
-  const { epicId, sessionHostId } = props;
-  const ownBots = props.bots.filter((bot) => bot.chat.ownedByViewer);
-  const bot =
-    ownBots.find((candidate) => candidate.chat.id === props.frontBotId) ??
-    ownBots.at(0) ??
-    null;
-  return useMemo(() => {
-    if (bot === null) return null;
-    return {
-      onAddFolder: () => {
-        requestAddFolder(bot.chat.id, Date.now());
-        openBotTab(epicId, bot.chat, sessionHostId);
-      },
-      // The box takes no folder while its bot runs a turn.
-      disabledReason:
-        bot.state.kind === "working" ? "Wait for the bot to finish" : null,
-    };
-  }, [bot, epicId, sessionHostId]);
 }
 
 /**

@@ -1351,9 +1351,8 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
     expect(time.tagName).toBe("TIME");
     expect(time.getAttribute("datetime")).toBe(new Date(SENT_AT).toISOString());
     expect(
-      screen
-        .getByText(TEXT_SEGMENT.kind === "text" ? TEXT_SEGMENT.markdown : "")
-        .compareDocumentPosition(time) & Node.DOCUMENT_POSITION_FOLLOWING,
+      screen.getByText(TEXT_SEGMENT.markdown).compareDocumentPosition(time) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
   });
 

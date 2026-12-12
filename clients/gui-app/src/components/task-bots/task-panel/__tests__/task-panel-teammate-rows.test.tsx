@@ -16,6 +16,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { CourierThreadHeader } from "@/components/courier/courier-thread-header";
 import {
   chatProjection,
   coolAllEpics,
@@ -28,8 +29,19 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import {
+  __resetChatOpenExpectationsForTests,
+  installChatOpenExpectation,
+  markChatOpenExpectationChecked,
+  readChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  makeOpenableNodeRef,
+  type EpicCanvasTileRef,
+} from "@/stores/epics/canvas/types";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { TaskPanelThreadsTab } from "../task-panel-threads-tab";
 import { teammateTaskBots } from "../teammate-task-chats";
@@ -39,9 +51,68 @@ import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
 
 const opened = vi.hoisted(() => ({
   inBotsPane: [] as Array<{ epicId: string; ref: unknown }>,
+  inBotsPaneOnLeft: [] as Array<{ epicId: string; ref: unknown }>,
   inSidePane: [] as Array<{ epicId: string; ref: unknown }>,
   poolRef: null as object | null,
   cloudRefFor: [] as Array<{ chatId: string; name: string }>,
+  openLinks: [] as Array<{
+    readonly url: string;
+    readonly kind: string;
+    readonly event: unknown;
+  }>,
+}));
+const anchorLookups = vi.hoisted(() => ({
+  sources: [] as Array<{
+    readonly taskId: string;
+    readonly botChatId: string;
+    readonly botHostId: string | null;
+    readonly anchorMessageId: string | null;
+  }>,
+}));
+const surfaceOwner = vi.hoisted(() => ({ value: null as string | null }));
+
+vi.mock("@/lib/chats/chat-tile-surface-owner", async (importOriginal) => {
+  const original =
+    await importOriginal<
+      typeof import("@/lib/chats/chat-tile-surface-owner")
+    >();
+  return {
+    ...original,
+    readChatTileSurfaceOwner: (
+      query: Parameters<typeof original.readChatTileSurfaceOwner>[0],
+    ) => surfaceOwner.value ?? original.readChatTileSurfaceOwner(query),
+  };
+});
+
+vi.mock(
+  "@/components/courier/use-thread-anchor-text",
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import("@/components/courier/use-thread-anchor-text")
+      >();
+    return {
+      ...original,
+      useThreadAnchorText: (source: {
+        readonly taskId: string;
+        readonly botChatId: string;
+        readonly botHostId: string | null;
+        readonly anchorMessageId: string | null;
+      }) => {
+        anchorLookups.sources.push(source);
+        return original.useThreadAnchorText(source);
+      },
+    };
+  },
+);
+
+vi.mock("@/lib/links/open-link", () => ({
+  useOpenLink:
+    () =>
+    (url: string, kind: string, event: unknown): Promise<void> => {
+      opened.openLinks.push({ url, kind, event });
+      return Promise.resolve();
+    },
 }));
 
 vi.mock("@/lib/bots-in-tasks/open-task-pane", async (importOriginal) => ({
@@ -50,6 +121,9 @@ vi.mock("@/lib/bots-in-tasks/open-task-pane", async (importOriginal) => ({
   >()),
   openInBotsPane: (epicId: string, ref: unknown) => {
     opened.inBotsPane.push({ epicId, ref });
+  },
+  openInBotsPaneOnLeft: (epicId: string, ref: unknown) => {
+    opened.inBotsPaneOnLeft.push({ epicId, ref });
   },
   openInSidePane: (epicId: string, ref: unknown) => {
     opened.inSidePane.push({ epicId, ref });
@@ -186,6 +260,29 @@ function Tabs(props: { readonly tab: "bots" | "threads" }): ReactNode {
   );
 }
 
+function ThreadSurfaces(props: {
+  readonly chatIds: ReadonlyArray<string>;
+  readonly ownerUserIds: Readonly<Record<string, string>>;
+}): ReactNode {
+  const bots = useOpenTaskBots(EPIC_ID);
+  return (
+    <>
+      <TaskPanelThreadsTab epicId={EPIC_ID} tabId={TAB} bots={bots} />
+      {props.chatIds.map((chatId, index) => (
+        <CourierThreadHeader
+          key={chatId}
+          taskId={EPIC_ID}
+          chatId={chatId}
+          sessionHostId={HOST}
+          ownerUserId={props.ownerUserIds[chatId]}
+          hasMessages={false}
+          tile={{ tabId: TAB, instanceId: `thread-tile-${index}` }}
+        />
+      ))}
+    </>
+  );
+}
+
 /** Whether the row's tooltips are off, as on a surface with no hover. */
 let tooltipsSuppressed = false;
 
@@ -229,21 +326,66 @@ function renderTabIn(
   );
 }
 
+function addThreadProjection(chat: ChatProjection): void {
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+  act(() => {
+    handle.store.setState((state) => ({
+      chats: {
+        allIds: [...state.chats.allIds, chat.id],
+        byId: { ...state.chats.byId, [chat.id]: chat },
+      },
+    }));
+  });
+}
+
+function renderThreadSurfaces(
+  chatIds: ReadonlyArray<string>,
+  ownerUserIds: Readonly<Record<string, string>>,
+): void {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <TooltipProvider>
+        <EpicSessionContext
+          value={__getOpenEpicRegistryForTests().peek(EPIC_ID)}
+        >
+          <TeammateTaskBotsContext
+            value={teammateTaskBots([], { statesKinds: true, artifactIds: [] })}
+          >
+            <ThreadSurfaces chatIds={chatIds} ownerUserIds={ownerUserIds} />
+          </TeammateTaskBotsContext>
+        </EpicSessionContext>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+}
+
 const LOCK_LINE =
   "On Dana's computer, not reachable from here. Opens read-only from the last published copy.";
 
 beforeEach(() => {
+  anchorLookups.sources = [];
+  surfaceOwner.value = null;
   tooltipsSuppressed = false;
   opened.inBotsPane = [];
+  opened.inBotsPaneOnLeft = [];
   opened.inSidePane = [];
   opened.poolRef = null;
   opened.cloudRefFor = [];
+  opened.openLinks = [];
   useTaskPanelStore.setState({ threadFilterByTabId: {} });
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  __resetChatOpenExpectationsForTests();
   warmTask([OWN_BOT]);
 });
 
 afterEach(() => {
   cleanup();
+  __resetChatOpenExpectationsForTests();
+  useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   coolAllEpics();
 });
 
@@ -443,5 +585,545 @@ describe("a teammate's thread in the Threads list", () => {
 
     expect(screen.queryByTestId("task-panel-teammate-thread-row")).toBeNull();
     expect(screen.getByText(/No threads yet/u)).not.toBeNull();
+  });
+});
+
+describe("external thread titles and links", () => {
+  it("keeps a same-host owner-tagged header visible for its checked expectation", () => {
+    addThreadProjection(
+      chatProjection("held-thread", {
+        title: "Internal title",
+        userId: ME,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "my-bot",
+        parentId: "my-bot",
+        external: {
+          provider: "slack",
+          conversationId: "C444",
+          title: "Held release thread",
+          url: null,
+        },
+      }),
+    );
+    const address = {
+      epicId: EPIC_ID,
+      chatId: "held-thread",
+      hostId: HOST,
+    };
+    const install = installChatOpenExpectation(
+      address,
+      { ownerUserId: ME, publicId: "public-thread-1" },
+      "public-thread-1",
+    );
+    expect(install.kind).toBe("filed");
+    const entry = readChatOpenExpectation(address);
+    if (entry === null) throw new Error("thread expectation was not held");
+    markChatOpenExpectationChecked(address, entry.token);
+    const instanceId = "thread-tile-0";
+    useEpicCanvasStore.getState().openEpicTabWithId(TAB, EPIC_ID, "Task");
+    const tile = {
+      ...makeOpenableNodeRef({
+        id: address.chatId,
+        instanceId,
+        type: "chat",
+        name: "Held release thread",
+        hostId: HOST,
+      }),
+      ownerUserId: ME,
+    };
+    useEpicCanvasStore.getState().openTileInTab(TAB, tile);
+    renderThreadSurfaces(["held-thread"], { "held-thread": ME });
+
+    const header = screen.getByTestId("courier-thread-header");
+    expect(within(header).getByRole("img", { name: "Slack" })).not.toBeNull();
+    expect(within(header).getByText("Held release thread")).not.toBeNull();
+  });
+
+  it("does not open from a callback captured before its tagged tile is withheld by a fresh expectation", () => {
+    addThreadProjection(
+      chatProjection("freshly-held-thread", {
+        title: "Freshly held thread",
+        userId: ME,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "my-bot",
+        parentId: "my-bot",
+      }),
+    );
+    renderThreadSurfaces(["freshly-held-thread"], {
+      "freshly-held-thread": ME,
+    });
+    const button = within(
+      screen.getByTestId("courier-thread-header"),
+    ).getByRole("button", { name: "Open My bot" });
+    const address = {
+      epicId: EPIC_ID,
+      chatId: "freshly-held-thread",
+      hostId: HOST,
+    };
+    useEpicCanvasStore.getState().openEpicTabWithId(TAB, EPIC_ID, "Task");
+    useEpicCanvasStore.getState().openTileInTab(TAB, {
+      ...makeOpenableNodeRef({
+        id: address.chatId,
+        instanceId: "thread-tile-0",
+        type: "chat",
+        name: "Freshly held thread",
+        hostId: HOST,
+      }),
+      ownerUserId: ME,
+    });
+    surfaceOwner.value = ME;
+
+    act(() => {
+      const install = installChatOpenExpectation(
+        address,
+        { ownerUserId: ME, publicId: "fresh-thread-1" },
+        "fresh-thread-1",
+      );
+      expect(install.kind).toBe("filed");
+      fireEvent.click(button);
+    });
+
+    expect(opened.inBotsPaneOnLeft).toEqual([]);
+  });
+
+  it("rejects known parent host or owner mismatches and keeps legacy bare-id navigation", () => {
+    addThreadProjection(
+      chatProjection("other-host-parent", {
+        title: "Other host parent",
+        userId: ME,
+        hostId: "host-b",
+        chatKind: "bot",
+      }),
+    );
+    addThreadProjection(
+      chatProjection("other-owner-parent", {
+        title: "Other owner parent",
+        userId: "another-user",
+        hostId: HOST,
+        chatKind: "bot",
+      }),
+    );
+    addThreadProjection(
+      chatProjection("legacy-parent", {
+        title: "Legacy parent",
+        userId: null,
+        hostId: null,
+        chatKind: "bot",
+      }),
+    );
+    addThreadProjection(
+      chatProjection("other-host-parent-thread", {
+        title: "Other host parent thread",
+        userId: ME,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "other-host-parent",
+        parentId: "other-host-parent",
+      }),
+    );
+    addThreadProjection(
+      chatProjection("other-owner-parent-thread", {
+        title: "Other owner parent thread",
+        userId: ME,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "other-owner-parent",
+        parentId: "other-owner-parent",
+      }),
+    );
+    addThreadProjection(
+      chatProjection("legacy-parent-thread", {
+        title: "Legacy parent thread",
+        userId: ME,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "legacy-parent",
+        parentId: "legacy-parent",
+      }),
+    );
+    renderThreadSurfaces(
+      [
+        "other-host-parent-thread",
+        "other-owner-parent-thread",
+        "legacy-parent-thread",
+      ],
+      {
+        "other-host-parent-thread": ME,
+        "other-owner-parent-thread": ME,
+        "legacy-parent-thread": ME,
+      },
+    );
+
+    const headers = screen.getAllByTestId("courier-thread-header");
+    for (const title of [
+      "Other host parent thread",
+      "Other owner parent thread",
+    ]) {
+      const header = headers.find((item) => item.textContent.includes(title));
+      if (header === undefined) throw new Error(`Missing header for ${title}`);
+      const openButton = within(header).getByRole("button", {
+        name: "Open Bot",
+      });
+      expect(openButton.hasAttribute("disabled")).toBe(true);
+      expect(header.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
+    }
+    expect(opened.inBotsPaneOnLeft).toEqual([]);
+
+    const legacyHeader = headers.find((item) =>
+      item.textContent.includes("Legacy parent thread"),
+    );
+    if (legacyHeader === undefined)
+      throw new Error("Missing legacy parent header");
+    const legacyOpenButton = within(legacyHeader).getByRole("button", {
+      name: "Open Legacy parent",
+    });
+    expect(legacyOpenButton.hasAttribute("disabled")).toBe(false);
+    expect(
+      within(legacyHeader).getByTestId("bot-mascot-legacy-parent"),
+    ).not.toBeNull();
+    fireEvent.click(legacyOpenButton);
+    expect(opened.inBotsPaneOnLeft).toHaveLength(1);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    expect(opened.inBotsPaneOnLeft[0].ref).toMatchObject({
+      id: "legacy-parent",
+      type: "chat",
+      hostId: handle.hostId,
+    });
+  });
+
+  it("does not look up an anchor through a known mismatched parent", () => {
+    addThreadProjection(
+      chatProjection("same-id-other-host", {
+        title: "Other host parent",
+        userId: ME,
+        hostId: "host-b",
+        chatKind: "bot",
+      }),
+    );
+    addThreadProjection(
+      chatProjection("anchored-mismatch-thread", {
+        title: "Anchored mismatched thread",
+        userId: ME,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "same-id-other-host",
+        parentId: "same-id-other-host",
+        anchorMessageId: "private-anchor",
+      }),
+    );
+    renderThreadSurfaces(["anchored-mismatch-thread"], {
+      "anchored-mismatch-thread": ME,
+    });
+
+    expect(anchorLookups.sources.at(-1)).toEqual({
+      taskId: EPIC_ID,
+      botChatId: "same-id-other-host",
+      botHostId: HOST,
+      anchorMessageId: null,
+    });
+  });
+
+  it("rechecks the current parent authority before navigating from a rendered header", () => {
+    addThreadProjection(
+      chatProjection("mutable-parent", {
+        title: "Parent before navigation",
+        userId: ME,
+        hostId: HOST,
+        chatKind: "bot",
+      }),
+    );
+    addThreadProjection(
+      chatProjection("mutable-parent-thread", {
+        title: "Thread before navigation",
+        userId: ME,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "mutable-parent",
+        parentId: "mutable-parent",
+      }),
+    );
+    renderThreadSurfaces(["mutable-parent-thread"], {
+      "mutable-parent-thread": ME,
+    });
+    const header = screen.getByTestId("courier-thread-header");
+    const button = within(header).getByRole("button", {
+      name: "Open Parent before navigation",
+    });
+    expect(button.hasAttribute("disabled")).toBe(false);
+
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const parent = handle.store.getState().chats.byId["mutable-parent"];
+    Object.assign(parent, { hostId: "host-b" });
+    fireEvent.click(button);
+
+    expect(opened.inBotsPaneOnLeft).toEqual([]);
+  });
+
+  it("withholds an external permalink when the tile has no confirmed owner", () => {
+    addThreadProjection(
+      chatProjection("ownerless-external-thread", {
+        title: "Ownerless local title",
+        userId: ME,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "my-bot",
+        parentId: "my-bot",
+        external: {
+          provider: "slack",
+          conversationId: "C555",
+          title: "Unconfirmed vendor thread",
+          url: "https://slack.com/archives/C555/p789",
+        },
+      }),
+    );
+    renderThreadSurfaces(["ownerless-external-thread"], {});
+
+    const header = screen.getByTestId("courier-thread-header");
+    expect(
+      within(header).queryByRole("button", { name: "Open in Slack" }),
+    ).toBeNull();
+    expect(opened.openLinks).toEqual([]);
+  });
+
+  it("projects marks and titles into the list and header, opens the permalink, and leaves normal threads unchanged", () => {
+    addThreadProjection(
+      chatProjection("linked-thread", {
+        title: "Internal linked title",
+        userId: ME,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "my-bot",
+        parentId: "my-bot",
+        external: {
+          provider: "slack",
+          conversationId: "C123",
+          title: "Release discussion",
+          url: "https://slack.com/archives/C123/p456",
+        },
+      }),
+    );
+    addThreadProjection(
+      chatProjection("no-link-thread", {
+        title: "Internal no-link title",
+        userId: ME,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "my-bot",
+        parentId: "my-bot",
+        external: {
+          provider: "slack",
+          conversationId: "C789",
+          title: "Private discussion",
+          url: null,
+        },
+      }),
+    );
+    addThreadProjection(
+      chatProjection("normal-thread", {
+        title: "Ordinary thread",
+        userId: ME,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "my-bot",
+        parentId: "my-bot",
+      }),
+    );
+    renderThreadSurfaces(["linked-thread", "no-link-thread", "normal-thread"], {
+      "linked-thread": ME,
+      "no-link-thread": ME,
+      "normal-thread": ME,
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "All threads" }));
+    });
+
+    const rows = screen.getAllByTestId("task-panel-threads-row");
+    const linkedRow = rows.find((row) =>
+      row.textContent.includes("Release discussion"),
+    );
+    if (linkedRow === undefined)
+      throw new Error("Linked thread row was not rendered");
+    expect(
+      within(linkedRow).getByRole("img", { name: "Slack" }),
+    ).not.toBeNull();
+    const noLinkRow = rows.find((row) =>
+      row.textContent.includes("Private discussion"),
+    );
+    if (noLinkRow === undefined)
+      throw new Error("No-link thread row was not rendered");
+    expect(
+      within(noLinkRow).getByRole("img", { name: "Slack" }),
+    ).not.toBeNull();
+
+    const headers = screen.getAllByTestId("courier-thread-header");
+    const linkedHeader = headers.find((header) =>
+      header.textContent.includes("Release discussion"),
+    );
+    const noLinkHeader = headers.find((header) =>
+      header.textContent.includes("Private discussion"),
+    );
+    const normalHeader = headers.find((header) =>
+      header.textContent.includes("Ordinary thread"),
+    );
+    if (
+      linkedHeader === undefined ||
+      noLinkHeader === undefined ||
+      normalHeader === undefined
+    ) {
+      throw new Error("A thread header was not rendered");
+    }
+    expect(
+      within(linkedHeader).getByRole("img", { name: "Slack" }),
+    ).not.toBeNull();
+    expect(within(linkedHeader).getByText("Release discussion")).not.toBeNull();
+    fireEvent.click(
+      within(linkedHeader).getByRole("button", { name: "Open in Slack" }),
+    );
+    expect(opened.openLinks).toEqual([
+      {
+        url: "https://slack.com/archives/C123/p456",
+        kind: "app",
+        event: null,
+      },
+    ]);
+
+    expect(
+      within(noLinkHeader).getByRole("img", { name: "Slack" }),
+    ).not.toBeNull();
+    expect(within(noLinkHeader).getByText("Private discussion")).not.toBeNull();
+    expect(
+      within(noLinkHeader).queryByRole("button", { name: "Open in Slack" }),
+    ).toBeNull();
+    expect(within(normalHeader).getByText("Ordinary thread")).not.toBeNull();
+    expect(
+      within(normalHeader).queryByRole("img", { name: "Slack" }),
+    ).toBeNull();
+    expect(
+      within(normalHeader).queryByRole("button", { name: "Open in Slack" }),
+    ).toBeNull();
+  });
+
+  it("prefers a user-renamed thread title, falls back from a blank vendor title, and renders prototype-named providers", () => {
+    addThreadProjection(
+      chatProjection("renamed-thread", {
+        title: "My renamed thread",
+        isTitleEditedByUser: true,
+        userId: ME,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "my-bot",
+        parentId: "my-bot",
+        external: {
+          provider: "slack",
+          conversationId: "C111",
+          title: "Vendor's old title",
+          url: null,
+        },
+      }),
+    );
+    addThreadProjection(
+      chatProjection("blank-vendor-title-thread", {
+        title: "Keep the local title",
+        userId: ME,
+        hostId: HOST,
+        chatKind: "thread",
+        threadOf: "my-bot",
+        parentId: "my-bot",
+        external: {
+          provider: "constructor",
+          conversationId: "C222",
+          title: " \t ",
+          url: null,
+        },
+      }),
+    );
+    renderThreadSurfaces(["renamed-thread", "blank-vendor-title-thread"], {
+      "renamed-thread": ME,
+      "blank-vendor-title-thread": ME,
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "All threads" }));
+    });
+
+    const rows = screen.getAllByTestId("task-panel-threads-row");
+    const renamedRow = rows.find((row) =>
+      row.textContent.includes("My renamed thread"),
+    );
+    const blankTitleRow = rows.find((row) =>
+      row.textContent.includes("Keep the local title"),
+    );
+    if (renamedRow === undefined || blankTitleRow === undefined) {
+      throw new Error("An external thread row was not rendered");
+    }
+    expect(within(renamedRow).queryByText("Vendor's old title")).toBeNull();
+    expect(
+      within(blankTitleRow).getByRole("img", { name: "constructor" }),
+    ).not.toBeNull();
+
+    const headers = screen.getAllByTestId("courier-thread-header");
+    const renamedHeader = headers.find((header) =>
+      header.textContent.includes("My renamed thread"),
+    );
+    const blankTitleHeader = headers.find((header) =>
+      header.textContent.includes("Keep the local title"),
+    );
+    if (renamedHeader === undefined || blankTitleHeader === undefined) {
+      throw new Error("An external thread header was not rendered");
+    }
+    expect(within(renamedHeader).getByText("My renamed thread")).not.toBeNull();
+    expect(within(renamedHeader).queryByText("Vendor's old title")).toBeNull();
+    expect(
+      within(blankTitleHeader).getByRole("img", { name: "constructor" }),
+    ).not.toBeNull();
+    expect(
+      within(blankTitleHeader).getByText("Keep the local title"),
+    ).not.toBeNull();
+  });
+
+  it("does not expose a colliding other-host thread's external link in a tile pinned to this host", () => {
+    addThreadProjection(
+      chatProjection("other-host-bot", {
+        title: "Other host bot",
+        userId: "other-user",
+        hostId: "host-b",
+        chatKind: "bot",
+      }),
+    );
+    addThreadProjection(
+      chatProjection("pinned-collision", {
+        title: "Other host thread",
+        userId: "other-user",
+        hostId: "host-b",
+        chatKind: "thread",
+        threadOf: "other-host-bot",
+        parentId: "other-host-bot",
+        external: {
+          provider: "slack",
+          conversationId: "C333",
+          title: "Other host vendor title",
+          url: "https://slack.com/archives/C333/p456",
+        },
+      }),
+    );
+    renderThreadSurfaces(["pinned-collision"], {
+      "pinned-collision": "other-user",
+    });
+
+    const pinnedHeader = screen.queryByTestId("courier-thread-header");
+    expect(
+      pinnedHeader === null ||
+        within(pinnedHeader).queryByRole("button", {
+          name: "Open in Slack",
+        }) === null,
+    ).toBe(true);
+    expect(
+      pinnedHeader === null ||
+        within(pinnedHeader).queryByRole("img", { name: "Slack" }) === null,
+    ).toBe(true);
+    expect(opened.openLinks).toEqual([]);
   });
 });

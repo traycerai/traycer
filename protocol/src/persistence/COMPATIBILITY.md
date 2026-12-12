@@ -851,3 +851,27 @@ permission request stays answerable on its approval card. No
 reader floor: an older chat-sync reader keeps the raw block and event, which
 its preserved variants re-emit verbatim. The legacy epic record is unchanged
 and never carries the key.
+
+### External sender and reply status (chat-sync 1.22)
+
+An external message is a new user-payload variant with its sender, optional
+vendor event time and unavailable-attachment nodes. A publication containing
+one in a transcript or queued item stamps a 1.22 reader floor: an older
+reader cannot decode that nested variant. A chat without one keeps its
+existing conditional floor.
+
+An assistant text or tool-call block may carry an `externalReply` status. It
+does not raise the reader floor: older readers preserve the raw block and
+re-emit it. `chat.subscribe` 1.56 carries the external user payload in rows,
+tails, ranges and queues, and the reply status in blocks and tool completions.
+Earlier streams project the sender into ordinary user text, render unavailable
+attachments as text and strip the reply status; their row timestamp stays the
+host's admission time.
+
+### Connector proposal (chat-sync 1.23)
+
+An assistant tool-call block can carry a connector proposal with a catalogue
+id, reason and dismissal state. An older reader preserves the raw block and
+re-emits it, so this field adds no reader floor. `chat.subscribe` 1.57 carries
+the stamp on transcript rows and tool completions. Earlier streams omit the
+stamp while retaining the other fields on the block and event.

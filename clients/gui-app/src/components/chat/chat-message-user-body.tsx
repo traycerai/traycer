@@ -817,11 +817,6 @@ function UserMessageDisplayView({
     />
   );
 
-  const profileProvenance = useTombstonedProfileLabel(message.sessionAnchor);
-  // Present whenever `profileProvenance` is (the resolver only returns a
-  // verdict for an anchor with a non-null `profileId`) - re-derived separately
-  // since the hook's return doesn't narrow `sessionAnchor` for TypeScript.
-  const tombstoneIdentity = tombstoneFooterIdentity(message.sessionAnchor);
   const confirmingDelete = actions?.confirmingDelete ?? false;
   const visibleSteerBadge = visibleUserSteerBadge(message);
   // Only clamp while collapsed; expanding drops both the height cap and the
@@ -862,11 +857,7 @@ function UserMessageDisplayView({
       className={userMessageColumnClass(courierSkin, otherPerson)}
       data-user-message-display=""
     >
-      {visibleSteerBadge !== null ? (
-        <div className="mb-1.5">
-          <UserMessageSteerBadge badge={visibleSteerBadge} />
-        </div>
-      ) : null}
+      <UserMessageSteerBadgeRow badge={visibleSteerBadge} />
       <div
         // In a bot's conversation a click or tap focuses the bubble, which is
         // what shows its actions in the line under it where there is no hover.
@@ -935,16 +926,41 @@ function UserMessageDisplayView({
         <UserMessageCourierLine place="edge" {...courierLine} />
       </div>
       <UserMessageCourierLine place="below" {...courierLine} />
-      {profileProvenance !== null && tombstoneIdentity !== null ? (
-        <UserMessageTombstonedProfileFooter
-          profileId={tombstoneIdentity.profileId}
-          harnessId={tombstoneIdentity.harnessId}
-          accentColor={tombstoneIdentity.accentColor}
-          label={profileProvenance.label}
-          removed={profileProvenance.removedOnThisHost}
-        />
-      ) : null}
+      <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
     </div>
+  );
+}
+
+/** The message's steer badge over its bubble, until it has been steered. */
+function UserMessageSteerBadgeRow(props: {
+  readonly badge: ChatMessageSteerBadge | null;
+}): ReactNode {
+  if (props.badge === null) return null;
+  return (
+    <div className="mb-1.5">
+      <UserMessageSteerBadge badge={props.badge} />
+    </div>
+  );
+}
+
+/** The footer naming a removed profile the message was sent under, if any. */
+function UserMessageTombstonedProfileSlot(props: {
+  readonly sessionAnchor: ChatMessageModel["sessionAnchor"];
+}): ReactNode {
+  const profileProvenance = useTombstonedProfileLabel(props.sessionAnchor);
+  // Present whenever `profileProvenance` is (the resolver only returns a
+  // verdict for an anchor with a non-null `profileId`) - re-derived separately
+  // since the hook's return doesn't narrow `sessionAnchor` for TypeScript.
+  const tombstoneIdentity = tombstoneFooterIdentity(props.sessionAnchor);
+  if (profileProvenance === null || tombstoneIdentity === null) return null;
+  return (
+    <UserMessageTombstonedProfileFooter
+      profileId={tombstoneIdentity.profileId}
+      harnessId={tombstoneIdentity.harnessId}
+      accentColor={tombstoneIdentity.accentColor}
+      label={profileProvenance.label}
+      removed={profileProvenance.removedOnThisHost}
+    />
   );
 }
 

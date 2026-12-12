@@ -63,43 +63,41 @@ export function OldHistoryFoldRow(props: {
       )}
       style={{ maxWidth: readingWidth.maxWidth }}
     >
-      <Collapsible
-        open={props.open}
-        onOpenChange={props.onToggle}
-        className="flex items-center gap-3"
-      >
-        <span
-          ref={startRuleRef}
-          aria-hidden
-          className="h-px flex-1 origin-right bg-border/60"
-        />
-        <CollapsibleTrigger
-          ref={labelRef}
-          variant="quiet"
-          aria-label={
-            count === null
-              ? "Earlier conversation"
-              : `Earlier conversation, ${count}`
-          }
-          className="group/old-history flex min-w-0 shrink items-center text-ui-xs pointer-coarse:min-h-11"
-        >
-          <History className="size-3.5 shrink-0" aria-hidden />
-          <span className="min-w-0 truncate">
-            Earlier conversation
-            {count === null ? null : (
-              <span className="text-muted-foreground/80">{` · ${count}`}</span>
-            )}
-          </span>
-          <ChevronRight
-            className="-ml-1 size-3 shrink-0 transition-transform group-data-[state=open]/old-history:rotate-90"
+      <Collapsible open={props.open} onOpenChange={props.onToggle} asChild>
+        <div className="flex items-center gap-3">
+          <span
+            ref={startRuleRef}
             aria-hidden
+            className="h-px flex-1 origin-right bg-border/60"
           />
-        </CollapsibleTrigger>
-        <span
-          ref={endRuleRef}
-          aria-hidden
-          className="h-px flex-1 origin-left bg-border/60"
-        />
+          <CollapsibleTrigger
+            ref={labelRef}
+            variant="quiet"
+            aria-label={
+              count === null
+                ? "Earlier conversation"
+                : `Earlier conversation, ${count}`
+            }
+            className="group/old-history flex min-w-0 shrink items-center text-ui-xs pointer-coarse:min-h-11"
+          >
+            <History className="size-3.5 shrink-0" aria-hidden />
+            <span className="min-w-0 truncate">
+              Earlier conversation
+              {count === null ? null : (
+                <span className="text-muted-foreground/80">{` · ${count}`}</span>
+              )}
+            </span>
+            <ChevronRight
+              className="-ml-1 size-3 shrink-0 transition-transform group-data-[state=open]/old-history:rotate-90"
+              aria-hidden
+            />
+          </CollapsibleTrigger>
+          <span
+            ref={endRuleRef}
+            aria-hidden
+            className="h-px flex-1 origin-left bg-border/60"
+          />
+        </div>
       </Collapsible>
     </div>
   );

@@ -1,3 +1,11 @@
+import {
+  CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
+  CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+} from "./chat-subscribe-connector-minors";
+export {
+  CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
+  CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+} from "./chat-subscribe-connector-minors";
 /**
  * Version-aware projections for the `chat.subscribe` stream that both ends
  * need and neither owns alone.
@@ -23,6 +31,10 @@
  * same code rather than two drifting copies.
  */
 import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream-rpc";
+import {
+  connectorHeaderLabel,
+  connectorProviderLabel,
+} from "@traycer/protocol/environment/connector-provider-labels";
 import type { ChatEvent } from "@traycer/protocol/persistence/epic/chat-events";
 import type { PermissionMode } from "@traycer/protocol/persistence/epic/foundation";
 import {
@@ -1087,6 +1099,107 @@ function projectPreSlackMessageFrame(
   return projectUserPayloadsInFrame(frame, projectSlackPayload);
 }
 
+/**
+ * External messages and reply stamps first ride chat.subscribe 1.56.
+ */
+
+function projectExternalPayload(value: unknown): unknown {
+  if (!isRecord(value) || value.kind !== "external") return value;
+  const sender = isRecord(value.sender) ? value.sender : {};
+  const name =
+    typeof sender.displayName === "string" &&
+    connectorHeaderLabel(sender.displayName)
+      ? connectorHeaderLabel(sender.displayName)
+      : null;
+  const provider =
+    typeof sender.provider === "string" && sender.provider.trim()
+      ? connectorHeaderLabel(connectorProviderLabel(sender.provider.trim()))
+      : "an external conversation";
+  const content = isRecord(value.content) ? value.content : {};
+  const body = Array.isArray(content.content)
+    ? content.content.map(projectUnavailableAttachment)
+    : [];
+  const label = name === null ? `${provider} event` : `${name} in ${provider}`;
+  return {
+    kind: "user",
+    content: {
+      ...content,
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: `${label}:` }],
+        },
+        ...body,
+      ],
+    },
+    browserAnnotations: [],
+  };
+}
+
+function projectUnavailableAttachment(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  if (
+    value.type === "externalUnavailableAttachment" &&
+    isRecord(value.attrs) &&
+    typeof value.attrs.fileName === "string" &&
+    value.attrs.availability === "unavailable"
+  ) {
+    return { type: "text", text: `${value.attrs.fileName} unavailable` };
+  }
+  if (!Array.isArray(value.content)) return value;
+  const children: unknown[] = value.content;
+  return {
+    ...value,
+    content: children.flatMap((child, index) => {
+      const previous = children[index - 1];
+      return isRecord(previous) &&
+        previous.type === "externalUnavailableAttachment" &&
+        isRecord(child) &&
+        child.type === "externalUnavailableAttachment"
+        ? [{ type: "text", text: " " }, projectUnavailableAttachment(child)]
+        : [projectUnavailableAttachment(child)];
+    }),
+  };
+}
+
+function projectPreExternalMessageFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    negotiated?.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR
+  )
+    return frame;
+  const projected = projectUserPayloadsInFrame(frame, projectExternalPayload);
+  if (
+    projected.kind === "blockDelta" &&
+    isRecord(projected.event) &&
+    "externalReply" in projected.event
+  ) {
+    const { externalReply: _externalReply, ...event } = projected.event;
+    return { ...projected, event };
+  }
+  return projectTranscriptRows(projected, (row) => {
+    if (
+      !isRecord(row) ||
+      row.role !== "assistant" ||
+      !Array.isArray(row.blocks)
+    )
+      return row;
+    const original = row.blocks;
+    const blocks = original.map((block) => {
+      if (!isRecord(block) || !("externalReply" in block)) return block;
+      const { externalReply: _externalReply, ...rest } = block;
+      return rest;
+    });
+    return blocks.every((block, index) => block === original[index])
+      ? row
+      : { ...row, blocks };
+  });
+}
+
 function stripAnswerSelection(value: unknown): unknown {
   if (!Array.isArray(value)) return value;
   return value.map((answer) => {
@@ -1292,7 +1405,10 @@ function projectChatServerFrameBeforeUltracode(
   // below meets only the payload kinds its line names.
   const preImportSafe = projectPreCanvasAnnotationFrame(
     projectPreSlackMessageFrame(
-      projectPreImportedFrame(bridgeProjected, negotiated),
+      projectPreExternalMessageFrame(
+        projectPreImportedFrame(bridgeProjected, negotiated),
+        negotiated,
+      ),
       negotiated,
     ),
     negotiated,
@@ -2187,6 +2303,42 @@ function projectQueuedWorktreeIntentFrame(
     : { ...frame, snapshot: { ...frame.snapshot, queue } };
 }
 
+function projectConnectorProposalFrame(
+  frame: ProjectedChatSubscribeServerFrame,
+  negotiated: SchemaVersion | null,
+): ProjectedChatSubscribeServerFrame {
+  if (
+    negotiated?.major === 1 &&
+    negotiated.minor >= CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR
+  )
+    return frame;
+  if (
+    frame.kind === "blockDelta" &&
+    isRecord(frame.event) &&
+    "connectorProposal" in frame.event
+  ) {
+    const { connectorProposal: _proposal, ...event } = frame.event;
+    return { ...frame, event };
+  }
+  return projectTranscriptRows(frame, (row) => {
+    if (
+      !isRecord(row) ||
+      row.role !== "assistant" ||
+      !Array.isArray(row.blocks)
+    )
+      return row;
+    const original = row.blocks;
+    const blocks = original.map((block) => {
+      if (!isRecord(block) || !("connectorProposal" in block)) return block;
+      const { connectorProposal: _proposal, ...rest } = block;
+      return rest;
+    });
+    return blocks.every((block, index) => block === original[index])
+      ? row
+      : { ...row, blocks };
+  });
+}
+
 export function projectChatServerFrameForVersion(
   frame: ProjectedChatSubscribeServerFrame,
   negotiated: SchemaVersion | null,
@@ -2198,7 +2350,10 @@ export function projectChatServerFrameForVersion(
           projectQueuedWorktreeIntentFrame(
             projectSandboxSetupProposalFrame(
               projectSandboxFrame(
-                projectRemoteShellsFrame(frame, negotiated),
+                projectRemoteShellsFrame(
+                  projectConnectorProposalFrame(frame, negotiated),
+                  negotiated,
+                ),
                 negotiated,
               ),
               negotiated,

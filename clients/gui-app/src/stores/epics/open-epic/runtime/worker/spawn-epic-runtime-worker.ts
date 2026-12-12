@@ -318,7 +318,7 @@ export interface EpicRuntimeWorkerHandle {
    * its first projection and identity arrives on main's own schedule (the auth
    * profile hydrates after the session is constructed).
    */
-  currentUser(userId: string | null): void;
+  currentUser(userId: string | null, viewerEpoch: number): void;
   /**
    * Ends the TRANSPORT while the worker lives on - path 2 (`detachTransport`),
    * where a retained-dirty buffer must stop dialling a host this window has
@@ -763,9 +763,9 @@ export function spawnEpicRuntimeWorker<TProjection>(
   return {
     port: bridge,
     ready,
-    currentUser(userId): void {
+    currentUser(userId, viewerEpoch): void {
       if (disposed) return;
-      bridge.emit({ kind: "current-user", userId }, NO_TRANSFER);
+      bridge.emit({ kind: "current-user", userId, viewerEpoch }, NO_TRANSFER);
     },
     awarenessOut(docKey, frame, localClientId, docGuid): void {
       if (disposed) return;

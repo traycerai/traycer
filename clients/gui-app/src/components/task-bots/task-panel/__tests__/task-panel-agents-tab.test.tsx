@@ -893,8 +893,7 @@ describe("the agents only the cloud lists, and the ones under no listed bot", ()
     expect(rows).toHaveLength(1);
     expect(rows[0]?.textContent).toContain("Title of their-unlabelled-agent");
     expect(
-      within(rows[0] as HTMLElement).getByTestId("task-panel-not-updated")
-        .textContent,
+      within(rows[0]).getByTestId("task-panel-not-updated").textContent,
     ).toBe("Not updated yet");
     expect(groupHeadings()).toContainEqual(["Title of their-top", "1"]);
   });

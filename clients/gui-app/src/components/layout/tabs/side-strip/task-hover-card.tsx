@@ -410,16 +410,8 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
         ) : null}
         <CardCloseButton task={task} />
       </div>
-      {props.loading && bots.length === 0 ? <CardBotRowSkeletons /> : null}
-      {props.unavailable && bots.length === 0 ? (
-        <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
-          Unavailable right now
-        </p>
-      ) : null}
-      {!props.loading && !props.unavailable && bots.length === 0 ? (
-        <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
-          No bots in this task yet.
-        </p>
+      {bots.length === 0 ? (
+        <CardNoBots loading={props.loading} unavailable={props.unavailable} />
       ) : null}
       {shown.map((bot) => {
         const powers = rowChatPowers(
@@ -487,6 +479,28 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
       ) : null}
       <TaskCardStatus epicId={task.id} tabId={task.tabId} />
     </div>
+  );
+}
+
+/** What the card shows in place of its bot rows while it has none. */
+function CardNoBots(props: {
+  readonly loading: boolean;
+  readonly unavailable: boolean;
+}): ReactNode {
+  return (
+    <>
+      {props.loading ? <CardBotRowSkeletons /> : null}
+      {props.unavailable ? (
+        <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
+          Unavailable right now
+        </p>
+      ) : null}
+      {!props.loading && !props.unavailable ? (
+        <p className="px-3 py-1.5 text-ui-xs text-muted-foreground">
+          No bots in this task yet.
+        </p>
+      ) : null}
+    </>
   );
 }
 

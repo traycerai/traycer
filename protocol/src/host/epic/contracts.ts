@@ -217,6 +217,7 @@ import {
   listChatRecordsResponseV17Schema,
   listChatRecordsResponseV18Schema,
   listChatRecordsResponseV110Schema,
+  listChatRecordsResponseV111Schema,
   getChatRunSettingsRequestSchema,
   getChatRunSettingsResponseSchema,
   getChatRunSettingsResponseSchemaV10,
@@ -2139,6 +2140,23 @@ export const epicListChatRecordsUpgradeV19ToV110 = defineUpgradePath<
 >({
   from: epicListChatRecordsV19.schemaVersion,
   to: epicListChatRecordsV110.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+export const epicListChatRecordsV111 = defineRpcContract({
+  method: "epic.listChatRecords",
+  schemaVersion: { major: 1, minor: 11 } as const,
+  requestSchema: listChatRecordsRequestV13Schema,
+  responseSchema: listChatRecordsResponseV111Schema,
+});
+
+export const epicListChatRecordsUpgradeV110ToV111 = defineUpgradePath<
+  typeof epicListChatRecordsV110,
+  typeof epicListChatRecordsV111
+>({
+  from: epicListChatRecordsV110.schemaVersion,
+  to: epicListChatRecordsV111.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });

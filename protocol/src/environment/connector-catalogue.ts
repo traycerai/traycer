@@ -1,3 +1,6 @@
+import type { ConnectorProviderId } from "./connector-bindings";
+import { connectorProviderLabel } from "./connector-provider-labels";
+
 export type ConnectorSignIn = "browser" | "browser_fixed_client" | "none";
 
 export interface ConnectorCatalogueEntry {
@@ -339,3 +342,53 @@ export const CONNECTOR_CATALOGUE: readonly ConnectorCatalogueEntry[] = [
     category: "Productivity",
   },
 ];
+
+/** A service with direct events and no MCP server; absent from MCP lists. */
+export interface ConnectorServiceOnlyEntry {
+  id: ConnectorProviderId;
+  name: string;
+  connectScope: "environment" | "bot";
+}
+
+export const CONNECTOR_SERVICE_ONLY_CATALOGUE: readonly ConnectorServiceOnlyEntry[] =
+  (["discord", "telegram", "teams", "webhook"] as const).map((id) => ({
+    id,
+    name: connectorProviderLabel(id),
+    connectScope: id === "webhook" || id === "telegram" ? "bot" : "environment",
+  }));
+
+/** The direct-install provider behind each catalogue id that has one. */
+export const CONNECTOR_CATALOGUE_PROVIDERS: Readonly<
+  Partial<Record<string, ConnectorProviderId>>
+> = {
+  slack: "slack",
+  github: "github",
+  sentry: "sentry",
+  linear: "linear",
+  gitlab: "gitlab",
+  atlassian: "jira",
+  pagerduty: "pagerduty",
+  discord: "discord",
+  telegram: "telegram",
+  teams: "teams",
+  webhook: "webhook",
+};
+
+/** An MCP-only catalogue id, or an id no catalogue lists, has no provider. */
+export function connectorCatalogueProvider(
+  catalogueId: string,
+): ConnectorProviderId | null {
+  return Object.hasOwn(CONNECTOR_CATALOGUE_PROVIDERS, catalogueId)
+    ? (CONNECTOR_CATALOGUE_PROVIDERS[catalogueId] ?? null)
+    : null;
+}
+
+/** The display name across both catalogues; an unlisted id has none. */
+export function connectorCatalogueName(catalogueId: string): string | null {
+  return (
+    CONNECTOR_CATALOGUE.find((entry) => entry.id === catalogueId)?.name ??
+    CONNECTOR_SERVICE_ONLY_CATALOGUE.find((entry) => entry.id === catalogueId)
+      ?.name ??
+    null
+  );
+}

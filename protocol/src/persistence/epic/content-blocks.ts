@@ -24,6 +24,7 @@ import {
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { personReactionEmojiWireSchema } from "@traycer/protocol/host/courier/person-reaction";
 import { jsonObjectSchema } from "@traycer/protocol/persistence/chat-sync/json";
+import { connectorProposalStampSchema } from "./connector-proposal";
 
 /**
  * Discriminated union of content blocks rendered inside an assistant
@@ -409,7 +410,8 @@ export type BrowserSessionReference = z.infer<
   typeof browserSessionReferenceSchema
 >;
 
-export const textBlockSchema = lazySchema(() =>
+/** The text shape through chat.subscribe@1.54. */
+export const textBlockSchemaPreExternalReply = lazySchema(() =>
   z.object({
     ...baseBlockFields,
     type: z.literal("text"),
@@ -426,6 +428,11 @@ export const textBlockSchema = lazySchema(() =>
     providerNotice: providerNoticeMetadataSchema.nullable().default(null),
     // First browser use in a chat. Older readers retain the text fallback.
     browserSession: browserSessionReferenceSchema.optional(),
+  }),
+);
+export const textBlockSchema = lazySchema(() =>
+  textBlockSchemaPreExternalReply.extend({
+    externalReply: externalReplyStampSchema.optional(),
   }),
 );
 export type TextBlock = z.infer<typeof textBlockSchema>;
@@ -1266,6 +1273,15 @@ export type ToolCallQuotedPersonMessage = z.infer<
   typeof toolCallQuotedPersonMessageSchema
 >;
 
+/** The state of one person-facing send to an outside conversation. */
+export const externalReplyStampSchema = lazySchema(() =>
+  z.object({
+    sendId: z.string().min(1).max(255),
+    status: z.enum(["queued", "posted", "refused", "unknown"]),
+  }),
+);
+export type ExternalReplyStamp = z.infer<typeof externalReplyStampSchema>;
+
 /**
  * The tool block `chat.subscribe@1.52` ships: the quoted person message, and
  * no reaction stamp.
@@ -1448,10 +1464,22 @@ export const toolCallBlockSchemaPreRequest = lazySchema(() =>
   }),
 );
 
-export const toolCallBlockSchema = lazySchema(() =>
+export const toolCallBlockSchemaPreExternalReply = lazySchema(() =>
   toolCallBlockSchemaPreRequest.extend({
     /** See `chatRequestStampSchema`. Null for every call that asked nothing. */
     request: chatRequestStampSchema.nullable().default(null),
+  }),
+);
+
+export const toolCallBlockSchemaPreConnectorProposal = lazySchema(() =>
+  toolCallBlockSchemaPreExternalReply.extend({
+    externalReply: externalReplyStampSchema.optional(),
+  }),
+);
+
+export const toolCallBlockSchema = lazySchema(() =>
+  toolCallBlockSchemaPreConnectorProposal.extend({
+    connectorProposal: connectorProposalStampSchema.optional(),
   }),
 );
 
@@ -3318,7 +3346,7 @@ export type ArtifactOperationBlock = z.infer<
 
 export const contentBlockSchemaPreHtml = lazySchema(() =>
   z.discriminatedUnion("type", [
-    textBlockSchema,
+    textBlockSchemaPreExternalReply,
     reasoningBlockSchema,
     toolCallBlockSchemaPreArtifact,
     fileChangeBlockSchemaPreRequest,
@@ -3338,7 +3366,7 @@ export const contentBlockSchemaPreHtml = lazySchema(() =>
 
 export const contentBlockSchemaPreFeedbackOrigin = lazySchema(() =>
   z.discriminatedUnion("type", [
-    textBlockSchema,
+    textBlockSchemaPreExternalReply,
     reasoningBlockSchema,
     toolCallBlockSchemaPreFeedbackOrigin,
     fileChangeBlockSchemaPreRequest,
@@ -3705,7 +3733,7 @@ export const contentBlockSchemaPreReceipt = lazySchema(() =>
 // shapes: freeze a member here before adding a field on the current line.
 export const contentBlockSchemaPreMcpApp = lazySchema(() =>
   z.discriminatedUnion("type", [
-    textBlockSchema,
+    textBlockSchemaPreExternalReply,
     reasoningBlockSchema,
     toolCallBlockSchemaPreMcpApp,
     fileChangeBlockSchemaPreRequest,

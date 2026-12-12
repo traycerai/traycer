@@ -1633,6 +1633,11 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "chat.connectorProposal": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // A feedback draft's preview is read when the user opens "View"; the
   // decision is a click that may send, so each one runs, in order.
   "chat.feedbackDraft.preview": { ...LATEST_SCHEDULING, poll: null },

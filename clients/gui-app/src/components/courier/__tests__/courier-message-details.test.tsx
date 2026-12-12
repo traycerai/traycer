@@ -256,7 +256,7 @@ describe("a bot's bubble Message details", () => {
     ).toBeTruthy();
   });
 
-  it("sits in the line's actions after Reply and before Copy text", async () => {
+  it("sits in the line's actions after Reply and before Copy text", () => {
     mountBubble({ meta: FULL_META, skin: true, scrollToBlock: null });
 
     const names = within(screen.getByTestId("courier-bubble-actions"))

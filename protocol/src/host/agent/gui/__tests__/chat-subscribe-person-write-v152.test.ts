@@ -6,11 +6,16 @@ import {
   chatSubscribeV152,
   chatSubscribeV154,
   chatSubscribeV155,
+  chatSubscribeV156,
+  chatSubscribeV157,
   chatSubscribeWindowedServerFrameSchema,
   openChatSubscribeWindowedServerFrameSchema,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
+  CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+  CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
   CHAT_SUBSCRIBE_PERSON_WRITE_MINOR,
+  CHAT_SUBSCRIBE_RETIREMENT_HOLD_MINOR,
   chatSubscribeSupportsPersonWrite,
   chatSubscribeSupportsRetirementHold,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
@@ -34,6 +39,15 @@ const REFUSAL = {
 };
 
 describe("the retirement hold on 1.55", () => {
+  it("keeps the retirement, external-message, and proposal boundaries distinct", () => {
+    expect([
+      CHAT_SUBSCRIBE_RETIREMENT_HOLD_MINOR,
+      CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
+      CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+    ]).toEqual([55, 56, 57]);
+    expect(chatSubscribeV155.schemaVersion).toEqual({ major: 1, minor: 55 });
+  });
+
   it("is available only on the negotiated 1.55 line or later", () => {
     expect(chatSubscribeSupportsRetirementHold(null)).toBe(false);
     expect(chatSubscribeSupportsRetirementHold({ major: 1, minor: 54 })).toBe(
@@ -92,6 +106,51 @@ describe("the retirement hold on 1.55", () => {
       const normalized = asRecord(schema.parse(wire));
       expect(normalized).not.toHaveProperty("accountWait");
       expect(normalized.retirementHold).toEqual({ kind: "previous_run" });
+    }
+  });
+
+  it("keeps account wait on 1.55–1.57 wire snapshots and turn states, then strips it from live normalization", () => {
+    const accountWait = {
+      reason: "needs-sign-in",
+      source: { providerId: "claude-code", profileId: "profile-1" },
+    };
+    const retirementHold = { kind: "previous_run" };
+    const contracts = [chatSubscribeV155, chatSubscribeV156, chatSubscribeV157];
+
+    for (const contract of contracts) {
+      const wireSnapshot = contract.serverFrameSchema.parse(
+        snapshotFrame({ accountWait, retirementHold }),
+      );
+      const wireSnapshotBody = asRecord(asRecord(wireSnapshot).snapshot);
+      expect(wireSnapshotBody.accountWait).toEqual(accountWait);
+      expect(wireSnapshotBody.retirementHold).toEqual(retirementHold);
+
+      const wireTurnState = contract.serverFrameSchema.parse({
+        kind: "turnStateChanged",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: "chat-1",
+        runStatus: "running",
+        activeTurn: null,
+        accountWait,
+        retirementHold,
+      });
+      expect(asRecord(wireTurnState).accountWait).toEqual(accountWait);
+      expect(asRecord(wireTurnState).retirementHold).toEqual(retirementHold);
+
+      for (const liveSchema of [
+        openChatSubscribeWindowedServerFrameSchema,
+        chatSubscribeWindowedServerFrameSchema,
+      ]) {
+        const liveSnapshot = asRecord(liveSchema.parse(wireSnapshot));
+        const liveSnapshotBody = asRecord(liveSnapshot.snapshot);
+        expect(liveSnapshotBody).not.toHaveProperty("accountWait");
+        expect(liveSnapshotBody.retirementHold).toEqual(retirementHold);
+
+        const liveTurnState = asRecord(liveSchema.parse(wireTurnState));
+        expect(liveTurnState).not.toHaveProperty("accountWait");
+        expect(liveTurnState.retirementHold).toEqual(retirementHold);
+      }
     }
   });
 

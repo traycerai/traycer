@@ -1,3 +1,7 @@
+import {
+  CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR,
+  CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
+} from "./agent/gui/chat-subscribe-connector-minors";
 import { epicSetTaskKindV10 } from "./epic/task-kind";
 import { hostAccountSettingsRefreshV10 } from "@traycer/protocol/host/account-settings/contracts";
 import {
@@ -50,6 +54,8 @@ import {
   chatSubscribeV153,
   chatSubscribeV154,
   chatSubscribeV155,
+  chatSubscribeV156,
+  chatSubscribeV157,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -867,6 +873,7 @@ import {
   chatFeedbackDraftDecideV10,
   chatFeedbackDraftPreviewV10,
 } from "@traycer/protocol/host/chat/feedback-draft";
+import { chatConnectorProposalV10 } from "@traycer/protocol/host/chat/connector-proposal";
 import {
   epicBatchDeleteUpgradeV10ToV11,
   epicBatchDeleteV10,
@@ -942,6 +949,8 @@ import {
   epicFetchArtifactAttachmentUpgradeV10ToV11,
   epicListChatRecordsUpgradeV19ToV110,
   epicListChatRecordsV110,
+  epicListChatRecordsUpgradeV110ToV111,
+  epicListChatRecordsV111,
   epicSetChatAppearanceV10,
   epicGetChatMemoryV10,
   epicSetChatMemoryV10,
@@ -1497,6 +1506,7 @@ import {
   hostChatRecordsSubscribeV17,
   hostChatRecordsSubscribeV18,
   hostChatRecordsSubscribeV19,
+  hostChatRecordsSubscribeV110,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   editorOpenPathsUpgradeV10ToV11,
@@ -7111,71 +7121,6 @@ export const workspaceBrowseFoldersUpgradeV10ToV11 = defineUpgradePath<
 });
 
 const HOST_RPC_REGISTRY_BASE_DEFINITION = {
-  "organization.read": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: { contract: organizationReadV10, upgradeFromPreviousVersion: null },
-        1: {
-          contract: organizationReadV11,
-          upgradeFromPreviousVersion: organizationReadUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "organization.refresh": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 1,
-      versions: {
-        0: {
-          contract: organizationRefreshV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: organizationRefreshV11,
-          upgradeFromPreviousVersion: organizationRefreshUpgradeV10ToV11,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "organization.command": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 0,
-      versions: {
-        0: {
-          contract: organizationCommandV10,
-          upgradeFromPreviousVersion: null,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
-  "organization.history": {
-    degrade: { kind: "unsupported" },
-    1: {
-      latestMinor: 2,
-      versions: {
-        0: {
-          contract: organizationHistoryV10,
-          upgradeFromPreviousVersion: null,
-        },
-        1: {
-          contract: organizationHistoryV11,
-          upgradeFromPreviousVersion: organizationHistoryUpgradeV10ToV11,
-        },
-        2: {
-          contract: organizationHistoryV12,
-          upgradeFromPreviousVersion: organizationHistoryUpgradeV11ToV12,
-        },
-      },
-      downgradePathsFromLatest: {},
-    },
-  },
   "browser.catalog.read": {
     degrade: { kind: "unsupported" },
     1: {
@@ -10227,6 +10172,71 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
 } as const;
 
 const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
+  "organization.read": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 1,
+      versions: {
+        0: { contract: organizationReadV10, upgradeFromPreviousVersion: null },
+        1: {
+          contract: organizationReadV11,
+          upgradeFromPreviousVersion: organizationReadUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "organization.refresh": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 1,
+      versions: {
+        0: {
+          contract: organizationRefreshV10,
+          upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: organizationRefreshV11,
+          upgradeFromPreviousVersion: organizationRefreshUpgradeV10ToV11,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "organization.command": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: organizationCommandV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "organization.history": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 2,
+      versions: {
+        0: {
+          contract: organizationHistoryV10,
+          upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: organizationHistoryV11,
+          upgradeFromPreviousVersion: organizationHistoryUpgradeV10ToV11,
+        },
+        2: {
+          contract: organizationHistoryV12,
+          upgradeFromPreviousVersion: organizationHistoryUpgradeV11ToV12,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   // The signed-in user's environments, personal first then each team,
   // proxied from the cloud. An optional capability, never a floor method -
   // see `environment/contracts.ts`.
@@ -11266,10 +11276,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   // (`publicId`, required and nullable); a @1.7 peer's rows upgrade with null.
   // @1.10 says on each row what the chat is as a bot (appearance, thread
   // origin, its kind), optional added keys; a @1.9 peer's rows upgrade
-  // unchanged.
+  // unchanged. @1.11 adds the external conversation metadata, also optional.
   "epic.listChatRecords": {
     1: {
-      latestMinor: 10,
+      latestMinor: 11,
       versions: {
         7: {
           contract: epicListChatRecordsV17,
@@ -11288,6 +11298,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
           contract: epicListChatRecordsV110,
           upgradeFromPreviousVersion: epicListChatRecordsUpgradeV19ToV110,
           // No `responseGrowthProjectionGated`: zod strips the optional bot facts for a 1.9 peer.
+        },
+        11: {
+          contract: epicListChatRecordsV111,
+          upgradeFromPreviousVersion: epicListChatRecordsUpgradeV110ToV111,
         },
       },
       downgradePathsFromLatest: {},
@@ -11535,6 +11549,19 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
       versions: {
         0: {
           contract: chatFeedbackDraftDecideV10,
+          upgradeFromPreviousVersion: null,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+    degrade: { kind: "unsupported" },
+  },
+  "chat.connectorProposal": {
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: chatConnectorProposalV10,
           upgradeFromPreviousVersion: null,
         },
       },
@@ -17040,10 +17067,11 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // @1.0-@1.5 are retired with it. Every client at compatibility epoch 4
   // speaks @1.6; an older client is refused before it subscribes.
   // @1.7: the chat row states its `publicId`. @1.9 adds the bot facts to the
-  // chat row, optional keys a @1.8 subscriber's schema strips.
+  // chat row, optional keys a @1.8 subscriber's schema strips. @1.10 adds
+  // external conversation metadata.
   "host.chatRecords.subscribe": {
     1: {
-      latestMinor: 9,
+      latestMinor: 10,
       versions: {
         6: {
           contract: hostChatRecordsSubscribeV16,
@@ -17053,6 +17081,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         },
         8: { contract: hostChatRecordsSubscribeV18 },
         9: { contract: hostChatRecordsSubscribeV19 },
+        10: { contract: hostChatRecordsSubscribeV110 },
       },
     },
   },
@@ -17386,7 +17415,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: 55,
+      latestMinor: CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -17634,6 +17663,14 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         54: { contract: chatSubscribeV154 },
         // @1.55: the previous-run retirement hold on snapshots and turn state.
         55: { contract: chatSubscribeV155 },
+        // @1.56: external sender payloads and reply status.
+        [CHAT_SUBSCRIBE_EXTERNAL_MESSAGE_MINOR]: {
+          contract: chatSubscribeV156,
+        },
+        // @1.57: connector proposal stamps.
+        [CHAT_SUBSCRIBE_CONNECTOR_PROPOSAL_MINOR]: {
+          contract: chatSubscribeV157,
+        },
       },
     },
   },

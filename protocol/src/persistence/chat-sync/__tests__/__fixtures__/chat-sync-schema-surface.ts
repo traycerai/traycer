@@ -15,7 +15,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 21
+              "const": 23
             }
           },
           "required": [
@@ -540,7 +540,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 21
+              "const": 23
             }
           },
           "required": [
@@ -1428,7 +1428,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 21
+              "const": 23
             }
           },
           "required": [
@@ -1503,7 +1503,7 @@ export const chatSyncSchemaSurfaceBaseline = {
             },
             "minor": {
               "type": "number",
-              "const": 21
+              "const": 23
             }
           },
           "required": [
@@ -2450,6 +2450,59 @@ export const chatSyncSchemaSurfaceBaseline = {
                                   "omitted"
                                 ],
                                 "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string",
+                                    "const": "external"
+                                  },
+                                  "content": {
+                                    "$ref": "#/$defs/__schema0"
+                                  },
+                                  "sender": {
+                                    "type": "object",
+                                    "properties": {
+                                      "displayName": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      },
+                                      "provider": {
+                                        "type": "string",
+                                        "minLength": 1
+                                      }
+                                    },
+                                    "required": [
+                                      "displayName",
+                                      "provider"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  "replyable": {
+                                    "type": "boolean"
+                                  },
+                                  "late": {
+                                    "type": "boolean"
+                                  },
+                                  "occurredAt": {
+                                    "type": "number"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "content",
+                                  "sender",
+                                  "replyable",
+                                  "late"
+                                ],
+                                "additionalProperties": false
                               }
                             ]
                           },
@@ -3011,6 +3064,30 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                 "sessionId",
                                                 "tabId",
                                                 "profile"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "externalReply": {
+                                              "type": "object",
+                                              "properties": {
+                                                "sendId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 255
+                                                },
+                                                "status": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "queued",
+                                                    "posted",
+                                                    "refused",
+                                                    "unknown"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "sendId",
+                                                "status"
                                               ],
                                               "additionalProperties": false
                                             }
@@ -4870,6 +4947,54 @@ export const chatSyncSchemaSurfaceBaseline = {
                                                   "type": "null"
                                                 }
                                               ]
+                                            },
+                                            "externalReply": {
+                                              "type": "object",
+                                              "properties": {
+                                                "sendId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 255
+                                                },
+                                                "status": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "queued",
+                                                    "posted",
+                                                    "refused",
+                                                    "unknown"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "sendId",
+                                                "status"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "connectorProposal": {
+                                              "type": "object",
+                                              "properties": {
+                                                "catalogueId": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 128
+                                                },
+                                                "reason": {
+                                                  "type": "string",
+                                                  "minLength": 1,
+                                                  "maxLength": 300
+                                                },
+                                                "dismissed": {
+                                                  "type": "boolean"
+                                                }
+                                              },
+                                              "required": [
+                                                "catalogueId",
+                                                "reason",
+                                                "dismissed"
+                                              ],
+                                              "additionalProperties": false
                                             }
                                           },
                                           "required": [

@@ -712,6 +712,105 @@ export type ListChatRecordsResponseV110 = z.infer<
   typeof listChatRecordsResponseV110Schema
 >;
 
+/** A conversation linked to a thread whose parent remains `threadOf`. */
+export const externalThreadOriginSchema = lazySchema(() =>
+  z.object({
+    provider: z.string().min(1),
+    conversationId: z.string().min(1),
+    title: z.string(),
+    url: z
+      .string()
+      .url()
+      .max(2_048)
+      .refine((value) => {
+        try {
+          const url = new URL(value);
+          return (
+            url.protocol === "https:" &&
+            url.username === "" &&
+            url.password === "" &&
+            url.search === "" &&
+            url.hash === ""
+          );
+        } catch {
+          return false;
+        }
+      })
+      .nullable(),
+  }),
+);
+export type ExternalThreadOrigin = z.infer<typeof externalThreadOriginSchema>;
+
+function refineExternalThreadFacts(
+  row: {
+    readonly external?: ExternalThreadOrigin | null | undefined;
+    readonly threadOf?: string | undefined;
+    readonly anchorMessageId?: string | undefined;
+    readonly anchorAt?: number | undefined;
+    readonly chatKind?: string | undefined;
+  },
+  context: z.RefinementCtx,
+): void {
+  if (
+    row.external !== null &&
+    row.external !== undefined &&
+    (row.threadOf === undefined ||
+      row.anchorMessageId !== undefined ||
+      row.anchorAt !== undefined ||
+      (row.chatKind !== undefined && row.chatKind !== "thread"))
+  ) {
+    context.addIssue({
+      code: "custom",
+      path: ["external"],
+      message: "An external thread needs a parent and no message anchor.",
+    });
+  }
+}
+
+/** The @1.11 list row retains the thread facts and adds external metadata. */
+export const chatRecordSummaryV111Schema = lazySchema(() =>
+  chatRecordSummaryV110Schema
+    .extend({ external: externalThreadOriginSchema.nullable().optional() })
+    .superRefine(refineExternalThreadFacts),
+);
+export type ChatRecordSummaryV111 = z.infer<typeof chatRecordSummaryV111Schema>;
+
+/** A list row held by a client that may be connected to an older host. */
+export type CompatibleChatRecordSummary = ChatRecordSummaryV17 &
+  Partial<
+    Pick<
+      ChatRecordSummaryV111,
+      | "publicId"
+      | "appearance"
+      | "threadOf"
+      | "anchorMessageId"
+      | "anchorAt"
+      | "chatKind"
+      | "oldHistory"
+      | "external"
+    >
+  >;
+
+export const listChatRecordsResponseV111Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("snapshot"),
+      listStamp: recordListStampSchema.nullable(),
+      chats: z.array(chatRecordSummaryV111Schema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+    z.object({
+      kind: z.literal("unchanged"),
+      listStamp: recordListStampSchema,
+      touched: z.array(recordListRecencyPatchSchema),
+      publicationRedirectRevision: z.string().nullable(),
+    }),
+  ]),
+);
+export type ListChatRecordsResponseV111 = z.infer<
+  typeof listChatRecordsResponseV111Schema
+>;
+
 /**
  * The `host.chatRecords.subscribe@1.3` chat row: the FROZEN base row plus the
  * publication head - and deliberately NOT {@link chatRecordSummaryV12Schema}.
@@ -786,6 +885,15 @@ export const chatRecordSummaryStreamV19Schema = lazySchema(() =>
 );
 export type ChatRecordSummaryStreamV19 = z.infer<
   typeof chatRecordSummaryStreamV19Schema
+>;
+
+export const chatRecordSummaryStreamV110Schema = lazySchema(() =>
+  chatRecordSummaryStreamV19Schema
+    .extend({ external: externalThreadOriginSchema.nullable().optional() })
+    .superRefine(refineExternalThreadFacts),
+);
+export type ChatRecordSummaryStreamV110 = z.infer<
+  typeof chatRecordSummaryStreamV110Schema
 >;
 
 /**
@@ -1386,6 +1494,42 @@ export const hostChatRecordsSubscribeV19 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 9 } as const,
   openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
   serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV19,
+  clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
+});
+
+export const hostChatRecordsSubscribeServerFrameSchemaV110 = lazySchema(() =>
+  z
+    .discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("upsert"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        revision: z.number().int().nonnegative(),
+        listRevision: recordListRevisionSchema,
+        record: chatRecordSummaryStreamV110Schema,
+      }),
+      z.object({
+        kind: z.literal("remove"),
+        ...textFrameFields,
+        epicId: z.string().min(1),
+        chatId: z.string().min(1),
+        listRevision: recordListRevisionSchema,
+        reason: chatRecordRemovalReasonSchema,
+      }),
+      z.object({ kind: z.literal("pong"), ...textFrameFields }),
+    ])
+    .superRefine(refineChatUpsertEnvelope),
+);
+export type HostChatRecordsSubscribeServerFrameV110 = z.infer<
+  typeof hostChatRecordsSubscribeServerFrameSchemaV110
+>;
+
+export const hostChatRecordsSubscribeV110 = defineStreamRpcContract({
+  method: "host.chatRecords.subscribe",
+  schemaVersion: { major: 1, minor: 10 } as const,
+  openRequestSchema: hostChatRecordsSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostChatRecordsSubscribeServerFrameSchemaV110,
   clientFrameSchema: hostChatRecordsSubscribeClientFrameSchemaV10,
 });
 

@@ -621,7 +621,7 @@ function HostedTileRecordBody(props: HostedTileRecordBodyProps): ReactNode {
   // chat marked seen) reads it, also while a restore is pending and no live
   // body says so.
   return (
-    <PaneVisibilityContext value={paneVisible && dock.activity.visible}>
+    <PaneVisibilityContext value={paneVisible ? dock.activity.visible : false}>
       <PaneSurfaceActivityContext value={dock.activity}>
         <PaneFocusProbeContext value={dock.focusProbe}>
           <PanePortalContainerContext value={dock.panePortal}>

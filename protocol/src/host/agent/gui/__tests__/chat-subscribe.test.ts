@@ -2316,7 +2316,7 @@ describe("chat.subscribe@1.6 (image generation)", () => {
 });
 
 describe("chat.subscribe registry membership", () => {
-  it("registers chat.subscribe major 1 with latestMinor 49", () => {
+  it("registers chat.subscribe major 1 with latestMinor 57", () => {
     const entry = hostStreamRpcRegistry["chat.subscribe"];
     expect(entry).toBeDefined();
     // Registering `8` was the switch to the windowed line: a stream minor
@@ -2412,10 +2412,11 @@ describe("chat.subscribe registry membership", () => {
     // `51` carries open shells only, and shells on another host, stripped for
     // every `<=1.50` peer, `52` a send's quoted person message, stripped
     // for every `<=1.51` peer, `53` a tool call's `personReaction`, stripped
-    // for every `<=1.52` peer, `54` the requests an agent raises, stripped
-    // for every `<=1.53` peer, and `55` the previous-run retirement hold,
-    // stripped for every `<=1.54` peer.
-    expect(entry[1].latestMinor).toBe(55);
+    // for every `<=1.52` peer, and `54` the requests an agent raises,
+    // stripped for every `<=1.53` peer; `56` external messages and reply
+    // status, stripped for every `<=1.55` peer; `57` adds connector proposals,
+    // stripped for every `<=1.56` peer.
+    expect(entry[1].latestMinor).toBe(57);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
     expect(entry[1].versions[8].contract).toBe(chatSubscribeV18);

@@ -6,9 +6,13 @@ import {
   chatRecordSummaryStreamV16Schema,
   chatRecordSummaryStreamV17Schema,
   chatRecordSummaryStreamV19Schema,
+  chatRecordSummaryStreamV110Schema,
   hostChatRecordsSubscribeServerFrameSchemaV16,
+  hostChatRecordsSubscribeServerFrameSchemaV19,
+  hostChatRecordsSubscribeServerFrameSchemaV110,
   hostChatRecordsSubscribeV16,
   hostChatRecordsSubscribeV19,
+  hostChatRecordsSubscribeV110,
 } from "@traycer/protocol/host/epic/chat-records";
 
 const METHOD = "host.chatRecords.subscribe";
@@ -41,13 +45,13 @@ describe("host.chatRecords.subscribe@1.6", () => {
       major: 1,
       minor: 6,
     });
-    // The manifest names the newest installed minor: @1.9, whose chat row
-    // adds the bot facts to @1.8's; @1.6 to @1.8 remain installed.
+    // The manifest names the newest installed minor: @1.10 adds external
+    // thread metadata to @1.9's row; @1.6 to @1.9 remain installed.
     expect(
       buildStreamManifest(hostStreamRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR)[
         METHOD
       ],
-    ).toEqual({ major: 1, minor: 9 });
+    ).toEqual({ major: 1, minor: 10 });
   });
 
   it("carries pending chat rows on upsert with the list revision", () => {
@@ -132,5 +136,105 @@ describe("host.chatRecords.subscribe@1.9", () => {
     const row = { ...publicIdRow, ...botFacts };
     expect(chatRecordSummaryStreamV19Schema.parse(row)).toEqual(row);
     expect(chatRecordSummaryStreamV17Schema.parse(row)).toEqual(publicIdRow);
+  });
+});
+
+describe("host.chatRecords.subscribe@1.10 external thread metadata", () => {
+  const external = {
+    provider: "slack",
+    conversationId: "conversation-1",
+    title: "Release discussion",
+    url: "https://app.slack.com/archives/C123/p456",
+  } as const;
+  const threadRow = {
+    ...streamRow,
+    publicId: null,
+    threadOf: "chat-bot",
+    chatKind: "thread",
+    external,
+  } as const;
+  const upsert = {
+    kind: "upsert" as const,
+    hasBinaryPayload: false as const,
+    epicId: "epic-1",
+    chatId: threadRow.chatId,
+    revision: threadRow.revision,
+    listRevision: stamp,
+    record: threadRow,
+  };
+
+  it("preserves external metadata on @1.10 and strips only external for @1.9", () => {
+    const current = hostChatRecordsSubscribeServerFrameSchemaV110.parse(upsert);
+    if (current.kind !== "upsert") throw new Error("expected upsert");
+    expect(current.record.external).toEqual(external);
+    expect(current.record.threadOf).toBe("chat-bot");
+    expect(current.record).not.toHaveProperty("anchorMessageId");
+    expect(current.record).not.toHaveProperty("anchorAt");
+
+    const previous = hostChatRecordsSubscribeServerFrameSchemaV19.parse(upsert);
+    if (previous.kind !== "upsert") throw new Error("expected upsert");
+    const { external: _external, ...legacyThreadRow } = threadRow;
+    expect(previous.record).toEqual(legacyThreadRow);
+    expect(previous.record.threadOf).toBe("chat-bot");
+    expect(previous.record).not.toHaveProperty("external");
+  });
+
+  it("carries an external webhook thread with a null URL", () => {
+    const webhookExternal = {
+      ...external,
+      provider: "webhook",
+      url: null,
+    } as const;
+    const frame = hostChatRecordsSubscribeServerFrameSchemaV110.parse({
+      ...upsert,
+      record: { ...threadRow, external: webhookExternal },
+    });
+    if (frame.kind !== "upsert") throw new Error("expected upsert");
+    expect(frame.record.external).toEqual(webhookExternal);
+  });
+
+  it("requires external metadata to have a parent and null anchors", () => {
+    const { threadOf: _threadOf, ...withoutParent } = threadRow;
+    expect(
+      hostChatRecordsSubscribeServerFrameSchemaV110.safeParse({
+        ...upsert,
+        record: withoutParent,
+      }).success,
+    ).toBe(false);
+    for (const anchor of [{ anchorMessageId: "message-1" }, { anchorAt: 1 }]) {
+      expect(
+        hostChatRecordsSubscribeServerFrameSchemaV110.safeParse({
+          ...upsert,
+          record: { ...threadRow, ...anchor },
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("rejects external metadata on a non-thread chat kind", () => {
+    expect(
+      hostChatRecordsSubscribeServerFrameSchemaV110.safeParse({
+        ...upsert,
+        record: { ...threadRow, chatKind: "bot" },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("installs @1.10 in the stream registry while retaining @1.9", () => {
+    const line = hostStreamRpcRegistry[METHOD][1];
+    expect(hostChatRecordsSubscribeV110.schemaVersion).toEqual({
+      major: 1,
+      minor: 10,
+    });
+    expect(line.latestMinor).toBe(10);
+    expect(line.versions[9]?.contract).toBe(hostChatRecordsSubscribeV19);
+    expect(line.versions[10]?.contract).toBe(hostChatRecordsSubscribeV110);
+    expect(chatRecordSummaryStreamV110Schema.parse(threadRow)).toEqual(
+      threadRow,
+    );
+    const { external: _external, ...legacyThreadRow } = threadRow;
+    expect(chatRecordSummaryStreamV19Schema.parse(threadRow)).toEqual(
+      legacyThreadRow,
+    );
   });
 });
