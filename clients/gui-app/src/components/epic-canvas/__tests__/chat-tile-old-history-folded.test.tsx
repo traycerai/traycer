@@ -171,8 +171,10 @@ describe("her message sent while an old turn is still running", () => {
     if (row === null) throw new Error("expected her waiting row");
     expect(fold.contains(row)).toBe(false);
     expect(
-      within(row as HTMLElement).getByText(/^Sent · waiting for /u),
-    ).not.toBeNull();
+      within(row as HTMLElement)
+        .getAllByText(/^Sent · waiting for /u)
+        .filter((line) => line.getAttribute("role") !== "status"),
+    ).toHaveLength(1);
     expect(row.textContent).toContain("edited queue item");
     expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
   });

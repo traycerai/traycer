@@ -3322,16 +3322,19 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       </Conversation>
     );
     const view = render(mount(unacceptedLocalSend(input)));
-    const region = screen.getByRole("status");
-    expect(region.textContent).toBe("Sending");
+    // The row's own region: its direct child, not a nested one.
+    const rowRegion = (): Element | null =>
+      view.container.querySelector('.group\\/message > [role="status"]');
+    const region = rowRegion();
+    expect(region?.textContent).toBe("Sending");
 
     view.rerender(mount(acceptedLocalSend(input)));
-    expect(screen.getByRole("status")).toBe(region);
-    expect(region.textContent).toBe("Sent · waiting for Deploy bot");
+    expect(rowRegion()).toBe(region);
+    expect(region?.textContent).toBe("Sent · waiting for Deploy bot");
 
     view.rerender(mount(plainUserMessage(input.text)));
-    expect(screen.getByRole("status")).toBe(region);
-    expect(region.textContent).toBe("");
+    expect(rowRegion()).toBe(region);
+    expect(region?.textContent).toBe("");
   });
 
   it("draws an ordinary message with no status mark and not fainter", () => {

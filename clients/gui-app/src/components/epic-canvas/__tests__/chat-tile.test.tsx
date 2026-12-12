@@ -14006,8 +14006,14 @@ describe("<ChatTile />", () => {
       targetTurnId: null,
     });
 
-    /** What a waiting message of hers reads in the conversation. */
-    const WAITING_FOR_BOT = /^Sent · waiting for /u;
+    /**
+     * What a waiting message of hers draws under its bubble: the visible
+     * line, not the row's hidden announcement of it.
+     */
+    const waitingLines = (): HTMLElement[] =>
+      screen
+        .queryAllByText(/^Sent · waiting for /u)
+        .filter((line) => line.getAttribute("role") !== "status");
 
     async function openWith(items: ChatQueuedItem[]): Promise<void> {
       chatHarness.teardown();
@@ -14021,7 +14027,7 @@ describe("<ChatTile />", () => {
 
       expect(screen.queryByTestId("queued-message-rows")).toBeNull();
       expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
-      expect(screen.getAllByText(WAITING_FOR_BOT)).toHaveLength(2);
+      expect(waitingLines()).toHaveLength(2);
       expect(screen.getAllByText("Queued prompt").length).toBeGreaterThan(0);
       // A message the host downgraded to run next says only that it waits.
       expect(screen.queryByText(REASON)).toBeNull();
@@ -14076,7 +14082,7 @@ describe("<ChatTile />", () => {
       };
 
       await waitFor(() => {
-        expect(screen.getAllByText(WAITING_FOR_BOT)).toHaveLength(1);
+        expect(waitingLines()).toHaveLength(1);
       });
       expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
       expect(shown()).toBe(1);
@@ -14147,7 +14153,7 @@ describe("<ChatTile />", () => {
       ).toBeNull();
       expect(within(rows[0]).queryByText("Reviewer")).toBeNull();
       expect(screen.getByRole("button", { name: /Resume/ })).toBeTruthy();
-      expect(screen.getAllByText(WAITING_FOR_BOT)).toHaveLength(2);
+      expect(waitingLines()).toHaveLength(2);
     });
   });
 
