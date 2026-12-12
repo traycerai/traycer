@@ -142,6 +142,24 @@ describe("connector trigger descriptors refusals", () => {
     expect(strictAccepts(value)).toBe(false);
   });
 
+  it("takes an account name of 100 characters, and refuses one of 101, under the strict schema and the reader", () => {
+    const named = (length: number): unknown => ({
+      providers: [
+        {
+          ...slack,
+          installs: [
+            { installKey: "T1", accountDisplayName: "a".repeat(length) },
+          ],
+        },
+      ],
+    });
+
+    expect(strictAccepts(named(100))).toBe(true);
+    expect(readerAccepts(named(100))).toBe(true);
+    expect(strictAccepts(named(101))).toBe(false);
+    expect(readerAccepts(named(101))).toBe(false);
+  });
+
   it.each([
     ["the answer", { ...answer, extra: 1 }],
     ["a provider", { providers: [{ ...slack, extra: 1 }] }],

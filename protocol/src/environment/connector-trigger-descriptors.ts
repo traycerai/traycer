@@ -21,8 +21,11 @@ export const CONNECTOR_TRIGGER_DESCRIPTOR_INSTALLS_MAX = 100;
 
 const install = {
   installKey: z.string().min(1).max(255),
-  /** The account the install belongs to, where the provider names one. */
-  accountDisplayName: z.string().min(1).max(255).nullable(),
+  /**
+   * The account the install belongs to, where the provider names one: a
+   * GitHub install names its account's login; a stored-row install, none.
+   */
+  accountDisplayName: z.string().min(1).max(100).nullable(),
 };
 
 function inProviderOrder(
