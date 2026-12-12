@@ -47,6 +47,10 @@ for (const viewport of [
       const dialog = await openSettings(page);
 
       await expect(dialog.getByText(/memory/i)).toHaveCount(0);
+      // Exactly these headings: a restored Runs on field adds a fourth.
+      await expect(
+        dialog.locator('label[data-slot="label"], span[id].font-medium'),
+      ).toHaveText(["Name", "Mascot", "Slack"]);
       const boxes = [];
       for (const name of ["Name", "Mascot", "Slack"]) {
         boxes.push(await headingBox(dialog, name));

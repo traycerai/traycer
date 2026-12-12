@@ -59,7 +59,6 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => ({
     spineRef.value === null
       ? null
       : { hostClient: spineRef.value, hostId: null },
-  useHostRuntimeClient: () => spineRef.value,
 }));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -68,7 +67,6 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     spineRef.value === null
       ? null
       : { hostClient: spineRef.value, hostId: null },
-  useHostRuntimeClient: () => spineRef.value,
 }));
 
 const TASK_ID = "bot-settings-task";
