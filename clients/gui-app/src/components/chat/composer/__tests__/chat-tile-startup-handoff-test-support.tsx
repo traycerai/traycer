@@ -56,7 +56,7 @@ vi.mock("@/components/chat/use-open-chat-requests", async (importOriginal) => ({
   useOpenChatRequests: () => answers.openRequests,
 }));
 
-export function modelOption(harnessId: string, slug: string) {
+function modelOption(harnessId: string, slug: string) {
   return {
     harnessId,
     slug,
@@ -74,12 +74,11 @@ export function modelOption(harnessId: string, slug: string) {
 }
 
 // Stable references: a fresh list per render pushes a new catalog each time.
-export const MODELS: Readonly<Record<string, { readonly models: unknown[] }>> =
-  {
-    traycer: { models: [modelOption("traycer", "claude-sonnet-5.5")] },
-    codex: { models: [modelOption("codex", "gpt-6.1-sol")] },
-    claude: { models: [modelOption("claude", "sonnet")] },
-  };
+const MODELS: Readonly<Record<string, { readonly models: unknown[] }>> = {
+  traycer: { models: [modelOption("traycer", "claude-sonnet-5.5")] },
+  codex: { models: [modelOption("codex", "gpt-6.1-sol")] },
+  claude: { models: [modelOption("claude", "sonnet")] },
+};
 
 // The serving host's own lists - the person's machine, not the sandbox.
 vi.mock(
@@ -363,28 +362,25 @@ vi.mock("@/stores/composer/composer-draft-store", async (importOriginal) => {
   };
 });
 
-export type StartupKeys = typeof import("@/lib/composer/startup-keys");
+type StartupKeys = typeof import("@/lib/composer/startup-keys");
 export type Surfaces =
   typeof import("@/components/epic-canvas/renderers/chat-tile-lower-surfaces");
-export type Placement = typeof import("../restored-chat-composer");
-export type ContextModule = typeof import("../composer-startup-text-context");
-export type DraftMirrorModule =
-  typeof import("@/lib/drafts/draft-mirror-coordinator");
-export type DraftStoreModule =
-  typeof import("@/stores/composer/composer-draft-store");
-export type AuthStoreModule = typeof import("@/stores/auth/auth-store");
-export type FallbackModule =
+type Placement = typeof import("../restored-chat-composer");
+type ContextModule = typeof import("../composer-startup-text-context");
+type DraftMirrorModule = typeof import("@/lib/drafts/draft-mirror-coordinator");
+type DraftStoreModule = typeof import("@/stores/composer/composer-draft-store");
+type AuthStoreModule = typeof import("@/stores/auth/auth-store");
+type FallbackModule =
   typeof import("@/components/chat/fallback/fallback-state");
-export type TooltipModule = typeof import("@/components/ui/tooltip");
-export type ReadyModule =
+type TooltipModule = typeof import("@/components/ui/tooltip");
+type ReadyModule =
   typeof import("@/lib/composer/workspace-composer-availability");
-export type StartupChatTile =
-  import("@/lib/composer/startup-keys").StartupChatTile;
-export type RestoredChatDraft =
+type StartupChatTile = import("@/lib/composer/startup-keys").StartupChatTile;
+type RestoredChatDraft =
   import("@/lib/composer/restored-chat-draft").RestoredChatDraft;
-export type BoundRestoredChatDraft =
+type BoundRestoredChatDraft =
   import("@/lib/composer/restored-chat-draft").BoundRestoredChatDraft;
-export type SurfaceProps =
+type SurfaceProps =
   import("@/components/epic-canvas/renderers/chat-tile-lower-surfaces").ChatLowerInteractionSurfacesProps;
 export type PendingInterviewView =
   import("@/components/epic-canvas/renderers/chat-tile-types").PendingInterviewView;
@@ -406,24 +402,24 @@ export const RESTORED_BINDING: BoundRestoredChatDraft = {
   mayEdit: () => true,
 };
 
-export let keys: StartupKeys;
+let keys: StartupKeys;
 export let Surfaces: Surfaces["ChatLowerInteractionSurfaces"];
 export let RestoredChatComposerOwner: Placement["RestoredChatComposerOwner"];
 export let ChatLowerDock: Placement["ChatLowerDock"];
-export let RestoredChatComposerSnapshot: Placement["RestoredChatComposerSnapshot"];
+let RestoredChatComposerSnapshot: Placement["RestoredChatComposerSnapshot"];
 export let TileContext: ContextModule["ComposerStartupTileContext"];
 export let draftStore: DraftStoreModule;
-export let resetDraftMirrorCoordinatorForTests: DraftMirrorModule["resetDraftMirrorCoordinatorForTests"];
+let resetDraftMirrorCoordinatorForTests: DraftMirrorModule["resetDraftMirrorCoordinatorForTests"];
 export let bindComposerDraftHost: DraftMirrorModule["bindComposerDraftHost"];
 export let chatDraftKey: typeof import("@/lib/drafts/chat-draft-address").chatDraftKey;
-export let useAuthStore: AuthStoreModule["useAuthStore"];
-export let noProviderFallback: FallbackModule["NO_PROVIDER_FALLBACK"];
+let useAuthStore: AuthStoreModule["useAuthStore"];
+let noProviderFallback: FallbackModule["NO_PROVIDER_FALLBACK"];
 export let TooltipProvider: TooltipModule["TooltipProvider"];
-export let composerReady: ReadyModule["WORKSPACE_COMPOSER_READY"];
+let composerReady: ReadyModule["WORKSPACE_COMPOSER_READY"];
 export let harnessRow: typeof import("@/lib/sandboxes/__tests__/pending-send-fixtures").harnessRow;
 export let providerRow: typeof import("@/lib/sandboxes/__tests__/pending-send-fixtures").providerRow;
 export let seen: KeyboardEvent[] = [];
-export const noteKey = (event: KeyboardEvent): void => {
+const noteKey = (event: KeyboardEvent): void => {
   seen.push(event);
 };
 
@@ -494,7 +490,7 @@ export function installChatTileStartupHandoffHooks(): void {
 }
 
 /** The chat's own saved settings, once the host has answered; `null` before. */
-export let committedSettings: ChatRunSettings | null = null;
+let committedSettings: ChatRunSettings | null = null;
 
 export function surfaceProps(
   snapshotLoaded: boolean,
