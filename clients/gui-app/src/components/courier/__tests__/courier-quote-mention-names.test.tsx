@@ -12,7 +12,10 @@ import {
 } from "@/components/courier/__tests__/courier-bot-session-fixture";
 import { CourierQuoteStrip } from "@/components/courier/courier-quote-strip";
 import { CourierReplyBar } from "@/components/courier/courier-reply-bar";
-import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import {
+  chatProjection,
+  coolAllEpics,
+} from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import {
   chatTranscriptJumpKey,
   useChatTranscriptJumpStore,
@@ -42,7 +45,7 @@ function renameChat(session: OpenEpicStoreHandle, title: string): void {
   });
 }
 
-function renderStrip(session: OpenEpicStoreHandle): void {
+function renderStrip(session: OpenEpicStoreHandle, text: string = TEXT): void {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <BotChat
@@ -59,7 +62,7 @@ function renderStrip(session: OpenEpicStoreHandle): void {
         <CourierQuoteStrip
           side="bot"
           author="You"
-          text={TEXT}
+          text={text}
           target={{ kind: "message", messageId: MESSAGE_ID }}
         />
       </BotChat>
@@ -99,6 +102,34 @@ describe("a mention in a reply's quote", () => {
       target: { kind: "message", messageId: MESSAGE_ID },
       tileInstanceId: TILE_ID,
     });
+  });
+
+  it("reads an untitled bot and an untitled thread by their own untitled names", () => {
+    const session = openBotSession("");
+    act(() => {
+      session.store.setState((state) => ({
+        chats: {
+          allIds: [...state.chats.allIds, "thread-9"],
+          byId: {
+            ...state.chats.byId,
+            "thread-9": chatProjection("thread-9", {
+              title: "",
+              hostId: HOST_ID,
+              chatKind: "thread",
+              threadOf: BOT_CHAT_ID,
+            }),
+          },
+        },
+      }));
+    });
+    renderStrip(
+      session,
+      `ask @chat:${EPIC_ID}/${BOT_CHAT_ID} and @chat:${EPIC_ID}/thread-9`,
+    );
+
+    expect(screen.getByTestId("courier-bubble-quote").textContent).toContain(
+      "ask @New bot and @New thread",
+    );
   });
 
   it("reads as @agent where no open task holds the chat", () => {

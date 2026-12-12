@@ -99,6 +99,35 @@ describe("a thread's name", () => {
   });
 });
 
+describe("a thread preview's cut", () => {
+  const FAMILY = "\u{1F680}\u{1F9D1}\u{1F3FD}\u200D\u{1F4BB}";
+
+  it.each([
+    ["a line cut inside its emoji", `${"x".repeat(44)} @${FAMILY}`],
+    ["a longer line", `${"x".repeat(44)} @${FAMILY.repeat(8)} and more`],
+  ])(
+    "never splits a grapheme in %s and ends in an ellipsis",
+    async (_what, line) => {
+      await boot("answer");
+      const { threadPreviewTitle } =
+        await import("@/lib/bots-in-tasks/start-thread");
+
+      const title = threadPreviewTitle(line);
+
+      expect(title.isWellFormed()).toBe(true);
+      expect(title.endsWith("\u2026")).toBe(true);
+      const kept = title.slice(0, -1);
+      expect(line.startsWith(kept)).toBe(true);
+      expect(
+        kept.includes("\u{1F9D1}") ? kept.endsWith("\u{1F4BB}") : true,
+      ).toBe(true);
+      expect(
+        kept.includes("\u{1F4BB}") ? kept.includes("\u{1F9D1}") : true,
+      ).toBe(true);
+    },
+  );
+});
+
 describe("a thread the host refuses to make", () => {
   it.each([
     [

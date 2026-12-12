@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import REGRESSION from "@/lib/composer/mentions/__tests__/mention-names-in-text.cases.json";
 import {
   mentionedEpicIds,
   mentionNamesInText,
@@ -204,5 +205,132 @@ describe("mentionedEpicIds", () => {
 
   it("finds a task whose token ends in sentence punctuation", () => {
     expect(mentionedEpicIds("@epic:t1,")).toContain("t1");
+  });
+});
+
+describe("mentionNamesInText: a regression set", () => {
+  const titles = (
+    table: Readonly<Record<string, Readonly<Record<string, string>>>>,
+    epicId: string,
+    id: string,
+  ): string | null =>
+    Object.hasOwn(table, epicId) && Object.hasOwn(table[epicId], id)
+      ? table[epicId][id]
+      : null;
+  const lookup: MentionNameLookup = {
+    chatTitle: (epicId, chatId) =>
+      titles(REGRESSION.lookup.chats, epicId, chatId),
+    artifactTitle: (epicId, artifactId) =>
+      titles(REGRESSION.lookup.artifacts, epicId, artifactId),
+    taskTitle: (epicId) =>
+      Object.hasOwn(REGRESSION.lookup.tasks, epicId)
+        ? REGRESSION.lookup.tasks[
+            epicId as keyof typeof REGRESSION.lookup.tasks
+          ]
+        : null,
+  };
+
+  it.each(REGRESSION.cases.map((row) => [row.input, row] as const))(
+    "reads %j",
+    (_input, row) => {
+      if (row.kept !== null) {
+        expect(mentionNamesInText(row.input, lookup, "kept")).toBe(row.kept);
+      }
+      if (row.dropped !== null) {
+        expect(mentionNamesInText(row.input, lookup, "dropped")).toBe(
+          row.dropped,
+        );
+      }
+    },
+  );
+});
+
+describe("mentionNamesInText: long adversarial input", () => {
+  const N = 100_000;
+  // Each call measured 2-7 ms here; the budget leaves room for a slow machine.
+  const BUDGET_MS = 250;
+  const INPUTS: ReadonlyArray<readonly [string, string]> = [
+    ["a chat id of underscores", `@chat:t/${"_".repeat(N)}z`],
+    ["a path of underscores", `@path/${"_".repeat(N)}z`],
+    ["a pull request's repository", `@github-pr:org/${"a".repeat(N)}`],
+    ["a branch of underscores", `@git:branch:x${"_".repeat(N)}z`],
+    ["a task id of slashes", `@epic:a${"/".repeat(N)}z`],
+    ["underscores", "_".repeat(N)],
+    ["asterisks", "*".repeat(N)],
+    ["at signs", "@".repeat(N)],
+    ["slashes", "/".repeat(N)],
+    ["mixed marks", "_*@/".repeat(N / 4)],
+  ];
+
+  function elapsed(run: () => unknown): number {
+    const start = performance.now();
+    run();
+    return performance.now() - start;
+  }
+
+  it.each(INPUTS)("is read in linear time: %s", (_what, text) => {
+    expect(
+      elapsed(() => mentionNamesInText(text, LOOKUP, "kept")),
+    ).toBeLessThan(BUDGET_MS);
+    expect(
+      elapsed(() => mentionNamesInText(text, LOOKUP, "dropped")),
+    ).toBeLessThan(BUDGET_MS);
+    expect(elapsed(() => mentionedEpicIds(text))).toBeLessThan(BUDGET_MS);
+  });
+});
+
+describe("mentionNamesInText: text with no known token", () => {
+  const PIECES = [
+    "a",
+    "b",
+    "_",
+    "*",
+    "@",
+    "/",
+    ":",
+    ".",
+    "#",
+    "-",
+    "(",
+    ")",
+    "[",
+    "]",
+    " ",
+    "\n",
+    "`",
+    "~",
+    "\u00e9",
+    "\u4f60",
+    "1",
+    "https://",
+  ];
+  const KNOWN_PREFIX =
+    /@(?:chat|terminal-agent|terminal|epic|bot|browser-tab|spec|ticket|story|review|html|canvas|file-artifact|github-pr|github-issue|git):/u;
+
+  /** A small seeded generator, so the lines are the same on every run. */
+  function seeded(seed: number): () => number {
+    let state = seed;
+    return () => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  it("is written back as it was in kept mode", () => {
+    const next = seeded(20260612);
+    let checked = 0;
+    for (let line = 0; line < 2000; line += 1) {
+      const length = 1 + Math.floor(next() * 40);
+      let text = "";
+      for (let at = 0; at < length; at += 1) {
+        text += PIECES[Math.floor(next() * PIECES.length)];
+      }
+      if (KNOWN_PREFIX.test(text)) continue;
+      checked += 1;
+      expect(mentionNamesInText(text, LOOKUP, "kept")).toBe(text);
+    }
+    expect(checked).toBeGreaterThan(1500);
   });
 });
