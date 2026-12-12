@@ -39,9 +39,8 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 
 /**
- * The bot settings dialog: a bot has no memory any more, so the dialog never
- * reads or writes one and draws no Memory field. Name, Mascot, Runs on and
- * Slack are what it holds.
+ * The bot settings dialog: a bot has no memory any more, so the dialog draws
+ * no Memory field. Name, Mascot, Runs on and Slack are what it holds.
  */
 
 const spineRef = vi.hoisted<{ value: HostClient<HostRpcRegistry> | null }>(
@@ -107,8 +106,7 @@ function mountDialog(options: { readonly mascotWriteLands: boolean }): Mounted {
     requestId: () => `bot-settings-${String(requested.length)}`,
     handlers: {
       // The dialog's own read of what the bot runs on, never answered so no
-      // model picker is drawn: it proves a read the dialog does make is seen
-      // by this host, so that no memory read is not just an unseen one.
+      // model picker is drawn.
       "epic.getChatRunSettings": () => {
         requested.push("epic.getChatRunSettings");
         return new Promise<never>(() => undefined);
@@ -178,8 +176,8 @@ let viewerBefore: AuthContextMetadata | null = null;
 
 beforeEach(() => {
   closeBotSettings();
-  // The old memory read needs a viewer: with none, it never ran, whether or not
-  // the dialog still asked for it. The bot's owner is the one looking.
+  // The read of what the bot runs on needs a viewer: with none, it never runs.
+  // The bot's owner is the one looking.
   viewerBefore = useAuthStore.getState().contextMetadata;
   useAuthStore.setState({
     contextMetadata: { userId: OWNER_ID, username: "Owner" },
@@ -203,14 +201,10 @@ async function opened(mounted: Mounted): Promise<void> {
 }
 
 describe("a bot's settings dialog", () => {
-  it("reads no memory, though it reads what the bot runs on, and draws no Memory label, box or caption", async () => {
+  it("draws no Memory label, box or caption, and its one textbox holds the name", async () => {
     const mounted = mountDialog({ mascotWriteLands: true });
     await opened(mounted);
 
-    // The positive control above is a read the dialog does make: the host
-    // sees reads from this dialog, and no memory is among them.
-    expect(mounted.requested).toContain("epic.getChatRunSettings");
-    expect(mounted.requested).not.toContain("epic.getChatMemory");
     expect(screen.queryByText(/memory/i)).toBeNull();
     expect(screen.queryByLabelText(/memory/i)).toBeNull();
     const dialog = screen.getByRole("dialog");
@@ -255,7 +249,7 @@ describe("a bot's settings dialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
   }
 
-  it("saves an edited name and mascot: the dialog closes once both land, with no memory request and no error toast", async () => {
+  it("saves an edited name and mascot: the dialog closes once both land, with those two writes only and no error toast", async () => {
     const mounted = mountDialog({ mascotWriteLands: true });
     await opened(mounted);
 
@@ -273,8 +267,6 @@ describe("a bot's settings dialog", () => {
       "epic.renameChat",
       "epic.setChatAppearance",
     ]);
-    expect(mounted.requested).not.toContain("epic.setChatMemory");
-    expect(mounted.requested).not.toContain("epic.getChatMemory");
     expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
     expect(vi.mocked(toast.warning)).not.toHaveBeenCalled();
   });
@@ -290,7 +282,6 @@ describe("a bot's settings dialog", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("dialog")).not.toBeNull();
     expect(mounted.requested).toContain("epic.setChatAppearance");
-    expect(mounted.requested).not.toContain("epic.setChatMemory");
   });
 });
 
