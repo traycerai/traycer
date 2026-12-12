@@ -6,6 +6,7 @@ import {
   span,
   windowOf,
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import { unacceptedLocalSend } from "@/stores/chats/__tests__/unaccepted-local-send";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { ChatMessage } from "@/stores/composer/chat-store";
@@ -190,7 +191,7 @@ describe("the turn rail across a switch of view over one window", () => {
     });
   }
 
-  function sceneFor(courierSkin: boolean, window = freshWindow()) {
+  function sceneFor(courierSkin: boolean, window: TranscriptWindow) {
     return {
       ...scene(courierSkin ? FOLDED : null, messages),
       courierSkin,
