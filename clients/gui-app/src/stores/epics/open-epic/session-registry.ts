@@ -350,7 +350,11 @@ export interface OpenEpicSessionRegistryOptions {
 interface HeldBodyRestoreState {
   readonly userId: string;
   readonly pending: Set<HeldBodyClaim>;
-  read: Promise<void> | null;
+  read: {
+    readonly gate: Promise<void>;
+    readonly done: Promise<void>;
+    failed: boolean;
+  } | null;
   again: boolean;
 }
 
@@ -1080,6 +1084,7 @@ export class OpenEpicSessionRegistry {
           for (const claim of state.pending) claim.stop();
           state.pending.clear();
         }
+        this.sessions.notify();
       },
     });
     this.sessions = createSessionRegistry<EpicRegistrySession>({
@@ -1728,7 +1733,8 @@ export class OpenEpicSessionRegistry {
     if (current?.userId === userId) {
       for (const claim of current.pending)
         this.installClaim(current, claim, handle);
-      if (current.read) handle.holdBodyInstallsUntil?.(current.read);
+      if (current.read?.failed) this.readHeldBodies(handle, current, true);
+      else if (current.read) handle.holdBodyInstallsUntil?.(current.read.gate);
       return;
     }
     const state: HeldBodyRestoreState = {
@@ -1745,7 +1751,7 @@ export class OpenEpicSessionRegistry {
     const handle = this.peek(epicId);
     const state = this.heldBodyRestores.get(epicId);
     if (state?.userId !== userId || handle?.userId !== userId) return;
-    if (state.read) state.again = true;
+    if (state.read && !state.read.failed) state.again = true;
     else this.readHeldBodies(handle, state, false);
   }
 
@@ -1758,6 +1764,9 @@ export class OpenEpicSessionRegistry {
     if (!journal) return;
     const { epicId } = handle;
     const gate = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<void>();
+    const read = { gate: gate.promise, done: done.promise, failed: false };
+    let failure: unknown;
     const deadline = opening
       ? this.environment.clock.monotonicNow() + HELD_BODY_RESTORE_HOLD_MS
       : null;
@@ -1769,8 +1778,9 @@ export class OpenEpicSessionRegistry {
         gate.resolve();
       },
     );
-    state.read = gate.promise;
     if (opening) handle.holdBodyInstallsUntil?.(gate.promise);
+    state.read = read;
+    void done.promise.catch(() => undefined);
     void journal
       .take(state.userId, epicId)
       .then((bodies) => {
@@ -1795,10 +1805,17 @@ export class OpenEpicSessionRegistry {
             stop: () => undefined,
           };
           state.pending.add(claim);
+          this.bodyCutRevisions.set(
+            epicId,
+            (this.bodyCutRevisions.get(epicId) ?? 0) + 1,
+          );
           this.installClaim(state, claim, live);
         }
+        this.sessions.notify();
       })
       .catch((cause: unknown) => {
+        read.failed = true;
+        failure = cause;
         appLogger.warn(
           "[open-epic-session-registry] kept edits could not be read",
           { epicId, error: describeLogError(cause) },
@@ -1807,11 +1824,15 @@ export class OpenEpicSessionRegistry {
       .finally(() => {
         bound.cancel();
         gate.resolve();
-        state.read = null;
+        if (!read.failed && state.read === read) state.read = null;
         if (state.again && this.heldBodyRestores.get(epicId) === state) {
           state.again = false;
+          state.read = null;
           this.retakeHeldBodies(state.userId, epicId);
         }
+        this.sessions.notify();
+        if (read.failed) done.reject(failure);
+        else done.resolve();
       });
   }
 
@@ -1858,6 +1879,7 @@ export class OpenEpicSessionRegistry {
         if (placed) {
           state.pending.delete(claim);
           journal.settle(edits, restored.cuts);
+          this.sessions.notify();
         } else {
           claim.stop();
           claim.stop = () => undefined;
@@ -1882,6 +1904,7 @@ export class OpenEpicSessionRegistry {
     }
     state.pending.clear();
     this.heldBodyJournal?.closeTask(state.userId, epicId, true);
+    this.sessions.notify();
   }
 
   discardHeldBodies(epicId: string): void {
@@ -3356,12 +3379,17 @@ export class OpenEpicSessionRegistry {
   }
 
   /** One row per task across its live handle, retained replicas and held documents. */
-  private collectUnsyncedRows(forExit: boolean): UnsyncedRow[] {
+  private collectUnsyncedRows(
+    forExit: boolean,
+    requireHostAck: boolean,
+  ): UnsyncedRow[] {
+    const keptBodiesAreSafe = forExit && !requireHostAck;
     const epics = new Set([
       ...this.sessions.list().map((session) => session.epicId),
       ...this.retained.keys(),
       ...this.bodyProgress.keys(),
       ...(forExit ? this.owedWrites.keys() : []),
+      ...(requireHostAck ? this.heldBodyRestores.keys() : []),
     ]);
     return Array.from(epics).flatMap((epicId) => {
       const live = this.peek(epicId);
@@ -3371,10 +3399,22 @@ export class OpenEpicSessionRegistry {
       if (live) handles.unshift(live);
       const queueSize = sumRetainedQueueSize(retained) + work.queueSize;
       const owesWrite = forExit && this.owedWrites.has(epicId);
+      const pendingRestore =
+        requireHostAck &&
+        (this.heldBodyRestores.get(epicId)?.pending.size ?? 0) > 0;
       if (!owesWrite) {
-        if (!this.bodyProgress.has(epicId) && !retained.length && !work.dirty)
+        if (
+          !pendingRestore &&
+          !this.bodyProgress.has(epicId) &&
+          !retained.length &&
+          !work.dirty
+        )
           return [];
-        if (forExit && !queueSize && this.onlyKeptBodyWork(epicId, handles))
+        if (
+          keptBodiesAreSafe &&
+          !queueSize &&
+          this.onlyKeptBodyWork(epicId, handles)
+        )
           return [];
       }
       return [
@@ -3388,21 +3428,48 @@ export class OpenEpicSessionRegistry {
             ),
             epicId,
           ),
-          workRevision: JSON.stringify(
-            handles.length
-              ? handles.map((handle) =>
-                  liveWorkRevision(handle.store.getState()),
-                )
-              : [rendererWorkIdentity, this.bodyCutRevisions.get(epicId) ?? 0],
+          workRevision: this.unsyncedWorkRevision(
+            epicId,
+            handles,
+            requireHostAck,
           ),
-          unsyncable:
-            owesWrite ||
-            !live ||
-            retained.length > 0 ||
-            this.holdsUnreadableBody(epicId),
+          unsyncable: this.isUnsyncableWork(
+            epicId,
+            live,
+            retained,
+            owesWrite || pendingRestore,
+          ),
         },
       ];
     });
+  }
+
+  private unsyncedWorkRevision(
+    epicId: string,
+    handles: readonly OpenEpicStoreHandle[],
+    requireHostAck: boolean,
+  ): string {
+    const revision = this.bodyCutRevisions.get(epicId) ?? 0;
+    return JSON.stringify([
+      ...(handles.length
+        ? handles.map((handle) => liveWorkRevision(handle.store.getState()))
+        : [rendererWorkIdentity, revision]),
+      ...(requireHostAck ? [revision] : []),
+    ]);
+  }
+
+  private isUnsyncableWork(
+    epicId: string,
+    live: OpenEpicStoreHandle | null,
+    retained: readonly RetainedUnsyncedBuffer[],
+    unresolvedLocalWork: boolean,
+  ): boolean {
+    return (
+      unresolvedLocalWork ||
+      live === null ||
+      retained.length > 0 ||
+      this.holdsUnreadableBody(epicId)
+    );
   }
 
   private onlyKeptBodyWork(
@@ -3460,7 +3527,9 @@ export class OpenEpicSessionRegistry {
     // that changes when an unrelated epic's title does. The walk is bounded by
     // `maxLive` (5) plus retentions and this is a gate on a user gesture, so it
     // stays unmemoized rather than borrowing an invalidation it does not fit.
-    return this.collectUnsyncedRows(false).some((row) => row.epicId === epicId);
+    return this.collectUnsyncedRows(false, false).some(
+      (row) => row.epicId === epicId,
+    );
   }
 
   /**
@@ -3471,7 +3540,29 @@ export class OpenEpicSessionRegistry {
    * every tab is either fully synced or has no unresolved local dirty state.
    */
   getUnsyncedExitSnapshot(): ReadonlyArray<UnsyncedExitRow> {
-    return this.collectUnsyncedRows(true);
+    return this.collectUnsyncedRows(true, false);
+  }
+
+  /** Ordinary Quit asks before leaving work only stored on this device. */
+  getUnsyncedQuitSnapshot(): ReadonlyArray<UnsyncedExitRow> {
+    return this.collectUnsyncedRows(true, true);
+  }
+
+  /** Wait for the device copies being read before reviewing Quit. */
+  async waitForHeldBodyReads(): Promise<void> {
+    for (;;) {
+      const reads = Array.from(this.heldBodyRestores.values()).flatMap(
+        (state) => (state.read === null ? [] : [state.read.done]),
+      );
+      if (reads.length === 0) return;
+      await Promise.all(reads);
+    }
+  }
+
+  hasUnresolvedHeldBodyReads(): boolean {
+    return Array.from(this.heldBodyRestores.values()).some(
+      (state) => state.read !== null,
+    );
   }
 
   getUnsyncedEdits(): ReadonlyArray<UnsyncedEditsEntry> {
@@ -3479,7 +3570,7 @@ export class OpenEpicSessionRegistry {
     // assignable to `UnsyncedEditsEntry`, so handing the walk's rows straight
     // back would put `unsyncable` on the object at RUNTIME and send it over
     // IPC, which is the thing the split exists to prevent.
-    const out = this.collectUnsyncedRows(true).map(toWireEntry);
+    const out = this.collectUnsyncedRows(true, false).map(toWireEntry);
     // EVERY wire field is in the key. `unsyncable` was missing once: a dirty
     // live session re-pointed into a retained buffer with a clean replacement
     // leaves `queueSize` / `isDirty` / `title` unchanged while `unsyncable`
@@ -3505,7 +3596,7 @@ export class OpenEpicSessionRegistry {
    * Tasks whose work needs confirmation before restarting to install an update.
    */
   unsyncableWork(): ReadonlyArray<UnsyncedEditsEntry> {
-    return this.collectUnsyncedRows(true)
+    return this.collectUnsyncedRows(true, false)
       .filter((row) => row.unsyncable)
       .map(toWireEntry);
   }

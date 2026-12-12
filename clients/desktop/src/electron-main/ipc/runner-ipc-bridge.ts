@@ -1366,7 +1366,11 @@ export class RunnerIpcBridge {
   requestWindowUnsyncedSnapshots(
     windowId: string | null,
     timeoutMs: number,
-    options: { readonly fenceId?: string; readonly reviewOnly: boolean },
+    options: {
+      readonly fenceId?: string;
+      readonly reviewOnly: boolean;
+      readonly requireHostAck?: boolean;
+    },
   ): Promise<readonly WindowUnsyncedSnapshot[]> {
     const records = this.windowRegistry
       .records()
@@ -1380,12 +1384,18 @@ export class RunnerIpcBridge {
             ),
           ];
         }
-        // A renderer that never mounted AppShell holds no Epic sessions.
         // A previously ready renderer may still have a cached dirty snapshot.
+        // Quit also needs an answer for a window that has not reported ready.
         const snapshot = this.unsyncedEditsSnapshots.get(record.windowId);
-        return snapshot === undefined
+        return snapshot === undefined && options.requireHostAck !== true
           ? []
-          : [Promise.resolve({ record, snapshot, fresh: false })];
+          : [
+              Promise.resolve({
+                record,
+                snapshot: snapshot ?? [],
+                fresh: false,
+              }),
+            ];
       }),
     );
   }
@@ -1739,7 +1749,11 @@ export class RunnerIpcBridge {
   private requestWindowSnapshot(
     record: IpcWindowRecord,
     timeoutMs: number,
-    options: { readonly fenceId?: string; readonly reviewOnly: boolean },
+    options: {
+      readonly fenceId?: string;
+      readonly reviewOnly: boolean;
+      readonly requireHostAck?: boolean;
+    },
   ): Promise<{
     readonly snapshot: UnsyncedEditsSnapshot;
     readonly fresh: boolean;
@@ -1797,6 +1811,7 @@ export class RunnerIpcBridge {
               ? {}
               : { fenceId: options.fenceId }),
             ...(options.reviewOnly ? { reviewOnly: true } : {}),
+            ...(options.requireHostAck ? { requireHostAck: true } : {}),
           },
         )
       ) {

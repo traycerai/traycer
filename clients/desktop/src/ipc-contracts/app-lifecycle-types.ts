@@ -70,6 +70,7 @@ export interface FreshUnsyncedSnapshotRequest {
   readonly requestId: string;
   readonly fenceId?: string;
   readonly reviewOnly?: boolean;
+  readonly requireHostAck?: boolean;
 }
 
 export interface FreshUnsyncedSnapshotResponse {

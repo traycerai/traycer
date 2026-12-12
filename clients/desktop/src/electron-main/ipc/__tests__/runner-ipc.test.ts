@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { DesktopStateStore } from "../../windows/desktop-state-store";
 import { join } from "node:path";
 import log from "electron-log";
-import { ipcRenderer } from "electron";
+import { dialog, ipcRenderer } from "electron";
 import {
   afterEach,
   beforeEach,
@@ -43,6 +43,7 @@ import type { UnsyncedEditsSnapshotEntry } from "../../../ipc-contracts/app-life
 import type {
   IpcHostLifecycle,
   IpcManagedWindow,
+  RunnerIpcBridge as IpcRunnerBridge,
   IpcWindowRecord,
   IpcWindowRegistry,
 } from "../runner-ipc-bridge";
@@ -344,6 +345,7 @@ vi.mock("electron", () => ({
   dialog: {
     showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })),
     showSaveDialog: vi.fn(async () => ({ canceled: true })),
+    showMessageBox: vi.fn(async () => ({ response: 1 })),
   },
   BrowserWindow: {
     fromWebContents: vi.fn(() => null),
@@ -463,6 +465,42 @@ class FakeHost extends EventEmitter implements IpcHostLifecycle {
 
 function buildWindow(): CapturingWindow {
   return buildWindowWithDestroyed(false);
+}
+
+function createSingleWindowBridge(
+  RunnerIpcBridge: typeof import("../register-runner-ipc").RunnerIpcBridge,
+  window: CapturingWindow,
+): IpcRunnerBridge {
+  return new RunnerIpcBridge({
+    host: new FakeHost(),
+    hostController: new FakeHostController(),
+    authnBaseUrl: "http://localhost:5005",
+    authRedirectUri: null,
+    tray: null,
+    zoomController: undefined,
+    authTokenStore: undefined,
+    window,
+  });
+}
+
+function createMultiWindowBridge(
+  RunnerIpcBridge: typeof import("../register-runner-ipc").RunnerIpcBridge,
+  windowRegistry: IpcWindowRegistry,
+): IpcRunnerBridge {
+  return new RunnerIpcBridge({
+    host: new FakeHost(),
+    hostController: new FakeHostController(),
+    authnBaseUrl: "http://localhost:5005",
+    authRedirectUri: null,
+    tray: null,
+    zoomController: undefined,
+    authTokenStore: undefined,
+    windowRegistry,
+    ownership: new EpicWindowOwnership(null),
+    perWindowState: new PerWindowState(null),
+    authSession: new DesktopAuthSession(),
+    quitState: undefined,
+  });
 }
 
 function buildDestroyedWindow(): CapturingWindow {
@@ -1262,20 +1300,7 @@ describe("RunnerIpcBridge", () => {
     const windowB = buildWindow();
     registry.add("window-a", 101, windowA);
     registry.add("window-b", 202, windowB);
-    const bridge = new mod.RunnerIpcBridge({
-      host: new FakeHost(),
-      hostController: new FakeHostController(),
-      authnBaseUrl: "http://localhost:5005",
-      authRedirectUri: null,
-      tray: null,
-      zoomController: undefined,
-      authTokenStore: undefined,
-      windowRegistry: registry,
-      ownership: new EpicWindowOwnership(null),
-      perWindowState: new PerWindowState(null),
-      authSession: new DesktopAuthSession(),
-      quitState: undefined,
-    });
+    const bridge = createMultiWindowBridge(mod.RunnerIpcBridge, registry);
     bridge.install();
 
     const start = ipcMainState.handlers.get(RunnerHostInvoke.deviceFlowStart);
@@ -4076,20 +4101,7 @@ exit 1
     const windowB = buildWindow();
     registry.add("window-a", 101, windowA);
     registry.add("window-b", 202, windowB);
-    const bridge = new mod.RunnerIpcBridge({
-      host: new FakeHost(),
-      hostController: new FakeHostController(),
-      authnBaseUrl: "http://localhost:5005",
-      authRedirectUri: null,
-      tray: null,
-      zoomController: undefined,
-      authTokenStore: undefined,
-      windowRegistry: registry,
-      ownership: new EpicWindowOwnership(null),
-      perWindowState: new PerWindowState(null),
-      authSession: new DesktopAuthSession(),
-      quitState: undefined,
-    });
+    const bridge = createMultiWindowBridge(mod.RunnerIpcBridge, registry);
     bridge.install();
 
     const setSnapshotHandler = ipcMainState.handlers.get(
@@ -4098,7 +4110,14 @@ exit 1
     const respondHandler = ipcMainState.handlers.get(
       RunnerHostInvoke.respondToQuitRequest,
     );
-    if (setSnapshotHandler === undefined || respondHandler === undefined) {
+    const freshResponseHandler = ipcMainState.handlers.get(
+      RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+    );
+    if (
+      setSnapshotHandler === undefined ||
+      respondHandler === undefined ||
+      freshResponseHandler === undefined
+    ) {
       throw new Error("appLifecycle handlers missing");
     }
 
@@ -4141,8 +4160,54 @@ exit 1
     registry.focusById("window-b");
     windowA.sentMessages.length = 0;
     windowB.sentMessages.length = 0;
+    const installFreshReplies = (
+      window: CapturingWindow,
+      webContentsId: number,
+      snapshot: ReadonlyArray<UnsyncedEditsSnapshotEntry>,
+    ): void => {
+      const send = window.webContents.send;
+      window.webContents.send = (channel, payload) => {
+        send(channel, payload);
+        if (
+          channel !== RunnerHostEvent.getFreshUnsyncedSnapshot ||
+          payload === null ||
+          typeof payload !== "object"
+        )
+          return;
+        const requestId: unknown = Reflect.get(payload, "requestId");
+        const fenceId: unknown = Reflect.get(payload, "fenceId");
+        if (typeof requestId !== "string")
+          throw new Error("fresh snapshot request id missing");
+        void freshResponseHandler(sender(webContentsId), {
+          requestId,
+          snapshot,
+          supportsExitFence: true,
+          ...(typeof fenceId === "string" ? { heldFenceId: fenceId } : {}),
+        });
+      };
+    };
+    bridge.appLifecycleReadyWindowIds.add("window-a");
+    bridge.appLifecycleReadyWindowIds.add("window-b");
+    installFreshReplies(windowA, 101, [
+      {
+        epicId: "epic-a",
+        title: "Alpha",
+        queueSize: 0,
+        isDirty: true,
+        unsyncable: false,
+      },
+    ]);
+    installFreshReplies(windowB, 202, [
+      {
+        epicId: "epic-b",
+        title: "Beta",
+        queueSize: 2,
+        isDirty: true,
+        unsyncable: false,
+      },
+    ]);
     const decision = bridge.unsyncedExitGate.run(
-      { kind: "quit", timeoutMs: 0 },
+      { kind: "quit", timeoutMs: 250 },
       () => "authorized",
     );
     const questionFor = (window: CapturingWindow) =>
@@ -5704,6 +5769,454 @@ exit 1
     await expect(inFlight).resolves.toEqual(authoritative);
     expect(bridge.getUnsyncedEditsSnapshot()).toEqual(authoritative);
     bridge.dispose();
+  });
+
+  it("holds quit for host-unacknowledged work and leaves close-window reads unchanged", async () => {
+    const mod = await import("../register-runner-ipc");
+    const window = buildWindow();
+    const originalSend = window.webContents.send;
+    const quitRequest = Promise.withResolvers<unknown>();
+    let hostAcknowledged = false;
+    const bridge = createSingleWindowBridge(mod.RunnerIpcBridge, window);
+    window.webContents.send = (channel, payload) => {
+      originalSend(channel, payload);
+      if (payload === null || typeof payload !== "object") return;
+      const requestId: unknown = Reflect.get(payload, "requestId");
+      if (channel === RunnerHostEvent.getFreshUnsyncedSnapshot) {
+        if (typeof requestId !== "string")
+          throw new Error("fresh snapshot request id missing");
+        const freshHandler = ipcMainState.handlers.get(
+          RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+        );
+        if (freshHandler === undefined)
+          throw new Error("fresh snapshot IPC handler missing");
+        const requireHostAck = Reflect.get(payload, "requireHostAck") === true;
+        const fenceId: unknown = Reflect.get(payload, "fenceId");
+        void freshHandler(bareEvent(), {
+          requestId,
+          snapshot:
+            requireHostAck && !hostAcknowledged
+              ? [
+                  {
+                    epicId: "journal-only-task",
+                    title: "Journal only",
+                    queueSize: 0,
+                    isDirty: true,
+                    unsyncable: false,
+                  },
+                ]
+              : [],
+          supportsExitFence: true,
+          ...(typeof fenceId === "string" ? { heldFenceId: fenceId } : {}),
+        });
+        return;
+      }
+      if (channel !== RunnerHostEvent.quitRequested) return;
+      if (typeof requestId !== "string")
+        throw new Error("quit request id missing");
+      quitRequest.resolve(payload);
+      const acknowledgeHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.acknowledgeQuitRequest,
+      );
+      if (acknowledgeHandler === undefined)
+        throw new Error("quit acknowledgement IPC handler missing");
+      void acknowledgeHandler(bareEvent(), requestId);
+    };
+    bridge.install();
+    bridge.appLifecycleReadyWindowIds.add("primary");
+
+    try {
+      let proceeded = false;
+      const quit = bridge.unsyncedExitGate.run(
+        { kind: "quit", timeoutMs: 250 },
+        () => {
+          proceeded = true;
+          return "quit";
+        },
+      );
+      const firstGateEvent = await Promise.race([
+        quitRequest.promise.then((request) => ({
+          kind: "decision" as const,
+          request,
+        })),
+        quit.then((result) => ({ kind: "finished" as const, result })),
+      ]);
+      expect(firstGateEvent.kind).toBe("decision");
+      expect(proceeded).toBe(false);
+
+      const requestId =
+        firstGateEvent.kind === "decision" &&
+        firstGateEvent.request !== null &&
+        typeof firstGateEvent.request === "object"
+          ? Reflect.get(firstGateEvent.request, "requestId")
+          : null;
+      if (typeof requestId !== "string")
+        throw new Error("quit decision request id missing");
+      const respondHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.respondToQuitRequest,
+      );
+      if (respondHandler === undefined)
+        throw new Error("quit decision IPC handler missing");
+
+      hostAcknowledged = true;
+      await respondHandler(bareEvent(), {
+        requestId,
+        decision: "proceed",
+      });
+      await expect(quit).resolves.toBe("quit");
+      expect(proceeded).toBe(true);
+
+      const freshRequestsBeforeClose = window.sentMessages.filter(
+        ({ channel }) => channel === RunnerHostEvent.getFreshUnsyncedSnapshot,
+      );
+      await expect(
+        bridge.unsyncedExitGate.run(
+          {
+            kind: "close-window",
+            windowId: "primary",
+            timeoutMs: 250,
+            askNatively: async () => true,
+          },
+          () => "close",
+        ),
+      ).resolves.toBe("close");
+      const closeRequests = window.sentMessages
+        .filter(
+          ({ channel }) => channel === RunnerHostEvent.getFreshUnsyncedSnapshot,
+        )
+        .slice(freshRequestsBeforeClose.length);
+      expect(closeRequests).not.toHaveLength(0);
+      expect(
+        closeRequests.every(
+          ({ payload: request }) =>
+            request !== null &&
+            typeof request === "object" &&
+            !Reflect.has(request, "requireHostAck"),
+        ),
+      ).toBe(true);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it.each([
+    { label: "Cancel", response: 1, expected: undefined },
+    { label: "Quit anyway", response: 0, expected: "quit" },
+  ])(
+    "uses the native fallback after a stale snapshot and honors $label",
+    async ({ response, expected }) => {
+      vi.useFakeTimers();
+      const dialogResult = Promise.withResolvers<{
+        readonly response: number;
+        readonly checkboxChecked: boolean;
+      }>();
+      vi.mocked(dialog.showMessageBox).mockReturnValue(dialogResult.promise);
+      const mod = await import("../register-runner-ipc");
+      const window = buildWindow();
+      const bridge = createSingleWindowBridge(mod.RunnerIpcBridge, window);
+      bridge.install();
+      bridge.appLifecycleReadyWindowIds.add("primary");
+
+      try {
+        let proceeded = false;
+        const quit = bridge.unsyncedExitGate.run(
+          { kind: "quit", timeoutMs: 250 },
+          () => {
+            proceeded = true;
+            return "quit";
+          },
+        );
+        await vi.advanceTimersByTimeAsync(250);
+
+        expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+        const options = vi.mocked(dialog.showMessageBox).mock.calls[0]?.[0];
+        expect(options).toMatchObject({
+          message: "Traycer could not check for unsaved changes.",
+          buttons: ["Quit anyway", "Cancel"],
+          defaultId: 1,
+          cancelId: 1,
+        });
+        expect(options).toMatchObject({ noLink: true });
+        expect(proceeded).toBe(false);
+
+        dialogResult.resolve({ response, checkboxChecked: false });
+        if (response === 0) await vi.advanceTimersByTimeAsync(500);
+        await expect(quit).resolves.toBe(expected);
+        expect(proceeded).toBe(response === 0);
+        expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+      } finally {
+        bridge.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("asks natively when a registered quit window has not advertised readiness", async () => {
+    const mod = await import("../register-runner-ipc");
+    const window = buildWindow();
+    vi.mocked(dialog.showMessageBox).mockResolvedValue({
+      response: 1,
+      checkboxChecked: false,
+    });
+    const bridge = createSingleWindowBridge(mod.RunnerIpcBridge, window);
+    bridge.install();
+
+    try {
+      let proceeded = false;
+      const result = await bridge.unsyncedExitGate.run(
+        { kind: "quit", timeoutMs: 250 },
+        () => {
+          proceeded = true;
+          return "quit";
+        },
+      );
+      expect({
+        result,
+        proceeded,
+        freshQueries: window.sentMessages.filter(
+          ({ channel }) => channel === RunnerHostEvent.getFreshUnsyncedSnapshot,
+        ),
+        dialogCalls: vi.mocked(dialog.showMessageBox).mock.calls,
+      }).toEqual({
+        result: undefined,
+        proceeded: false,
+        freshQueries: [],
+        dialogCalls: [
+          [
+            expect.objectContaining({
+              message: "Traycer could not check for unsaved changes.",
+              buttons: ["Quit anyway", "Cancel"],
+              defaultId: 1,
+              cancelId: 1,
+            }),
+          ],
+        ],
+      });
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it.each([
+    { label: "proceed", decision: "proceed", expected: "quit", response: 0 },
+    {
+      label: "cancel",
+      decision: "userCancelled",
+      expected: undefined,
+      response: null,
+    },
+  ] as const)(
+    "asks the live window to $label before any stale-window fallback",
+    async ({ decision, expected, response }) => {
+      vi.useFakeTimers();
+      const dialogResult = Promise.withResolvers<{
+        readonly response: number;
+        readonly checkboxChecked: boolean;
+      }>();
+      const nativeDialogShown = Promise.withResolvers<void>();
+      vi.mocked(dialog.showMessageBox).mockImplementation(() => {
+        nativeDialogShown.resolve();
+        return dialogResult.promise;
+      });
+      const mod = await import("../register-runner-ipc");
+      const registry = new FakeWindowRegistry();
+      const staleWindow = buildWindow();
+      const liveWindow = buildWindow();
+      registry.add("stale-window", 101, staleWindow);
+      registry.add("live-window", 202, liveWindow);
+      const bridge = createMultiWindowBridge(mod.RunnerIpcBridge, registry);
+      bridge.install();
+      bridge.appLifecycleReadyWindowIds.add("stale-window");
+      bridge.appLifecycleReadyWindowIds.add("live-window");
+      const setSnapshotHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.setUnsyncedEditsSnapshot,
+      );
+      let liveWindowAcknowledged = false;
+      const quitQuestion = Promise.withResolvers<unknown>();
+      const freshResponseHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+      );
+      const acknowledgeHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.acknowledgeQuitRequest,
+      );
+      const respondHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.respondToQuitRequest,
+      );
+      if (
+        setSnapshotHandler === undefined ||
+        freshResponseHandler === undefined ||
+        acknowledgeHandler === undefined ||
+        respondHandler === undefined
+      )
+        throw new Error("appLifecycle handlers missing");
+
+      staleWindow.webContents.send = (channel, payload) => {
+        const message = { channel, payload };
+        staleWindow.sentMessages.push(message);
+        sentMessages.push(message);
+      };
+      liveWindow.webContents.send = (channel, payload) => {
+        const message = { channel, payload };
+        liveWindow.sentMessages.push(message);
+        sentMessages.push(message);
+        if (payload === null || typeof payload !== "object") return;
+        const requestId: unknown = Reflect.get(payload, "requestId");
+        if (channel === RunnerHostEvent.getFreshUnsyncedSnapshot) {
+          if (typeof requestId !== "string")
+            throw new Error("fresh snapshot request id missing");
+          const fenceId: unknown = Reflect.get(payload, "fenceId");
+          void freshResponseHandler(sender(202), {
+            requestId,
+            snapshot: liveWindowAcknowledged
+              ? []
+              : [
+                  {
+                    epicId: "live-task",
+                    title: "Live work",
+                    queueSize: 1,
+                    isDirty: true,
+                    unsyncable: false,
+                  },
+                ],
+            supportsExitFence: true,
+            ...(typeof fenceId === "string" ? { heldFenceId: fenceId } : {}),
+          });
+          return;
+        }
+        if (channel !== RunnerHostEvent.quitRequested) return;
+        quitQuestion.resolve(payload);
+        void acknowledgeHandler(sender(202), requestId);
+      };
+
+      try {
+        await setSnapshotHandler(sender(101), [
+          {
+            epicId: "stale-task",
+            title: "Cached stale work",
+            queueSize: 1,
+            isDirty: true,
+            unsyncable: false,
+          },
+        ]);
+        const quit = bridge.unsyncedExitGate.run(
+          { kind: "quit", timeoutMs: 250 },
+          () => "quit",
+        );
+        await vi.advanceTimersByTimeAsync(250);
+
+        const question = await quitQuestion.promise;
+        expect(liveWindow.sentMessages).toContainEqual(
+          expect.objectContaining({
+            channel: RunnerHostEvent.quitRequested,
+            payload: expect.objectContaining({ kind: "quit" }),
+          }),
+        );
+        expect(staleWindow.sentMessages).toContainEqual(
+          expect.objectContaining({
+            channel: RunnerHostEvent.quitRequested,
+            payload: expect.objectContaining({ kind: "quit" }),
+          }),
+        );
+        if (question === null || typeof question !== "object")
+          throw new Error("live quit request was malformed");
+        const requestId: unknown = Reflect.get(question, "requestId");
+        if (typeof requestId !== "string")
+          throw new Error("live quit request id missing");
+        liveWindowAcknowledged = true;
+        await respondHandler(sender(202), {
+          requestId,
+          decision,
+        });
+        if (response === null) {
+          await expect(quit).resolves.toBeUndefined();
+          expect(dialog.showMessageBox).not.toHaveBeenCalled();
+        } else {
+          await vi.advanceTimersByTimeAsync(1_000);
+          await nativeDialogShown.promise;
+          expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+          const options = vi.mocked(dialog.showMessageBox).mock.calls[0]?.[0];
+          expect(options).toMatchObject({
+            message: "Traycer could not check for unsaved changes.",
+            buttons: ["Quit anyway", "Cancel"],
+            defaultId: 1,
+            cancelId: 1,
+          });
+          dialogResult.resolve({ response, checkboxChecked: false });
+          await vi.advanceTimersByTimeAsync(500);
+          await expect(quit).resolves.toBe(expected);
+          expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        bridge.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("uses the native fallback when a dirty window never acknowledges its quit request", async () => {
+    vi.useFakeTimers();
+    const dialogResult = Promise.withResolvers<{
+      readonly response: number;
+      readonly checkboxChecked: boolean;
+    }>();
+    vi.mocked(dialog.showMessageBox).mockReturnValue(dialogResult.promise);
+    const mod = await import("../register-runner-ipc");
+    const window = buildWindow();
+    const originalSend = window.webContents.send;
+    const bridge = createSingleWindowBridge(mod.RunnerIpcBridge, window);
+    window.webContents.send = (channel, payload) => {
+      originalSend(channel, payload);
+      if (
+        channel !== RunnerHostEvent.getFreshUnsyncedSnapshot ||
+        payload === null ||
+        typeof payload !== "object"
+      )
+        return;
+      const requestId: unknown = Reflect.get(payload, "requestId");
+      if (typeof requestId !== "string")
+        throw new Error("fresh snapshot request id missing");
+      const freshResponseHandler = ipcMainState.handlers.get(
+        RunnerHostInvoke.freshUnsyncedSnapshotResponse,
+      );
+      if (freshResponseHandler === undefined)
+        throw new Error("fresh snapshot IPC handler missing");
+      void freshResponseHandler(bareEvent(), {
+        requestId,
+        snapshot: [
+          {
+            epicId: "unacknowledged-task",
+            title: "Unacknowledged work",
+            queueSize: 1,
+            isDirty: true,
+            unsyncable: false,
+          },
+        ],
+      });
+    };
+    bridge.install();
+    bridge.appLifecycleReadyWindowIds.add("primary");
+
+    try {
+      const quit = bridge.unsyncedExitGate.run(
+        { kind: "quit", timeoutMs: 250 },
+        () => "quit",
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+      const options = vi.mocked(dialog.showMessageBox).mock.calls[0]?.[0];
+      expect(options).toMatchObject({
+        message: "Traycer could not check for unsaved changes.",
+        buttons: ["Quit anyway", "Cancel"],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      dialogResult.resolve({ response: 1, checkboxChecked: false });
+      await expect(quit).resolves.toBeUndefined();
+      expect(dialog.showMessageBox).toHaveBeenCalledTimes(1);
+    } finally {
+      bridge.dispose();
+      vi.useRealTimers();
+    }
   });
 
   // H10: main now captures the final browser state directly off the

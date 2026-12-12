@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { dialog } from "electron";
 import { log } from "../app/logger";
 import { applyQuitDecision } from "../startup/quit-decision";
 import { appIconBadgeWindows } from "../windows/app-icon-badge-windows";
@@ -41,7 +42,7 @@ interface WindowWork {
 
 interface AnsweredWork {
   readonly owner: WindowWork;
-  readonly decision: QuitDecision | "native-close";
+  readonly decision: QuitDecision | "native-close" | "native-quit";
 }
 
 interface SealedExit {
@@ -82,6 +83,24 @@ export class UnsyncedExitGate {
   createAttempt(scope: OwnerExit): UnsyncedExitAttempt {
     const windowId = scope.kind === "quit" ? null : scope.windowId;
     let approved: readonly AnsweredWork[] | null = null;
+    let nativeQuitDecision: Promise<boolean> | null = null;
+    const confirmQuitAnyway = (): Promise<boolean> => {
+      nativeQuitDecision ??= dialog
+        .showMessageBox({
+          type: "warning",
+          message: "Traycer could not check for unsaved changes.",
+          buttons: ["Quit anyway", "Cancel"],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+        })
+        .then(({ response }) => response === 0)
+        .catch((error: unknown) => {
+          log.warn("[desktop] unsynced quit message failed", { error });
+          return false;
+        });
+      return nativeQuitDecision;
+    };
     const windows = this.bridge.windowRegistry.records();
     const hidden = windows.filter(({ window }) => !window.isVisible());
     const focused = windows.find(({ window }) => window.isFocused());
@@ -106,15 +125,25 @@ export class UnsyncedExitGate {
     const read = (fenceId: string | undefined) =>
       this.bridge.requestWindowUnsyncedSnapshots(windowId, scope.timeoutMs, {
         reviewOnly: true,
+        ...(scope.kind === "quit" ? { requireHostAck: true } : {}),
         ...(fenceId === undefined ? {} : { fenceId }),
       });
+    const acceptStale = (snapshots: readonly WindowUnsyncedSnapshot[]) =>
+      scope.kind !== "quit" || snapshots.every(({ fresh }) => fresh)
+        ? Promise.resolve(true)
+        : confirmQuitAnyway();
     return {
       run: (proceed) =>
         this.runWithDecision(
           windowId,
           async () => {
-            approved = await this.ask(scope, readWork(await read(undefined)));
-            return approved !== null;
+            const snapshots = await read(undefined);
+            approved = await this.ask(
+              scope,
+              readWork(snapshots),
+              confirmQuitAnyway,
+            );
+            return approved !== null && (await acceptStale(snapshots));
           },
           proceed,
         ),
@@ -129,11 +158,13 @@ export class UnsyncedExitGate {
             while (approved !== null) {
               // Review without holding input first. The final fenced read
               // also catches edits admitted while this read was in flight.
-              const review = readWork(await read(undefined));
+              const reviewed = await read(undefined);
+              const review = readWork(reviewed);
               if (!coversWork(approved, review)) {
-                approved = await this.ask(scope, review);
+                approved = await this.ask(scope, review, confirmQuitAnyway);
                 continue;
               }
+              if (!(await acceptStale(reviewed))) return false;
               const snapshots = await read(fenceId);
               const sampled = new Set(
                 snapshots.map(({ record }) => record.window),
@@ -143,20 +174,21 @@ export class UnsyncedExitGate {
                 .some(
                   ({ windowId: id, window }) =>
                     (windowId === null || windowId === id) &&
-                    this.bridge.appLifecycleReadyWindowIds.has(id) &&
+                    (scope.kind === "quit" ||
+                      this.bridge.appLifecycleReadyWindowIds.has(id)) &&
                     !sampled.has(window),
                 );
               if (joined) {
                 release();
                 continue;
               }
-
               const work = readWork(snapshots);
               if (!coversWork(approved, work)) {
                 release();
-                approved = await this.ask(scope, work);
+                approved = await this.ask(scope, work, confirmQuitAnyway);
                 continue;
               }
+              if (!(await acceptStale(snapshots))) return false;
 
               const unsealed = snapshots.find(
                 ({ record, heldFenceId }) =>
@@ -180,9 +212,9 @@ export class UnsyncedExitGate {
                 return true;
               }
               if (unsealed === undefined) return true;
+              if (scope.kind === "quit") return confirmQuitAnyway();
               release();
-              if (scope.kind !== "close-window" || !(await scope.askNatively()))
-                return false;
+              if (!(await scope.askNatively())) return false;
               const owner = work[0] ?? {
                 record: unsealed.record,
                 fresh: unsealed.fresh,
@@ -248,10 +280,11 @@ export class UnsyncedExitGate {
   private async ask(
     scope: OwnerExit,
     work: readonly WindowWork[],
+    confirmQuitAnyway: () => Promise<boolean>,
   ): Promise<readonly AnsweredWork[] | null> {
     const cancelled = new Error("Unsynced exit cancelled");
     try {
-      return await Promise.all(
+      const answered = await Promise.all(
         work.map(async (owner) => {
           const { record, rows } = owner;
           const decision = await this.bridge
@@ -261,12 +294,13 @@ export class UnsyncedExitGate {
               rows.map(({ row }) => row),
             )
             .catch(async (error: unknown) => {
-              if (scope.kind !== "close-window") throw error;
+              if (error === cancelled) throw error;
+              if (scope.kind === "quit") return "unanswered" as const;
               return (await scope.askNatively())
-                ? "native-close"
-                : "userCancelled";
+                ? ("native-close" as const)
+                : ("userCancelled" as const);
             });
-          if (decision !== "native-close") {
+          if (decision !== "native-close" && decision !== "unanswered") {
             applyQuitDecision(decision, {
               authorizeQuitAfterFlush: () => undefined,
               stayOpen: () => {
@@ -277,6 +311,15 @@ export class UnsyncedExitGate {
           return { owner, decision };
         }),
       );
+      if (
+        answered.some(({ decision }) => decision === "unanswered") &&
+        !(await confirmQuitAnyway())
+      )
+        return null;
+      return answered.map(({ owner, decision }): AnsweredWork => ({
+        owner,
+        decision: decision === "unanswered" ? "native-quit" : decision,
+      }));
     } catch (error) {
       for (const { record } of work) {
         this.bridge.quitDecisions.rejectWindow(record.windowId, cancelled);
