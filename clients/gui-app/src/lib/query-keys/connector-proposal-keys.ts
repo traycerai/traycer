@@ -1,10 +1,8 @@
 /**
- * Reads and the dismiss write for a connector proposal card.
  * The environment key is an injected chat subject. Production reads the
  * computer the chat is on and does not cache that placement here.
- * The services key is that computer's environment and the viewer whose
- * sign-in sent the read. The read appends the sign-in era. A block id is
- * unique only within its chat.
+ * Connector lists use the shared environment services cache.
+ * A block id is unique only within its chat.
  */
 export const connectorProposalQueryKeys = {
   environment: (subject: {
@@ -18,16 +16,6 @@ export const connectorProposalQueryKeys = {
       subject.taskId,
       subject.chatId,
       subject.ownerUserId,
-    ] as const,
-  services: (subject: {
-    readonly environmentId: string;
-    readonly viewerId: string;
-  }) =>
-    [
-      "connector-proposal",
-      "services",
-      subject.environmentId,
-      subject.viewerId,
     ] as const,
 };
 

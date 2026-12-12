@@ -294,10 +294,8 @@ export function ToolSegment(props: ToolSegmentProps) {
         catalogueId={props.connectorProposal.catalogueId}
         dismissed={props.connectorProposal.dismissed}
         environmentResolver={undefined}
-        servicesReader={undefined}
         connect={undefined}
         dismiss={undefined}
-        cloudSource={undefined}
       />
     );
   }

@@ -14,20 +14,12 @@ import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environm
 import type { ChatConnectorProposalRequest } from "@traycer/protocol/host/chat/connector-proposal";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
-  EnvironmentCloudError,
-  type EnvironmentCloud,
-  type EnvironmentCloudSource,
-} from "@traycer-clients/shared/environment/environment-cloud";
-import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
-import {
-  ConnectorProposalLive,
-  type ProposalServicesReader,
-} from "@/components/chat/segments/connector-proposal-live";
+import { ConnectorProposalLive } from "@/components/chat/segments/connector-proposal-live";
 import {
   registerUnifiedConnectorConnect,
   type UnifiedConnectorConnect,
@@ -43,6 +35,7 @@ import {
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import { OwnEnvironmentAuthProvider } from "@/hooks/environment/__tests__/own-environment-auth-provider";
+import { connectorServicesScopeKey } from "@/hooks/environment/use-connector-services";
 import {
   authnHostRowFixture,
   createOwnEnvironmentAuthRuntime,
@@ -53,6 +46,7 @@ import {
   WINDOW_HOST,
   type OwnEnvironmentAuthRuntime,
   type OwnEnvironmentTransport,
+  type OwnEnvironmentTransportRequest,
 } from "@/hooks/environment/__tests__/own-environment-authn-test-support";
 import {
   useAuthStore,
@@ -88,6 +82,11 @@ let previousAuth: AuthSnapshot | null = null;
 let queryClient: QueryClient | null = null;
 let runtime: OwnEnvironmentAuthRuntime | null = null;
 let transport: OwnEnvironmentTransport | null = null;
+let servicesCalls: string[] = [];
+let servicesRoute: (
+  environmentId: string,
+  nth: number,
+) => Response | Promise<Response> | undefined = () => undefined;
 
 function releaseRegistration(): void {
   const unregister = registerUnifiedConnectorConnect(() => undefined);
@@ -96,6 +95,8 @@ function releaseRegistration(): void {
 
 beforeEach(async () => {
   releaseRegistration();
+  servicesCalls = [];
+  servicesRoute = () => undefined;
   const state = useAuthStore.getState();
   previousAuth = {
     status: state.status,
@@ -103,9 +104,10 @@ beforeEach(async () => {
     profile: state.profile,
     shareableTeams: state.shareableTeams,
   };
-  transport = installOwnEnvironmentTransport(() => undefined, {
-    environments: [],
-  });
+  transport = installOwnEnvironmentTransport(
+    (request) => servicesAnswer(request),
+    { environments: [] },
+  );
   runtime = createOwnEnvironmentAuthRuntime();
   await signInOwnEnvironment(runtime);
 });
@@ -150,37 +152,77 @@ function deferred<T>(): Deferred<T> {
   };
 }
 
-function fakeCloud(onOriginSignIn: boolean): EnvironmentCloud {
-  const transport: EnvironmentCloud["transport"] = () => {
-    throw new Error("connector-services transport.send");
-  };
-  return {
-    authnBaseUrl: "https://cloud.invalid",
-    bearer: {
-      kind: "cloud",
-      getBearerToken: () => "test-bearer",
-    },
-    transport,
-    onOriginSignIn: () => onOriginSignIn,
+function servicesAnswer(
+  request: OwnEnvironmentTransportRequest,
+): Response | Promise<Response> | undefined {
+  if (request.method !== "GET") return undefined;
+  if (!request.url.pathname.endsWith("/connector-services")) return undefined;
+  const environmentId = request.url.pathname.split("/")[4] ?? "";
+  servicesCalls.push(environmentId);
+  return servicesRoute(environmentId, servicesCalls.length);
+}
+
+function endOriginSignIn(): void {
+  if (runtime === null) throw new Error("auth runtime was not started");
+  const auth = runtime.auth;
+  const current = auth.environmentCloud.bind(auth);
+  auth.environmentCloud = () => {
+    const cloud = current();
+    return { ...cloud, onOriginSignIn: () => false };
   };
 }
+
+const UPDATED_AT = "2026-01-01T00:00:00.000Z";
 
 function listed(
   catalogueId: string,
   toolsStatus: "connected" | "disconnected",
 ): EnvironmentConnectorsResponse {
+  if (toolsStatus === "connected") {
+    return {
+      connectors: [
+        {
+          catalogueId,
+          tools: { status: "connected", serverId: SERVER_ID },
+          events: null,
+          actionSnapshot: {
+            tools: { serverId: SERVER_ID, updatedAt: UPDATED_AT },
+            install: null,
+          },
+        },
+      ],
+    };
+  }
   return {
     connectors: [
       {
         catalogueId,
-        tools:
-          toolsStatus === "connected"
-            ? { status: "connected", serverId: SERVER_ID }
-            : { status: "disconnected", serverId: null },
+        tools: { status: "disconnected", serverId: null },
         events: null,
+        actionSnapshot: { tools: null, install: null },
       },
     ],
   };
+}
+
+function jsonListed(
+  catalogueId: string,
+  toolsStatus: "connected" | "disconnected",
+): Response {
+  return jsonResponse(200, listed(catalogueId, toolsStatus));
+}
+
+function serveListed(
+  catalogueId: string,
+  toolsStatus: "connected" | "disconnected",
+): void {
+  servicesRoute = () => jsonListed(catalogueId, toolsStatus);
+}
+
+function heldBody(
+  gate: Deferred<EnvironmentConnectorsResponse>,
+): Promise<Response> {
+  return gate.promise.then((body) => jsonResponse(200, body));
 }
 
 interface LiveRender {
@@ -191,25 +233,25 @@ interface LiveRender {
 function renderLive(props: {
   readonly blockId?: string;
   readonly environmentResolver: ProposalEnvironmentResolver | undefined;
-  readonly servicesReader: ProposalServicesReader;
   readonly connect: UnifiedConnectorConnect | null | undefined;
   readonly dismiss:
     | ((request: ChatConnectorProposalRequest) => void)
     | undefined;
-  readonly onOriginSignIn: boolean;
   readonly transcriptHostId?: string;
   readonly binding?: HostRuntimeBinding<HostRpcRegistry>;
 }): LiveRender {
   if (runtime === null) throw new Error("auth runtime was not started");
   const client = new QueryClient({
     defaultOptions: {
-      queries: { retry: false, gcTime: Number.POSITIVE_INFINITY },
+      queries: {
+        retry: false,
+        retryDelay: 0,
+        gcTime: Number.POSITIVE_INFINITY,
+      },
       mutations: { retry: false },
     },
   });
   queryClient = client;
-  const cloudSource: EnvironmentCloudSource = () =>
-    fakeCloud(props.onOriginSignIn);
   const holder: { binding: HostRuntimeBinding<HostRpcRegistry> } = {
     binding: props.binding ?? runtime.binding,
   };
@@ -226,10 +268,8 @@ function renderLive(props: {
               catalogueId={CATALOGUE_ID}
               dismissed={false}
               environmentResolver={props.environmentResolver}
-              servicesReader={props.servicesReader}
               connect={props.connect}
               dismiss={props.dismiss}
-              cloudSource={cloudSource}
             />
           </TranscriptHost>
         </ChatTileSessionContext>
@@ -258,27 +298,6 @@ function TranscriptHost(props: {
       {props.children}
     </ChatTranscriptProvider>
   );
-}
-
-interface ReaderProbe {
-  readonly reader: ProposalServicesReader;
-  readonly count: () => number;
-}
-
-function readerProbe(
-  response: EnvironmentConnectorsResponse | null,
-): ReaderProbe {
-  let count = 0;
-  return {
-    count: () => count,
-    reader: () => {
-      count += 1;
-      if (response === null) {
-        return Promise.reject(new Error("connector services were read"));
-      }
-      return Promise.resolve(response);
-    },
-  };
 }
 
 function environmentAnswer(environmentId: string): ProposalEnvironmentResolver {
@@ -354,6 +373,8 @@ function serveDirectory(
   transport?.restore();
   transport = installOwnEnvironmentTransport(
     (request) => {
+      const services = servicesAnswer(request);
+      if (services !== undefined) return services;
       const routed = route(request.url, request.method);
       if (routed !== undefined) return routed;
       if (request.url.pathname === "/api/environments") {
@@ -393,18 +414,19 @@ async function settleResolver(
   });
 }
 
+function scopeKey() {
+  return connectorServicesScopeKey(ENVIRONMENT_ID, VIEWER_ID);
+}
+
 describe("ConnectorProposalLive", () => {
   it("shows Slack with Dismiss when the resolver is unavailable", async () => {
     const gate = deferred<ProposalEnvironmentAnswer>();
     const resolve = vi.fn(() => gate.promise);
-    const services = readerProbe(null);
     const connect = vi.fn<UnifiedConnectorConnect>();
     renderLive({
       environmentResolver: { resolve },
-      servicesReader: services.reader,
       connect,
       dismiss: vi.fn(),
-      onOriginSignIn: true,
     });
 
     await waitFor(() => {
@@ -416,21 +438,19 @@ describe("ConnectorProposalLive", () => {
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
-    expect(services.count()).toBe(0);
+    expect(servicesCalls).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
     expectNoUrlOrReason();
   });
 
   it("does not read services when origin sign-in is false", async () => {
+    endOriginSignIn();
     const gate = deferred<ProposalEnvironmentAnswer>();
     const resolve = vi.fn(() => gate.promise);
-    const services = readerProbe(null);
     renderLive({
       environmentResolver: { resolve },
-      servicesReader: services.reader,
       connect: vi.fn(),
       dismiss: vi.fn(),
-      onOriginSignIn: false,
     });
 
     await waitFor(() => {
@@ -441,7 +461,16 @@ describe("ConnectorProposalLive", () => {
       environmentId: ENVIRONMENT_ID,
     });
 
-    expect(services.count()).toBe(0);
+    await waitFor(() => {
+      const reads =
+        queryClient?.getQueryCache().findAll({
+          predicate: (query) =>
+            query.queryKey[0] === "environment" &&
+            query.queryKey[1] === "connector-services",
+        }) ?? [];
+      expect(reads.some((query) => query.state.status === "error")).toBe(true);
+    });
+    expect(servicesCalls).toEqual([]);
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
@@ -454,13 +483,10 @@ describe("ConnectorProposalLive", () => {
     });
     const gate = deferred<ProposalEnvironmentAnswer>();
     const resolve = vi.fn(() => gate.promise);
-    const services = readerProbe(null);
     renderLive({
       environmentResolver: { resolve },
-      servicesReader: services.reader,
       connect: vi.fn(),
       dismiss: vi.fn(),
-      onOriginSignIn: true,
     });
 
     await waitFor(() => {
@@ -471,7 +497,7 @@ describe("ConnectorProposalLive", () => {
       environmentId: ENVIRONMENT_ID,
     });
 
-    expect(services.count()).toBe(0);
+    expect(servicesCalls).toEqual([]);
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
@@ -481,13 +507,10 @@ describe("ConnectorProposalLive", () => {
     useAuthStore.setState({ status: "signed-out" });
     const gate = deferred<ProposalEnvironmentAnswer>();
     const resolve = vi.fn(() => gate.promise);
-    const services = readerProbe(null);
     renderLive({
       environmentResolver: { resolve },
-      servicesReader: services.reader,
       connect: vi.fn(),
       dismiss: vi.fn(),
-      onOriginSignIn: true,
     });
 
     await waitFor(() => {
@@ -498,30 +521,22 @@ describe("ConnectorProposalLive", () => {
       environmentId: ENVIRONMENT_ID,
     });
 
-    expect(services.count()).toBe(0);
+    expect(servicesCalls).toEqual([]);
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
     expectNoUrlOrReason();
   });
 
   it("hides the card when the list omits the catalogue id", async () => {
-    const services = readerProbe(listed("github", "connected"));
+    serveListed("github", "connected");
     renderLive({
-      environmentResolver: {
-        resolve: () =>
-          Promise.resolve({
-            kind: "environment",
-            environmentId: ENVIRONMENT_ID,
-          }),
-      },
-      servicesReader: services.reader,
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
       connect: vi.fn(),
       dismiss: vi.fn(),
-      onOriginSignIn: true,
     });
 
     await waitFor(() => {
-      expect(services.count()).toBeGreaterThan(0);
+      expect(servicesCalls.length).toBeGreaterThan(0);
       expect(screen.queryByTestId("connector-proposal")).toBeNull();
     });
     expect(screen.queryByText("Slack")).toBeNull();
@@ -530,19 +545,11 @@ describe("ConnectorProposalLive", () => {
 
   it("shows Connected and does not call connect when tools are connected", async () => {
     const connect = vi.fn<UnifiedConnectorConnect>();
-    const services = readerProbe(listed(CATALOGUE_ID, "connected"));
+    serveListed(CATALOGUE_ID, "connected");
     renderLive({
-      environmentResolver: {
-        resolve: () =>
-          Promise.resolve({
-            kind: "environment",
-            environmentId: ENVIRONMENT_ID,
-          }),
-      },
-      servicesReader: services.reader,
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
       connect,
       dismiss: vi.fn(),
-      onOriginSignIn: true,
     });
 
     await waitFor(() => {
@@ -557,19 +564,11 @@ describe("ConnectorProposalLive", () => {
 
   it("calls connect with the environment and catalogue only after click", async () => {
     const connect = vi.fn<UnifiedConnectorConnect>();
-    const services = readerProbe(listed(CATALOGUE_ID, "disconnected"));
+    serveListed(CATALOGUE_ID, "disconnected");
     renderLive({
-      environmentResolver: {
-        resolve: () =>
-          Promise.resolve({
-            kind: "environment",
-            environmentId: ENVIRONMENT_ID,
-          }),
-      },
-      servicesReader: services.reader,
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
       connect,
       dismiss: vi.fn(),
-      onOriginSignIn: true,
     });
 
     const button = await screen.findByRole("button", { name: "Connect" });
@@ -588,19 +587,11 @@ describe("ConnectorProposalLive", () => {
 
   it("leaves Connect disabled when connect is null", async () => {
     const dismiss = vi.fn();
-    const services = readerProbe(listed(CATALOGUE_ID, "disconnected"));
+    serveListed(CATALOGUE_ID, "disconnected");
     renderLive({
-      environmentResolver: {
-        resolve: () =>
-          Promise.resolve({
-            kind: "environment",
-            environmentId: ENVIRONMENT_ID,
-          }),
-      },
-      servicesReader: services.reader,
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
       connect: null,
       dismiss,
-      onOriginSignIn: true,
     });
 
     const button = await screen.findByRole("button", { name: "Connect" });
@@ -619,10 +610,8 @@ describe("ConnectorProposalLive", () => {
       environmentResolver: {
         resolve: () => Promise.resolve({ kind: "unavailable" }),
       },
-      servicesReader: readerProbe(null).reader,
       connect: vi.fn(),
       dismiss,
-      onOriginSignIn: true,
     });
 
     const button = await screen.findByRole("button", { name: "Dismiss" });
@@ -640,19 +629,11 @@ describe("ConnectorProposalLive", () => {
   });
 
   it("enables Connect from the registration and keeps a newer one", async () => {
-    const services = readerProbe(listed(CATALOGUE_ID, "disconnected"));
+    serveListed(CATALOGUE_ID, "disconnected");
     renderLive({
-      environmentResolver: {
-        resolve: () =>
-          Promise.resolve({
-            kind: "environment",
-            environmentId: ENVIRONMENT_ID,
-          }),
-      },
-      servicesReader: services.reader,
+      environmentResolver: environmentAnswer(ENVIRONMENT_ID),
       connect: undefined,
       dismiss: vi.fn(),
-      onOriginSignIn: true,
     });
 
     const button = await screen.findByRole("button", { name: "Connect" });
@@ -708,13 +689,11 @@ describe("ConnectorProposalLive", () => {
   });
 
   it("drops Connected when the viewer signs out", async () => {
-    const services = readerProbe(listed(CATALOGUE_ID, "connected"));
+    serveListed(CATALOGUE_ID, "connected");
     renderLive({
       environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-      servicesReader: services.reader,
       connect: vi.fn(),
       dismiss: vi.fn(),
-      onOriginSignIn: true,
     });
     expect(await screen.findByText("Connected")).toBeTruthy();
 
@@ -725,7 +704,7 @@ describe("ConnectorProposalLive", () => {
     await waitFor(() => {
       expect(screen.queryByText("Connected")).toBeNull();
     });
-    expect(services.count()).toBe(1);
+    expect(servicesCalls).toEqual([ENVIRONMENT_ID]);
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expectNoUrlOrReason();
@@ -733,20 +712,14 @@ describe("ConnectorProposalLive", () => {
 
   it("does not keep Connected across a same-viewer sign-in", async () => {
     const fresh = deferred<EnvironmentConnectorsResponse>();
-    let calls = 0;
-    const reader: ProposalServicesReader = () => {
-      calls += 1;
-      if (calls === 1) {
-        return Promise.resolve(listed(CATALOGUE_ID, "connected"));
-      }
-      return fresh.promise;
+    servicesRoute = (_environmentId, nth) => {
+      if (nth === 1) return jsonListed(CATALOGUE_ID, "connected");
+      return heldBody(fresh);
     };
     renderLive({
       environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-      servicesReader: reader,
       connect: vi.fn(),
       dismiss: vi.fn(),
-      onOriginSignIn: true,
     });
     expect(await screen.findByText("Connected")).toBeTruthy();
     if (runtime === null) throw new Error("auth runtime was not started");
@@ -757,7 +730,7 @@ describe("ConnectorProposalLive", () => {
     });
     await waitFor(() => {
       expect(screen.queryByText("Connected")).toBeNull();
-      expect(calls).toBeGreaterThanOrEqual(2);
+      expect(servicesCalls.length).toBeGreaterThanOrEqual(2);
     });
 
     await act(async () => {
@@ -770,20 +743,14 @@ describe("ConnectorProposalLive", () => {
 
   it("does not reuse Connected after a store-only unverified round trip", async () => {
     const fresh = deferred<EnvironmentConnectorsResponse>();
-    let calls = 0;
-    const reader: ProposalServicesReader = () => {
-      calls += 1;
-      if (calls === 1) {
-        return Promise.resolve(listed(CATALOGUE_ID, "connected"));
-      }
-      return fresh.promise;
+    servicesRoute = (_environmentId, nth) => {
+      if (nth === 1) return jsonListed(CATALOGUE_ID, "connected");
+      return heldBody(fresh);
     };
     renderLive({
       environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-      servicesReader: reader,
       connect: vi.fn(),
       dismiss: vi.fn(),
-      onOriginSignIn: true,
     });
     expect(await screen.findByText("Connected")).toBeTruthy();
     const generation = runtime?.auth.currentAuthEra().credentialGeneration;
@@ -794,13 +761,13 @@ describe("ConnectorProposalLive", () => {
     await waitFor(() => {
       expect(screen.queryByText("Connected")).toBeNull();
     });
-    expect(calls).toBe(1);
+    expect(servicesCalls).toEqual([ENVIRONMENT_ID]);
 
     act(() => {
       useAuthStore.setState({ status: "signed-in" });
     });
     await waitFor(() => {
-      expect(calls).toBeGreaterThanOrEqual(2);
+      expect(servicesCalls.length).toBeGreaterThanOrEqual(2);
     });
     expect(screen.queryByText("Connected")).toBeNull();
     expect(runtime?.auth.currentAuthEra().credentialGeneration).toBe(
@@ -818,34 +785,23 @@ describe("ConnectorProposalLive", () => {
 
   it("hides Connected after an access refusal until a fresh list", async () => {
     let mode: "connected" | "refused" | "fresh" = "connected";
-    const reader: ProposalServicesReader = () => {
+    servicesRoute = () => {
       if (mode === "refused") {
-        return Promise.reject(
-          new EnvironmentCloudError(
-            "unauthorized",
-            "Could not read connectors.",
-          ),
-        );
+        return jsonResponse(401, { code: "unauthorized" });
       }
-      if (mode === "fresh") {
-        return Promise.resolve(listed(CATALOGUE_ID, "disconnected"));
-      }
-      return Promise.resolve(listed(CATALOGUE_ID, "connected"));
+      if (mode === "fresh") return jsonListed(CATALOGUE_ID, "disconnected");
+      return jsonListed(CATALOGUE_ID, "connected");
     };
     const live = renderLive({
       environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-      servicesReader: reader,
       connect: vi.fn(),
       dismiss: vi.fn(),
-      onOriginSignIn: true,
     });
     expect(await screen.findByText("Connected")).toBeTruthy();
 
     mode = "refused";
     await act(async () => {
-      await live.queryClient.invalidateQueries({
-        queryKey: ["connector-proposal", "services"],
-      });
+      await live.queryClient.invalidateQueries({ queryKey: scopeKey() });
     });
     await waitFor(() => {
       expect(screen.queryByText("Connected")).toBeNull();
@@ -854,9 +810,7 @@ describe("ConnectorProposalLive", () => {
 
     mode = "fresh";
     await act(async () => {
-      await live.queryClient.invalidateQueries({
-        queryKey: ["connector-proposal", "services"],
-      });
+      await live.queryClient.invalidateQueries({ queryKey: scopeKey() });
     });
     expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
     expect(screen.queryByText("Connected")).toBeNull();
@@ -864,52 +818,33 @@ describe("ConnectorProposalLive", () => {
   });
 
   it("keeps a fresh list when an older refused read settles later", async () => {
-    const held = deferred<void>();
-    let calls = 0;
-    const reader: ProposalServicesReader = () => {
-      calls += 1;
-      if (calls === 1) {
-        return Promise.resolve(listed(CATALOGUE_ID, "connected"));
-      }
-      if (calls === 2) {
-        return held.promise.then(() =>
-          Promise.reject(
-            new EnvironmentCloudError(
-              "forbidden",
-              "Could not read connectors.",
-            ),
-          ),
-        );
-      }
-      return Promise.resolve(listed(CATALOGUE_ID, "disconnected"));
+    const held = deferred<Response>();
+    servicesRoute = (_environmentId, nth) => {
+      if (nth === 1) return jsonListed(CATALOGUE_ID, "connected");
+      if (nth === 2) return held.promise;
+      return jsonListed(CATALOGUE_ID, "disconnected");
     };
     const live = renderLive({
       environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-      servicesReader: reader,
       connect: vi.fn(),
       dismiss: vi.fn(),
-      onOriginSignIn: true,
     });
     expect(await screen.findByText("Connected")).toBeTruthy();
 
     let older = Promise.resolve();
     act(() => {
-      older = live.queryClient.invalidateQueries({
-        queryKey: ["connector-proposal", "services"],
-      });
+      older = live.queryClient.invalidateQueries({ queryKey: scopeKey() });
     });
     await waitFor(() => {
-      expect(calls).toBe(2);
+      expect(servicesCalls).toHaveLength(2);
     });
     await act(async () => {
-      await live.queryClient.invalidateQueries({
-        queryKey: ["connector-proposal", "services"],
-      });
+      await live.queryClient.invalidateQueries({ queryKey: scopeKey() });
     });
     expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
 
     await act(async () => {
-      held.resolve(undefined);
+      held.resolve(jsonResponse(403, { code: "environment_action_forbidden" }));
       await older;
     });
     expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
@@ -918,43 +853,26 @@ describe("ConnectorProposalLive", () => {
   });
 
   it("does not let an old-generation refusal hide the new sign-in", async () => {
-    const held = deferred<void>();
-    let calls = 0;
-    const reader: ProposalServicesReader = () => {
-      calls += 1;
-      if (calls === 1) {
-        return Promise.resolve(listed(CATALOGUE_ID, "connected"));
-      }
-      if (calls === 2) {
-        return held.promise.then(() =>
-          Promise.reject(
-            new EnvironmentCloudError(
-              "unauthorized",
-              "Could not read connectors.",
-            ),
-          ),
-        );
-      }
-      return Promise.resolve(listed(CATALOGUE_ID, "disconnected"));
+    const held = deferred<Response>();
+    servicesRoute = (_environmentId, nth) => {
+      if (nth === 1) return jsonListed(CATALOGUE_ID, "connected");
+      if (nth === 2) return held.promise;
+      return jsonListed(CATALOGUE_ID, "disconnected");
     };
     const live = renderLive({
       environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-      servicesReader: reader,
       connect: vi.fn(),
       dismiss: vi.fn(),
-      onOriginSignIn: true,
     });
     expect(await screen.findByText("Connected")).toBeTruthy();
     if (runtime === null) throw new Error("auth runtime was not started");
     const signedIn = runtime;
 
     act(() => {
-      void live.queryClient.invalidateQueries({
-        queryKey: ["connector-proposal", "services"],
-      });
+      void live.queryClient.invalidateQueries({ queryKey: scopeKey() });
     });
     await waitFor(() => {
-      expect(calls).toBe(2);
+      expect(servicesCalls).toHaveLength(2);
     });
     await act(async () => {
       await signInOwnEnvironmentAs(signedIn, VIEWER_ID, "user-1-rotated-token");
@@ -962,7 +880,7 @@ describe("ConnectorProposalLive", () => {
     expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
 
     await act(async () => {
-      held.resolve(undefined);
+      held.resolve(jsonResponse(401, { code: "unauthorized" }));
       await held.promise;
     });
     await waitFor(() => {
@@ -974,20 +892,14 @@ describe("ConnectorProposalLive", () => {
 
   it("does not reuse Connected when the same viewer gets a new auth service", async () => {
     const fresh = deferred<EnvironmentConnectorsResponse>();
-    let calls = 0;
-    const reader: ProposalServicesReader = () => {
-      calls += 1;
-      if (calls === 1) {
-        return Promise.resolve(listed(CATALOGUE_ID, "connected"));
-      }
-      return fresh.promise;
+    servicesRoute = (_environmentId, nth) => {
+      if (nth === 1) return jsonListed(CATALOGUE_ID, "connected");
+      return heldBody(fresh);
     };
     const live = renderLive({
       environmentResolver: environmentAnswer(ENVIRONMENT_ID),
-      servicesReader: reader,
       connect: vi.fn(),
       dismiss: vi.fn(),
-      onOriginSignIn: true,
     });
     expect(await screen.findByText("Connected")).toBeTruthy();
     const previous = runtime;
@@ -999,7 +911,7 @@ describe("ConnectorProposalLive", () => {
 
     await waitFor(() => {
       expect(screen.queryByText("Connected")).toBeNull();
-      expect(calls).toBeGreaterThanOrEqual(2);
+      expect(servicesCalls.length).toBeGreaterThanOrEqual(2);
     });
     await act(async () => {
       fresh.resolve(listed(CATALOGUE_ID, "connected"));
@@ -1010,8 +922,8 @@ describe("ConnectorProposalLive", () => {
   });
 
   it("connects a member computer to the environment that lists it", async () => {
-    const seen: string[] = [];
     const connect = vi.fn<UnifiedConnectorConnect>();
+    serveListed(CATALOGUE_ID, "disconnected");
     serveDirectory(personalDirectory, (url, method) => {
       if (url.pathname.endsWith("/hosts") && method === "GET") {
         return jsonResponse(200, { hosts: [windowHost] });
@@ -1024,13 +936,8 @@ describe("ConnectorProposalLive", () => {
     useAuthStore.setState({ shareableTeams: [] });
     renderLive({
       environmentResolver: undefined,
-      servicesReader: (_cloud, environmentId) => {
-        seen.push(environmentId);
-        return Promise.resolve(listed(CATALOGUE_ID, "disconnected"));
-      },
       connect,
       dismiss: vi.fn(),
-      onOriginSignIn: true,
       transcriptHostId: WINDOW_HOST,
       binding: placementBinding(
         {
@@ -1042,7 +949,7 @@ describe("ConnectorProposalLive", () => {
     });
 
     const button = await screen.findByRole("button", { name: "Connect" });
-    expect(seen).toEqual([PERSONAL_ID]);
+    expect(servicesCalls).toEqual([PERSONAL_ID]);
     fireEvent.click(button);
     await waitFor(() => {
       expect(connect).toHaveBeenCalledTimes(1);
@@ -1055,8 +962,8 @@ describe("ConnectorProposalLive", () => {
   });
 
   it("connects the named team computer, not the session host", async () => {
-    const seen: string[] = [];
     const connect = vi.fn<UnifiedConnectorConnect>();
+    serveListed(CATALOGUE_ID, "disconnected");
     serveDirectory(teamDirectory, (url, method) => {
       if (url.pathname.endsWith("/hosts") && method === "GET") {
         const environmentId = url.pathname.split("/")[4];
@@ -1086,19 +993,14 @@ describe("ConnectorProposalLive", () => {
     );
     renderLive({
       environmentResolver: undefined,
-      servicesReader: (_cloud, environmentId) => {
-        seen.push(environmentId);
-        return Promise.resolve(listed(CATALOGUE_ID, "disconnected"));
-      },
       connect,
       dismiss: vi.fn(),
-      onOriginSignIn: true,
       transcriptHostId: WINDOW_HOST,
       binding: { ...named, hostId: HOST_ID },
     });
 
     const button = await screen.findByRole("button", { name: "Connect" });
-    expect(seen).toEqual([TEAM_B_ID]);
+    expect(servicesCalls).toEqual([TEAM_B_ID]);
     fireEvent.click(button);
     await waitFor(() => {
       expect(connect).toHaveBeenCalledTimes(1);
@@ -1111,7 +1013,6 @@ describe("ConnectorProposalLive", () => {
   });
 
   it("sends nothing for a computer that is not a member", async () => {
-    const services = readerProbe(listed(CATALOGUE_ID, "disconnected"));
     const connect = vi.fn<UnifiedConnectorConnect>();
     serveDirectory(teamDirectory, (url, method) => {
       if (url.pathname.endsWith("/hosts") && method === "GET") {
@@ -1130,10 +1031,8 @@ describe("ConnectorProposalLive", () => {
     });
     const live = renderLive({
       environmentResolver: undefined,
-      servicesReader: services.reader,
       connect,
       dismiss: vi.fn(),
-      onOriginSignIn: true,
       transcriptHostId: WINDOW_HOST,
       binding: placementBinding(
         {
@@ -1155,7 +1054,7 @@ describe("ConnectorProposalLive", () => {
         true,
       );
     });
-    expect(services.count()).toBe(0);
+    expect(servicesCalls).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
@@ -1163,18 +1062,15 @@ describe("ConnectorProposalLive", () => {
   });
 
   it("sends nothing when the chat names no computer", async () => {
-    const services = readerProbe(listed(CATALOGUE_ID, "disconnected"));
     const connect = vi.fn<UnifiedConnectorConnect>();
     renderLive({
       environmentResolver: undefined,
-      servicesReader: services.reader,
       connect,
       dismiss: vi.fn(),
-      onOriginSignIn: true,
     });
 
     expect(await screen.findByText("Slack")).toBeTruthy();
-    expect(services.count()).toBe(0);
+    expect(servicesCalls).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expect(screen.queryByText("Connected")).toBeNull();
@@ -1182,14 +1078,11 @@ describe("ConnectorProposalLive", () => {
   });
 
   it("sends nothing while the computer's environment is still unresolved", async () => {
-    const services = readerProbe(listed(CATALOGUE_ID, "disconnected"));
     const connect = vi.fn<UnifiedConnectorConnect>();
     const live = renderLive({
       environmentResolver: undefined,
-      servicesReader: services.reader,
       connect,
       dismiss: vi.fn(),
-      onOriginSignIn: true,
       transcriptHostId: WINDOW_HOST,
       binding: placementBinding(
         {
@@ -1208,7 +1101,7 @@ describe("ConnectorProposalLive", () => {
       });
       expect(pending.length).toBeGreaterThan(0);
     });
-    expect(services.count()).toBe(0);
+    expect(servicesCalls).toEqual([]);
     expect(connect).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
     expectNoUrlOrReason();
