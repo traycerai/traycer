@@ -30,9 +30,11 @@ async function box(target: Locator) {
   return found;
 }
 
-/** The greeting's bubble: the element after the day line, in either build. */
+/** The greeting's bubble, which a group chat draws inside the bot's face column. */
 function greetingBubble(page: Page): Locator {
-  return page.locator('[data-testid="chat-greeting-intro"] > span + *');
+  return page.locator(
+    '[data-testid="chat-greeting-intro"] [data-courier-bubble]',
+  );
 }
 
 function ordinaryBubble(page: Page): Locator {
