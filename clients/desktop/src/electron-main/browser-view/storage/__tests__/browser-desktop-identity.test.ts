@@ -411,9 +411,14 @@ describe("this installation's browser identity", () => {
     expect(linkGate.attempts).toBe(2);
   });
 
-  it.each(["legacy", "hybrid"] as const)(
-    "uses durable fallback publication when exclusive link is unsupported for %s identity creation",
-    async (identityKind) => {
+  it.each([
+    ["legacy", "ENOTSUP"],
+    ["hybrid", "ENOTSUP"],
+    ["legacy", "EISDIR"],
+    ["hybrid", "EISDIR"],
+  ] as const)(
+    "uses durable fallback publication when exclusive link is unsupported (%s, %s) for identity creation",
+    async (identityKind, errorCode) => {
       let hybridPath = "";
       if (identityKind === "hybrid") {
         const classical = await attestDesktopIdentity({
@@ -426,7 +431,7 @@ describe("this installation's browser identity", () => {
       } else {
         linkGate.path = browserDesktopIdentityFilePath();
       }
-      linkGate.errorCode = "ENOTSUP";
+      linkGate.errorCode = errorCode;
       linkGate.failNext = true;
 
       const attestation =
@@ -957,6 +962,106 @@ describe("this installation's browser identity", () => {
       }
     },
   );
+
+  describe("a keystore-wrapped classical identity", () => {
+    async function mintWrappedClassical(): Promise<string> {
+      const classical = await attestDesktopIdentity({
+        hostId: HOST_ID,
+        nonce: NONCE,
+      });
+      if (classical === null) throw new Error("expected a classical identity");
+      expect(
+        await readFile(browserDesktopIdentityFilePath(), "utf8"),
+      ).toContain('"encrypted": true');
+      return classical.publicKey;
+    }
+
+    function restoreDecrypt(): void {
+      keystore.decrypt.mockImplementation((blob: Buffer) =>
+        blob.toString("utf8"),
+      );
+    }
+
+    it.each([
+      "the keystore is unavailable",
+      "its key cannot be unwrapped",
+    ] as const)(
+      "gives no hybrid proof and writes no sidecar when %s, then mints a wrapped sidecar once the keystore is back",
+      async (outage) => {
+        const classicalPublicKey = await mintWrappedClassical();
+        resetDesktopIdentityForTests();
+        if (outage === "the keystore is unavailable")
+          keystore.encrypting = false;
+        else
+          keystore.decrypt.mockImplementation(() => {
+            throw new Error("simulated keystore failure");
+          });
+
+        try {
+          expect(
+            await attestHybridDesktopIdentity({
+              hostId: HOST_ID,
+              nonce: NONCE,
+            }),
+          ).toBeNull();
+        } finally {
+          keystore.encrypting = true;
+          restoreDecrypt();
+        }
+        // Not even a cleartext secret was left behind for a later launch.
+        expect(await readdir(userData.path)).toEqual([
+          "browser-desktop-identity.json",
+        ]);
+
+        // The next launch, with the keystore back.
+        resetDesktopIdentityForTests();
+        const attestation = await attestHybridDesktopIdentity({
+          hostId: HOST_ID,
+          nonce: Buffer.alloc(32, 9).toString("base64"),
+        });
+        expect(attestation?.publicKey).toBe(classicalPublicKey);
+        const record: unknown = JSON.parse(
+          await readFile(hybridIdentityFilePath(classicalPublicKey), "utf8"),
+        );
+        expect(record).toMatchObject({ encrypted: true });
+        expect(
+          keystore.encrypt.mock.calls.some(
+            ([value]) =>
+              Buffer.from(value, "base64").byteLength ===
+              ML_DSA_65_SECRET_KEY_BYTES,
+          ),
+        ).toBe(true);
+      },
+    );
+
+    it("ignores an existing cleartext sidecar for it: no proof is made with that key and the file is not rewritten", async () => {
+      const classicalPublicKey = await mintWrappedClassical();
+      const pair = generateMlDsa65KeyPair();
+      const path = hybridIdentityFilePath(classicalPublicKey);
+      await writeFile(
+        path,
+        JSON.stringify({
+          version: 1,
+          classicalPublicKey,
+          publicKey: Buffer.from(pair.publicKey).toString("base64"),
+          wrappedPrivateKey: Buffer.from(pair.secretKey).toString("base64"),
+          encrypted: false,
+        }),
+        "utf8",
+      );
+      const before = await readFile(path, "utf8");
+      resetDesktopIdentityForTests();
+
+      expect(
+        await attestHybridDesktopIdentity({
+          hostId: HOST_ID,
+          nonce: Buffer.alloc(32, 9).toString("base64"),
+        }),
+      ).toBeNull();
+      expect(await readFile(path, "utf8")).toBe(before);
+      expect(await hybridSidecarFiles()).toHaveLength(1);
+    });
+  });
 
   it("mints a hybrid identity with its secret in the clear and jarEligible: false on a machine with no keystore", async () => {
     keystore.encrypting = false;

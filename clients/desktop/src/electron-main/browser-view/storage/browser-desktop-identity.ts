@@ -227,7 +227,8 @@ async function publishIdentityIfAbsent(
         code !== "EPERM" &&
         code !== "ENOTSUP" &&
         code !== "EXDEV" &&
-        code !== "ENOSYS"
+        code !== "ENOSYS" &&
+        code !== "EISDIR"
       )
         throw error;
       // Some supported filesystems cannot link. Preserve the existing atomic
@@ -410,18 +411,23 @@ function canonicalBase64(value: string, bytes: number): Buffer | null {
 }
 
 async function loadOrMintHybridIdentity(
-  classicalPublicKey: string,
+  classical: DesktopIdentityRecord,
 ): Promise<HybridIdentityRecord | null> {
+  const classicalPublicKey = classical.publicKey;
   hybridIdentity ??= (async () => {
     const path = browserDesktopHybridIdentityFilePath(classicalPublicKey);
     const file = await readIdentityFile(path);
     if (file.kind === "data") {
       const record = hybridRecordSchema.safeParse(file.value).data ?? null;
-      return record?.classicalPublicKey === classicalPublicKey ? record : null;
+      return record?.classicalPublicKey === classicalPublicKey &&
+        (!classical.encrypted || record.encrypted)
+        ? record
+        : null;
     }
     if (file.kind !== "missing") return null;
+    if (classical.encrypted && !isKeystoreAvailable()) return null;
     const pair = generateMlDsa65KeyPair();
-    const encrypted = isKeystoreAvailable();
+    const encrypted = classical.encrypted;
     const secret = Buffer.from(pair.secretKey).toString("base64");
     let wrappedPrivateKey = secret;
     if (encrypted) {
@@ -455,7 +461,10 @@ async function loadOrMintHybridIdentity(
       const published = await readIdentityFile(path);
       if (published.kind !== "data") return null;
       const winner = hybridRecordSchema.safeParse(published.value).data ?? null;
-      return winner?.classicalPublicKey === classicalPublicKey ? winner : null;
+      return winner?.classicalPublicKey === classicalPublicKey &&
+        (!classical.encrypted || winner.encrypted)
+        ? winner
+        : null;
     }
   })().then(
     (record) => {
@@ -468,7 +477,10 @@ async function loadOrMintHybridIdentity(
     },
   );
   const record = await hybridIdentity;
-  return record?.classicalPublicKey === classicalPublicKey ? record : null;
+  return record?.classicalPublicKey === classicalPublicKey &&
+    (!classical.encrypted || record.encrypted)
+    ? record
+    : null;
 }
 
 /** Sign the same host-bound challenge with the persisted classical and PQ keys. */
@@ -479,7 +491,17 @@ export async function attestHybridDesktopIdentity(input: {
   try {
     const classical = await loadOrMintIdentity();
     if (classical === null) return null;
-    const hybrid = await loadOrMintHybridIdentity(classical.publicKey);
+    const privateText = classical.encrypted
+      ? safeStorage.decryptString(
+          Buffer.from(classical.wrappedPrivateKey, "base64"),
+        )
+      : classical.wrappedPrivateKey;
+    const privateKey = createPrivateKey({
+      key: Buffer.from(privateText, "base64"),
+      format: "der",
+      type: "pkcs8",
+    });
+    const hybrid = await loadOrMintHybridIdentity(classical);
     if (hybrid === null) return null;
     const publicKey = canonicalBase64(
       hybrid.publicKey,
@@ -510,20 +532,7 @@ export async function attestHybridDesktopIdentity(input: {
     const pqSignature = signMlDsa65(bytes, Uint8Array.from(secretKey));
     if (!verifyMlDsa65(pqSignature, bytes, Uint8Array.from(publicKey)))
       return null;
-    const privateText = classical.encrypted
-      ? safeStorage.decryptString(
-          Buffer.from(classical.wrappedPrivateKey, "base64"),
-        )
-      : classical.wrappedPrivateKey;
-    const signature = cryptoSign(
-      null,
-      bytes,
-      createPrivateKey({
-        key: Buffer.from(privateText, "base64"),
-        format: "der",
-        type: "pkcs8",
-      }),
-    ).toString("base64");
+    const signature = cryptoSign(null, bytes, privateKey).toString("base64");
     return {
       publicKey: classical.publicKey,
       keystoreId: classical.keystoreId,

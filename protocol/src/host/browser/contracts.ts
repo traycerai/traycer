@@ -2241,7 +2241,8 @@ export type BrowserSessionsServerFrameV27 = z.infer<
 
 /**
  * On 2.8 the host sends the hybrid challenge, and the desktop ignores the
- * classical challenge. A 2.8 host rejects classical attestations. Once a
+ * classical challenge. On a 2.8 stream the host rejects classical attestations.
+ * Once a
  * desktop's classical key has a hybrid pin, the host must reject its classical
  * attestation on every version, including @1.
  */
