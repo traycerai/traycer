@@ -33,7 +33,7 @@ it("keeps a served target visible for the flash without an older timer clearing 
 
   expect(
     useSidebarNodeRevealStore.getState().visibleByViewTabId["tab-1"],
-  ).toEqual({ nodeId: "node-1", nonce: 2 });
+  ).toEqual({ nodeId: "node-1", nonce: 2, localChat: false });
   expect(element.dataset.sidebarRevealHighlighted).toBe("true");
 
   vi.advanceTimersByTime(1_000);

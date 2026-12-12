@@ -423,7 +423,6 @@ vi.mock("@/lib/epic-selectors", () => ({
     saveable: node.name,
   }),
   useEpicLiveArtifactTitleGenerating: () => false,
-  useMaybeOpenEpicId: () => "epic-1",
   useEpicPermissionRole: () => "owner",
   useEpicSnapshotLoaded: () => true,
   useEpicChatRecordListAuthoritative: () =>
@@ -3666,7 +3665,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
 
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toEqual({ nodeId: SPEC.id, nonce: 1 });
+    ).toEqual({ nodeId: SPEC.id, nonce: 1, localChat: false });
     expect(
       useEpicLeftPanelStore.getState().activePanelIdByTabId[VIEW_TAB_ID],
     ).toBe("artifacts");
@@ -3686,7 +3685,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
 
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toEqual({ nodeId: BROWSER_TAB.id, nonce: 1 });
+    ).toEqual({ nodeId: BROWSER_TAB.id, nonce: 1, localChat: false });
     expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
       "browsers",
     );
@@ -3721,7 +3720,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
 
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toEqual({ nodeId: simulatorTab.id, nonce: 1 });
+    ).toEqual({ nodeId: simulatorTab.id, nonce: 1, localChat: false });
     expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
       "simulators",
     );
@@ -3753,7 +3752,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
 
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toEqual({ nodeId: CHAT.id, nonce: 1 });
+    ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: false });
     expect(useTaskPanelStore.getState().viewByTabId[VIEW_TAB_ID]).toBe("bots");
   });
 
@@ -3796,7 +3795,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
 
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
-    ).toEqual({ nodeId: CHAT.id, nonce: 1 });
+    ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: true });
     expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
       "chats",
     );
@@ -3862,11 +3861,10 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     });
   });
 
-  it("offers no Reveal in Sidebar for an archived chat's tab while the task lists a teammate's chat with its id", () => {
+  it("reveals the archived chat's own row while the task lists a teammate's chat with its id", () => {
     testState.otherCloudRows.push(
       cloudRow(CHAT.id, "teammate-user", "host-B", false),
     );
-
     renderTabMenu(
       [
         chatProjection(CHAT.id, {
@@ -3877,23 +3875,13 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
       CHAT,
     );
 
-    expect(revealItem()).toBeNull();
-  });
-
-  it("offers Reveal in Sidebar for an archived chat's tab while the task lists the same owner's published copy", () => {
-    testState.otherCloudRows.push(cloudRow(CHAT.id, "user-1", "host-A", true));
-
-    renderTabMenu(
-      [
-        chatProjection(CHAT.id, {
-          archivedAt: 1_700_000_000,
-          userId: "user-1",
-        }),
-      ],
-      CHAT,
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Reveal in Sidebar" }),
     );
 
-    expect(revealItem()).not.toBeNull();
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
+    ).toEqual({ nodeId: CHAT.id, nonce: 1, localChat: true });
   });
 
   it("offers no Reveal in Sidebar for a chat tab whose chat the task does not hold", () => {
@@ -3923,6 +3911,7 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
         TERMINAL.id,
       ),
       nonce: 1,
+      localChat: false,
     });
     expect(useEpicLeftPanelStore.getState().getActivePanelId(VIEW_TAB_ID)).toBe(
       "terminals",
