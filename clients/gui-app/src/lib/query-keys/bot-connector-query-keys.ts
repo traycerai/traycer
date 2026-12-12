@@ -82,6 +82,22 @@ export const botConnectorQueryKeys = {
   ],
 };
 
+/**
+ * Whether `queryKey` is one of `bot`'s reads under `scope`, of any kind: the
+ * reads one write, Connect or Disconnect can move together.
+ */
+export function isBotConnectorRead(
+  queryKey: readonly unknown[],
+  scope: BotConnectorReadScope,
+  bot: ConnectorBotKey,
+): boolean {
+  const owner = [...scopeParts(scope), ...botParts(bot)];
+  return (
+    queryKey[0] === "bot-connector-settings" &&
+    owner.every((part, index) => queryKey[index + 2] === part)
+  );
+}
+
 export const botConnectorMutationKeys = {
   updateChannel: () => ["bot-connector-settings.updateChannel"] as const,
 };

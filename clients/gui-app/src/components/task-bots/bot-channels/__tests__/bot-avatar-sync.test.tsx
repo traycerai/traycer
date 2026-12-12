@@ -126,11 +126,16 @@ describe("a Connect that publishes the bot's picture", () => {
     await waitFor(() => {
       expect(avatar.commits).toHaveLength(1);
     });
-    expect(opsOf(server, "audience.get")).toHaveLength(1);
+    // The Connect itself asks every read of the bot again, once.
+    await waitFor(() => {
+      expect(opsOf(server, "audience.get")).toHaveLength(2);
+    });
+    await advance(1_000);
+    expect(opsOf(server, "audience.get")).toHaveLength(2);
     gate.resolve();
 
     await waitFor(() => {
-      expect(opsOf(server, "audience.get")).toHaveLength(2);
+      expect(opsOf(server, "audience.get")).toHaveLength(3);
     });
   });
 
@@ -150,9 +155,13 @@ describe("a Connect that publishes the bot's picture", () => {
       expect(avatar.commits).toHaveLength(1);
     });
     await screen.findByText("Connected");
+    // The Connect itself asks every read of the bot again, once.
+    await waitFor(() => {
+      expect(opsOf(server, "audience.get")).toHaveLength(2);
+    });
     await advance(120_000);
 
-    expect(opsOf(server, "audience.get")).toHaveLength(1);
+    expect(opsOf(server, "audience.get")).toHaveLength(2);
     expect(avatar.commits).toHaveLength(1);
   });
 

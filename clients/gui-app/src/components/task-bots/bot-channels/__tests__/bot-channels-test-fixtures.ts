@@ -105,6 +105,12 @@ interface ServerState {
   moreOptions: Array<{ key: string; label: string }> | null;
   /** Holds each channels.update until it settles. */
   channelUpdateGate: Promise<void> | null;
+  /** Holds the next audience reads, one gate each, in turn. */
+  audienceGates: Array<Promise<void>>;
+  /** When set, the bindings read lists only the rows of this install. */
+  listedInstall: string | null;
+  /** Runs just before a binding update is answered with its failure. */
+  onBindingUpdateFailure: (() => void) | null;
   /** Holds each removal until it settles. */
   removeGate: Promise<void> | null;
   /** How many requests had been received when a removal was answered. */
@@ -244,12 +250,25 @@ function answerOptions(
   };
 }
 
+/** What the bindings read lists: every row, or one install's. */
+function listedBindings(
+  state: ServerState,
+): ReadonlyArray<ConnectorBindingWrite> {
+  const install = state.listedInstall;
+  return install === null
+    ? state.bindings
+    : state.bindings.filter((row) => row.installKey === install);
+}
+
 /** Stores the row at a newer version, unless told to fail. */
 function answerBindingUpdate(
   state: ServerState,
   binding: ConnectorBindingWrite,
 ): BotConnectorSettingsResult {
-  if (state.bindingUpdateFailure !== null) return state.bindingUpdateFailure;
+  if (state.bindingUpdateFailure !== null) {
+    if (state.onBindingUpdateFailure !== null) state.onBindingUpdateFailure();
+    return state.bindingUpdateFailure;
+  }
   const updated = { ...binding, updatedAt: LATER };
   state.bindings = state.bindings.map((stored) =>
     stored.id === updated.id ? updated : stored,
@@ -276,6 +295,9 @@ export function createServer(init: Partial<ServerState>): Server {
     optionsGate: null,
     moreOptions: null,
     channelUpdateGate: null,
+    audienceGates: [],
+    listedInstall: null,
+    onBindingUpdateFailure: null,
     removeGate: null,
     removalAnsweredAt: null,
     ...init,
@@ -296,7 +318,7 @@ export function createServer(init: Partial<ServerState>): Server {
         return (
           state.bindingsFailure ?? {
             kind: "ok",
-            answer: { op: "bindings.list", bindings: state.bindings },
+            answer: { op: "bindings.list", bindings: listedBindings(state) },
           }
         );
       case "options.list":
@@ -345,6 +367,13 @@ export function createServer(init: Partial<ServerState>): Server {
       // The answer is what the server held when the read was asked.
       const asked = answer(request);
       if (state.bindingsGate !== null) await state.bindingsGate;
+      return asked;
+    }
+    if (request.op === "audience.get") {
+      // As asked, like the bindings: a held read answers what it was asked.
+      const asked = answer(request);
+      const gate = state.audienceGates.shift();
+      if (gate !== undefined) await gate;
       return asked;
     }
     if (request.op === "options.list" && state.optionsGate !== null) {

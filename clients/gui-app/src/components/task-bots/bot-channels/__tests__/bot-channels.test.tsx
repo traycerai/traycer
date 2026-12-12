@@ -1,9 +1,12 @@
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import {
   BOT,
+  DISABLED_SLACK,
   ENABLED_SLACK,
+  LATER,
   NOT_CONNECTED_SLACK,
   MENTION_ONLY,
   BUSY,
@@ -571,4 +574,90 @@ describe("who can message the bot", () => {
     await screen.findByRole("combobox", { name: "Who can message" });
     expect(opsOf(connected, "audience.get")).toHaveLength(1);
   });
+});
+
+interface ConnectCase {
+  readonly name: string;
+  readonly failure: BotConnectorSettingsFailure | null;
+  /** How many times each of the bot's other reads has been asked in all. */
+  readonly reads: number;
+  readonly shows: string;
+}
+
+const CONNECT_CASES: ReadonlyArray<ConnectCase> = [
+  { name: "lands", failure: null, reads: 2, shows: "Connected" },
+  {
+    name: "fails with an outage",
+    failure: { kind: "unavailable" },
+    reads: 2,
+    shows: "Couldn't connect. Try again.",
+  },
+  {
+    name: "is refused",
+    failure: { kind: "channel_refused", code: "paid_plan_required" },
+    reads: 1,
+    shows: "A paid Slack plan is required.",
+  },
+];
+
+describe("the reads of a bot after a Connect", () => {
+  it("shows the audience of the read the Connect asked for, never the earlier one it replaced", async () => {
+    const gate = Promise.withResolvers<void>();
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      audienceGates: [gate.promise],
+    });
+    const user = userEvent.setup();
+    mount(server, EDITABLE);
+
+    await sectionLoaded();
+    await waitFor(() => {
+      expect(opsOf(server, "audience.get")).toHaveLength(1);
+    });
+    server.state.audience = { audience: "environment", updatedAt: LATER };
+    await user.click(buttonNamed("Connect"));
+
+    await waitFor(() => {
+      expect(opsOf(server, "audience.get")).toHaveLength(2);
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("combobox", { name: "Who can message" }).textContent,
+      ).toContain("Everyone in the environment");
+    });
+    await act(async () => {
+      gate.resolve();
+      await gate.promise;
+    });
+    const shown = screen.getByRole("combobox", { name: "Who can message" });
+    expect(shown.textContent).toContain("Everyone in the environment");
+    expect(shown.textContent).not.toContain("People with access to this bot");
+  });
+
+  it.each(CONNECT_CASES)(
+    "has asked the bindings and the audience $reads time(s) in all once a Connect that $name has settled",
+    async ({ failure, reads, shows }) => {
+      const server = createServer({
+        channels: [DISABLED_SLACK],
+        channelUpdateFailure: failure,
+      });
+      const user = userEvent.setup();
+      const view = mount(server, EDITABLE);
+
+      await sectionLoaded();
+      await waitFor(() => {
+        expect(opsOf(server, "bindings.list")).toHaveLength(1);
+        expect(opsOf(server, "audience.get")).toHaveLength(1);
+      });
+      await user.click(buttonNamed("Connect"));
+
+      await screen.findByText(shows);
+      await waitFor(() => {
+        expect(view.queryClient.isMutating()).toBe(0);
+        expect(view.queryClient.isFetching()).toBe(0);
+      });
+      expect(opsOf(server, "bindings.list")).toHaveLength(reads);
+      expect(opsOf(server, "audience.get")).toHaveLength(reads);
+    },
+  );
 });

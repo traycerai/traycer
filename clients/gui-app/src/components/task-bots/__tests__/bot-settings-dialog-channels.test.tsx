@@ -511,3 +511,85 @@ describe("the mascot saved from the bot settings dialog", () => {
     });
   });
 });
+
+describe("a Save that lost to another writer in another workspace", () => {
+  it("reads everything again, shows the workspace the server now answers for, and sends nothing about the rows it no longer lists", async () => {
+    const other: ConnectorBindingWrite = {
+      ...binding("b2", "channel:C3", [
+        { kind: "thread_reply", parameters: {} },
+        { kind: "mention", parameters: {} },
+      ]),
+      ...KEY,
+      installKey: "T2",
+    };
+    const server: Server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [STORED, other],
+      listedInstall: "T1",
+      options: [
+        { key: "channel:C1", label: "general" },
+        { key: "channel:C2", label: "random" },
+        { key: "channel:C3", label: "third" },
+      ],
+      bindingUpdateFailure: { kind: "stale" },
+      onBindingUpdateFailure: () => {
+        server.state.channels = [{ ...ENABLED_SLACK, installKey: "T2" }];
+        server.state.listedInstall = "T2";
+      },
+    });
+    const user = userEvent.setup();
+    openDialog(server, OWNER_ID, null);
+
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("general");
+    await user.click(nth(checkboxes("Every message"), 0));
+    await user.click(
+      within(dialog).getByRole("button", { name: "Add channel" }),
+    );
+    await user.click(await screen.findByRole("option", { name: /random/ }));
+    const before = {
+      channels: opsOf(server, "channels.list").length,
+      bindings: opsOf(server, "bindings.list").length,
+      audience: opsOf(server, "audience.get").length,
+    };
+    await user.click(saveButton());
+
+    await within(dialog).findByText(
+      "Couldn't save Channels. Save again to retry.",
+    );
+    expect(opsOf(server, "channels.list").length).toBeGreaterThan(
+      before.channels,
+    );
+    expect(opsOf(server, "bindings.list").length).toBeGreaterThan(
+      before.bindings,
+    );
+    expect(opsOf(server, "audience.get").length).toBeGreaterThan(
+      before.audience,
+    );
+    await within(dialog).findByText("third");
+    expect(within(dialog).queryByText("general")).toBeNull();
+    const sentBefore = server.requests.length;
+    await user.click(saveButton());
+
+    await waitFor(() => {
+      expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    });
+    expect(
+      server.requests
+        .slice(sentBefore)
+        .filter(
+          (request) =>
+            request.op.startsWith("bindings.") && !request.op.endsWith(".list"),
+        ),
+    ).toEqual([]);
+    expect(opsOf(server, "bindings.update")).toHaveLength(1);
+    expect(opsOf(server, "bindings.remove")).toEqual([]);
+    expect(opsOf(server, "bindings.create")).toHaveLength(1);
+    expect(
+      server.state.bindings.filter((row) => row.scopeKey === "channel:C2"),
+    ).toHaveLength(1);
+    expect(server.state.bindings.find((row) => row.id === "b1")).toEqual(
+      STORED,
+    );
+  });
+});

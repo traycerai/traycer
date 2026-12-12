@@ -16,6 +16,8 @@ import type {
 } from "@traycer/protocol/environment/connector-bot-settings";
 import {
   BotConnectorSettingsError,
+  botConnectorReadsOf,
+  refreshBotConnectorReads,
   sendBotConnectorCall,
   useBotConnectorViewer,
   type BotConnectorViewer,
@@ -553,6 +555,26 @@ function channelsKey(context: WriteContext): readonly unknown[] {
   return botConnectorQueryKeys.channels(context.viewer, context.bot);
 }
 
+/** Asks the read a landed write answered into again, for the server's view. */
+function refreshRead(
+  context: WriteContext,
+  queryKey: readonly unknown[],
+): Promise<void> {
+  return refreshBotConnectorReads(context.queryClient, { queryKey });
+}
+
+/**
+ * A write that did not land may mean any of the bot's settings moved (another
+ * writer, or the workspace the bot is connected to), so every read the next
+ * Save draws from is asked again.
+ */
+function refreshEveryRead(context: WriteContext): Promise<void> {
+  return refreshBotConnectorReads(
+    context.queryClient,
+    botConnectorReadsOf(context.viewer, context.bot),
+  );
+}
+
 /** A rename of the live handle; Connect and Disconnect act outside Save. */
 function handleWrites(
   context: WriteContext,
@@ -594,6 +616,7 @@ async function writeHandle(
       handleEdit: null,
       refusedRename: null,
     }));
+    await refreshRead(context, channelsKey(context));
     return true;
   } catch (error: unknown) {
     const refusal =
@@ -602,7 +625,7 @@ async function writeHandle(
         ? error.failure.code
         : null;
     if (refusal === null) {
-      await queryClient.invalidateQueries({ queryKey: channelsKey(context) });
+      await refreshEveryRead(context);
       return false;
     }
     if (refusal === "handle_taken") {
@@ -658,11 +681,12 @@ async function writeAudience(
     );
     queryClient.setQueryData(key, answer.audience);
     context.update((current) => ({ ...current, audienceEdit: null }));
+    await refreshRead(context, key);
     return true;
   } catch {
-    // A stale answer keeps the person's pick; the read brings the current
+    // A stale answer keeps the person's pick; the reads bring the current
     // version, which the next Save sends.
-    await queryClient.invalidateQueries({ queryKey: key });
+    await refreshEveryRead(context);
     return false;
   }
 }
@@ -704,7 +728,7 @@ function channelWrites(
   });
   const later = [...stored.updates, ...created];
   if (stored.removals.length + later.length === 0) return [];
-  const { viewer, queryClient, bot } = context;
+  const { viewer, bot } = context;
   return [
     {
       field: CHANNELS_FIELD,
@@ -717,10 +741,11 @@ function channelWrites(
         const rest = await Promise.all(
           later.map((call) => landed(call, origin)),
         );
-        await queryClient.invalidateQueries({
-          queryKey: botConnectorQueryKeys.bindings(viewer, bot),
-        });
-        return [...removed, ...rest].every(Boolean);
+        const allLanded = [...removed, ...rest].every(Boolean);
+        await (allLanded
+          ? refreshRead(context, botConnectorQueryKeys.bindings(viewer, bot))
+          : refreshEveryRead(context));
+        return allLanded;
       },
     },
   ];

@@ -1,7 +1,10 @@
 import { createContext, useContext } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import { useBotConnectorViewer } from "@/hooks/bot-connectors/bot-connector-settings-read";
+import {
+  refreshBotConnectorReads,
+  useBotConnectorViewer,
+} from "@/hooks/bot-connectors/bot-connector-settings-read";
 import {
   liveSignIn,
   type BotConnectorSettingsClient,
@@ -234,7 +237,7 @@ export function useBotAvatarPublish(
       // The picture and the audience share the settings revision, so the
       // audience read is asked again for the version a Save will name.
       committed: () =>
-        void queryClient.invalidateQueries({
+        void refreshBotConnectorReads(queryClient, {
           queryKey: botConnectorQueryKeys.audience(viewer, bot),
         }),
     });
