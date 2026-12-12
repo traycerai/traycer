@@ -112,6 +112,7 @@ import type {
   SubagentSegment,
   ToolSegment,
 } from "@/stores/composer/chat-store";
+import { WAITING_STATUS_LABEL } from "@/stores/composer/chat-store";
 import type { AgentSenderDisplay } from "@/lib/chat/sender-display";
 import { manualRungAnchorSegmentId } from "@/stores/chats/manual-rung-anchor";
 import { routingSettledNoticeSegmentId } from "@/stores/chats/routing-settled-notice";
@@ -226,8 +227,8 @@ export interface RenderedMessagesInput {
   /**
    * In a bot's or a thread's chat, the person's messages sent while a turn
    * ran and not delivered yet (`splitWaitingPersonSends`): each is drawn as a
-   * sent message with its status line ("Sending"), where the queue panel used
-   * to list it. Absent: none.
+   * sent message with its status line ("Sent · waiting for" its bot), where
+   * the queue panel used to list it. Absent: none.
    */
   readonly waitingPersonSends?: ReadonlyArray<OpenChatQueuedPromptItem>;
   /**
@@ -4215,13 +4216,14 @@ function renderPendingUserMessage(
   message: PendingUserMessage,
   ctx: RenderedMessagesDisplayContext,
 ): ChatMessageModel {
-  return renderSendingUserRow(message, ctx);
+  return renderUnstoredUserRow(message, "Sending", ctx);
 }
 
 /**
  * A person's message sent while a turn ran and not delivered yet, drawn as
- * the sent message it is, with "Sending" under it; none for a payload that is
- * not a typed message.
+ * the sent message it is: the host has it, so its label says it waits for the
+ * bot, not that it is on its way. None for a payload that is not a typed
+ * message.
  */
 function renderWaitingPersonSend(
   item: OpenChatQueuedPromptItem,
@@ -4230,7 +4232,7 @@ function renderWaitingPersonSend(
   const message = item.message;
   if (message.kind !== "user") return [];
   return [
-    renderSendingUserRow(
+    renderUnstoredUserRow(
       {
         messageId: item.messageId,
         content: message.content,
@@ -4242,17 +4244,22 @@ function renderWaitingPersonSend(
         timestamp: item.createdAt,
         sender: item.sender,
       },
+      WAITING_STATUS_LABEL,
       ctx,
     ),
   ];
 }
 
-/** A user row the host has not stored yet: its status says "Sending". */
-function renderSendingUserRow(
+/**
+ * A user row the host has stored no message for yet: a local copy
+ * ("Sending") or a message in the host's queue (`WAITING_STATUS_LABEL`).
+ */
+function renderUnstoredUserRow(
   message: Pick<
     PendingUserMessage,
     "messageId" | "content" | "attachments" | "settings" | "timestamp"
   > & { readonly sender: OpenChatQueuedPromptItem["sender"] },
+  statusLabel: "Sending" | typeof WAITING_STATUS_LABEL,
   ctx: RenderedMessagesDisplayContext,
 ): ChatMessageModel {
   const text = extractPlainTextFromComposerJSONContent(message.content);
@@ -4288,7 +4295,7 @@ function renderSendingUserRow(
     ...senderAvatarField(ctx.resolveUserSenderAvatarUrl(message.sender)),
     ...senderUserIdField(ctx.resolveUserSenderId?.(message.sender) ?? null),
     assistantMeta: null,
-    statusLabel: "Sending",
+    statusLabel,
     agentSenderInfo: agentSenderInfoFromSender(message.sender),
     agentMessage: null,
     runState: null,

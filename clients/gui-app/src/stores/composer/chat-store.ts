@@ -818,6 +818,13 @@ export interface FoldedBackgroundEvent {
   readonly ending: BackgroundEventEnding;
 }
 
+/**
+ * The `statusLabel` of a person's message the host holds in its queue for a
+ * turn to take: sent while a turn ran, waiting for a safe point in it or for
+ * the next turn. A local copy the host does not have yet says "Sending".
+ */
+export const WAITING_STATUS_LABEL = "Sent";
+
 export interface ChatMessage {
   readonly workingVerbSeed?: string;
   id: string;

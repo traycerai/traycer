@@ -16,6 +16,7 @@ import type {
   ChatMessageDeliveryPhase,
   ChatMessageUserActions,
 } from "@/components/chat/chat-message";
+import { isUnstoredLocalSend } from "@/components/chat/user-row-status-label";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   buildAbForkWorkspaceSeed,
@@ -1203,7 +1204,7 @@ export function useChatMessageActions(
           interviewDeliveryRetry,
         };
       }
-      if (message.statusLabel === "Sending")
+      if (isUnstoredLocalSend(message))
         return DELIVERING_USER_MESSAGE_ACTIONS.pending;
       const persistentMessageId = editablePersistentMessageId(message);
       if (persistentMessageId === null) return null;
