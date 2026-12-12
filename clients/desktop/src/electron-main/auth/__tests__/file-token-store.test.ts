@@ -974,45 +974,95 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         },
       }),
     ).toEqual({ kind: "done" });
-    const stamp = {
-      epicId: "created-epic",
-      hostId: "owner-host",
-      accountId: IDENTITY.id,
-      sentAt: 1000,
-      fingerprint: "outgoing-fingerprint",
-    };
-    const copies = { fingerprint: () => stamp.fingerprint };
-    expect(
-      landing.call(
-        { kind: "stamp", draftId: "delivered-draft", stamp },
-        "w1",
-        copies,
-      ).response.kind,
-    ).toBe("stamped");
+    const deleteTarget = { hostId: "owner-host", accountId: IDENTITY.id };
+    const copies = {};
     expect(
       landing.call(
         {
-          kind: "settle",
+          kind: "retire-draft",
           draftId: "delivered-draft",
-          epicId: stamp.epicId,
-          sentAt: stamp.sentAt,
-          outcome: "landed",
+          clearRevision: 0,
+          deleteTarget,
+          hostDeleted: false,
         },
         "w1",
         copies,
       ).response.kind,
-    ).toBe("settled");
-    expect(
-      landing.call(
+    ).toBe("draft-retired");
+    const confirmedTarget = { hostId: "owner-host", accountId: IDENTITY.id };
+    const outgoingPrompt = "ordinary-outgoing-prompt";
+    const otherPrompt = "other-account-chat-prompt";
+    const chatSend = (
+      accountId: string,
+      messageId: string,
+      draftId: string,
+      submitted: string,
+    ) => ({
+      hostId: "owner-host",
+      accountId,
+      epicId: "epic-chat",
+      chatId: "chat-1",
+      messageId,
+      clientActionId: messageId,
+      drafts: [
         {
-          kind: "stamp",
-          draftId: "active-draft",
-          stamp: { ...stamp, epicId: "active-epic" },
+          draftId,
+          target: { hostId: "owner-host", accountId },
+          take: {
+            address: { kind: "new-chat" as const, key: "epic-chat" },
+            draftId,
+            freshId: `${draftId}-fresh`,
+            clearRevision: 0,
+            clearGeneration: 0,
+            submitted,
+            kept: null,
+          },
         },
-        "w1",
-        copies,
-      ).response.kind,
-    ).toBe("stamped");
+      ],
+    });
+    const landingPath = join(homeDir, "desktop-state", LANDING_SENDS_FILE_NAME);
+    const saved = JSON.parse(readFileSync(landingPath, "utf8")) as {
+      body: {
+        chatSends: unknown[];
+        deliveries: unknown[];
+        deliveryRevision: number;
+        retirements: {
+          sequence: number;
+          entries: Record<
+            string,
+            { sequence: number; hostDeleteConfirmedAt: number | null }
+          >;
+        };
+      };
+    };
+    const confirmedSequence = saved.body.retirements.sequence + 1;
+    saved.body.retirements.sequence = confirmedSequence;
+    saved.body.retirements.entries["confirmed-draft"] = {
+      sequence: confirmedSequence,
+      hostDeleteConfirmedAt: 4_000,
+    };
+    saved.body.deliveries.push({
+      draftId: "confirmed-draft",
+      epicId: null,
+      revision: saved.body.deliveryRevision + 1,
+      sendSequence: null,
+      fingerprint: null,
+      cleared: false,
+      deleteTarget: confirmedTarget,
+    });
+    saved.body.chatSends.push(
+      chatSend(
+        IDENTITY.id,
+        "message-ordinary",
+        "ordinary-draft",
+        outgoingPrompt,
+      ),
+      chatSend(other, "message-other", "other-draft", otherPrompt),
+    );
+    // confirm-delete already clears its target. This row is still confirmed
+    // and still addressed, which is the shape sign-out itself has to null.
+    writeFileSync(landingPath, JSON.stringify(saved));
+    landing.load();
     const layout = {
       version: 2,
       items: [],
@@ -1061,20 +1111,43 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(
         readFileSync(join(homeDir, "desktop-windows.json"), "utf8"),
       ).not.toContain(`"${IDENTITY.id}"`);
-      expect(current.shared?.landing.view()?.stamps).not.toHaveProperty(
-        "active-draft",
+      expect(current.shared?.landing.retiredState("delivered-draft")).toBe(
+        "retired",
+      );
+      expect(current.shared?.landing.retiredState("confirmed-draft")).toBe(
+        "retired",
       );
       expect(current.shared?.landing.view()?.deliveries).toMatchObject([
         {
           draftId: "delivered-draft",
-          deleteTarget: { hostId: stamp.hostId, accountId: IDENTITY.id },
+          deleteTarget,
+        },
+        {
+          draftId: "confirmed-draft",
+          deleteTarget: null,
         },
       ]);
-      const landingFile = readFileSync(
-        join(homeDir, "desktop-state", LANDING_SENDS_FILE_NAME),
-        "utf8",
-      );
-      expect(landingFile).not.toContain("active-epic");
+      const landingFile = readFileSync(landingPath, "utf8");
+      const landed = JSON.parse(landingFile) as {
+        body: {
+          deliveries: Array<{
+            draftId: string;
+            deleteTarget: { hostId: string; accountId: string } | null;
+          }>;
+        };
+      };
+      expect(landed.body.deliveries).toEqual([
+        expect.objectContaining({
+          draftId: "delivered-draft",
+          deleteTarget,
+        }),
+        expect.objectContaining({
+          draftId: "confirmed-draft",
+          deleteTarget: null,
+        }),
+      ]);
+      expect(landingFile).toContain(otherPrompt);
+      expect(landingFile).not.toContain(outgoingPrompt);
       const nextToken = "verified-again";
       await auth.signIn(
         { token: nextToken, refreshToken: "next-token" },

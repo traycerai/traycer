@@ -376,6 +376,46 @@ describe("the Send of a draft that is not held", () => {
 
     expect(createEpic).toHaveBeenCalledTimes(1);
   });
+
+  it("makes one create when Send is pressed again while that create is still unanswered", async () => {
+    let release = (): void => undefined;
+    const pending = new Promise<{
+      readonly refusal: { readonly message: string };
+    }>((resolve) => {
+      release = () => {
+        resolve({ refusal: { message: "held" } });
+      };
+    });
+    createEpic.mockImplementation(() => pending);
+    useLandingDraftStore.getState().createDraftWithId(DRAFT_ID, null);
+    publish(PERSONAL, false);
+    mountComposer(DRAFT_ID, null);
+    await prepareComposerContent();
+    vi.useFakeTimers();
+
+    try {
+      press();
+      await advance(0);
+      expect(createEpic).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", {
+          name: "Submit landing",
+        }).disabled,
+      ).toBe(true);
+
+      press();
+      await advance(0);
+      expect(createEpic).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        release();
+        await pending;
+      });
+      expect(createEpic).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+    }
+  });
 });
 
 describe("a held Send whose composer is gone, and one on a staged sandbox", () => {

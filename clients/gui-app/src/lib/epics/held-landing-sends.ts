@@ -1,25 +1,3 @@
-/**
- * A landing Send on the desktop, from Send until it is settled, as 1.5.x
- * does it ("Keep 1.5.x: give up after 90 s").
- *
- * The draft stays the only copy of the text. Send stamps it in the main
- * process (`landing-send-store.ts`) with the epic, the time and the sending
- * account; while stamped it shows as sending in every window, and only main
- * removes it, once the host confirmed the create landed: by the create's
- * own answer, or by a look at the epic (the create's idempotency key) made
- * as the sending account.
- *
- * At the stamp's `sentAt` + {@link HELD_LANDING_SEND_DEADLINE_MS}, or at
- * load for an older stamp, the create still in flight is cancelled and one
- * window settles the send under the draft's Web Lock. A bounded startup wait
- * lets the sending account and its named host become available. A landing
- * lookup keeps its place until it answers or reaches the window's cutoff.
- * Inconclusive replies can be retried within the window. A confirmed landing
- * deletes the draft. A confirmed absence or an exhausted window gives the send
- * up for good. The stamp goes and the text is an ordinary draft again. Nothing
- * sends the create a second time.
- */
-import { toast } from "sonner";
 import { v5 as uuidv5 } from "uuid";
 import {
   desktopDraftDeliverySchema,
@@ -31,30 +9,21 @@ import type {
 } from "@traycer-clients/shared/host-client/host-client";
 import type {
   LandingDelivery,
-  LandingSendSettlement,
-  LandingSendStamp,
   LandingSendsView,
 } from "@traycer-clients/shared/landing-send-operations";
 import type { HostRpcRegistry } from "@/lib/host";
 import { probeEpicExistence } from "@/lib/epics/epic-existence-poll";
-import { markEpicCreatedThisSession } from "@/lib/epics/session-created-epics";
 import {
   acknowledgeLandingDeliveries,
   confirmDeliveredLandingDraftDelete,
-  desktopLandingSends,
   hasSavedLandingRecovery,
-  readLandingSendStamps,
   recordDesktopDraftDelivery,
-  selectLandingSendStamp,
-  settleLandingSend,
-  stampLandingSend,
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
 import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   importedPendingStillSaved,
   sameImportedPending,
@@ -64,10 +33,8 @@ import {
 } from "@/stores/epics/initial-chat-handoff-store";
 import {
   dropRetiredLandingDrafts,
-  dropSentLandingDraft,
   emptyLandingDraftWorkspaceSnapshot,
   flushLandingDraftProjection,
-  landingDraftFingerprint,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -101,10 +68,6 @@ function settlementRetryDelay(retries: number): number {
   return Math.min(SETTLE_RETRY_MS * 2 ** retries, SETTLE_RETRY_MAX_MS);
 }
 
-/** This window's landed settlements not yet answered. */
-let landingsSettling = 0;
-const landingsSettled = new Set<() => void>();
-
 /** What settling a send needs of its host: a look at the epic. */
 export interface HeldLandingSendClient {
   readonly request: HostRequester<HostRpcRegistry>["request"];
@@ -121,206 +84,6 @@ export interface HeldLandingSendsDeps {
   readonly deleteClientFor?: (
     hostId: string,
   ) => VersionedHostRequester<HostRpcRegistry> | null;
-}
-
-export type LandingSendOutcome = "landed" | "given-up";
-
-const CREATE_FAILED = "Couldn't create the task.";
-
-/** This window's creates in flight, each cancelled at its send's deadline. */
-const deadlines = new Map<string, AbortController>();
-
-/** The signal that cancels this window's create of `epicId` at its deadline. */
-export function landingSendDeadlineSignal(
-  epicId: string,
-): AbortSignal | undefined {
-  return deadlines.get(epicId)?.signal;
-}
-
-/** This window's Send, from the composer's side. */
-export interface LandingSend {
-  /** `null`: not stamped (not the desktop, or no first message). */
-  readonly stamp: LandingSendStamp | null;
-  /** From here on the deadline settles the send, not the create's answer. */
-  pastDeadline(): boolean;
-  /**
-   * The create's own answer settles it, retried with the same outcome while
-   * main does not save it. `stale`: a Clear or the deadline took it first.
-   * Main removes the other windows' copies as sent; this window's own copy
-   * is its caller's to place, or to {@link LandingSend.dropAsSent}.
-   */
-  settle(outcome: LandingSendOutcome): Promise<"settled" | "stale">;
-  /**
-   * {@link LandingSend.settle} the landing, then `apply` its result: this
-   * window acknowledges no delivery until `apply` has run, so main still
-   * tells it what it delivered while it places the epic.
-   */
-  land(apply: (settled: "settled" | "stale") => void): Promise<void>;
-  /** This window's copy goes if it still holds the content as sent. */
-  dropAsSent(): void;
-}
-
-export type LandingSendStart =
-  | { readonly kind: "send"; readonly send: LandingSend }
-  /** Nothing goes: another Send of the draft, or main did not save it. */
-  | {
-      readonly kind: "refused";
-      readonly reason: "sending" | "changed" | "unavailable";
-    };
-
-/** A Send that goes as before, with nothing to settle. */
-const UNSTAMPED: LandingSendStart = {
-  kind: "send",
-  send: {
-    stamp: null,
-    pastDeadline: () => false,
-    settle: () => Promise.resolve("settled"),
-    land: (apply) => {
-      apply("settled");
-      return Promise.resolve();
-    },
-    dropAsSent: () => undefined,
-  },
-};
-
-/**
- * Stamp a landing Send in main, against main's copy of the draft as this
- * window has it now. A stamped Send's create is cancelled at its deadline.
- * A Send with no sending account (no first message) is not stamped.
- */
-export function beginLandingSend(input: {
-  readonly draftId: string;
-  readonly epicId: string;
-  readonly hostId: string;
-  readonly accountId: string | null;
-  readonly sentAt: number;
-}): LandingSendStart {
-  if (!desktopLandingSends() || input.accountId === null) return UNSTAMPED;
-  const draft = useLandingDraftStore
-    .getState()
-    .drafts.find(({ id }) => id === input.draftId);
-  if (draft === undefined) return { kind: "refused", reason: "changed" };
-  const draftHostId =
-    draft.ownerHostId ??
-    (draft.adoption.state === "adopted" ? draft.adoption.hostId : null);
-  const stamp: LandingSendStamp = {
-    epicId: input.epicId,
-    hostId: input.hostId,
-    draftHostId,
-    accountId: input.accountId,
-    sentAt: input.sentAt,
-    fingerprint: landingDraftFingerprint(draft),
-  };
-  const result = stampLandingSend(input.draftId, stamp);
-  if (result !== "stamped") return { kind: "refused", reason: result };
-  const disarm = armLandingSendDeadline(input.draftId, stamp);
-  // Under the draft's lock, the one the deadline settles under: an outcome
-  // this window has is saved, retries and all, before the deadline can look.
-  const settle = async (
-    outcome: LandingSendOutcome,
-    apply: (settled: "settled" | "stale") => void,
-  ): Promise<"settled" | "stale"> => {
-    const release = outcome === "landed" ? holdLandingAcks() : null;
-    try {
-      const result = await withLock(landingSendLock(input.draftId), null, () =>
-        settleLandingSendOnce(input.draftId, stamp, outcome, null),
-      );
-      disarm();
-      const settled = result === "settled" ? "settled" : "stale";
-      apply(settled);
-      return settled;
-    } finally {
-      release?.();
-    }
-  };
-  return {
-    kind: "send",
-    send: {
-      stamp,
-      pastDeadline: () => Date.now() >= deadlineOf(stamp),
-      settle: (outcome) => settle(outcome, () => undefined),
-      land: async (apply) => {
-        await settle("landed", apply);
-      },
-      dropAsSent: () => {
-        dropSentLandingDraft(input.draftId, stamp.fingerprint);
-      },
-    },
-  };
-}
-
-/**
- * Cancel this window's create of a stamped Send at the stamp's deadline;
- * from then on the send is the deadline's to settle. The create's signal
- * stays readable until the stamp is settled. Answers the disarm.
- */
-function armLandingSendDeadline(
-  draftId: string,
-  stamp: LandingSendStamp,
-): () => void {
-  const controller = new AbortController();
-  deadlines.set(stamp.epicId, controller);
-  const cancel = (): void => {
-    controller.abort();
-  };
-  const timer = setTimeout(cancel, Math.max(0, deadlineOf(stamp) - Date.now()));
-  const disarm = (): void => {
-    clearTimeout(timer);
-    stop();
-    if (deadlines.get(stamp.epicId) === controller)
-      deadlines.delete(stamp.epicId);
-  };
-  const stop = useLandingSendStamps.subscribe((state) => {
-    if (state.view === null) return;
-    const { clearedStamps } = state.view;
-    const current =
-      selectLandingSendStamp(state, draftId) ??
-      (Object.hasOwn(clearedStamps, draftId) ? clearedStamps[draftId] : null);
-    if (sameStamp(current, stamp)) return;
-    if (Date.now() >= deadlineOf(stamp)) cancel();
-    disarm();
-  });
-  return disarm;
-}
-
-function deadlineOf(stamp: LandingSendStamp): number {
-  return stamp.sentAt + HELD_LANDING_SEND_DEADLINE_MS;
-}
-
-/**
- * Settle the Send `stamp` names with `outcome`, the same outcome however
- * often main does not save it. `stale`: the stamp is no longer the draft's.
- */
-export async function settleLandingSendOnce(
-  draftId: string,
-  stamp: LandingSendStamp,
-  outcome: LandingSendSettlement,
-  signal: AbortSignal | null,
-): Promise<"settled" | "stale" | "stopped"> {
-  for (let retries = 0; ; retries += 1) {
-    if (signal?.aborted === true) return "stopped";
-    const result = settleLandingSend({ draftId, stamp, outcome });
-    if (result !== "unavailable") return result;
-    await waitForLandingSendRetry(retries, signal);
-  }
-}
-
-/**
- * Hold this window's acknowledgements until the returned release. While a
- * landing is retried, its answer may have been lost after main saved it:
- * main keeps the delivery, to answer the retry and to tell this window what
- * it delivered, until this window acknowledges it.
- */
-function holdLandingAcks(): () => void {
-  landingsSettling += 1;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    landingsSettling -= 1;
-    if (landingsSettling === 0)
-      for (const listener of [...landingsSettled]) listener();
-  };
 }
 
 /** Returns a request only when this window can run the account's owed delete. */
@@ -392,17 +155,9 @@ function attemptDeliveryDelete(
   });
 }
 
-/**
- * Settle this window's share of the stamped Sends until the returned stop
- * is called: each one at its deadline, whichever account sent it.
- */
+/** Follow durable delete receipts and imported first-message handoffs. */
 export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
   const startedAt = deps.windowStartedAt ?? Date.now();
-  const recoveryDeadlines = new WeakMap<LandingSendStamp, number>();
-  const waiting = new Map<
-    string,
-    { readonly stamp: LandingSendStamp; readonly controller: AbortController }
-  >();
   const driver = new AbortController();
   let acknowledged = 0;
   let takenAcknowledged = 0;
@@ -449,8 +204,8 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
 
   const followDeliveries = (view: LandingSendsView): void => {
     const revision = view.deliveryRevision;
-    const taken = view.deliveries.flatMap(({ taken, writePending, draftId }) =>
-      taken || writePending ? [draftId] : [],
+    const taken = view.deliveries.flatMap(({ taken, draftId }) =>
+      taken ? [draftId] : [],
     );
     if (taken.length > 0 && revision > takenAcknowledged) {
       takenAcknowledged = revision;
@@ -465,11 +220,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
         },
       );
     }
-    if (
-      view.coverage === "complete" &&
-      revision > acknowledged &&
-      landingsSettling === 0
-    ) {
+    if (view.coverage === "complete" && revision > acknowledged) {
       acknowledged = revision;
       dropRetiredLandingDrafts();
       Promise.all([
@@ -491,60 +242,10 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
     scheduleDeletes();
   };
 
-  const readinessDeadline = (
-    draftId: string,
-    stamp: LandingSendStamp,
-  ): number => {
-    const deadline = deadlineOf(stamp);
-    const readyBy = deadlineReadinessUntil(deadline, startedAt);
-    const { ledgerRead } = useLandingSendStamps.getState();
-    if (ledgerRead.kind !== "recovered") return readyBy;
-    const recovered = ledgerRead.recoveredStamps.get(draftId);
-    if (recovered === undefined || !sameStamp(recovered, stamp)) return readyBy;
-    const previous = recoveryDeadlines.get(recovered);
-    if (previous !== undefined) return previous;
-    // A read hold can hide a stamp across its deadline, even in a window
-    // that started with a readable ledger. Give that stamp one bounded look.
-    const recoveredReadyBy = lateReadinessUntil(readyBy);
-    recoveryDeadlines.set(recovered, recoveredReadyBy);
-    return recoveredReadyBy;
-  };
-
   const reconcile = (): void => {
     if (driver.signal.aborted) return;
-    const state = useLandingSendStamps.getState();
-    if (state.view !== null) followDeliveries(state.view);
-    const stamps = { ...state.view?.clearedStamps, ...state.view?.stamps };
-    for (const [draftId, entry] of waiting) {
-      if (
-        !sameStamp(
-          Object.hasOwn(stamps, draftId) ? (stamps[draftId] ?? null) : null,
-          entry.stamp,
-        )
-      ) {
-        entry.controller.abort();
-        waiting.delete(draftId);
-      }
-    }
-    for (const [draftId, stamp] of Object.entries(stamps)) {
-      if (waiting.has(draftId)) continue;
-      const controller = new AbortController();
-      waiting.set(draftId, { stamp, controller });
-      void settleAtDeadline(draftId, stamp, deps, {
-        readinessDeadline: () => readinessDeadline(draftId, stamp),
-        resumedBeforeDeadline:
-          stamp.sentAt < startedAt && deadlineOf(stamp) > startedAt,
-        waiting: controller.signal,
-        driver: driver.signal,
-      })
-        .catch(() => {
-          // Stopped, or the lock service failed: the next change decides.
-        })
-        .finally(() => {
-          if (waiting.get(draftId)?.controller === controller)
-            waiting.delete(draftId);
-        });
-    }
+    const view = useLandingSendStamps.getState().view;
+    if (view !== null) followDeliveries(view);
   };
 
   const stop = useLandingSendStamps.subscribe(reconcile);
@@ -556,7 +257,6 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
     startedAt,
     driver.signal,
   );
-  landingsSettled.add(reconcile);
   reconcile();
   return () => {
     driver.abort();
@@ -564,10 +264,7 @@ export function startHeldLandingSends(deps: HeldLandingSendsDeps): () => void {
     stopFleet();
     stopClient?.();
     stopImported();
-    landingsSettled.delete(reconcile);
     stop();
-    for (const { controller } of waiting.values()) controller.abort();
-    waiting.clear();
   };
 }
 
@@ -740,97 +437,6 @@ async function restoreImportedHandoffDraft(
   return true;
 }
 
-/**
- * The deadline's settlement, in one window at a time. The stamp is read
- * from main again under the lock: another window, a Clear or the create's
- * own answer may have settled it. Only the sending account may look; the
- * account is checked again once the host answers. A confirmed landing is
- * retried until main saves it. A refused give-up needs a fresh read and lookup.
- */
-async function settleAtDeadline(
-  draftId: string,
-  stamp: LandingSendStamp,
-  deps: HeldLandingSendsDeps,
-  options: {
-    readonly readinessDeadline: () => number;
-    readonly resumedBeforeDeadline: boolean;
-    readonly waiting: AbortSignal;
-    readonly driver: AbortSignal;
-  },
-): Promise<void> {
-  const { readinessDeadline, waiting: signal, driver } = options;
-  const target: DeadlineTarget = { ...stamp, lookupBudget: "landing" };
-  // Preserve the time a recovered stamp became actionable, including when
-  // its first complete view reached this document before the driver mounted.
-  let readyBy = readinessDeadline();
-  await waitForLandingSendDeadline(stamp.sentAt, signal);
-  let resumedReadyBy: number | null = null;
-  let readRetries = 0;
-  let rejectedNegative = false;
-  let retryReadyBy: number | null = null;
-  for (;;) {
-    if (signal.aborted) return;
-    const outcome = await withLock(
-      landingSendLock(draftId),
-      signal,
-      async () => {
-        const view = readLandingSendStamps();
-        if (view === null || (rejectedNegative && view.coverage !== "complete"))
-          return "retry";
-        const stamps = { ...view.clearedStamps, ...view.stamps };
-        const live = Object.hasOwn(stamps, draftId) ? stamps[draftId] : null;
-        if (!sameStamp(live, stamp))
-          return view.coverage === "complete" ? "done" : "retry";
-        readyBy = readinessDeadline();
-        if (options.resumedBeforeDeadline) {
-          resumedReadyBy ??= lateReadinessUntil(readyBy);
-          readyBy = Math.max(readyBy, resumedReadyBy);
-        }
-        if (rejectedNegative) {
-          retryReadyBy ??= lateReadinessUntil(readyBy);
-          readyBy = Math.max(readyBy, retryReadyBy);
-        }
-        const decided = await decideAtDeadline(target, deps, readyBy);
-        if (decided === "awaiting-readiness") return decided;
-        if (decided !== "landed") {
-          if (signal.aborted) return "done";
-          const settled = settleLandingSend({
-            draftId,
-            stamp,
-            outcome: decided,
-          });
-          if (settled !== "settled") return "recheck";
-          applySettled(draftId, stamp, "given-up");
-          return "done";
-        }
-        const release = holdLandingAcks();
-        try {
-          if (
-            (await settleLandingSendOnce(draftId, stamp, "landed", driver)) ===
-            "settled"
-          )
-            applySettled(draftId, stamp, "landed");
-        } finally {
-          release();
-        }
-        return "done";
-      },
-    );
-    if (outcome === "done") return;
-    if (outcome === "recheck") {
-      rejectedNegative = true;
-      retryReadyBy = null;
-    }
-    if (outcome === "awaiting-readiness") {
-      readRetries = 0;
-      await waitForDeadlineReadiness(target, deps, readyBy, signal);
-    } else {
-      await waitFor(settlementRetryDelay(readRetries), signal);
-      readRetries += 1;
-    }
-  }
-}
-
 /** The same capped delay for retrying a landing or a first-message decision. */
 export function waitForLandingSendRetry(
   attempt: number,
@@ -865,10 +471,10 @@ function lateReadinessUntil(readyBy: number): number {
   return seenAt <= readyBy ? readyBy : seenAt + RUNNING_DEADLINE_READINESS_MS;
 }
 
-type DeadlineTarget = Pick<
-  LandingSendStamp,
-  "accountId" | "hostId" | "epicId"
-> & {
+type DeadlineTarget = {
+  readonly accountId: string;
+  readonly hostId: string;
+  readonly epicId: string;
   readonly chatId?: string;
   readonly lookupBudget?: "transport" | "landing";
 };
@@ -901,7 +507,9 @@ export async function decideAtDeadline(
   stamp: DeadlineTarget,
   deps: HeldLandingSendsDeps,
   readyBy: number,
-): Promise<Exclude<LandingSendSettlement, "given-up"> | "awaiting-readiness"> {
+): Promise<
+  "landed" | "deadline-absent" | "deadline-given-up" | "awaiting-readiness"
+> {
   if (Date.now() > readyBy) return "deadline-given-up";
   const before = sendingAccount(stamp);
   if (before === "elsewhere") return "deadline-given-up";
@@ -1012,53 +620,6 @@ function sendingAccount({
   return profile.userId === accountId ? "signed-in" : "elsewhere";
 }
 
-/**
- * Main took the deadline's outcome. Landed: its drafts went in main, and
- * the epic opens here. Given up: the send is over, its handoff failed, and
- * the draft can be sent again.
- */
-function applySettled(
-  draftId: string,
-  stamp: LandingSendStamp,
-  outcome: LandingSendOutcome,
-): void {
-  if (outcome === "landed") {
-    // Main told every other window; this one drops its own copy as sent.
-    dropSentLandingDraft(draftId, stamp.fingerprint);
-    // The epic is the sending account's: checked again now, after main's
-    // write and any retry of it.
-    if (sendingAccount(stamp) !== "signed-in") return;
-    markEpicCreatedThisSession(stamp.epicId, stamp.hostId);
-    useEpicCanvasStore.getState().openEpicTabInBackground(stamp.epicId, "");
-    toast.info("Task created in the background.");
-    return;
-  }
-  try {
-    useInitialChatHandoffStore.getState().markFailed(
-      {
-        hostId: stamp.hostId,
-        userId: stamp.accountId,
-        epicId: stamp.epicId,
-      },
-      CREATE_FAILED,
-    );
-  } catch {
-    // The handoff is the sending account's; another account has none here.
-  }
-  toast.error("Couldn't create task.");
-}
-
-function sameStamp(
-  left: LandingSendStamp | null,
-  right: LandingSendStamp,
-): boolean {
-  return (
-    left !== null &&
-    left.epicId === right.epicId &&
-    left.sentAt === right.sentAt
-  );
-}
-
 function waitFor(ms: number, signal: AbortSignal | null): Promise<void> {
   return new Promise((resolve) => {
     const done = (): void => {
@@ -1075,10 +636,6 @@ function waitFor(ms: number, signal: AbortSignal | null): Promise<void> {
 function webLocks(): LockManager | null {
   const navigatorWithLocks: { readonly locks?: LockManager } = navigator;
   return navigatorWithLocks.locks ?? null;
-}
-
-function landingSendLock(draftId: string): string {
-  return `traycer:landing-send:${draftId}`;
 }
 
 /** Run `task` under `name`'s lock, or directly where there are no locks. */

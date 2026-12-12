@@ -27,7 +27,6 @@ import {
 } from "../../../../../desktop/src/electron-main/windows/per-window-state";
 import type {
   LandingDraftRetirementSnapshot,
-  LandingSendStamps,
   LandingSendsRequest,
   LandingSendsResponse,
   LandingSendsView,
@@ -395,11 +394,6 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     const view = this.store.view();
     if (view === null) throw new Error("main does not serve the landing sends");
     return view;
-  }
-
-  /** Main's stamps right now. */
-  stamps(): LandingSendStamps {
-    return this.view().stamps;
   }
 
   /** The landing draft ids main holds for `windowId`. */

@@ -235,9 +235,10 @@ async function launchWithHeldDeliveries(): Promise<HeldDeliveriesLaunch> {
 }
 
 /**
- * `landing-sends.json` as an earlier launch left it: `draftId` delivered as
- * an empty doc at revision 1, and its retirement decided at `decidedAt`
- * where not `null`.
+ * `landing-sends.json` as an earlier launch left it: a landing delivery for
+ * `draftId` at revision 1. The reader drops that row and does not retire the
+ * draft. `decidedAt` records the old unread `retiring` object, which mints
+ * no retirement entry.
  */
 async function writeDelivered(
   draftId: string,
@@ -249,7 +250,6 @@ async function writeDelivered(
       formatVersion: 1,
       generation: 0,
       body: {
-        stamps: {},
         deliveries: [
           {
             draftId,
@@ -666,8 +666,9 @@ describe("the legacy import's destinations and cutoffs", () => {
     expect(composerDrafts(service)).toBeNull();
   });
 
-  it("takes in no stash row until main has read its deliveries, then none it delivered", async () => {
-    // An earlier send delivered "stash-sent" as the stash holds it.
+  it("takes in no stash row until main has read its deliveries, then every row a dropped landing delivery left live", async () => {
+    // An earlier launch left a landing delivery for "stash-sent". That row
+    // retires nothing, so the draft stays live once the file can be read.
     await writeDelivered("stash-sent", null);
     const { service, perWindow, changes, readable } =
       await launchWithHeldDeliveries();
@@ -685,14 +686,14 @@ describe("the legacy import's destinations and cutoffs", () => {
 
     readable();
     await passTime(service);
-    expect(await savedStashIds()).toEqual(["stash-kept"]);
-    expect(restoredIds(changes)).toEqual([["stash-kept"]]);
+    expect(await savedStashIds()).toEqual(["stash-kept", "stash-sent"]);
+    expect(restoredIds(changes)).toEqual([["stash-kept", "stash-sent"]]);
     expect(await service.importLegacy(status("stash"))).toEqual({
       kind: "done",
     });
   });
 
-  it("gives a window none of a pending stash's saved rows while main cannot read its deliveries, then none it delivered", async () => {
+  it("gives a window none of a pending stash's saved rows while main cannot read its deliveries, then every row a dropped landing delivery left live", async () => {
     // An earlier launch saved the rows and their receipt, and stopped before
     // removing the stage.
     const first = await launchWithWindows();
@@ -706,7 +707,7 @@ describe("the legacy import's destinations and cutoffs", () => {
     faults.unlink = null;
     stopMain();
     expect(await savedStashIds()).toEqual(["stash-kept", "stash-sent"]);
-    // A send of "stash-sent" landed; its removal from the window file did not.
+    // A landing delivery for "stash-sent" retires nothing, so the saved row stays.
     await writeDelivered("stash-sent", null);
 
     const { service, windows, perWindow, changes, readable } =
@@ -720,10 +721,10 @@ describe("the legacy import's destinations and cutoffs", () => {
 
     readable();
     await passTime(service);
-    expect(shownIds(perWindow)).toEqual(["stash-kept"]);
-    expect(restoredIds(changes)).toEqual([["stash-kept"]]);
+    expect(shownIds(perWindow)).toEqual(["stash-kept", "stash-sent"]);
+    expect(restoredIds(changes)).toEqual([["stash-kept", "stash-sent"]]);
     await windows.flush();
-    expect(await savedStashIds()).toEqual(["stash-kept"]);
+    expect(await savedStashIds()).toEqual(["stash-kept", "stash-sent"]);
     expect(await service.importLegacy(status("stash"))).toEqual({
       kind: "done",
     });
@@ -748,7 +749,7 @@ describe("the legacy import's destinations and cutoffs", () => {
     await windows.flush();
   });
 
-  it("takes back an unreadable stage's mark, and a later scan of its intact source brings back no draft main retired", async () => {
+  it("takes back an unreadable stage's mark, and a later scan brings back a draft a dropped landing delivery left live", async () => {
     await stageUnappliedStash([landingRow("stash-sent", { type: "doc" })]);
     // The stage holds bytes this build cannot read as a batch.
     const mark = (await marks()).stash as { generation: number };
@@ -773,7 +774,7 @@ describe("the legacy import's destinations and cutoffs", () => {
         ]),
       ),
     ).toEqual({ kind: "done" });
-    expect(await savedStashIds()).toEqual(["stash-kept"]);
+    expect(await savedStashIds()).toEqual(["stash-sent", "stash-kept"]);
   });
 
   it("keeps a saved stash row from renderers through a ledger unreadable at launch, while the deliveries stay unread", async () => {

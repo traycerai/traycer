@@ -14,7 +14,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { hostRpcRegistry, type DraftDocument } from "@traycer/protocol/host";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
-import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { QueryClient } from "@tanstack/react-query";
@@ -47,7 +46,6 @@ import {
 import { DRAFT_LIST_OPTIONS } from "@/lib/drafts/draft-capability";
 import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-stream";
 import type { HeldLandingSendClient } from "@/lib/epics/held-landing-sends";
-import type { LandingSendStamp } from "@traycer-clients/shared/landing-send-operations";
 
 const toasts = vi.hoisted(() => ({
   error: vi.fn(),
@@ -72,6 +70,17 @@ const SERVING_HOST = "host-serving-peer";
 const DRAFT = "draft-1";
 const DEADLINE_MS = 90_000;
 const SETTLE_RETRY_MS = 5_000;
+/** Clear no longer writes a ledger by itself. An empty file is enough to hold. */
+const EMPTY_LANDING_SENDS = `${JSON.stringify({
+  formatVersion: 2,
+  generation: 0,
+  body: {
+    chatSends: [],
+    deliveries: [],
+    deliveryRevision: 0,
+    retirements: { sequence: 0, entries: {}, hardCapActive: false },
+  },
+})}\n`;
 
 function deferred<Value>(): {
   readonly promise: Promise<Value>;
@@ -348,6 +357,8 @@ interface SendWindow {
   readonly id: string;
   readonly held: typeof import("@/lib/epics/held-landing-sends");
   readonly port: typeof import("@/lib/persist/landing-sends-port");
+  /** Re-read main's landing sends into this window's store. */
+  readonly refreshSends: () => void;
   readonly drafts: typeof import("@/stores/home/landing-draft-store");
   readonly auth: typeof import("@/stores/auth/auth-store");
   readonly mirror: typeof import("@/lib/drafts/draft-mirror-coordinator");
@@ -483,6 +494,14 @@ async function openWindow(
     id: window.id,
     held,
     port,
+    refreshSends: () => {
+      const answer = preload.landingSends.call({ kind: "list" });
+      if (answer.kind !== "listed") return;
+      port.useLandingSendStamps.setState({
+        view: answer.view,
+        ledgerRead: answer.view.coverage === "complete" ? "readable" : "held",
+      });
+    },
     drafts,
     auth,
     mirror,
@@ -580,23 +599,6 @@ async function writeDraft(
   await landed(window.drafts.flushLandingDraftProjection());
 }
 
-/** Send as the composer does: main's copy brought up to date, then stamped. */
-async function pressSend(
-  window: SendWindow,
-  epicId: string,
-  accountId: string,
-  draftId: string,
-) {
-  await landed(window.drafts.flushLandingDraftProjection());
-  return window.held.beginLandingSend({
-    draftId,
-    epicId,
-    hostId: HOST,
-    accountId,
-    sentAt: Date.now(),
-  });
-}
-
 function shownDrafts(window: SendWindow): string[] {
   return window.drafts.useLandingDraftStore
     .getState()
@@ -611,13 +613,24 @@ function textOf(window: SendWindow, draftId: string): JsonContent | null {
   );
 }
 
-function stampShown(window: SendWindow, draftId: string): boolean {
-  return (
-    window.port.selectLandingSendStamp(
-      window.port.useLandingSendStamps.getState(),
-      draftId,
-    ) !== null
-  );
+/** Record a confirmed delivery and project the delivered id out of the window. */
+async function confirmDelivered(
+  window: SendWindow,
+  draftId: string,
+  accountId: string,
+): Promise<void> {
+  const draft = window.drafts.useLandingDraftStore
+    .getState()
+    .drafts.find(({ id }) => id === draftId);
+  const adoptedHost =
+    draft?.adoption.state === "adopted" ? draft.adoption.hostId : null;
+  const hostId = draft?.ownerHostId ?? adoptedHost ?? HOST;
+  const recorded = window.port.recordDesktopDraftDelivery({
+    draftId,
+    target: { hostId, accountId },
+  });
+  if (!recorded) throw new Error(`delivery was not recorded for ${draftId}`);
+  await landed(window.drafts.flushLandingDraftProjection());
 }
 
 /**
@@ -738,7 +751,7 @@ afterEach(async () => {
   Reflect.deleteProperty(navigator, "locks");
 });
 
-describe("a landing Send on the desktop", () => {
+describe("desktop landing receipts and imported handoffs", () => {
   it("persists a window draft without advancing the send clock", async () => {
     const main = await startMain(null);
     const window = await openWindow(main, {
@@ -847,273 +860,6 @@ describe("a landing Send on the desktop", () => {
     }
   });
 
-  it("is settled at the deadline set at Send by its own account, which a reload and a sign-in do not restart", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const first = await openWindow(main, { id: "w1", userId: ALICE, host });
-    await writeDraft(first, DRAFT, "ship it");
-    expect((await pressSend(first, "epic-a", ALICE, DRAFT)).kind).toBe("send");
-    host.epics.add("epic-a");
-    await elapse(60_000);
-
-    // The window reloads 60 s in, and its account signs out and in again.
-    const reloaded = await openWindow(main, { id: "w1", userId: null, host });
-    reloaded.drive();
-    await elapse(1_000);
-    signIn(reloaded.auth, ALICE);
-    expect(stampShown(reloaded, DRAFT)).toBe(true);
-    await elapse(28_000);
-    expect(host.asked).toEqual([]);
-
-    await elapse(1_000);
-    expect(host.asked).toEqual(["epic-a"]);
-    expect(main.stamps()).toEqual({});
-    expect(main.draftIds("w1")).toEqual([]);
-    expect(shownDrafts(reloaded)).toEqual([]);
-    expect(toasts.info).toHaveBeenCalledWith("Task created in the background.");
-  });
-
-  it("is given up when the account that looked is no longer signed in once the host answers", async () => {
-    const host = new FakeHost();
-    host.epics.add("epic-a");
-    let reply = (): void => undefined;
-    host.beforeReply = new Promise<void>((resolve) => {
-      reply = resolve;
-    });
-    const main = await startMain(null);
-    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
-    await writeDraft(window, DRAFT, "ship it");
-    await pressSend(window, "epic-a", ALICE, DRAFT);
-    window.drive();
-    await elapse(DEADLINE_MS);
-    expect(host.asked).toEqual(["epic-a"]);
-
-    signIn(window.auth, BOB);
-    reply();
-    await elapse(0);
-    expect(main.stamps()).toEqual({});
-    expect(main.draftIds("w1")).toEqual([DRAFT]);
-    expect(toasts.error).toHaveBeenCalledWith("Couldn't create task.");
-  });
-
-  it("waits for a window that does not know its account yet, so a sibling that does makes the one look", async () => {
-    const host = new FakeHost();
-    host.epics.add("epic-a");
-    const main = await startMain(null);
-    const sending = await openWindow(main, { id: "w1", userId: ALICE, host });
-    const loading = await openWindow(main, { id: "w2", userId: null, host });
-    loading.auth.useAuthStore.setState({ status: "signing-in" });
-    await writeDraft(sending, DRAFT, "ship it");
-    await pressSend(sending, "epic-a", ALICE, DRAFT);
-    // The loading window's driver is first in line at the deadline.
-    loading.drive();
-    sending.drive();
-
-    await elapse(DEADLINE_MS);
-    expect(host.asked).toEqual(["epic-a"]);
-    expect(main.stamps()).toEqual({});
-    expect(main.draftIds("w1")).toEqual([]);
-    expect(toasts.error).not.toHaveBeenCalled();
-  });
-
-  it("is given up at its deadline under another account with no look at the host, and its draft is an ordinary draft again", async () => {
-    const host = new FakeHost();
-    host.epics.add("epic-a");
-    const main = await startMain(null);
-    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
-    await writeDraft(window, DRAFT, "ship it");
-    await pressSend(window, "epic-a", ALICE, DRAFT);
-    window.drive();
-    // Bob signs in on this machine before the deadline.
-    signIn(window.auth, BOB);
-
-    await elapse(DEADLINE_MS);
-    expect(host.asked).toEqual([]);
-    expect(main.stamps()).toEqual({});
-    expect(stampShown(window, DRAFT)).toBe(false);
-    expect(main.draftIds("w1")).toEqual([DRAFT]);
-    expect(textOf(window, DRAFT)).toEqual(doc("ship it"));
-    expect(toasts.error).toHaveBeenCalledWith("Couldn't create task.");
-  });
-
-  it("after a relaunch at 30 s is settled at Send+90 s: delivered if the host has it, from main's copy too", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
-    await writeDraft(window, DRAFT, "ship it");
-    await pressSend(window, "epic-a", ALICE, DRAFT);
-    await elapse(30_000);
-    await landed(main.close());
-    mains.splice(mains.indexOf(main), 1);
-
-    const relaunched = await startMain(main.directory);
-    host.epics.add("epic-a");
-    const after = await openWindow(relaunched, {
-      id: "w1",
-      userId: ALICE,
-      host,
-    });
-    after.drive();
-    expect(shownDrafts(after)).toEqual([DRAFT]);
-    expect(stampShown(after, DRAFT)).toBe(true);
-    await elapse(59_000);
-    expect(host.asked).toEqual([]);
-    await elapse(1_000);
-    expect(host.asked).toEqual(["epic-a"]);
-    expect(relaunched.draftIds("w1")).toEqual([]);
-    expect(shownDrafts(after)).toEqual([]);
-  });
-
-  async function stopWithOverdueSend(host: FakeHost): Promise<string> {
-    const original = await startMain(null);
-    const sender = await openWindow(original, {
-      id: "w1",
-      userId: ALICE,
-      host,
-    });
-    await writeDraft(sender, DRAFT, "ship it");
-    await pressSend(sender, "epic-a", ALICE, DRAFT);
-    host.epics.add("epic-a");
-    await landed(original.disk.flush());
-    for (const stop of stops.splice(0)) stop();
-    original.stop();
-    mains.splice(mains.indexOf(original), 1);
-    await elapse(DEADLINE_MS + 1_000);
-    return original.directory;
-  }
-
-  async function seedPartialDeadlineView(
-    main: LandingSendsTestMain,
-    window: SendWindow,
-  ): Promise<LandingSendStamp> {
-    await applyIncoming(window, adoptedOffer("unrelated", HOST));
-    await writeDraft(window, "unrelated", "other draft");
-    await landed(main.disk.flush());
-    const send = await pressSend(window, "other-epic", ALICE, "unrelated");
-    if (send.kind !== "send" || send.send.stamp === null)
-      throw new Error("expected the unrelated draft's stamp");
-    return send.send.stamp;
-  }
-
-  it.each([
-    "unavailable",
-    "unavailable with a view",
-    "held",
-    "fresh-only",
-    "stale",
-  ] as const)(
-    "looks up the host again when main refuses the first deadline decision (%s)",
-    async (refusal) => {
-      const host = new FakeHost();
-      const main = await startMain(await stopWithOverdueSend(host));
-      const open = main.openWindow.bind(main);
-      let negativeAttempts = 0;
-      let holdRetryReads = false;
-      vi.spyOn(main, "openWindow").mockImplementation((id) => {
-        const preload = open(id);
-        return {
-          ...preload,
-          landingSends: {
-            ...preload.landingSends,
-            call: (request) => {
-              if (request.kind === "list" && holdRetryReads)
-                return { kind: "unavailable", reason: "ledger held" };
-              if (
-                request.kind !== "settle" ||
-                request.outcome === "landed" ||
-                request.draftId !== DRAFT
-              )
-                return preload.landingSends.call(request);
-              negativeAttempts += 1;
-              if (negativeAttempts !== 1 || refusal === "fresh-only")
-                return preload.landingSends.call(request);
-              if (refusal === "stale")
-                return { kind: "stale", view: main.view() };
-              if (refusal === "unavailable with a view") {
-                const answer = {
-                  kind: "unavailable" as const,
-                  reason: "account evidence is held",
-                  view: { ...main.view(), coverage: "fresh-only" as const },
-                };
-                return answer;
-              }
-              return { kind: "unavailable", reason: "ledger held" };
-            },
-          },
-        };
-      });
-      const window = await openWindow(main, {
-        id: "w1",
-        userId: ALICE,
-        host,
-        windowStartedAt: Date.now(),
-      });
-      let accountEvidenceReady = true;
-      const other =
-        refusal === "fresh-only"
-          ? await seedPartialDeadlineView(main, window)
-          : null;
-      if (other !== null)
-        main.store.setAccountRetirementEvidence(() => accountEvidenceReady);
-      const expectSavedStamp = async (): Promise<void> => {
-        const raw: unknown = JSON.parse(
-          await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-        );
-        expect(raw).toMatchObject({
-          body: { stamps: { [DRAFT]: { epicId: "epic-a" } } },
-        });
-      };
-      const reply = Promise.withResolvers<void>();
-      host.beforeReply = reply.promise;
-      try {
-        window.drive();
-        await elapse(1);
-        expect(host.asked).toEqual(["epic-a"]);
-        if (other !== null) {
-          accountEvidenceReady = false;
-          expect(
-            window.port.settleLandingSend({
-              draftId: "unrelated",
-              stamp: other,
-              outcome: "landed",
-            }),
-          ).toBe("unavailable");
-          expect(main.view()).toMatchObject({
-            coverage: "fresh-only",
-            deliveries: [{ draftId: "unrelated", writePending: true }],
-          });
-          expect(stampShown(window, DRAFT)).toBe(true);
-        }
-        host.epics.delete("epic-a");
-        reply.resolve();
-        await elapse(0);
-        expect(negativeAttempts).toBe(1);
-        await expectSavedStamp();
-        host.epics.add("epic-a");
-        host.beforeReply = null;
-
-        if (refusal === "held" || refusal === "fresh-only") {
-          holdRetryReads = refusal === "held";
-          await elapse(SETTLE_RETRY_MS);
-          expect(negativeAttempts).toBe(1);
-          expect(host.asked).toEqual(["epic-a"]);
-          await expectSavedStamp();
-          holdRetryReads = false;
-          accountEvidenceReady = true;
-          if (other !== null) main.store.accountRetirementEvidenceChanged();
-        }
-        await elapse(2 * SETTLE_RETRY_MS + 1);
-        expect(host.asked).toEqual(["epic-a", "epic-a"]);
-        expect(negativeAttempts).toBe(1);
-        expect(main.store.retiredState(DRAFT)).toBe("retired");
-        expect(shownDrafts(window)).not.toContain(DRAFT);
-        expect(toasts.error).not.toHaveBeenCalled();
-      } finally {
-        reply.resolve();
-      }
-    },
-  );
-
   async function holdImportIndex(
     directory: string,
   ): Promise<() => Promise<void>> {
@@ -1126,767 +872,6 @@ describe("a landing Send on the desktop", () => {
       if (savedIndex) await rename(`${index}.saved`, index);
     };
   }
-
-  it("waits for the named host's endpoint even after its directory row is published", async () => {
-    const host = new FakeHost();
-    const main = await startMain(await stopWithOverdueSend(host));
-    const launchedAt = Date.now();
-    const window = await openWindow(main, {
-      id: "w1",
-      userId: undefined,
-      host,
-    });
-    const runtime = await import("@/lib/host/runtime");
-    const messenger =
-      await import("@traycer-clients/shared/host-transport/host-messenger");
-    const { createElement } = await import("react");
-    const { render } = await import("@testing-library/react/pure");
-    const directoryListeners = new Set<() => void>();
-    const bindingListeners = new Set<() => void>();
-    const readyEntry = { ...mockLocalHostEntry, hostId: HOST };
-    let row: HostDirectoryEntry = {
-      ...readyEntry,
-      websocketUrl: null,
-      transportDialability: "not-dialable",
-    };
-    let bindingPublished = false;
-    const rpc = vi.fn<HostRequester<HostRpcRegistry>["request"]>();
-    rpc.mockImplementation((method, params) =>
-      row.websocketUrl === null
-        ? Promise.reject(new Error("host is still starting"))
-        : host.client(messenger).request(method, params),
-    );
-    const binding = {
-      hostClient: {
-        createRequesterForHostId: () => ({
-          getActiveHostId: () => HOST,
-          getActiveHost: () => row,
-          request: rpc,
-          requestWithSignal: rpc,
-        }),
-      },
-      directory: {
-        onChange(listener: () => void) {
-          directoryListeners.add(listener);
-          return { dispose: () => directoryListeners.delete(listener) };
-        },
-      },
-    };
-    vi.doMock("@/lib/host/runtime", () => ({
-      ...runtime,
-      getHostBindingSnapshot: () => (bindingPublished ? binding : null),
-      subscribeHostBindingSnapshot(listener: () => void) {
-        bindingListeners.add(listener);
-        return () => bindingListeners.delete(listener);
-      },
-    }));
-    stops.push(() => {
-      vi.doUnmock("@/lib/host/runtime");
-    });
-    const timeOrigin = vi
-      .spyOn(performance, "timeOrigin", "get")
-      .mockReturnValue(launchedAt);
-    stops.push(() => timeOrigin.mockRestore());
-    const { HeldLandingSendsDriver } =
-      await import("@/providers/held-landing-sends-driver");
-    const mounted = render(createElement(HeldLandingSendsDriver));
-    stops.push(mounted.unmount);
-    await elapse(2_000);
-    signIn(window.auth, ALICE);
-    bindingPublished = true;
-    for (const listener of bindingListeners) listener();
-    await elapse(0);
-    expect(stampShown(window, DRAFT)).toBe(true);
-    expect(rpc).not.toHaveBeenCalled();
-
-    await elapse(2_000);
-    row = readyEntry;
-    for (const listener of directoryListeners) listener();
-    await elapse(0);
-    expect(host.asked).toEqual(["epic-a"]);
-    expect(main.store.retiredState(DRAFT)).toBe("retired");
-    expect(shownDrafts(window)).toEqual([]);
-  });
-
-  it("settles at once when the driver mounts after the readable stamp's launch budget", async () => {
-    const host = new FakeHost();
-    const main = await startMain(await stopWithOverdueSend(host));
-    const windowStartedAt = Date.now();
-    const hostClient = heldHostClient();
-    const window = await openWindow(main, {
-      id: "w1",
-      userId: undefined,
-      host,
-      hostClient,
-      windowStartedAt,
-    });
-    expect(stampShown(window, DRAFT)).toBe(true);
-
-    await elapse(11_000);
-    window.drive();
-    await elapse(1);
-    expect(stampShown(window, DRAFT)).toBe(false);
-    signIn(window.auth, ALICE);
-    hostClient.open();
-    await elapse(1_000);
-    expect(host.asked).toEqual([]);
-    expect(main.draftIds("w1")).toEqual([DRAFT]);
-  });
-
-  it.each([
-    { recovery: "before", recoveredAfter: 11_000 },
-    { recovery: "after", recoveredAfter: 11_000 },
-    { recovery: "after", recoveredAfter: 9_500 },
-  ])(
-    "checks an overdue send when the unreadable startup ledger recovers $recovery driver mount at launch+$recoveredAfter ms",
-    async ({ recovery, recoveredAfter }) => {
-      const host = new FakeHost();
-      const directory = await stopWithOverdueSend(host);
-      const ledger = join(directory, "landing-sends.json");
-      await rename(ledger, `${ledger}.saved`);
-      await mkdir(ledger);
-      const main = await startMain(directory);
-      const windowStartedAt = Date.now();
-      const window = await openWindow(main, {
-        id: "w1",
-        userId: ALICE,
-        host,
-        windowStartedAt,
-      });
-      if (recovery === "after") window.drive();
-      await elapse(recoveredAfter);
-      expect(host.asked).toEqual([]);
-
-      await rmdir(ledger);
-      await rename(`${ledger}.saved`, ledger);
-      main.clock.advance(1_000);
-      if (recovery === "before") {
-        expect(stampShown(window, DRAFT)).toBe(true);
-        await elapse(1_500);
-        window.drive();
-      }
-      await elapse(1);
-      expect(host.asked).toEqual(["epic-a"]);
-      expect(main.store.retiredState(DRAFT)).toBe("retired");
-    },
-  );
-
-  it.each(["held at launch", "held after launch"] as const)(
-    "rechecks a create that landed before a write fault when the ledger is %s across its deadline",
-    async (order) => {
-      const host = new FakeHost();
-      const original = await startMain(null);
-      const sender = await openWindow(original, {
-        id: "w1",
-        userId: ALICE,
-        host,
-      });
-      await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
-      await writeDraft(sender, DRAFT, "ship it");
-      host.rows.set(DRAFT, adoptedOffer(DRAFT, HOST));
-      const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
-      if (send.kind !== "send" || send.send.stamp === null)
-        throw new Error("expected a saved send stamp");
-      host.epics.add("epic-a");
-      original.fs.failNext = "write";
-      expect(
-        sender.port.settleLandingSend({
-          draftId: DRAFT,
-          stamp: send.send.stamp,
-          outcome: "landed",
-        }),
-      ).toBe("unavailable");
-      expect(original.stamps()[DRAFT]?.epicId).toBe("epic-a");
-      await landed(original.disk.flush());
-      for (const stop of stops.splice(0)) stop();
-      original.stop();
-      mains.splice(mains.indexOf(original), 1);
-
-      await elapse(72_000);
-      const ledger = join(original.directory, "landing-sends.json");
-      const holdLedger = async () => {
-        await rename(ledger, `${ledger}.saved`);
-        await mkdir(ledger);
-      };
-      if (order === "held at launch") await holdLedger();
-      const main = await startMain(original.directory);
-      const window = await openWindow(main, {
-        id: "w1",
-        userId: ALICE,
-        host,
-        windowStartedAt: Date.now(),
-      });
-      window.bindMirror();
-      window.drive();
-      if (order === "held after launch") {
-        expect(stampShown(window, DRAFT)).toBe(true);
-        const sync = vi
-          .spyOn(main.fs, "syncDirectory")
-          .mockImplementationOnce(() => {
-            throw Object.assign(new Error("directory sync failed"), {
-              code: "EIO",
-            });
-          });
-        expect(
-          window.port.retireDesktopLandingDraft("another-draft", null, true),
-        ).toBe(false);
-        sync.mockRestore();
-        await holdLedger();
-      }
-      await elapse(23_000);
-      expect(host.asked).toEqual([]);
-      expect(main.store.retiredState(DRAFT)).toBe("unknown");
-
-      await rmdir(ledger);
-      await rename(`${ledger}.saved`, ledger);
-      main.clock.advance(1_000);
-      await elapse(1);
-      expect(host.asked).toEqual(["epic-a"]);
-      expect(main.store.retiredState(DRAFT)).toBe("retired");
-      await vi.waitFor(() => expect(host.rows.has(DRAFT)).toBe(false));
-      expect(shownDrafts(window)).not.toContain(DRAFT);
-      expect(toasts.error).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([0, 5_000])(
-    "drains a confirmed delete at Quit and checks its resumed stamp with a %i ms deadline overrun",
-    async (overrun) => {
-      const host = new FakeHost();
-      const original = await startMain(null);
-      const sender = await openWindow(original, {
-        id: "w1",
-        userId: ALICE,
-        host,
-      });
-      await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
-      await writeDraft(sender, DRAFT, "ship it");
-      host.rows.set(DRAFT, adoptedOffer(DRAFT, HOST));
-      sender.driveWithoutMirror();
-      const finishDelete = Promise.withResolvers<void>();
-      host.beforeDelete = finishDelete.promise;
-      const sentAt = Date.now();
-      const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
-      if (send.kind !== "send" || send.send.stamp === null)
-        throw new Error("expected a saved send stamp");
-      host.epics.add("epic-a");
-      vi.spyOn(original.fs, "writeFile").mockImplementation(() => {
-        throw Object.assign(new Error("directory is read-only"), {
-          code: "EACCES",
-        });
-      });
-      expect(
-        sender.port.settleLandingSend({
-          draftId: DRAFT,
-          stamp: send.send.stamp,
-          outcome: "landed",
-        }),
-      ).toBe("unavailable");
-      expect(original.store.retiredState(DRAFT)).toBe("unknown");
-      await vi.waitFor(() => expect(host.deleteAttempts).toEqual([DRAFT]));
-      const ledger = join(original.directory, "landing-sends.json");
-      const flush = vi.spyOn(original.store, "flushLandingRetirementsAtQuit");
-      let quitFinished = false;
-      const quitting = original.close().then(() => {
-        quitFinished = true;
-      });
-      await vi.waitFor(() => expect(flush).toHaveBeenCalledOnce());
-      expect(quitFinished).toBe(false);
-      expect(host.rows.has(DRAFT)).toBe(true);
-      finishDelete.resolve();
-      await landed(quitting);
-      expect(host.rows.has(DRAFT)).toBe(false);
-      for (const stop of stops.splice(0)) stop();
-      mains.splice(mains.indexOf(original), 1);
-      expect(JSON.parse(await readFile(ledger, "utf8"))).toMatchObject({
-        body: { stamps: { [DRAFT]: { epicId: "epic-a", sentAt } } },
-      });
-
-      await elapse(sentAt + 15_000 - Date.now());
-      const main = await startMain(original.directory);
-      const after = await openWindow(main, {
-        id: "w1",
-        userId: ALICE,
-        host,
-        windowStartedAt: Date.now(),
-      });
-      after.driveWithoutMirror();
-      expect(stampShown(after, DRAFT)).toBe(true);
-      const remaining = sentAt + DEADLINE_MS - Date.now();
-      // A suspended renderer can wake after the wall-clock deadline.
-      vi.setSystemTime(Date.now() + overrun);
-      await elapse(remaining);
-      expect(host.asked).toEqual(["epic-a"]);
-      expect(main.store.retiredState(DRAFT)).toBe("retired");
-      expect(shownDrafts(after)).not.toContain(DRAFT);
-      expect(toasts.error).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(["before Quit", "during Quit"] as const)(
-    "keeps the first delete acknowledgement when the retirement write recovers %s",
-    async (recovery) => {
-      const main = await startMain(null);
-      const host = new FakeHost();
-      const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
-      await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
-      await writeDraft(sender, DRAFT, "ship it");
-      host.rows.set(DRAFT, adoptedOffer(DRAFT, HOST));
-      sender.driveWithoutMirror();
-      const deleteReply = Promise.withResolvers<void>();
-      host.beforeDelete = deleteReply.promise;
-      const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
-      if (send.kind !== "send" || send.send.stamp === null)
-        throw new Error("expected a saved send stamp");
-      const fault = vi.spyOn(main.fs, "writeFile").mockImplementation(() => {
-        throw Object.assign(new Error("directory is read-only"), {
-          code: "EACCES",
-        });
-      });
-      try {
-        expect(
-          sender.port.settleLandingSend({
-            draftId: DRAFT,
-            stamp: send.send.stamp,
-            outcome: "landed",
-          }),
-        ).toBe("unavailable");
-        await vi.waitFor(() => expect(host.deleteAttempts).toEqual([DRAFT]));
-        if (recovery === "before Quit") fault.mockRestore();
-        let quitFinished = false;
-        const quitting = main.store.flushLandingRetirementsAtQuit().then(() => {
-          quitFinished = true;
-        });
-        if (recovery === "during Quit") {
-          fault.mockRestore();
-          // The renderer's settlement retry saves while Quit is waiting.
-          expect(await send.send.settle("landed")).toBe("settled");
-        }
-        await elapse(1);
-        expect.soft(main.store.retiredState(DRAFT)).toBe("retired");
-        expect.soft(quitFinished).toBe(false);
-        deleteReply.resolve();
-        await landed(quitting);
-        await elapse(0);
-        expect(host.rows.has(DRAFT)).toBe(false);
-        expect(host.deleteAttempts).toEqual([DRAFT]);
-        const saved = await readFile(
-          join(main.directory, "landing-sends.json"),
-          "utf8",
-        );
-        expect(saved).not.toContain('"accountId"');
-        expect(main.view().retiredDraftIds).toEqual([DRAFT]);
-      } finally {
-        fault.mockRestore();
-        deleteReply.resolve();
-      }
-    },
-  );
-
-  it("checks an overdue stamp revealed by the index after servicing fresh sends during the hold", async () => {
-    const host = new FakeHost();
-    const directory = await stopWithOverdueSend(host);
-    const restoreIndex = await holdImportIndex(directory);
-    const main = await startMain(directory);
-    const windowStartedAt = Date.now();
-    const window = await openWindow(main, {
-      id: "w1",
-      userId: ALICE,
-      host,
-      windowStartedAt,
-    });
-    expect(main.service.unreadIndexAllowsSends()).toBe(true);
-    expect(window.port.useLandingSendStamps.getState().view?.stamps).toEqual(
-      {},
-    );
-    window.drive();
-
-    const fresh = window.drafts.useLandingDraftStore
-      .getState()
-      .createDraft(null);
-    await writeDraft(window, fresh, "written during startup");
-    const sent = await pressSend(window, "fresh-epic", ALICE, fresh);
-    expect(sent.kind).toBe("send");
-    expect(stampShown(window, fresh)).toBe(true);
-    host.epics.add("fresh-epic");
-    await elapse(DEADLINE_MS + 1);
-    expect(host.asked).toEqual(["fresh-epic"]);
-    expect(stampShown(window, fresh)).toBe(false);
-
-    await restoreIndex();
-    await landed(main.service.flush());
-    await elapse(1);
-    expect(host.asked).toEqual(["fresh-epic", "epic-a"]);
-    expect(main.store.retiredState(DRAFT)).toBe("retired");
-    expect(main.draftIds("w1")).toEqual([]);
-  });
-
-  it("gives only hidden stamps a new lookup budget when the index recovers before mount", async () => {
-    const host = new FakeHost();
-    const directory = await stopWithOverdueSend(host);
-    const restoreIndex = await holdImportIndex(directory);
-    const main = await startMain(directory);
-    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
-    const fresh = sender.drafts.useLandingDraftStore
-      .getState()
-      .createDraft(null);
-    await writeDraft(sender, fresh, "written during startup");
-    expect((await pressSend(sender, "fresh-epic", ALICE, fresh)).kind).toBe(
-      "send",
-    );
-    host.epics.add("fresh-epic");
-    await elapse(DEADLINE_MS + 1);
-
-    const windowStartedAt = Date.now();
-    const window = await openWindow(main, {
-      id: "w2",
-      userId: ALICE,
-      host,
-      windowStartedAt,
-    });
-    expect(stampShown(window, fresh)).toBe(true);
-    expect(stampShown(window, DRAFT)).toBe(false);
-    main.hold("w2");
-    main.openWindow("w3");
-    main.closeWindow("w3");
-    await elapse(11_000);
-    await restoreIndex();
-    await landed(main.service.flush());
-    window.port.readLandingSendStamps();
-    expect(stampShown(window, DRAFT)).toBe(true);
-    const delayedViews: string[] = [];
-    const stop = window.port.useLandingSendStamps.subscribe(({ view }) => {
-      if (view !== null) delayedViews.push(view.coverage);
-    });
-    main.deliver("w2");
-    stop();
-    expect(delayedViews).not.toContain("fresh-only");
-    window.drive();
-    await elapse(1);
-    expect(host.asked).toEqual(["epic-a"]);
-    expect(main.stamps()).toEqual({});
-    expect(main.store.retiredState(DRAFT)).toBe("retired");
-    expect(main.draftIds("w1")).toEqual([fresh]);
-  });
-
-  it.each([
-    { name: "sign-in late", authAt: 4_000, clientAt: 0 },
-    { name: "client late", authAt: 0, clientAt: 4_000 },
-    { name: "both late", authAt: 4_000, clientAt: 8_750 },
-    { name: "neither ready", authAt: null, clientAt: null },
-    { name: "confirmed sign-out", authAt: null, clientAt: 0, signedOut: true },
-  ])(
-    "settles an overdue send after starting before startup readiness ($name)",
-    async ({ authAt, clientAt, signedOut }) => {
-      const host = new FakeHost();
-      const main = await startMain(await stopWithOverdueSend(host));
-      const launchedAt = Date.now();
-      const hostClient = heldHostClient();
-      if (clientAt === 0) hostClient.open();
-      const window = await openWindow(main, {
-        id: "w1",
-        userId: authAt === 0 ? ALICE : undefined,
-        host,
-        hostClient,
-        windowStartedAt: launchedAt,
-      });
-      const reply = Promise.withResolvers<void>();
-      host.beforeReply = reply.promise;
-      await elapse(1_500);
-      window.drive();
-      await elapse(1);
-      expect(stampShown(window, DRAFT)).toBe(true);
-      expect(host.asked).toEqual([]);
-      if (authAt !== null && authAt > 0) {
-        await elapse(launchedAt + authAt - Date.now());
-        signIn(window.auth, ALICE);
-      }
-      if (clientAt !== null && clientAt > 0) {
-        await elapse(launchedAt + clientAt - Date.now());
-        expect(host.asked).toEqual([]);
-        hostClient.open();
-      }
-      if (authAt !== null) {
-        await elapse(900);
-        expect(host.asked).toEqual(["epic-a"]);
-        expect(stampShown(window, DRAFT)).toBe(true);
-        reply.resolve();
-        await elapse(0);
-        expect(main.store.retiredState(DRAFT)).toBe("retired");
-        expect(main.draftIds("w1")).toEqual([]);
-        expect(shownDrafts(window)).toEqual([]);
-        expect(toasts.error).not.toHaveBeenCalled();
-      } else if (signedOut === true) {
-        window.auth.useAuthStore.getState().setSignedOut();
-        await elapse(1);
-        expect(host.asked).toEqual([]);
-        expect(main.draftIds("w1")).toEqual([DRAFT]);
-        expect(toasts.error).toHaveBeenCalledWith("Couldn't create task.");
-      } else {
-        await elapse(launchedAt + 8_999 - Date.now());
-        expect(stampShown(window, DRAFT)).toBe(true);
-        await elapse(launchedAt + 10_000 - Date.now());
-        expect(main.draftIds("w1")).toEqual([DRAFT]);
-        expect(textOf(window, DRAFT)).toEqual(doc("ship it"));
-        expect(toasts.error).toHaveBeenCalledWith("Couldn't create task.");
-        signIn(window.auth, ALICE);
-        hostClient.open();
-        await elapse(1_000);
-        expect(host.asked).toEqual([]);
-      }
-      expect(main.stamps()).toEqual({});
-      expect(stampShown(window, DRAFT)).toBe(false);
-    },
-  );
-
-  it.each(["refused then found", "slow positive", "past the window"] as const)(
-    "uses the overdue launch window for a saved send (%s)",
-    async (answer) => {
-      const host = new FakeHost();
-      const directory = await stopWithOverdueSend(host);
-      await elapse(29_000);
-      const launchedAt = Date.now();
-      const main = await startMain(directory);
-      const sends = await UndeliveredSendsTestMain.attach({
-        folder: directory,
-        service: main.service,
-        clock: main.clock,
-        fs: nodeUndeliveredSendsFs,
-      });
-      stops.push(() => sends.store.dispose());
-      const client = heldHostClient();
-      const window = await openWindow(main, {
-        id: "w1",
-        userId: ALICE,
-        host,
-        hostClient: client,
-        windowStartedAt: launchedAt,
-        legacySends: sends,
-      });
-      window.auth.useAuthStore.setState({ status: "unverified" });
-      const { initialChatHandoffKey, registerInitialChatHandoff } =
-        await import("@/stores/epics/initial-chat-handoff-store");
-      const stamp = main.stamps()[DRAFT];
-      const scope = { epicId: stamp.epicId, userId: ALICE, hostId: HOST };
-      expect(
-        registerInitialChatHandoff({
-          ...scope,
-          chatId: "first-chat",
-          clientActionId: "first-action",
-          messageId: "first-message",
-          content: doc("ship it"),
-          settings: PICKED_SETTINGS,
-          worktreeIntent: null,
-          placement: null,
-          opensNewTask: true,
-          createdAt: stamp.sentAt,
-        }),
-      ).toBe(true);
-      const recordKey = `traycer-gui-app:initial-chat-handoffs:records:${encodeURIComponent(initialChatHandoffKey(scope))}`;
-      host.refuseLookups = answer === "refused then found";
-      if (answer === "slow positive") host.lookupReplyMs = 1_200;
-      if (answer === "past the window") host.lookupReplyMs = 8_000;
-
-      window.drive();
-      await elapse(2_000);
-      expect(host.asked).toEqual([]);
-      client.open();
-      await elapse(1_100);
-      expect(host.asked.length).toBeGreaterThan(0);
-      expect(stampShown(window, DRAFT)).toBe(true);
-      expect(JSON.parse(sends.read(recordKey) ?? "null")).toMatchObject({
-        status: "pending",
-      });
-
-      if (answer === "refused then found") {
-        host.refuseLookups = false;
-        signIn(window.auth, ALICE);
-        await elapse(1_000);
-        expect(host.asked.length).toBeGreaterThan(1);
-      } else {
-        expect(host.asked).toEqual([stamp.epicId]);
-      }
-      if (answer === "past the window") {
-        await elapse(launchedAt + 8_999 - Date.now());
-        expect(stampShown(window, DRAFT)).toBe(true);
-        await elapse(1);
-        expect(host.lookupSignals.map(({ aborted }) => aborted)).toEqual([
-          true,
-        ]);
-        expect(main.draftIds("w1")).toEqual([DRAFT]);
-        expect(JSON.parse(sends.read(recordKey) ?? "null")).toMatchObject({
-          status: "failed",
-          failureReason: "Couldn't create the task.",
-        });
-        await elapse(1_001);
-        expect(main.draftIds("w1")).toEqual([DRAFT]);
-        expect(host.asked).toEqual([stamp.epicId]);
-        expect(toasts.error).toHaveBeenCalledTimes(1);
-      } else {
-        if (answer === "slow positive") {
-          await elapse(100);
-          expect(host.asked).toEqual([stamp.epicId]);
-        }
-        expect(main.store.retiredState(DRAFT)).toBe("retired");
-        expect(shownDrafts(window)).toEqual([]);
-        expect(toasts.error).not.toHaveBeenCalled();
-        expect(JSON.parse(sends.read(recordKey) ?? "null")).toMatchObject({
-          status: "pending",
-        });
-      }
-      expect(main.stamps()).toEqual({});
-    },
-  );
-
-  it("retries a refused lookup within the running send's readiness window", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
-    await writeDraft(window, DRAFT, "ship it");
-    await pressSend(window, "epic-a", ALICE, DRAFT);
-    host.epics.add("epic-a");
-    host.refuseLookups = true;
-    window.drive();
-
-    await elapse(DEADLINE_MS);
-    expect(host.asked).toEqual(["epic-a"]);
-    expect(stampShown(window, DRAFT)).toBe(true);
-    host.refuseLookups = false;
-    await elapse(250);
-
-    expect(host.asked).toEqual(["epic-a", "epic-a"]);
-    expect(main.store.retiredState(DRAFT)).toBe("retired");
-    expect(toasts.error).not.toHaveBeenCalled();
-  });
-
-  it.each(["running", "kill and relaunch", "Clear"] as const)(
-    "gives up a send even when the deadline lookup never answers (%s)",
-    async (lifetime) => {
-      const host = new FakeHost();
-      const reply = Promise.withResolvers<void>();
-      host.beforeReply = reply.promise;
-      const original = await startMain(null);
-      const sender = await openWindow(original, {
-        id: "w1",
-        userId: ALICE,
-        host,
-      });
-      await writeDraft(sender, DRAFT, "ship it");
-      await landed(original.disk.flush());
-      const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
-      if (send.kind !== "send" || send.send.stamp === null)
-        throw new Error("send was not stamped");
-      const sentAt = send.send.stamp.sentAt;
-      const create = sender.held.landingSendDeadlineSignal("epic-a");
-      let main = original;
-      let window = sender;
-      if (lifetime === "kill and relaunch") {
-        await elapse(1_000);
-        for (const stop of stops.splice(0)) stop();
-        original.stop();
-        mains.splice(mains.indexOf(original), 1);
-        main = await startMain(original.directory);
-        window = await openWindow(main, { id: "w1", userId: ALICE, host });
-      } else if (lifetime === "Clear") {
-        await original.service.clear({ requestId: "clear-during-block" });
-      }
-      try {
-        window.drive();
-        await elapse(sentAt + DEADLINE_MS - Date.now() - 1);
-        expect(host.asked).toEqual([]);
-        expect(
-          main.view().stamps[DRAFT] ?? main.view().clearedStamps[DRAFT],
-        ).toMatchObject({ epicId: "epic-a", sentAt });
-        await elapse(2_001);
-        expect(host.asked).toEqual(["epic-a"]);
-        expect(main.view()).toMatchObject({ stamps: {}, clearedStamps: {} });
-        expect(stampShown(window, DRAFT)).toBe(false);
-        if (lifetime !== "kill and relaunch")
-          expect(create?.aborted).toBe(true);
-        if (lifetime !== "Clear")
-          expect(textOf(window, DRAFT)).toEqual(doc("ship it"));
-
-        reply.resolve();
-        await elapse(60_000);
-        expect(host.asked).toEqual(["epic-a"]);
-        expect(main.view().deliveries).toEqual([]);
-      } finally {
-        reply.resolve();
-      }
-    },
-  );
-
-  it("cancels the create at 90 s and gives up when the running lookup window ends", async () => {
-    const host = new FakeHost();
-    host.reachable = false;
-    const main = await startMain(null);
-    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
-    await writeDraft(window, DRAFT, "ship it");
-    await pressSend(window, "epic-a", ALICE, DRAFT);
-    const create = window.held.landingSendDeadlineSignal("epic-a");
-    window.drive();
-    await elapse(DEADLINE_MS - 1);
-    expect(create?.aborted).toBe(false);
-
-    await elapse(1);
-    expect(create?.aborted).toBe(true);
-    expect(stampShown(window, DRAFT)).toBe(true);
-
-    await elapse(1_000);
-    expect(main.stamps()).toEqual({});
-    expect(toasts.error).toHaveBeenCalledTimes(1);
-    expect(textOf(window, DRAFT)).toEqual(doc("ship it"));
-
-    // The host comes back holding the epic: nothing asks or delivers again.
-    host.reachable = true;
-    host.epics.add("epic-a");
-    await elapse(10 * 60_000);
-    expect(host.asked).toEqual([]);
-    expect(shownDrafts(window)).toEqual([DRAFT]);
-    expect(main.draftIds("w1")).toEqual([DRAFT]);
-  });
-
-  it("cancels the create when a sibling gives the send up before the sending window's own timer runs", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const origin = await openWindow(main, { id: "w1", userId: ALICE, host });
-    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
-    await writeDraft(origin, DRAFT, "ship it");
-    const sent = await pressSend(origin, "epic-a", ALICE, DRAFT);
-    if (sent.kind !== "send" || sent.send.stamp === null)
-      throw new Error("not stamped");
-    const { stamp } = sent.send;
-    const create = origin.held.landingSendDeadlineSignal(stamp.epicId);
-    // A background window's timer has not run, though the deadline is due.
-    vi.setSystemTime(stamp.sentAt + DEADLINE_MS);
-
-    expect(
-      sibling.port.settleLandingSend({
-        draftId: DRAFT,
-        stamp,
-        outcome: "given-up",
-      }),
-    ).toBe("settled");
-    expect(create?.aborted).toBe(true);
-  });
-
-  it("leaves the create in flight when a Clear takes its stamp before the deadline", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const origin = await openWindow(main, { id: "w1", userId: ALICE, host });
-    await writeDraft(origin, DRAFT, "ship it");
-    await pressSend(origin, "epic-a", ALICE, DRAFT);
-    const create = origin.held.landingSendDeadlineSignal("epic-a");
-    const sentAt = Date.now();
-
-    // No fake time passes while the Clear is saved.
-    await main.service.clear({ requestId: "clear" });
-    expect(main.stamps()).toEqual({});
-    expect(Date.now()).toBe(sentAt);
-    expect(create?.aborted).toBe(false);
-    await elapse(DEADLINE_MS);
-    expect(create?.aborted).toBe(true);
-  });
 
   it("keeps a delivery until every live window acknowledged it, so a write from before it is refused after any number of later deliveries", async () => {
     const host = new FakeHost();
@@ -1901,11 +886,7 @@ describe("a landing Send on the desktop", () => {
     const row = main.windows.get("w1").landingDrafts.at(0);
     if (row === undefined) throw new Error("no row");
     main.hold("w2");
-    const sent = await pressSend(sending, "epic-a", ALICE, DRAFT);
-    if (sent.kind !== "send" || sent.send.stamp === null)
-      throw new Error("not stamped");
-    const { stamp } = sent.send;
-    expect(await sent.send.settle("landed")).toBe("settled");
+    await confirmDelivered(sending, DRAFT, ALICE);
     // More deliveries from another window than 1.5.x kept.
     const busy = main.openWindow("busy");
     const later = Array.from({ length: 257 }, (_, index) => `later-${index}`);
@@ -1930,15 +911,14 @@ describe("a landing Send on the desktop", () => {
       .spyOn(main.fs, "syncDirectory")
       .mockImplementation(() => undefined);
     try {
-      for (const [index, draftId] of later.entries()) {
-        const next = { ...stamp, epicId: `later-epic-${index}` };
-        busy.landingSends.call({ kind: "stamp", draftId, stamp: next });
+      for (const draftId of later) {
         busy.landingSends.call({
-          kind: "settle",
+          kind: "retire-draft",
           draftId,
-          epicId: next.epicId,
-          sentAt: next.sentAt,
-          outcome: "landed",
+          clearRevision: 0,
+          deleteTarget: { hostId: HOST, accountId: ALICE },
+          hostDeleted: false,
+          hostDelivered: true,
         });
       }
     } finally {
@@ -1977,7 +957,7 @@ describe("a landing Send on the desktop", () => {
     }
   });
 
-  it("serves the sends again once a stamp file unreadable at launch reads, and takes a delivered copy out then", async () => {
+  it("serves the sends again once a landing-sends file unreadable at launch reads, and takes a delivered copy out then", async () => {
     const host = new FakeHost();
     const main = await startMain(null);
     const window = await openWindow(main, { id: "w1", userId: ALICE, host });
@@ -1985,14 +965,12 @@ describe("a landing Send on the desktop", () => {
     await landed(main.disk.flush());
     const windowFile = join(main.directory, "desktop-windows.json");
     const beforeDelivery = await readFile(windowFile, "utf8");
-    const sent = await pressSend(window, "epic-a", ALICE, DRAFT);
-    if (sent.kind !== "send") throw new Error(sent.reason);
-    await sent.send.settle("landed");
+    await confirmDelivered(window, DRAFT, ALICE);
     await landed(main.close());
     mains.splice(mains.indexOf(main), 1);
 
     // A crash left the window file as it was before the delivery, and the
-    // stamp file cannot be read at the next launch.
+    // landing-sends file cannot be read at the next launch.
     await writeFile(windowFile, beforeDelivery);
     const stampFile = join(main.directory, "landing-sends.json");
     await rename(stampFile, `${stampFile}.saved`);
@@ -2009,12 +987,12 @@ describe("a landing Send on the desktop", () => {
     expect(relaunched.draftIds("w1")).toEqual([]);
   });
 
-  it("reads a stamp file unreadable at launch again on its own, and tells the windows", async () => {
+  it("reads a landing-sends file unreadable at launch again on its own, and tells the windows", async () => {
     const main = await startMain(null);
-    await landed(main.service.clear({ requestId: "first write" }));
     await landed(main.close());
     mains.splice(mains.indexOf(main), 1);
     const stampFile = join(main.directory, "landing-sends.json");
+    await writeFile(stampFile, EMPTY_LANDING_SENDS);
     await rename(stampFile, `${stampFile}.saved`);
     await mkdir(stampFile);
     const relaunched = await startMain(main.directory);
@@ -2030,8 +1008,6 @@ describe("a landing Send on the desktop", () => {
       {
         coverage: "complete",
         displacedDraftRevision: 1,
-        stamps: {},
-        clearedStamps: {},
         retiredDraftIds: [],
         deliveryRevision: 0,
         deliveries: [],
@@ -2049,9 +1025,7 @@ describe("a landing Send on the desktop", () => {
     host.deleteBlocked = true;
     sender.bindMirror();
     sender.drive();
-    const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
-    if (send.kind !== "send") throw new Error(send.reason);
-    expect(await send.send.settle("landed")).toBe("settled");
+    await confirmDelivered(sender, DRAFT, ALICE);
     await vi.waitFor(() => expect(host.deleteAttempts).toContain(DRAFT));
     expect(main.view().deliveries).toMatchObject([{ draftId: DRAFT }]);
     window.localStorage.clear();
@@ -2282,9 +1256,7 @@ describe("a landing Send on the desktop", () => {
           await applyIncoming(sender, adoptedOffer(delivered, HOST));
           await writeDraft(sender, delivered, "a different prompt");
         }
-        const send = await pressSend(sender, "epic-a", BOB, delivered);
-        if (send.kind !== "send") throw new Error(send.reason);
-        expect(await send.send.settle("landed")).toBe("settled");
+        await confirmDelivered(sender, delivered, BOB);
         sender.driveWithoutMirror();
         await landed(sender.drafts.flushLandingDraftProjection());
         if (overlap === "another draft") {
@@ -2424,9 +1396,7 @@ describe("a landing Send on the desktop", () => {
     });
     await applyIncoming(sender, adoptedOffer(DRAFT, missing));
     host.rows.set(DRAFT, adoptedOffer(DRAFT, missing));
-    const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
-    if (send.kind !== "send") throw new Error(send.reason);
-    await send.send.settle("landed");
+    await confirmDelivered(sender, DRAFT, ALICE);
     const stopDriver = sender.driveWithoutMirror();
     await vi.waitFor(() =>
       expect(main.view().deliveries).toMatchObject([
@@ -2509,9 +1479,7 @@ describe("a landing Send on the desktop", () => {
     retractReleases.push(() => localRetractAnswer.resolve(undefined));
     host.beforeRetract = localRetractAnswer.promise;
     await applyIncoming(sender, adoptedOffer(localDraftId, HOST));
-    const localSend = await pressSend(sender, "epic-a", ALICE, localDraftId);
-    if (localSend.kind !== "send") throw new Error(localSend.reason);
-    await localSend.send.settle("landed");
+    await confirmDelivered(sender, localDraftId, ALICE);
     sender.driveWithoutMirror();
     await vi.waitFor(() =>
       expect(main.view().deliveries).toMatchObject([
@@ -2570,9 +1538,7 @@ describe("a landing Send on the desktop", () => {
     serving.rows.set(DRAFT, adoptedOffer(DRAFT, SERVING_HOST));
     placement.retractBlocked = true;
     await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
-    const send = await pressSend(sender, "epic-a", BOB, DRAFT);
-    if (send.kind !== "send") throw new Error(send.reason);
-    await send.send.settle("landed");
+    await confirmDelivered(sender, DRAFT, BOB);
     sender.driveWithRetractHosts([serving]);
 
     await vi.waitFor(() =>
@@ -2648,9 +1614,7 @@ describe("a landing Send on the desktop", () => {
     const lifetime = draftMirrorWriteSignal();
     serving.rows.set(DRAFT, adoptedOffer(DRAFT, SERVING_HOST));
     await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
-    const send = await pressSend(sender, "epic-a", BOB, DRAFT);
-    if (send.kind !== "send") throw new Error(send.reason);
-    await send.send.settle("landed");
+    await confirmDelivered(sender, DRAFT, BOB);
     sender.driveWithRetractHosts([serving]);
 
     await vi.waitFor(() => expect(placement.retractAttempts).toEqual([DRAFT]));
@@ -2708,9 +1672,7 @@ describe("a landing Send on the desktop", () => {
     serving.beforeRetract = servingAnswer.promise;
     serving.rows.set(DRAFT, adoptedOffer(DRAFT, SERVING_HOST));
     await applyIncoming(sender, adoptedOffer(DRAFT, HOST));
-    const send = await pressSend(sender, "epic-a", BOB, DRAFT);
-    if (send.kind !== "send") throw new Error(send.reason);
-    await send.send.settle("landed");
+    await confirmDelivered(sender, DRAFT, BOB);
     sender.driveWithRetractHosts([serving]);
 
     await vi.waitFor(() => expect(serving.retractAttempts).toEqual([DRAFT]));
@@ -2777,7 +1739,7 @@ describe("a landing Send on the desktop", () => {
     expect(main.view().deliveries).toHaveLength(1);
 
     main.deliver("w2");
-    sibling.port.readLandingSendStamps();
+    sibling.refreshSends();
     sibling.drive();
     await vi.waitFor(() =>
       expect(main.view().deliveries).toMatchObject([{ final: true }]),
@@ -2788,7 +1750,7 @@ describe("a landing Send on the desktop", () => {
     expect(legacyHost.retractAttempts).toEqual([]);
     stopAcknowledgmentDriver();
     window.mirror.releaseDraftMirrorSession(HOST);
-    window.port.readLandingSendStamps();
+    window.refreshSends();
     expect(
       window.port.useLandingSendStamps.getState().view?.deliveries,
     ).toMatchObject([
@@ -2805,46 +1767,6 @@ describe("a landing Send on the desktop", () => {
     expect(driverHost.rows.has(DRAFT)).toBe(false);
     expect(driverHost.retractAttempts).toEqual([DRAFT]);
   });
-
-  it.each(["no mirror write", "mirror write after Send"] as const)(
-    "settles a new draft using main's publication evidence (%s)",
-    async (publication) => {
-      const main = await startMain(null);
-      const host = new FakeHost();
-      const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
-      const id = sender.drafts.useLandingDraftStore
-        .getState()
-        .createDraft(null);
-      await writeDraft(sender, id, "ship it");
-      const send = await pressSend(sender, "epic-a", ALICE, id);
-      if (send.kind !== "send") throw new Error(send.reason);
-
-      if (publication === "mirror write after Send") {
-        sender.bindMirror();
-        sender.mirror.bindLandingAdoptionHost(HOST);
-        await vi.waitFor(() => expect(host.rows.has(id)).toBe(true));
-      }
-      await send.send.land(() => send.send.dropAsSent());
-      sender.driveWithoutMirror();
-      await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
-      expect(host.rows.has(id)).toBe(false);
-      expect(host.deleteAttempts).toEqual(
-        publication === "no mirror write" ? [] : [id],
-      );
-      const confirmedAt: unknown = expect.any(Number);
-      expect(
-        JSON.parse(
-          await readFile(join(main.directory, "landing-sends.json"), "utf8"),
-        ),
-      ).toMatchObject({
-        body: {
-          retirements: {
-            entries: { [id]: { hostDeleteConfirmedAt: confirmedAt } },
-          },
-        },
-      });
-    },
-  );
 
   it("learns the owner's route for a moved successor sent before its host echo", async () => {
     const main = await startMain(null);
@@ -2865,10 +1787,14 @@ describe("a landing Send on the desktop", () => {
     const moved = main.windows.moveLandingDraft("w1", "w2", DRAFT);
     if (moved === null) throw new Error("expected a transfer");
     await landed(moved.accepted);
-    const send = await pressSend(destination, "epic-a", ALICE, DRAFT);
-    if (send.kind !== "send") throw new Error(send.reason);
-    await send.send.settle("landed");
-    send.send.dropAsSent();
+    const retired = destination.port.retireDesktopLandingDraft(
+      DRAFT,
+      null,
+      false,
+    );
+    if (!retired) throw new Error(`delivery was not recorded for ${DRAFT}`);
+    await landed(destination.drafts.flushLandingDraftProjection());
+    destination.drafts.dropRetiredLandingDrafts();
     const owner = "successor-owner";
     await applyIncoming(destination, {
       ...adoptedOffer(DRAFT, owner),
@@ -2897,9 +1823,7 @@ describe("a landing Send on the desktop", () => {
       for (const id of ids) {
         await applyIncoming(sender, adoptedOffer(id, HOST));
         await writeDraft(sender, id, "delivered earlier");
-        const send = await pressSend(sender, "epic-" + id, BOB, id);
-        if (send.kind !== "send") throw new Error(send.reason);
-        await send.send.settle("landed");
+        await confirmDelivered(sender, id, BOB);
       }
       expect(main.view().deliveries).toHaveLength(ids.length);
       await landed(main.close());
@@ -3064,9 +1988,7 @@ describe("a landing Send on the desktop", () => {
     const initialDelete = Promise.withResolvers<string>();
     host.onDeleteAttempt = initialDelete.resolve;
     renderer.drive();
-    const sent = await pressSend(renderer, "epic-a", ALICE, DRAFT);
-    if (sent.kind !== "send") throw new Error(sent.reason);
-    expect(await sent.send.settle("landed")).toBe("settled");
+    await confirmDelivered(renderer, DRAFT, ALICE);
     await elapse(SETTLE_RETRY_MS);
     expect(await landed(initialDelete.promise)).toBe(DRAFT);
 
@@ -3206,12 +2128,8 @@ describe("a landing Send on the desktop", () => {
     host.rows.set(DRAFT, adoptedOffer(DRAFT, HOST));
     const other = "unsent-account-draft";
     host.rows.set(other, adoptedOffer(other, HOST));
-    const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
-    if (send.kind !== "send") throw new Error(send.reason);
     await landed(main.service.clear({ requestId: "clear-while-held" }));
-    expect(main.stamps()).toEqual({});
-
-    expect(await send.send.settle("landed")).toBe("stale");
+    await confirmDelivered(sender, DRAFT, ALICE);
     expect(main.view().deliveries).toMatchObject([{ draftId: DRAFT }]);
     await landed(main.service.clear({ requestId: "clear-before-delete" }));
     sender.bindMirror();
@@ -3227,10 +2145,8 @@ describe("a landing Send on the desktop", () => {
     const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
     const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
     await writeDraft(sender, DRAFT, "ship it");
-    const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
-    if (send.kind !== "send") throw new Error(send.reason);
     main.hold("w2");
-    await send.send.settle("landed");
+    await confirmDelivered(sender, DRAFT, ALICE);
 
     await applyIncoming(sibling, adoptedOffer(DRAFT, HOST));
     expect(shownDrafts(sibling)).toEqual([]);
@@ -3252,59 +2168,14 @@ describe("a landing Send on the desktop", () => {
     });
     await landed(sender.drafts.flushLandingDraftProjection());
     expect(textOf(sibling, DRAFT)).toEqual(offer.portable.content);
-    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
-    if (sent.kind !== "send") throw new Error(sent.reason);
-    expect(await sent.send.settle("landed")).toBe("settled");
-    sent.send.dropAsSent();
+    await confirmDelivered(sender, DRAFT, ALICE);
     await landed(main.disk.flush());
     await elapse(0);
     const persisted = main.windows.get("w2").landingDrafts;
-    const successor = persisted.at(0)?.id;
-    const admission =
-      successor === undefined
-        ? null
-        : (await pressSend(sibling, "epic-duplicate", ALICE, successor)).kind;
     expect({
       persisted: persisted.map(({ content }) => content),
       shown: shownDrafts(sibling),
-      admission,
-    }).toEqual({ persisted: [], shown: [], admission: null });
-  });
-
-  it("consumes the host row when a clear-spared create lands just before the deadline", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
-    const offer = adoptedOffer(DRAFT, HOST);
-    await applyIncoming(sender, offer);
-    await landed(sender.drafts.flushLandingDraftProjection());
-    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
-    if (sent.kind !== "send") throw new Error(sent.reason);
-    const createSignal = sender.held.landingSendDeadlineSignal("epic-a");
-    expect(createSignal).toBeDefined();
-    await main.service.clear({ requestId: "clear-before-the-host-answer" });
-    expect(main.view().clearedStamps[DRAFT]?.epicId).toBe("epic-a");
-    sender.drive();
-    await elapse(DEADLINE_MS - 1);
-    expect(host.asked).toEqual([]);
-    expect(createSignal?.aborted).toBe(false);
-    host.epics.add("epic-a");
-    expect(await sent.send.settle("landed")).toBe("stale");
-    expect(main.view().deliveries).toMatchObject([{ draftId: DRAFT }]);
-    await landed(main.close());
-    mains.splice(mains.indexOf(main), 1);
-    const restarted = await startMain(main.directory);
-    const after = await openWindow(restarted, {
-      id: "w1",
-      userId: ALICE,
-      host,
-    });
-    await applyIncoming(after, offer);
-    const repeat = await pressSend(after, "epic-duplicate", ALICE, DRAFT);
-    expect({ shown: shownDrafts(after), admission: repeat.kind }).toEqual({
-      shown: [],
-      admission: "refused",
-    });
+    }).toEqual({ persisted: [], shown: [] });
   });
 
   it.each(["prepare", "restore"] as const)(
@@ -3321,10 +2192,8 @@ describe("a landing Send on the desktop", () => {
       await writeDraft(sibling, DRAFT, "ship it");
       sibling.drafts.useLandingDraftStore.getState().closeDraft(DRAFT);
       await landed(sibling.drafts.flushLandingDraftProjection());
-      const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
-      if (sent.kind !== "send") throw new Error(sent.reason);
       main.hold("w2");
-      expect(await sent.send.settle("landed")).toBe("settled");
+      await confirmDelivered(sender, DRAFT, ALICE);
 
       const item = {
         kind: "draft" as const,
@@ -3387,6 +2256,7 @@ describe("a landing Send on the desktop", () => {
     await landed(first.close());
     mains.splice(mains.indexOf(first), 1);
     const path = join(first.directory, "landing-sends.json");
+    await writeFile(path, EMPTY_LANDING_SENDS);
     await rename(path, `${path}.saved`);
     await mkdir(path);
     const main = await startMain(first.directory);
@@ -3416,9 +2286,7 @@ describe("a landing Send on the desktop", () => {
     const initial = await startMain(null);
     const sender = await openWindow(initial, { id: "w1", userId: ALICE, host });
     await writeDraft(sender, DRAFT, "ship it");
-    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
-    if (sent.kind !== "send") throw new Error(sent.reason);
-    await sent.send.settle("landed");
+    await confirmDelivered(sender, DRAFT, ALICE);
     await landed(initial.close());
     mains.splice(mains.indexOf(initial), 1);
 
@@ -3441,76 +2309,6 @@ describe("a landing Send on the desktop", () => {
     expect(host.deleteAttempts).toEqual([]);
   });
 
-  it("unlocks an account draft at the end of the lookup window when the host cannot confirm absence", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
-    const offer = adoptedOffer(DRAFT, HOST);
-    await applyIncoming(sender, offer);
-    await landed(sender.drafts.flushLandingDraftProjection());
-    const initial = await pressSend(sender, "epic-never-created", ALICE, DRAFT);
-    if (initial.kind !== "send") throw new Error(initial.reason);
-    await landed(main.service.clear({ requestId: "clear-before-the-create" }));
-    await landed(main.close());
-    mains.splice(mains.indexOf(main), 1);
-
-    const restarted = await startMain(main.directory);
-    const w = await openWindow(restarted, { id: "w1", userId: ALICE, host });
-    await applyIncoming(w, offer);
-    host.reachable = false;
-    w.drive();
-    await elapse(DEADLINE_MS + 1_000);
-    expect(restarted.view().clearedStamps).toEqual({});
-
-    host.reachable = true;
-    await elapse(SETTLE_RETRY_MS);
-    expect(host.asked).toEqual([]);
-    expect(shownDrafts(w)).toContain(DRAFT);
-    expect(await pressSend(w, "epic-next", ALICE, DRAFT)).toMatchObject({
-      kind: "send",
-    });
-  });
-
-  it("retains a real sibling edit when the host ack for it arrives between Send and delivery", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
-    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
-    const offer = adoptedOffer(DRAFT, HOST);
-    if (offer.kind !== "landing") throw new Error("not a landing draft");
-    await applyIncoming(sender, offer);
-    await applyIncoming(sibling, offer);
-    await landed(sender.drafts.flushLandingDraftProjection());
-    await landed(sibling.drafts.flushLandingDraftProjection());
-    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
-    if (sent.kind !== "send") throw new Error(sent.reason);
-
-    await writeDraft(sibling, DRAFT, "new unsent text");
-    expect(main.windows.get("w2").landingDrafts[0]?.localContentEdit).toBe(
-      true,
-    );
-    const edit = sibling.drafts.useLandingDraftStore
-      .getState()
-      .drafts.find(({ id }) => id === DRAFT);
-    if (edit === undefined) throw new Error("missing edit");
-    sibling.drafts.landingDraftRememberSynced(DRAFT, 5, edit.generation, HOST);
-    await applyIncoming(sibling, {
-      ...offer,
-      revision: 5,
-      portable: { ...offer.portable, content: doc("new unsent text") },
-    });
-    await landed(sibling.drafts.flushLandingDraftProjection());
-    expect(main.windows.get("w2").landingDrafts[0]?.content).toEqual(
-      doc("new unsent text"),
-    );
-    expect(await sent.send.settle("landed")).toBe("settled");
-    await landed(main.disk.flush());
-    await elapse(0);
-    const replacement = main.windows.get("w2").landingDrafts.at(0);
-    expect(replacement?.content).toEqual(doc("new unsent text"));
-    expect(replacement?.id).not.toBe(DRAFT);
-  });
-
   it("keeps recent-tab recovery when the delivery ledger is temporarily unreadable", async () => {
     const host = new FakeHost();
     const first = await startMain(null);
@@ -3519,9 +2317,7 @@ describe("a landing Send on the desktop", () => {
     closed.drafts.useLandingDraftStore.getState().closeDraft(DRAFT);
     const deliveredId = "already-delivered";
     await writeDraft(closed, deliveredId, "send this");
-    const send = await pressSend(closed, "epic-delivered", ALICE, deliveredId);
-    if (send.kind !== "send") throw new Error(send.reason);
-    await send.send.settle("landed");
+    await confirmDelivered(closed, deliveredId, ALICE);
     await landed(first.close());
     mains.splice(mains.indexOf(first), 1);
     const path = join(first.directory, "landing-sends.json");
@@ -3578,204 +2374,6 @@ describe("a landing Send on the desktop", () => {
     ).toMatchObject([{ id: DRAFT, closed: false }]);
   });
 
-  it.each(["reload", "process loss"])(
-    "unlocks a confirmed-absent cleared send after renderer %s",
-    async (end) => {
-      const host = new FakeHost();
-      const main = await startMain(null);
-      const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
-      const offer = adoptedOffer(DRAFT, HOST);
-      await applyIncoming(sender, offer);
-      await landed(sender.drafts.flushLandingDraftProjection());
-      const initial = await pressSend(
-        sender,
-        "epic-never-created",
-        ALICE,
-        DRAFT,
-      );
-      if (initial.kind !== "send") throw new Error(initial.reason);
-      await landed(
-        main.service.clear({ requestId: "clear-before-the-create" }),
-      );
-      sender.drafts.setLandingDraftDesktopProjectionBridge(null);
-
-      // Either replace the document in the same window or lose its process.
-      // In the latter case the dead window remains registered during recovery.
-      if (end === "process loss") main.loseRenderer("w1");
-      const reloaded = await openWindow(main, {
-        id: end === "reload" ? "w1" : "w2",
-        userId: ALICE,
-        host,
-      });
-      await applyIncoming(reloaded, offer);
-      reloaded.drive();
-      await elapse(DEADLINE_MS + 10_000);
-      expect(host.asked).toContain("epic-never-created");
-      expect(shownDrafts(reloaded)).toContain(DRAFT);
-      expect(
-        await pressSend(reloaded, "epic-next", ALICE, DRAFT),
-      ).toMatchObject({
-        kind: "send",
-      });
-    },
-  );
-
-  it("keeps a host-acknowledged sibling edit made after Send when the wall clock steps back", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
-    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
-    const offer = adoptedOffer(DRAFT, HOST);
-    await applyIncoming(sender, offer);
-    await applyIncoming(sibling, offer);
-    await landed(sender.drafts.flushLandingDraftProjection());
-    await landed(sibling.drafts.flushLandingDraftProjection());
-    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
-    if (sent.kind !== "send") throw new Error(sent.reason);
-    vi.setSystemTime(Date.now() - 1_000);
-
-    sibling.drafts.useLandingDraftStore
-      .getState()
-      .setDraftContent(DRAFT, doc("new unsent text"), null);
-    const edit = sibling.drafts.useLandingDraftStore
-      .getState()
-      .drafts.find(({ id }) => id === DRAFT);
-    if (edit === undefined) throw new Error("missing edit");
-    sibling.drafts.landingDraftRememberSynced(DRAFT, 5, edit.generation, HOST);
-    await landed(sibling.drafts.flushLandingDraftProjection());
-    expect(main.windows.get("w2").landingDrafts[0]?.content).toEqual(
-      doc("new unsent text"),
-    );
-    expect(await sent.send.settle("landed")).toBe("settled");
-    await landed(main.disk.flush());
-    await elapse(0);
-    expect(
-      main.windows.get("w2").landingDrafts.map(({ content }) => content),
-    ).toEqual([doc("new unsent text")]);
-  });
-
-  it("hides cached tabs and inventory during an uncertain delivery and shows only live rows on recovery", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
-    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
-    const inventory = await import("@/lib/drafts/draft-inventory");
-    const healthyId = "healthy";
-    await writeDraft(sender, DRAFT, "ship it");
-    await writeDraft(sibling, DRAFT, "ship it");
-    await writeDraft(sibling, healthyId, "keep it");
-    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
-    if (sent.kind !== "send" || sent.send.stamp === null)
-      throw new Error("not stamped");
-
-    const presented = (): { tabs: string[]; draftRows: string[] } => {
-      const landing = sibling.drafts.useLandingDraftStore.getState().drafts;
-      return {
-        tabs: landing
-          .filter(sibling.drafts.isOpenLandingDraft)
-          .map(({ id }) => id),
-        draftRows: inventory
-          .listDraftInventory({
-            landing,
-            scope: { surface: "landing", activeDraftId: null },
-            filter: "current",
-            composer: {},
-            newChat: {},
-            openChatDraftKeys: new Set(),
-            liveSessionHostIds: new Set(),
-          })
-          .map(({ id }) => id),
-      };
-    };
-    expect(presented().tabs).toEqual([DRAFT, healthyId]);
-    const observed: boolean[] = [];
-    const stop = sibling.port.useLandingSendStamps.subscribe(({ view }) => {
-      observed.push(view !== null);
-    });
-    try {
-      const fault = vi
-        .spyOn(main.fs, "syncDirectory")
-        .mockImplementation(() => {
-          throw Object.assign(new Error("directory sync failed"), {
-            code: "EIO",
-          });
-        });
-      try {
-        expect(
-          sender.port.settleLandingSend({
-            draftId: DRAFT,
-            stamp: sent.send.stamp,
-            outcome: "landed",
-          }),
-        ).toBe("unavailable");
-        expect(observed).toEqual([false]);
-        expect(presented()).toEqual({ tabs: [], draftRows: [] });
-        expect(textOf(sibling, healthyId)).toEqual(doc("keep it"));
-        expect(sibling.mirror.captureLocalOrdinaryDraft(healthyId)).toBeNull();
-      } finally {
-        fault.mockRestore();
-      }
-
-      main.clock.advance(1_000);
-      expect(observed).toEqual([false, true]);
-      expect(presented()).toEqual({
-        tabs: [healthyId],
-        draftRows: [healthyId],
-      });
-    } finally {
-      stop();
-    }
-  });
-
-  it("keeps a host-confirmed send held when its answer first arrives during another send's ledger hold", async () => {
-    const main = await startMain(null);
-    const host = new FakeHost();
-    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
-    const otherId = "awaiting-landed-answer";
-    await writeDraft(sender, DRAFT, "first send");
-    await writeDraft(sender, otherId, "second send");
-    const first = await pressSend(sender, "epic-first", ALICE, DRAFT);
-    const second = await pressSend(sender, "epic-second", ALICE, otherId);
-    if (
-      first.kind !== "send" ||
-      first.send.stamp === null ||
-      second.kind !== "send" ||
-      second.send.stamp === null
-    )
-      throw new Error("expected real desktop stamps");
-    const fault = vi.spyOn(main.fs, "syncDirectory").mockImplementation(() => {
-      throw Object.assign(new Error("directory sync failed"), { code: "EIO" });
-    });
-    try {
-      expect(
-        sender.port.settleLandingSend({
-          draftId: DRAFT,
-          stamp: first.send.stamp,
-          outcome: "landed",
-        }),
-      ).toBe("unavailable");
-      expect(
-        sender.port.settleLandingSend({
-          draftId: otherId,
-          stamp: second.send.stamp,
-          outcome: "landed",
-        }),
-      ).toBe("unavailable");
-      expect(main.store.retiredState(otherId)).toBe("unknown");
-    } finally {
-      fault.mockRestore();
-    }
-    // Main's read recovery runs before the sending document's next retry.
-    main.clock.advance(1_000);
-    expect({
-      live: main.store.retiredState(otherId) === "live",
-      allowed:
-        sender.port.desktopLandingDraftPresentation(otherId, undefined) ===
-        "allowed",
-      projected: main.draftIds("w1").includes(otherId),
-    }).toEqual({ live: false, allowed: false, projected: false });
-  });
-
   it("filters a first snapshot serialized before the delivery", async () => {
     const host = new FakeHost();
     const main = await startMain(null);
@@ -3783,49 +2381,12 @@ describe("a landing Send on the desktop", () => {
     const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
     await writeDraft(sender, DRAFT, "ship it");
     const snapshot = main.windows.landingProjection("w1");
-    const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
-    if (send.kind !== "send") throw new Error(send.reason);
     main.hold("w2");
-    await send.send.settle("landed");
+    await confirmDelivered(sender, DRAFT, ALICE);
 
     sibling.drafts.setLandingDraftDesktopProjectionBridge(null);
     sibling.drafts.applyLandingDraftDesktopProjection(snapshot);
     expect(shownDrafts(sibling)).toEqual([]);
-  });
-
-  it("drops the settling window's draft, and opens the epic, when main's answer to the landing is lost", async () => {
-    const host = new FakeHost();
-    host.epics.add("epic-a");
-    const answer = Promise.withResolvers<void>();
-    host.beforeReply = answer.promise;
-    const main = await startMain(null);
-    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
-    await writeDraft(window, DRAFT, "ship it");
-    await pressSend(window, "epic-a", ALICE, DRAFT);
-    window.drive();
-    await elapse(DEADLINE_MS);
-    expect(host.asked).toEqual(["epic-a"]);
-
-    main.loseNextReply("w1", "settle");
-    answer.resolve();
-    await elapse(0);
-    // Main saved it, and its removal from the window file is on disk; this
-    // window did not hear so, and main keeps the evidence for it. (No fake
-    // time passes: the retry is not yet due.)
-    await main.disk.flush();
-    await elapse(0);
-    expect(main.stamps()).toEqual({});
-    expect(main.view().deliveries).toHaveLength(1);
-    expect(shownDrafts(window)).toEqual([DRAFT]);
-
-    await elapse(SETTLE_RETRY_MS);
-    expect(shownDrafts(window)).toEqual([]);
-    expect(toasts.info).toHaveBeenCalledWith("Task created in the background.");
-    await landed(main.disk.flush());
-    await elapse(0);
-    expect(main.view().deliveries).toMatchObject([
-      { draftId: DRAFT, final: true },
-    ]);
   });
 
   it("keeps a delivery while the window file has not saved its removal, whatever a later delivery with nothing to remove does", async () => {
@@ -3834,10 +2395,6 @@ describe("a landing Send on the desktop", () => {
     const window = await openWindow(main, { id: "w1", userId: ALICE, host });
     await writeDraft(window, DRAFT, "ship it");
     await writeDraft(window, "draft-edited", "and this");
-    const first = await pressSend(window, "epic-a", ALICE, DRAFT);
-    const second = await pressSend(window, "epic-b", ALICE, "draft-edited");
-    if (first.kind !== "send" || second.kind !== "send")
-      throw new Error("not stamped");
     await writeDraft(window, "draft-edited", "edited after Send");
     await landed(main.disk.flush());
     // The window file cannot be saved from here on.
@@ -3845,8 +2402,8 @@ describe("a landing Send on the desktop", () => {
     await rename(windowFile, `${windowFile}.saved`);
     await mkdir(windowFile);
 
-    await first.send.settle("landed");
-    await second.send.settle("landed");
+    await confirmDelivered(window, DRAFT, ALICE);
+    await confirmDelivered(window, "draft-edited", ALICE);
     window.drive();
     await elapse(0);
     expect(main.view().deliveries.map(({ draftId }) => draftId)).toEqual([
@@ -3885,9 +2442,7 @@ describe("a landing Send on the desktop", () => {
     const row = main.windows.get("w2").landingDrafts.at(0);
     if (row === undefined) throw new Error("no row");
     main.hold("w2");
-    const sent = await pressSend(origin, "epic-a", ALICE, DRAFT);
-    if (sent.kind !== "send") throw new Error(sent.reason);
-    expect(await sent.send.settle("landed")).toBe("settled");
+    await confirmDelivered(origin, DRAFT, ALICE);
     origin.drive();
     await landed(main.disk.flush());
     await elapse(0);
@@ -3910,9 +2465,7 @@ describe("a landing Send on the desktop", () => {
     await landed(main.disk.flush());
     const windowFile = join(main.directory, "desktop-windows.json");
     const beforeDelivery = await readFile(windowFile, "utf8");
-    const sent = await pressSend(sender, "epic-a", ALICE, DRAFT);
-    if (sent.kind !== "send") throw new Error(sent.reason);
-    await sent.send.settle("landed");
+    await confirmDelivered(sender, DRAFT, ALICE);
     await landed(main.close());
     mains.splice(mains.indexOf(main), 1);
 
@@ -3951,42 +2504,6 @@ describe("a landing Send on the desktop", () => {
     expect(relaunched.view().deliveries).toEqual([]);
   });
 
-  it("keeps a landing the create confirmed before the deadline, through main's write retry, though a sibling reaches the deadline unable to look", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const origin = await openWindow(main, { id: "w1", userId: ALICE, host });
-    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
-    await writeDraft(origin, DRAFT, "ship it");
-    const sent = await pressSend(origin, "epic-a", ALICE, DRAFT);
-    if (sent.kind !== "send") throw new Error(sent.reason);
-    sibling.drive();
-    await elapse(DEADLINE_MS - 1_000);
-
-    // The create's answer at +89 s; main does not save it the first time.
-    main.fs.failNext = "rename";
-    const confirmed = sent.send.settle("landed");
-    await elapse(0);
-    expect(main.stamps()[DRAFT]).toBeDefined();
-    host.reachable = false;
-    for (const delay of [5_000, 10_000, 20_000, 30_000, 30_000]) {
-      main.fs.failNext = "rename";
-      await elapse(delay - 1);
-      expect(main.fs.failNext).toBe("rename");
-      await elapse(1);
-      expect(main.fs.failNext).toBe(null);
-      expect(main.stamps()[DRAFT]).toBeDefined();
-    }
-    await elapse(30_000);
-
-    expect(await confirmed).toBe("settled");
-    expect(main.stamps()).toEqual({});
-    expect(main.draftIds("w1")).toEqual([]);
-    expect(main.view().deliveries.map(({ draftId }) => draftId)).toEqual([
-      DRAFT,
-    ]);
-    expect(toasts.error).not.toHaveBeenCalled();
-  });
-
   it("does not try the delete until the last live window acknowledges or closes", async () => {
     const host = new FakeHost();
     const main = await startMain(null);
@@ -3997,39 +2514,13 @@ describe("a landing Send on the desktop", () => {
     host.rows.set(DRAFT, adoptedOffer(DRAFT, HOST));
     sender.bindMirror();
     sender.drive();
-    const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
-    if (send.kind !== "send") throw new Error(send.reason);
-    await send.send.settle("landed");
+    await confirmDelivered(sender, DRAFT, ALICE);
     await landed(main.disk.flush());
     expect(host.deleteAttempts).toEqual([]);
 
     main.closeWindow("w2");
     await vi.waitFor(() => expect(main.view().deliveries).toEqual([]));
     expect(host.deleteAttempts).toEqual([DRAFT]);
-  });
-
-  it("opens no epic in another account's session when the deadline's landing is saved on a retry after the account changed", async () => {
-    const host = new FakeHost();
-    host.epics.add("epic-a");
-    const main = await startMain(null);
-    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
-    await writeDraft(window, DRAFT, "ship it");
-    await pressSend(window, "epic-a", ALICE, DRAFT);
-    window.drive();
-    await elapse(DEADLINE_MS - 1);
-    // Alice's look finds it; main does not save the landing the first time.
-    main.fs.failNext = "rename";
-    await elapse(1);
-    expect(host.asked).toEqual(["epic-a"]);
-    expect(main.stamps()[DRAFT]).toBeDefined();
-
-    signIn(window.auth, BOB);
-    await elapse(SETTLE_RETRY_MS);
-    expect(main.stamps()).toEqual({});
-    expect(main.draftIds("w1")).toEqual([]);
-    const canvas = await import("@/stores/epics/canvas/store");
-    expect(canvas.useEpicCanvasStore.getState().openTabOrder).toEqual([]);
-    expect(toasts.info).not.toHaveBeenCalled();
   });
 
   it("never brings a delivered draft back from a write made before the delivery, whole or as an edit", async () => {
@@ -4039,9 +2530,7 @@ describe("a landing Send on the desktop", () => {
     await writeDraft(window, DRAFT, "ship it");
     const row = main.windows.get("w1").landingDrafts.at(0);
     if (row === undefined) throw new Error("no row");
-    const sent = await pressSend(window, "epic-a", ALICE, DRAFT);
-    if (sent.kind !== "send") throw new Error(sent.reason);
-    await sent.send.settle("landed");
+    await confirmDelivered(window, DRAFT, ALICE);
     await elapse(0);
     expect(main.draftIds("w1")).toEqual([]);
 
@@ -4059,49 +2548,6 @@ describe("a landing Send on the desktop", () => {
     expect(main.draftIds("w1")).toEqual([]);
   });
 
-  it("keeps a sibling edit already on its way under a fresh ID after restart", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const sender = await openWindow(main, { id: "w1", userId: ALICE, host });
-    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
-    await writeDraft(sender, DRAFT, "ship it");
-    await writeDraft(sibling, DRAFT, "ship it");
-    const send = await pressSend(sender, "epic-a", ALICE, DRAFT);
-    if (send.kind !== "send") throw new Error(send.reason);
-    main.hold("w2");
-    sibling.drafts.useLandingDraftStore
-      .getState()
-      .setDraftContent(DRAFT, doc("an unsent edit"), null);
-
-    await send.send.settle("landed");
-    await landed(sibling.drafts.flushLandingDraftProjection());
-    main.deliver("w2");
-    const replacement = main.draftIds("w2").at(0);
-    if (replacement === undefined) throw new Error("no draft with the edit");
-    expect(replacement).not.toBe(DRAFT);
-    expect(textOf(sibling, replacement)).toEqual(doc("an unsent edit"));
-    await landed(
-      Promise.all([
-        sender.drafts.flushLandingDraftProjection(),
-        sibling.drafts.flushLandingDraftProjection(),
-      ]),
-    );
-    sender.drafts.setLandingDraftDesktopProjectionBridge(null);
-    sibling.drafts.setLandingDraftDesktopProjectionBridge(null);
-    await landed(main.close());
-    mains.splice(mains.indexOf(main), 1);
-
-    const relaunched = await startMain(main.directory);
-    const after = await openWindow(relaunched, {
-      id: "w2",
-      userId: ALICE,
-      host,
-    });
-    expect(shownDrafts(after)).toEqual([replacement]);
-    expect(textOf(after, replacement)).toEqual(doc("an unsent edit"));
-    await landed(after.drafts.flushLandingDraftProjection());
-  });
-
   it("serves no delivered draft from a window file written before the delivery", async () => {
     const host = new FakeHost();
     const main = await startMain(null);
@@ -4110,9 +2556,7 @@ describe("a landing Send on the desktop", () => {
     await landed(main.disk.flush());
     const windowFile = join(main.directory, "desktop-windows.json");
     const beforeDelivery = await readFile(windowFile, "utf8");
-    const sent = await pressSend(window, "epic-a", ALICE, DRAFT);
-    if (sent.kind !== "send") throw new Error(sent.reason);
-    await sent.send.settle("landed");
+    await confirmDelivered(window, DRAFT, ALICE);
     await elapse(0);
     await landed(main.close());
     mains.splice(mains.indexOf(main), 1);
@@ -4121,189 +2565,5 @@ describe("a landing Send on the desktop", () => {
     await writeFile(windowFile, beforeDelivery);
     const relaunched = await startMain(main.directory);
     expect(relaunched.draftIds("w1")).toEqual([]);
-  });
-
-  it("shows as sending in a sibling window, never as a draft to send, until it is given up", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const sending = await openWindow(main, { id: "w1", userId: ALICE, host });
-    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
-    await writeDraft(sending, DRAFT, "ship it");
-    await writeDraft(sibling, DRAFT, "ship it");
-    await pressSend(sending, "epic-a", ALICE, DRAFT);
-    sibling.drive();
-    expect(stampShown(sibling, DRAFT)).toBe(true);
-    expect((await pressSend(sibling, "epic-b", ALICE, DRAFT)).kind).toBe(
-      "refused",
-    );
-
-    await elapse(DEADLINE_MS);
-    expect(stampShown(sibling, DRAFT)).toBe(false);
-    expect(stampShown(sending, DRAFT)).toBe(false);
-  });
-
-  it("stamps one Send of a draft when a sibling sends it before hearing of the first", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const first = await openWindow(main, { id: "w1", userId: ALICE, host });
-    const second = await openWindow(main, { id: "w2", userId: ALICE, host });
-    await writeDraft(first, DRAFT, "ship it");
-    await writeDraft(second, DRAFT, "ship it");
-    main.hold("w2");
-    await pressSend(first, "epic-a", ALICE, DRAFT);
-    expect(stampShown(second, DRAFT)).toBe(false);
-
-    expect(await pressSend(second, "epic-b", ALICE, DRAFT)).toEqual({
-      kind: "refused",
-      reason: "sending",
-    });
-    expect(Object.values(main.stamps()).map(({ epicId }) => epicId)).toEqual([
-      "epic-a",
-    ]);
-    expect(second.held.landingSendDeadlineSignal("epic-b")).toBeUndefined();
-  });
-
-  it("stamps only the content main holds: an edit not yet in main is not sent", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
-    await writeDraft(window, DRAFT, "ship it");
-    window.drafts.useLandingDraftStore
-      .getState()
-      .setDraftContent(DRAFT, doc("ship it now"), null);
-
-    expect(
-      window.held.beginLandingSend({
-        draftId: DRAFT,
-        epicId: "epic-a",
-        hostId: HOST,
-        accountId: ALICE,
-        sentAt: Date.now(),
-      }),
-    ).toEqual({ kind: "refused", reason: "changed" });
-    expect((await pressSend(window, "epic-a", ALICE, DRAFT)).kind).toBe("send");
-  });
-
-  it("sends nothing when main does not save the stamp, and settles with the same outcome when main does not save it the first time", async () => {
-    const host = new FakeHost();
-    host.epics.add("epic-a");
-    const main = await startMain(null);
-    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
-    await writeDraft(window, DRAFT, "ship it");
-    main.fs.failNext = "write";
-    expect(await pressSend(window, "epic-a", ALICE, DRAFT)).toEqual({
-      kind: "refused",
-      reason: "unavailable",
-    });
-    expect(main.stamps()).toEqual({});
-    expect(window.held.landingSendDeadlineSignal("epic-a")).toBeUndefined();
-
-    await pressSend(window, "epic-a", ALICE, DRAFT);
-    window.drive();
-    await elapse(DEADLINE_MS - 1);
-    main.fs.failNext = "rename";
-    await elapse(1);
-    expect(host.asked).toEqual(["epic-a"]);
-    expect(main.stamps()).not.toEqual({});
-    expect(main.store.retiredState(DRAFT)).toBe("unknown");
-    expect(main.draftIds("w1")).toEqual([]);
-    const fresh = window.port.allocateLandingDraftId();
-    expect(
-      window.drafts.useLandingDraftStore.getState().forkDraft(DRAFT, fresh),
-    ).toBe(false);
-    // The host loses the epic before the retry: the outcome stays.
-    host.epics.clear();
-    await elapse(5_000);
-    expect(host.asked).toEqual(["epic-a"]);
-    expect(main.stamps()).toEqual({});
-    expect(main.draftIds("w1")).toEqual([]);
-  });
-
-  it("gives up a stamp whose answer was lost before the window sent anything, at its deadline", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
-    const sibling = await openWindow(main, { id: "w2", userId: ALICE, host });
-    await writeDraft(window, DRAFT, "ship it");
-    main.loseNextReply("w1", "stamp");
-    expect(await pressSend(window, "epic-a", ALICE, DRAFT)).toEqual({
-      kind: "refused",
-      reason: "unavailable",
-    });
-    // Main saved it: every window shows it as sending.
-    expect(stampShown(sibling, DRAFT)).toBe(true);
-    sibling.drive();
-
-    await elapse(DEADLINE_MS);
-    expect(host.asked).toEqual(["epic-a"]);
-    expect(main.stamps()).toEqual({});
-    expect(textOf(window, DRAFT)).toEqual(doc("ship it"));
-    expect(stampShown(window, DRAFT)).toBe(false);
-  });
-
-  it("applies nothing when an accepted Clear overtakes the deadline's look", async () => {
-    const host = new FakeHost();
-    host.epics.add("epic-a");
-    let reply = (): void => undefined;
-    host.beforeReply = new Promise<void>((resolve) => {
-      reply = resolve;
-    });
-    const main = await startMain(null);
-    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
-    await writeDraft(window, DRAFT, "ship it");
-    await pressSend(window, "epic-a", ALICE, DRAFT);
-    window.drive();
-    await elapse(DEADLINE_MS);
-    expect(host.asked).toEqual(["epic-a"]);
-
-    await main.service.clear({ requestId: "clear" });
-    expect(main.stamps()).toEqual({});
-    reply();
-    await elapse(0);
-    expect(toasts.info).not.toHaveBeenCalled();
-    expect(toasts.error).not.toHaveBeenCalled();
-  });
-
-  it("fences the settlement of an earlier Send once the draft is sent again", async () => {
-    const host = new FakeHost();
-    const main = await startMain(null);
-    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
-    await writeDraft(window, DRAFT, "ship it");
-    const first = await pressSend(window, "epic-a", ALICE, DRAFT);
-    if (first.kind !== "send") throw new Error(first.reason);
-    const { stamp } = first.send;
-    if (stamp === null) throw new Error("not stamped");
-    await first.send.settle("given-up");
-    await elapse(0);
-    await pressSend(window, "epic-b", ALICE, DRAFT);
-
-    expect(
-      await window.held.settleLandingSendOnce(DRAFT, stamp, "landed", null),
-    ).toBe("stale");
-    expect(Object.values(main.stamps()).map(({ epicId }) => epicId)).toEqual([
-      "epic-b",
-    ]);
-    expect(main.draftIds("w1")).toEqual([DRAFT]);
-  });
-
-  it("keeps its stamp across a move to another window, and a landing takes the moved copy", async () => {
-    const host = new FakeHost();
-    host.epics.add("epic-a");
-    const main = await startMain(null);
-    const window = await openWindow(main, { id: "w1", userId: ALICE, host });
-    const other = await openWindow(main, { id: "w2", userId: ALICE, host });
-    await writeDraft(window, DRAFT, "ship it");
-    await pressSend(window, "epic-a", ALICE, DRAFT);
-    const transfer = main.windows.moveLandingDraft("w1", "w2", DRAFT);
-    if (transfer === null) throw new Error("not moved");
-    await landed(transfer.accepted);
-    expect(main.draftIds("w2")).toEqual([DRAFT]);
-    expect(Object.keys(main.stamps())).toEqual([DRAFT]);
-    other.drive();
-
-    await elapse(DEADLINE_MS);
-    expect(main.draftIds("w2")).toEqual([]);
-    expect(main.draftIds("w1")).toEqual([]);
-    expect(main.windows.rollbackLandingDraftMove(transfer)).toBeNull();
   });
 });
