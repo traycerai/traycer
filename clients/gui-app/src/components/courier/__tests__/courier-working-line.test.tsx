@@ -169,6 +169,45 @@ describe("CourierWorkingLine", () => {
       expect(statusText()).toBe("Waiting on 12 workers…");
     });
 
+    it("keeps the live count through the hand-over to a new turn", () => {
+      const view = render(line({ doing: "working", working: false, count: 3 }));
+      advance(100);
+      view.rerender(line({ doing: "working", working: false, count: 2 }));
+      expect(statusText()).toBe("Waiting on 2 workers…");
+
+      advance(100);
+      view.rerender(line({ doing: "working", working: true, count: 2 }));
+      const seen: Array<string | null> = [];
+      for (let elapsed = 0; elapsed < HOLD_MS - 200 - 1; elapsed += 50) {
+        advance(Math.min(50, HOLD_MS - 200 - 1 - elapsed));
+        seen.push(statusText());
+      }
+
+      expect(new Set(seen)).toEqual(new Set(["Waiting on 2 workers…"]));
+      advance(1);
+      expect(statusText()).toBe("Working…");
+    });
+
+    it("ends at once when the last worker stops during the hand-over", () => {
+      const view = render(line({ doing: "working", working: false, count: 3 }));
+      advance(200);
+      view.rerender(line({ doing: "working", working: true, count: 3 }));
+
+      view.rerender(line({ doing: "working", working: true, count: 0 }));
+
+      expect(statusText()).toBe("Working…");
+      expect(screen.queryByTestId("courier-workers-chip")).toBeNull();
+    });
+
+    it("leaves a bot step alone when the workers stop while the bot works", () => {
+      const view = render(line({ doing: "reading", working: true, count: 3 }));
+      advance(100);
+
+      view.rerender(line({ doing: "reading", working: true, count: 0 }));
+
+      expect(statusText()).toBe("Reading files…");
+    });
+
     it("gives way to Working… at once for a new turn when it has been up for 600 ms", () => {
       const view = render(
         line({ doing: "working", working: false, count: 13 }),
