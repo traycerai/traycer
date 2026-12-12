@@ -36,6 +36,18 @@ vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
 
 beforeEach(installOldHistoryEnvironment);
 
+function railEntries(): string[] {
+  fireEvent.mouseEnter(
+    screen.getByRole("group", { name: "Message minimap controls" }),
+  );
+  return Array.from(
+    screen
+      .getByTestId("chat-turn-minimap-card")
+      .querySelectorAll("[data-minimap-list-row]"),
+    (row) => row.textContent,
+  );
+}
+
 afterEach(() => {
   cleanup();
   cleanUpOldHistoryEnvironment();
@@ -64,11 +76,11 @@ describe("an old chat with nothing sent since", () => {
     expect(screen.queryByTestId("chat-turn-minimap")).not.toBeNull();
   });
 
-  it("shows no turn rail for a chat drawn as a conversation", async () => {
+  it("shows the turn rail for a chat drawn as a conversation", async () => {
     mount(scene(null, TRANSCRIPT));
     await settle();
 
-    expect(screen.queryByTestId("chat-turn-minimap")).toBeNull();
+    expect(screen.queryByTestId("chat-turn-minimap")).not.toBeNull();
   });
 });
 
@@ -162,6 +174,16 @@ describe("an old chat once the person writes again", () => {
     expect(
       within(bubble).queryByRole("button", { name: "Create thread" }),
     ).not.toBeNull();
+  });
+
+  it("lists the old messages in the turn rail only while the fold is open", async () => {
+    mount(scene(FOLDED, TRANSCRIPT));
+    await settle();
+    expect(railEntries()).toEqual(["Her new message"]);
+
+    fireEvent.click(foldToggle());
+    await settle();
+    expect(railEntries()).toEqual(["Old question", "Her new message"]);
   });
 
   it("never folds a send still on its way, whatever its own clock says", async () => {
