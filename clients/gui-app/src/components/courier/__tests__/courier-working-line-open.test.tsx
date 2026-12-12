@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
 import {
@@ -112,30 +113,36 @@ describe("a press on an agent in the working list", () => {
     });
     setWorkingAgentsOpen(BOT_ID, true);
     render(
-      <EpicSessionContext value={handle}>
-        <TabHostContext value={TEST_HOST_ID}>
-          <CourierWorkingLine
-            epicId={EPIC_ID}
-            chatId={BOT_ID}
-            working
-            agents={[
-              {
-                id: AGENT_ID,
-                title: "Integration tests",
-                activity: "turn",
-                hostId: TEST_HOST_ID,
-              },
-            ]}
-          />
-          <Probe />
-        </TabHostContext>
-      </EpicSessionContext>,
+      <TooltipProvider>
+        <EpicSessionContext value={handle}>
+          <TabHostContext value={TEST_HOST_ID}>
+            <CourierWorkingLine
+              epicId={EPIC_ID}
+              chatId={BOT_ID}
+              working
+              agents={[
+                {
+                  id: AGENT_ID,
+                  title: "Integration tests",
+                  activity: "turn",
+                  hostId: TEST_HOST_ID,
+                },
+              ]}
+            />
+            <Probe />
+          </TabHostContext>
+        </EpicSessionContext>
+      </TooltipProvider>,
     );
     expect(screen.getByTestId("view").textContent).toBe("conversation");
 
-    await userEvent
-      .setup()
-      .click(screen.getByRole("button", { name: "Integration tests" }));
+    const user = userEvent.setup();
+    const name = screen.getByRole("button", { name: "Integration tests" });
+    await user.hover(name);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "Open this worker",
+    );
+    await user.click(name);
 
     expect(chatTilesOf(tabId)).toEqual([
       { role: "bots", chatId: BOT_ID },

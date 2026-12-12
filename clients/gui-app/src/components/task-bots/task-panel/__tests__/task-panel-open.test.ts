@@ -19,6 +19,7 @@ import {
   paneLayout,
 } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   selectMobileSecondaryTile,
   selectMobileTile,
@@ -233,6 +234,38 @@ describe("openTaskChat", () => {
     ]);
     expect(frontOf(tabId, "bots")).toBe(BOT_A.id);
     expect(frontOf(tabId, "threads")).toBe("chat-a");
+  });
+
+  it("names an untitled chat of an artifact Untitled agent, as it has no bot to be a worker of", () => {
+    openTask();
+    const handle = __getOpenEpicRegistryForTests().peek(TASK_ID);
+    if (handle === null) throw new Error(`${TASK_ID} is not warm`);
+    const held = handle.store.getState();
+    handle.store.setState({
+      chats: {
+        allIds: [...held.chats.allIds, "chat-of-artifact"],
+        byId: {
+          ...held.chats.byId,
+          "chat-of-artifact": {
+            ...held.chats.byId["chat-a"],
+            id: "chat-of-artifact",
+            title: "",
+            parentId: "artifact-1",
+            chatKind: undefined,
+          },
+        },
+      },
+      artifacts: { ...held.artifacts, allIds: ["artifact-1"] },
+    });
+
+    openTaskChat(TASK_ID, "chat-of-artifact", null);
+
+    const tabId = useEpicCanvasStore.getState().activeTabId;
+    if (tabId === null) throw new Error("expected an active task tab");
+    const opened = Object.values(canvasOf(tabId).tilesByInstanceId).find(
+      (ref) => ref?.id === "chat-of-artifact",
+    );
+    expect(opened?.name).toBe("Untitled agent");
   });
 
   it("focuses the agent's tab already open rather than opening a second", () => {
