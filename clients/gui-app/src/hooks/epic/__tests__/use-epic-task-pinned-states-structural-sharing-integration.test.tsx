@@ -1045,24 +1045,34 @@ function renderComputerPinReaders(queryClient: QueryClient) {
   );
 }
 
-async function readyComputerPinCase() {
+async function readyComputerPinCase(
+  initial: { readonly pinned: true } | "unknown",
+) {
   signIn(USER_ID);
   configurePoolWithServingAndWritingComputers();
-  world["epic-b"] = { pinned: true };
+  world["epic-b"] = initial;
   const queryClient = newQueryClient();
   const key = openTaskContextReadKey(HOST_ID, USER_ID, "epic-b");
   const publications = recordPublications(queryClient);
-  const firstAnswer = observeTaskAnswer(queryClient, "epic-b", "found");
+  const firstStatus = initial === "unknown" ? "unknown" : "found";
+  const firstAnswer = observeTaskAnswer(queryClient, "epic-b", firstStatus);
   const view = renderComputerPinReaders(queryClient);
   await act(async () => {
     await firstAnswer;
   });
   await elapse(0);
   expect(asked()).toEqual([["epic-b"]]);
-  expect(view.result.current.pins.get("epic-b")).toMatchObject({
-    pinned: true,
-    pinnedKnown: true,
-  });
+  if (typeof initial === "object") {
+    expect(view.result.current.pins.get("epic-b")).toMatchObject({
+      pinned: initial.pinned,
+      pinnedKnown: true,
+    });
+  } else {
+    expect(view.result.current.pins.get("epic-b")).toMatchObject({
+      pinned: false,
+      pinnedKnown: false,
+    });
+  }
   // The initial dispatch can happen in a queued microtask. Install the hold
   // only after its successful publication so it captures refreshes alone.
   const held = holdTaskContextReads();
@@ -1072,72 +1082,93 @@ async function readyComputerPinCase() {
 describe("a computer B pin while computer A serves the window", () => {
   useControlledTime();
 
-  it("keeps A's refreshed title with B's acknowledged pin when A replies with its old bit", async () => {
-    const { queryClient, key, publications, view, held } =
-      await readyComputerPinCase();
-    try {
-      askAgain(queryClient, "epic-b");
-      await elapse(0);
-      expect(held.answers).toHaveLength(1);
+  it.each([
+    ["a found row", { pinned: true }, false, true],
+    ["a transient unknown", "unknown", true, false],
+  ] as const)(
+    "keeps A's refreshed title with B's acknowledged pin after %s when A replies with its old bit",
+    async (_initialLabel, initial, acknowledgedPin, stalePin) => {
+      const { queryClient, key, publications, view, held } =
+        await readyComputerPinCase(initial);
+      try {
+        if (initial === "unknown") {
+          expect(view.result.current.list?.tasks["epic-b"]).toEqual({
+            status: "unknown",
+            reason: "transport",
+          });
+        }
+        askAgain(queryClient, "epic-b");
+        await elapse(0);
+        expect(held.answers).toHaveLength(1);
 
-      await act(async () => {
-        await view.result.current.setPinned.mutateAsync({
-          epicId: "epic-b",
-          pinned: false,
-          isLocalHome: false,
-          hostId: WRITE_HOST_ID,
+        await act(async () => {
+          await view.result.current.setPinned.mutateAsync({
+            epicId: "epic-b",
+            pinned: acknowledgedPin,
+            isLocalHome: false,
+            hostId: WRITE_HOST_ID,
+          });
         });
-      });
-      expect(transport.writeTargets).toEqual([WRITE_HOST_ID]);
-      await elapse(0);
-      expect(held.answers).toHaveLength(2);
-      const acknowledgedAt =
-        publications.dataFor<GetTaskContextsResponse>(key).length;
-      const oldRefresh = held.answers[0];
-      const resumedRefresh = held.answers[1];
+        expect(transport.writeTargets).toEqual([WRITE_HOST_ID]);
+        await elapse(0);
+        expect(held.answers).toHaveLength(2);
+        const acknowledgedAt =
+          publications.dataFor<GetTaskContextsResponse>(key).length;
+        const oldRefresh = held.answers.at(0);
+        const resumedRefresh = held.answers.at(1);
+        if (oldRefresh === undefined || resumedRefresh === undefined)
+          throw new Error("The host refreshes were not both held.");
 
-      const resumedAnswer = observeTaskAnswer(queryClient, "epic-b", "found");
-      oldRefresh(response({ "epic-b": { pinned: true } }));
-      resumedRefresh(titledResponse("epic-b", "new-title", true));
-      await act(async () => {
-        await resumedAnswer;
-      });
-      await elapse(0);
+        const resumedAnswer = observeTaskAnswer(queryClient, "epic-b", "found");
+        oldRefresh(
+          initial === "unknown"
+            ? response({ "epic-b": "unknown" })
+            : response({ "epic-b": { pinned: true } }),
+        );
+        resumedRefresh(titledResponse("epic-b", "new-title", stalePin));
+        await act(async () => {
+          await resumedAnswer;
+        });
+        await elapse(0);
 
-      expect(view.result.current.list?.tasks["epic-b"]).toMatchObject({
-        status: "found",
-        task: { pinned: false, epic: { light: { title: "new-title" } } },
-      });
-      expect(view.result.current.pins.get("epic-b")).toMatchObject({
-        pinned: false,
-        pinnedKnown: true,
-      });
-      expect(
-        publications
-          .dataFor<GetTaskContextsResponse>(key)
-          .slice(acknowledgedAt)
-          .map(pinSnapshot)
-          .every((publication) => publication?.pinned === false),
-      ).toBe(true);
-      expect(
-        publications
-          .dataFor<GetTaskContextsResponse>(key)
-          .slice(acknowledgedAt)
-          .map(pinSnapshot)
-          .some((publication) => publication?.title === "new-title"),
-      ).toBe(true);
-    } finally {
-      for (const answer of held.answers)
-        answer(response({ "epic-b": { pinned: true } }));
-      await elapse(0);
-      held.restore();
-      publications.unsubscribe();
-    }
-  });
+        expect(view.result.current.list?.tasks["epic-b"]).toMatchObject({
+          status: "found",
+          task: {
+            pinned: acknowledgedPin,
+            epic: { light: { title: "new-title" } },
+          },
+        });
+        expect(view.result.current.pins.get("epic-b")).toMatchObject({
+          pinned: acknowledgedPin,
+          pinnedKnown: true,
+        });
+        expect(
+          publications
+            .dataFor<GetTaskContextsResponse>(key)
+            .slice(acknowledgedAt)
+            .map(pinSnapshot)
+            .every((publication) => publication?.pinned === acknowledgedPin),
+        ).toBe(true);
+        expect(
+          publications
+            .dataFor<GetTaskContextsResponse>(key)
+            .slice(acknowledgedAt)
+            .map(pinSnapshot)
+            .some((publication) => publication?.title === "new-title"),
+        ).toBe(true);
+      } finally {
+        for (const answer of held.answers)
+          answer(response({ "epic-b": { pinned: true } }));
+        await elapse(0);
+        held.restore();
+        publications.unsubscribe();
+      }
+    },
+  );
 
   it("does not let A's older refresh restore the prior acknowledgment after a newer B write", async () => {
     const { queryClient, key, publications, view, held } =
-      await readyComputerPinCase();
+      await readyComputerPinCase({ pinned: true });
     try {
       askAgain(queryClient, "epic-b");
       await elapse(0);

@@ -341,7 +341,7 @@ export function useEpicSetPinned() {
         }
         toastFromHostError(error, "Couldn't update pinned task.");
       },
-      onSettled: (_data, error, _variables, ctx) => {
+      onSettled: (_data, error, variables, ctx) => {
         // A pin patch answers only the pin. Resume any interrupted reads
         // for home, kind or access after the commit or rollback, even when
         // the patch marked the old data fresh. Do not recreate a lost key.
@@ -351,7 +351,9 @@ export function useEpicSetPinned() {
         resumeInterruptedTaskReads(
           queryClient,
           interrupted,
-          error === null ? ctx.hostId : null,
+          error === null && ctx.hostId !== null
+            ? { hostId: ctx.hostId, pinned: variables.pinned }
+            : null,
         );
       },
     },

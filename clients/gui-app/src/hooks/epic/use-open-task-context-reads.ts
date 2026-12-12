@@ -13,7 +13,7 @@ import {
 import { useMemo } from "react";
 import {
   pinContextReading,
-  isResumingPinRead,
+  committedPinForRefresh,
   noteAnsweredLoss,
   unansweredLoss,
   carriesAnsweredLoss,
@@ -66,6 +66,7 @@ export type OpenTaskReadResult = Pick<
   | "status"
   | "isFetching"
   | "isError"
+  | "error"
   | "errorUpdatedAt"
   | "dataUpdatedAt"
 >;
@@ -164,6 +165,7 @@ export function useOpenTaskContextReads<T>(
         "status",
         "isFetching",
         "isError",
+        "error",
         "errorUpdatedAt",
         "dataUpdatedAt",
       ],
@@ -195,11 +197,23 @@ function sameReadings(
         old.status === read.status &&
         old.isFetching === read.isFetching &&
         old.isError === read.isError &&
+        old.error === read.error &&
         old.errorUpdatedAt === read.errorUpdatedAt &&
         old.dataUpdatedAt === read.dataUpdatedAt
       );
     })
   );
+}
+
+// One rejection fans out to many Queries. Their errorUpdatedAt values
+// can cross clock ticks, but the request has a single retry deadline.
+export class TaskContextBatchError extends HostRpcError {
+  readonly failedAtMs = Date.now();
+
+  constructor(error: HostRpcError) {
+    super(error);
+    this.cause = error;
+  }
 }
 
 interface Scope {
@@ -223,18 +237,6 @@ type Read = {
 // views of one client. Only views sharing its authority can share the RPC.
 const pending = new WeakMap<object, Map<string, Read[]>>();
 
-function committedPinForRefresh(
-  context: QueryFunctionContext,
-  taskId: string,
-): boolean | undefined {
-  if (!isResumingPinRead(context.queryKey)) return undefined;
-  const data = context.client.getQueryData<GetTaskContextsResponse>(
-    context.queryKey,
-  );
-  const row = pinContextReading(data)?.tasks[taskId];
-  return foundForTask(row, taskId) ? row.task.pinned : undefined;
-}
-
 function requestOpenTaskContext(
   client: Requester,
   scope: Scope,
@@ -254,7 +256,7 @@ function requestOpenTaskContext(
     client,
     taskId,
     context,
-    committedPin: committedPinForRefresh(context, taskId),
+    committedPin: committedPinForRefresh(context.queryKey),
     resolve,
     reject,
   };
@@ -356,7 +358,9 @@ async function dispatch(scope: Scope, reads: readonly Read[]): Promise<void> {
         );
       }
     }
-    for (const read of reads) read.reject(error);
+    const failure =
+      error instanceof HostRpcError ? new TaskContextBatchError(error) : error;
+    for (const read of reads) read.reject(failure);
   } finally {
     for (const read of reads)
       read.context.signal.removeEventListener("abort", abortIfUnused);

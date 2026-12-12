@@ -11,6 +11,7 @@ import {
 import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
 import {
   useOpenTaskContextReads,
+  TaskContextBatchError,
   type OpenTaskReadResult,
 } from "./use-open-task-context-reads";
 
@@ -138,7 +139,7 @@ export function useHostTaskListRead(
     function retryDue() {
       const now = Date.now();
       const start = cursor;
-      while (cursor < due.length && due[cursor].time <= now) cursor++;
+      while (cursor < due.length && due[cursor].time <= now) cursor += 1;
       scheduleNext();
       // Resolve the due entries through the client's own hash, then
       // perform a single filtered refetch across the cache.
@@ -195,7 +196,10 @@ function combineTaskListReads(reads: ReadonlyArray<OpenTaskReadResult>) {
     )
       failures.push({
         index,
-        at: read.errorUpdatedAt,
+        at:
+          read.error instanceof TaskContextBatchError
+            ? read.error.failedAtMs
+            : read.errorUpdatedAt,
         fetching: read.isFetching,
       });
   });

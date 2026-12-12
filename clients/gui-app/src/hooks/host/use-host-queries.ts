@@ -389,7 +389,9 @@ export function hostQueryOptions<
         );
       }
       const mapped = mapResponse({ response, queryClient, queryKey });
-      return loss === null ? mapped : markTaskContextAnswer(loss, mapped);
+      return loss === null
+        ? mapped
+        : markTaskContextAnswer(loss, mapped, queryKey);
     });
   const tablePollingOptions = conditionPollCoordinator.pollOptionsFor(
     request.method,

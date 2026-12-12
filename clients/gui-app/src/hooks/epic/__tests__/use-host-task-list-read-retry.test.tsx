@@ -583,6 +583,66 @@ describe("useHostTaskListRead retries only what failed", () => {
     ).toHaveLength(1);
   });
 
+  it("retries a failed 50-task batch at its first deadline despite staggered error publications", async () => {
+    notifyManager.setScheduler(defaultScheduler);
+    const failing = new Set(failedBatch);
+    serveExceptFailing(failing);
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const taskIdByKey = new Map<string, string>();
+    for (const taskId of failedBatch) {
+      taskIdByKey.set(
+        JSON.stringify(openTaskContextReadKey(HOST_ID, USER_ID, taskId)),
+        taskId,
+      );
+    }
+    const errorTimes = new Map<string, number>();
+    const { promise: allErrorsPublished, resolve: resolveAllErrors } =
+      Promise.withResolvers<void>();
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.action.type !== "error") return;
+      const taskId = taskIdByKey.get(JSON.stringify(event.query.queryKey));
+      if (taskId === undefined || errorTimes.has(taskId)) return;
+      errorTimes.set(taskId, event.query.state.errorUpdatedAt);
+      if (errorTimes.size === 1) {
+        vi.setSystemTime(event.query.state.errorUpdatedAt + 5);
+      }
+      if (errorTimes.size === failedBatch.length) resolveAllErrors();
+    });
+
+    const { result } = renderReadUsing(failedBatch, queryClient);
+    await elapse(0);
+    expect(askedIds()).toEqual([failedBatch]);
+    await allErrorsPublished;
+    await elapse(0);
+
+    expect([...errorTimes.keys()].sort()).toEqual(failedBatch);
+    const publishedAt = [...errorTimes.values()];
+    const earliestErrorAt = Math.min(...publishedAt);
+    const latestErrorAt = Math.max(...publishedAt);
+    expect(latestErrorAt - earliestErrorAt).toBe(5);
+    unsubscribe();
+
+    failing.clear();
+    const firstBatchRetryDeadline = earliestErrorAt + 5 * SECOND;
+    const untilDeadline = firstBatchRetryDeadline - Date.now();
+    expect(untilDeadline).toBeGreaterThan(0);
+    await elapse(untilDeadline - 1);
+    expect(askedIds()).toEqual([failedBatch]);
+    await elapse(1);
+    expect(askedIds()).toEqual([failedBatch, failedBatch]);
+
+    await elapse(5 * SECOND);
+    expect(askedIds()).toEqual([failedBatch, failedBatch]);
+    expect(Object.keys(result.current?.tasks ?? {}).sort()).toEqual(
+      failedBatch,
+    );
+    await elapse(10 * 60 * SECOND);
+    expect(askedIds()).toEqual([failedBatch, failedBatch]);
+  });
+
   it("asks again for each failed task on its own deadline, not all at the earliest", async () => {
     const failing = new Set(["task-1", "task-2", "task-3"]);
     serveExceptFailing(failing);

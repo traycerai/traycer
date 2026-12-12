@@ -78,16 +78,17 @@ export function copyAnsweredLoss(from: unknown, to: unknown): void {
 // Only the replacement read for a cancelled refresh on a different
 // computer is reconciling fields around a committed pin. Capture that
 // intent during dispatch. An ordinary later read can change the bit again.
-const resuming = new WeakSet<readonly unknown[]>();
+const resuming = new WeakMap<readonly unknown[], boolean>();
 
 export function resumeInterruptedTaskReads(
   client: QueryClient,
   queries: ReadonlySet<Query>,
-  committedHost: string | null,
+  committed: { readonly hostId: string; readonly pinned: boolean } | null,
 ): void {
   for (const query of queries) {
-    if (committedHost !== null && committedHost !== query.queryKey[1]) {
-      resuming.add(query.queryKey);
+    if (committed !== null && committed.hostId !== query.queryKey[1]) {
+      // A transient unknown on this computer may have no prior bit to patch.
+      resuming.set(query.queryKey, committed.pinned);
     }
   }
   try {
@@ -100,6 +101,8 @@ export function resumeInterruptedTaskReads(
   }
 }
 
-export function isResumingPinRead(key: readonly unknown[]): boolean {
-  return resuming.has(key);
+export function committedPinForRefresh(
+  key: readonly unknown[],
+): boolean | undefined {
+  return resuming.get(key);
 }

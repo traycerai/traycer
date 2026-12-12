@@ -60,6 +60,7 @@ import {
   hostQueryKeys,
   openTaskContextReadKey,
 } from "@/lib/query-keys/host-query-keys";
+import { recordPublications } from "@/lib/test-support/held-query-reads";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   recordTaskLoss,
@@ -151,7 +152,11 @@ async function requestTaskContext({
   const loss = singleTaskReadLoss(queryKey);
   organizationState.taskContextRequestSignal = signal;
   organizationState.onTaskContextRequest?.();
-  return markTaskContextAnswer(loss, await organizationState.loadTaskContext());
+  return markTaskContextAnswer(
+    loss,
+    await organizationState.loadTaskContext(),
+    queryKey,
+  );
 }
 
 function useTaskContextsQuery(
@@ -170,6 +175,8 @@ function useTaskContextsQuery(
       queryFn: requestTaskContext,
       enabled: options.enabled && userId !== null,
       retry: false,
+      // Preserve the dispatch proof attached to an admitted answer.
+      structuralSharing: false,
     }),
   );
   const tasksById = new Map<string, HistoryListedTask>();
@@ -1121,6 +1128,97 @@ describe("tab appearance and grouping controls", () => {
         expect(organizationState.taskContextRequestSignal?.aborted).toBe(false);
       },
     );
+
+    it("does not accept B's found row or A's home marker for A, then accepts A's own retry", async () => {
+      const scope = { hostId: "host-1", userId: "user-1" } as const;
+      const ownKey = hostQueryKeys.epicTaskContexts(
+        scope.hostId,
+        scope.userId,
+        ["epic-a"],
+      );
+      const recorder = recordPublications(queryClient);
+      const firstStarted = Promise.withResolvers<void>();
+      const mismatchedStarted = Promise.withResolvers<void>();
+      const retryStarted = Promise.withResolvers<void>();
+      const started = [firstStarted, mismatchedStarted, retryStarted];
+      let requestIndex = 0;
+      organizationState.onTaskContextRequest = () => {
+        const signal = started.at(requestIndex);
+        requestIndex += 1;
+        if (signal === undefined)
+          throw new Error("Unexpected extra task-context lookup.");
+        signal.resolve();
+      };
+      const mismatchedAnswer: GetTaskContextsResponse = {
+        ...taskContextsResponse(personalTaskContextScenarios(["epic-b"])),
+        localHomedTaskIds: ["epic-a"],
+      };
+      const ownAnswer = localHomeFoundResponse();
+      organizationState.loadTaskContext
+        .mockResolvedValueOnce(ownAnswer)
+        .mockResolvedValueOnce(mismatchedAnswer)
+        .mockResolvedValueOnce(ownAnswer);
+      organizationState.organization = organizationFixture(accountView([]));
+
+      try {
+        vi.useFakeTimers();
+        const firstPublication = recorder.published(ownKey, 1);
+        renderMenu(false);
+        await firstStarted.promise;
+        await firstPublication;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(labelsCanEdit()).toBe(true);
+        expect(
+          findCachedTaskContext(queryClient, scope, "epic-a")?.task.epic
+            ?.permission?.role,
+        ).toBe("owner");
+
+        act(() => recordTaskLoss(scope, ["epic-a"], "denied"));
+        expect(labelsCanEdit()).toBe(false);
+
+        const mismatchedPublication = recorder.published(ownKey, 2);
+        await act(async () => {
+          await queryClient.invalidateQueries({ queryKey: ownKey });
+        });
+        await mismatchedStarted.promise;
+        await mismatchedPublication;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(
+          queryClient.getQueryData<GetTaskContextsResponse>(ownKey),
+        ).toEqual(mismatchedAnswer);
+        expect(
+          queryClient.getQueryData<GetTaskContextsResponse>(ownKey)
+            ?.localHomedTaskIds,
+        ).toEqual(["epic-a"]);
+        expect(singleTaskReadLoss(ownKey)?.loss).toBe("denied");
+        expect(findCachedTaskContext(queryClient, scope, "epic-a")).toBeNull();
+        expect(labelsCanEdit()).toBe(false);
+        expect(organizationState.taskContextRequestSignal?.aborted).toBe(false);
+
+        const retryPublication = recorder.published(ownKey, 3);
+        await act(async () => {
+          await queryClient.invalidateQueries({ queryKey: ownKey });
+        });
+        await retryStarted.promise;
+        await retryPublication;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(
+          findCachedTaskContext(queryClient, scope, "epic-a")?.task.epic
+            ?.permission?.role,
+        ).toBe("owner");
+        expect(labelsCanEdit()).toBe(true);
+        expect(organizationState.taskContextRequestSignal?.aborted).toBe(false);
+      } finally {
+        recorder.unsubscribe();
+        vi.useRealTimers();
+      }
+    });
 
     function usePoolOrganizationWithComputerTaskContext(): void {
       activeHostId.mockReturnValue("host-1");

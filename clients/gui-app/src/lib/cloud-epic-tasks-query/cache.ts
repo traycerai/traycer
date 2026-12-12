@@ -241,11 +241,16 @@ export function singleTaskReadLoss(
 export function markTaskContextAnswer<T>(
   loss: TaskLossEntry | null,
   value: T,
+  queryKey: readonly unknown[],
 ): T {
   if (loss === null || loss.loss === "gone" || !isTaskContextsResponse(value))
     return value;
-  const ids = Object.keys(value.tasks);
-  if (ids.length !== 1 || !foundForTask(value.tasks[ids[0]], ids[0]))
+  const requestedId = singleTaskContextId(queryKey);
+  if (
+    requestedId === null ||
+    Object.keys(value.tasks).length !== 1 ||
+    !foundForTask(value.tasks[requestedId], requestedId)
+  )
     return value;
   const answer = { ...value };
   noteAnsweredLoss(answer, loss);
