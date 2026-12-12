@@ -94,12 +94,45 @@ describe("mentionNamesInText: punctuation after a token", () => {
 });
 
 describe("mentionNamesInText: outside", () => {
-  it("rewrites the text around a name and never the name or an unread word", () => {
+  const stripMarks = (part: string): string => part.replace(/[*_`~]/g, "");
+
+  it("rewrites the text around a name and an unread word, never the name", () => {
     expect(
-      mentionNamesInText("**ask** @chat:e1/c3 about @my_file", LOOKUP, (part) =>
-        part.replace(/[*_`~]/g, ""),
+      mentionNamesInText(
+        "**ask** @chat:e1/c3 about @my_file",
+        LOOKUP,
+        stripMarks,
       ),
-    ).toBe("ask @release_helper about @my_file");
+    ).toBe("ask @release_helper about @myfile");
+  });
+
+  it("rewrites an unread word's marks, and with no rewrite leaves it as written", () => {
+    expect(mentionNamesInText("**ping @alice**", LOOKUP, stripMarks)).toBe(
+      "ping @alice",
+    );
+    expect(mentionNamesInText("**ping @alice**", LOOKUP, null)).toBe(
+      "**ping @alice**",
+    );
+  });
+
+  it("takes a git token's closing marks as text", () => {
+    expect(
+      mentionNamesInText("**bold** @git:branch:feat/x**", LOOKUP, stripMarks),
+    ).toBe("bold @feat/x");
+  });
+});
+
+describe("mentionNamesInText: a possessive after a token", () => {
+  it.each([
+    ["a straight apostrophe", "@chat:e1/c1's plan", "@Release helper's plan"],
+    [
+      "a curly apostrophe",
+      "@chat:e1/c1\u2019s plan",
+      "@Release helper\u2019s plan",
+    ],
+    ["an unknown chat", "@chat:e2/c9's plan", "@agent's plan"],
+  ])("writes %s back after the name", (_what, text, read) => {
+    expect(mentionNamesInText(text, LOOKUP, null)).toBe(read);
   });
 });
 
