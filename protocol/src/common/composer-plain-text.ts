@@ -8,7 +8,12 @@ import {
  * The plain-text projection of composer content - what a document READS as once
  * its atoms are spelled out: `@mentions` as their resolved paths, `/commands`
  * as their canonical names, quotes prefixed the way markdown quotes them, and
- * attachments as nothing at all.
+ * image or file attachments as nothing at all. An unavailable external file
+ * is the filename the chip shows. A space separates projected attachment
+ * names when an unavailable file is on either side of that boundary, including
+ * when a held file between two missing files contributes nothing itself.
+ * Ordinary attachments, with no unavailable file beside them, still contribute
+ * nothing and gain no separator.
  *
  * This is the projection behind a sent message's `contentText`, a draft tab's
  * label, and the chat minimap's preview - so it is also the projection the
@@ -63,6 +68,9 @@ function plainTextFromNode(node: JsonContent): string {
   if (node.type === "slashCommand") {
     return slashCommandPlainTextFromAttrs(node.attrs);
   }
+  if (node.type === "externalUnavailableAttachment") {
+    return unavailableAttachmentFileName(node);
+  }
   if (node.type === "imageAttachment") return "";
   if (node.type === "attachmentGroup") return "";
   // A sourced quote projects to text exactly like a blockquote - the source it
@@ -70,7 +78,70 @@ function plainTextFromNode(node: JsonContent): string {
   if (node.type === "blockquote" || node.type === "sourcedQuote") {
     return blockquotePlainText(node);
   }
-  return (node.content ?? []).map((child) => plainTextFromNode(child)).join("");
+  return joinComposerPlainText(node.content ?? []);
+}
+
+/** The name an unavailable external file contributes. A blank name is "File", matching the chip. */
+function unavailableAttachmentFileName(node: JsonContent): string {
+  const name = (stringValue(node.attrs?.fileName) ?? "").trim();
+  return name.length > 0 ? name : "File";
+}
+
+/**
+ * Inline children. A held file emits nothing, but it is still an attachment
+ * boundary: `report.pdf`, a held `kept.pdf`, and `notes.txt` read as
+ * `report.pdf notes.txt`, not `report.pdfnotes.txt`.
+ */
+function joinComposerPlainText(nodes: ReadonlyArray<JsonContent>): string {
+  let text = "";
+  let previous: JsonContent | null = null;
+  for (const node of nodes) {
+    const part = plainTextFromNode(node);
+    if (part.length > 0) {
+      text += composerPlainTextSeparator(previous, node, text);
+      text += part;
+    }
+    previous = node;
+  }
+  return text;
+}
+
+function composerPlainTextSeparator(
+  previous: JsonContent | null,
+  node: JsonContent,
+  textSoFar: string,
+): string {
+  if (textSoFar.length === 0) return "";
+  return unavailableAttachmentBoundarySeparator(previous, node);
+}
+
+function isProjectedAttachment(node: JsonContent): boolean {
+  return (
+    node.type === "externalUnavailableAttachment" ||
+    node.type === "fileAttachment" ||
+    node.type === "imageAttachment"
+  );
+}
+
+/**
+ * A space at an attachment boundary when either side is an unavailable file.
+ * Two ordinary attachments do not get one: they still project to nothing.
+ */
+function unavailableAttachmentBoundarySeparator(
+  previous: JsonContent | null,
+  node: JsonContent,
+): string {
+  if (previous === null) return "";
+  if (!isProjectedAttachment(previous) || !isProjectedAttachment(node)) {
+    return "";
+  }
+  if (
+    previous.type !== "externalUnavailableAttachment" &&
+    node.type !== "externalUnavailableAttachment"
+  ) {
+    return "";
+  }
+  return " ";
 }
 
 function blockquotePlainText(node: JsonContent): string {
