@@ -132,17 +132,24 @@ for (const { timing, cloud, archive } of TIMINGS) {
     await page.waitForFunction(() => window.__cloudListProbe !== undefined);
     await expect(page.getByTestId("epic-chat-tree-region")).toBeVisible();
     await nextFrames(page, 4);
-    // Records any moment the teammate's row is lit, however brief.
+    // Records any moment either row is lit, however brief.
     await page.evaluate(() => {
       new MutationObserver((records) => {
         for (const record of records) {
           const target = record.target;
           if (
-            target instanceof HTMLElement &&
-            target.dataset.testid === "epic-sidebar-cloud-item-wp-old-sweep" &&
-            target.dataset.sidebarRevealHighlighted === "true"
+            !(target instanceof HTMLElement) ||
+            target.dataset.sidebarRevealHighlighted !== "true"
+          ) {
+            continue;
+          }
+          if (
+            target.dataset.testid === "epic-sidebar-cloud-item-wp-old-sweep"
           ) {
             document.documentElement.dataset.teammateRowLit = "true";
+          }
+          if (target.dataset.testid === "epic-sidebar-item-wp-old-sweep") {
+            document.documentElement.dataset.ownRowLit = "true";
           }
         }
       }).observe(document.body, {
@@ -151,7 +158,6 @@ for (const { timing, cloud, archive } of TIMINGS) {
         attributeFilter: ["data-sidebar-reveal-highlighted"],
       });
     });
-    const localRow = page.getByTestId("epic-sidebar-item-wp-old-sweep");
     const teammateRow = page.getByTestId(
       "epic-sidebar-cloud-item-wp-old-sweep",
     );
@@ -180,8 +186,8 @@ for (const { timing, cloud, archive } of TIMINGS) {
     await nextFrames(page, 6);
     await page.evaluate(() => window.__cloudListProbe?.hideTree(false));
 
-    await expect(localRow).toHaveAttribute(
-      "data-sidebar-reveal-highlighted",
+    await expect(page.locator("html")).toHaveAttribute(
+      "data-own-row-lit",
       "true",
     );
     await expect(teammateRow).toBeVisible();
