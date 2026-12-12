@@ -989,9 +989,14 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
 });
 
 describe("TaskPanelBotsTab a working bot's state line", () => {
-  function WorkingPanel(props: { readonly agents: number }): ReactNode {
+  function WorkingPanel(props: { readonly activeWorkers: number }): ReactNode {
     const bots = useOpenTaskBots(EPIC_ID);
-    const working: TaskBotState = { kind: "working", agents: props.agents };
+    const working: TaskBotState = {
+      activity: "working",
+      needsYou: null,
+      failed: false,
+      activeWorkers: props.activeWorkers,
+    };
     return (
       <TaskPanelBotsTab
         epicId={EPIC_ID}
@@ -1003,11 +1008,20 @@ describe("TaskPanelBotsTab a working bot's state line", () => {
     );
   }
 
-  it.each([
-    [0, /: open bot$/],
-    [2, /: show these workers$/],
-  ] as const)("with %s workers, names the state link %s", (agents, name) => {
-    render(<WorkingPanel agents={agents} />, { wrapper: Providers });
-    expect(screen.getByRole("button", { name })).toBeTruthy();
-  });
+  it.each([0, 2])(
+    "with %s workers, says Working with no count and no button of its own",
+    (activeWorkers) => {
+      render(<WorkingPanel activeWorkers={activeWorkers} />, {
+        wrapper: Providers,
+      });
+      const row = screen.getAllByTestId("task-panel-bot-row")[0];
+      expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
+        "Working",
+      );
+      expect(row.textContent).not.toMatch(/worker/i);
+      expect(
+        within(row).queryByRole("button", { name: /workers|open bot/i }),
+      ).toBeNull();
+    },
+  );
 });
