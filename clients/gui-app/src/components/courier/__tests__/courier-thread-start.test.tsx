@@ -145,6 +145,7 @@ function openBotChatSession(input: {
       managedCommands: [],
       heldUpdates: [],
       portForwards: [],
+      pendingRequests: [],
       transcriptEpoch: 0,
       rowCount: input.rowCount,
       indexRevision: null,
