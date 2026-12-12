@@ -12,7 +12,12 @@ import type {
   NotificationForegroundDisplay,
   NotificationShowOutcome,
 } from "@traycer-clients/shared/platform/runner-host";
-import { createElement } from "react";
+import { createElement, type ReactNode } from "react";
+import {
+  NotificationChatMark,
+  notificationChatHasMark,
+  notificationChatOf,
+} from "@/components/notifications/notification-chat-mark";
 import { toast } from "sonner";
 import {
   APP_LOCAL_NOTIFICATION_SEVERITY,
@@ -158,9 +163,13 @@ export function displayForwardedForegroundNotification(
         ),
       )
     : eligible.title;
+  const single =
+    eligible.feedOccurrences === undefined ||
+    eligible.feedOccurrences.length === 1;
   toast(title, {
     description: actionable ? undefined : eligible.body,
     id: eligible.replaceKey ?? undefined,
+    icon: single ? chatToastIcon(activationRoute(parsed)) : undefined,
   });
   target.playChime(chimeEventType);
 }
@@ -391,6 +400,23 @@ async function displayNotificationRowsAwaitNative(
   }
 }
 
+/**
+ * A toast's icon for a notification about one chat whose mark is known: the
+ * bot's mascot, the thread mark or the worker mark. `undefined` keeps the
+ * toast as it was, with no icon: a chat whose task is not open in this
+ * window, and a notification about anything else.
+ */
+function chatToastIcon(payload: NotificationPayload | null): ReactNode {
+  const chat = notificationChatOf(payload);
+  if (chat === null || !notificationChatHasMark(chat)) return undefined;
+  return createElement(NotificationChatMark, {
+    chat,
+    className: "size-4",
+    badge: null,
+    fallback: null,
+  });
+}
+
 /** Renders the in-app toast and returns whether the focus-gated chime ran. */
 function renderNotificationToast(
   content: NotificationToastContent,
@@ -426,6 +452,7 @@ function renderNotificationToast(
   toast(toastTitle, {
     description: isActionable ? undefined : content.body,
     id: content.replaceKey,
+    icon: content.single ? chatToastIcon(content.payload) : undefined,
   });
   // Only the CHIME is focus-gated, never the toast. The main process treats a
   // focused sender as already-delivered and relays nothing back to it, so a
@@ -816,6 +843,8 @@ interface NotificationToastContent {
   readonly body: string;
   readonly row: MergedNotificationRow;
   readonly payload: NotificationPayload | null;
+  /** One notification, not a batch that names several. */
+  readonly single: boolean;
   readonly replaceKey: string;
   readonly chimeEventType: NotificationChimeEventType;
 }
@@ -840,6 +869,7 @@ function buildNotificationToastContent(
       body: first.body,
       row: first,
       payload: first.payload,
+      single: true,
       replaceKey: notificationReplaceKey(first),
       chimeEventType,
     };
@@ -849,6 +879,7 @@ function buildNotificationToastContent(
     body: `${rows.length} new notifications`,
     row: first,
     payload: first.payload,
+    single: false,
     replaceKey: "notification-batch",
     chimeEventType,
   };
