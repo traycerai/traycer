@@ -22,7 +22,8 @@ export const BOT_CHANNELS_COPY = {
   audience: BOT_CONNECTION_COPY.audience,
   loadFailed: "Couldn't load Channels.",
   retry: "Retry",
-  connectFailed: "Couldn't reach Slack. Try again.",
+  connectFailed: "Couldn't connect. Try again.",
+  disconnectFailed: "Couldn't disconnect. Try again.",
 } as const;
 
 export const AUDIENCE_LABELS: Readonly<Record<ConnectorBotAudience, string>> = {

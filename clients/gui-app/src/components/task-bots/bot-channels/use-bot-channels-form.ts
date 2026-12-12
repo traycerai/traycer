@@ -54,10 +54,10 @@ export interface SlackChannelRow {
 }
 
 /**
- * The bound-channel list's read: drawn only once it has answered; an outage
+ * A read the section draws from: drawn only once it has answered; an outage
  * offers a retry, and a refusal draws nothing.
  */
-export type ChannelListStatus = "pending" | "ready" | "outage" | "refused";
+export type ReadStatus = "pending" | "ready" | "outage" | "refused";
 
 interface AddedChannel {
   /** Minted once, so a Save that is retried returns the row it stored. */
@@ -65,7 +65,12 @@ interface AddedChannel {
   readonly scopeKey: string;
 }
 
-type ChannelEdit = SlackChannelSelection | "removed";
+/**
+ * Only the picks the person touched: every other pick follows the stored
+ * row, so a newer row read after a conflict keeps another writer's changes.
+ */
+type TouchedSelection = Partial<SlackChannelSelection>;
+type ChannelEdit = TouchedSelection | "removed";
 type ChannelEdits = Readonly<Record<string, ChannelEdit>>;
 
 /** What the person changed, for one bot under one viewer. */
@@ -91,10 +96,13 @@ export interface BotChannelsForm {
   readonly setHandleText: (text: string) => void;
   /** Whether Slack refused the handle the field shows as taken. */
   readonly handleTaken: boolean;
-  readonly channelList: ChannelListStatus;
+  readonly channelList: ReadStatus;
   /** A read of the bound channels is in flight, a retry's included. */
   readonly channelListFetching: boolean;
   readonly retryChannelList: () => void;
+  readonly audienceRead: ReadStatus;
+  readonly audienceFetching: boolean;
+  readonly retryAudience: () => void;
   readonly rows: ReadonlyArray<SlackChannelRow>;
   readonly addChannel: (scopeKey: string) => void;
   readonly removeChannel: (id: string) => void;
@@ -103,7 +111,10 @@ export interface BotChannelsForm {
   readonly setAudience: (audience: ConnectorBotAudience) => void;
   /** What Save writes for this section, in the order they are listed. */
   readonly writes: ReadonlyArray<BotSettingsFieldWrite>;
-  /** A pick Save cannot send; Save stays off until it is fixed. */
+  /**
+   * A pick Save cannot send, or an edit whose read has not answered (Save
+   * would drop it); Save stays off until it is fixed or the read recovers.
+   */
   readonly saveBlocked: boolean;
 }
 
@@ -165,16 +176,23 @@ export function useBotChannelsForm(args: {
   const updateLater = (change: (current: Draft) => Draft): void =>
     setHeld((current) => (current.stamp === stamp ? change(current) : current));
 
-  const channelList = channelListStatus(bindings);
+  const channelList = readStatusOf(bindings);
+  const audienceRead = readStatusOf(audience);
   const rows =
     channelList === "ready"
       ? channelRows(bindings.data ?? [], draft.edits, draft.added)
       : [];
   const handle = handleDraft(slack, draft.handleEdit, args.botName);
+  const context: WriteContext = {
+    viewer,
+    queryClient,
+    bot,
+    update: updateLater,
+  };
   const writes =
     args.canEdit && !channels.isError
       ? sectionWrites({
-          context: { viewer, queryClient, bot, update: updateLater },
+          context,
           slack,
           rename: handle.rename,
           stored: channelList === "ready" ? (bindings.data ?? []) : null,
@@ -182,6 +200,16 @@ export function useBotChannelsForm(args: {
           audience: audience.data,
         })
       : [];
+  const unread = editsAwaitingReads({
+    context,
+    slack,
+    rename: handle.rename,
+    channels: readStatusOf(channels),
+    channelList,
+    stored: bindings.data ?? null,
+    audience: { status: audienceRead, read: audience.data },
+    draft,
+  });
 
   return {
     bot,
@@ -196,6 +224,9 @@ export function useBotChannelsForm(args: {
     channelList,
     channelListFetching: bindings.isFetching,
     retryChannelList: () => void bindings.refetch(),
+    audienceRead,
+    audienceFetching: audience.isFetching,
+    retryAudience: () => void audience.refetch(),
     rows,
     addChannel: (scopeKey) => {
       if (channelList !== "ready") return;
@@ -211,19 +242,108 @@ export function useBotChannelsForm(args: {
         ...current,
         edits: { ...current.edits, [id]: "removed" },
       })),
-    setSelection: (id, selection) =>
-      update((current) => ({
-        ...current,
-        edits: { ...current.edits, [id]: selection },
-      })),
+    setSelection: (id, selection) => {
+      const shown = rows.find((row) => row.id === id);
+      if (shown === undefined) return;
+      const touched = touchedPicks(shown.selection, selection);
+      update((current) => {
+        const held = editOf(current.edits, id);
+        if (held === "removed") return current;
+        return {
+          ...current,
+          edits: { ...current.edits, [id]: { ...held, ...touched } },
+        };
+      });
+    },
     audienceValue: draft.audienceEdit ?? audience.data?.audience ?? null,
     setAudience: (audienceEdit) =>
       update((current) => ({ ...current, audienceEdit })),
     writes,
-    saveBlocked:
-      (handle.rename !== null && !isValidHandle(handle.rename)) ||
-      rows.some((row) => !isValidSelection(row.selection)),
+    saveBlocked: unread || hasInvalidPick(handle.rename, rows),
   };
+}
+
+function hasInvalidPick(
+  rename: string | null,
+  rows: ReadonlyArray<SlackChannelRow>,
+): boolean {
+  return (
+    (rename !== null && !isValidHandle(rename)) ||
+    rows.some((row) => !isValidSelection(row.selection))
+  );
+}
+
+const SELECTION_PICKS = [
+  "mention",
+  "everyMessage",
+  "emoji",
+  "emojiName",
+] as const satisfies ReadonlyArray<keyof SlackChannelSelection>;
+
+/** The picks `next` changes from what the row showed. */
+function touchedPicks(
+  shown: SlackChannelSelection,
+  next: SlackChannelSelection,
+): TouchedSelection {
+  const touched: Record<string, boolean | string> = {};
+  for (const pick of SELECTION_PICKS) {
+    if (next[pick] !== shown[pick]) touched[pick] = next[pick];
+  }
+  return touched;
+}
+
+/** A row's picks: the stored (or default) ones under the ones touched. */
+function selectionOf(
+  base: SlackChannelSelection,
+  edit: TouchedSelection | null,
+): SlackChannelSelection {
+  return edit === null ? base : { ...base, ...edit };
+}
+
+function isAwaited(status: ReadStatus): boolean {
+  return status !== "ready";
+}
+
+/**
+ * Whether an edit Save would send rests on a read that has not answered (or
+ * failed), so Save would drop it. Save waits for the read instead; the held
+ * edit is never discarded for it.
+ */
+function editsAwaitingReads(args: {
+  readonly context: WriteContext;
+  readonly slack: SlackConnectedChannel | null;
+  /** The rename Save would send, as far as the last channels read tells. */
+  readonly rename: string | null;
+  readonly channels: ReadStatus;
+  readonly channelList: ReadStatus;
+  readonly stored: ReadonlyArray<ConnectorBindingRead> | null;
+  readonly audience: {
+    readonly status: ReadStatus;
+    readonly read: ConnectorBotAudienceResponse | undefined;
+  };
+  readonly draft: Draft;
+}): boolean {
+  const { draft, slack, stored } = args;
+  const channelsAwaited = isAwaited(args.channels);
+  const renameHeld =
+    args.rename !== null || (slack === null && draft.handleEdit !== null);
+  const channelEditsHeld =
+    slack === null || stored === null
+      ? Object.keys(draft.edits).length > 0 || draft.added.length > 0
+      : channelWrites(args.context, {
+          installKey: slack.installKey,
+          stored,
+          edits: draft.edits,
+          added: draft.added,
+        }).length > 0;
+  const audienceEditHeld =
+    draft.audienceEdit !== null &&
+    draft.audienceEdit !== args.audience.read?.audience;
+  return (
+    (renameHeld && channelsAwaited) ||
+    (channelEditsHeld && (channelsAwaited || isAwaited(args.channelList))) ||
+    (audienceEditHeld && (channelsAwaited || isAwaited(args.audience.status)))
+  );
 }
 
 /** The one connected Slack install the list names; null for any other answer. */
@@ -234,16 +354,14 @@ function connectedSlack(
   return entry !== undefined && entry.state === "connected" ? entry : null;
 }
 
-function channelListStatus(
-  bindings: UseQueryResult<ReadonlyArray<ConnectorBindingRead>>,
-): ChannelListStatus {
-  if (bindings.isError) {
-    return bindings.error instanceof BotConnectorSettingsError &&
-      bindings.error.failure.kind !== "unavailable"
+function readStatusOf(read: UseQueryResult): ReadStatus {
+  if (read.isError) {
+    return read.error instanceof BotConnectorSettingsError &&
+      read.error.failure.kind !== "unavailable"
       ? "refused"
       : "outage";
   }
-  return bindings.isSuccess ? "ready" : "pending";
+  return read.isSuccess ? "ready" : "pending";
 }
 
 /**
@@ -297,7 +415,7 @@ function channelRows(
     rows.push({
       id: binding.id,
       scopeKey: binding.scopeKey,
-      selection: edit ?? selectionOfTriggers(binding.triggers),
+      selection: selectionOf(selectionOfTriggers(binding.triggers), edit),
     });
   }
   for (const channel of added) {
@@ -306,7 +424,7 @@ function channelRows(
     rows.push({
       id: channel.id,
       scopeKey: channel.scopeKey,
-      selection: edit ?? DEFAULT_SLACK_CHANNEL_SELECTION,
+      selection: selectionOf(DEFAULT_SLACK_CHANNEL_SELECTION, edit),
     });
   }
   return rows;
@@ -346,12 +464,6 @@ function channelsKey(context: WriteContext): readonly unknown[] {
     context.viewer.client,
     context.viewer.userId,
     context.bot,
-  );
-}
-
-function isStale(error: unknown): boolean {
-  return (
-    error instanceof BotConnectorSettingsError && error.failure.kind === "stale"
   );
 }
 
@@ -443,27 +555,26 @@ async function writeAudience(
     });
     queryClient.setQueryData(key, answer.audience);
     return true;
-  } catch (error: unknown) {
-    // Someone else changed it since it was read: show theirs rather than
-    // write over it on the next Save.
-    if (isStale(error)) {
-      context.update((current) => ({ ...current, audienceEdit: null }));
-    }
+  } catch {
+    // A stale answer keeps the person's pick; the read brings the current
+    // version, which the next Save sends.
     await queryClient.invalidateQueries({ queryKey: key });
     return false;
   }
 }
 
-/** One binding call, and what a stale answer to it undoes in the draft. */
+/** One binding call. */
 interface ChannelCall {
   readonly send: () => Promise<unknown>;
-  readonly onStale: ((current: Draft) => Draft) | null;
 }
 
 /**
  * Every binding write as one Save field: they land or fail as "Channels".
  * Removals go first, so a channel removed and added again in one Save is
- * free before it is bound again.
+ * free before it is bound again. A write that lost to a newer row keeps the
+ * person's touched picks: the rows read again carry the other writer's
+ * changes and the current version, and an edit of a row since removed
+ * names nothing, so the next Save sends neither.
  */
 function channelWrites(
   context: WriteContext,
@@ -489,12 +600,8 @@ function channelWrites(
     {
       field: CHANNELS_FIELD,
       write: async () => {
-        const removed = await Promise.all(
-          stored.removals.map((call) => landed(context, call)),
-        );
-        const rest = await Promise.all(
-          later.map((call) => landed(context, call)),
-        );
+        const removed = await Promise.all(stored.removals.map(landed));
+        const rest = await Promise.all(later.map(landed));
         await queryClient.invalidateQueries({
           queryKey: botConnectorQueryKeys.bindings(
             viewer.client,
@@ -508,27 +615,13 @@ function channelWrites(
   ];
 }
 
-async function landed(
-  context: WriteContext,
-  call: ChannelCall,
-): Promise<boolean> {
+async function landed(call: ChannelCall): Promise<boolean> {
   try {
     await call.send();
     return true;
-  } catch (error: unknown) {
-    const onStale = call.onStale;
-    if (onStale !== null && isStale(error)) context.update(onStale);
+  } catch {
     return false;
   }
-}
-
-function withoutEdit(id: string): (current: Draft) => Draft {
-  return (current) => ({
-    ...current,
-    edits: Object.fromEntries(
-      Object.entries(current.edits).filter(([key]) => key !== id),
-    ),
-  });
 }
 
 /** Updates and removals of rows the server holds. */
@@ -550,21 +643,22 @@ function storedChannelCalls(
             op: "bindings.remove",
             query: { ...bot, bindingId: binding.id },
           }),
-        onStale: null,
       });
       continue;
     }
-    const triggers = triggersOfSelection(edit, binding.triggers);
+    const triggers = triggersOfSelection(
+      selectionOf(selectionOfTriggers(binding.triggers), edit),
+      binding.triggers,
+    );
     if (sameTriggers(triggers, binding.triggers)) continue;
     // `updatedAt` stays the version read: the server's compare-and-set
-    // token. A stale answer drops the edit so the fresh row shows.
+    // token.
     updates.push({
       send: () =>
         sendBotConnectorCall(viewer.client, {
           op: "bindings.update",
           binding: { ...binding, triggers },
         }),
-      onStale: withoutEdit(binding.id),
     });
   }
   return { removals, updates };
@@ -593,12 +687,11 @@ function addedChannelCalls(
           Promise.reject(
             new BotConnectorSettingsError({ kind: "unauthorized" }),
           ),
-        onStale: null,
       });
       continue;
     }
     const triggers = triggersOfSelection(
-      edit ?? DEFAULT_SLACK_CHANNEL_SELECTION,
+      selectionOf(DEFAULT_SLACK_CHANNEL_SELECTION, edit),
       [],
     );
     calls.push({
@@ -621,7 +714,6 @@ function addedChannelCalls(
           },
         });
       },
-      onStale: null,
     });
   }
   return calls;
