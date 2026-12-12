@@ -19,6 +19,7 @@ export function SkillTextDiff(props: {
   readonly headings: DiffHeadings;
   /** Names this pair of texts, so a rendered diff is reused only for the same pair. */
   readonly cacheScope: string;
+  readonly onDrawn: (() => void) | undefined;
 }): ReactNode {
   const patch = buildSnapshotUnifiedPatch({
     filePath: props.path,
@@ -53,6 +54,7 @@ export function SkillTextDiff(props: {
           indicatorStyle="bars"
           fileHeaders={false}
           isEmptyFile={false}
+          onDrawn={props.onDrawn}
         />
       </DiffContentFrame>
     </div>

@@ -155,6 +155,12 @@ const buttonVariants = cva(
         // 4.5:1 on a card in several presets, the info foreground in none.
         "info-link":
           "text-info-foreground underline-offset-4 hover:underline active:underline",
+        // `link` in the surrounding text's own colour, for a name in a line
+        // that also opens what it names (a skill in the Needs approval
+        // strip), where the primary would lift the name out of its line. The
+        // hover underline says it can be followed.
+        "plain-link":
+          "text-current underline-offset-4 hover:underline active:underline",
       },
       size: {
         default:

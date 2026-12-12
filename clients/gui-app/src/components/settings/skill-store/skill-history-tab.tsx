@@ -150,6 +150,7 @@ function EntryComparison(props: {
       headings={HISTORY_DIFF_HEADINGS}
       readFailed={READ_SKILL_FAILED}
       action={props.action}
+      onDrawn={undefined}
     />
   );
 }

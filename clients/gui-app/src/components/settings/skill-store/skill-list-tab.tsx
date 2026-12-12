@@ -318,7 +318,7 @@ function WaitingLineRow(props: {
         ) : (
           <Button
             type="button"
-            variant="link"
+            variant="plain-link"
             size="inline"
             className="max-w-full"
             onClick={props.onOpenSkill}
@@ -418,10 +418,12 @@ function SkillListEntry(props: {
           {props.heading}
         </div>
       )}
+      {/* The name's column is as wide on every row, whatever the row's chip
+          and age, so the descriptions start together down the list. */}
       <button
         type="button"
         onClick={props.onOpen}
-        className="grid w-full grid-cols-[minmax(0,1fr)_fit-content(40%)_auto] items-center gap-x-4 border-t border-border/60 px-3 py-2 text-left text-ui-sm first:border-t-0 hover:bg-foreground/5 outline-none focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset sm:h-10 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_fit-content(30%)_auto] sm:py-0"
+        className="grid h-10 w-full grid-cols-[min(12rem,35%)_minmax(0,1fr)_fit-content(30%)_auto] items-center gap-x-4 border-t border-border/60 px-3 text-left text-ui-sm first:border-t-0 hover:bg-foreground/5 outline-none focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
       >
         <span className="flex min-w-0 items-center gap-1.5 font-medium">
           {skill.waiting.length === 0 ? null : (
@@ -464,10 +466,10 @@ function SkillListEntry(props: {
             </TooltipWrapper>
           ) : null}
         </span>
-        <span className="col-start-1 row-start-2 truncate text-muted-foreground sm:col-start-2 sm:row-start-1">
+        <span className="truncate text-muted-foreground">
           {firstLine(skill.inUse.description)}
         </span>
-        <span className="row-span-2 flex min-w-0 items-center justify-end gap-2 sm:row-span-1">
+        <span className="flex min-w-0 items-center justify-end gap-2">
           {notInUse === null ? null : (
             <TooltipWrapper
               label={notInUse}
@@ -493,7 +495,7 @@ function SkillListEntry(props: {
 function SkillAge(props: { readonly changedAt: number }): ReactNode {
   const age = useCompactRelativeTime(props.changedAt);
   return (
-    <span className="row-span-2 text-right text-ui-xs text-muted-foreground tabular-nums sm:row-span-1">
+    <span className="text-right text-ui-xs text-muted-foreground tabular-nums">
       {age}
     </span>
   );

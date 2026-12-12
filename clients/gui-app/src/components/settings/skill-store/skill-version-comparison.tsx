@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { useConfigurationIsPersonal } from "@/components/settings/environment/configuration-source";
 import { TeamReadFailed } from "@/components/settings/environment/team-read-failed";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -37,6 +37,11 @@ export function SkillVersionComparison(props: {
   readonly readFailed: string;
   /** Beside the file switcher: History's "Restore this version", or null. */
   readonly action: ReactNode;
+  /**
+   * Told once the change is on screen: the shown file's diff drawn, its
+   * no-preview line, or, with no file changed, the lines that say what did.
+   */
+  readonly onDrawn: (() => void) | undefined;
 }): ReactNode {
   const { versions } = props;
   if (versions.kind === "failed")
@@ -53,8 +58,20 @@ export function SkillVersionComparison(props: {
       headings={props.headings}
       readFailed={props.readFailed}
       action={props.action}
+      onDrawn={props.onDrawn}
     />
   );
+}
+
+/** Tells `onDrawn` once `drawn` holds. */
+function useReportDrawn(
+  onDrawn: (() => void) | undefined,
+  drawn: boolean,
+): void {
+  const report = useEffectEvent(() => onDrawn?.());
+  useEffect(() => {
+    if (drawn) report();
+  }, [drawn]);
 }
 
 function ReadComparison(props: {
@@ -65,12 +82,14 @@ function ReadComparison(props: {
   readonly headings: DiffHeadings;
   readonly readFailed: string;
   readonly action: ReactNode;
+  readonly onDrawn: (() => void) | undefined;
 }): ReactNode {
   const personal = useConfigurationIsPersonal();
   const [chosenPath, setChosenPath] = useState<string | null>(null);
   const changed = changedSkillFiles(props.before, props.after);
   const chosen =
     changed.find((file) => file.path === chosenPath) ?? changed.at(0);
+  useReportDrawn(props.onDrawn, chosen === undefined);
   const shift = versionShiftLine(
     props.before,
     props.after,
@@ -107,6 +126,7 @@ function ReadComparison(props: {
             file={chosen}
             headings={props.headings}
             readFailed={props.readFailed}
+            onDrawn={props.onDrawn}
           />
         </div>
       )}
@@ -153,6 +173,7 @@ function ChangedFileDiff(props: {
   readonly file: ChangedSkillFile;
   readonly headings: DiffHeadings;
   readonly readFailed: string;
+  readonly onDrawn: (() => void) | undefined;
 }): ReactNode {
   const before = useSkillFileTextQuery(
     props.environmentId,
@@ -181,7 +202,7 @@ function ChangedFileDiff(props: {
     return <MutedAgentSpinner />;
   }
   if (beforeText === null || afterText === null) {
-    return <p className="text-muted-foreground">{NO_PREVIEW}</p>;
+    return <NoPreview onDrawn={props.onDrawn} />;
   }
   return (
     <SkillTextDiff
@@ -190,8 +211,17 @@ function ChangedFileDiff(props: {
       after={afterText}
       headings={props.headings}
       cacheScope={`skill-store:${props.file.before?.sha256 ?? "none"}:${props.file.after?.sha256 ?? "none"}`}
+      onDrawn={props.onDrawn}
     />
   );
+}
+
+/** A file that is not text: this line is all there is to draw. */
+function NoPreview(props: {
+  readonly onDrawn: (() => void) | undefined;
+}): ReactNode {
+  useReportDrawn(props.onDrawn, true);
+  return <p className="text-muted-foreground">{NO_PREVIEW}</p>;
 }
 
 /**

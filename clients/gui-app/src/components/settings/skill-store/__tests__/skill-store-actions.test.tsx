@@ -274,7 +274,7 @@ describe("removing and restoring", () => {
       expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
         "Skills1",
         "Built-in",
-        "Deleted0",
+        "Deleted",
       ]);
     });
     const dialog = await openSkill(user);
@@ -291,7 +291,7 @@ describe("removing and restoring", () => {
     expect(await screen.findByText("No skills yet.")).toBeTruthy();
     await waitFor(() => {
       expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
-        "Skills0",
+        "Skills",
         "Built-in",
         "Deleted1",
       ]);
@@ -378,7 +378,7 @@ describe("removing and restoring", () => {
       expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
         "Skills1",
         "Built-in",
-        "Deleted0",
+        "Deleted",
       ]);
     });
   });

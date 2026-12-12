@@ -66,9 +66,9 @@ export function SkillsSettingsPage(props: {
   );
 }
 
-/** A tab's number, once its read has answered. */
+/** A tab's number, once its read has answered; none at zero, as the strip and the sidebar. */
 function TabCount(props: { readonly count: number | undefined }): ReactNode {
-  if (props.count === undefined) return null;
+  if (props.count === undefined || props.count === 0) return null;
   return (
     <span className="text-ui-xs font-normal text-muted-foreground tabular-nums">
       {props.count}

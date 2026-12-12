@@ -627,10 +627,7 @@ describe("the page's tabs", () => {
     ];
     mountSkillsPage(shell, "team", "admin");
 
-    const tabs = await screen.findAllByRole("tab");
-
-    await waitFor(() => {
-      expect(tabs[0].textContent).toBe("Skills0");
-    });
+    await screen.findByRole("region", { name: "Needs approval" });
+    expect(screen.getAllByRole("tab")[0].textContent).toBe("Skills");
   });
 });

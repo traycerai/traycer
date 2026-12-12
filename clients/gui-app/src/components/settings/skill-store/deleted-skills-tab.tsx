@@ -67,11 +67,10 @@ function DeletedSkillRow(props: {
   const { skill } = props;
   const age = useCompactRelativeTime(skill.deleted.at);
   return (
-    <div className="flex min-h-10 items-center gap-4 border-t border-border/60 px-3 py-1.5 text-ui-sm first:border-t-0">
-      <span className="min-w-0 flex-1 truncate font-medium sm:flex-none sm:basis-1/3">
-        {skill.name}
-      </span>
-      <span className="min-w-0 flex-1 truncate text-muted-foreground">
+    // The Skills tab's name column, so a removed skill's name sits where it did.
+    <div className="grid min-h-10 grid-cols-[min(12rem,35%)_minmax(0,1fr)_auto] items-center gap-x-4 border-t border-border/60 px-3 py-1.5 text-ui-sm first:border-t-0">
+      <span className="min-w-0 truncate font-medium">{skill.name}</span>
+      <span className="min-w-0 truncate text-muted-foreground">
         {authorName(skill.deleted.by)} · {age}
       </span>
       {skill.restore === null ? null : (

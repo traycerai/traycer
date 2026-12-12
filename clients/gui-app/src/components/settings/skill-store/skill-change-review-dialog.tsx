@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { XIcon } from "lucide-react";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -52,6 +52,9 @@ export function SkillChangeReviewDialog(props: {
     props.skill.shared,
     props.change.version,
   );
+  const [drawn, setDrawn] = useState(false);
+  // A re-read that fails replaces the comparison drawn before it.
+  const shown = drawn && versions.kind === "read";
   return (
     <Dialog
       open
@@ -59,11 +62,13 @@ export function SkillChangeReviewDialog(props: {
         if (!open) props.onClose();
       }}
     >
+      {/* As tall as the change, up to most of the window; never so short
+          that it jumps while the change is read and drawn. */}
       <DialogContent
         layout="banded"
         showCloseButton={false}
         aria-describedby={undefined}
-        className="flex h-[min(86dvh,calc(100dvh-2rem))] w-[min(92vw,52rem)] flex-col overflow-hidden sm:max-w-[min(92vw,52rem)]"
+        className="flex max-h-[min(86dvh,calc(100dvh-2rem))] min-h-[40dvh] w-[min(92vw,52rem)] flex-col overflow-hidden sm:max-w-[min(92vw,52rem)]"
       >
         <div className="flex min-w-0 shrink-0 items-center gap-2.5 py-3 ps-4 pe-3">
           <DialogTitle className="min-w-0 truncate">
@@ -101,6 +106,7 @@ export function SkillChangeReviewDialog(props: {
             headings={REVIEW_DIFF_HEADINGS}
             readFailed={READ_CHANGE_FAILED}
             action={null}
+            onDrawn={() => setDrawn(true)}
           />
         </div>
         {props.skill.reviewer ? (
@@ -108,7 +114,7 @@ export function SkillChangeReviewDialog(props: {
             environmentId={props.environmentId}
             skill={props.skill}
             change={props.change}
-            shown={versions.kind === "read"}
+            shown={shown}
             onClose={props.onClose}
           />
         ) : (
@@ -148,15 +154,15 @@ function DecisionNotes(props: {
 
 /**
  * Decline and Accept, once the change is on screen: nobody settles a change
- * they have not been shown. Either choice closes the review, and so does one
- * that came too late; while any write on the skill is on its way, neither can
- * be pressed.
+ * they have not been shown, so a comparison that cannot be drawn leaves both
+ * off. Either choice closes the review, and so does one that came too late;
+ * while any write on the skill is on its way, neither can be pressed.
  */
 function ReviewerFooter(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
-  /** The comparison has read both versions. */
+  /** The comparison has been drawn, and its versions are still the ones read. */
   readonly shown: boolean;
   readonly onClose: () => void;
 }): ReactNode {
