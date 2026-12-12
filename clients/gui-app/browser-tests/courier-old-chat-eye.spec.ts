@@ -67,7 +67,7 @@ test("unfolded: no eye, and the pane keeps no top inset for it", async ({
   await openOldChat(page, "unfolded", OLD_ROW);
 
   await expect(eye(page)).toHaveCount(0);
-  expect(await paneTopPadding(page)).toBe("0px");
+  await expect.poll(() => paneTopPadding(page)).toBe("0px");
   await shot(page, testInfo, "unfolded-default");
 });
 
@@ -110,7 +110,7 @@ test("unfolded and kept in Detailed view: the pill is there, and leaving it drop
 
   await expect(eye(page)).toHaveCount(0);
   await expect(page.getByText(OLD_ROW, { exact: true })).toBeVisible();
-  expect(await paneTopPadding(page)).toBe("0px");
+  await expect.poll(() => paneTopPadding(page)).toBe("0px");
   await shot(page, testInfo, "stored-detailed-left");
 });
 
