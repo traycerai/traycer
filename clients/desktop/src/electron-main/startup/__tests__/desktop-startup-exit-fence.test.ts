@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
 import type { FakeRenderer } from "./boot-fixtures";
 import {
+  bootOneWindow,
   bootTwoWindows,
+  bootUnreadyWindow,
   bootShell as shell,
   invoke,
   quitOutcome,
@@ -158,29 +160,53 @@ describe("an update that is on its way when the exit is sealed", () => {
     expect(rig.b.heldFences.size).toBe(0);
   });
 
-  it.each([
-    [0, "app quit"],
-    [1, "app stayed open"],
-  ] as const)(
-    "a quit finds an update delivered before the seal answer and shows the one system box: native choice %i is %s",
-    async (choice, outcome) => {
-      const rig = await bootFenced([], []);
-      rig.b.refuseEditsWhileFenced = true;
-      rig.b.typeAfterFreshReply = [WORDS];
-      shell.dialogResponse = choice;
+  it("a quit finds an update delivered before the seal answer, shows the one system box, and Quit anyway quits", async () => {
+    const rig = await bootFenced([], []);
+    rig.b.refuseEditsWhileFenced = true;
+    rig.b.typeAfterFreshReply = [WORDS];
+    shell.dialogResponse = 0;
 
-      shell.quit();
+    shell.quit();
 
-      expect(await quitOutcome()).toBe(outcome);
-      expect(shell.dialogCalls).toEqual([
-        expect.objectContaining({
-          message: "Traycer could not check for unsaved changes.",
-          buttons: ["Quit anyway", "Cancel"],
-        }),
-      ]);
-      expect(rig.b.quitQuestions).toHaveLength(0);
-    },
-  );
+    expect(await quitOutcome()).toBe("app quit");
+    expect(shell.dialogCalls).toEqual([
+      expect.objectContaining({
+        message: "Traycer could not check for unsaved changes.",
+        buttons: ["Quit anyway", "Cancel"],
+      }),
+    ]);
+    expect(rig.b.quitQuestions).toHaveLength(0);
+  });
+
+  it("a quit finds an update delivered before the seal answer, and Cancel at the one system box leaves no fence, no teardown, and a next Quit that asks", async () => {
+    const rig = await bootFenced([], []);
+    rig.b.refuseEditsWhileFenced = true;
+    rig.b.typeAfterFreshReply = [WORDS];
+    shell.dialogResponse = 1;
+
+    shell.quit();
+
+    expect(await quitOutcome()).toBe("app stayed open");
+    expect(shell.dialogCalls).toEqual([
+      expect.objectContaining({
+        message: "Traycer could not check for unsaved changes.",
+        buttons: ["Quit anyway", "Cancel"],
+      }),
+    ]);
+    expect(rig.b.quitQuestions).toHaveLength(0);
+    // The late words were seen by a read under the fence, not inferred.
+    expect(
+      rig.b.freshReads.some(
+        ({ fenced, epicIds }) => fenced && epicIds.includes("epic-words"),
+      ),
+    ).toBe(true);
+    expect(shell.captureStarted).toBe(0);
+    expect(rig.b.heldFences.size).toBe(0);
+
+    rig.b.answer = "hold";
+    await askedAgain("quit", rig);
+    expect(rig.b.quitEpicIds.at(-1)).toEqual(["epic-words"]);
+  });
 });
 
 describe("a window that can no longer answer", () => {
@@ -369,4 +395,33 @@ describe("an exit in which the person is asked", () => {
       expect(rig.b.quitEpicIds.at(-1)).toContain("epic-words");
     },
   );
+});
+
+describe("a window with no work to report", () => {
+  // The renderer of a signed-out or onboarding window answers the fresh read
+  // from its live registry and holds the fence it is given.
+  it("quits with no system box when the window answers clean and holds the fence", async () => {
+    const renderer = await bootOneWindow([]);
+
+    shell.quit();
+
+    expect(await quitOutcome()).toBe("app quit");
+    expect(shell.dialogCalls).toEqual([]);
+    expect(renderer.freshReads.some(({ fenced }) => fenced)).toBe(true);
+  });
+
+  it("shows exactly one system box when the window never reports ready, and Cancel keeps the app open", async () => {
+    await bootUnreadyWindow();
+    shell.dialogResponse = 1;
+
+    shell.quit();
+
+    expect(await quitOutcome()).toBe("app stayed open");
+    expect(shell.dialogCalls).toEqual([
+      expect.objectContaining({
+        message: "Traycer could not check for unsaved changes.",
+        buttons: ["Quit anyway", "Cancel"],
+      }),
+    ]);
+  });
 });

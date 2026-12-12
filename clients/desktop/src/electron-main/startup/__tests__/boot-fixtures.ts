@@ -208,6 +208,11 @@ export class FakeRenderer {
   fenceCapable = true;
   /** Fences this renderer holds, until main releases them. */
   readonly heldFences = new Set<string>();
+  /** The work each fresh answer carried, and whether it was given under a fence. */
+  readonly freshReads: Array<{
+    readonly fenced: boolean;
+    readonly epicIds: readonly string[];
+  }> = [];
   /**
    * Words delivered the instant after the answer that sealed the window (the
    * fresh answer to a query that carried a fence): an update that was on its
@@ -296,6 +301,10 @@ export class FakeRenderer {
       if (sealing) this.heldFences.add(fenceId);
       void Promise.resolve().then(async () => {
         const snapshot = this.rows;
+        this.freshReads.push({
+          fenced: sealing,
+          epicIds: snapshot.map(({ epicId }) => epicId),
+        });
         const sealTyped = sealing ? this.typeAfterSealReply : null;
         if (sealTyped !== null) this.typeAfterSealReply = null;
         const refused = sealTyped !== null && this.refuseEditsWhileFenced;

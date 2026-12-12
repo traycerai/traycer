@@ -1095,6 +1095,38 @@ describe("QuitInterceptBridge", () => {
     expect(screen.getByTestId("quit-intercept-dialog")).not.toBeNull();
   });
 
+  it("keeps the app open, and drops the question with the previous person's titles, when a sign-out empties the registry under an open Quit", () => {
+    const fake = installAppLifecycleFake();
+    const registry = __getOpenEpicRegistryForTests();
+    const handle = buildHandle("eGone", "Previous person's task");
+    registry.acquire("eGone", () => handle);
+    handle.setDirty(true, 2);
+    render(<QuitInterceptBridge />);
+    act(() => {
+      fake.emitQuitRequest({
+        requestId: "quit-signout-1",
+        kind: "quit",
+        snapshot: [
+          { epicId: "eGone", title: "Previous person's task", queueSize: 2 },
+        ],
+      });
+    });
+    expect(screen.getByText("Previous person's task")).not.toBeNull();
+
+    act(() => {
+      registry.disposeAll();
+    });
+
+    // An emptied registry is not the work having synced: nothing proceeds.
+    expect(fake.respondToQuitRequest).toHaveBeenCalledTimes(1);
+    expect(fake.respondToQuitRequest).toHaveBeenCalledWith({
+      requestId: "quit-signout-1",
+      decision: "userCancelled",
+    });
+    expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+    expect(screen.queryByText("Previous person's task")).toBeNull();
+  });
+
   it("the close (X) button responds userCancelled and unmounts the dialog", () => {
     const fake = installAppLifecycleFake();
     const registry = __getOpenEpicRegistryForTests();

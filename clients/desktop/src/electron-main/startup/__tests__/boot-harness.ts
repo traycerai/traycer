@@ -648,6 +648,17 @@ export async function bootOneWindow(
   return renderer;
 }
 
+/**
+ * A window whose renderer never reports ready: nothing in it answers a quit's
+ * fresh read, as with a workspace that is not up.
+ */
+export async function bootUnreadyWindow(): Promise<FakeRenderer> {
+  const { runDesktopStartup } = await import("../desktop-startup");
+  await runDesktopStartup();
+  const [window] = bootWindows();
+  return new FakeRenderer(window, invoke);
+}
+
 /** Saves a new landing draft in the window, as its renderer does. */
 export async function writeDraft(
   renderer: FakeRenderer,

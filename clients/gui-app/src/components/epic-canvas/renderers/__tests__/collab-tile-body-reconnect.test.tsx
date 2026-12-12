@@ -3,6 +3,7 @@
  * frames through the real store and worker so that the rendered status,
  * editable fragment, outgoing writes and acknowledgements agree.
  */
+import { HELD_BODY_RESTORE_HOLD_MS } from "@/stores/epics/open-epic/held-body-restore-hold";
 import {
   act,
   cleanup,
@@ -2974,6 +2975,140 @@ describe("CollabTileBody reconnect copy (real store, fake transport)", () => {
             decision: "proceed",
           });
         } finally {
+          prompt.unmount();
+          m.view.unmount();
+          await deleteDatabaseWhenClosed(HELD_BODY_JOURNAL_DB_NAME);
+          vi.unstubAllGlobals();
+        }
+      });
+
+      it("ends a Quit that waits on a cut the host never acknowledges in keep-open, and still quits once the host takes it", async () => {
+        const m = await mountMovable(plainSeed());
+        vi.stubGlobal("indexedDB", new IDBFactory());
+        vi.stubGlobal("IDBKeyRange", IDBKeyRange);
+        m.holdTask.mockRestore();
+        const finish = deferred<unknown>();
+        imageOperations.commit.mockReturnValueOnce(finish.promise);
+
+        const handlers: { quit: ((request: unknown) => void) | null } = {
+          quit: null,
+        };
+        const respondToQuitRequest = vi.fn(() => Promise.resolve());
+        vi.stubGlobal("runnerHost", {
+          appLifecycle: {
+            setUnsyncedEditsSnapshot: vi.fn(() => Promise.resolve()),
+            acknowledgeQuitRequest: vi.fn(() => Promise.resolve()),
+            respondToQuitRequest,
+            onQuitRequested: (handler: (request: unknown) => void) => {
+              handlers.quit = handler;
+              return { dispose: () => undefined };
+            },
+            onQuitRequestWithdrawn: () => ({ dispose: () => undefined }),
+          },
+        });
+        const registry = getOpenEpicRegistry();
+        const prompt = render(<QuitInterceptBridge />);
+        try {
+          m.pasteImage();
+          await waitFor(() =>
+            expect(imageOperations.commit).toHaveBeenCalledTimes(1),
+          );
+          await waitFor(() => {
+            expect(
+              m.rig.handle.readOwedBodyCuts?.(NODE_A.id).length ?? 0,
+            ).toBeGreaterThan(0);
+          });
+          await waitFor(async () =>
+            expect(await journalKeys()).toHaveLength(1),
+          );
+          expect(registry.getUnsyncedExitSnapshot()).not.toEqual([]);
+          act(() =>
+            handlers.quit?.({
+              requestId: "first",
+              kind: "quit",
+              snapshot: registry.getUnsyncedExitSnapshot(),
+            }),
+          );
+          expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
+
+          // The clock is the test's only for the wait that follows the Finish.
+          // Waiting for the rig must not move it, so this polls on macrotasks
+          // the clock leaves alone.
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          const eventually = async (check: () => void): Promise<void> => {
+            for (let tries = 0; ; tries += 1) {
+              try {
+                check();
+                return;
+              } catch (error) {
+                if (tries >= 500) throw error;
+                await act(async () => {
+                  await new Promise<void>((resolve) => setImmediate(resolve));
+                });
+              }
+            }
+          };
+          act(() => finish.resolve({ committed: true }));
+          await eventually(() => expect(m.rig.outboundWrites).toHaveLength(1));
+          // The Quit now waits only for the host to take the write. Nothing
+          // else has happened since the Finish settled.
+          await eventually(() =>
+            expect(registry.getUnsyncedExitSnapshot()).toEqual([]),
+          );
+          expect(registry.getUnsyncedQuitSnapshot()).not.toEqual([]);
+          expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
+          // The host never acknowledges the write.
+          // Up to the bound the dialog stays, and the person may still choose.
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(HELD_BODY_RESTORE_HOLD_MS - 1);
+          });
+          expect(respondToQuitRequest).not.toHaveBeenCalled();
+          expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
+
+          // At the bound the Quit is kept open, with no discard and no further
+          // question, and the cut stays held.
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(1);
+          });
+          expect(respondToQuitRequest).toHaveBeenCalledTimes(1);
+          expect(respondToQuitRequest).toHaveBeenCalledWith({
+            requestId: "first",
+            decision: "userCancelled",
+          });
+          expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+          expect(await journalKeys()).toHaveLength(1);
+          expect(images(m.editor)).toHaveLength(1);
+          expect(registry.getUnsyncedQuitSnapshot()).not.toEqual([]);
+
+          // A later Quit waits again, under a bound of its own.
+          act(() =>
+            handlers.quit?.({
+              requestId: "second",
+              kind: "quit",
+              snapshot: registry.getUnsyncedQuitSnapshot(),
+            }),
+          );
+          expect(screen.getByTestId("quit-intercept-dialog")).toBeTruthy();
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(HELD_BODY_RESTORE_HOLD_MS - 1);
+          });
+          expect(respondToQuitRequest).toHaveBeenCalledTimes(1);
+
+          // The host takes the write late: that Quit goes ahead. The rig
+          // settles on real timers, so the clock is handed back first.
+          vi.useRealTimers();
+          await m.rig.applyAndAcknowledgeFirstWrite(NODE_A.id);
+          await waitFor(async () => expect(await journalKeys()).toEqual([]));
+          await waitFor(() =>
+            expect(respondToQuitRequest).toHaveBeenLastCalledWith({
+              requestId: "second",
+              decision: "proceed",
+            }),
+          );
+          expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
+          expect(respondToQuitRequest).toHaveBeenCalledTimes(2);
+        } finally {
+          vi.useRealTimers();
           prompt.unmount();
           m.view.unmount();
           await deleteDatabaseWhenClosed(HELD_BODY_JOURNAL_DB_NAME);

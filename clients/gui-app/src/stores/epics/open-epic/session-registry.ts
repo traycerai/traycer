@@ -1059,6 +1059,11 @@ export class OpenEpicSessionRegistry {
    * that the world it was retaining into is gone.
    */
   private disposalGeneration: number = 0;
+
+  /** Moves each time `disposeAll` ends the world its caller was reading. */
+  getDisposalGeneration(): number {
+    return this.disposalGeneration;
+  }
   /**
    * The per-epic twin, bumped by `disposeRetainedForEpic` — tab close and the
    * user's explicit discard.
