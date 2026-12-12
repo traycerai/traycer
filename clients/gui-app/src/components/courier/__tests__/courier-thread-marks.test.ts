@@ -5,6 +5,7 @@ import { courierClockLabel } from "@/components/courier/courier-time-label";
 import {
   courierSegmentKey,
   courierThreadMarks,
+  type CourierThreadMarks,
   type CourierMarksContext,
 } from "@/components/courier/courier-thread-marks";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/roles";
@@ -477,7 +478,7 @@ describe("courierThreadMarks, an answer to a request", () => {
   function marksFor(
     rows: ReadonlyArray<ChatMessage>,
     viewerUserId: string,
-  ): ReturnType<typeof courierThreadMarks> {
+  ): CourierThreadMarks {
     return courierThreadMarks(rows.map(row), {
       ...CONTEXT,
       viewerUserId,
