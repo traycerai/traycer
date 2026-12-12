@@ -217,7 +217,7 @@ import {
   useResourceMonitorStore,
   type ResourceSortOption,
 } from "@/stores/resources/resource-monitor-store";
-import { chatTitleKindForTask } from "@/lib/bots-in-tasks/chat-title-kind-for-task";
+import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 
 type NavigateFn = UseNavigateResult<string>;
 
@@ -359,6 +359,11 @@ interface OwnerDisplayRow {
   readonly location: OpenOwnerLocation | null;
   readonly closedTile: ClosedOwnerTile | null;
   readonly record: EpicNodeRecord | null;
+  /**
+   * The kind a chat owner is named by, read from the live projection only
+   * when it names this row's host; `chat` otherwise.
+   */
+  readonly titleKind: ChatTitleKind;
   /**
    * The shells this row's agent created, nested behind its chevron. Empty for
    * every row that is not a creator - a shell itself never has shells.
@@ -1383,6 +1388,16 @@ function ResourceMonitorPanel(props: {
     () => buildRecordByOwner(canvas, liveAgentByOwner),
     [canvas, liveAgentByOwner],
   );
+  const titleKindByOwner = useMemo(
+    () =>
+      new Map(
+        [...liveAgentByOwner].map(([key, live]): [string, ChatTitleKind] => [
+          key,
+          live.agent.titleKind,
+        ]),
+      ),
+    [liveAgentByOwner],
+  );
   const epicTitleById = useMemo(() => buildEpicTitleById(tasks), [tasks]);
   const taskRows = useMemo(
     () =>
@@ -1391,6 +1406,7 @@ function ResourceMonitorPanel(props: {
         canvas,
         canvasIndex,
         recordByOwner,
+        titleKindByOwner,
         epicTitleById,
         sortOption,
         memoryMetric,
@@ -1401,6 +1417,7 @@ function ResourceMonitorPanel(props: {
       epicTitleById,
       projection.entries,
       recordByOwner,
+      titleKindByOwner,
       sortOption,
       memoryMetric,
     ],
@@ -3552,6 +3569,8 @@ interface TaskRowBuildInput {
   readonly canvas: CanvasResourceSnapshot;
   readonly canvasIndex: CanvasResourceIndex;
   readonly recordByOwner: ReadonlyMap<string, EpicNodeRecord>;
+  /** A live chat's kind, only where its projection names the row's host. */
+  readonly titleKindByOwner: ReadonlyMap<string, ChatTitleKind>;
   readonly epicTitleById: ReadonlyMap<string, string>;
   readonly sortOption: ResourceSortOption;
   readonly memoryMetric: ResourceMemoryMetric;
@@ -3614,6 +3633,7 @@ function buildOwnerRow(
   const location = input.canvasIndex.locationByOwner.get(key) ?? null;
   const closedTile = input.canvasIndex.closedTileByOwner.get(key) ?? null;
   const record = input.recordByOwner.get(key) ?? null;
+  const titleKind = input.titleKindByOwner.get(key) ?? "chat";
   const processRows = buildProcessRows({
     processes: snapshot.processes,
     expandedKeys: NO_EXPANDED_PROCESSES,
@@ -3627,6 +3647,7 @@ function buildOwnerRow(
       snapshot,
       ownerTileRef(location, closedTile),
       record,
+      titleKind,
       null,
     ),
     canOpen: canOpenOwner(snapshot, location, closedTile, record),
@@ -3635,6 +3656,7 @@ function buildOwnerRow(
     location,
     closedTile,
     record,
+    titleKind,
     shells: [],
     synthetic: false,
     treeCpuPercent: processRows.treeCpuPercent,
@@ -3735,6 +3757,7 @@ function buildSyntheticAgentRow(
     const closedTile = input.canvasIndex.closedTileByOwner.get(key) ?? null;
     const record = input.recordByOwner.get(key) ?? null;
     if (location === null && closedTile === null && record === null) continue;
+    const titleKind = input.titleKindByOwner.get(key) ?? "chat";
     const snapshot: OwnerResourceSnapshotWireV15 = {
       owner: {
         kind,
@@ -3760,6 +3783,7 @@ function buildSyntheticAgentRow(
         snapshot,
         ownerTileRef(location, closedTile),
         record,
+        titleKind,
         null,
       ),
       canOpen: canOpenOwner(snapshot, location, closedTile, record),
@@ -3768,6 +3792,7 @@ function buildSyntheticAgentRow(
       location,
       closedTile,
       record,
+      titleKind,
       shells: [],
       synthetic: true,
       treeCpuPercent: 0,
@@ -3914,6 +3939,7 @@ function resolvedOwnerLabel(
     row.snapshot,
     ownerTileRef(row.location, row.closedTile),
     row.record,
+    row.titleKind,
     liveArtifactTitle,
   );
 }
@@ -4811,10 +4837,7 @@ function openResourceOwner(args: {
         // when the live doc has no title, and an untitled chat projects as
         // `null` there - so an unnamed record has to carry the render-tier
         // fallback itself, by its kind, exactly as the palette's openers do.
-        name: displayTitle(
-          record.name,
-          chatTitleKindForTask(snapshot.owner.epicId, record.id),
-        ),
+        name: displayTitle(record.name, args.row.titleKind),
         hostId: record.hostId,
       },
       gesture: "explicit",
@@ -5053,6 +5076,7 @@ function ownerLabel(
   snapshot: OwnerResourceSnapshotWireV15,
   ref: EpicNodeRef | null,
   record: EpicNodeRecord | null,
+  titleKind: ChatTitleKind,
   liveArtifactTitle: string | null,
 ): string {
   if (snapshot.owner.kind === "terminal") {
@@ -5068,11 +5092,12 @@ function ownerLabel(
   }
   if (snapshot.owner.kind === "chat") {
     // An untitled chat falls back to its kind's name, the one the tile it
-    // opens carries ("Untitled agent" while the task is not open here; this
-    // light surface carries no first-user-message to derive from).
+    // opens carries ("Untitled agent" when no live record on this host names
+    // its kind; this light surface carries no first-user-message to derive
+    // from).
     return displayTitle(
       liveArtifactTitle || ref?.name || record?.name || "",
-      chatTitleKindForTask(snapshot.owner.epicId, snapshot.owner.ownerId),
+      titleKind,
     );
   }
   if (snapshot.owner.kind === "managed-command") {
