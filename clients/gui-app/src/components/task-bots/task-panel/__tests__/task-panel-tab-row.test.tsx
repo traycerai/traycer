@@ -29,7 +29,6 @@ import {
 } from "@/stores/layout/layout-store";
 import { railFromPanelIdOrder } from "@/lib/layout/rail";
 import { LEFT_PANEL_IDS } from "@/lib/left-panel-ids";
-import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { TaskPanel } from "../task-panel";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 
@@ -130,6 +129,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   cleanup();
   coolAllEpics();
   queryClient.clear();
@@ -384,6 +384,120 @@ describe("the phone drawer's tab row", () => {
         useEpicCanvasStore.getState().mobileSecondaryTileByTabId[tabId],
       ).toEqual({ instanceId: "inst-1", transient: false });
       expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    /** One pane holding `tiles` in order, `activeId` on screen. */
+    function seedPane(
+      tiles: ReadonlyArray<EpicCanvasTileRef>,
+      activeId: string,
+      secondary: { readonly instanceId: string; readonly transient: boolean },
+    ): void {
+      useEpicCanvasStore.setState({
+        canvasByTabId: {
+          [tabId]: {
+            root: {
+              kind: "pane",
+              id: "pane-A",
+              tabInstanceIds: tiles.map((tile) => tile.instanceId),
+              activeTabId: activeId,
+              previewTabId: null,
+              activationHistory: [activeId],
+            },
+            activePaneId: "pane-A",
+            tilesByInstanceId: Object.fromEntries(
+              tiles.map((tile) => [tile.instanceId, tile]),
+            ),
+            sizesByGroupId: {},
+          },
+        },
+      });
+      useEpicCanvasStore.getState().setMobileSecondaryTile(tabId, secondary);
+    }
+
+    function named(
+      id: string,
+      instanceId: string,
+      name: string,
+    ): EpicCanvasTileRef {
+      return { id, instanceId, type: "spec", name, hostId: "host-a" };
+    }
+
+    function paneInstances(): ReadonlyArray<string> {
+      const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+      return canvas?.root?.kind === "pane" ? canvas.root.tabInstanceIds : [];
+    }
+
+    function secondarySlot() {
+      return useEpicCanvasStore.getState().mobileSecondaryTileByTabId[tabId];
+    }
+
+    it("brings back the tab the row names when an earlier tab holds a copy of its content", async () => {
+      seedPane(
+        [
+          named("spec-notes", "extra", "Rollout notes"),
+          named("spec-notes", "inst-notes", "Rollout notes"),
+          named("spec-plan", "inst-plan", "Release plan"),
+        ],
+        "inst-plan",
+        { instanceId: "inst-notes", transient: false },
+      );
+      renderPanel(vi.fn());
+
+      await userEvent
+        .setup()
+        .click(screen.getByTestId("switcher-last-tile-select"));
+
+      expect(shownInstanceId()).toBe("inst-notes");
+      expect(secondarySlot()).toEqual({
+        instanceId: "inst-plan",
+        transient: false,
+      });
+    });
+
+    it("keeps a preview in the second slot open and in front when an earlier tab holds a copy of it", async () => {
+      seedPane(
+        [
+          named("spec-plan", "extra", "Release plan"),
+          named("spec-notes", "inst-notes", "Rollout notes"),
+          named("spec-plan", "inst-plan", "Release plan"),
+        ],
+        "inst-notes",
+        { instanceId: "inst-plan", transient: true },
+      );
+      renderPanel(vi.fn());
+
+      await userEvent
+        .setup()
+        .click(screen.getByTestId("switcher-last-tile-select"));
+
+      expect(shownInstanceId()).toBe("inst-plan");
+      expect(paneInstances()).toEqual(["extra", "inst-notes", "inst-plan"]);
+    });
+
+    it("clears the slot and keeps the drawer open when the tab was closed between drawing the row and the tap", async () => {
+      seedPane(
+        [
+          named("spec-notes", "inst-notes", "Rollout notes"),
+          named("spec-plan", "inst-plan", "Release plan"),
+        ],
+        "inst-notes",
+        { instanceId: "inst-plan", transient: false },
+      );
+      const close = vi.fn();
+      renderPanel(close);
+      // The tab goes before the tap lands: nothing can be brought forward.
+      vi.spyOn(
+        useEpicCanvasStore.getState(),
+        "prepareSetActiveTileTabFocusTarget",
+      ).mockReturnValue(null);
+
+      await userEvent
+        .setup()
+        .click(screen.getByTestId("switcher-last-tile-select"));
+
+      expect(shownInstanceId()).toBe("inst-notes");
+      expect(secondarySlot()).toBeUndefined();
+      expect(close).not.toHaveBeenCalled();
     });
 
     it("draws no row while the task has no second tile", () => {
