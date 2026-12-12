@@ -271,8 +271,9 @@ test("at 390 px the worker's bar goes as the bot opens, and the chip still arriv
   await expect.poll(() => chips(page, RELEASE_ID)).toEqual([WORKER_ID]);
 });
 
-// The chip arrives, but with the pressed button gone the box is not focused
-// (the fixture ends with focus on the page body): to settle with the product.
+// Left open: the box takes the focus (about 88 ms after the press) and the
+// editor element is removed and created again about 6 ms later, after which
+// the page body holds the focus and nothing asks the new editor for it.
 test.fixme("at 390 px the bot's box takes the focus after its chip arrives, as the worker's bar goes", async ({
   page,
 }) => {
