@@ -50,6 +50,39 @@ async function shot(
   });
 }
 
+/**
+ * The row is painted where the person can see it: inside the window and not
+ * faded out. `toBeVisible` alone also passes for text that is transparent or
+ * scrolled out of the window.
+ */
+async function expectDrawn(page: Page, text: string): Promise<void> {
+  const row = page.getByText(text, { exact: true });
+  await expect(row).toBeVisible();
+  await expect
+    .poll(
+      () =>
+        row.evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          let opacity = 1;
+          for (
+            let node: Element | null = element;
+            node !== null;
+            node = node.parentElement
+          ) {
+            opacity *= Number.parseFloat(getComputedStyle(node).opacity);
+          }
+          return (
+            box.height > 0 &&
+            box.bottom > 0 &&
+            box.top < window.innerHeight &&
+            opacity > 0.99
+          );
+        }),
+      { timeout: 5_000 },
+    )
+    .toBe(true);
+}
+
 function eye(page: Page) {
   return page.getByTestId("courier-detailed-view-toggle");
 }
@@ -88,7 +121,7 @@ test("unfolded, then her first message folds it: the eye comes and switches the 
 
   await eye(page).click();
   await expect(eye(page)).toHaveAttribute("aria-label", "Leave detailed view");
-  await expect(page.getByText(OLD_ROW, { exact: true })).toBeVisible();
+  await expectDrawn(page, OLD_ROW);
   await shot(page, testInfo, "after-send-detailed");
 
   await eye(page).click();
@@ -104,13 +137,13 @@ test("unfolded and kept in Detailed view: the pill is there, and leaving it drop
   await page.evaluate(() => window.__eyeProbe?.chooseView(true));
 
   await expect(eye(page)).toHaveAttribute("aria-label", "Leave detailed view");
-  await expect(page.getByText(OLD_ROW, { exact: true })).toBeVisible();
+  await expectDrawn(page, OLD_ROW);
   await shot(page, testInfo, "stored-detailed-pill");
 
   await eye(page).click();
 
   await expect(eye(page)).toHaveCount(0);
-  await expect(page.getByText(OLD_ROW, { exact: true })).toBeVisible();
+  await expectDrawn(page, OLD_ROW);
   await expect.poll(() => paneTopPadding(page)).toBe(0);
   await shot(page, testInfo, "stored-detailed-left");
 });
