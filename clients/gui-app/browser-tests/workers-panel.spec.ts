@@ -10,14 +10,17 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 declare global {
   interface Window {
-    __workersPanelProbe?: { readonly ready: true };
+    __workersPanelProbe?: {
+      readonly ready: true;
+      readonly reveal: (chatId: string) => void;
+    };
   }
 }
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
-async function openPanel(page: Page): Promise<void> {
-  await page.goto(fixture("workers-panel"));
+async function openPanel(page: Page, query = ""): Promise<void> {
+  await page.goto(`${fixture("workers-panel")}${query}`);
   await page.waitForFunction(() => window.__workersPanelProbe?.ready === true);
   await expect(page.getByTestId("epic-chat-tree-region")).toBeVisible();
   await nextFrames(page, 4);
@@ -73,5 +76,31 @@ test("All bots brings the bot rows back", async ({ page }) => {
     page.getByRole("treeitem", { level: 1 }).filter({
       hasText: "Release helper",
     }),
+  ).toBeVisible();
+});
+
+test("a reveal in a long list scrolls to the row, which is drawn inside the panel", async ({
+  page,
+}) => {
+  await openPanel(page, "?long=1");
+  await page.getByTestId("chat-tree-bot-picker").click();
+  await page.getByRole("option", { name: /Docs writer/ }).click();
+  await nextFrames(page, 4);
+  await expect(page.getByText("Late worker")).toBeVisible();
+
+  await page.evaluate(() => {
+    window.__workersPanelProbe?.reveal("wp-late");
+  });
+  await nextFrames(page, 10);
+
+  const row = page.getByRole("treeitem").filter({ hasText: "Late worker" });
+  await expect(row).toBeVisible();
+  const region = await page.getByTestId("epic-chat-tree-region").boundingBox();
+  const box = await row.boundingBox();
+  if (region === null || box === null) throw new Error("no layout");
+  expect(box.y).toBeGreaterThanOrEqual(region.y - 1);
+  expect(box.y + box.height).toBeLessThanOrEqual(region.y + region.height + 1);
+  await expect(
+    page.getByRole("treeitem", { level: 1 }).filter({ hasText: "Docs writer" }),
   ).toBeVisible();
 });

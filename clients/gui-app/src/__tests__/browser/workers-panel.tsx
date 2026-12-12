@@ -19,6 +19,7 @@ import {
   type BrowserSessionsState,
 } from "@/components/epic-canvas/renderers/browser-sessions-context";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
+import { revealChatInTaskPanel } from "@/components/task-bots/task-panel/task-panel-reveal";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
@@ -57,6 +58,7 @@ interface WorkersPanelProbe {
   readonly fold: (chatId: string) => void;
   readonly unfold: (chatId: string) => void;
   readonly width: (px: number) => void;
+  readonly reveal: (chatId: string) => void;
 }
 
 declare global {
@@ -254,7 +256,7 @@ function chat(input: {
   });
 }
 
-const CHATS = [
+const BASE_CHATS = [
   chat({
     id: "wp-release-bot",
     title: "Release helper",
@@ -347,6 +349,31 @@ const CHATS = [
     age: 3500,
   }),
 ];
+
+// `?long=1` gives the first bot 120 more workers and the second one a last
+// worker far below them, for a reveal that has to scroll.
+const LONG = new URLSearchParams(window.location.search).get("long") === "1";
+const CHATS = LONG
+  ? [
+      ...BASE_CHATS,
+      ...Array.from({ length: 120 }, (_, index) =>
+        chat({
+          id: `wp-extra-${String(index)}`,
+          title: `Extra worker ${String(index)}`,
+          kind: "agent",
+          parentId: "wp-release-bot",
+          age: 20_000 + index * 10,
+        }),
+      ),
+      chat({
+        id: "wp-late",
+        title: "Late worker",
+        kind: "agent",
+        parentId: "wp-docs-bot",
+        age: 99_000,
+      }),
+    ]
+  : BASE_CHATS;
 
 const WORKING = new Set([
   "wp-changelog",
@@ -492,6 +519,9 @@ export function Column(): ReactNode {
   useEffect(() => {
     window.__workersPanelProbe = {
       ready: true,
+      reveal: (chatId) => {
+        revealChatInTaskPanel(SESSION, VIEW_TAB_ID, chatId);
+      },
       front: (chatId) => {
         const chatRecord = CHATS.find((entry) => entry.id === chatId);
         if (chatRecord === undefined) return;
