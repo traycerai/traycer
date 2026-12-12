@@ -4,6 +4,7 @@ import {
   useQueries,
   useQuery,
   useQueryClient,
+  type Query,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { environmentDirectoryRows } from "@traycer-clients/shared/environment/environment-list";
@@ -14,7 +15,7 @@ import {
 import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency";
-import { skillStoreQueryKeys } from "@/lib/query-keys";
+import { isSkillListOf, skillStoreQueryKeys } from "@/lib/query-keys";
 import {
   PERSONAL_CONFIGURATION_ID,
   type ConfigurationId,
@@ -35,6 +36,9 @@ const REVIEW_ROUND_MS = 3 * 60 * 1000;
 
 /** Lists read at once in a round, so a person in many teams does not ask for every one together. */
 const LISTS_READ_AT_ONCE = 4;
+
+/** Whether a round sent every configuration's list, or left some unsent. */
+type RoundReach = "every" | "some";
 
 /**
  * The bell's skill requests, read once per window and published for every
@@ -57,6 +61,27 @@ export function useSkillReviewReader(): void {
   // one.
   const [signIn, setSignIn] = useState({ userId, count: 0 });
   if (signIn.userId !== userId) setSignIn({ userId, count: signIn.count + 1 });
+  const queryClient = useQueryClient();
+  // A list read still out from before this sign-in belongs to the session
+  // that sent it: it is dropped before this sign-in's first round, which
+  // would otherwise join it. Within a sign-in, reads still join each other.
+  // Declared before the round so it runs first.
+  useEffect(() => {
+    // The window's first sign-in has no earlier session to detach from.
+    if (signIn.userId === null || signIn.count === 0) return;
+    const isList = (query: Query): boolean =>
+      isSkillListOf(signIn.userId, query.queryKey);
+    void queryClient
+      .cancelQueries({ predicate: isList })
+      // A list a screen shows was waiting on one of them: it reads again,
+      // joining this sign-in's first round where that has already begun.
+      .then(() =>
+        queryClient.invalidateQueries(
+          { predicate: isList },
+          { cancelRefetch: false },
+        ),
+      );
+  }, [queryClient, signIn]);
   const configurations = useReviewConfigurations(
     auth,
     userId,
@@ -66,7 +91,6 @@ export function useSkillReviewReader(): void {
   const environmentIds = configurations.map(
     (configuration) => configuration.environmentId,
   );
-  const queryClient = useQueryClient();
   useQuery(
     // `auth` sends as the person the key already names, and `queryClient` is
     // the window's one cache.
@@ -77,10 +101,10 @@ export function useSkillReviewReader(): void {
         signIn.count,
         environmentIds,
       ),
-      queryFn: async ({ signal }) => {
+      queryFn: async ({ signal }): Promise<RoundReach> => {
         // Each list keeps its own answer or failure in its own entry, so a
         // round never fails: it only asks again.
-        await mapWithConcurrency(
+        const sent = await mapWithConcurrency(
           environmentIds,
           LISTS_READ_AT_ONCE,
           async (environmentId) => {
@@ -92,21 +116,28 @@ export function useSkillReviewReader(): void {
               !isWindowAttended() ||
               signedInUserId(useAuthStore.getState()) !== userId
             )
-              return;
+              return false;
             await queryClient.prefetchQuery({
               ...skillListQueryOptions(auth, userId, environmentId),
               staleTime: 0,
+              // A bell read that fails waits for the next round rather than
+              // trying again later, when the person may have left the window.
+              retry: false,
             });
+            return true;
           },
         );
-        return null;
+        return sent.every(Boolean) ? "every" : "some";
       },
       enabled:
         attended &&
         auth !== null &&
         userId !== null &&
         environmentIds.length > 0,
-      staleTime: REVIEW_ROUND_MS,
+      // A round that left a list unsent is due again as soon as the person is
+      // back, not three minutes later.
+      staleTime: (query) =>
+        query.state.data === "every" ? REVIEW_ROUND_MS : 0,
       refetchInterval: REVIEW_ROUND_MS,
     }),
   );
@@ -159,6 +190,9 @@ function useReviewConfigurations(
       },
       enabled: attended && auth !== null && userId !== null,
       staleTime: Number.POSITIVE_INFINITY,
+      // Read again at the next sign-in or change of teams, never later on
+      // its own, when the person may have left the window.
+      retry: false,
     }),
   );
   return useMemo(

@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { create } from "zustand";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
@@ -144,6 +145,24 @@ export function useSkillReviewAsked(
 /** Whether no act has happened since the Review that asked for `intent`. */
 export function skillReviewStillAsked(intent: SkillReviewIntent): boolean {
   return useSettingsEnvironmentPickStore.getState().acts === intent.act;
+}
+
+/**
+ * A Review belongs to the Settings visit that went to Skills for it. Moving
+ * that visit to another section ends it, before a configuration still being
+ * read could hand its Skills page the Review: a later return to Skills opens
+ * nothing. Arriving at Skills, the Review's own move, keeps it.
+ */
+export function useSkillReviewEndsWithSkills(section: SettingsSectionId): void {
+  const previous = useRef(section);
+  useEffect(() => {
+    if (previous.current === "skills" && section !== "skills") {
+      const { intent } = useSettingsOpenIntentStore.getState();
+      if (intent !== null && intent.review !== null)
+        acknowledgeSettingsOpenIntent(intent.id);
+    }
+    previous.current = section;
+  }, [section]);
 }
 
 /**

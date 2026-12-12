@@ -2,6 +2,7 @@ import {
   matchQuery,
   useQueryClient,
   type MutationKey,
+  type Query,
   type UseMutateFunction,
   type UseMutationResult,
 } from "@tanstack/react-query";
@@ -50,6 +51,11 @@ interface SkillWrite {
   readonly notice: (answer: SkillWritten) => string | null;
 }
 
+/** A decision: it settles exactly the waiting versions its operation names as replaced. */
+interface SettlingWrite extends SkillWrite {
+  readonly settles: readonly string[];
+}
+
 /**
  * Sent only by Remove and Restore. The store checks the reviewer inside the
  * write, and refuses before it changes anything when this person no longer is.
@@ -72,7 +78,7 @@ function useSkillStoreWrite<TVariables>(
   environmentId: string,
   skillId: string,
   mutationKey: MutationKey,
-  describe: (variables: TVariables) => SkillWrite,
+  describe: (variables: TVariables) => SkillWrite | SettlingWrite,
 ): UseMutationResult<SkillWriteResult, Error, TVariables> {
   const { auth, userId } = useSkillStoreViewer();
   const queryClient = useQueryClient();
@@ -114,28 +120,39 @@ function useSkillStoreWrite<TVariables>(
       if (error instanceof SupersededAuthEraError) return;
       toastFromAuthError(error, describe(variables).failure);
     },
-    onSettled: async () => {
+    // Mutation-level, so it runs for the press that sent the write even when
+    // the control that sent it, a review, has closed. A press runs with its
+    // own options (`usePressCapturedMutation`), so `describe` here is the one
+    // that built the operation sent.
+    onSettled: async (result, _error, variables) => {
+      const isList = (query: Query): boolean =>
+        isSkillListOf(userId, query.queryKey);
       // A list read already on its way left before the write and may still
-      // hold what the write changed. It is dropped, so every list below is
-      // read after the write.
-      await queryClient.cancelQueries({
-        predicate: (query) => isSkillListOf(userId, query.queryKey),
-      });
+      // hold what the write changed. It is dropped, so none answers after it.
+      await queryClient.cancelQueries({ predicate: isList });
+      // A decision's versions leave every list this person holds at once,
+      // so the bell's item and the strip's line go now, whatever reads next.
+      const described = describe(variables);
+      if (result?.kind === "written" && "settles" in described)
+        queryClient.setQueriesData<SkillListAnswer>(
+          { predicate: isList },
+          (list) => withoutSettled(list, skillId, described.settles),
+        );
       // The write may have landed even when nothing came back. Read again;
       // do not send it a second time. A transport failure of this read
-      // leaves what was already shown. Every list a screen shows is read
-      // again too, whatever its environment: the drop may have taken the
-      // read one was still waiting on.
+      // leaves what was already shown. The write waits for this
+      // configuration's reads alone.
       const changing = skillStoreQueryKeys.changing(userId, environmentId);
-      const reread = queryClient.invalidateQueries({
+      const reread = queryClient.invalidateQueries({ queryKey: changing });
+      // Every other list a screen shows is read again too, since the drop may
+      // have taken the read one was waiting on, without holding the write.
+      void queryClient.invalidateQueries({
         predicate: (query) =>
-          isSkillListOf(userId, query.queryKey) ||
-          matchQuery({ queryKey: changing }, query),
+          isList(query) && !matchQuery({ queryKey: changing }, query),
       });
       // The bell's items come from every configuration's list, and the same
       // change shows in a team's list and in Personal: a new round reads them
-      // all, joining the read just started here, and the write does not wait
-      // for it.
+      // all, joining the reads just started here.
       void queryClient.invalidateQueries({
         queryKey: skillStoreQueryKeys.reviewRounds(userId),
       });
@@ -321,20 +338,20 @@ export function useSkillSettle(
   environmentId: string,
   skill: ListedSkill,
 ): UseMutationResult<SkillWriteResult, Error, SkillSettlement> {
-  const { userId } = useSkillStoreViewer();
-  const queryClient = useQueryClient();
-  const settle = useSkillStoreWrite(
+  return useSkillStoreWrite(
     environmentId,
     skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "settle"),
     (settlement: SkillSettlement) => {
       const accept = settlement.choice === "accept";
+      const replaced = skill.waiting.map((waiting) => waiting.version);
       return {
+        settles: replaced,
         operation: {
           kind: "reconcile",
           skillId: skill.skillId,
           base: skill.shared,
-          replaced: skill.waiting.map((waiting) => waiting.version),
+          replaced,
           result: settledResult(skill, settlement),
           reason: accept ? "Accepted" : "Declined",
         },
@@ -345,28 +362,6 @@ export function useSkillSettle(
       };
     },
   );
-  // The decision is known exactly: the versions it settled leave every list
-  // this person holds the moment it is made, so the bell's item and the
-  // strip's line go at once. The reads started after the write bring the
-  // rest; the ones from before it were dropped.
-  const mutate: typeof settle.mutate = (settlement, options) =>
-    settle.mutate(settlement, {
-      ...options,
-      onSuccess: (result, variables, context, mutation) => {
-        if (result.kind === "written")
-          queryClient.setQueriesData<SkillListAnswer>(
-            { predicate: (query) => isSkillListOf(userId, query.queryKey) },
-            (list) =>
-              withoutSettled(
-                list,
-                skill.skillId,
-                skill.waiting.map((waiting) => waiting.version),
-              ),
-          );
-        options?.onSuccess?.(result, variables, context, mutation);
-      },
-    });
-  return { ...settle, mutate };
 }
 
 /** `list` without the settled versions of `skillId`'s waiting changes; another version on it still waits. */

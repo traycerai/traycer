@@ -51,6 +51,7 @@ import { useApplyRequestedSandboxesConfiguration } from "@/hooks/sandboxes/use-a
 import { useSettingsAnchorReveal } from "@/components/settings/use-settings-anchor-reveal";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
+import { useSkillReviewEndsWithSkills } from "@/stores/tabs/settings-open-intent-store";
 import "./settings-search.css";
 
 export interface SettingsModalContentProps {
@@ -154,6 +155,9 @@ export function SettingsPanelForSection(props: {
   // Resolved before anything reads it: a tab can remember a retired section's
   // path without its route's redirect ever running.
   const section = shownSettingsSection(props.section);
+  // Here for the same reason as the reveal watcher below: both surfaces
+  // render their panel through this function.
+  useSkillReviewEndsWithSkills(section);
   // The one mount point for the settings-search reveal watcher, and the reason
   // it sits here rather than in either surface: both the modal and the routed
   // tab render their panel THROUGH this function, so one watcher covers both

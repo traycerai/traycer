@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import {
   afterEach,
@@ -87,7 +88,9 @@ const lists = new Map<string, ListAnswer>();
 const listCalls: ListCall[] = [];
 const heldCalls: HeldCall[] = [];
 const writes: Record<string, unknown>[] = [];
+const heldWrites: Array<() => void> = [];
 let holdLists = false;
+let holdWrites = false;
 let readGeneration = 0;
 let session = 0;
 let hasFocus: MockInstance<typeof document.hasFocus>;
@@ -224,6 +227,11 @@ function installSkills(harness: TeamPageHarness): void {
     if (mine !== session) return { kind: "no_response" };
     if (route === "write") {
       writes.push(operationOf(body));
+      if (holdWrites) {
+        await new Promise<void>((resolve) => {
+          heldWrites.push(resolve);
+        });
+      }
       return {
         kind: "answered",
         status: 200,
@@ -272,6 +280,13 @@ function mountBell(
   return harness;
 }
 
+/** The bell's items, apart from the toasts a decision shows. */
+function needsYouItems(): HTMLElement[] {
+  return within(screen.getByRole("list", { name: "Needs you" })).queryAllByRole(
+    "listitem",
+  );
+}
+
 /** Hide, age the last read, and come back: the eligible read after a refusal or outage. */
 async function returnAfterThreeMinutes(): Promise<void> {
   const before = listCalls.length;
@@ -289,6 +304,7 @@ function ReviewBell(props: {
   useSkillReviewReader();
   const requests = useSkillReviewRequests();
   const [open, setOpen] = useState(false);
+  const [reviewing, setReviewing] = useState(true);
   return (
     <>
       <ul aria-label="Needs you">
@@ -307,8 +323,13 @@ function ReviewBell(props: {
         </button>
       ) : null}
       {props.page && open ? <OpenedSkills environmentId={TEAM} /> : null}
-      {props.accept === null ? null : (
-        <AcceptChange environmentId={TEAM} skill={props.accept} />
+      {props.accept === null || !reviewing ? null : (
+        <>
+          <AcceptChange environmentId={TEAM} skill={props.accept} />
+          <button type="button" onClick={() => setReviewing(false)}>
+            Close review
+          </button>
+        </>
       )}
     </>
   );
@@ -355,6 +376,8 @@ beforeEach(() => {
 afterEach(() => {
   session += 1;
   holdLists = false;
+  holdWrites = false;
+  for (const release of heldWrites.splice(0)) release();
   for (const call of heldCalls.splice(0)) call.release();
   cleanup();
   resetTeamPageHarness();
@@ -635,6 +658,118 @@ describe("the bell's skill requests", () => {
         return label === null ? [] : [label];
       }),
     ).toEqual([]);
+  });
+
+  it("drops a decided request when Review closes before the write answers, and a later Personal outage keeps it gone", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const notes = proposal("Notes", "w1", 1_000, true);
+    lists.set(PERSONAL, { kind: "skills", skills: [notes] });
+    lists.set(TEAM, { kind: "skills", skills: [notes] });
+    signIn(USER_A);
+    mountBell(personalAndTeam(), { page: false, accept: notes });
+    await screen.findByRole("listitem", { name: "Notes w1 env-team" });
+    holdWrites = true;
+
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    await waitFor(() => expect(heldWrites).toHaveLength(1));
+    fireEvent.click(screen.getByRole("button", { name: "Close review" }));
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    lists.set(TEAM, settled(notes));
+    lists.set(PERSONAL, { kind: "silent" });
+    await act(async () => {
+      heldWrites.shift()?.();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(needsYouItems()).toEqual([]));
+    await returnAfterThreeMinutes();
+    expect(needsYouItems()).toEqual([]);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.replaced).toEqual(["w1"]);
+  });
+
+  it("does not take a list answer held from before the same person signed out and back in", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const notes = proposal("Notes", "w1", 1_000, true);
+    lists.set(PERSONAL, { kind: "skills", skills: [] });
+    lists.set(TEAM, { kind: "skills", skills: [notes] });
+    signIn(USER_A);
+    mountBell(personalAndTeam(), LIST_ONLY);
+    await screen.findByRole("listitem", { name: "Notes w1 env-team" });
+    holdLists = true;
+    await vi.advanceTimersByTimeAsync(THREE_MINUTES);
+    await waitFor(() => expect(heldCalls).toHaveLength(2));
+    const beforeSignOut = heldCalls.splice(0);
+
+    act(() => signOut());
+    lists.set(TEAM, settled(notes));
+    act(() => signIn(USER_A));
+    // Fresh reads of their own, not the two still out from before.
+    await waitFor(() => expect(heldCalls).toHaveLength(2));
+    await act(async () => {
+      for (const call of beforeSignOut) call.release();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      for (const call of heldCalls.splice(0)) call.release();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(screen.queryByRole("listitem")).toBeNull());
+    expect(listCalls.every((call) => call.userId === USER_A)).toBe(true);
+  });
+
+  it("reads a list it left unsent when the window lost focus, as soon as the person comes back", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    holdLists = true;
+    signIn(USER_A);
+    mountBell(manyTeams(5), LIST_ONLY);
+    await waitFor(() => expect(listCalls).toHaveLength(4));
+
+    setAttended(false);
+    await act(async () => {
+      for (const call of heldCalls.splice(0)) call.release();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listCalls.map((call) => call.environmentId)).not.toContain("env-4");
+
+    holdLists = false;
+    await vi.advanceTimersByTimeAsync(10_000);
+    setAttended(true);
+    await waitFor(() =>
+      expect(listCalls.map((call) => call.environmentId)).toContain("env-4"),
+    );
+  });
+
+  it("does not try a failed list again while the window is open but not focused", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    lists.set(TEAM, { kind: "silent" });
+    signIn(USER_A);
+    const harness = mountBell(personalAndTeam(), LIST_ONLY);
+    // The app's client tries a failed read once more; the harness's tries none.
+    harness.queryClient.setDefaultOptions({
+      queries: {
+        ...harness.queryClient.getDefaultOptions().queries,
+        retry: 1,
+      },
+    });
+    await waitFor(() =>
+      expect(
+        listCalls.filter((call) => call.environmentId === TEAM),
+      ).toHaveLength(1),
+    );
+    // Still visible: TanStack pauses a retry only for a hidden page.
+    act(() => {
+      hasFocus.mockReturnValue(false);
+      window.dispatchEvent(new Event("blur"));
+    });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect(
+      listCalls.filter((call) => call.environmentId === TEAM),
+    ).toHaveLength(1);
   });
 });
 
