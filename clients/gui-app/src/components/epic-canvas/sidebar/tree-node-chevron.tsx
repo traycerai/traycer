@@ -57,10 +57,11 @@ export function FingerChevron(props: {
       aria-hidden="true"
       data-testid="tree-finger-chevron"
       onClick={props.onToggle}
-      // Out to the row's edges above and below and 12px into the indent on
-      // the left, but only across the 6px gap on the right: past it the box
-      // would take taps on the row's icon, which open the row.
-      className="relative inline-flex cursor-pointer before:absolute before:-inset-y-2 before:-left-3 before:-right-1.5 before:content-['']"
+      // To 1px short of the row's edges above and below (rows can sit at
+      // fractional positions), 12px into the indent on the left, and only
+      // across the 6px gap on the right: past it the box would take taps on
+      // the row's icon, which open the row.
+      className="relative inline-flex cursor-pointer before:absolute before:inset-y-[calc(-0.5rem_+_1px)] before:-left-3 before:-right-1.5 before:content-['']"
     >
       <TreeChevron expanded={props.expanded} onToggle={undefined} />
     </span>
