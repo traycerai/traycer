@@ -35,9 +35,8 @@ import "@/index.css";
  * `window.__botChatApprovals.decisions()` lists what the queue decided.
  *
  * Beside it, an edit's revert question held as the chat tile holds it (its
- * open state and its "Also revert artifacts" choice in the tile's UI state),
- * shown only while the fixture's Detailed view is on: `openRevertQuestion`,
- * `showDetailedView` and `revertCalls` drive and read it.
+ * open state and its "Also revert artifacts" choice in the tile's UI state):
+ * `openRevertQuestion` and `revertCalls` drive and read it.
  */
 
 declare global {
@@ -46,7 +45,6 @@ declare global {
       readonly ready: true;
       readonly decisions: () => ReadonlyArray<readonly [string, boolean]>;
       readonly openRevertQuestion: () => void;
-      readonly showDetailedView: (detailed: boolean) => void;
       readonly revertCalls: () => ReadonlyArray<boolean | "keep">;
     };
   }
@@ -101,7 +99,6 @@ function settled(
 const decisions: Array<readonly [string, boolean]> = [];
 const revertCalls: Array<boolean | "keep"> = [];
 let dispatchQuestion: (action: ChatTileUiAction) => void = () => undefined;
-let setDetailedView: (detailed: boolean) => void = () => undefined;
 
 window.__botChatApprovals = {
   ready: true,
@@ -109,15 +106,11 @@ window.__botChatApprovals = {
   openRevertQuestion: () => {
     dispatchQuestion({ type: "setRevertOnEditOpen", open: true });
   },
-  showDetailedView: (detailed) => {
-    setDetailedView(detailed);
-  },
   revertCalls: () => [...revertCalls],
 };
 
 /** An edit's revert question, held and shown as the chat tile does. */
 function RevertQuestion(): ReactNode {
-  const [detailed, setDetailed] = useState(true);
   const [state, dispatch] = useReducer(
     chatTileUiReducer,
     undefined,
@@ -125,17 +118,13 @@ function RevertQuestion(): ReactNode {
   );
   useLayoutEffect(() => {
     dispatchQuestion = dispatch;
-    setDetailedView = setDetailed;
   }, []);
   const close = (): void => {
     dispatch({ type: "setRevertOnEditOpen", open: false });
   };
   return (
     <>
-      {/* Marks the view this render committed, for a check made at once. */}
-      <span hidden data-fixture-detailed-view={String(detailed)} />
       <RevertOnEditDialog
-        shown={detailed}
         open={state.revertOnEditOpen}
         onOpenChange={(open) => {
           dispatch({ type: "setRevertOnEditOpen", open });
