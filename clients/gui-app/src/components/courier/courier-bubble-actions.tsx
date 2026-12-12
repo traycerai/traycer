@@ -59,12 +59,12 @@ const LINE =
  * tap instead, in place, growing its row while it is open.
  */
 export function CourierBubbleLine(props: {
-  readonly side: "bot" | "person";
+  readonly align: "start" | "end";
   readonly actions: ReactNode;
 }): ReactNode {
   const phone = useIsMobileViewport();
   if (props.actions === null) return null;
-  const person = props.side === "person";
+  const end = props.align === "end";
   const actions = (
     <div
       data-testid="courier-bubble-actions"
@@ -81,7 +81,7 @@ export function CourierBubbleLine(props: {
         data-mobile-shell-touch-scope=""
         className={cn(
           LINE,
-          person ? "flex-row-reverse self-end" : "self-start",
+          end ? "flex-row-reverse self-end" : "self-start",
           OPEN_ON_TAP,
         )}
       >
@@ -100,7 +100,7 @@ export function CourierBubbleLine(props: {
           // A little taller than the gap the row keeps for it, over the
           // descenders of a line of text below it.
           "absolute inset-x-0 top-0 z-10 h-7.5 bg-background py-1",
-          person && "flex-row-reverse",
+          end && "flex-row-reverse",
           OPEN_ON_POINT,
         )}
       >

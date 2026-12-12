@@ -772,7 +772,7 @@ function CourierTextItem({
             scope={scope}
             anchorId={segment.id}
             anchorText={segment.markdown}
-            side="bot"
+            align="start"
           />
         )}
         {pullRequestCards === null
@@ -785,7 +785,7 @@ function CourierTextItem({
               />
             ))}
       </div>
-      <CourierBubbleLine side="bot" actions={actions} />
+      <CourierBubbleLine align="start" actions={actions} />
     </div>
   );
 }

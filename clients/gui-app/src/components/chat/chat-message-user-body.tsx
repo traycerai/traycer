@@ -1049,12 +1049,12 @@ function CourierUserMessageLine(props: UserMessageCourierInput): ReactNode {
             scope={scope}
             anchorId={props.messageId}
             anchorText={props.copyText}
-            side="person"
+            align="end"
           />
         </div>
       )}
       <CourierBubbleLine
-        side="person"
+        align="end"
         actions={userMessageCourierLineActions(scope, props, more)}
       />
     </>
