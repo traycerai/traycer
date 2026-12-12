@@ -1,8 +1,9 @@
 import { CONNECTOR_CATALOGUE } from "@traycer/protocol/environment/connector-catalogue";
 
 /**
- * The chat the card is drawn in. `ownerUserId` stays null: this card does
- * not infer an environment from a person, a bot, or a task grouping.
+ * The chat an injected answer is about. `ownerUserId` stays null: this card
+ * does not infer an environment from a person, a bot, or a task grouping.
+ * Production passes no resolver and reads the computer the chat is on.
  */
 export interface ProposalEnvironmentQuery {
   readonly taskId: string;
@@ -14,17 +15,10 @@ export type ProposalEnvironmentAnswer =
   | { readonly kind: "environment"; readonly environmentId: string }
   | { readonly kind: "unavailable" };
 
-/** The only production answer until a live task-to-environment resolver exists. */
+/** An answer a test or a caller already holds. Production does not pass one. */
 export interface ProposalEnvironmentResolver {
   resolve(query: ProposalEnvironmentQuery): Promise<ProposalEnvironmentAnswer>;
 }
-
-export const closedProposalEnvironmentResolver: ProposalEnvironmentResolver = {
-  resolve(query: ProposalEnvironmentQuery): Promise<ProposalEnvironmentAnswer> {
-    void query;
-    return Promise.resolve({ kind: "unavailable" });
-  },
-};
 
 export type ProposalEnvironmentRead =
   | { readonly kind: "pending" }

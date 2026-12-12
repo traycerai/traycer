@@ -1,8 +1,10 @@
 /**
  * Reads and the dismiss write for a connector proposal card.
- * The environment key is the chat subject, never an inferred environment.
- * The services key is the environment the resolver returned and the viewer
- * whose sign-in sent the read. A block id is unique only within its chat.
+ * The environment key is an injected chat subject. Production reads the
+ * computer the chat is on and does not cache that placement here.
+ * The services key is that computer's environment and the viewer whose
+ * sign-in sent the read. The read appends the sign-in era. A block id is
+ * unique only within its chat.
  */
 export const connectorProposalQueryKeys = {
   environment: (subject: {
