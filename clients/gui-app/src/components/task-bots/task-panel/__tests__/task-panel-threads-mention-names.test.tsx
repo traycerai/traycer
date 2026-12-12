@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
@@ -20,7 +21,7 @@ const EPIC_ID = "epic-threads-preview";
 const HOST_ID = "host-1";
 const ME = "me";
 
-function Tab(): ReturnType<typeof TaskPanelThreadsTab> {
+function Tab(): ReactNode {
   const bots = useOpenTaskBots(EPIC_ID);
   return <TaskPanelThreadsTab epicId={EPIC_ID} tabId="tab-1" bots={bots} />;
 }
