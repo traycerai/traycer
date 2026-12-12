@@ -57,13 +57,13 @@ import "@/index.css";
  * the same chats. `window.__threadMarkProbe.showFront(id)` puts a tile in
  * front; `?front=<tile id>` starts with that tile in front instead.
  * `?create=ok` answers the host's `epic.createChat`, `?create=refuse` fails it
- * with an error and `?create=refuse-typed` answers with a refusal, for "Add a bot" when no unused bot is open. `?newbot=1` adds one
- * more bot, `new-bot`, that is unused: the viewer's own bot this device
- * added, its session loaded with nothing in it, so "Add a bot" reuses its tab
- * rather than opening another. `?form=row`
- * names the front tile in the tile bar's own row (`MobileCurrentTileBar`, as
- * a narrow window with a menu bar and the second of two panes draw it)
- * instead of in the header.
+ * with an error and `?create=refuse-typed` answers with a refusal, for "Add a
+ * bot" when no unused bot is open. `?newbot=1` adds one more bot, `new-bot`,
+ * that is unused: the viewer's own bot this device added, its session loaded
+ * with nothing in it, so "Add a bot" reuses its tab rather than opening
+ * another. `?form=row` names the front tile in the tile bar's own row
+ * (`MobileCurrentTileBar`, as a narrow window with a menu bar and the second of
+ * two panes draw it) instead of in the header.
  */
 
 interface ThreadMarkProbe {
@@ -72,7 +72,10 @@ interface ThreadMarkProbe {
   readonly openTileIds: () => ReadonlyArray<string>;
   /** How many `epic.createChat` requests the host was sent. */
   readonly createChatCount: () => number;
-  /** Whether the last create was sent and its requested greeting is cleared, as a failed create leaves it. */
+  /**
+   * Whether the last create was sent and its requested greeting is cleared,
+   * as a failed create leaves it.
+   */
   readonly createFailureHandled: () => boolean;
   readonly showFront: (tileId: string) => void;
 }
