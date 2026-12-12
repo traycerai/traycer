@@ -106,13 +106,22 @@ function useSkillStoreWrite<TVariables>(
       if (error instanceof SupersededAuthEraError) return;
       toastFromAuthError(error, describe(variables).failure);
     },
-    onSettled: () =>
+    onSettled: () => {
       // The write may have landed even when nothing came back. Read again;
       // do not send it a second time. A transport failure of this read
       // leaves what was already shown.
-      queryClient.invalidateQueries({
+      const reread = queryClient.invalidateQueries({
         queryKey: skillStoreQueryKeys.changing(userId, environmentId),
-      }),
+      });
+      // The bell's items come from every configuration's list, and the same
+      // change shows in a team's list and in Personal: a new round reads them
+      // all, joining the read just started here, and the write does not wait
+      // for it.
+      void queryClient.invalidateQueries({
+        queryKey: skillStoreQueryKeys.reviewRounds(userId),
+      });
+      return reread;
+    },
   });
   // The control's disabled state arrives on the next paint. A second press
   // in that gap, or from another control on the same skill, reads the write

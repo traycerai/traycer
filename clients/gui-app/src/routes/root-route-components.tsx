@@ -26,6 +26,7 @@ import {
 import { NotificationEmissionController } from "@/components/layout/bridges/notification-emission-controller";
 import { NotificationFocusBridge } from "@/components/layout/bridges/notification-focus-bridge";
 import { useAppIconBadge } from "@/hooks/notifications/use-app-icon-badge";
+import { useSkillReviewReader } from "@/hooks/skill-store/use-skill-review-reader";
 import { useDeliveredNotificationsFeedTrigger } from "@/hooks/notifications/use-delivered-notifications-feed-trigger";
 import { SystemTabModalHost } from "@/components/layout/dialogs/system-tab-modal-host";
 import { SweepReviewDialogHost } from "@/components/epics/sweep-review-dialog-host";
@@ -125,6 +126,9 @@ export function RootComponent() {
       <HostLifecycleAnalyticsBridge />
       <NotificationEmissionController />
       <AppIconBadgePublisher />
+      {/* The bell's skill reads, once per window and with no computer: a
+          person reviews their teams' skills whether or not one runs. */}
+      <SkillReviewReader />
       <VisibleScreenPublisher
         standalone={standaloneScreenOf(
           showOnboarding || isOnboardingRoute,
@@ -222,6 +226,11 @@ export function RootComponent() {
 /** Its own component so a count change re-renders this and not the root. */
 function AppIconBadgePublisher(): null {
   useAppIconBadge();
+  return null;
+}
+
+function SkillReviewReader(): null {
+  useSkillReviewReader();
   return null;
 }
 

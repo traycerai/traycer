@@ -190,6 +190,9 @@ vi.mock("@/providers/use-runner-host", () => ({
     // composes from its configured cloud-UI base.
     signInUrl: "https://platform.test/sign-in",
   }),
+  // The Notifications row's count follows this device's counted severities,
+  // which a shell with no push permission leaves to the settings store.
+  useRunnerHostOrNull: () => null,
 }));
 
 const rowSpies = vi.hoisted(() => ({

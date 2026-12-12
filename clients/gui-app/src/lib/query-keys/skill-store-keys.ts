@@ -30,6 +30,12 @@ export const skillStoreQueryKeys = {
   /** Content never changes under one fingerprint, whichever version names it. */
   fileText: (userId: string | null, sha256: string | null) =>
     ["skillStore", userId, "fileText", sha256] as const,
+  /** Every round of the bell's reads for the person: what a write invalidates. */
+  reviewRounds: (userId: string | null) =>
+    ["skillStore", userId, "reviewRound"] as const,
+  /** The bell's round over these environments' lists; a new set of environments is a new round. */
+  reviewRound: (userId: string | null, environmentIds: readonly string[]) =>
+    [...skillStoreQueryKeys.reviewRounds(userId), environmentIds] as const,
 };
 
 export const skillStoreMutationKeys = {

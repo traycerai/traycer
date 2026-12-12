@@ -1,5 +1,14 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
+import {
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
+import type {
+  QueryObserverResult,
+  UseQueryResult,
+} from "@tanstack/react-query";
 import { Lock, Search } from "lucide-react";
 import { useConfigurationIsPersonal } from "@/components/settings/environment/configuration-source";
 import { skillsReadFailed } from "@/components/settings/environment/mcp-skills-copy";
@@ -30,6 +39,12 @@ import {
   sayChangedWhileLooking,
 } from "@/lib/skill-store/skill-store-words";
 import { cn } from "@/lib/utils";
+import {
+  acknowledgeSettingsOpenIntent,
+  settingsOpenIntentReview,
+  useSettingsOpenIntent,
+  type SettingsOpenIntent,
+} from "@/stores/tabs/settings-open-intent-store";
 import { InfoTip } from "./info-tip";
 import {
   LEVEL_FILTERS,
@@ -102,6 +117,7 @@ export function SkillListTab(props: {
       <SkillList
         environmentId={props.environmentId}
         skills={list.data.skills}
+        reread={() => list.refetch({ cancelRefetch: false })}
         filter={props.filter}
         search={props.search}
         onFilter={props.onFilter}
@@ -125,6 +141,8 @@ export function SkillListTab(props: {
 function SkillList(props: {
   readonly environmentId: string;
   readonly skills: readonly ListedSkill[];
+  /** Reads the list again, joining a read already on its way. */
+  readonly reread: () => Promise<QueryObserverResult<SkillList>>;
   readonly filter: LevelFilter;
   readonly search: string;
   readonly onFilter: (filter: LevelFilter) => void;
@@ -134,6 +152,9 @@ function SkillList(props: {
   // What is open resets with this tab. The query and the level live on the
   // page, so a trip through Built-in or Deleted keeps them.
   const [open, setOpen] = useState<OpenOverList | null>(null);
+  useReviewAskedFor(props.environmentId, props.reread, (skillId, version) =>
+    setOpen({ kind: "review", skillId, version }),
+  );
   const rows = useMemo(
     () => skillRows(props.skills, personal),
     [props.skills, personal],
@@ -222,6 +243,49 @@ function SkillList(props: {
       ) : null}
     </div>
   );
+}
+
+/**
+ * Opens the review the bell asked for once a list read after the press
+ * confirms this person still reviews that waiting version. A change settled
+ * meanwhile says so instead, and the list stays where its strip is. The ask
+ * is used once, by the configuration it names; a later pick or another
+ * account before then drops it, and a read that fails opens nothing.
+ */
+function useReviewAskedFor(
+  environmentId: string,
+  reread: () => Promise<QueryObserverResult<SkillList>>,
+  openReview: (skillId: string, version: string) => void,
+): void {
+  const intent = useSettingsOpenIntent("skills");
+  const asked = intent?.review?.environmentId === environmentId ? intent : null;
+  const readAgain = useEffectEvent(reread);
+  const answer = useEffectEvent(
+    (askedIntent: SettingsOpenIntent, read: QueryObserverResult<SkillList>) => {
+      acknowledgeSettingsOpenIntent(askedIntent.id);
+      const review = settingsOpenIntentReview(askedIntent);
+      if (review === null || read.isError) return;
+      const skill = read.data?.skills.find(
+        (entry) => entry.skillId === review.skillId,
+      );
+      if (
+        skill?.reviewer === true &&
+        skill.waiting.some((change) => change.version === review.version)
+      )
+        openReview(review.skillId, review.version);
+      else sayChangedWhileLooking();
+    },
+  );
+  useEffect(() => {
+    if (asked === null) return undefined;
+    let current = true;
+    void readAgain().then((read) => {
+      if (current) answer(asked, read);
+    });
+    return () => {
+      current = false;
+    };
+  }, [asked]);
 }
 
 function LevelPills(props: {

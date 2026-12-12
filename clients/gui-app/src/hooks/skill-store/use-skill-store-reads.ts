@@ -128,16 +128,46 @@ export function useSkillListQuery(
     (userId) => skillStoreQueryKeys.list(userId, environmentId),
     environmentId === null
       ? null
-      : (auth, userId) =>
-          readSkillStore(
-            { auth, environmentId, userId },
-            "list",
-            {},
-            skillListSchema,
-          ),
+      : (auth, userId) => readSkillList(auth, userId, environmentId),
     "changing",
     null,
   );
+}
+
+function readSkillList(
+  auth: SkillStoreAuth,
+  userId: string,
+  environmentId: string,
+): Promise<SkillList> {
+  return readSkillStore(
+    { auth, environmentId, userId },
+    "list",
+    {},
+    skillListSchema,
+  );
+}
+
+/**
+ * The page's list read as the bell shares it: the same entry, so a read by
+ * either is the other's. It sets no freshness of its own: the page keeps its
+ * list current while it is shown, and the bell reads in rounds
+ * (`useSkillReviewReader`).
+ */
+export function skillListQueryOptions(
+  auth: SkillStoreAuth | null,
+  userId: string | null,
+  environmentId: string,
+) {
+  // `auth` only sends as the person the key already names.
+  // eslint-disable-next-line @tanstack/query/exhaustive-deps
+  return queryOptions({
+    queryKey: skillStoreQueryKeys.list(userId, environmentId),
+    meta: signInReadMeta(userId, null),
+    queryFn: () => {
+      if (auth === null || userId === null) throw new Error();
+      return readSkillList(auth, userId, environmentId);
+    },
+  });
 }
 
 /** The Deleted tab, newest deletion first. */

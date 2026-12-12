@@ -1,0 +1,34 @@
+import { useSyncExternalStore } from "react";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
+
+/**
+ * Whether the person is at this window: it can be seen and has focus. A read
+ * that keeps a list current while someone looks at it polls only then, and
+ * reads again when they come back. TanStack's own focus manager never fires
+ * in the desktop shell, so the window's events are read here.
+ */
+export function useWindowAttended(): boolean {
+  return useSyncExternalStore(
+    subscribeAttention,
+    windowAttended,
+    windowAttended,
+  );
+}
+
+function windowAttended(): boolean {
+  return isDocumentVisible() && document.hasFocus();
+}
+
+function subscribeAttention(listener: () => void): () => void {
+  const unsubscribe = subscribeDocumentVisibility(listener);
+  window.addEventListener("focus", listener);
+  window.addEventListener("blur", listener);
+  return () => {
+    unsubscribe();
+    window.removeEventListener("focus", listener);
+    window.removeEventListener("blur", listener);
+  };
+}

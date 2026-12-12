@@ -38,10 +38,19 @@ export interface SettingsOpenIntent {
   readonly hostId: string | null;
   /**
    * The open's act, counted by the Environment pick store when it names a
-   * machine: the machine steers the page only while no later act happened
-   * ({@link settingsOpenIntentHostId}).
+   * machine or a review: either steers the page only while no later act
+   * happened ({@link settingsOpenIntentHostId}, {@link settingsOpenIntentReview}).
    */
   readonly act: number;
+  /** A waiting change the Skills page opens its review on ({@link armSkillReviewOpenIntent}). */
+  readonly review: SkillReviewAsked | null;
+}
+
+/** The bell's Review: which change, as the list of `environmentId` holds it. */
+export interface SkillReviewAsked {
+  readonly environmentId: string;
+  readonly skillId: string;
+  readonly version: string;
 }
 
 interface SettingsOpenIntentState {
@@ -77,9 +86,42 @@ export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
       ? 0
       : useSettingsEnvironmentPickStore.getState().startFollow();
   useSettingsOpenIntentStore.setState({
-    intent: { id, section, tab, draft, hostId, act },
+    intent: { id, section, tab, draft, hostId, act, review: null },
     lastId: id,
   });
+}
+
+/**
+ * Records a review for the Skills page to open, replacing whatever an earlier
+ * open left. Armed after the open that moves Settings to the page, which
+ * clears an intent it did not ask for itself. Counted as the person's act, so
+ * a later pick or another account drops it before the page opens it.
+ */
+export function armSkillReviewOpenIntent(review: SkillReviewAsked): void {
+  const id = useSettingsOpenIntentStore.getState().lastId + 1;
+  const act = useSettingsEnvironmentPickStore.getState().startFollow();
+  useSettingsOpenIntentStore.setState({
+    intent: {
+      id,
+      section: "skills",
+      tab: null,
+      draft: null,
+      hostId: null,
+      act,
+      review,
+    },
+    lastId: id,
+  });
+}
+
+/** The review the intent asked for, while the open is still the newest act. */
+export function settingsOpenIntentReview(
+  intent: SettingsOpenIntent,
+): SkillReviewAsked | null {
+  if (intent.review === null) return null;
+  return useSettingsEnvironmentPickStore.getState().acts === intent.act
+    ? intent.review
+    : null;
 }
 
 /**

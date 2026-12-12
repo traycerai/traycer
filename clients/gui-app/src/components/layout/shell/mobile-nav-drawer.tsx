@@ -56,10 +56,9 @@ import {
 } from "@/components/home/data/home-page.data";
 import { useHistoryQuery } from "@/hooks/home/use-history-query";
 import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
-import {
-  notificationBellAccessibleLabel,
-  useNotificationBellState,
-} from "@/stores/notifications/merged-notifications";
+import { bellAccessibleLabel, bellMarkOf } from "@/lib/notifications/bell-mark";
+import { useNotificationBellState } from "@/stores/notifications/merged-notifications";
+import { useSkillReviewNeedsYouCount } from "@/stores/notifications/needs-you-task-count-store";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { useEpicDeleteInFlightReader } from "@/hooks/epic/use-epic-batch-delete-mutation";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
@@ -334,16 +333,19 @@ export function MobileNavDrawer(): ReactNode {
 
 /**
  * The strip's Notifications row in the drawer: it opens the notifications sheet
- * and picks its mark as the phone header's bell does (the count of what
- * needs attention, else a dot for anything unread, and none while the status
- * is unavailable, which its name alone says), drawn neutral as the strip's
- * row draws it, and it is gated as the strip's row is.
+ * and picks its mark as the phone header's bell does (the count of skill
+ * changes waiting for the person, else of what needs attention, else a dot
+ * for anything unread, and none while the status is unavailable, which its
+ * name alone says), drawn neutral as the strip's row draws it, and it is gated
+ * as the strip's row is.
  */
 function MobileNavNotificationsRow(props: {
   readonly onOpen: () => void;
 }): ReactNode {
   const admitted = useAuthStore((state) => admitsLocalPlane(state.status));
   const bellState = useNotificationBellState();
+  const needsYouCount = useSkillReviewNeedsYouCount();
+  const mark = bellMarkOf(bellState, needsYouCount);
   const openNotifications = useOpenMobileNotificationCenter();
   if (!admitted) return null;
   return (
@@ -352,7 +354,7 @@ function MobileNavNotificationsRow(props: {
       variant="ghost"
       className={cn(ROW_CLASS, "mb-1 shrink-0")}
       data-testid="mobile-nav-notifications"
-      aria-label={notificationBellAccessibleLabel(bellState)}
+      aria-label={bellAccessibleLabel(bellState, needsYouCount)}
       onClick={() => {
         props.onOpen();
         openNotifications();
@@ -360,7 +362,19 @@ function MobileNavNotificationsRow(props: {
     >
       <Bell className="size-4" />
       <span className="flex-1 text-left">Notifications</span>
-      {bellState.kind === "attention" ? (
+      {mark === "needsYou" ? (
+        <Badge
+          variant="muted"
+          size="sm"
+          aria-hidden
+          data-testid="mobile-nav-notifications-needs-you-count"
+        >
+          <span className="tabular-nums">
+            {formatUnreadCount(needsYouCount)}
+          </span>
+        </Badge>
+      ) : null}
+      {mark === "attention" && bellState.kind === "attention" ? (
         <Badge
           variant="muted"
           size="sm"
@@ -372,7 +386,7 @@ function MobileNavNotificationsRow(props: {
           </span>
         </Badge>
       ) : null}
-      {bellState.kind === "quietDot" ? (
+      {mark === "quietDot" ? (
         <span
           aria-hidden
           data-testid="mobile-nav-notifications-quiet-dot"

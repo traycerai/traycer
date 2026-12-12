@@ -6,6 +6,7 @@ import {
   useRereadSkillStoreOnFocus,
   useSkillListQuery,
 } from "@/hooks/skill-store/use-skill-store-reads";
+import { useSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import { DeletedSkillsTab } from "./deleted-skills-tab";
 import { InfoTip } from "./info-tip";
 import { SkillListTab } from "./skill-list-tab";
@@ -27,6 +28,18 @@ export function SkillsSettingsPage(props: {
   // configuration drops these. A trip through Built-in or Deleted does not.
   const [filter, setFilter] = useState<LevelFilter>("all");
   const [search, setSearch] = useState("");
+  const [tab, setTab] = useState("skills");
+  // The bell's Review lands on Skills, where the list opens it, whichever
+  // tab was open: once for each Review, so a list that cannot be read yet
+  // does not hold the person there.
+  const intent = useSettingsOpenIntent("skills");
+  const reviewAsked =
+    intent?.review?.environmentId === props.environmentId ? intent.id : null;
+  const [reviewLanded, setReviewLanded] = useState<number | null>(null);
+  if (reviewAsked !== null && reviewAsked !== reviewLanded) {
+    setReviewLanded(reviewAsked);
+    setTab("skills");
+  }
   const rowCount = list.data?.skills.filter(
     (skill) => skill.inUse !== null,
   ).length;
@@ -42,7 +55,7 @@ export function SkillsSettingsPage(props: {
       }
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
-      <Tabs defaultValue="skills" className="gap-4">
+      <Tabs value={tab} onValueChange={setTab} className="gap-4">
         <TabsList variant="line" size="wrap">
           <TabsTrigger value="skills">
             Skills
