@@ -130,12 +130,7 @@ it("a handed-off forced update with no baked ML-DSA key fails before its update 
   state.done = Promise.withResolvers<unknown>();
   state.calls = [];
   state.command = "host update";
-  state.args = [
-    "host",
-    "update",
-    "--force",
-    "--require-mldsa-host-update",
-  ];
+  state.args = ["host", "update", "--force", "--require-mldsa-host-update"];
   state.updateBuilderCalls = 0;
   state.fatalOnRefusal = false;
   state.before = [
@@ -143,10 +138,7 @@ it("a handed-off forced update with no baked ML-DSA key fails before its update 
     ...process.listeners("unhandledRejection"),
   ];
 
-  const originalPlatform = Object.getOwnPropertyDescriptor(
-    process,
-    "platform",
-  );
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
   if (originalPlatform === undefined) throw new Error("no platform");
   const { config } = await import("../config");
   const originalMldsaKeys = config.hostTrustedMldsaPubkeys;
