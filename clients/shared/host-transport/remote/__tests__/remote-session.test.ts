@@ -847,7 +847,9 @@ describe("the methods a computer's session records from its handshake", () => {
 
   it("are every method the ack lists, the ones the pool never serves included", async () => {
     const relay = new FakeRelayHost();
-    relay.floorRpcManifest = currentHostRpcManifests().floor;
+    const manifests = currentHostRpcManifests();
+    relay.floorRpcManifest = manifests.floor;
+    relay.optionalRpcManifest = manifests.optional;
     const session = new RemoteSession({
       ...buildSessionOptions(
         relay,
