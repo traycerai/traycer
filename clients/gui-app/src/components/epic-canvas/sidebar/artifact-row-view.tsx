@@ -14,7 +14,7 @@ export interface ArtifactRowViewProps {
   readonly hasChildren: boolean;
   readonly expanded: boolean;
   readonly onToggle: (event: MouseEvent<HTMLSpanElement>) => void;
-  /** The chevron a finger uses: a 28px target around the 12px glyph. */
+  /** The chevron a finger uses: a row-tall target around the 12px glyph. */
   readonly fingerChevron: boolean;
   /** The selection checkbox in bulk-selection mode, between chevron and body. */
   readonly selection: ReactNode;

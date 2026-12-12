@@ -190,9 +190,10 @@ const buttonVariants = cva(
         // `icon-xs` in a tree row a finger uses: the 24px box stays, and its
         // hit area reaches 6px to each side and the row's full 28px height,
         // the room it has between the row's other control and the rows above
-        // and below.
+        // and below. The pseudo's insets start inside the base's 1px border,
+        // hence the extra pixel.
         "icon-xs-row":
-          "size-6 rounded-sm before:absolute before:-inset-x-1.5 before:-inset-y-0.5 before:content-[''] [&_svg:not([class*='size-'])]:size-3",
+          "size-6 rounded-sm before:absolute before:inset-x-[calc(-0.375rem_-_1px)] before:inset-y-[calc(-0.125rem_-_1px)] before:content-[''] [&_svg:not([class*='size-'])]:size-3",
         // Keep the compact glyph while giving mobile and coarse-pointer
         // actions a full 44px interactive target.
         "icon-sm-touch":
