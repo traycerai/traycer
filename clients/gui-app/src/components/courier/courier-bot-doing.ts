@@ -203,27 +203,37 @@ const DOING_TEXT: Readonly<Record<CourierBotDoing, string>> = {
 };
 
 /**
- * The working line: the bot's own step while its turn runs, else, while only
- * workers it started run, that it is waiting on them.
+ * The working line: the chat's own step while its turn runs, else, while
+ * workers it started work, that it is waiting on them, else nothing (the
+ * row may still hold its failed workers' chip).
  */
 export type CourierWorkingLineState =
   | { readonly kind: "bot"; readonly doing: CourierBotDoing }
-  | { readonly kind: "waiting"; readonly workers: number };
+  | { readonly kind: "waiting" }
+  | { readonly kind: "none" };
 
 export function courierWorkingLineState(input: {
   readonly working: boolean;
   readonly doing: CourierBotDoing;
   readonly workers: number;
 }): CourierWorkingLineState {
-  if (!input.working && input.workers > 0) {
-    return { kind: "waiting", workers: input.workers };
-  }
-  return { kind: "bot", doing: input.doing };
+  if (input.working) return { kind: "bot", doing: input.doing };
+  if (input.workers > 0) return { kind: "waiting" };
+  return { kind: "none" };
 }
 
-export function courierWorkingLineText(state: CourierWorkingLineState): string {
-  if (state.kind === "bot") return DOING_TEXT[state.doing];
-  return `Waiting on ${workersPhrase(state.workers)}…`;
+/** The line's words; `null` for none. The count is the chip's to show. */
+export function courierWorkingLineText(
+  state: CourierWorkingLineState,
+): string | null {
+  switch (state.kind) {
+    case "bot":
+      return DOING_TEXT[state.doing];
+    case "waiting":
+      return "Waiting on workers…";
+    case "none":
+      return null;
+  }
 }
 
 /** "1 worker", "13 workers". */

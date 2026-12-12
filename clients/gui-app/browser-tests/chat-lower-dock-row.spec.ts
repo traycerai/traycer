@@ -5,7 +5,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 
 // The row above a bot's message box: the working line (what the bot is doing,
-// or "Waiting on N workers…") at the left and the chips at the right end of
+// or "Waiting on workers…") at the left and the chips at the right end of
 // the same row: the workers chip first, then the dock's (file changes,
 // background tasks, the Todo). The line truncates where the tile is too narrow,
 // and the chips stay on its row. The row has no band of its own: its container paints no
@@ -26,38 +26,17 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 
 const SHOTS_DIR = process.env.LOWER_DOCK_SHOTS_DIR;
 
-type WorkingState = "none" | "plain" | "agents" | "waiting";
-type ChipsState = "none" | "one" | "many";
-type ViewState = "bots" | "detailed";
-
-interface DockState {
-  readonly working: WorkingState;
-  readonly agents: number;
-  readonly doing: string;
-  readonly chips: ChipsState;
-  readonly view: ViewState;
-  readonly question: boolean;
-  readonly queue: boolean;
-  readonly tintTranscript: boolean;
-}
-
-interface LowerDockProbe {
-  readonly ready: boolean;
-  readonly set: (patch: Partial<DockState>) => void;
-  readonly state: () => DockState;
-  readonly scrollTo: (end: "top" | "bottom") => void;
-}
-
-declare global {
-  interface Window {
-    __lowerDock?: LowerDockProbe;
-  }
-}
+import type {
+  ChipsState,
+  ViewState,
+  WorkingState,
+} from "./support/lower-dock-probe.d.ts";
 
 test.use({ viewport: { width: 1000, height: 700 }, deviceScaleFactor: 1 });
 
 const WORKING_LINE = '[data-testid="courier-working-line"]';
 const WORKERS_CHIP = '[data-testid="courier-workers-chip"]';
+const FAILED_CHIP = '[data-testid="courier-failed-workers-chip"]';
 const CHIPS = '[data-testid="chat-dock-compact-strip"] button';
 const TRANSCRIPT = '[data-testid="lower-dock-transcript"]';
 const OVERLAY = "[data-chat-lower-surfaces-overlay]";
@@ -68,17 +47,36 @@ interface Start {
   readonly chips: ChipsState;
   readonly view?: ViewState;
   readonly agents?: number;
+  readonly background?: number;
+  readonly failed?: number;
+  readonly list?: "none" | "working" | "failed";
+  readonly theme?: "light" | "dark";
   readonly doing?: string;
   readonly question?: boolean;
 }
 
-async function open(page: Page, start: Start): Promise<void> {
+const START_DEFAULTS = {
+  view: "bots",
+  agents: 3,
+  background: 0,
+  failed: 0,
+  list: "none",
+  theme: "light",
+  doing: "thinking",
+} as const;
+
+async function open(page: Page, given: Start): Promise<void> {
+  const start = { ...START_DEFAULTS, ...given };
   const query = new URLSearchParams({
     working: start.working,
     chips: start.chips,
-    view: start.view === undefined ? "bots" : start.view,
-    agents: String(start.agents === undefined ? 3 : start.agents),
-    doing: start.doing === undefined ? "thinking" : start.doing,
+    view: start.view,
+    agents: String(start.agents),
+    background: String(start.background),
+    failed: String(start.failed),
+    list: start.list,
+    theme: start.theme,
+    doing: start.doing,
     question: start.question === true ? "1" : "0",
   });
   await page.goto(`${fixture("chat-lower-dock-row")}?${query.toString()}`);
@@ -89,7 +87,7 @@ async function open(page: Page, start: Start): Promise<void> {
   }
   const lineShown =
     start.working !== "none" &&
-    (start.view === undefined || start.view === "bots") &&
+    start.view === "bots" &&
     start.question !== true;
   if (lineShown) {
     await expect(page.locator(WORKING_LINE)).toBeVisible();
@@ -97,7 +95,7 @@ async function open(page: Page, start: Start): Promise<void> {
     if (start.working === "agents" || start.working === "waiting") {
       await expect(page.locator(WORKERS_CHIP)).toHaveAttribute(
         "aria-label",
-        `${String(start.agents === undefined ? 3 : start.agents)} workers`,
+        `${String(start.agents)} working`,
       );
     }
   }
@@ -132,15 +130,8 @@ function workingLine(page: Page): Locator {
   return page.locator('[data-testid="courier-working-status"]');
 }
 
-/** Whether the line's text is wider than the room the row leaves it. */
-function textIsCut(page: Page): Promise<boolean> {
-  return workingLine(page)
-    .locator(".truncate")
-    .evaluate((text) => text.scrollWidth > text.clientWidth);
-}
-
 async function chipBoxes(page: Page): Promise<Box[]> {
-  const chips = page.locator(`${WORKERS_CHIP}, ${CHIPS}`);
+  const chips = page.locator(`${WORKERS_CHIP}, ${FAILED_CHIP}, ${CHIPS}`);
   const count = await chips.count();
   const boxes: Box[] = [];
   for (let index = 0; index < count; index += 1) {
@@ -406,7 +397,9 @@ test.describe("the bots view, at desktop width", () => {
 
     const frame = await boxOf(composer(page));
     const line = await boxOf(workingLine(page));
-    await expect(page.locator(`${WORKERS_CHIP}, ${CHIPS}`)).toHaveCount(0);
+    await expect(
+      page.locator(`${WORKERS_CHIP}, ${FAILED_CHIP}, ${CHIPS}`),
+    ).toHaveCount(0);
     expect(line.x).toBeLessThan(frame.x + 40);
     for (const painted of await paintedFrom(page, WORKING_LINE)) {
       expect(painted.alpha, painted.element).toBe(0);
@@ -452,7 +445,7 @@ test.describe("the bots view, at desktop width", () => {
       '[data-testid="chat-lower-dock"] > div',
     );
     expect(stack[0].alpha, "the dock's stack").toBe(0);
-    const chips = page.locator(`${WORKERS_CHIP}, ${CHIPS}`);
+    const chips = page.locator(`${WORKERS_CHIP}, ${FAILED_CHIP}, ${CHIPS}`);
     const count = await chips.count();
     expect(count).toBeGreaterThan(1);
     for (let index = 0; index < count; index += 1) {
@@ -628,7 +621,7 @@ const WORDINGS: ReadonlyArray<{
   })),
   {
     patch: { working: "waiting", doing: "working" },
-    text: "Waiting on 13 workers…",
+    text: "Waiting on workers…",
   },
 ];
 
@@ -709,10 +702,6 @@ test.describe("at a phone's width, 390 by 844", () => {
       expect(right(chip)).toBeLessThanOrEqual(390);
       expect(chip.x).toBeGreaterThanOrEqual(0);
     }
-    expect(
-      await textIsCut(page),
-      "Waiting on 13 workers… is cut off with an ellipsis at 390px",
-    ).toBe(true);
     const overflow = await page.evaluate((layer) => {
       const root = document.documentElement;
       const overlay = document.querySelector(layer);

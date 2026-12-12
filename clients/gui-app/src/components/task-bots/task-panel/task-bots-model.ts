@@ -277,26 +277,90 @@ export function taskBotAgents(input: {
     if (list === undefined) threadIdsByBot.set(chat.threadOf, [chat.id]);
     else list.push(chat.id);
   }
-  const stateOf = (chat: TaskChatRow): TaskBotState =>
-    agentStateOf(chat, input);
-  return input.bots.map(({ chat: bot }) => {
-    const agents: TaskAgentRow[] = [];
-    const seen = new Set<string>([bot.id]);
-    const visit = (parentId: string, depth: number): void => {
-      for (const id of children.get(parentId) ?? []) {
-        if (seen.has(id)) continue;
-        seen.add(id);
-        const chat = byId.get(id);
-        if (chat === undefined || chat.archivedAt !== null) continue;
-        agents.push({ chat, depth, state: stateOf(chat) });
-        visit(id, depth + 1);
-      }
-    };
-    for (const rootId of [bot.id, ...(threadIdsByBot.get(bot.id) ?? [])]) {
-      visit(rootId, 0);
-    }
-    return { bot, agents };
+  return input.bots.map(({ chat: bot }) => ({
+    bot,
+    agents: agentsUnder(
+      [bot.id, ...(threadIdsByBot.get(bot.id) ?? [])],
+      children,
+      byId,
+    ).map(({ chat, depth }) => ({
+      chat,
+      depth,
+      state: agentStateOf(chat, input),
+    })),
+  }));
+}
+
+/**
+ * The workers a bot's chat or a thread's lists above its message box: for a
+ * bot, the agents started under it or under any of its threads, as
+ * {@link taskBotAgents} groups them; for a thread, the agents started under
+ * that thread alone. Any depth, each once, an archived agent left out with
+ * everything under it. None for an archived chat, or for a chat that is
+ * neither a bot nor a thread.
+ */
+export function chatWorkerRows(input: {
+  readonly chatId: string;
+  readonly chats: ReadonlyArray<TaskChatRow>;
+  /** `null` for a task whose artifacts are not known. */
+  readonly artifactIds: ReadonlyArray<string> | null;
+  readonly uncheckedChatIds: ReadonlyArray<string>;
+}): ReadonlyArray<TaskChatRow> {
+  const census = censusOf({
+    chatIds: input.chats.map((chat) => chat.id),
+    artifactIds: input.artifactIds,
+    uncheckedChatIds: input.uncheckedChatIds,
   });
+  const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
+  const own = byId.get(input.chatId);
+  if (own === undefined || own.archivedAt !== null) return [];
+  const role = roleOf(own, census);
+  if (role !== "bot" && role !== "thread") return [];
+  const rootIds =
+    role === "thread"
+      ? [own.id]
+      : [
+          own.id,
+          ...input.chats
+            .filter(
+              (chat) =>
+                chat.threadOf === own.id &&
+                chat.archivedAt === null &&
+                roleOf(chat, census) === "thread",
+            )
+            .map((chat) => chat.id),
+        ];
+  const children = childrenByParent(
+    input.chats
+      .filter((chat) => roleOf(chat, census) === "agent")
+      .sort((left, right) => left.createdAt - right.createdAt),
+  );
+  return agentsUnder(rootIds, children, byId).map(({ chat }) => chat);
+}
+
+/**
+ * The agents under `rootIds`, depth first, each agent's own agents after it:
+ * each once, an archived agent left out with everything under it.
+ */
+function agentsUnder(
+  rootIds: ReadonlyArray<string>,
+  children: ReadonlyMap<string, ReadonlyArray<string>>,
+  byId: ReadonlyMap<string, TaskChatRow>,
+): ReadonlyArray<{ readonly chat: TaskChatRow; readonly depth: number }> {
+  const found: { readonly chat: TaskChatRow; readonly depth: number }[] = [];
+  const seen = new Set<string>(rootIds);
+  const visit = (parentId: string, depth: number): void => {
+    for (const id of children.get(parentId) ?? []) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const chat = byId.get(id);
+      if (chat === undefined || chat.archivedAt !== null) continue;
+      found.push({ chat, depth });
+      visit(id, depth + 1);
+    }
+  };
+  for (const rootId of rootIds) visit(rootId, 0);
+  return found;
 }
 
 /** An agent's own state: needs you, else working, else failed, else idle. */

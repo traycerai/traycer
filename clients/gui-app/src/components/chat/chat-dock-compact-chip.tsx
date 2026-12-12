@@ -151,6 +151,11 @@ interface ChatDockCompactChipProps {
    */
   readonly working: boolean;
   /**
+   * `failure` for a chip that counts failures: its count, its frame and its
+   * pressed state in the destructive role. Its icon is the caller's to tone.
+   */
+  readonly tone: "default" | "failure";
+  /**
    * Added and removed lines to print after the short form, in the same tones
    * the accumulated-changes panel gives them, or `null` for a chip that counts
    * one thing only. Drawn from the shared component, so the chip and the panel
@@ -314,6 +319,8 @@ export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
           // the page: a fill alone is what made the borderless chip's toggle
           // legible, and on a bordered pill it reads as a hover that stuck.
           props.expanded && "border-foreground/25 bg-accent text-foreground",
+          props.tone === "failure" && "border-destructive/40",
+          props.tone === "failure" && props.expanded && "border-destructive/60",
         )}
       >
         {props.icon}
@@ -324,6 +331,7 @@ export function ChatDockCompactChip(props: ChatDockCompactChipProps) {
             // while the glyph and the frame stay muted (`.dc-n`, A.1).
             "font-mono text-code-xs tabular-nums text-foreground",
             props.working && "text-primary",
+            props.tone === "failure" && "text-destructive",
           )}
         >
           {/* The tone is on this span and never on the rolling number, which
