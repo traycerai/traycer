@@ -168,9 +168,9 @@ export interface DialGateStats {
 
 export interface DialGate {
   /**
-   * Registers a dial. `start` runs - once, never re-entrantly, always on a
-   * later microtask - when a slot is free and this entry is at the head of the
-   * highest-priority non-empty queue.
+   * Registers a dial without starting it inside acquire. A later release
+   * can immediately start a queued interactive dial. Background dials
+   * wait for the scheduled microtask so a retiring batch can withdraw.
    */
   acquire(priority: DialPriority, start: () => void): DialTicket;
   stats(): DialGateStats;

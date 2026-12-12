@@ -83,7 +83,6 @@ describe("createDialGate: the concurrent-handshake cap and its queueing rules", 
     await flush();
 
     backgroundTickets[0].release();
-    await flush();
 
     expect(started).toEqual([
       "interactive-0",
