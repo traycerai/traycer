@@ -13,27 +13,30 @@ import { ComposerDropOverlay } from "@/components/home/composer/composer-shell";
 export function ComposerAttachmentDropZone(props: {
   readonly viewTabId: string | null;
   readonly hostId: string;
+  /** The box's own chat, which a drop never mentions in it. */
+  readonly chatId: string | null;
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly children: ReactNode;
 }) {
   const target = useMemo<ComposerAttachmentDropTargetData | null>(() => {
     if (props.viewTabId === null) return null;
     const viewTabId = props.viewTabId;
+    const box = { hostId: props.hostId, chatId: props.chatId };
     return {
       kind: COMPOSER_ATTACHMENT_DROP_TARGET_TYPE,
       viewTabId,
       accepts: (source) =>
         source.viewTabId === viewTabId &&
         props.editorRef.current?.isReady() === true &&
-        mentionAttachmentFromDragSource(source, props.hostId) !== null,
+        mentionAttachmentFromDragSource(source, box) !== null,
       attach: (source) => {
         if (source.viewTabId !== viewTabId) return;
-        const mention = mentionAttachmentFromDragSource(source, props.hostId);
+        const mention = mentionAttachmentFromDragSource(source, box);
         if (mention === null) return;
         props.editorRef.current?.insertMentionAttachment(mention);
       },
     };
-  }, [props.editorRef, props.hostId, props.viewTabId]);
+  }, [props.chatId, props.editorRef, props.hostId, props.viewTabId]);
   const occurrenceId = useId();
   const { setNodeRef, isOver } = useDroppable({
     id: `composer-attachment:${occurrenceId}`,

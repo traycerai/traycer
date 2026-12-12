@@ -1298,6 +1298,23 @@ function matchesMentionQuery(label: string, normalizedQuery: string): boolean {
   );
 }
 
+/**
+ * The @-menu's row for one artifact of the open task, as its search lists
+ * it, for an artifact dragged onto a message box.
+ */
+export function currentEpicArtifactMentionEntry(
+  artifact: ArtifactProjection,
+  currentEpicId: string,
+  rawEpicTitle: string,
+): EpicMentionArtifactSuggestion {
+  return localArtifactSuggestion(
+    artifact,
+    currentEpicId,
+    taskMentionTitle(rawEpicTitle),
+    displayTitle(artifact.title, artifact.kind),
+  );
+}
+
 function localArtifactSuggestion(
   artifact: ArtifactProjection,
   currentEpicId: string,

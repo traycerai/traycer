@@ -208,6 +208,7 @@ function EditorDropTarget({
     <ComposerAttachmentDropZone
       viewTabId={VIEW_TAB_ID}
       hostId={TARGET_HOST_ID}
+      chatId={null}
       editorRef={handleRef}
     >
       <div data-testid="drop-target">

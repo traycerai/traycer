@@ -13,38 +13,135 @@ import {
   type EpicCanvasDragSourceData,
   type EpicCanvasTaskPanelChatDragData,
 } from "@/components/epic-canvas/dnd/dnd";
-import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import type {
+  ArtifactProjection,
+  ChatProjection,
+} from "@/stores/epics/open-epic/types";
+import { taskMentionTitleFromRawTitle } from "@/lib/composer/mentions/task-mention-helpers";
+import { epicAgentMentionEntriesFromEpic } from "@/components/chat/composer/picker/use-mention-items";
+import { taskBotMentionEntries } from "@/components/chat/composer/picker/task-bot-mention-entries";
 import { EMPTY_CHAT_MIGRATION_SLICE } from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 import { makeSimulatorTileRef } from "@/stores/epics/canvas/tile-schema/simulator-tile";
-import { mentionAttachmentFromDragSource } from "@/components/chat/composer/composer-drag-attachment";
+import {
+  mentionAttachmentFromDragSource,
+  type ComposerDropTarget,
+} from "@/components/chat/composer/composer-drag-attachment";
 
-const { peekOpenEpicMock, epicTreeRecordMock, sessionHostIdMock } = vi.hoisted(
-  () => ({
+const { peekOpenEpicMock, epicTreeRecordMock, sessionHostIdMock, canvasMock } =
+  vi.hoisted(() => ({
     peekOpenEpicMock: vi.fn(),
     epicTreeRecordMock: vi.fn(),
     sessionHostIdMock: vi.fn(),
-  }),
-);
+    canvasMock: vi.fn(),
+  }));
 
-vi.mock("@/lib/registries/epic-session-registry", () => ({
-  getOpenEpicRegistry: () => ({ peek: peekOpenEpicMock }),
-  getEpicSessionHandleHostId: sessionHostIdMock,
+vi.mock("@/stores/epics/canvas/store", () => ({
+  useEpicCanvasStore: { getState: canvasMock },
 }));
 
-vi.mock("@/lib/epic-selectors", () => ({
+// The drop code now reaches the @-menu's modules, which subscribe to the real
+// registry as they load: the registry stays real, and only `peek` and the
+// session host read are replaced.
+vi.mock("@/lib/registries/epic-session-registry", async (importOriginal) => {
+  const original =
+    await importOriginal<
+      typeof import("@/lib/registries/epic-session-registry")
+    >();
+  return {
+    ...original,
+    getOpenEpicRegistry: () => {
+      const real = original.getOpenEpicRegistry();
+      return new Proxy(real, {
+        get: (target, key) => {
+          if (key === "peek") return peekOpenEpicMock;
+          const member: unknown = Reflect.get(target, key);
+          return typeof member === "function" ? member.bind(target) : member;
+        },
+      });
+    },
+    getEpicSessionHandleHostId: sessionHostIdMock,
+  };
+});
+
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   epicTreeRecordForNodeId: epicTreeRecordMock,
 }));
 
+const NO_ARTIFACTS = { allIds: [], byId: {} };
+const NO_CHATS = { allIds: [], byId: {} };
+
 const SCOPE = { epicId: "epic-1", viewTabId: "view-1" } as const;
 const TARGET_HOST_ID = "host-1";
+const TARGET: ComposerDropTarget = { hostId: TARGET_HOST_ID, chatId: null };
+const OTHER_HOST_TARGET: ComposerDropTarget = {
+  hostId: "host-2",
+  chatId: null,
+};
 
 beforeEach(() => {
   peekOpenEpicMock.mockReset();
   epicTreeRecordMock.mockReset();
   sessionHostIdMock.mockReset();
+  canvasMock.mockReset();
+  canvasMock.mockReturnValue({ canvasByTabId: {} });
   peekOpenEpicMock.mockReturnValue(null);
   sessionHostIdMock.mockReturnValue(null);
 });
+
+function chatRecord(overrides: Partial<ChatProjection>): ChatProjection {
+  return {
+    id: "bot-1",
+    title: "Builder, renamed",
+    parentId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    userId: "user-1",
+    ownedByViewer: true,
+    hostId: TARGET_HOST_ID,
+    isTitleEditedByUser: false,
+    docResident: false,
+    archivedAt: null,
+    settings: null,
+    pendingMove: false,
+    chatKind: "bot",
+    ...overrides,
+  };
+}
+
+function taskState(
+  chats: ReadonlyArray<ChatProjection>,
+  artifacts: ReadonlyArray<ArtifactProjection>,
+) {
+  return {
+    epic: { title: "Drag attachments" },
+    artifacts: {
+      allIds: artifacts.map((artifact) => artifact.id),
+      byId: Object.fromEntries(
+        artifacts.map((artifact) => [artifact.id, artifact]),
+      ),
+    },
+    deletedArtifacts: NO_ARTIFACTS,
+    chats: {
+      allIds: chats.map((chat) => chat.id),
+      byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
+    },
+    chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
+  };
+}
+
+function holdTaskWith(
+  chats: ReadonlyArray<ChatProjection>,
+  artifacts: ReadonlyArray<ArtifactProjection>,
+): void {
+  peekOpenEpicMock.mockReturnValue({
+    store: { getState: () => taskState(chats, artifacts) },
+  });
+}
+
+function holdTask(chats: ReadonlyArray<ChatProjection>): void {
+  holdTaskWith(chats, []);
+}
 
 describe("mentionAttachmentFromDragSource", () => {
   it("resolves sidebar nodes through the open Epic projection", () => {
@@ -52,6 +149,10 @@ describe("mentionAttachmentFromDragSource", () => {
       store: {
         getState: () => ({
           epic: { title: "Drag attachments" },
+          artifacts: NO_ARTIFACTS,
+          deletedArtifacts: NO_ARTIFACTS,
+          chats: NO_CHATS,
+          chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
         }),
       },
     });
@@ -71,19 +172,14 @@ describe("mentionAttachmentFromDragSource", () => {
       mentionOnly: false,
     };
 
-    expect(
-      mentionAttachmentFromDragSource(source, TARGET_HOST_ID),
-    ).toMatchObject({
+    expect(mentionAttachmentFromDragSource(source, TARGET)).toMatchObject({
       contextType: "spec",
       path: "spec:epic-1/spec-1",
       label: "Composer spec",
       description: "Drag attachments",
     });
     expect(
-      mentionAttachmentFromDragSource(
-        { ...source, hostId: "host-2" },
-        TARGET_HOST_ID,
-      ),
+      mentionAttachmentFromDragSource({ ...source, hostId: "host-2" }, TARGET),
     ).toBeNull();
   });
 
@@ -92,6 +188,10 @@ describe("mentionAttachmentFromDragSource", () => {
       store: {
         getState: () => ({
           epic: { title: "Drag attachments" },
+          artifacts: NO_ARTIFACTS,
+          deletedArtifacts: NO_ARTIFACTS,
+          chats: NO_CHATS,
+          chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
         }),
       },
     });
@@ -111,9 +211,7 @@ describe("mentionAttachmentFromDragSource", () => {
       status: null,
       hostId: TARGET_HOST_ID,
     });
-    expect(
-      mentionAttachmentFromDragSource(source, TARGET_HOST_ID),
-    ).toMatchObject({
+    expect(mentionAttachmentFromDragSource(source, TARGET)).toMatchObject({
       kind: "mention",
       contextType: "canvas",
       path: "canvas:epic-1/canvas-1",
@@ -131,10 +229,7 @@ describe("mentionAttachmentFromDragSource", () => {
     // A file artifact's contextType is distinct from "file", which already
     // means a workspace file path.
     expect(
-      mentionAttachmentFromDragSource(
-        { ...source, nodeId: "file-1" },
-        TARGET_HOST_ID,
-      ),
+      mentionAttachmentFromDragSource({ ...source, nodeId: "file-1" }, TARGET),
     ).toMatchObject({
       kind: "mention",
       contextType: "file-artifact",
@@ -153,17 +248,21 @@ describe("mentionAttachmentFromDragSource", () => {
       mentionOnly: false,
     };
 
-    expect(mentionAttachmentFromDragSource(source, TARGET_HOST_ID)).toBeNull();
+    expect(mentionAttachmentFromDragSource(source, TARGET)).toBeNull();
 
     peekOpenEpicMock.mockReturnValue({
       store: {
         getState: () => ({
           epic: { title: "Drag attachments" },
+          artifacts: NO_ARTIFACTS,
+          deletedArtifacts: NO_ARTIFACTS,
+          chats: NO_CHATS,
+          chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
         }),
       },
     });
     epicTreeRecordMock.mockReturnValue(null);
-    expect(mentionAttachmentFromDragSource(source, TARGET_HOST_ID)).toBeNull();
+    expect(mentionAttachmentFromDragSource(source, TARGET)).toBeNull();
   });
 
   it("builds the existing file and folder mention shapes", () => {
@@ -189,22 +288,18 @@ describe("mentionAttachmentFromDragSource", () => {
       name: "components",
     };
 
-    expect(mentionAttachmentFromDragSource(fileSource, TARGET_HOST_ID)).toEqual(
-      {
-        kind: "mention",
-        contextType: "file",
-        path: "src/components/button.tsx",
-        pathKind: "file",
-        relPath: "src/components/button.tsx",
-        absolutePath: "/repo/src/components/button.tsx",
-        workspacePath: "/repo",
-        label: "button.tsx",
-        description: "src/components",
-      },
-    );
-    expect(
-      mentionAttachmentFromDragSource(folderSource, TARGET_HOST_ID),
-    ).toEqual({
+    expect(mentionAttachmentFromDragSource(fileSource, TARGET)).toEqual({
+      kind: "mention",
+      contextType: "file",
+      path: "src/components/button.tsx",
+      pathKind: "file",
+      relPath: "src/components/button.tsx",
+      absolutePath: "/repo/src/components/button.tsx",
+      workspacePath: "/repo",
+      label: "button.tsx",
+      description: "src/components",
+    });
+    expect(mentionAttachmentFromDragSource(folderSource, TARGET)).toEqual({
       kind: "mention",
       contextType: "folder",
       path: "src/components/",
@@ -224,7 +319,7 @@ describe("mentionAttachmentFromDragSource", () => {
             filePath: "../../etc/passwd",
           },
         },
-        TARGET_HOST_ID,
+        TARGET,
       ),
     ).toMatchObject({
       path: "etc/passwd",
@@ -244,6 +339,13 @@ describe("mentionAttachmentFromDragSource", () => {
         hostId: "host-1",
       },
     };
+    holdTask([
+      chatRecord({
+        id: "agent-1",
+        title: "Implementation agent",
+        chatKind: undefined,
+      }),
+    ]);
     const agentSource: EpicCanvasDragSourceData = {
       kind: ACTIVE_AGENT_DND_TYPE,
       ...SCOPE,
@@ -256,7 +358,7 @@ describe("mentionAttachmentFromDragSource", () => {
     };
 
     expect(
-      mentionAttachmentFromDragSource(artifactSource, TARGET_HOST_ID),
+      mentionAttachmentFromDragSource(artifactSource, TARGET),
     ).toMatchObject({
       contextType: "spec",
       path: "spec:epic-1/spec-1",
@@ -264,9 +366,7 @@ describe("mentionAttachmentFromDragSource", () => {
       artifactId: "spec-1",
       label: "Composer spec",
     });
-    expect(
-      mentionAttachmentFromDragSource(agentSource, TARGET_HOST_ID),
-    ).toMatchObject({
+    expect(mentionAttachmentFromDragSource(agentSource, TARGET)).toMatchObject({
       contextType: "chat",
       path: "chat:epic-1/agent-1",
       epicId: "epic-1",
@@ -333,21 +433,15 @@ describe("mentionAttachmentFromDragSource", () => {
     };
 
     expect(
-      mentionAttachmentFromDragSource(gitFileSource, TARGET_HOST_ID),
+      mentionAttachmentFromDragSource(gitFileSource, TARGET),
     ).toMatchObject({
       contextType: "file",
       path: "src/app.ts",
       label: "app.ts",
     });
-    expect(
-      mentionAttachmentFromDragSource(bundleSource, TARGET_HOST_ID),
-    ).toBeNull();
-    expect(
-      mentionAttachmentFromDragSource(terminalSource, TARGET_HOST_ID),
-    ).toBeNull();
-    expect(
-      mentionAttachmentFromDragSource(simulatorSource, TARGET_HOST_ID),
-    ).toBeNull();
+    expect(mentionAttachmentFromDragSource(bundleSource, TARGET)).toBeNull();
+    expect(mentionAttachmentFromDragSource(terminalSource, TARGET)).toBeNull();
+    expect(mentionAttachmentFromDragSource(simulatorSource, TARGET)).toBeNull();
   });
 
   it("does not attach draggable canvas tabs themselves", () => {
@@ -358,9 +452,7 @@ describe("mentionAttachmentFromDragSource", () => {
       tabId: "tab-1",
       isPreview: false,
     };
-    expect(
-      mentionAttachmentFromDragSource(tabSource, TARGET_HOST_ID),
-    ).toBeNull();
+    expect(mentionAttachmentFromDragSource(tabSource, TARGET)).toBeNull();
   });
 
   it("rejects host-local paths from a different host", () => {
@@ -378,9 +470,7 @@ describe("mentionAttachmentFromDragSource", () => {
       },
     };
 
-    expect(
-      mentionAttachmentFromDragSource(fileSource, TARGET_HOST_ID),
-    ).toBeNull();
+    expect(mentionAttachmentFromDragSource(fileSource, TARGET)).toBeNull();
   });
 });
 
@@ -396,116 +486,394 @@ describe("mentionAttachmentFromDragSource for a task panel row", () => {
     label: "Builder (as dragged)",
   };
 
-  function record(overrides: Partial<ChatProjection>): ChatProjection {
-    return {
-      id: "bot-1",
-      title: "Builder, renamed",
-      parentId: null,
-      createdAt: 0,
-      updatedAt: 0,
-      userId: "user-1",
-      ownedByViewer: true,
-      hostId: TARGET_HOST_ID,
-      isTitleEditedByUser: false,
-      docResident: false,
-      archivedAt: null,
-      settings: null,
-      pendingMove: false,
-      chatKind: "bot",
-      ...overrides,
-    };
-  }
-
-  function holdTask(chats: ReadonlyArray<ChatProjection>): void {
-    peekOpenEpicMock.mockReturnValue({
-      store: {
-        getState: () => ({
-          epic: { title: "Drag attachments" },
-          chats: {
-            allIds: chats.map((chat) => chat.id),
-            byId: Object.fromEntries(chats.map((chat) => [chat.id, chat])),
-          },
-          chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
-        }),
-      },
-    });
-  }
-
   it("mentions the chat on its own host, under its current title", () => {
-    holdTask([record({})]);
-    expect(
-      mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET_HOST_ID),
-    ).toMatchObject({
-      contextType: "chat",
-      path: "chat:epic-1/bot-1",
-      chatId: "bot-1",
-      label: "Builder, renamed",
-      description: "Drag attachments",
-    });
+    holdTask([chatRecord({})]);
+    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toMatchObject(
+      {
+        contextType: "chat",
+        path: "chat:epic-1/bot-1",
+        chatId: "bot-1",
+        label: "Builder, renamed",
+        description: "Drag attachments",
+      },
+    );
   });
 
   it("mentions nothing on another host's message box", () => {
-    holdTask([record({})]);
-    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, "host-2")).toBeNull();
+    holdTask([chatRecord({})]);
+    expect(
+      mentionAttachmentFromDragSource(PANEL_SOURCE, OTHER_HOST_TARGET),
+    ).toBeNull();
   });
 
   it("mentions nothing once the chat is deleted", () => {
     holdTask([]);
-    expect(
-      mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET_HOST_ID),
-    ).toBeNull();
+    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toBeNull();
   });
 
   it("still mentions an archived chat", () => {
-    holdTask([record({ archivedAt: 5 })]);
-    expect(
-      mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET_HOST_ID),
-    ).toMatchObject({ chatId: "bot-1" });
+    holdTask([chatRecord({ archivedAt: 5 })]);
+    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toMatchObject(
+      { chatId: "bot-1" },
+    );
   });
 
   it("mentions nothing when the owner or the host changed since the drag started", () => {
-    holdTask([record({ userId: "user-2" })]);
-    expect(
-      mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET_HOST_ID),
-    ).toBeNull();
-    holdTask([record({ hostId: "host-2" })]);
-    expect(
-      mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET_HOST_ID),
-    ).toBeNull();
+    holdTask([chatRecord({ userId: "user-2" })]);
+    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toBeNull();
+    holdTask([chatRecord({ hostId: "host-2" })]);
+    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toBeNull();
   });
 
   it("mentions nothing for a row whose owner is not the payload's", () => {
-    holdTask([record({})]);
+    holdTask([chatRecord({})]);
     expect(
       mentionAttachmentFromDragSource(
         { ...PANEL_SOURCE, ownerUserId: "user-9" },
-        TARGET_HOST_ID,
+        TARGET,
       ),
     ).toBeNull();
     expect(
       mentionAttachmentFromDragSource(
         { ...PANEL_SOURCE, ownerUserId: null },
-        TARGET_HOST_ID,
+        TARGET,
       ),
     ).toBeNull();
   });
 
   it("mentions nothing for a row that is not the viewer's own", () => {
-    holdTask([record({ ownedByViewer: false })]);
-    expect(
-      mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET_HOST_ID),
-    ).toBeNull();
+    holdTask([chatRecord({ ownedByViewer: false })]);
+    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toBeNull();
   });
 
   it("reads a row that names no host as the session's", () => {
-    holdTask([record({ hostId: null })]);
+    holdTask([chatRecord({ hostId: null })]);
     sessionHostIdMock.mockReturnValue(TARGET_HOST_ID);
-    expect(
-      mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET_HOST_ID),
-    ).toMatchObject({ chatId: "bot-1" });
+    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toMatchObject(
+      { chatId: "bot-1" },
+    );
     sessionHostIdMock.mockReturnValue(null);
+    expect(mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET)).toBeNull();
+  });
+});
+
+function holdTab(ref: object): void {
+  canvasMock.mockReturnValue({
+    canvasByTabId: {
+      [SCOPE.viewTabId]: { tilesByInstanceId: { "tab-1": ref } },
+    },
+  });
+}
+
+const TAB_SOURCE: EpicCanvasDragSourceData = {
+  kind: ARTIFACT_TAB_DND_TYPE,
+  ...SCOPE,
+  sourceGroupId: "group-1",
+  tabId: "tab-1",
+  isPreview: false,
+};
+
+function artifactRecord(
+  overrides: Partial<ArtifactProjection>,
+): ArtifactProjection {
+  return {
+    id: "ticket-1",
+    kind: "ticket",
+    title: "Fix checkout",
+    folderName: "ticket-1",
+    parentId: null,
+    artifactRoomId: null,
+    createdAt: 0,
+    updatedAt: 0,
+    status: 1,
+    createdManually: false,
+    ...overrides,
+  };
+}
+
+describe("mentionAttachmentFromDragSource for a canvas tab", () => {
+  it("mentions the chat a chat tab shows, named as the @-menu names it", () => {
+    holdTask([chatRecord({ id: "bot-1" })]);
+    holdTab({
+      id: "bot-1",
+      instanceId: "tab-1",
+      type: "chat",
+      name: "tab name",
+      hostId: TARGET_HOST_ID,
+    });
+    expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toMatchObject({
+      contextType: "chat",
+      path: "chat:epic-1/bot-1",
+      chatId: "bot-1",
+      label: "Builder, renamed",
+    });
+  });
+
+  it("mentions the artifact an artifact tab shows, with the status the store holds", () => {
+    holdTaskWith([], [artifactRecord({ status: 1 })]);
+    holdTab({
+      id: "ticket-1",
+      instanceId: "tab-1",
+      type: "ticket",
+      name: "tab name",
+      hostId: TARGET_HOST_ID,
+    });
+    expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toMatchObject({
+      contextType: "ticket",
+      path: "ticket:epic-1/ticket-1",
+      artifactId: "ticket-1",
+      artifactType: "ticket",
+      label: "Fix checkout",
+      status: 1,
+    });
+  });
+
+  it("keeps the tab's own name for an artifact the store does not hold", () => {
+    holdTask([]);
+    holdTab({
+      id: "ticket-9",
+      instanceId: "tab-1",
+      type: "ticket",
+      name: "Unloaded ticket",
+      hostId: TARGET_HOST_ID,
+    });
+    expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toMatchObject({
+      artifactId: "ticket-9",
+      label: "Unloaded ticket",
+    });
+  });
+
+  it("refuses a terminal tab, a browser tab and a tab with no tile", () => {
+    holdTask([]);
+    holdTab({
+      id: "terminal-1",
+      instanceId: "tab-1",
+      type: "terminal",
+      name: "Terminal",
+      hostId: TARGET_HOST_ID,
+    });
+    expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toBeNull();
+    holdTab({
+      id: "browser-1",
+      instanceId: "tab-1",
+      type: "browser",
+      name: "Docs",
+      hostId: TARGET_HOST_ID,
+    });
+    expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toBeNull();
+    canvasMock.mockReturnValue({ canvasByTabId: {} });
+    expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toBeNull();
+  });
+
+  it("refuses a chat or artifact tab of another host", () => {
+    holdTaskWith([chatRecord({ id: "bot-1" })], [artifactRecord({})]);
+    holdTab({
+      id: "bot-1",
+      instanceId: "tab-1",
+      type: "chat",
+      name: "Builder",
+      hostId: "host-2",
+    });
+    expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toBeNull();
+    holdTab({
+      id: "ticket-1",
+      instanceId: "tab-1",
+      type: "ticket",
+      name: "Fix checkout",
+      hostId: "host-2",
+    });
+    expect(mentionAttachmentFromDragSource(TAB_SOURCE, TARGET)).toBeNull();
+  });
+
+  it("refuses the box's own chat's tab", () => {
+    holdTask([chatRecord({ id: "bot-1" })]);
+    holdTab({
+      id: "bot-1",
+      instanceId: "tab-1",
+      type: "chat",
+      name: "Builder",
+      hostId: TARGET_HOST_ID,
+    });
     expect(
-      mentionAttachmentFromDragSource(PANEL_SOURCE, TARGET_HOST_ID),
+      mentionAttachmentFromDragSource(TAB_SOURCE, {
+        hostId: TARGET_HOST_ID,
+        chatId: "bot-1",
+      }),
     ).toBeNull();
+  });
+});
+
+describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them", () => {
+  const EPIC_TITLE = taskMentionTitleFromRawTitle("Drag attachments");
+  const BOT = chatRecord({ id: "bot-1", title: "Builder", createdAt: 1 });
+  const THREAD = chatRecord({
+    id: "thread-1",
+    title: "Fix login",
+    chatKind: "thread",
+    threadOf: "bot-1",
+    createdAt: 2,
+  });
+  const WORKER = chatRecord({
+    id: "worker-1",
+    title: "Release reviewer",
+    chatKind: "agent",
+    parentId: "bot-1",
+    createdAt: 3,
+  });
+  const ALL = [BOT, THREAD, WORKER];
+
+  function panelRow(
+    chatId: string,
+    rowKind: "bot" | "thread",
+  ): EpicCanvasTaskPanelChatDragData {
+    return {
+      kind: TASK_PANEL_CHAT_DND_TYPE,
+      ...SCOPE,
+      chatId,
+      ownerUserId: "user-1",
+      hostId: TARGET_HOST_ID,
+      occurrenceId: `row-${chatId}`,
+      rowKind,
+      label: "as dragged",
+    };
+  }
+
+  function boxOf(chatId: string | null): ComposerDropTarget {
+    return { hostId: TARGET_HOST_ID, chatId };
+  }
+
+  function menuEntries() {
+    const state = taskState(ALL, []);
+    const { bots, threads } = taskBotMentionEntries({
+      state,
+      epicId: "epic-1",
+      epicTitle: EPIC_TITLE,
+      currentChatId: null,
+    });
+    return {
+      bots,
+      threads,
+      agents: epicAgentMentionEntriesFromEpic(
+        state.chats,
+        "epic-1",
+        "Drag attachments",
+      ),
+    };
+  }
+
+  it("names a bot row as the Bots category does", () => {
+    holdTask(ALL);
+    const entry = menuEntries().bots.find((row) => row.chatId === "bot-1");
+    expect(entry).toBeDefined();
+    expect(
+      mentionAttachmentFromDragSource(panelRow("bot-1", "bot"), boxOf(null)),
+    ).toMatchObject({
+      chatId: "bot-1",
+      label: entry?.label,
+      description: entry?.description,
+    });
+  });
+
+  it("names a thread row as the Threads category does, under its bot", () => {
+    holdTask(ALL);
+    const entry = menuEntries().threads.find(
+      (row) => row.chatId === "thread-1",
+    );
+    expect(entry).toBeDefined();
+    expect(
+      mentionAttachmentFromDragSource(
+        panelRow("thread-1", "thread"),
+        boxOf(null),
+      ),
+    ).toMatchObject({
+      chatId: "thread-1",
+      label: entry?.label,
+      description: entry?.description,
+    });
+  });
+
+  it("names a worker dragged from the Agents panel as the Agents category does", () => {
+    holdTask(ALL);
+    const entry = menuEntries().agents.find((row) => row.chatId === "worker-1");
+    expect(entry).toBeDefined();
+    expect(
+      mentionAttachmentFromDragSource(
+        {
+          kind: ACTIVE_AGENT_DND_TYPE,
+          ...SCOPE,
+          agent: {
+            id: "worker-1",
+            type: "chat",
+            name: "as dragged",
+            hostId: TARGET_HOST_ID,
+          },
+        },
+        boxOf(null),
+      ),
+    ).toMatchObject({
+      chatId: "worker-1",
+      label: entry?.label,
+      description: entry?.description,
+    });
+  });
+
+  it("refuses a bot dropped on its own box", () => {
+    holdTask(ALL);
+    expect(
+      mentionAttachmentFromDragSource(panelRow("bot-1", "bot"), boxOf("bot-1")),
+    ).toBeNull();
+  });
+
+  it("refuses a bot dropped on the box of its own thread or of a worker it started", () => {
+    holdTask(ALL);
+    expect(
+      mentionAttachmentFromDragSource(
+        panelRow("bot-1", "bot"),
+        boxOf("thread-1"),
+      ),
+    ).toBeNull();
+    expect(
+      mentionAttachmentFromDragSource(
+        panelRow("bot-1", "bot"),
+        boxOf("worker-1"),
+      ),
+    ).toBeNull();
+  });
+
+  it("takes a thread dropped on its bot's box, and a bot dropped on another bot's box", () => {
+    const other = chatRecord({ id: "bot-2", title: "Planner", createdAt: 4 });
+    holdTask([...ALL, other]);
+    expect(
+      mentionAttachmentFromDragSource(
+        panelRow("thread-1", "thread"),
+        boxOf("bot-1"),
+      ),
+    ).toMatchObject({ chatId: "thread-1" });
+    expect(
+      mentionAttachmentFromDragSource(panelRow("bot-2", "bot"), boxOf("bot-1")),
+    ).toMatchObject({ chatId: "bot-2" });
+  });
+
+  it("refuses a chat-tree row of the box's own chat, and takes one of another chat", () => {
+    holdTask(ALL);
+    epicTreeRecordMock.mockReturnValue({
+      id: "worker-1",
+      parentId: "bot-1",
+      name: "Release reviewer",
+      type: "chat",
+      status: null,
+      hostId: TARGET_HOST_ID,
+    });
+    const row: EpicCanvasDragSourceData = {
+      kind: SIDEBAR_NODE_DND_TYPE,
+      ...SCOPE,
+      hostId: TARGET_HOST_ID,
+      nodeId: "worker-1",
+      mentionOnly: true,
+    };
+    expect(mentionAttachmentFromDragSource(row, boxOf("worker-1"))).toBeNull();
+    expect(
+      mentionAttachmentFromDragSource(row, boxOf("thread-1")),
+    ).toMatchObject({ chatId: "worker-1", label: "Release reviewer" });
   });
 });

@@ -1909,6 +1909,9 @@ export function RootDndProvider(props: RootDndProviderProps) {
         return;
       }
       if (composerDrop !== null) {
+        // A tab mentioned in a message box stays where it was, a preview
+        // tab included.
+        restorePromotedPreview();
         composerDrop.target.attach(composerDrop.source);
         endGesture();
         return;

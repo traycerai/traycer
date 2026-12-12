@@ -274,6 +274,7 @@ function MessageBox(): ReactNode {
     <ComposerAttachmentDropZone
       viewTabId={VIEW_TAB_ID}
       hostId={messageBoxHostId}
+      chatId={null}
       editorRef={editorRef}
     >
       <div data-testid="message-box">

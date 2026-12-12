@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { EMPTY_PROJECTED_SLICES } from "@/stores/epics/open-epic/types";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { epicAgentMentionEntriesFromEpic } from "../use-mention-items";
 import {
   chatMentionEntry,
   NO_TASK_BOT_MENTION_ENTRIES,
   taskBotMentionEntries,
+  taskChatMentionEntry,
 } from "../task-bot-mention-entries";
 
 const EPIC_ID = "epic-1";
@@ -365,5 +367,65 @@ describe("taskBotMentionEntries entry shape", () => {
   it("returns the shared empty result for a task with no chats", () => {
     expect(entriesFor([], null)).toBe(NO_TASK_BOT_MENTION_ENTRIES);
     expect(NO_TASK_BOT_MENTION_ENTRIES).toEqual({ bots: [], threads: [] });
+  });
+});
+
+describe("taskChatMentionEntry", () => {
+  function entryFor(chatId: string, currentChatId: string | null) {
+    return taskChatMentionEntry({
+      state: stateOf(ALL),
+      epicId: EPIC_ID,
+      epicTitle: EPIC_TITLE,
+      chatId,
+      currentChatId,
+    });
+  }
+
+  it("names a bot as the Bots category does", () => {
+    const row = entriesFor(ALL, null).bots.find(
+      (entry) => entry.chatId === "bot-b",
+    );
+    expect(row).toBeDefined();
+    expect(entryFor("bot-b", null)).toEqual(row);
+  });
+
+  it("names a thread as the Threads category does", () => {
+    const row = entriesFor(ALL, null).threads.find(
+      (entry) => entry.chatId === "thread-b",
+    );
+    expect(row).toBeDefined();
+    expect(entryFor("thread-b", null)).toEqual(row);
+  });
+
+  it("names a worker as the Agents category does", () => {
+    const row = epicAgentMentionEntriesFromEpic(
+      stateOf(ALL).chats,
+      EPIC_ID,
+      EPIC_TITLE,
+    ).find((entry) => entry.chatId === "agent-a");
+    expect(row).toBeDefined();
+    expect(entryFor("agent-a", null)).toEqual(row);
+  });
+
+  it("offers nothing for the box's own chat", () => {
+    expect(entryFor("bot-a", "bot-a")).toBeNull();
+    expect(entryFor("thread-b", "thread-b")).toBeNull();
+    expect(entryFor("agent-a", "agent-a")).toBeNull();
+  });
+
+  it("offers a bot nothing in the box of its own thread or of a worker started under it", () => {
+    expect(entryFor("bot-b", "thread-b")).toBeNull();
+    expect(entryFor("bot-a", "agent-a")).toBeNull();
+    expect(entryFor("bot-a", "agent-a2")).toBeNull();
+    expect(entryFor("bot-b", "agent-t")).toBeNull();
+  });
+
+  it("offers a thread in its bot's box, and a bot in another bot's box", () => {
+    expect(entryFor("thread-b", "bot-b")?.chatId).toBe("thread-b");
+    expect(entryFor("bot-a", "bot-b")?.chatId).toBe("bot-a");
+  });
+
+  it("offers nothing for a chat the task does not hold", () => {
+    expect(entryFor("elsewhere", null)).toBeNull();
   });
 });
