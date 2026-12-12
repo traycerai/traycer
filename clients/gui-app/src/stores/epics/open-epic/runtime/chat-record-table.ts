@@ -282,8 +282,8 @@ function preserveEqualRevisionCreatorOwnership(
     return candidate;
   }
   const fillExternal =
-    held.external === undefined &&
-    (candidate.external === null || canCarryExternal(held, candidate));
+    (held.external === null || held.external === undefined) &&
+    canCarryExternal(held, candidate);
   const external = fillExternal ? candidate.external : held.external;
   return {
     ...held,
@@ -318,9 +318,10 @@ function preserveBatchCreatorOwnership(
   )
     return candidate;
   const carryExternal =
-    candidate.external === undefined && canCarryExternal(candidate, earlier);
+    (candidate.external === null || candidate.external === undefined) &&
+    canCarryExternal(candidate, earlier);
   let external = candidate.external;
-  if (external === undefined && (earlier.external === null || carryExternal)) {
+  if (carryExternal) {
     external = earlier.external;
   }
   return {
@@ -398,7 +399,7 @@ function fillsMissingKind(
   );
 }
 
-/** An older projection can omit the external fact at the same revision. */
+/** A missing or null external fact can be filled at the same revision. */
 function fillsMissingExternal(
   candidate: HeldChatRecordRow,
   held: HeldChatRecordRow,
@@ -406,9 +407,8 @@ function fillsMissingExternal(
   return (
     candidate.revision === held.revision &&
     candidate.originHostId === held.originHostId &&
-    held.external === undefined &&
-    candidate.external !== undefined &&
-    (candidate.external === null || canCarryExternal(held, candidate))
+    (held.external === null || held.external === undefined) &&
+    canCarryExternal(held, candidate)
   );
 }
 
@@ -454,15 +454,11 @@ function landedChatRow(
     return fillLandedChatFacts(candidate, held);
   }
   const carryExternal =
-    candidate.external === undefined &&
+    (candidate.external === null || candidate.external === undefined) &&
     candidate.originHostId === held.originHostId &&
     canCarryExternal(candidate, held);
   let external = candidate.external;
-  if (
-    external === undefined &&
-    candidate.originHostId === held.originHostId &&
-    (held.external === null || carryExternal)
-  ) {
+  if (carryExternal) {
     external = held.external;
   }
   return {
