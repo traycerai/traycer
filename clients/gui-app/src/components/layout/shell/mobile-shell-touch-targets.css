@@ -24,6 +24,10 @@
  * built-in close) skip the position:relative fallback - this file is unlayered
  * CSS and would otherwise beat Tailwind's layered `absolute` utility and yank
  * them into flow; an absolutely positioned control anchors its ::after itself.
+ *
+ * A control marked `data-own-hit-area` sizes its own hit area and takes no
+ * slop here: a tree row's controls on touch, whose rows are 28px apart, where
+ * 44px would reach into the rows above and below.
  */
 @media (pointer: coarse) {
   [data-mobile-shell-touch-scope]
@@ -44,7 +48,7 @@
       [data-slot="comment-thread-toggle"],
       button[data-slot="tooltip-trigger"],
       button[data-slot="dialog-close"]
-    )::after {
+    ):not([data-own-hit-area])::after {
     content: "";
     /* Pure hit-area - this pseudo must NEVER paint. An element has a single
        `::after`, so this rule merges with a control's own `::after` (e.g.

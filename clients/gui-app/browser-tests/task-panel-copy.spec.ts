@@ -6,9 +6,10 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // actions open on a tap, a thread takes the whole screen and a row is chosen,
 // not clicked: the empty Threads tab says "tap a message" and the Artifacts
 // and Skills footers say "Choose one to ...". From md up it says "hover a
-// message", and the footers "Click one to ...", the Artifacts one "... open it
-// beside the chat". All three follow the layout, so a narrow window with a
-// mouse reads as the phone. `?view=` opens the panel on a tab.
+// message", and the Skills footer "Click one to ...". Both follow the layout,
+// so a narrow window with a mouse reads as the phone. The Artifacts tab is the
+// desktop's tree and carries no footer line in either layout. `?view=` opens
+// the panel on a tab.
 
 const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
 const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
@@ -16,9 +17,7 @@ const EMPTY_THREADS_TOUCH =
   "No threads yet. Start one with + Thread on a bot, or tap a message and choose Create thread.";
 const EMPTY_THREADS_MOUSE =
   "No threads yet. Start one with + Thread on a bot, or hover a message and choose Create thread.";
-const FOOTER_PHONE = "What the bots made in this task. Choose one to open it.";
-const FOOTER_DESKTOP =
-  "What the bots made in this task. Click one to open it beside the chat.";
+const ARTIFACTS_FOOTER = /What the bots made in this task/u;
 const SKILLS_PHONE =
   "What every bot in this task knows how to do. Choose one to read or change it.";
 const SKILLS_DESKTOP =
@@ -58,13 +57,13 @@ for (const width of [360, 390] as const) {
       await expect(page.getByText(EMPTY_THREADS_MOUSE)).toHaveCount(0);
     });
 
-    test("the Artifacts footer says choose, not beside the chat", async ({
-      page,
-    }) => {
+    test("the Artifacts tab has no footer line", async ({ page }) => {
       await openView(page, "artifacts", true);
 
-      await expect(page.getByText(FOOTER_PHONE)).toBeVisible();
-      await expect(page.getByText(FOOTER_DESKTOP)).toHaveCount(0);
+      await expect(
+        page.getByTestId("epic-left-panel-section-artifacts"),
+      ).toBeVisible();
+      await expect(page.getByText(ARTIFACTS_FOOTER)).toHaveCount(0);
     });
 
     test("the Skills footer says choose, not click", async ({ page }) => {
@@ -79,13 +78,11 @@ for (const width of [360, 390] as const) {
 test.describe("a narrow window with a mouse", () => {
   test.use({ viewport: { width: 390, height: 740 } });
 
-  test("the Threads line and both footers follow the layout, not the pointer", async ({
+  test("the Threads line and the Skills footer follow the layout, not the pointer", async ({
     page,
   }) => {
     await openView(page, "threads", true);
     await expect(page.getByText(EMPTY_THREADS_TOUCH)).toBeVisible();
-    await openView(page, "artifacts", true);
-    await expect(page.getByText(FOOTER_PHONE)).toBeVisible();
     await openView(page, "skills", true);
     await expect(page.getByText(SKILLS_PHONE)).toBeVisible();
   });

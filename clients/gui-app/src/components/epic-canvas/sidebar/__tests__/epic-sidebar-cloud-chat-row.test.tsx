@@ -650,6 +650,7 @@ describe("EpicSidebarCloudChatRow on a mounting surface", () => {
       searchQuery: null,
       startNewChat: () => undefined,
       newChatUnavailable: false,
+      addBot: null,
     };
   }
 

@@ -16,6 +16,7 @@ import type {
   ChatSearchMessageHit,
   ChatSearchMessageMatch,
 } from "@traycer/protocol/host/chat-search/schemas";
+import { ChatTreeSurfaceContext } from "@/components/epic-canvas/sidebar/chat-tree-surface";
 import { EpicSidebarMessageHits } from "@/components/epic-canvas/sidebar/epic-sidebar-message-hits";
 import {
   messageHitsTreeState,
@@ -359,6 +360,36 @@ describe("EpicSidebarMessageHits", () => {
       hostId: SESSION_HOST_ID,
     });
     expect(context.effectiveHostId).toBe(EFFECTIVE_HOST_ID);
+  });
+
+  it("hands a mounting surface the tap of a hit, after opening it", async () => {
+    const user = userEvent.setup();
+    const onRowActivated = vi.fn();
+    render(
+      <ChatTreeSurfaceContext.Provider
+        value={{
+          onRowActivated,
+          revealRowControls: true,
+          searchQuery: null,
+          startNewChat: () => undefined,
+          newChatUnavailable: false,
+          addBot: null,
+        }}
+      >
+        <EpicSidebarMessageHits
+          state={sectionState(readyStatus([messageMatch("c1", 1)], null))}
+        />
+      </ChatTreeSurfaceContext.Provider>,
+    );
+
+    await user.click(
+      screen.getByRole("button", {
+        name: "Open agent title-c1 at its best match",
+      }),
+    );
+
+    expect(openResultMock).toHaveBeenCalledOnce();
+    expect(onRowActivated).toHaveBeenCalledOnce();
   });
 
   it("hands the trimmed query to the dialog, scoped to every task", async () => {

@@ -25,10 +25,6 @@ function footerText(
   oneTile: boolean,
 ): string | null {
   switch (view) {
-    case "artifacts":
-      return oneTile
-        ? "What the bots made in this task. Choose one to open it."
-        : "What the bots made in this task. Click one to open it beside the chat.";
     case "skills":
       return `What every bot in this ${factory ? "factory" : "task"} knows how to do. ${oneTile ? "Choose" : "Click"} one to read or change it.`;
     case "threads":
@@ -39,6 +35,7 @@ function footerText(
       return "Terminals, browsers and simulators in this task.";
     case "bots":
     case "agents":
+    case "artifacts":
     case "changes":
     case "files":
     case "comments":

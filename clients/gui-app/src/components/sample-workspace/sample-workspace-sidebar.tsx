@@ -443,6 +443,7 @@ function SampleArtifactsBody(): ReactNode {
               hasChildren={false}
               expanded={false}
               onToggle={sampleNoop}
+              fingerChevron={false}
               selection={null}
               Icon={EPIC_NODE_ICONS.spec}
               artifactIconColorMode={artifactIconColorMode}

@@ -274,6 +274,8 @@ import {
   INDENT_PX,
   SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
   chatRowClassName,
+  rowControlSize,
+  rowSecondControlClass,
   useNodeIconDisplay,
   useTreeRowMotion,
 } from "./epic-sidebar-tree-shared";
@@ -3134,6 +3136,10 @@ function ChatRowButton(props: ChatRowButtonProps) {
       ref={dragRef}
       {...attributes}
       {...listeners}
+      // dnd-kit marks a row whose drag is off (always, on touch) as
+      // aria-disabled, which a screen reader reads as the row's own state;
+      // the row still opens.
+      aria-disabled={undefined}
       type="button"
       // Explicit, so the row's accessible name is its title plus archive state
       // rather than a concatenation of every resource chip and timestamp.
@@ -3988,13 +3994,17 @@ function ChatRowArchiveButton(props: {
       <Button
         type="button"
         variant="ghost"
-        size="icon-xs"
+        size={rowControlSize(revealed)}
+        // Its own hit area, not the phone shell's 44px one, which would reach
+        // into the rows above and below.
+        data-own-hit-area={revealed ? "" : undefined}
         aria-label={label}
         disabled={props.pending}
         aria-busy={props.pending}
         data-testid={`epic-sidebar-archive-${props.nodeId}`}
         className={cn(
-          "absolute right-7 top-1/2 -translate-y-1/2 transition-opacity",
+          "absolute top-1/2 -translate-y-1/2 transition-opacity",
+          rowSecondControlClass(revealed),
           revealed || props.pending
             ? "opacity-100"
             : "opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100",
@@ -4029,6 +4039,7 @@ function ChatMoreMenu(props: {
     <SidebarRowMoreMenu
       nodeId={nodeId}
       label={`Agent actions for ${nodeName}`}
+      size={rowControlSize(revealed)}
       entries={entries}
       className={cn(
         "absolute right-1 top-1/2 -translate-y-1/2 transition-opacity",

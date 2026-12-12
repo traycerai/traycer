@@ -330,6 +330,45 @@ test("Agents: a child agent is a level-2 row under its parent", async ({
   expect(childBox.y).toBeGreaterThan(parentBox.y);
 });
 
+test("the Agents header's menus open to the right of their buttons", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await expect(panel(page)).toHaveAttribute("data-left-panel-id", "chats");
+
+  await expectHeaderMenusBeside(page, ["More agent actions", "Filter agents"]);
+});
+
+test("the Artifacts header's menus open to the right of their buttons", async ({
+  page,
+}) => {
+  await openColumn(page);
+  await page.getByTestId("epic-rail-bots").click();
+
+  await expectHeaderMenusBeside(page, [
+    "More artifact actions",
+    "Filter artifacts",
+    "Add artifact",
+  ]);
+});
+
+/** Each named header button opens a menu to the right of the button, as in a left column. */
+async function expectHeaderMenusBeside(
+  page: Page,
+  names: ReadonlyArray<string>,
+): Promise<void> {
+  for (const name of names) {
+    const button = page.getByRole("button", { name, exact: true });
+    const trigger = await button.boundingBox();
+    await button.click();
+    const menu = await page.getByRole("menu").boundingBox();
+    if (trigger === null || menu === null) throw new Error(`${name}: no box`);
+    expect(menu.x).toBeGreaterThanOrEqual(trigger.x + trigger.width - 1);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  }
+}
+
 test("a terminal row's actions wait for hover", async ({ page }) => {
   await openColumn(page);
   await page.getByTestId("epic-rail-terminals").click();

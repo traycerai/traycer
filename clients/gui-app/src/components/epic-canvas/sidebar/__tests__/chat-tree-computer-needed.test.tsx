@@ -416,24 +416,27 @@ describe("a task served by a computer, the chat's computer offline", () => {
 
 describe("a task served by a computer, dragging a chat to a new parent", () => {
   it.each([
-    ["is disabled while the chat's computer is off", "offline", "true"],
+    ["is disabled while the chat's computer is off", "offline", false],
     [
       "stays enabled while the chat's computer is not yet dialed",
       "connecting",
-      "false",
+      true,
     ],
-  ] as const)("%s", (_name, ownerState, disabled) => {
+  ] as const)("%s", (_name, ownerState, canDrag) => {
     mountWriteGateFleet({
       servedBy: { computer: STAND_IN },
       computers: { [OWNER]: ownerState, [STAND_IN]: "ready" },
     });
     openTask(STAND_IN);
 
-    expect(
-      screen
-        .getByTestId(`epic-sidebar-item-${CHAT}`)
-        .getAttribute("aria-disabled"),
-    ).toBe(disabled);
+    // A row that can be dragged is picked up by the keyboard, which dnd-kit
+    // announces; one whose drag is off has no listeners and says nothing.
+    fireEvent.keyDown(screen.getByTestId(`epic-sidebar-item-${CHAT}`), {
+      code: "Space",
+      key: " ",
+    });
+
+    expect(document.body.textContent.includes("Picked up")).toBe(canDrag);
   });
 });
 

@@ -57,6 +57,12 @@ export interface ChatTreeSurface {
    */
   readonly startNewChat: (parentId: string | null) => void;
   readonly newChatUnavailable: boolean;
+  /**
+   * The panel header's "+" where the surface draws the panel's own header
+   * (the phone's task drawer): the Bots tab's "Add a bot", the same path and
+   * the same bot. `null` where the surface draws a header of its own.
+   */
+  readonly addBot: (() => void) | null;
 }
 
 export const ChatTreeSurfaceContext = createContext<ChatTreeSurface | null>(

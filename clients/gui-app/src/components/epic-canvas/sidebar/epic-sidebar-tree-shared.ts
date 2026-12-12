@@ -124,9 +124,15 @@ export const PANEL_HEADER_ACTION_REVEAL_CLASS =
  *
  * While a child create is pending the control instead stays pinned visible (at
  * the base 50% dim) so its inline spinner reads as progress regardless of hover.
+ * So does it on a surface that reveals row controls (touch has no hover).
  */
-export function rowAddControlRevealClass(addChildIsPending: boolean): string {
-  if (addChildIsPending) return "transition-opacity disabled:opacity-50";
+export function rowAddControlRevealClass(
+  addChildIsPending: boolean,
+  revealed: boolean,
+): string {
+  if (addChildIsPending || revealed) {
+    return "transition-opacity disabled:opacity-50";
+  }
   return "opacity-0 transition-opacity disabled:opacity-0 focus-visible:opacity-100 group-hover/tree-item:opacity-100 aria-expanded:opacity-100 disabled:group-hover/tree-item:opacity-50";
 }
 
@@ -222,11 +228,28 @@ export function nodePadRightClass(
 ): string {
   if (!canEdit) return "pr-2";
   if (showAdd) {
-    if (revealed) return "pr-14";
+    if (revealed) return "pr-18";
     return "pr-2 group-hover/tree-item:pr-14 group-focus-within/tree-item:pr-14 group-has-[[data-state=open]]/tree-item:pr-14";
   }
-  if (revealed) return "pr-8";
+  if (revealed) return "pr-9";
   return "pr-2 group-hover/tree-item:pr-8 group-focus-within/tree-item:pr-8 group-has-[[data-state=open]]/tree-item:pr-8";
+}
+
+/**
+ * A row control's size: 24px on both, with a hit area as tall as the row and
+ * 36px wide where the row reveals its controls (touch), whose hit areas
+ * then must not meet. `nodePadRightClass` reserves the room for either.
+ */
+export function rowControlSize(revealed: boolean): "icon-xs-row" | "icon-xs" {
+  return revealed ? "icon-xs-row" : "icon-xs";
+}
+
+/**
+ * Where a row's second control (add child, archive) sits: left of the "…",
+ * clear of its 36px hit area on touch.
+ */
+export function rowSecondControlClass(revealed: boolean): string {
+  return revealed ? "right-10" : "right-7";
 }
 
 /**

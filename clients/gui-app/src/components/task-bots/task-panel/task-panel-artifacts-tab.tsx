@@ -262,6 +262,7 @@ function TaskArtifactRow(props: {
                 <SidebarRowMoreMenu
                   nodeId={artifact.id}
                   label={`Artifact actions for ${nodeName}`}
+                  size="icon-xs"
                   entries={menuEntries}
                   // Shown on touch, where there is no hover to reveal it: an
                   // unseen menu over the row's time took the taps meant to

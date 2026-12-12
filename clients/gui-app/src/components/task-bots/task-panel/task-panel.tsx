@@ -81,8 +81,6 @@ import {
   type TaskPanelTab,
   type TaskPanelView,
 } from "@/stores/task-bots/task-panel-store";
-import { TaskPanelAgentsTab } from "./task-panel-agents-tab";
-import { TaskPanelArtifactsTab } from "./task-panel-artifacts-tab";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
 import {
   useTaskPanelDrawerClose,
@@ -98,6 +96,10 @@ import {
 } from "./task-panel-sections";
 import { TaskPanelSkillsTab } from "./task-panel-skills-tab";
 import { TaskPanelThreadsTab } from "./task-panel-threads-tab";
+import {
+  TaskPanelAgentsTreeTab,
+  TaskPanelArtifactsTreeTab,
+} from "./task-panel-tree-tabs";
 import {
   TeammateTaskBotsContext,
   useTeammateTaskBots,
@@ -305,23 +307,14 @@ function TaskPanelBody(props: {
               />
             </TeammateTaskBotsContext>
           </ScrollContent>
-          <ScrollContent value="agents">
-            <TeammateTaskBotsContext value={teammateBots}>
-              <TaskPanelAgentsTab
-                epicId={epicId}
-                tabId={tabId}
-                sessionHostId={handle.hostId}
-                bots={bots}
-              />
-            </TeammateTaskBotsContext>
-          </ScrollContent>
-          <ScrollContent value="artifacts">
-            <TaskPanelArtifactsTab
-              epicId={epicId}
-              sessionHostId={handle.hostId}
-              bots={bots}
-            />
-          </ScrollContent>
+          {/* The desktop column's own Agents and Artifacts panels, trees
+              and all; each scrolls its own body under its header. */}
+          <SectionContent value="agents">
+            <TaskPanelAgentsTreeTab epicId={epicId} tabId={tabId} />
+          </SectionContent>
+          <SectionContent value="artifacts">
+            <TaskPanelArtifactsTreeTab epicId={epicId} tabId={tabId} />
+          </SectionContent>
           <ScrollContent value="skills">
             <TaskPanelSkillsTab
               epicId={epicId}
