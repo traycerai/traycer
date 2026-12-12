@@ -83,7 +83,7 @@ export function revealChatInTaskPanel(
     );
     if (
       !startedByViewer(
-        { starterUserId },
+        { starterUserId, ownedByViewer: chat.ownedByViewer },
         useThreadReadStore.getState().viewerId,
       )
     ) {
