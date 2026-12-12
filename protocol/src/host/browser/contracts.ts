@@ -3163,6 +3163,8 @@ void noJarMaterialReachesARenderer;
 export const BROWSER_SESSIONS_UX_CLIENT_FRAME_KINDS = [
   "setViewport",
   "reportViewport",
+  "takeOverTab",
+  "releaseTab",
   "openTab",
   "closeTab",
   "captureTabPreview",
