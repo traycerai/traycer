@@ -1,7 +1,10 @@
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createEditorFocusScope } from "../editor-focus-handover";
+import {
+  createEditorFocusScope,
+  type EditorFocusHandover,
+} from "../editor-focus-handover";
 
 const cleanups: Array<() => void> = [];
 
@@ -25,6 +28,26 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
+function focusAndType(handover: EditorFocusHandover): Editor {
+  const editor = mountEditor("<p>hello</p>");
+  handover.observe(editor, () => true);
+  editor.commands.setTextSelection(1);
+  editor.view.dom.focus();
+  expect(document.activeElement).toBe(editor.view.dom);
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  editor.commands.insertContent(" world");
+  expect(editor.state.selection.from).toBe(12);
+  return editor;
+}
+
+function remount(handover: EditorFocusHandover): Editor {
+  const editor = mountEditor("<p>hello world and more</p>");
+  handover.observe(editor, () => true);
+  handover.restore(editor);
+  expect(document.activeElement).toBe(editor.view.dom);
+  return editor;
+}
+
 describe("createEditorFocusScope", () => {
   it("restores the caret the editor had at unmount, not at focus time", () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -32,24 +55,27 @@ describe("createEditorFocusScope", () => {
     cleanups.push(scope.clear);
     const handover = scope.forTile("t");
 
-    const first = mountEditor("<p>hello</p>");
-    handover.observe(first, () => true);
-    first.commands.setTextSelection(1);
-    first.view.dom.focus();
-    expect(document.activeElement).toBe(first.view.dom);
-
-    first.commands.setTextSelection(first.state.doc.content.size - 1);
-    first.commands.insertContent(" world");
-    const caretAtUnmount = first.state.selection.from;
-    expect(caretAtUnmount).toBe(12);
-
+    const first = focusAndType(handover);
     first.unmount();
 
-    const second = mountEditor("<p>hello world and more</p>");
-    handover.observe(second, () => true);
-    handover.restore(second);
+    expect(remount(handover).state.selection.from).toBe(12);
+  });
 
-    expect(document.activeElement).toBe(second.view.dom);
-    expect(second.state.selection.from).toBe(caretAtUnmount);
+  it("keeps a capture() that read a browser range ahead of the view state", () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const scope = createEditorFocusScope();
+    cleanups.push(scope.clear);
+    const handover = scope.forTile("t");
+
+    const first = focusAndType(handover);
+    const text = first.view.dom.querySelector("p")?.firstChild;
+    if (text === null || text === undefined) throw new Error("no text node");
+    document.getSelection()?.collapse(text, 3);
+    expect(first.state.selection.from).toBe(12);
+
+    handover.capture(first);
+    first.unmount();
+
+    expect(remount(handover).state.selection.from).toBe(4);
   });
 });
