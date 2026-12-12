@@ -1414,7 +1414,9 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Setting a chat's memory persists it (optional host capability).
+  // No caller in the app since bot settings lost its Memory field; the row
+  // stays while the protocol registry still lists the method, as this table
+  // covers every method.
   "epic.setChatMemory": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1704,8 +1706,9 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: null,
   },
-  // A chat's memory moves only when its owner edits it, and the edit
-  // invalidates this key.
+  // No caller in the app since bot settings lost its Memory field; the row
+  // stays while the protocol registry still lists the method, as this table
+  // covers every method.
   "epic.getChatMemory": {
     ...LATEST_SCHEDULING,
     poll: null,
