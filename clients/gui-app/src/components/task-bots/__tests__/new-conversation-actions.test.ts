@@ -173,6 +173,51 @@ describe("startNewTask", () => {
     expect(useSideTabStripStore.getState().foldedSectionKeys).toEqual([]);
   });
 
+  it("opens in the environment asked for, not the target's own, and unfolds only that section", async () => {
+    const {
+      actions,
+      useSideTabStripStore,
+      useLandingDraftStore,
+      navigate,
+      row,
+    } = await load();
+    useSideTabStripStore.getState().setSectionFolded(PERSONAL.id, true);
+    useSideTabStripStore.getState().setSectionFolded(TEAM.id, true);
+    actions.registerNewTaskTarget({
+      ...readyTarget(taskSpec(PERSONAL), navigate),
+      environments: [
+        {
+          id: PERSONAL.id,
+          directoryId: "env-personal",
+          ownerId: null,
+          bucket: "personal",
+          label: "Personal",
+          hostId: null,
+        },
+        {
+          id: TEAM.id,
+          directoryId: TEAM.id,
+          ownerId: TEAM.ownerId,
+          bucket: "team",
+          label: "acme",
+          hostId: null,
+        },
+      ],
+    });
+
+    actions.startNewTask({ replace: false, environmentId: TEAM.id });
+
+    const draftId = useLandingDraftStore.getState().activeDraftId;
+    if (draftId === null) throw new Error("expected the new draft");
+    expect(row(draftId)?.intro).toMatchObject({
+      kind: "task",
+      environment: { id: TEAM.id, bucket: "team", ownerId: TEAM.ownerId },
+    });
+    expect(useSideTabStripStore.getState().foldedSectionKeys).toEqual([
+      PERSONAL.id,
+    ]);
+  });
+
   it("opens under the spec the shell published last", async () => {
     const { actions, useLandingDraftStore, navigate, row } = await load();
     navigation.open.mockImplementation(() => {
