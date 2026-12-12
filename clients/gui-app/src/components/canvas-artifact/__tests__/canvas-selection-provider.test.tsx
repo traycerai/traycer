@@ -647,6 +647,20 @@ describe("CanvasSelectionProvider turning Comments off", () => {
     expect(setCommenting).toHaveBeenCalledWith(false);
   });
 
+  it("still drops a pick made while commenting after the editor republishes its view", async () => {
+    const setCommenting = vi.fn<(enabled: boolean) => void>();
+    const provider = commentingProvider(setCommenting);
+    await answer(provider.pick(), element("div.a"));
+    // A viewport change makes the editor report no view and then the view again.
+    act(() => provider.events().onCanvasView?.(null));
+    reportCommentingView(provider, true, setCommenting);
+
+    turnCommentsOff(provider);
+
+    expect(selectedSelector()).toBeNull();
+    expect(elementPanel()).toBeNull();
+  });
+
   it("keeps what was selected before Comments was turned on", async () => {
     const setCommenting = vi.fn<(enabled: boolean) => void>();
     const provider = mountProvider("artifact-a");

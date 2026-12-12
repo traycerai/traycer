@@ -219,6 +219,10 @@ export function CanvasSelectionProvider(
     error: CanvasPageError;
   } | null>(null);
   const requestSequence = useRef(0);
+  // A pick made while commenting opens a comment, not an edit, so leaving the
+  // mode takes it away rather than leaving it selected under the edit bar.
+  // What was picked before the mode began stays.
+  const pickedWhileCommenting = useRef(false);
   const pick = useCallback(
     (
       path: string,
@@ -229,6 +233,7 @@ export function CanvasSelectionProvider(
       const entry = registry.get(path);
       const bridge = entry.bridge;
       if (bridge === null || entry.sha256 === null) return;
+      pickedWhileCommenting.current = registry.view?.commenting === true;
       const servedSha256 = entry.sha256;
       const sequence = ++requestSequence.current;
       const generation = useCanvasSelectionStore
@@ -319,20 +324,6 @@ export function CanvasSelectionProvider(
     }
     setErrorAttachment(null);
   }, [artifactId, selectionOwner, registry, parent]);
-  // A pick made while commenting opens a comment, not an edit, so leaving the
-  // mode takes it away rather than leaving it selected under the edit bar.
-  // The selection there was when the mode began stays.
-  const selectionBeforeComments = useRef<CanvasSelection | null>(null);
-  useEffect(() => {
-    let commenting = registry.view?.commenting === true;
-    return registry.subscribe(() => {
-      const now = registry.view?.commenting === true;
-      if (now && !commenting)
-        selectionBeforeComments.current =
-          useCanvasSelectionStore.getState().selection;
-      commenting = now;
-    });
-  }, [registry]);
   // Leaving comment mode settles this view's unsent comment the way Escape
   // does: typed text is asked about, and kept along with the mode if the
   // person says so; an empty box just closes.
@@ -342,8 +333,9 @@ export function CanvasSelectionProvider(
       if (!yieldOpenDraft(epicId, false)) return false;
       useAnchoredDraftStore.getState().clearDraft(epicId, draft.draftId);
     }
-    const state = useCanvasSelectionStore.getState();
-    if (state.selection !== selectionBeforeComments.current) {
+    if (pickedWhileCommenting.current) {
+      pickedWhileCommenting.current = false;
+      const state = useCanvasSelectionStore.getState();
       requestSequence.current += 1;
       state.retire(selectionOwner, null);
       const left = useCanvasSelectionStore.getState();
