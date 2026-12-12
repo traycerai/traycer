@@ -196,6 +196,8 @@ interface ServerState {
   writeHold: Promise<void> | null;
   /** Holds a bindings.update acknowledgement after the server has stored it. */
   writeAnswerHold: Promise<void> | null;
+  /** Holds a bindings.list answer, read when the request arrives. */
+  listAnswerHold: Promise<void> | null;
   /** Holds later options pages, one promise each, in the order they are asked. */
   optionsHolds: Array<Promise<void>>;
 }
@@ -291,6 +293,7 @@ function createServer(init: Partial<ServerState>): Server {
     removeHold: null,
     writeHold: null,
     writeAnswerHold: null,
+    listAnswerHold: null,
     optionsHolds: [],
     ...init,
   };
@@ -361,6 +364,11 @@ function createServer(init: Partial<ServerState>): Server {
     requests.push(request);
     if (request.op === "bindings.list" && state.listHold !== null) {
       await state.listHold;
+    }
+    if (request.op === "bindings.list" && state.listAnswerHold !== null) {
+      const read = answer(request);
+      await state.listAnswerHold;
+      return read;
     }
     if (request.op === "bindings.remove" && state.removeHold !== null) {
       await state.removeHold;
@@ -1906,6 +1914,63 @@ describe("Triggers page, save, and conflict races", () => {
     await waitFor(() => {
       expect(branchValue("bot-trigger-param-b2-push-branch")).toBe("topic");
     });
+  });
+
+  it("rereads a landed update when a read from before it was still in flight and the next edit stops", async () => {
+    const write = deferred();
+    const staleRead = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY, SECOND],
+      writeHold: write.promise,
+    });
+    const user = userEvent.setup();
+    const queryClient = mount(server, BASE);
+    await screen.findByTestId("bot-trigger-param-b2-push-branch");
+    fireEvent.change(screen.getByTestId("bot-trigger-param-b1-push-branch"), {
+      target: { value: "release" },
+    });
+    fireEvent.change(screen.getByTestId("bot-trigger-param-b2-push-branch"), {
+      target: { value: "topic" },
+    });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+
+    const reads = only(server, "bindings.list").length;
+    server.state.listAnswerHold = staleRead.promise;
+    act(() => {
+      void queryClient.refetchQueries({
+        queryKey: bindingsKey(server),
+        exact: true,
+      });
+    });
+    await waitFor(() => {
+      expect(only(server, "bindings.list")).toHaveLength(reads + 1);
+    });
+    server.state.writeHold = null;
+    write.resolve();
+    await waitFor(() => {
+      expect(server.state.bindings[0].triggers).toEqual([
+        { kind: "push", parameters: { branch: "release" } },
+      ]);
+    });
+
+    server.state.listAnswerHold = null;
+    staleRead.resolve();
+    await waitFor(() => {
+      expect(screen.queryByTestId("bot-triggers-save-spinner")).toBeNull();
+      expect(queryClient.getQueryState(bindingsKey(server))?.fetchStatus).toBe(
+        "idle",
+      );
+    });
+
+    expect(cachedTriggers(queryClient, server)).toEqual([
+      { kind: "push", parameters: { branch: "release" } },
+    ]);
+    expect(branchValue("bot-trigger-param-b1-push-branch")).toBe("release");
+    expect(branchValue("bot-trigger-param-b2-push-branch")).toBe("topic");
+    expect(only(server, "bindings.update")).toHaveLength(1);
   });
 
   it("forgets an edit once a settled conflict reload shows its row gone", async () => {

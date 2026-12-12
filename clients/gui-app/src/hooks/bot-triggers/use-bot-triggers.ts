@@ -456,7 +456,10 @@ type WriteIO = {
   readonly queryClient: QueryClient;
   readonly setHeld: Dispatch<SetStateAction<Held>>;
   readonly stamp: string;
-  /** Set when the server took a write whose answer the bindings cache refused. */
+  /**
+   * Set when the server took a write the bindings cache may not show: the
+   * cache refused its answer, or a read already in flight may replace it.
+   */
   readonly cacheBehind: { current: boolean };
 };
 
@@ -1107,7 +1110,8 @@ async function runSave(input: SaveRun): Promise<BotTriggerSaveResult> {
 /**
  * Settles a save whose writes ran. Only the view that owns the save is
  * marked. A write the server took is reread even after that view moved on,
- * when the cache refused its answer: nothing else would show the landed row.
+ * or after a later write stopped idle, when the cache may not show it:
+ * nothing else would show the landed row.
  */
 async function settleWritten(
   input: SaveRun,
@@ -1417,8 +1421,15 @@ function holdBindings(
     io.cacheBehind.current = true;
     return;
   }
+  const key = botConnectorQueryKeys.bindings(io.scope, io.bot);
+  // A read still in flight began after this write was sent, so its answer may
+  // predate the write and would replace the row patched here.
+  const state = io.queryClient.getQueryState(key);
+  if (state !== undefined && state.fetchStatus !== "idle") {
+    io.cacheBehind.current = true;
+  }
   io.queryClient.setQueryData<readonly ConnectorBindingRead[]>(
-    botConnectorQueryKeys.bindings(io.scope, io.bot),
+    key,
     (current) => (current === undefined ? current : change(current)),
   );
 }
