@@ -198,6 +198,20 @@ describe("chat-session-store queuePauseReasonProtocolSupported", () => {
     }
   });
 
+  it("keeps the old notice visible until a retained reader negotiates its replacement", () => {
+    const harness = createLiveProbeHarness(false);
+    try {
+      harness.callbacks().onConnectionStatus("open", null, null, null);
+      harness.handle.store.getState().retryKeepingTranscript();
+      expect(flag(harness.handle.store.getState())).toBe(false);
+      harness.setProbe(true);
+      harness.callbacks().onConnectionStatus("open", null, null, null);
+      expect(flag(harness.handle.store.getState())).toBe(true);
+    } finally {
+      harness.handle.dispose();
+    }
+  });
+
   it("re-reads the probe when the same session re-opens after a reconnect (false → true)", () => {
     const harness = createLiveProbeHarness(false);
     try {

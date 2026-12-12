@@ -638,12 +638,9 @@ function useChatSessionHandleInContainer(
   const { hostId, enabled } = input;
   const owner = input.ownerPoolState ?? "legacy";
   const runtime = useChatSessionRuntime();
-  const [explicitOwnerRetry, setExplicitOwnerRetry] = useState(() =>
-    pendingChatOwnerRetry(input, runtime.userId),
-  );
   const [phase, setPhase] = useState<ChatRoutePhase>(() => {
     if (owner === "legacy" || input.instanceId === undefined) return "initial";
-    if (explicitOwnerRetry) return "pool";
+    if (pendingChatOwnerRetry(input, runtime.userId)) return "pool";
     const prior = registry.peek(
       input.epicId,
       {
@@ -672,7 +669,6 @@ function useChatSessionHandleInContainer(
     ownerVerdict,
     phase,
     heldOnPool,
-    explicitOwnerRetry,
     holdOwnerReturn: input.holdOwnerReturn === true,
   });
   useClearChatOwnerRetryOnReturn(input, runtime.userId, ownerVerdict, usePool);
@@ -697,13 +693,11 @@ function useChatSessionHandleInContainer(
     runtime,
   );
   if (nextPhase !== phase) setPhase(nextPhase);
-  if (!usePool && explicitOwnerRetry) setExplicitOwnerRetry(false);
   const reacquireOwner = ownerBinding.reacquire;
   const expectedOwner = input.ownerUserId;
   const retryOwnerProbe = useCallback(() => {
-    if (usePool) setExplicitOwnerRetry(true);
     retryUnresolvedChatOwnerProbe(ownerHandle, expectedOwner, reacquireOwner);
-  }, [ownerHandle, expectedOwner, reacquireOwner, usePool]);
+  }, [ownerHandle, expectedOwner, reacquireOwner]);
   return {
     ...(usePool ? poolBinding : ownerBinding),
     retryOwnerProbe:
@@ -765,7 +759,6 @@ export function retryUnresolvedChatOwnerProbe(
   const state = handle.store.getState();
   if (
     ownerStreamVerdict(state, expectedOwnerUserId) !== "unproven" ||
-    state.fatalClose !== null ||
     !canRestartOwnerRead(state)
   ) {
     return;
@@ -820,10 +813,7 @@ export function useOwnerProbeStoreRefusal(input: {
       return;
     }
     const state = handle.store.getState();
-    if (
-      state.fatalClose?.code === HOST_OLDER_THAN_DATA_FATAL_CODE &&
-      canRestartOwnerRead(state)
-    ) {
+    if (state.fatalClose === verdict && canRestartOwnerRead(state)) {
       try {
         state.retryKeepingTranscript();
       } catch (cause) {
@@ -834,13 +824,12 @@ export function useOwnerProbeStoreRefusal(input: {
         );
       }
     }
-  }, [epic, epicId, handle, hostId]);
+  }, [epic, epicId, handle, hostId, verdict]);
   useRecordHostOlderThanDataRefusal({
     hostId,
     epicId,
     hostVersion,
-    fatalCloseCode:
-      verdict === "older-host" ? HOST_OLDER_THAN_DATA_FATAL_CODE : null,
+    fatalClose: typeof verdict === "object" ? verdict : null,
     snapshotLoaded: input.clearOnSnapshot && verdict === "snapshot",
     isLiveSession: observing && handle !== null,
     retry,
@@ -872,20 +861,10 @@ function selectChatSessionRoute(input: {
   readonly ownerVerdict: OwnerStreamVerdict;
   readonly phase: ChatRoutePhase;
   readonly heldOnPool: boolean;
-  readonly explicitOwnerRetry: boolean;
   readonly holdOwnerReturn: boolean;
 }): { readonly usePool: boolean; readonly nextPhase: ChatRoutePhase } {
-  const {
-    owner,
-    ownerVerdict,
-    phase,
-    heldOnPool,
-    explicitOwnerRetry,
-    holdOwnerReturn,
-  } = input;
-  const ownerProven =
-    ownerVerdict === "snapshot" ||
-    (ownerVerdict === "older-host" && !explicitOwnerRetry);
+  const { owner, ownerVerdict, phase, heldOnPool, holdOwnerReturn } = input;
+  const ownerProven = ownerVerdict === "snapshot";
   if (heldOnPool && !(owner === "ready" && ownerProven && !holdOwnerReturn)) {
     return { usePool: true, nextPhase: "pool" };
   }
@@ -904,14 +883,20 @@ function holdsPoolView(
   );
 }
 
-type OwnerStreamVerdict = "snapshot" | "older-host" | "unproven";
+type OwnerStreamVerdict =
+  | "snapshot"
+  | "unproven"
+  | "failed"
+  | FatalErrorDetails;
 
 function ownerStreamVerdict(
   state: ChatSessionState,
   expectedOwnerUserId: string | undefined,
 ): OwnerStreamVerdict {
-  if (state.fatalClose?.code === HOST_OLDER_THAN_DATA_FATAL_CODE) {
-    return "older-host";
+  if (state.fatalClose !== null) {
+    return state.fatalClose.code === HOST_OLDER_THAN_DATA_FATAL_CODE
+      ? state.fatalClose
+      : "failed";
   }
   return state.connectionStatus === "open" &&
     state.snapshotLoaded &&

@@ -13,6 +13,7 @@ export interface ChatTileLoadEpisode {
     readonly sessionGeneration: number;
     readonly reloadStartedAt: number | null;
   } | null;
+  readonly awaitingReader: ChatTileLoadEpisode["loadedReader"];
   readonly refusalBaseline: {
     readonly sessionGeneration: number;
     readonly streakStartedAt: number;
@@ -52,8 +53,28 @@ export function evictChatTileLoadEpisodes(
 ): void {
   for (const instanceId of instanceIds) {
     episodes.delete(instanceId);
+    refusedReaders.delete(instanceId);
     evictChatOwnerRetry(instanceId);
   }
+}
+
+// The upgraded computer clears its refusal before proving the next snapshot.
+// Store just the generation so a hidden tab cannot keep a chat session alive.
+const refusedReaders = new Map<string, number>();
+
+export function holdsRefusedReader(
+  instanceId: string,
+  generation: number,
+): boolean {
+  return refusedReaders.get(instanceId) === generation;
+}
+
+export function recordRefusedReader(
+  instanceId: string,
+  generation: number | null,
+): void {
+  if (generation === null) refusedReaders.delete(instanceId);
+  else refusedReaders.set(instanceId, generation);
 }
 
 export interface ChatOwnerRetryScope extends ChatTileWaitIdentity {
@@ -70,6 +91,7 @@ const ownerRetries = new Map<
   {
     readonly scope: ChatOwnerRetryScope;
     readonly attempt: ChatOwnerRetryAttempt;
+    readonly expiry: number;
   }
 >();
 const ownerRetryListeners = new Map<string, Set<() => void>>();
@@ -93,9 +115,19 @@ export function recordChatOwnerRetry(
   attempt: ChatOwnerRetryAttempt,
 ): void {
   const { instanceId, epicId, chatId, hostId, ownerUserId } = scope;
+  const previous = ownerRetries.get(instanceId);
+  if (previous !== undefined) window.clearTimeout(previous.expiry);
+  const identity = { instanceId, epicId, chatId, hostId, ownerUserId };
+  // Only a click arms this timer. Keeping it with the attempt avoids
+  // restarting a wall-clock interval when the reader changes after a clock correction.
+  const expiry = window.setTimeout(
+    () => clearChatOwnerRetry(identity, attempt),
+    Math.max(0, attempt.deadline - Date.now()),
+  );
   ownerRetries.set(instanceId, {
-    scope: { instanceId, epicId, chatId, hostId, ownerUserId },
+    scope: identity,
     attempt,
+    expiry,
   });
   notifyOwnerRetry(instanceId);
 }
@@ -109,7 +141,11 @@ export function clearChatOwnerRetry(
 }
 
 export function evictChatOwnerRetry(instanceId: string): void {
-  if (ownerRetries.delete(instanceId)) notifyOwnerRetry(instanceId);
+  const current = ownerRetries.get(instanceId);
+  if (current === undefined) return;
+  window.clearTimeout(current.expiry);
+  ownerRetries.delete(instanceId);
+  notifyOwnerRetry(instanceId);
 }
 
 export function subscribeChatOwnerRetry(

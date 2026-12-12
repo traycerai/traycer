@@ -28,7 +28,16 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
-import { useBoundedHostLoad } from "@/hooks/host/use-bounded-host-load";
+import {
+  type BoundedHostLoad,
+  useBoundedHostLoad,
+} from "@/hooks/host/use-bounded-host-load";
+import { useDeadlineReached } from "@/hooks/use-deadline-reached";
+import { CHAT_LOAD_DEADLINE_MS } from "./chat-pre-content";
+import {
+  SubstitutedChatOccurrenceContext,
+  useChatTileLoadWait,
+} from "./use-chat-tile-load-wait";
 import { TileHostLoadState } from "./tile-host-load-state";
 import {
   useHostReachability,
@@ -586,6 +595,48 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
   return <PublishedChatCopyTile {...props} />;
 }
 
+function usePublishedCopyLoad(
+  props: PublishedChatTileProps,
+  reader: PublishedChatSessionHandle | null,
+  copyPending: boolean,
+): BoundedHostLoad {
+  const { node } = props;
+  // The host SERVING this copy - the one `client` addresses and the one whose
+  // absence is what leaves the reads pending. Deliberately distinct from
+  // `ownerReachability` below, which is about the machine that OWNS the chat;
+  // the two are different hosts and this tile exists because of that.
+  const servingHostId = useTabHostId();
+  const servingReachability = useHostReachability(servingHostId);
+  const occurrence = use(SubstitutedChatOccurrenceContext);
+  const { wait } = useChatTileLoadWait({
+    identity: {
+      instanceId: occurrence ?? node.instanceId,
+      epicId: props.epicId,
+      chatId: node.chatId,
+      hostId: node.ownerHostId,
+    },
+    viewTabId: props.viewTabId,
+    handle: reader,
+    snapshotLoaded: reader !== null,
+  });
+  // The copy has its own shorter host budget. A late substitution must not
+  // extend the original tab's wait by even that shorter interval.
+  const overdue = useDeadlineReached(
+    copyPending && occurrence !== null && wait !== null
+      ? wait.startedAt + CHAT_LOAD_DEADLINE_MS
+      : null,
+  );
+  const boundedLoad = useBoundedHostLoad({
+    hostId: servingHostId,
+    hostLabel: resolvedHostLabel(servingReachability),
+    pending: copyPending,
+  });
+  if (!overdue || boundedLoad.kind === "ready" || boundedLoad.kind === "dead") {
+    return boundedLoad;
+  }
+  return { kind: "timed-out", hostLabel: boundedLoad.hostLabel };
+}
+
 function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
   const { node } = props;
   const chatKind = useChatTitleKind(node.chatId);
@@ -597,12 +648,6 @@ function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
   // previously readable tab could turn unsupported without anything about the
   // chat changing. Host-for-life applies to the serving host too.
   const client = useTabHostClient();
-  // The host SERVING this copy - the one `client` addresses and the one whose
-  // absence is what leaves the reads pending. Deliberately distinct from
-  // `ownerReachability` below, which is about the machine that OWNS the chat;
-  // the two are different hosts and this tile exists because of that.
-  const servingHostId = useTabHostId();
-  const servingReachability = useHostReachability(servingHostId);
   const {
     identity,
     state,
@@ -675,11 +720,11 @@ function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
     cloudUnpublished,
     replicaPending: replicaQuery.isPending,
   });
-  const boundedLoad = useBoundedHostLoad({
-    hostId: servingHostId,
-    hostLabel: resolvedHostLabel(servingReachability),
-    pending: copyPending,
-  });
+  const boundedLoad = usePublishedCopyLoad(
+    props,
+    handle ?? replicaHandle,
+    copyPending,
+  );
 
   if (cloudMismatch || replicaMismatch) {
     const outcome = {

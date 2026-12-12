@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   readHostDirectoryEntry,
@@ -85,6 +86,42 @@ export function readHostRefusesEpicStore(
   });
 }
 
+// A warm store keeps the close object across reader unmounts. Share its
+// observation between readers so a remount cannot attribute it to a new build.
+const observedRefusals = new WeakMap<
+  FatalErrorDetails,
+  Map<string, Set<string | null>>
+>();
+
+function observeRefusal(input: {
+  readonly fatalClose: FatalErrorDetails;
+  readonly hostId: string;
+  readonly epicId: string;
+  readonly hostVersion: string | null;
+  readonly retry: () => void;
+}): void {
+  const { fatalClose, hostId, epicId, hostVersion, retry } = input;
+  const key = hostOlderThanDataRefusalKey(hostId, epicId);
+  const scopes =
+    observedRefusals.get(fatalClose) ?? new Map<string, Set<string | null>>();
+  const versions = scopes.get(key);
+  if (versions === undefined) {
+    scopes.set(key, new Set([hostVersion]));
+    observedRefusals.set(fatalClose, scopes);
+    recordHostOlderThanDataRefusal({
+      hostId,
+      epicId,
+      hostVersion,
+      now: Date.now(),
+    });
+    return;
+  }
+  if (versions.has(hostVersion)) return;
+  // Claim the build before retrying. More than one surface can see this close.
+  versions.add(hostVersion);
+  retry();
+}
+
 /**
  * The recording half: fold what a LIVE chat session learned about its host
  * into the registry.
@@ -112,7 +149,7 @@ export function useRecordHostOlderThanDataRefusal(input: {
   readonly hostId: string;
   readonly epicId: string;
   readonly hostVersion: string | null;
-  readonly fatalCloseCode: string | null;
+  readonly fatalClose: FatalErrorDetails | null;
   readonly snapshotLoaded: boolean;
   /**
    * Whether this surface is backed by a LIVE session that actually dialled
@@ -144,20 +181,12 @@ export function useRecordHostOlderThanDataRefusal(input: {
     hostId,
     epicId,
     hostVersion,
-    fatalCloseCode,
+    fatalClose,
     snapshotLoaded,
     isLiveSession,
     servingHostId,
     retry,
   } = input;
-  // The close this hook has already recorded - which (host, epic) pair, and
-  // against which directory version - or `null` while no refusal close is
-  // showing. Recording is edge-triggered on the close, not level-triggered on
-  // the inputs, because the effect also re-runs when `hostVersion` moves.
-  const recordedCloseRef = useRef<{
-    readonly key: string;
-    readonly hostVersion: string | null;
-  } | null>(null);
   // Whether the previous pass saw a loaded snapshot. The clear arm is
   // edge-triggered too: it fires for a snapshot that LANDED (or was already
   // loaded when this hook first ran), never for a `hostVersion` change under a
@@ -167,46 +196,18 @@ export function useRecordHostOlderThanDataRefusal(input: {
   // it is still refused.
   const sawSnapshotRef = useRef(false);
   useEffect(() => {
-    // A published copy has learned nothing about any host. Bail before either
-    // ref is touched, so a live session that later renders a copy cannot have
-    // its recorded close forgotten by the copy's pass.
+    // A published transcript cannot supply evidence about its source host.
     if (!isLiveSession || servingHostId === POOL_HOST_ID) return;
     // The host's latest word outranks the snapshot that loaded before it. The
     // session store keeps `snapshotLoaded` through a close so the transcript
     // stays readable, so a host that served this chat and was then moved to
     // an older build arrives here with BOTH set - and the close is the newer
     // fact. `retry()` clears both, and the next snapshot clears the record.
-    if (fatalCloseCode === HOST_OLDER_THAN_DATA_FATAL_CODE) {
+    if (fatalClose?.code === HOST_OLDER_THAN_DATA_FATAL_CODE) {
       sawSnapshotRef.current = false;
-      const key = hostOlderThanDataRefusalKey(hostId, epicId);
-      const recorded = recordedCloseRef.current;
-      if (recorded === null || recorded.key !== key) {
-        recordedCloseRef.current = { key, hostVersion };
-        recordHostOlderThanDataRefusal({
-          hostId,
-          epicId,
-          hostVersion,
-          now: Date.now(),
-        });
-        return;
-      }
-      if (recorded.hostVersion === hostVersion) return;
-      // The version moved under a close this hook recorded. Two very different
-      // events look identical from here: the host was upgraded in place and
-      // now reads the file (the record must retire), or the host merely
-      // RESTARTED into the build that refused - the directory drops the row
-      // while a host is down, so its version transits `old → null → old` -
-      // and the refusal recorded against a value mid-transit is now keyed to
-      // a build the directory no longer reports (the record must survive).
-      // A terminal close stopped this session asking, so neither can be told
-      // from the other by looking. Ask: the retry either lands a snapshot,
-      // which clears through the arm below, or draws a fresh close, which
-      // records against the version now current. Once per version move.
-      recordedCloseRef.current = { key, hostVersion };
-      retry();
+      observeRefusal({ fatalClose, hostId, epicId, hostVersion, retry });
       return;
     }
-    recordedCloseRef.current = null;
     const snapshotLanded = snapshotLoaded && !sawSnapshotRef.current;
     sawSnapshotRef.current = snapshotLoaded;
     if (snapshotLanded) {
@@ -216,7 +217,7 @@ export function useRecordHostOlderThanDataRefusal(input: {
     hostId,
     epicId,
     hostVersion,
-    fatalCloseCode,
+    fatalClose,
     snapshotLoaded,
     isLiveSession,
     servingHostId,

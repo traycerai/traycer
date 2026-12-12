@@ -1674,8 +1674,8 @@ export interface ChatSessionState {
    * what a frame may carry, and unlike the flags above it keeps its answer
    * through `reconnecting`: dropping to `null` there would take an older
    * host's notices off screen on every reconnect and put them back on the next
-   * `open`. The next `open` re-answers it; `retry()` and `dispose()` clear it
-   * with the rest.
+   * `open`. The next `open` re-answers it. Keep it with a retained transcript
+   * until then, and clear it when the transcript is dropped.
    */
   readonly queuePauseReasonProtocolSupported: boolean | null;
   /**
@@ -11917,8 +11917,12 @@ export function createChatSessionStoreWithNotificationDependencies(
         ultracodeProtocolSupported: false,
         requestsProtocolSupported: false,
         queuedWorktreeIntentProtocolSupported: null,
-        queuePauseReasonProtocolSupported: null,
-        managedCommandsOpenOnly: null,
+        queuePauseReasonProtocolSupported: keepTranscript
+          ? prior.queuePauseReasonProtocolSupported
+          : null,
+        managedCommandsOpenOnly: keepTranscript
+          ? prior.managedCommandsOpenOnly
+          : null,
         fatalClose: null,
         poolCopyRefusal: null,
         poolStreamHandshake: handshake ?? null,
@@ -11954,8 +11958,9 @@ export function createChatSessionStoreWithNotificationDependencies(
           poolCopyRefusal: prior.poolCopyRefusal,
           poolStreamHandshake: prior.poolStreamHandshake,
           snapshotLoaded: prior.snapshotLoaded,
-          // The retained snapshot was read under this answer: without it an
-          // ended shell the open-only stream omits reads as deleted.
+          // The restored rows must still use their original display capabilities.
+          queuePauseReasonProtocolSupported:
+            prior.queuePauseReasonProtocolSupported,
           managedCommandsOpenOnly: prior.managedCommandsOpenOnly,
           poolChatIdentityMismatch: prior.poolChatIdentityMismatch,
           // No attempt began, so no later wait did either.

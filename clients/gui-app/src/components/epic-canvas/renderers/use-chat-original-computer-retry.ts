@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { v4 as uuidv4 } from "uuid";
 import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { reopenHostConnectionNow } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { isMachineHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
@@ -14,12 +17,16 @@ import {
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
-import { useDeadlineReached } from "@/hooks/use-deadline-reached";
+import {
+  hostRefusesEpicStore,
+  subscribeHostOlderThanDataRefusal,
+} from "@/lib/chats/host-older-than-data-refusals";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { hostTransportKey } from "@/lib/host/transport-key";
 import { appLogger } from "@/lib/logger";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import {
   authorizesCloudCapability,
@@ -89,12 +96,13 @@ export function useChatOriginalComputerRetryAction(
 
 function readEligibleOwner(
   binding: HostRuntimeBinding<HostRpcRegistry>,
-  hostId: string,
+  scope: ChatOwnerRetryScope,
   viewer: string,
 ): {
   readonly entry: HostDirectoryEntry | null;
   readonly ready: boolean;
 } | null {
+  const { hostId, epicId } = scope;
   const auth = useAuthStore.getState();
   const entry = binding.directory.findById(hostId);
   const lease = useSelectionAuthorityStore
@@ -102,24 +110,28 @@ function readEligibleOwner(
     .leases.find((item) => item.hostId === hostId);
   return authorizesCloudCapability(auth.status) &&
     auth.profile?.userId === viewer &&
-    ownerCanRetry(entry, lease, hostDoorStateFor(hostId))
+    ownerCanRetry(entry, lease, hostDoorStateFor(hostId)) &&
+    !hostRefusesEpicStore({
+      hostId,
+      epicId,
+      hostVersion: entry?.version ?? null,
+    })
     ? { entry, ready: lease?.status === "ready" }
     : null;
 }
 
-/** Returns false when refreshing the directory may give this attempt an endpoint. */
-function contactColdOwner(
+function coldOwnerStatusTarget(
   binding: HostRuntimeBinding<HostRpcRegistry>,
   scope: ChatOwnerRetryScope,
   attempt: ChatOwnerRetryAttempt,
-): boolean {
+): HostClient<HostRpcRegistry> | "finished" | "needs-directory" {
   const { hostId } = scope;
   const { viewer, deadline } = attempt;
   if (deadline <= Date.now() || readChatOwnerRetry(scope, viewer) !== attempt) {
-    return true;
+    return "finished";
   }
-  const peer = readEligibleOwner(binding, hostId, viewer);
-  if (peer === null || peer.ready) return true;
+  const peer = readEligibleOwner(binding, scope, viewer);
+  if (peer === null || peer.ready) return "finished";
 
   const client = resolveNamedHostClient(binding, hostId);
   const readiness = readHostReadiness(client);
@@ -130,10 +142,41 @@ function contactColdOwner(
     readiness.requestContextUserId !== viewer ||
     hostTransportKey(peer.entry) === null
   ) {
-    return false;
+    return "needs-directory";
   }
-  // The addressed read can establish a cold connection before chat admission.
-  void client.request("host.status", {}).catch(() => undefined);
+  return client;
+}
+
+/** Returns false when refreshing the directory may give this attempt an endpoint. */
+function contactColdOwner(
+  queryClient: QueryClient,
+  binding: HostRuntimeBinding<HostRpcRegistry>,
+  scope: ChatOwnerRetryScope,
+  attempt: ChatOwnerRetryAttempt,
+): boolean {
+  const target = coldOwnerStatusTarget(binding, scope, attempt);
+  if (typeof target === "string") return target === "finished";
+  const key = hostQueryKeys.method<HostRpcRegistry, "host.status">(
+    scope.hostId,
+    "host.status",
+    {},
+  );
+  const readStatus = () => {
+    // The addressed read can establish a connection before chat admission.
+    const current = coldOwnerStatusTarget(binding, scope, attempt);
+    return typeof current === "string"
+      ? Promise.resolve(null)
+      : current.request("host.status", {});
+  };
+  void queryClient
+    .fetchQuery({
+      queryKey: [...key, "chat-owner-retry", attempt.viewer, uuidv4()],
+      queryFn: readStatus,
+      networkMode: "always",
+      retry: false,
+      gcTime: 0,
+    })
+    .catch(() => undefined);
   return true;
 }
 
@@ -141,11 +184,12 @@ function contactColdOwner(
 export function useChatOriginalComputerRetry(
   action: ChatOriginalComputerRetry,
 ): { readonly retry: () => void; readonly pending: boolean } | null {
-  const { hostId, instanceId, retryProbe } = action;
+  const { hostId, epicId, instanceId, retryProbe } = action;
   const entry = useHostDirectoryEntry(hostId);
   const lease = useHostLease(hostId);
   const door = useHostDoorState(hostId);
   const binding = useHostBinding();
+  const queryClient = useQueryClient();
   const viewer = useAuthStore((state) =>
     authorizesCloudCapability(state.status)
       ? (state.profile?.userId ?? null)
@@ -160,21 +204,34 @@ export function useChatOriginalComputerRetry(
     () => readChatOwnerRetry(action, viewer),
     () => null,
   );
-  const expired = useDeadlineReached(currentAttempt?.deadline ?? null);
+  const subscribeToRefusal = useCallback(
+    (listener: () => void) =>
+      subscribeHostOlderThanDataRefusal(hostId, epicId, listener),
+    [hostId, epicId],
+  );
+  const hostVersion = entry?.version ?? null;
+  const readRefusal = useCallback(
+    () => hostRefusesEpicStore({ hostId, epicId, hostVersion }),
+    [hostId, epicId, hostVersion],
+  );
+  const refusesStore = useSyncExternalStore(
+    subscribeToRefusal,
+    readRefusal,
+    readRefusal,
+  );
   if (
     binding === null ||
     viewer === null ||
+    refusesStore ||
     !ownerCanRetry(entry, lease, door)
   ) {
     return null;
   }
 
   const retry = (): void => {
-    if (readEligibleOwner(binding, hostId, viewer) === null) return;
-    const now = Date.now();
-    const previous = readChatOwnerRetry(action, viewer);
-    if (previous !== null && previous.deadline > now) return;
-    const next = { viewer, deadline: now + CHAT_LOAD_DEADLINE_MS };
+    if (readEligibleOwner(binding, action, viewer) === null) return;
+    if (readChatOwnerRetry(action, viewer) !== null) return;
+    const next = { viewer, deadline: Date.now() + CHAT_LOAD_DEADLINE_MS };
     recordChatOwnerRetry(action, next);
     redialHostForRetry(hostId);
     reopenHostConnectionNow(hostId);
@@ -189,11 +246,11 @@ export function useChatOriginalComputerRetry(
       );
       return;
     }
-    if (contactColdOwner(binding, action, next)) return;
+    if (contactColdOwner(queryClient, binding, action, next)) return;
     void binding.directory
       .refresh()
       .then(() => {
-        contactColdOwner(binding, action, next);
+        contactColdOwner(queryClient, binding, action, next);
       })
       .catch(() => {
         appLogger.warn("[chat] Original computer directory refresh failed", {
@@ -202,5 +259,5 @@ export function useChatOriginalComputerRetry(
       });
   };
 
-  return { retry, pending: currentAttempt !== null && !expired };
+  return { retry, pending: currentAttempt !== null };
 }

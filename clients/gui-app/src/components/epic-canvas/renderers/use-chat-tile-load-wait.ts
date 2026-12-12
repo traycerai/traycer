@@ -1,4 +1,5 @@
 import {
+  createContext,
   useCallback,
   useLayoutEffect,
   useState,
@@ -18,6 +19,12 @@ import {
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { chatLoadWaitBeganAt, type ChatLoadWait } from "./chat-pre-content";
 
+// A substituted copy has its own synthetic ref, but the original tab still
+// owns the wait across the live → copy → live transition.
+export const SubstitutedChatOccurrenceContext = createContext<string | null>(
+  null,
+);
+
 function beginEpisode(
   startedAt: number,
   inheritsStreak: boolean,
@@ -25,6 +32,7 @@ function beginEpisode(
   return {
     wait: { startedAt, attemptsBefore: 0, inheritsStreak },
     loadedReader: null,
+    awaitingReader: null,
     refusalBaseline: null,
   };
 }
@@ -43,6 +51,19 @@ function continueEpisode(
   evidence: SessionLoadEvidence,
 ): ChatTileLoadEpisode {
   const { retries, sameStreak, sessionGeneration } = evidence;
+  const { awaitingReader } = episode;
+  if (awaitingReader !== null && sessionGeneration !== undefined) {
+    const reload = evidence.reloadStartedAt;
+    if (
+      awaitingReader.sessionGeneration === sessionGeneration &&
+      reload !== null &&
+      reload !== awaitingReader.reloadStartedAt &&
+      reload < episode.wait.startedAt
+    ) {
+      return beginEpisode(reload, false);
+    }
+    return { ...episode, awaitingReader: null };
+  }
   const startedAt = chatLoadWaitBeganAt(episode.wait, retries, null);
   if (startedAt < episode.wait.startedAt) {
     // Preserve the earlier clock even when the next reader has no streak.
@@ -72,7 +93,17 @@ function observeEpisode(
 ): ChatTileLoadEpisode | "first-load" | "replacement" | null {
   const { visible, snapshotLoaded, sessionGeneration, reloadStartedAt } =
     evidence;
-  if (episode === null) return visible && !snapshotLoaded ? "first-load" : null;
+  if (episode === null) {
+    // A prewarmed handle can be reloaded while the pane is hidden. Remember
+    // which reader was loaded so that its own reload timestamp wins on return.
+    if (snapshotLoaded && sessionGeneration !== undefined) {
+      return {
+        ...beginEpisode(0, false),
+        loadedReader: { sessionGeneration, reloadStartedAt },
+      };
+    }
+    return visible ? "first-load" : null;
+  }
   const { loadedReader, wait } = episode;
   if (snapshotLoaded && sessionGeneration !== undefined) {
     if (
@@ -81,7 +112,11 @@ function observeEpisode(
     ) {
       return episode;
     }
-    return { ...episode, loadedReader: { sessionGeneration, reloadStartedAt } };
+    return {
+      ...episode,
+      awaitingReader: null,
+      loadedReader: { sessionGeneration, reloadStartedAt },
+    };
   }
   if (loadedReader === null) return continueEpisode(episode, evidence);
   if (!visible) return episode;
@@ -142,11 +177,15 @@ export function useChatTileLoadWait(input: {
     sameStreak,
   });
   if (next !== episode) {
-    setEpisode(() =>
-      typeof next === "string"
-        ? beginEpisode(Date.now(), next === "first-load")
-        : next,
-    );
+    setEpisode(() => {
+      if (typeof next !== "string") return next;
+      const pending = beginEpisode(Date.now(), next === "first-load");
+      // Reacquisition may briefly expose no handle. Keep only the previous
+      // reader's identity until we can tell a hidden reload from a new reader.
+      return next === "replacement" && handle === null && episode !== null
+        ? { ...pending, awaitingReader: episode.loadedReader }
+        : pending;
+    });
   }
 
   useLayoutEffect(() => {

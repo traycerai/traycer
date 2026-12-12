@@ -25,6 +25,10 @@ import type { RequestContext } from "@traycer/protocol/auth/request-context";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
+import {
+  holdsRefusedReader,
+  recordRefusedReader,
+} from "@/stores/chats/chat-tile-load-waits";
 import { browserSessionTileId } from "@/stores/epics/canvas/tile-schema/browser-tile";
 import { requestPaneOpenerFocus } from "@/lib/canvas/focus-pane-opener";
 import {
@@ -94,6 +98,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { HostRpcRegistry } from "@/lib/host";
 import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-address-open";
 import { useChatTileCopySurface } from "@/lib/chats/chat-tile-surface-owner";
+import { SubstitutedChatOccurrenceContext } from "../renderers/use-chat-tile-load-wait";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import {
@@ -1519,6 +1524,7 @@ function useOwnerStoreRefusal(input: {
   const probe =
     managedHostId !== null &&
     ownerHandle?.servingHostId === managedHostId &&
+    ownerHandle.userId === viewer &&
     chatTileSessionStillServes({
       epicId,
       address: activeTab.id,
@@ -1544,9 +1550,34 @@ function useOwnerStoreRefusal(input: {
     observing: ownerState === "ready",
     clearOnSnapshot: false,
   });
+  const holdingRefusedOwner = useHoldRefusedOwnerCopy(
+    activeTab.instanceId,
+    probe,
+    typeof verdict === "object",
+    verdict === "unproven",
+  );
   const refusedOwnerStore =
-    verdict === "older-host" || fatalCode === "HOST_OLDER_THAN_DATA";
+    holdingRefusedOwner || fatalCode === "HOST_OLDER_THAN_DATA";
   return ownerState === "ready" && (recordedRefusal || refusedOwnerStore);
+}
+
+function useHoldRefusedOwnerCopy(
+  instanceId: string,
+  probe: ChatSessionStoreHandle | null,
+  refused: boolean,
+  unproven: boolean,
+): boolean {
+  const generation = probe?.sessionGeneration ?? null;
+  // Reopening the refused stream clears its close before the owner can prove
+  // a new baseline. Keep the copy through that interval on the same store.
+  const holding =
+    generation !== null &&
+    (refused || (unproven && holdsRefusedReader(instanceId, generation)));
+  useLayoutEffect(() => {
+    if (generation !== null)
+      recordRefusedReader(instanceId, holding ? generation : null);
+  }, [instanceId, generation, holding]);
+  return holding;
 }
 
 function useCurrentOwnerProof(args: {
@@ -2591,14 +2622,16 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
             />
           ) : null}
           <QualifiedPublishedCopyContext value={qualifiedCopy}>
-            <EpicNodeTile
-              key={poolCopyEpisodeId}
-              node={publishedFallbackRef}
-              viewTabId={tabId}
-              tileId={groupId}
-              epicId={epicId}
-              isActive={isActive}
-            />
+            <SubstitutedChatOccurrenceContext value={activeTab.instanceId}>
+              <EpicNodeTile
+                key={poolCopyEpisodeId}
+                node={publishedFallbackRef}
+                viewTabId={tabId}
+                tileId={groupId}
+                epicId={epicId}
+                isActive={isActive}
+              />
+            </SubstitutedChatOccurrenceContext>
           </QualifiedPublishedCopyContext>
           {probePoolCopyOwner ? (
             <PoolCopyOwnerProbe

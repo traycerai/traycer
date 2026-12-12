@@ -2263,7 +2263,7 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     hostId,
     epicId: view.currentEpicId,
     hostVersion,
-    fatalCloseCode: view.fatalClose?.code ?? null,
+    fatalClose: view.fatalClose,
     snapshotLoaded: view.snapshotLoaded,
     isLiveSession: props.isLiveSession,
     servingHostId: viewHandle.servingHostId,

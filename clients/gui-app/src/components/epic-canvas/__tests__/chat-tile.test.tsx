@@ -2405,6 +2405,13 @@ function sentOpenMessage(
   };
 }
 
+function expectMountedChatTileHandle(
+  instanceId: string,
+  handle: ChatSessionStoreHandle | undefined,
+): void {
+  expect(readMountedChatTileBinding(instanceId)?.handle).toBe(handle);
+}
+
 function poolSkeletonChunk(
   snapshot: Parameters<ChatStreamCallbacks["onWindowedSnapshot"]>[0],
   epoch: number,
@@ -5090,7 +5097,7 @@ describe("<ChatTile />", () => {
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
-  it("retries the eligible original computer once without rebuilding the pool reader", async () => {
+  it("retries the eligible original computer without rebuilding the pool reader, even after a clock correction", async () => {
     poolChatRoutingTestState.enabled = true;
     poolChatRoutingTestState.directoryEnabled = true;
     poolChatRoutingTestState.directoryConcluded = true;
@@ -5129,6 +5136,8 @@ describe("<ChatTile />", () => {
     const originalRetry = screen.getByRole("button", {
       name: "Retry original computer",
     });
+    const streamsBeforeRetry = chatHarness.streamCreations();
+    const retryWallTime = Date.now();
     fireEvent.click(originalRetry);
     expect(originalRetry).toHaveProperty("disabled", true);
     fireEvent.click(originalRetry);
@@ -5147,6 +5156,19 @@ describe("<ChatTile />", () => {
         .listHandles()
         .find((handle) => handle.servingHostId === POOL_HOST_ID),
     ).toBe(poolHandle);
+    expect(chatHarness.streamCreations()).toBe(streamsBeforeRetry);
+    expect(screen.getByText("Windowed pool message")).toBeTruthy();
+
+    vi.setSystemTime(retryWallTime - 120_000);
+    await advanceLegendListTime(60_001);
+    expect(originalRetry).toHaveProperty("disabled", false);
+    fireEvent.click(originalRetry);
+    expect(originalRetry).toHaveProperty("disabled", true);
+    fireEvent.click(originalRetry);
+    expect(redial).toHaveBeenCalledTimes(2);
+    expect(redial).toHaveBeenLastCalledWith(HOST_ID);
+    expect(chatHarness.streamCreations()).toBe(streamsBeforeRetry);
+    expect(screen.getByText("Windowed pool message")).toBeTruthy();
   });
 
   it("allows retrying an eligible original computer even when the pool reader has no handle", async () => {
@@ -5334,7 +5356,7 @@ describe("<ChatTile />", () => {
         ).toBe("dead");
         expect(redial).toHaveBeenCalledTimes(1);
       } else {
-        await advanceLegendListTime(0);
+        await advanceLegendListTime(60_001);
         expect(
           workspaceRpcTestState.calls.filter(
             (call) => call.method === "host.status",
@@ -5373,10 +5395,11 @@ describe("<ChatTile />", () => {
       useEpicCanvasStore.getState().canvasByTabId[tabId]?.activePaneId;
     if (paneId === undefined || paneId === null)
       throw new Error("missing canvas pane");
+    const ownerChatRef = { ...CHAT_ARTIFACT, ownerUserId: "owner-1" };
     const placement = canvas.placeTileInPaneFromSource(
       tabId,
       paneId,
-      CHAT_ARTIFACT,
+      ownerChatRef,
       {
         mode: "permanent",
         index: null,
@@ -5387,9 +5410,8 @@ describe("<ChatTile />", () => {
     if (placement.kind !== "created")
       throw new Error("missing tile occurrence");
     const node = {
-      ...CHAT_ARTIFACT,
+      ...ownerChatRef,
       instanceId: placement.instanceId,
-      ownerUserId: "owner-1",
     };
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -5464,6 +5486,8 @@ describe("<ChatTile />", () => {
     ).toHaveLength(1);
 
     const streamsBeforeRemount = chatHarness.streamCreations();
+    await advanceLegendListTime(10_000);
+    vi.setSystemTime(Date.now() - 120_000);
     rendered.rerender(tree(false));
     expect(registry.listHandles()).not.toContain(firstPoolHandle);
     rendered.rerender(tree(true));
@@ -5493,9 +5517,7 @@ describe("<ChatTile />", () => {
     await waitFor(() => {
       expect(screen.getByText("Pool copy after remount retry")).toBeTruthy();
     });
-    expect(readMountedChatTileBinding(node.instanceId)?.handle).toBe(
-      remountedPoolHandle,
-    );
+    expectMountedChatTileHandle(node.instanceId, remountedPoolHandle);
     expect(screen.queryByText("Pool copy before remount retry")).toBeNull();
     expect(
       screen.getByRole("button", { name: "Retry original computer" }),
@@ -5505,6 +5527,14 @@ describe("<ChatTile />", () => {
         (call) => call.method === "host.status",
       ),
     ).toHaveLength(1);
+
+    await advanceLegendListTime(50_001);
+    const retryAfterCorrection = screen.getByRole("button", {
+      name: "Retry original computer",
+    });
+    expect(retryAfterCorrection).toHaveProperty("disabled", false);
+    fireEvent.click(retryAfterCorrection);
+    expect(retryAfterCorrection).toHaveProperty("disabled", true);
 
     act(() => {
       authority.connectComputer(HOST_ID);
@@ -5521,9 +5551,7 @@ describe("<ChatTile />", () => {
       );
     });
     await waitForChatTileLoaded();
-    expect(readMountedChatTileBinding(node.instanceId)?.handle).toBe(
-      ownerHandle,
-    );
+    expectMountedChatTileHandle(node.instanceId, ownerHandle);
     expect(
       screen.queryByRole("button", { name: "Retry original computer" }),
     ).toBeNull();
@@ -5574,7 +5602,7 @@ describe("<ChatTile />", () => {
       workspaceRpcTestState.calls.filter(
         (call) => call.method === "host.status",
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
   });
 
   it("holds the pool transcript through a proven owner return while composing", async () => {
@@ -5674,9 +5702,7 @@ describe("<ChatTile />", () => {
     expect(ownerState.snapshotLoaded).toBe(true);
     expect(ownerState.transcriptBaselineEpoch).toBe(ownerState.connectionEpoch);
     expect(screen.getByText("Windowed pool message")).toBeTruthy();
-    expect(readMountedChatTileBinding(CHAT_ARTIFACT.instanceId)?.handle).toBe(
-      poolHandle,
-    );
+    expectMountedChatTileHandle(CHAT_ARTIFACT.instanceId, poolHandle);
     expect(authority.snapshot().servingPeer).toEqual(
       routeBeforeOwnerReturn.servingPeer,
     );
@@ -5695,9 +5721,7 @@ describe("<ChatTile />", () => {
         ),
       ).not.toBeNull();
     });
-    expect(readMountedChatTileBinding(CHAT_ARTIFACT.instanceId)?.handle).toBe(
-      ownerHandle,
-    );
+    expectMountedChatTileHandle(CHAT_ARTIFACT.instanceId, ownerHandle);
     expect(authority.snapshot().servingPeer).toEqual(
       routeBeforeOwnerReturn.servingPeer,
     );
@@ -5807,9 +5831,7 @@ describe("<ChatTile />", () => {
     expect(ownerHandle.store.getState().transcriptBaselineEpoch).not.toBe(
       ownerHandle.store.getState().connectionEpoch,
     );
-    expect(readMountedChatTileBinding(CHAT_ARTIFACT.instanceId)?.handle).toBe(
-      poolHandle,
-    );
+    expectMountedChatTileHandle(CHAT_ARTIFACT.instanceId, poolHandle);
     await advanceLegendListTime(60_000);
     const ownerRetry = screen.getByRole("button", {
       name: "Retry original computer",
@@ -5832,7 +5854,10 @@ describe("<ChatTile />", () => {
     const uncertainOwnerState = ownerHandle.store.getState();
     expect(
       uncertainOwnerState.pendingActions[sent.clientActionId],
-    ).toMatchObject({ action: "send", connectionEpoch: sentConnectionEpoch });
+    ).toMatchObject({
+      action: "send",
+      connectionEpoch: sentConnectionEpoch,
+    });
     expect(uncertainOwnerState.pendingUserMessages).toHaveLength(1);
     expect(
       unconfirmedSendActionIdsOf(uncertainOwnerState).has(sent.clientActionId),
@@ -5847,9 +5872,7 @@ describe("<ChatTile />", () => {
     );
     expect(ownerHandle.store.getState().transcriptWindow.rowCount).toBe(1);
     expect(screen.getByText("Pool copy before owner retry")).toBeTruthy();
-    expect(readMountedChatTileBinding(CHAT_ARTIFACT.instanceId)?.handle).toBe(
-      poolHandle,
-    );
+    expectMountedChatTileHandle(CHAT_ARTIFACT.instanceId, poolHandle);
 
     act(() => {
       retriedOwnerCallbacks.onWindowedSnapshot(
@@ -5876,9 +5899,7 @@ describe("<ChatTile />", () => {
     expect(ownerHandle.store.getState().pendingUserMessages).toHaveLength(0);
     expect(chatHarness.sent).toHaveLength(1);
     expect(screen.queryByText("Pool copy before owner retry")).toBeNull();
-    expect(readMountedChatTileBinding(CHAT_ARTIFACT.instanceId)?.handle).toBe(
-      ownerHandle,
-    );
+    expectMountedChatTileHandle(CHAT_ARTIFACT.instanceId, ownerHandle);
 
     const streamsBeforeSecondLoss = chatHarness.streamCreations();
     act(() => {
@@ -5903,9 +5924,7 @@ describe("<ChatTile />", () => {
       .find((handle) => handle.servingHostId === POOL_HOST_ID);
     expect(secondPoolHandle).toBeDefined();
     expect(secondPoolHandle).not.toBe(poolHandle);
-    expect(readMountedChatTileBinding(CHAT_ARTIFACT.instanceId)?.handle).toBe(
-      secondPoolHandle,
-    );
+    expectMountedChatTileHandle(CHAT_ARTIFACT.instanceId, secondPoolHandle);
     await waitFor(() => {
       expect(chatHarness.streamCreations()).toBe(streamsBeforeSecondLoss + 1);
     });
@@ -5924,9 +5943,7 @@ describe("<ChatTile />", () => {
     await waitFor(() => {
       expect(screen.getByText("Pool copy after second loss")).toBeTruthy();
     });
-    expect(readMountedChatTileBinding(CHAT_ARTIFACT.instanceId)?.handle).toBe(
-      secondPoolHandle,
-    );
+    expectMountedChatTileHandle(CHAT_ARTIFACT.instanceId, secondPoolHandle);
     const secondOwnerRetry = screen.getByRole("button", {
       name: "Retry original computer",
     });
@@ -6080,6 +6097,10 @@ describe("<ChatTile />", () => {
       ).toBe(true);
     });
     expect(screen.getByText("Published copy before refusal")).toBeTruthy();
+    await advanceLegendListTime(60_001);
+    expect(
+      screen.queryByRole("button", { name: "Retry original computer" }),
+    ).toBeNull();
     expect(
       ownerHandle.store.getState().pendingActions[sent.clientActionId],
     ).toMatchObject({
