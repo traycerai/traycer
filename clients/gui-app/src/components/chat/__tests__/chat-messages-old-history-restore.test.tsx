@@ -7,7 +7,10 @@ import {
   span,
   windowOf,
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
-import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
+import {
+  peekSavedChatTabState,
+  saveChatTabState,
+} from "@/stores/chats/chat-tab-state-cache";
 import { pendingHydrationRestore } from "@/stores/chats/chat-tab-pending-hydration-restore";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import type { ChatMessage } from "@/stores/composer/chat-store";
@@ -230,20 +233,29 @@ describe("reopening an old chat whose saved place is in the closed fold", () => 
   });
 });
 
-it("restores a bot reader inside a delayed assistant reply after a replacement index", async () => {
-  const reply = bubbleRow(31, "A long reply to the person", CUT_AT + 31, false);
-  const rows = [...ROWS, reply];
+function completeIndex(
+  rows: readonly ChatMessage[],
+): Pick<
+  TranscriptWindow,
+  "rowCount" | "skeleton" | "skeletonComplete" | "invalidated"
+> {
   const skeleton = rows.map((row) => ({
     ...skeletonEntry(row.id),
     role: row.role,
     createdAt: row.createdAt,
   }));
-  const index = {
+  return {
     rowCount: rows.length,
     skeleton,
     skeletonComplete: true,
     invalidated: false,
   };
+}
+
+it("restores a bot reader inside a delayed assistant reply after a replacement index", async () => {
+  const reply = bubbleRow(31, "A long reply to the person", CUT_AT + 31, false);
+  const rows = [...ROWS, reply];
+  const index = completeIndex(rows);
   setLegendListMessageRowHeightOverrides(new Map([[reply.id, 1_600]]));
   saveChatTabState({
     identity: sceneIdentity(null),
@@ -290,6 +302,93 @@ it("restores a bot reader inside a delayed assistant reply after a replacement i
   const top =
     row.getBoundingClientRect().top - scroller().getBoundingClientRect().top;
   expect(Math.abs(top + 240)).toBeLessThanOrEqual(2);
+  expect(scroller().dataset.scrollMode).toBe("free-scrolling");
+});
+
+it("restores a hidden bot reader on a cold reply when the eager gap grows over it", async () => {
+  const ordinal = 28;
+  setLegendListMessageRowHeightOverrides(new Map([["message-29", 1_200]]));
+  const reply = bubbleRow(ordinal, "Delayed reply", CUT_AT + ordinal, false);
+  const rows = [...ROWS.slice(0, ordinal), reply, ...ROWS.slice(ordinal + 1)];
+  const withoutReply = rows.filter((row) => row.id !== reply.id);
+  const index = completeIndex(rows);
+  const before = span(
+    0,
+    rows.slice(0, ordinal).map((row) => row.id),
+  );
+  const after = span(
+    ordinal + 1,
+    rows.slice(ordinal + 1).map((row) => row.id),
+  );
+  const view = mount({
+    ...scene(null, withoutReply),
+    transcriptWindow: windowOf({ ...index, spans: [before, after] }),
+  });
+  await letTheRestoreRun();
+  expect(scroller().dataset.scrollMode).toBe("following-end");
+  view.update({
+    scrollRequest: {
+      kind: "message",
+      messageId: reply.id,
+      blockId: null,
+      requestId: 71,
+    },
+  });
+  await letTheRestoreRun();
+  view.update({ scrollRequest: null });
+  expect(
+    screen.getByTestId("chat-transcript-placeholder-row").dataset.ordinal,
+  ).toBe(String(ordinal));
+  await act(async () => {
+    const node = scroller();
+    fireEvent.wheel(node, { deltaY: 24 });
+    node.scrollTop += 24;
+    fireEvent.scroll(node);
+    await advanceLegendListTime(100);
+  });
+  await settle();
+  expect(scroller().dataset.scrollMode).toBe("free-scrolling");
+  // A collapsed tab loses its geometry before the visibility handoff.
+  act(() => {
+    scroller().scrollTop = 0;
+  });
+  view.update({ visible: false });
+  await settle();
+  const saved = peekSavedChatTabState(sceneIdentity(null));
+  expect(saved?.anchorMessageId).toBe(reply.id);
+  expect(saved?.offset).not.toBe(0);
+
+  view.update({
+    transcriptWindow: windowOf({
+      ...index,
+      spans: [before],
+      staleSpans: [after],
+    }),
+  });
+  await settle();
+  view.update({ visible: true });
+  await settle();
+  expect(screen.queryByTestId(`mock-message-${reply.id}`)).toBeNull();
+  view.update({
+    messages: rows,
+    transcriptWindow: windowOf({
+      ...index,
+      spans: [
+        span(
+          0,
+          rows.map((row) => row.id),
+        ),
+      ],
+    }),
+  });
+  await letTheRestoreRun();
+  const row = rowOf(reply.id);
+  if (row === null || saved === null) {
+    throw new Error("the saved reply is not restored");
+  }
+  const top =
+    row.getBoundingClientRect().top - scroller().getBoundingClientRect().top;
+  expect(Math.abs(top - saved.offset)).toBeLessThanOrEqual(2);
   expect(scroller().dataset.scrollMode).toBe("free-scrolling");
 });
 

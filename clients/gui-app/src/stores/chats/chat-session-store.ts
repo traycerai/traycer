@@ -6945,10 +6945,10 @@ export function createChatSessionStoreWithNotificationDependencies(
       hydrationRequestTimer = null;
     };
 
-    // A truncated prefix can cost more than the entire window. If eviction
-    // undoes progress, ask for the protected last row alone until it lands.
-    // Keep that choice across viewport reports and retries for this tail.
-    let evictedPrefix: {
+    // Either the per-chat budget or the shared process budget can evict
+    // part of a truncated response. Compare the next gap with what the host
+    // served, so a lost prefix cannot starve the protected final row.
+    let servedPrefix: {
       readonly epoch: number;
       readonly rowCount: number;
       readonly toOrdinal: number;
@@ -6963,21 +6963,22 @@ export function createChatSessionStoreWithNotificationDependencies(
         visibleTranscriptRange,
         requiredHydrationOrdinalsOf(state),
       );
-      // An unrelated eviction leaves the gap past the served prefix.
+      if (servedPrefix === null) return planned;
       if (
-        evictedPrefix !== null &&
-        evictedPrefix.epoch === transcript.epoch &&
-        evictedPrefix.rowCount === transcript.rowCount &&
-        planned?.toOrdinal === transcript.rowCount &&
-        planned.fromOrdinal < evictedPrefix.toOrdinal
+        servedPrefix.epoch !== transcript.epoch ||
+        servedPrefix.rowCount !== transcript.rowCount ||
+        planned?.toOrdinal !== transcript.rowCount
       ) {
-        return {
-          fromOrdinal: planned.toOrdinal - 1,
-          toOrdinal: planned.toOrdinal,
-        };
+        servedPrefix = null;
+        return planned;
       }
-      evictedPrefix = null;
-      return planned;
+      // A subscriber may replan before shared-budget eviction runs. Keep the
+      // boundary until the tail lands, even if the first plan made progress.
+      if (planned.fromOrdinal >= servedPrefix.toOrdinal) return planned;
+      return {
+        fromOrdinal: planned.toOrdinal - 1,
+        toOrdinal: planned.toOrdinal,
+      };
     };
 
     const requestPlannedHydration = (): void => {
@@ -9987,9 +9988,8 @@ export function createChatSessionStoreWithNotificationDependencies(
           requestPlannedHydration();
           return;
         }
-        const seated = seatRangeAnswer(frame.range, sentUnderMark);
         const window = evictTranscriptWindowToBudget(
-          seated,
+          seatRangeAnswer(frame.range, sentUnderMark),
           TRANSCRIPT_WINDOW_MAX_BYTES,
           // What the reader is looking at is never evicted - see the
           // function's own doc for the oversized-row re-fetch loop this
@@ -9999,11 +9999,8 @@ export function createChatSessionStoreWithNotificationDependencies(
           // no viewport to scroll away from and would loop hardest of all.
           requiredHydrationOrdinalsOf(get()),
         );
-        if (
-          frame.range.truncatedAtOrdinal !== undefined &&
-          window.spans.length < seated.spans.length
-        ) {
-          evictedPrefix = {
+        if (frame.range.truncatedAtOrdinal !== undefined) {
+          servedPrefix = {
             epoch: window.epoch,
             rowCount: window.rowCount,
             toOrdinal: frame.range.truncatedAtOrdinal,

@@ -2745,7 +2745,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     () => withoutHiddenRequestAnswers(viewMessages, requestAnswers),
     [viewMessages, requestAnswers],
   );
-  const [savedAtMount] = useState(
+  const [savedForView, setSavedForView] = useState(
     () => pendingHydrationRestore(identity) ?? peekSavedChatTabState(identity),
   );
   const rowView = useMemo(
@@ -2756,7 +2756,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             drawn: renderedMessages,
             cut: oldHistoryCutNow,
             transcript: transcriptWindow,
-            saved: savedAtMount,
+            saved: savedForView,
           })
         : null,
     [
@@ -2764,7 +2764,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       messages,
       oldHistoryCutNow,
       renderedMessages,
-      savedAtMount,
+      savedForView,
       transcriptWindow,
     ],
   );
@@ -2843,7 +2843,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     readonly savedMode: SavedChatTabScrollState["mode"] | null;
   }>(() => {
     const rowKeys = chatRows.map((row) => row.key);
-    const raw = savedAtMount;
+    const raw = savedForView;
     const restored = restoreChatTabStateForMount(identity, rowKeys);
     const neighbor = selectCompletedWindowRestoreNeighbor(
       raw,
@@ -6184,6 +6184,20 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const snapshot = lastVisibleScrollSnapshotRef.current;
       if (snapshot !== null) {
         saveChatTabState({ identity, ...snapshot });
+        // A concealed tab stays mounted. Keep its latest reading row in the
+        // list even if a later index update widens the pending tail over it.
+        if (courierSkin) {
+          setSavedForView((previous) => {
+            if (snapshot.mode !== "free-scrolling") return null;
+            if (
+              previous?.mode === snapshot.mode &&
+              previous.anchorMessageId === snapshot.anchorMessageId &&
+              previous.anchorRowKey === snapshot.anchorRowKey
+            )
+              return previous;
+            return snapshot;
+          });
+        }
       }
       return;
     }
@@ -6275,6 +6289,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     clearNavigationHighlight,
     closeKeptConcealment,
     concealScrollGeometry,
+    courierSkin,
     endNavigationSettleForConcealment,
     identity,
     holdsSavedCoordinate,

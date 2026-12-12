@@ -242,6 +242,7 @@ export function scene(
     transcriptWindow: null,
     heightCap: null,
     courierSkin: true,
+    visible: true,
     getMessageActions: null,
     onVisibleOrdinalRangeChange: noViewportReport,
   };
