@@ -248,7 +248,9 @@ test("the Bots search bar leaves the first bot's top edge, and its focus ring, u
     row.boundingBox(),
   ]);
   if (barBox === null || rowBox === null) throw new Error("no layout");
-  expect(rowBox.y).toBeGreaterThanOrEqual(barBox.y + barBox.height);
+  // The keyboard focus ring is 3px, so the bar must end at least that far
+  // above the row.
+  expect(rowBox.y).toBeGreaterThanOrEqual(barBox.y + barBox.height + 3);
 
   // Reach the row's name by keyboard, so its focus ring is the one showing.
   await bots.getByRole("textbox").focus();
@@ -257,15 +259,21 @@ test("the Bots search bar leaves the first bot's top edge, and its focus ring, u
     await page.keyboard.press("Tab");
   }
   await expect(row.locator(":focus-visible")).toHaveCount(1);
-  const topEdgeHitsRow = await row.evaluate((node) => {
-    const box = node.getBoundingClientRect();
-    const hit = document.elementFromPoint(
-      box.left + box.width / 2,
-      box.top + 1,
+  // The ring's top band, 1-3px above the row, is not under the search bar.
+  const bandCoveredByBar = await row.evaluate((node) => {
+    const bar = node.ownerDocument.querySelector(
+      '[data-testid="task-panel-bots-search-bar"]',
     );
-    return hit !== null && node.contains(hit);
+    const box = node.getBoundingClientRect();
+    return [1, 2, 3].some((above) => {
+      const hit = node.ownerDocument.elementFromPoint(
+        box.left + box.width / 2,
+        box.top - above,
+      );
+      return bar !== null && hit !== null && bar.contains(hit);
+    });
   });
-  expect(topEdgeHitsRow).toBe(true);
+  expect(bandCoveredByBar).toBe(false);
 });
 
 test("the Threads panel says hover, and the Skills panel's footer says click", async ({

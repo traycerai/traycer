@@ -312,7 +312,7 @@ describe("the task column's Bots panel", () => {
     ).toBeTruthy();
   });
 
-  it("draws no count while search results stand in for the list, and the count returns when the search is cleared", async () => {
+  it("draws no count and no add button while search results stand in for the list, and both return when the search is cleared", async () => {
     const user = userEvent.setup();
     putBots([bot("bot-1", "Release helper"), bot("bot-2", "Second helper")]);
     const section = renderColumnPanel("bots");
@@ -321,9 +321,7 @@ describe("the task column's Bots panel", () => {
     await user.type(field, "Release");
     expect(await within(section).findByText("Results")).toBeTruthy();
     expect(headerTitleRow(section, "Bots")).toBe("Bots");
-    expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
-      1,
-    );
+    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
 
     await user.clear(field);
     await user.type(field, "zzz-no-such-bot");
@@ -331,12 +329,13 @@ describe("the task column's Bots panel", () => {
       await within(section).findByTestId("task-panel-bots-search-empty"),
     ).toBeTruthy();
     expect(headerTitleRow(section, "Bots")).toBe("Bots");
-    expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
-      1,
-    );
+    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
 
     await user.clear(field);
     expect(headerTitleRow(section, "Bots")).toBe("Bots2");
+    expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
+      1,
+    );
   });
 
   it("follows the task's bots", () => {
@@ -401,18 +400,19 @@ describe("the task column's Skills panel", () => {
 });
 
 describe("a folded section in the task column", () => {
+  // Folding reparents the section, so each check reads the live page.
+  const askToAddSkill = { name: "Ask a bot to add a skill" };
+
   it("keeps its count and drops its add button from the tab order until it is expanded", () => {
     putSkills(["greeter"]);
     renderBotsSkillsStack();
-    const bots = screen.getByTestId("epic-left-panel-section-bots");
-    const skills = screen.getByTestId("epic-left-panel-section-skills");
 
     fireEvent.click(screen.getByRole("button", { name: "Collapse Bots" }));
-    expect(headerTitleRow(bots, "Bots")).toBe("Bots1");
-    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
     expect(
-      screen.getAllByRole("button", { name: "Ask a bot to add a skill" }),
-    ).toHaveLength(1);
+      screen.getByRole("button", { name: "Bots 1", expanded: false }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add a bot" })).toBeNull();
+    expect(screen.getAllByRole("button", askToAddSkill)).toHaveLength(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Expand Bots" }));
     expect(screen.getAllByRole("button", { name: "Add a bot" })).toHaveLength(
@@ -420,15 +420,13 @@ describe("a folded section in the task column", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Collapse Skills" }));
-    expect(headerTitleRow(skills, "Skills")).toBe("Skills1");
     expect(
-      screen.queryByRole("button", { name: "Ask a bot to add a skill" }),
-    ).toBeNull();
+      screen.getByRole("button", { name: "Skills 1", expanded: false }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", askToAddSkill)).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Expand Skills" }));
-    expect(
-      screen.getAllByRole("button", { name: "Ask a bot to add a skill" }),
-    ).toHaveLength(1);
+    expect(screen.getAllByRole("button", askToAddSkill)).toHaveLength(1);
   });
 });
 
