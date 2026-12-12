@@ -1101,6 +1101,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.windowSetDocumentEdited,
           RunnerHostInvoke.windowSetContentProtection,
           RunnerHostInvoke.diagnosticsGetMetrics,
+          RunnerHostInvoke.diagnosticsGetAppMetrics,
           RunnerHostInvoke.diagnosticsTakeHeapSnapshot,
           RunnerHostInvoke.diagnosticsMeasureJsHeaps,
           RunnerHostInvoke.diagnosticsTraceStart,
