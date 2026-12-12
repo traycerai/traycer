@@ -85,8 +85,8 @@ type ConditionHostRpcMethod = {
     : never;
 }[keyof typeof HOST_METHOD_POLL_TABLE];
 
-type BaseHostQueryTanstackOptions<TData> = Omit<
-  UseQueryOptions<TData, HostRpcError, TData>,
+type BaseHostQueryTanstackOptions<TData, TSelected> = Omit<
+  UseQueryOptions<TData, HostRpcError, TSelected>,
   "queryKey" | "queryFn" | "refetchInterval"
 > & {
   /**
@@ -99,9 +99,10 @@ type BaseHostQueryTanstackOptions<TData> = Omit<
 export type HostQueryTanstackOptions<
   Method extends keyof HostRpcRegistry & string,
   TData,
+  TSelected = TData,
 > = Method extends ConditionHostRpcMethod
-  ? Omit<BaseHostQueryTanstackOptions<TData>, "retry">
-  : BaseHostQueryTanstackOptions<TData>;
+  ? Omit<BaseHostQueryTanstackOptions<TData, TSelected>, "retry">
+  : BaseHostQueryTanstackOptions<TData, TSelected>;
 
 /**
  * Everything that decides WHICH cache entry a host query reads: the client
@@ -130,6 +131,7 @@ export interface UseHostQueryWithResponseMapOptions<
   Method extends keyof Registry & keyof HostRpcRegistry & string,
   TData,
   TRequestContext = undefined,
+  TSelected = TData,
 > extends HostQueryEntryArgs<Registry, Method> {
   /**
    * Opt into the method's declared response allowance without losing query
@@ -177,7 +179,7 @@ export interface UseHostQueryWithResponseMapOptions<
    * Pass-through TanStack options (`enabled`, `staleTime`, etc.). Query key
    * and queryFn are owned by this hook so the invalidation contract holds.
    */
-  readonly options: HostQueryTanstackOptions<Method, TData> | null;
+  readonly options: HostQueryTanstackOptions<Method, TData, TSelected> | null;
   /** Captures ordering state at dispatch. The signal is shared by the fetch's retries. */
   readonly captureRequestContext?: (signal: AbortSignal) => TRequestContext;
   /**
@@ -223,11 +225,14 @@ export interface UseHostQueryWithResponseMapOptions<
 export type UseHostQueryOptions<
   Registry extends HostRpcRegistry,
   Method extends keyof Registry & keyof HostRpcRegistry & string,
+  TSelected = ResponseOfMethod<Registry, Method>,
 > = Omit<
   UseHostQueryWithResponseMapOptions<
     Registry,
     Method,
-    ResponseOfMethod<Registry, Method>
+    ResponseOfMethod<Registry, Method>,
+    undefined,
+    TSelected
   >,
   "mapResponse"
 >;
@@ -426,13 +431,18 @@ export function withComputerNeeded<TResult extends object>(
 export function useHostQuery<
   Registry extends HostRpcRegistry,
   Method extends keyof Registry & keyof HostRpcRegistry & string,
+  // Inferred from a `select` alone (`NoInfer` on the result): a caller that
+  // returns the result as a `UseQueryResult` must not choose it by context.
+  TSelected = ResponseOfMethod<Registry, Method>,
 >(
-  args: UseHostQueryOptions<Registry, Method>,
-): HostQueryResult<ResponseOfMethod<Registry, Method>> {
+  args: UseHostQueryOptions<Registry, Method, TSelected>,
+): HostQueryResult<NoInfer<TSelected>> {
   return useHostQueryWithResponseMap<
     Registry,
     Method,
-    ResponseOfMethod<Registry, Method>
+    ResponseOfMethod<Registry, Method>,
+    undefined,
+    TSelected
   >({
     ...args,
     mapResponse: (mapArgs) => mapArgs.response,
@@ -450,14 +460,16 @@ export function useHostQueryWithResponseMap<
   Method extends keyof Registry & keyof HostRpcRegistry & string,
   TData,
   TRequestContext = undefined,
+  TSelected = TData,
 >(
   args: UseHostQueryWithResponseMapOptions<
     Registry,
     Method,
     TData,
-    TRequestContext
+    TRequestContext,
+    TSelected
   >,
-): HostQueryResult<TData> {
+): HostQueryResult<NoInfer<TSelected>> {
   const { client, method, params, mapResponse } = args;
   const queryClient = useQueryClient();
   const conditionPollCoordinator =
@@ -563,12 +575,15 @@ export function useHostQueryWithResponseMap<
       }
     });
 
-  const result = useQuery<TData, HostRpcError, TData>(
-    queryOptions<TData, HostRpcError, TData>({
+  const result = useQuery<TData, HostRpcError, TSelected>(
+    queryOptions<TData, HostRpcError, TSelected>({
       ...queryOptionsWithoutReservedFields,
       ...tablePollingOptions,
       // The refusal is lasting until a computer serves, which moves the key.
       ...(computerNeeded ? { retry: false } : {}),
+      // With a `select`, TanStack shares the selected value through this
+      // function too. A part of the answer never carries the recorded
+      // capability, so it is shared as plain data.
       ...(method === "host.status"
         ? { structuralSharing: shareHostStatus }
         : {}),

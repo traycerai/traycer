@@ -777,6 +777,7 @@ function buildFakeBridge(
           appMetrics: [],
           cpuUsage: { user: 0, system: 0 },
         }),
+        getAppMetrics: async () => ({ appMetrics: [] }),
         takeHeapSnapshot: async () => null,
         measureJsHeaps: async () => null,
         traceStart: async () => false,

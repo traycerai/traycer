@@ -17,6 +17,10 @@ import type {
 } from "../../ipc/runner-ipc-bridge";
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
 import { PerWindowState } from "../../windows/per-window-state";
+import {
+  DesktopTrayController,
+  type DesktopTrayPresentation,
+} from "../../tray/tray";
 import { registerMenuIpc } from "../../ipc/menu-ipc";
 import type {
   MenuLocalHostLanes,
@@ -221,6 +225,9 @@ class FakeHost extends EventEmitter implements IpcHostLifecycle {
   }
   ensureWatcherInstalled(): void {
     this.ensureWatcherCalls += 1;
+  }
+  onLifecycleRecordsChanged(): () => void {
+    return () => undefined;
   }
   noteEndpointAnswered(): void {
     this.noteEndpointAnsweredCalls += 1;
@@ -1688,6 +1695,108 @@ describe("MenuController", () => {
   // private fields make a real tray fixture impractical here). The cases above
   // prove MenuController dispatches the callback-captured version rather than
   // live hostUpdateAvailableVersion.
+
+  // Every host status broadcast sets the version, moved or not. A rebuild
+  // replaces the native menu and, off macOS, every window's menu, tells every
+  // window to fetch it again, and rebuilds the tray: none of it for a version
+  // that did not move.
+  describe("setHostUpdateAvailableVersion", () => {
+    function observedController() {
+      const sends = vi.fn();
+      electronState.getAllWindows.mockReturnValue([
+        {
+          isDestroyed: () => false,
+          webContents: { isDestroyed: () => false, send: sends },
+        },
+      ]);
+      const presentations: DesktopTrayPresentation[] = [];
+      // The tray's constructor opens a native tray, which this suite cannot
+      // host: the prototype carries the real type, and the two methods the
+      // controller calls record what it was told.
+      const tray: DesktopTrayController = Object.assign(
+        Object.create(DesktopTrayController.prototype),
+        {
+          setCommandHandler: (): void => undefined,
+          setPresentation: (presentation: DesktopTrayPresentation): void => {
+            presentations.push(presentation);
+          },
+        },
+      );
+      const registry = new FakeWindowRegistry();
+      const controller = new MenuController({
+        appName: "Traycer",
+        platform: "linux",
+        windowRegistry: registry,
+        host: new FakeHost(),
+        authSession: new DesktopAuthSession(),
+        perWindowState: new PerWindowState(null),
+        tray,
+        zoomController: new FakeZoomController(),
+        dispatchRendererCommand: () => true,
+        reloadBrowserTab: () => false,
+        checkForUpdates: () => Promise.resolve(),
+        localHostLanes: new FakeLocalHostLanes(true, false),
+      });
+      controller.install();
+      /** Everything one rebuild does, counted. */
+      const builds = () => ({
+        applicationMenus: electronState.setApplicationMenu.mock.calls.length,
+        windowMenus: registry.window.menus.length,
+        menuChangedSends: sends.mock.calls.length,
+        trayPresentations: presentations.length,
+      });
+      return { controller, presentations, builds };
+    }
+
+    it("builds nothing for the version it already holds", () => {
+      const { controller, builds } = observedController();
+      controller.setHostUpdateAvailableVersion("1.7.0");
+      const afterFirst = builds();
+
+      controller.setHostUpdateAvailableVersion("1.7.0");
+      controller.setHostUpdateAvailableVersion("1.7.0");
+
+      expect(builds()).toEqual(afterFirst);
+      controller.dispose();
+    });
+
+    it("rebuilds once for a different version, with it in the tray", () => {
+      const { controller, presentations, builds } = observedController();
+      controller.setHostUpdateAvailableVersion("1.7.0");
+      const before = builds();
+
+      controller.setHostUpdateAvailableVersion("1.8.0");
+
+      expect(builds()).toEqual({
+        applicationMenus: before.applicationMenus + 1,
+        windowMenus: before.windowMenus + 1,
+        menuChangedSends: before.menuChangedSends + 1,
+        trayPresentations: before.trayPresentations + 1,
+      });
+      expect(presentations.at(-1)?.hostUpdateAvailableVersion).toBe("1.8.0");
+      controller.dispose();
+    });
+
+    it("builds nothing for null after install, and twice for null to a version and back", () => {
+      const { controller, presentations, builds } = observedController();
+      const installed = builds();
+
+      controller.setHostUpdateAvailableVersion(null);
+      expect(builds()).toEqual(installed);
+
+      controller.setHostUpdateAvailableVersion("1.7.0");
+      controller.setHostUpdateAvailableVersion(null);
+
+      expect(builds()).toEqual({
+        applicationMenus: installed.applicationMenus + 2,
+        windowMenus: installed.windowMenus + 2,
+        menuChangedSends: installed.menuChangedSends + 2,
+        trayPresentations: installed.trayPresentations + 2,
+      });
+      expect(presentations.at(-1)?.hostUpdateAvailableVersion).toBeNull();
+      controller.dispose();
+    });
+  });
 
   it("dispatches Restart Host through the renderer confirmation path", () => {
     const host = new FakeHost();
