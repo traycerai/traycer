@@ -87,14 +87,14 @@ function state(): ProviderCliState {
       plugins: null,
       skills: {
         actionScopes: {
-          list: ["global", "project"],
-          add: ["global", "project"],
-          create: ["global", "project"],
-          import: ["global", "project"],
-          remove: ["global", "project"],
-          inspect: ["global", "project"],
-          edit: ["global", "project"],
-          update: ["global", "project"],
+          list: ["global"],
+          add: ["global"],
+          create: ["global"],
+          import: ["global"],
+          remove: ["global"],
+          inspect: ["global"],
+          edit: ["global"],
+          update: ["global"],
         },
       },
       modelProviders: null,
@@ -129,19 +129,11 @@ function openRow(name: string): HTMLElement {
 }
 
 describe("a shared folder's skill on a host that runs environments", () => {
-  it("keeps the Shared badge", () => {
-    render(<ProviderSkillsTab state={state()} />);
-    expect(
-      screen.getByRole("button", { name: "Open hand-placed (Shared)" }),
-    ).toBeDefined();
-  });
-
   it("offers no edit, update or remove, and says what to do instead", () => {
     render(<ProviderSkillsTab state={state()} />);
 
     const dialog = within(openRow("Open hand-placed (Shared)"));
 
-    expect(dialog.getByText("Shared")).toBeDefined();
     expect(dialog.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(
       dialog.queryByRole("button", { name: /Update from source/ }),

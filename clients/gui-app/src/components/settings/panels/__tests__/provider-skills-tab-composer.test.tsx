@@ -11,13 +11,7 @@ import { ProviderSkillsTab } from "@/components/settings/panels/provider-skills-
 // A host from before environments: `use-skill-environment-route.test.tsx` has
 // the other kind.
 vi.mock("../use-skill-environment-route", () => ({
-  useSkillEnvironmentRoute: () => ({
-    hostRunsEnvironments: false,
-    served: null,
-    hostClient: null,
-    writing: false,
-    write: () => Promise.resolve(null),
-  }),
+  useSkillEnvironmentRoute: () => ({ hostRunsEnvironments: false }),
 }));
 
 const skillMocks = vi.hoisted(() => ({
@@ -187,14 +181,11 @@ describe("<ProviderSkillsTab /> entry points", () => {
     // The example starts with the opening fence and its frontmatter ends at the
     // first closing fence line.
     const example = document.querySelector("pre")?.textContent ?? "";
-    const opening = /^---\n/.exec(example);
-    expect(opening).not.toBeNull();
-    const tail = example.slice(opening?.[0].length ?? 0);
-    const closing = /^---[ \t]*\r?$/m.exec(tail);
-    expect(closing).not.toBeNull();
-    const frontmatter = parseDocument(tail.slice(0, closing?.index ?? 0), {
-      merge: true,
-    });
+    expect(example.startsWith("---\n")).toBe(true);
+    const tail = example.slice("---\n".length);
+    const closing = tail.search(/^---[ \t]*\r?$/m);
+    expect(closing).toBeGreaterThanOrEqual(0);
+    const frontmatter = parseDocument(tail.slice(0, closing), { merge: true });
     expect(frontmatter.errors).toEqual([]);
     expect(frontmatter.warnings).toEqual([]);
     expect(frontmatter.toJS()).toEqual({

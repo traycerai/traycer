@@ -31,13 +31,7 @@ type SkillsListMutateResult = {
 // A host from before environments: `use-skill-environment-route.test.tsx` has
 // the other kind.
 vi.mock("../use-skill-environment-route", () => ({
-  useSkillEnvironmentRoute: () => ({
-    hostRunsEnvironments: false,
-    served: null,
-    hostClient: null,
-    writing: false,
-    write: () => Promise.resolve(null),
-  }),
+  useSkillEnvironmentRoute: () => ({ hostRunsEnvironments: false }),
 }));
 
 // Holds the save's hash of its baseline open while a test changes the list
@@ -68,8 +62,8 @@ const skillMocks = vi.hoisted(() => ({
   readOnly: false,
   /**
    * What the list's query is doing. `refetch-failed` is TanStack's state for
-   * a refresh that failed over a list already read: the rows stay, `isError`
-   * is set and nothing is pending.
+   * a refresh that failed over a list already read: its data is kept,
+   * `isError` is set and nothing is pending.
    */
   listStatus: "loaded" as "loaded" | "loading" | "refetch-failed",
   removeScopes: [] as string[],
@@ -305,6 +299,19 @@ function nativeError(
   });
 }
 
+/** A `SKILL.md` read that succeeded: where each test starts. */
+const SUCCESSFUL_READ = {
+  data: {
+    content:
+      '---\nname: find-skills\ndescription: "Helps"\n---\n\n# When to use\n\nAsk for a skill.\n',
+    truncated: false,
+    error: null,
+  },
+  isPending: false,
+  isError: false,
+  error: null,
+} as const;
+
 const FIND_SKILLS: ProviderSkill = {
   name: "find-skills",
   description: "Helps users discover and install agent skills.",
@@ -331,17 +338,7 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     vi.mocked(toast.success).mockClear();
     vi.mocked(toast.error).mockClear();
     skillMocks.readFileCalls = [];
-    skillMocks.readFile = {
-      data: {
-        content:
-          '---\nname: find-skills\ndescription: "Helps"\n---\n\n# When to use\n\nAsk for a skill.\n',
-        truncated: false,
-        error: null,
-      },
-      isPending: false,
-      isError: false,
-      error: null,
-    };
+    skillMocks.readFile = SUCCESSFUL_READ;
   });
 
   afterEach(() => {
@@ -701,10 +698,8 @@ describe("<ProviderSkillsTab /> skill detail", () => {
     "says a skill has no instructions when its SKILL.md is $file",
     ({ content }) => {
       skillMocks.readFile = {
-        data: { content, truncated: false, error: null },
-        isPending: false,
-        isError: false,
-        error: null,
+        ...SUCCESSFUL_READ,
+        data: { ...SUCCESSFUL_READ.data, content },
       };
       renderTab();
 
@@ -1305,7 +1300,7 @@ describe("<ProviderSkillsTab /> skill detail", () => {
       expect(screen.getByRole("status").textContent).toBe("");
     });
 
-    it("stops announcing a result once a refresh of the list failed, though its rows stay", () => {
+    it("stops announcing a result once a refresh of the list failed", () => {
       const view = render(<ProviderSkillsTab state={skillsState()} />);
       searchFor("zzzz-nope");
       expect(screen.getByRole("status").textContent).toBe("No skills match.");
