@@ -139,6 +139,8 @@ export interface App {
   readonly greetingMode: (chatId: string) => "live" | "fixed" | null;
   /** The host's recorded answer to the chat's live greeting: `null` when not known or none is recorded. */
   readonly greetingStarted: (chatId: string) => boolean | null;
+  /** The computer the chat's create is recorded as lost on, or `null` when settled. */
+  readonly unsettledOnHost: (chatId: string) => string | null;
   /** The person's account name, as the greeting takes their first name from it. */
   readonly signInAs: (userName: string) => void;
   /** Every `agent.stop` the host was sent, in order. */
@@ -520,6 +522,8 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
     greetingMode: (chatId) => readChatGreeting(chatId)?.mode ?? null,
     greetingStarted: (chatId) =>
       readChatGreeting(chatId)?.greetingStarted ?? null,
+    unsettledOnHost: (chatId) =>
+      readChatGreeting(chatId)?.unsettledOnHostId ?? null,
     stopRequests,
     stopFrames,
     setSessionRows: (chatId, rows, activity) => {

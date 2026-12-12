@@ -210,6 +210,85 @@ describe("a new bot's live greeting that the host refuses", () => {
   });
 });
 
+describe("a lost live create that the next Add a bot sends again without a greeting", () => {
+  const SETTINGS_MODEL = "claude-test-model";
+
+  it.each([
+    [
+      "the negotiation is downgraded to 1.6",
+      (app: App) => app.negotiateCreateChatOnTaskHost(6),
+    ],
+    ["the negotiation is unknown", (app: App) => app.forgetNegotiated()],
+  ] as const)(
+    "when %s, the same chat id is sent again with no greeting and the record stays live",
+    async (_case, renegotiate) => {
+      const app = await bootClean({ refuseGreetingWith: "RPC_ERROR" });
+      app.negotiateCreateChatOnTaskHost(7);
+      app.rememberTaskSettings(SETTINGS_MODEL);
+      app.openBotsPaneTab("chat-bot-a");
+      app.createTaskBot();
+      await settle();
+      const lostId = app.createChatRequests[0].chatId;
+      expect(app.unsettledOnHost(lostId)).toBe(app.taskHostId);
+
+      renegotiate(app);
+      app.createTaskBot();
+      await settle();
+
+      expect(app.createChatRequests).toHaveLength(2);
+      expect(app.createChatRequests[1].chatId).toBe(lostId);
+      expect("greeting" in app.createChatRequests[1]).toBe(false);
+      expect(app.greetingMode(lostId)).toBe("live");
+      expect(app.unsettledOnHost(lostId)).toBeNull();
+    },
+  );
+});
+
+describe("a lost bot create across a reload", () => {
+  const SETTINGS_MODEL = "claude-test-model";
+
+  async function lostCreateThenReload(): Promise<{
+    readonly lostId: string;
+    readonly reloaded: App;
+  }> {
+    const before = await bootClean({ refuseGreetingWith: "RPC_ERROR" });
+    before.negotiateCreateChatOnTaskHost(7);
+    before.rememberTaskSettings(SETTINGS_MODEL);
+    before.openBotsPaneTab("chat-bot-a");
+    before.createTaskBot();
+    await settle();
+    const lostId = before.createChatRequests[0].chatId;
+    const reloaded = await bootClean("answer");
+    reloaded.negotiateCreateChatOnTaskHost(7);
+    reloaded.rememberTaskSettings(SETTINGS_MODEL);
+    reloaded.openBotsPaneTab("chat-bot-a");
+    return { lostId, reloaded };
+  }
+
+  it("is sent again under the same chat id by the next Add a bot", async () => {
+    const { lostId, reloaded } = await lostCreateThenReload();
+
+    reloaded.createTaskBot();
+    await settle();
+
+    expect(
+      reloaded.createChatRequests.map((request) => request.chatId),
+    ).toEqual([lostId]);
+  });
+
+  it("is not sent again once its row has arrived: a new chat id is used and the old record no longer reads as lost", async () => {
+    const { lostId, reloaded } = await lostCreateThenReload();
+    reloaded.putRows([(hostId) => chatRow(lostId, {}, hostId)]);
+
+    reloaded.createTaskBot();
+    await settle();
+
+    expect(reloaded.createChatRequests).toHaveLength(1);
+    expect(reloaded.createChatRequests[0].chatId).not.toBe(lostId);
+    expect(reloaded.unsettledOnHost(lostId)).toBeNull();
+  });
+});
+
 describe("a bot create that fails without saying nothing was written", () => {
   const SETTINGS_MODEL = "claude-test-model";
 
@@ -440,13 +519,105 @@ describe("closing a bot's tab before its snapshot arrives", () => {
     expect(app.stopFrames).toEqual([]);
   });
 
-  it("stops nothing, and watches no longer, when no snapshot lands within 10 seconds", async () => {
+  it("stops nothing, and watches no longer, when no snapshot lands within 45 seconds", async () => {
     const app = await bootClean("answer");
     await closeWhileLoading(app);
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(45_000);
     });
+    app.setSessionRows(BOT_ID, ["greeting"], GREETING_RUNNING);
+    await settle();
+
+    expect(app.stopFrames).toEqual([]);
+  });
+});
+
+describe("closing a bot whose greeting has no turn yet", () => {
+  /** A loaded bot holding only its greeting row, its tab then closed. */
+  async function closeWithPendingOpening(app: App): Promise<void> {
+    await openLoadedBot(app, BOT_ID, ["greeting"], IDLE);
+    app.closeChatTab(BOT_ID);
+    await vi.dynamicImportSettled();
+    await settle();
+  }
+
+  it("stops the turn once it appears, with one stop frame naming it", async () => {
+    const app = await bootClean("answer");
+    await closeWithPendingOpening(app);
+    expect(app.stopFrames).toEqual([]);
+
+    app.setSessionRows(BOT_ID, ["greeting"], GREETING_RUNNING);
+    await settle();
+
+    expect(app.stopFrames).toEqual([{ turnId: "turn-of-greeting" }]);
+  });
+
+  it("stops nothing, and watches no longer, when a peer's turn appears", async () => {
+    const app = await bootClean("answer");
+    await closeWithPendingOpening(app);
+
+    app.setSessionRows(BOT_ID, ["greeting"], {
+      turn: "peer-job",
+      pendingHumanSend: false,
+    });
+    await settle();
+    app.setSessionRows(BOT_ID, ["greeting"], GREETING_RUNNING);
+    await settle();
+
+    expect(app.stopFrames).toEqual([]);
+  });
+
+  it("stops nothing when the person writes meanwhile", async () => {
+    const app = await bootClean("answer");
+    await closeWithPendingOpening(app);
+
+    app.setSessionRows(BOT_ID, ["greeting", "person"], GREETING_RUNNING);
+    await settle();
+
+    expect(app.stopFrames).toEqual([]);
+  });
+
+  it("stops nothing, and watches no longer, when nothing happens for 45 seconds", async () => {
+    const app = await bootClean("answer");
+    await closeWithPendingOpening(app);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45_000);
+    });
+    app.setSessionRows(BOT_ID, ["greeting"], GREETING_RUNNING);
+    await settle();
+
+    expect(app.stopFrames).toEqual([]);
+  });
+
+  it("stops nothing when the bot is opened again before its snapshot", async () => {
+    const app = await bootClean("answer");
+    app.recordBotGreeting(BOT_ID);
+    app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
+    app.mountWatcher();
+    app.openBotsPaneTab(BOT_ID);
+    app.acquireSession(BOT_ID).openConnection();
+    await settle();
+    app.closeChatTab(BOT_ID);
+    await vi.dynamicImportSettled();
+    await settle();
+
+    app.openBotsPaneTab(BOT_ID);
+    app.setSessionRows(BOT_ID, ["greeting"], GREETING_RUNNING);
+    await settle();
+
+    expect(app.stopFrames).toEqual([]);
+  });
+
+  it("stops nothing when the bot is opened again before the close's import resolves", async () => {
+    const app = await bootClean("answer");
+    await openLoadedBot(app, BOT_ID, ["greeting"], IDLE);
+
+    app.closeChatTab(BOT_ID);
+    app.openBotsPaneTab(BOT_ID);
+    await vi.dynamicImportSettled();
+    await settle();
     app.setSessionRows(BOT_ID, ["greeting"], GREETING_RUNNING);
     await settle();
 
