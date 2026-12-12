@@ -1,8 +1,17 @@
 import { spawnSync } from "node:child_process";
-import { rmSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, rmSync } from "node:fs";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Server } from "node:http";
+import { createHash } from "node:crypto";
 import {
   afterAll,
   afterEach,
@@ -15,6 +24,17 @@ import {
   vi,
 } from "vitest";
 import { HOST_STORE_FORMAT_REFUSAL_MESSAGE } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
+import { config } from "../../config";
+import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
+import { createRegistryClient } from "../../registry/client";
+import {
+  makeSignatureFile,
+  makeKey as makeMinisignKey,
+} from "../../registry/__tests__/minisign-test-helpers";
+import {
+  startFaultServer,
+  closeFaultServer,
+} from "../../registry/__tests__/fault-server-test-helpers";
 import { asWindowsHostStopWorker } from "../windows-host-stop-handoff";
 import { SERVICE_RUNS_ANOTHER_HOME } from "../../service/home-binding";
 import type { stopHostForRestartWithAttempt } from "../update-mutation";
@@ -167,6 +187,8 @@ const mocks = vi.hoisted(() => ({
   relaunchRegistration: vi.fn(),
   serviceControllerFactory: null as (() => unknown) | null,
   applyHostWithAttempt: vi.fn(),
+  // The host's answer to the claim the REAL strict update lane sends.
+  claimShutdownRpc: vi.fn(),
   stopHostForRestartWithAttempt: vi.fn(),
   relaunchHostAfterRestartWithAttempt: vi.fn(),
   downloadAndStageHostInSegment: vi.fn(),
@@ -401,10 +423,14 @@ vi.mock("../update-dispatch-ack", async (importOriginal) => {
   };
 });
 
-vi.mock("../pid-metadata", () => ({
-  readHostPidMetadata: mocks.readHostPidMetadata,
-  readHostPidMetadataEvidence: mocks.readHostPidMetadataEvidence,
-}));
+vi.mock("../pid-metadata", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../pid-metadata")>();
+  return {
+    ...actual,
+    readHostPidMetadata: mocks.readHostPidMetadata,
+    readHostPidMetadataEvidence: mocks.readHostPidMetadataEvidence,
+  };
+});
 vi.mock("../cgroup-relocation", () => ({
   acknowledgeRelocationEntry: () => undefined,
   relocateOutOfHostCgroupIfNeeded: async () => ({
@@ -476,6 +502,18 @@ vi.mock("../../service/platforms/windows", async (importOriginal) => {
         xml: `<Task><Settings><Enabled>${disabled ? "false" : "true"}</Enabled></Settings></Task>`,
       };
     },
+  };
+});
+// The mock replaces every RPC through both callHostRpcAtEndpoint and
+// callHostUpdateRpcAtEndpoint for the whole file. The lane, its error
+// mapping and its sentences stay production code.
+vi.mock("../../internal/host-rpc", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../internal/host-rpc")>();
+  return {
+    ...actual,
+    callHostRpcAtEndpoint: mocks.claimShutdownRpc,
+    callHostUpdateRpcAtEndpoint: mocks.claimShutdownRpc,
   };
 });
 vi.mock("../busy-check", () => ({
@@ -631,6 +669,8 @@ import {
 } from "../../manifest/host-install";
 import {
   writeHostStagedRecordAt,
+  readHostStagedRecord,
+  readHostStagedRecordAt,
   type HostStagedRecord,
 } from "../../manifest/host-staged";
 import { hostStagedDir } from "../../store/paths";
@@ -1410,6 +1450,29 @@ function armWorld(): void {
   });
 }
 
+// A stage of `version` whose countersignature evidence cannot be opened, in a
+// build that requires it. chmod cannot do that to root, nor on Windows.
+async function withUnreadableStage(
+  version: string,
+  run: (expectUntouched: () => Promise<void>) => Promise<void>,
+): Promise<void> {
+  await seedStaged(version);
+  const stageId = world.stageId;
+  const evidencePath = join(hostStagedDir(ENVIRONMENT), "staged.mldsa.json");
+  await writeFile(evidencePath, "{}", { mode: 0o000 });
+  const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+  config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+  try {
+    await run(async () => {
+      const onDisk = await readHostStagedRecordAt(hostStagedDir(ENVIRONMENT));
+      expect(onDisk?.stageId).toBe(stageId);
+      expect((await stat(evidencePath)).mode & 0o777).toBe(0);
+    });
+  } finally {
+    config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+  }
+}
+
 /** The comparator the mocked module hands production, reused by the fixture. */
 function sameProgressLocal(
   a: HostUpdateProgress,
@@ -1572,6 +1635,197 @@ describe("runHostUpdate - the install intent's arms", () => {
 });
 
 describe("runHostUpdate - the activation-debt arm, decided under the lock", () => {
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "activates an installed host that owes it beside an unreadable stage",
+    async () => {
+      await seedInstalled("2.0.0");
+      world.runningVersion = "1.0.0";
+      await withUnreadableStage("3.0.0", async (expectUntouched) => {
+        const outcome = await runUpdate({});
+
+        expect(outcome.releasedReason).toBeNull();
+        expect(world.runningVersion).toBe("2.0.0");
+        await expectUntouched();
+      });
+    },
+  );
+
+  it
+    .skipIf(process.platform === "win32" || process.getuid?.() === 0)
+    .each(["activate", "continue"])(
+    "completes a waiting-to-activate park by %s beside an unreadable stage",
+    async (intent) => {
+      await seedInstalled("2.0.0");
+      world.runningVersion = "1.0.0";
+      mocks.assertHostNotBusy.mockRejectedValueOnce(busyError());
+      await expect(runUpdate({})).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_BUSY,
+      });
+      const parked = await requireRecord();
+
+      await withUnreadableStage("3.0.0", async (expectUntouched) => {
+        await runUpdate({
+          intent,
+          expectAttempt: parked.attemptId,
+          versionRequest: "2.0.0",
+          registryClient: unreachableRegistry(),
+        });
+
+        expect((await requireRecord()).phase).toBe("complete");
+        expect(world.runningVersion).toBe("2.0.0");
+        await expectUntouched();
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "records and verifies a committed downgrade beside an unreadable newer stage",
+    async () => {
+      await seedInstalled("2.0.0");
+      world.runningVersion = "2.0.0";
+      await withUnreadableStage("3.0.0", async (expectUntouched) => {
+        const outcome = await runUpdate({
+          versionRequest: "1.0.0",
+          allowDowngrade: true,
+        });
+
+        expect(outcome.legacy.version).toBe("1.0.0");
+        expect(phaseTrace()).toContain("restarting");
+        expect((await requireRecord()).phase).toBe("complete");
+        await expectUntouched();
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "parks a busy downgrade and completes it past an unreadable newer stage",
+    async () => {
+      await seedInstalled("2.0.0");
+      world.runningVersion = "2.0.0";
+      mocks.installHostDowngradeInSegment.mockRejectedValueOnce(busyError());
+      await withUnreadableStage("3.0.0", async (expectUntouched) => {
+        await expect(
+          runUpdate({ versionRequest: "1.0.0", allowDowngrade: true }),
+        ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+        const parked = await requireRecord();
+        expect(parked.phase).toBe("waiting-for-work");
+        await expectUntouched();
+
+        await runUpdate({
+          intent: "continue",
+          expectAttempt: parked.attemptId,
+          versionRequest: "1.0.0",
+        });
+
+        expect(world.installedVersion).toBe("1.0.0");
+        expect((await requireRecord()).phase).toBe("complete");
+        await expectUntouched();
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "refuses a busy activation without promising an unreadable stage will install",
+    async () => {
+      await seedInstalled("2.0.0");
+      world.runningVersion = "1.0.0";
+      mocks.assertHostNotBusy.mockRejectedValue(busyError());
+      await withUnreadableStage("4.0.0", async (expectUntouched) => {
+        const rejection: unknown = await runUpdate({}).catch(
+          (err: unknown) => err,
+        );
+
+        expect(rejection).toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
+        expect(String(rejection)).not.toMatch(/stays staged|installs/);
+        expect(rejection).not.toHaveProperty("details.stagedVersion");
+        expect((await requireRecord()).phase).toBe("waiting-to-activate");
+        await expectUntouched();
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "refuses at the apply when the unreadable stage is the target",
+    async () => {
+      await seedInstalled("1.0.0");
+      world.runningVersion = "1.0.0";
+      await withUnreadableStage("2.0.0", async (expectUntouched) => {
+        // The installer is mocked here; like `installer/apply.ts`, it reads
+        // the real decision view before it commits anything.
+        mocks.applyHostWithAttempt.mockImplementationOnce(async () => {
+          await readHostStagedRecord(ENVIRONMENT);
+          return { outcome: "no-op" as const };
+        });
+
+        await expect(runUpdate({})).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+        });
+
+        expect(world.installedVersion).toBe("1.0.0");
+        await expectUntouched();
+      });
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "purges a withdrawn unreadable stage and updates to the replacement",
+    async () => {
+      await seedInstalled("1.0.0");
+      world.runningVersion = "1.0.0";
+      world.latest = "1.5.0";
+      const actual = await vi.importActual<
+        typeof import("../../installer/download-stage")
+      >("../../installer/download-stage");
+      // The real transfer: the withdrawal check lives in it.
+      mocks.downloadAndStageHostInSegment.mockImplementation(
+        async (
+          ...args: Parameters<typeof actual.downloadAndStageHostInSegment>
+        ) => {
+          const outcome = await actual.downloadAndStageHostInSegment(...args);
+          const staged = await readHostStagedRecordAt(
+            hostStagedDir(ENVIRONMENT),
+          );
+          world.stagedVersion = staged?.version ?? null;
+          world.stageId = staged?.stageId ?? null;
+          return outcome;
+        },
+      );
+      const base = fakeRegistry();
+      const registryClient: RegistryClient = {
+        ...base,
+        fetchManifest: async () => {
+          const manifest = await base.fetchManifest();
+          const withdrawn = (await base.resolveAsset("1.6.0", "darwin-arm64"))
+            .entry;
+          return {
+            ...manifest,
+            versions: [...manifest.versions, { ...withdrawn, yanked: true }],
+          };
+        },
+        downloadAndVerify: async (_entry, asset) => {
+          const archivePath = join(
+            await mkdtemp(join(currentHome.value, "archive-")),
+            process.platform === "win32" ? "traycer-host.exe" : "traycer-host",
+          );
+          await writeFile(archivePath, "host binary");
+          return {
+            archivePath,
+            archiveSha256: asset.sha256,
+            signatureKeyId: "test-key",
+            signatureVerifiedAt: new Date().toISOString(),
+          };
+        },
+      };
+
+      await withUnreadableStage("1.6.0", async () => {
+        const outcome = await runUpdate({ registryClient });
+
+        expect(outcome.legacy.version).toBe("1.5.0");
+        expect(world.installedVersion).toBe("1.5.0");
+      });
+    },
+  );
+
   // The other pins that used to live here have a legacy ancestor in
   // `commands/__tests__/host-update.test.ts`'s `— activation debt
   // (installed-up-to-date short-circuit)` block and have moved to
@@ -3531,6 +3785,57 @@ describe("runHostUpdate - bound intents", () => {
     expect(world.installedVersion).toBe("1.0.0");
   });
 
+  // chmod cannot make a file unreadable to root, nor on Windows.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
+    // Another version is a changed handoff, readable or not; at the target,
+    // the attempt fails with the read error itself.
+    [
+      "a higher version",
+      "3.0.0",
+      { phase: "failed", error: { code: "install-changed" } },
+    ],
+    [
+      "another stage of the same version",
+      "2.0.0",
+      { phase: "failed", error: { code: "E_HOST_INSTALL_RECORD_INVALID" } },
+    ],
+  ])(
+    "a resumed park neither transfers nor applies over %s whose evidence cannot be read",
+    async (_name, replacement, left) => {
+      await seedInstalled("1.0.0");
+      world.runningVersion = "1.0.0";
+      const attemptId = await parkUpgrade("2.0.0");
+      await seedStaged(replacement);
+      const evidencePath = join(
+        hostStagedDir(ENVIRONMENT),
+        "staged.mldsa.json",
+      );
+      await writeFile(evidencePath, "{}", { mode: 0o000 });
+      const originalMldsaPubkeys = config.hostTrustedMldsaPubkeys;
+      config.hostTrustedMldsaPubkeys = [makeMldsaKey().publicKeyText];
+      try {
+        await expect(
+          runUpdate({
+            intent: "continue",
+            expectAttempt: attemptId,
+            versionRequest: "2.0.0",
+          }),
+        ).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+        });
+
+        expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
+        expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+        const onDisk = await readHostStagedRecordAt(hostStagedDir(ENVIRONMENT));
+        expect(onDisk?.stageId).toBe(world.stageId);
+        expect(existsSync(evidencePath)).toBe(true);
+        expect(await requireRecord()).toMatchObject({ attemptId, ...left });
+      } finally {
+        config.hostTrustedMldsaPubkeys = originalMldsaPubkeys;
+      }
+    },
+  );
+
   it("a resume that re-downloads applies with the fingerprint of the stage IT placed, not the claim's", async () => {
     await seedInstalled("1.0.0");
     world.runningVersion = "1.0.0";
@@ -4055,6 +4360,7 @@ describe("runHostUpdate - the dispatch ACK and the trigger", () => {
     expect(outcome.releasedReason).toBeNull();
     expect(mocks.stopHostForRestartWithAttempt).toHaveBeenCalledTimes(1);
     expect(mocks.stopHostForRestartWithAttempt.mock.calls[0]?.[4]).toEqual({
+      stagedUpdate: false,
       force: false,
       shutdownMode: "require-cooperative",
     });
@@ -6371,6 +6677,7 @@ describe("ported: activation debt (installed-up-to-date short-circuit)", () => {
     expect(mocks.assertHostNotBusy).not.toHaveBeenCalled();
     expect(mocks.stopHostForRestartWithAttempt).toHaveBeenCalledTimes(1);
     expect(mocks.stopHostForRestartWithAttempt.mock.calls[0][4]).toEqual({
+      stagedUpdate: false,
       force: true,
     });
     expect(mocks.relaunchHostAfterRestartWithAttempt).toHaveBeenCalledTimes(1);
@@ -10950,5 +11257,166 @@ describe("runHostUpdate - every exit records the attempt", () => {
       "Host update could not record its outcome",
       expect.objectContaining({ outcome: "complete" }),
     );
+  });
+});
+
+describe("the host refuses the update's claim as unverified or unchecked", () => {
+  const refusals = [
+    {
+      denied: "update-unverified",
+      code: CLI_ERROR_CODES.HOST_UPDATE_UNVERIFIED,
+      message:
+        "The update wasn't installed: its signature could not be verified.",
+    },
+    {
+      denied: "update-unchecked",
+      code: CLI_ERROR_CODES.HOST_UPDATE_UNCHECKED,
+      message:
+        "The update wasn't installed: its signature could not be checked now. Try again later.",
+    },
+  ] as const;
+
+  it.each(refusals)(
+    "$denied ends the attempt failed from preparing after one update-cause claim",
+    async ({ denied, code, message }) => {
+      await seedInstalled("1.0.0");
+      await seedStaged("2.0.0");
+      const stagedBuild = await readFile(
+        join(hostStagedDir(ENVIRONMENT), "staged.json"),
+        "utf8",
+      );
+      world.runningVersion = "1.0.0";
+      mocks.readHostPidMetadata.mockImplementation(async () => ({
+        ...pidMetadata("1.0.0"),
+        websocketUrl: "ws://127.0.0.1:51234/rpc",
+        processStartIdentity: "linux:fixture-boot 44",
+        processStartIdentityRead: "present",
+      }));
+      mocks.readHostPidMetadataEvidence.mockResolvedValue({
+        kind: "read",
+        metadata: await mocks.readHostPidMetadata(),
+      });
+      mocks.claimShutdownRpc.mockResolvedValue({ denied });
+      // The refusal is raised by the production lane, not built here.
+      mocks.applyHostWithAttempt.mockImplementation(async () => {
+        const { requireCooperativeShutdown } =
+          await import("../../service/platforms/required-cooperative-stop");
+        await requireCooperativeShutdown(ENVIRONMENT, "restart", {
+          stagedUpdate: false,
+          force: false,
+        });
+        throw new Error("the claim was not refused");
+      });
+
+      await expect(runUpdate({})).rejects.toMatchObject({ code, message });
+
+      expect(mocks.claimShutdownRpc).toHaveBeenCalledWith(
+        "lifecycle.claimShutdown",
+        expect.objectContaining({ restartCause: "update" }),
+        expect.objectContaining({ hostId: "host-1" }),
+        null,
+      );
+      expect(mocks.claimShutdownRpc).toHaveBeenCalledTimes(1);
+      expect(
+        await readFile(join(hostStagedDir(ENVIRONMENT), "staged.json"), "utf8"),
+      ).toBe(stagedBuild);
+      const record = await requireRecord();
+      expect(record).toMatchObject({
+        execution: "terminal",
+        phase: "failed",
+        error: { code, message, phase: "preparing" },
+      });
+    },
+  );
+});
+
+describe("forced host update verifies a registry archive before apply", () => {
+  it("refuses a missing listed ML-DSA archive sidecar without stopping or changing the install", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const originalMinisignKeys = config.hostTrustedPubkeys;
+    const originalMldsaKeys = config.hostTrustedMldsaPubkeys;
+    const signingKey = makeMinisignKey();
+    const mldsaKey = makeMldsaKey();
+    config.hostTrustedPubkeys = [signingKey.trustedPublicKey.raw];
+    config.hostTrustedMldsaPubkeys = [mldsaKey.publicKeyText];
+    const archive = Buffer.from("valid minisign archive bytes");
+    const signature = makeSignatureFile({
+      message: archive,
+      key: signingKey,
+      trustedComment: "host archive",
+      prehashed: true,
+    });
+    let baseUrl = "";
+    const servers: Server[] = [];
+    try {
+      baseUrl = await startFaultServer((request, response) => {
+        const path = request.url ?? "";
+        if (path === "/archive") {
+          response.writeHead(200, { "content-length": String(archive.length) });
+          response.end(archive);
+        } else if (path === "/archive.minisig") {
+          response.writeHead(200, {
+            "content-length": String(Buffer.byteLength(signature)),
+          });
+          response.end(signature);
+        } else {
+          response.writeHead(404, { "content-length": "0" });
+          response.end();
+        }
+      }, servers);
+      const verifier = await createRegistryClient({
+        environment: ENVIRONMENT,
+        transport: null,
+        onProgress: null,
+        requireTrustedKeys: true,
+      });
+      const base = fakeRegistry();
+      const registryClient: RegistryClient = {
+        ...verifier,
+        fetchManifest: base.fetchManifest,
+        async resolveAsset(versionRequest, platformKey) {
+          const resolved = await base.resolveAsset(versionRequest, platformKey);
+          return {
+            ...resolved,
+            asset: {
+              ...resolved.asset,
+              url: `${baseUrl}/archive`,
+              signatureUrl: `${baseUrl}/archive.minisig`,
+              sizeBytes: archive.length,
+              sha256: createHash("sha256").update(archive).digest("hex"),
+              publicKeyId: signingKey.trustedPublicKey.keyId,
+            },
+          };
+        },
+      };
+      mocks.downloadAndStageHostInSegment.mockImplementationOnce(
+        async (
+          ...args: Parameters<
+            typeof import("../../installer/download-stage").downloadAndStageHostInSegment
+          >
+        ) => {
+          const actual = await vi.importActual<
+            typeof import("../../installer/download-stage")
+          >("../../installer/download-stage");
+          return actual.downloadAndStageHostInSegment(...args);
+        },
+      );
+      await expect(
+        runUpdate({ force: true, registryClient }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
+        details: {
+          sourceLabel: `${baseUrl}/archive.minisig.mldsa`,
+          detail: "missing",
+        },
+      });
+      expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+      expect(mocks.stopHostForRestartWithAttempt).not.toHaveBeenCalled();
+    } finally {
+      config.hostTrustedPubkeys = originalMinisignKeys;
+      config.hostTrustedMldsaPubkeys = originalMldsaKeys;
+      await Promise.all(servers.map(closeFaultServer));
+    }
   });
 });

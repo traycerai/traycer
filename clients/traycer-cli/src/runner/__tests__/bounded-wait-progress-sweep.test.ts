@@ -249,7 +249,7 @@ describe("bounded-wait-progress sweep", () => {
         contenderOptions,
         stopController,
         label,
-        { force: true },
+        { stagedUpdate: false, force: true },
         "unconditional",
       );
       timeline.push(Date.now());

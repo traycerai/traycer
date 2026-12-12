@@ -1058,7 +1058,10 @@ describe("Windows service stale host cleanup", () => {
     ]);
     const controller = createWindowsController(runner, noTimingDeps);
 
-    await controller.stop(serviceLabelFor("staging"), { force: false });
+    await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
+      force: false,
+    });
 
     // The guard's own leading scan (`askHostToStandDown`) is a
     // `powershell.exe` call before this - the first `schtasks` call is the
@@ -1162,7 +1165,10 @@ describe("Windows service stale host cleanup", () => {
     ]);
     const controller = createWindowsController(runner, noTimingDeps);
 
-    await controller.stop(serviceLabelFor("staging"), { force: false });
+    await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
+      force: false,
+    });
 
     expect(killedPids(calls)).toEqual([401, 402]);
   });
@@ -1184,7 +1190,10 @@ describe("Windows service stale host cleanup", () => {
     ]);
     const controller = createWindowsController(runner, noTimingDeps);
 
-    await controller.stop(serviceLabelFor("staging"), { force: false });
+    await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
+      force: false,
+    });
 
     expect(killedPids(calls)).toEqual([402]);
   });
@@ -1271,7 +1280,10 @@ describe("Windows service stale host cleanup", () => {
       command === "powershell.exe" ? success("[]") : success("");
     const controller = createWindowsController(runner, noTimingDeps);
 
-    await controller.stop(serviceLabelFor("staging"), { force: false });
+    await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
+      force: false,
+    });
 
     expect(mocks.removeHostPidMetadata).toHaveBeenCalledWith("staging");
   });
@@ -1293,7 +1305,10 @@ describe("Windows service stale host cleanup", () => {
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).rejects.toMatchObject({ code: "E_SERVICE_CONTROL_FAILED" });
 
     expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
@@ -1409,7 +1424,10 @@ describe("killHostProcessTree convergence loop", () => {
     ]);
     const controller = createWindowsController(runner, noTimingDeps);
 
-    await controller.stop(serviceLabelFor("staging"), { force: false });
+    await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
+      force: false,
+    });
 
     // The kill set is asserted FIRST on purpose: it is the finding's own
     // symptom, so a regression here reports "403 was never killed" rather
@@ -1459,7 +1477,10 @@ describe("killHostProcessTree convergence loop", () => {
     // round is the one that catches the still-occupied slot and refuses,
     // rather than a scan that silently reports converged.
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).rejects.toMatchObject({
       code: "E_SERVICE_CONTROL_FAILED",
       details: { survivingPids: [800 + WINDOWS_KILL_CONVERGENCE_ROUNDS] },
@@ -1501,7 +1522,10 @@ describe("killHostProcessTree convergence loop", () => {
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).rejects.toMatchObject({
       code: "E_SERVICE_CONTROL_FAILED",
       details: { survivingPids: [900] },
@@ -1532,7 +1556,10 @@ describe("killHostProcessTree convergence loop", () => {
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).rejects.toMatchObject({ code: "E_SERVICE_CONTROL_FAILED" });
 
     expect(scanCalls(calls)).toHaveLength(2);
@@ -1564,7 +1591,10 @@ describe("killHostProcessTree convergence loop", () => {
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).rejects.toMatchObject({ code: "E_SERVICE_CONTROL_FAILED" });
 
     expect(scanCalls(calls)).toHaveLength(3);
@@ -1624,7 +1654,10 @@ describe("killHostProcessTree convergence loop", () => {
     ]);
     const controller = createWindowsController(runner, { now: () => 5000 });
 
-    await controller.stop(serviceLabelFor("staging"), { force: false });
+    await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
+      force: false,
+    });
 
     expect(scanCalls(calls)).toHaveLength(4);
     expect(killedPids(calls)).toEqual([555, 100, 555]);
@@ -1734,7 +1767,10 @@ describe("killHostProcessTree convergence loop", () => {
     const originalPid = Object.getOwnPropertyDescriptor(process, "pid");
     Object.defineProperty(process, "pid", { value: 9999, configurable: true });
     try {
-      await controller.stop(serviceLabelFor("staging"), { force: false });
+      await controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      });
     } finally {
       if (originalPid !== undefined) {
         Object.defineProperty(process, "pid", originalPid);
@@ -1814,7 +1850,10 @@ describe("killHostProcessTree convergence loop", () => {
       },
     });
 
-    await controller.stop(serviceLabelFor("staging"), { force: false });
+    await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
+      force: false,
+    });
 
     expect(scanCalls(calls)).toHaveLength(5);
     expect(killedPids(calls)).toEqual([555, 100, 100, 555, 555]);
@@ -1846,7 +1885,10 @@ describe("killHostProcessTree convergence loop", () => {
     ]);
     const controller = createWindowsController(runner, noTimingDeps);
 
-    await controller.stop(serviceLabelFor("staging"), { force: false });
+    await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
+      force: false,
+    });
 
     expect(killedPids(calls)).toEqual([160, 150, 100]);
 
@@ -1895,7 +1937,10 @@ describe("killHostProcessTree convergence loop", () => {
     const controller = createWindowsController(runner, { now: () => 2000 });
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).resolves.toBeUndefined();
 
     expect(killedPids(calls)).toEqual([100]);
@@ -1963,7 +2008,10 @@ describe("killHostProcessTree convergence loop", () => {
     const controller = createWindowsController(runner, { now });
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
       details: { unattributedPids: [777] },
@@ -2044,7 +2092,10 @@ describe("killHostProcessTree convergence loop", () => {
       },
     });
 
-    await controller.stop(serviceLabelFor("staging"), { force: false });
+    await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
+      force: false,
+    });
 
     expect(killedPids(calls)).toEqual([100, 555, 100, 555]);
 
@@ -2116,7 +2167,10 @@ describe("killHostProcessTree convergence loop", () => {
     });
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
       details: { unattributedPids: [777] },
@@ -2198,7 +2252,10 @@ describe("killHostProcessTree convergence loop", () => {
     });
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
       details: { unattributedPids: [888] },
@@ -2295,7 +2352,10 @@ describe("killHostProcessTree convergence loop", () => {
     });
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
       details: { unattributedPids: [888] },
@@ -2384,7 +2444,10 @@ describe("killHostProcessTree convergence loop", () => {
       },
     });
 
-    await controller.stop(serviceLabelFor("staging"), { force: false });
+    await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
+      force: false,
+    });
 
     expect(scanCalls(calls)).toHaveLength(4);
     expect(killedPids(calls)).toEqual([100, 200]);
@@ -2486,7 +2549,10 @@ describe("killHostProcessTree convergence loop", () => {
     Object.defineProperty(process, "pid", { value: 9999, configurable: true });
     try {
       await expect(
-        controller.stop(serviceLabelFor("staging"), { force: false }),
+        controller.stop(serviceLabelFor("staging"), {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         details: { unattributedPids: [888, 889] },
@@ -2637,7 +2703,10 @@ describe("killHostProcessTree convergence loop", () => {
     Object.defineProperty(process, "pid", { value: 9999, configurable: true });
     try {
       await expect(
-        controller.stop(serviceLabelFor("staging"), { force: false }),
+        controller.stop(serviceLabelFor("staging"), {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         details: { unattributedPids: [889] },
@@ -2776,7 +2845,10 @@ describe("killHostProcessTree convergence loop", () => {
     Object.defineProperty(process, "pid", { value: 9999, configurable: true });
     try {
       await expect(
-        controller.stop(serviceLabelFor("staging"), { force: false }),
+        controller.stop(serviceLabelFor("staging"), {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         details: { unattributedPids: [889] },
@@ -2869,7 +2941,10 @@ describe("killHostProcessTree convergence loop", () => {
     const originalPid = Object.getOwnPropertyDescriptor(process, "pid");
     Object.defineProperty(process, "pid", { value: 9999, configurable: true });
     try {
-      await controller.stop(serviceLabelFor("staging"), { force: false });
+      await controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      });
     } finally {
       if (originalPid !== undefined) {
         Object.defineProperty(process, "pid", originalPid);
@@ -2996,7 +3071,10 @@ describe("killHostProcessTree convergence loop", () => {
     const originalPid = Object.getOwnPropertyDescriptor(process, "pid");
     Object.defineProperty(process, "pid", { value: 9999, configurable: true });
     try {
-      await controller.stop(serviceLabelFor("staging"), { force: false });
+      await controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      });
     } finally {
       if (originalPid !== undefined) {
         Object.defineProperty(process, "pid", originalPid);
@@ -3050,7 +3128,10 @@ describe("killHostProcessTree convergence loop", () => {
       const controller = createWindowsController(runner, unattributedDeps);
 
       await expect(
-        controller.stop(serviceLabelFor("staging"), { force: false }),
+        controller.stop(serviceLabelFor("staging"), {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).rejects.toMatchObject({ code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED });
 
       expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
@@ -3168,7 +3249,10 @@ describe("killHostProcessTree convergence loop", () => {
       const controller = createWindowsController(runner, noTimingDeps);
 
       await expect(
-        controller.stop(serviceLabelFor("staging"), { force: false }),
+        controller.stop(serviceLabelFor("staging"), {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).resolves.toBeUndefined();
 
       // The guard's leading scan, plus one scan per round 0..ROUNDS.
@@ -3219,7 +3303,10 @@ describe("killHostProcessTree convergence loop", () => {
       const controller = createWindowsController(runner, noTimingDeps);
 
       await expect(
-        controller.stop(serviceLabelFor("staging"), { force: false }),
+        controller.stop(serviceLabelFor("staging"), {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         details: { survivingPids: [X] },
@@ -3266,7 +3353,10 @@ describe("killHostProcessTree convergence loop", () => {
       const controller = createWindowsController(runner, noTimingDeps);
 
       await expect(
-        controller.stop(serviceLabelFor("staging"), { force: false }),
+        controller.stop(serviceLabelFor("staging"), {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         details: { survivingPids: [Y] },
@@ -3313,7 +3403,10 @@ describe("killHostProcessTree convergence loop", () => {
       const controller = createWindowsController(runner, noTimingDeps);
 
       await expect(
-        controller.stop(serviceLabelFor("staging"), { force: false }),
+        controller.stop(serviceLabelFor("staging"), {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
         details: { survivingPids: [X, Y] },
@@ -3381,7 +3474,7 @@ describe("killHostProcessTree convergence loop", () => {
       const controller = createWindowsController(runner, noTimingDeps);
 
       const rejection: unknown = await controller
-        .stop(serviceLabelFor("staging"), { force: false })
+        .stop(serviceLabelFor("staging"), { stagedUpdate: false, force: false })
         .catch((cause: unknown) => cause);
 
       // The UNATTRIBUTED refusal specifically, not the "still running after
@@ -3428,7 +3521,10 @@ describe("killHostProcessTree convergence loop", () => {
       const controller = createWindowsController(runner, noTimingDeps);
 
       await expect(
-        controller.stop(serviceLabelFor("staging"), { force: false }),
+        controller.stop(serviceLabelFor("staging"), {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).resolves.toBeUndefined();
 
       expect(probeCalls(calls)).toHaveLength(0);
@@ -3502,7 +3598,10 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).resolves.toBeUndefined();
 
     expect(killedPids(calls)).toEqual([501]);
@@ -3579,7 +3678,10 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).resolves.toBeUndefined();
 
     expect(loggerMock.warn).not.toHaveBeenCalled();
@@ -3654,7 +3756,10 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).resolves.toBeUndefined();
 
     expect(killedPids(calls)).toEqual([501, 501]);
@@ -3738,7 +3843,10 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).resolves.toBeUndefined();
 
     expect(killedPids(calls)).toEqual([501, 501]);
@@ -3811,7 +3919,10 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).rejects.toMatchObject({
       code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
       message: expect.stringContaining("could not enumerate"),
@@ -3873,7 +3984,10 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).resolves.toBeUndefined();
 
     expect(scanCalls(calls)).toHaveLength(3);
@@ -3912,7 +4026,10 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).resolves.toBeUndefined();
 
     expect(killedPids(calls)).toEqual([701]);
@@ -3955,7 +4072,10 @@ describe("failed-kill WARN gating: a `failed: <type>` outcome waits for the next
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).resolves.toBeUndefined();
 
     expect(killedPids(calls)).toEqual([601]);
@@ -4039,7 +4159,10 @@ describe("the probe chunks like the kill (WINDOWS_KILL_TARGETS_PER_SCRIPT per sc
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).resolves.toBeUndefined();
 
     // Guard scan, round 0's scan (600 slot rows), round 1's scan (empty,
@@ -4120,7 +4243,10 @@ describe("the probe chunks like the kill (WINDOWS_KILL_TARGETS_PER_SCRIPT per sc
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).resolves.toBeUndefined();
 
     expect(probeCallCount).toBe(3);
@@ -4185,7 +4311,10 @@ describe("the probe chunks like the kill (WINDOWS_KILL_TARGETS_PER_SCRIPT per sc
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).resolves.toBeUndefined();
 
     expect(scanCalls(calls)).toHaveLength(3);
@@ -4393,7 +4522,10 @@ describe("handle-bound kill script", () => {
     };
     const controller = createWindowsController(runner, noTimingDeps);
 
-    await controller.stop(serviceLabelFor("staging"), { force: false });
+    await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
+      force: false,
+    });
 
     expect(killRounds(calls)).toEqual([
       // 555 (child) before 100 (host), each with the age its row had.
@@ -4435,7 +4567,10 @@ describe("handle-bound kill script", () => {
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).resolves.toBeUndefined();
 
     expect(killRounds(calls)).toHaveLength(1);
@@ -4462,7 +4597,10 @@ describe("handle-bound kill script", () => {
 
     let caught: unknown = null;
     try {
-      await controller.stop(serviceLabelFor("staging"), { force: false });
+      await controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      });
     } catch (error) {
       caught = error;
     }
@@ -4489,7 +4627,10 @@ describe("handle-bound kill script", () => {
     const { runner, calls } = convergingTableRunner(rows);
     const controller = createWindowsController(runner, noTimingDeps);
 
-    await controller.stop(serviceLabelFor("staging"), { force: false });
+    await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
+      force: false,
+    });
 
     const scripts = killRounds(calls);
     expect(scripts.map((script) => script.length)).toEqual([
@@ -4535,7 +4676,10 @@ describe("handle-bound kill script", () => {
       };
       const controller = createWindowsController(runner, noTimingDeps);
 
-      await controller.stop(serviceLabelFor("staging"), { force: false });
+      await controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      });
 
       expect(killRounds(calls).map((script) => script.length)).toEqual([
         WINDOWS_KILL_TARGETS_PER_SCRIPT,
@@ -4612,7 +4756,10 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
     const originalPid = Object.getOwnPropertyDescriptor(process, "pid");
     Object.defineProperty(process, "pid", { value: 200, configurable: true });
     try {
-      await controller.stop(serviceLabelFor("staging"), { force: false });
+      await controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      });
     } finally {
       if (originalPid !== undefined) {
         Object.defineProperty(process, "pid", originalPid);
@@ -4658,7 +4805,10 @@ describe("computeWindowsHostKillSet and the kill self-protection it drives", () 
     const originalPid = Object.getOwnPropertyDescriptor(process, "pid");
     Object.defineProperty(process, "pid", { value: 200, configurable: true });
     try {
-      await controller.stop(serviceLabelFor("staging"), { force: false });
+      await controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      });
     } finally {
       if (originalPid !== undefined) {
         Object.defineProperty(process, "pid", originalPid);
@@ -8498,7 +8648,7 @@ describe("Windows cooperative stop", () => {
         kind: "none",
       });
       await expect(
-        controller.stopForRestart(label, { force }),
+        controller.stopForRestart(label, { stagedUpdate: false, force }),
       ).rejects.toMatchObject({ code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED });
 
       expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
@@ -8527,7 +8677,7 @@ describe("Windows cooperative stop", () => {
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stopForRestart(label, { force: false }),
+      controller.stopForRestart(label, { stagedUpdate: false, force: false }),
     ).resolves.toEqual({ forcedRecycle: false });
 
     expect(
@@ -8557,7 +8707,10 @@ describe("Windows cooperative stop", () => {
       return base.runner(command, args, options);
     };
     const controller = createWindowsController(runner, noTimingDeps);
-    const stopped = await controller.stopForRestart(label, { force: false });
+    const stopped = await controller.stopForRestart(label, {
+      stagedUpdate: false,
+      force: false,
+    });
     const disabledXml = xml.replace(
       "<Enabled>true</Enabled>",
       "<Enabled>false</Enabled>",
@@ -8597,6 +8750,7 @@ describe("Windows cooperative stop", () => {
 
     await expect(
       controller.stopForRestart(label, {
+        stagedUpdate: false,
         force: false,
         shutdownMode: "require-cooperative",
       }),
@@ -8645,6 +8799,7 @@ describe("Windows cooperative stop", () => {
 
       await expect(
         controller.stopForRestart(label, {
+          stagedUpdate: false,
           force: false,
           shutdownMode: "require-cooperative",
         }),
@@ -8676,6 +8831,7 @@ describe("Windows cooperative stop", () => {
     const { controller, calls } = idleController();
 
     const stopping = controller.stopForRestart(label, {
+      stagedUpdate: false,
       force: false,
       shutdownMode: "require-cooperative",
     });
@@ -8694,6 +8850,7 @@ describe("Windows cooperative stop", () => {
 
     await expect(
       controller.stopForRestart(label, {
+        stagedUpdate: false,
         force: false,
         shutdownMode: "require-cooperative",
       }),
@@ -8711,6 +8868,7 @@ describe("Windows cooperative stop", () => {
     const { controller, calls } = idleController();
 
     const stopped = await controller.stopForRestart(label, {
+      stagedUpdate: false,
       force: false,
       shutdownMode: "require-cooperative",
     });
@@ -8793,6 +8951,7 @@ describe("Windows cooperative stop", () => {
       });
 
       const stopped = await controller.stopForRestart(label, {
+        stagedUpdate: false,
         force: false,
         shutdownMode: "require-cooperative",
       });
@@ -8901,6 +9060,7 @@ describe("Windows cooperative stop", () => {
     });
 
     const stopped = await controller.stopForRestart(label, {
+      stagedUpdate: false,
       force: false,
       shutdownMode: "require-cooperative",
     });
@@ -8962,6 +9122,7 @@ describe("Windows cooperative stop", () => {
 
       await expect(
         controller.stopForRestart(label, {
+          stagedUpdate: false,
           force: false,
           shutdownMode: "require-cooperative",
         }),
@@ -9008,6 +9169,7 @@ describe("Windows cooperative stop", () => {
 
     await expect(
       controller.stopForRestart(label, {
+        stagedUpdate: false,
         force: false,
         shutdownMode: "require-cooperative",
       }),
@@ -9105,6 +9267,7 @@ describe("Windows cooperative stop", () => {
       const controller = createWindowsController(runner, noTimingDeps);
 
       const stopped = await controller.stopForRestart(label, {
+        stagedUpdate: false,
         force: false,
         shutdownMode: "require-cooperative",
       });
@@ -9223,6 +9386,7 @@ describe("Windows cooperative stop", () => {
     const controller = createWindowsController(runner, noTimingDeps);
 
     const stopped = await controller.stopForRestart(label, {
+      stagedUpdate: false,
       force: false,
       shutdownMode: "require-cooperative",
     });
@@ -9330,6 +9494,7 @@ describe("Windows cooperative stop", () => {
     const controller = createWindowsController(runner, noTimingDeps);
 
     const stopped = await controller.stopForRestart(label, {
+      stagedUpdate: false,
       force: false,
       shutdownMode: "require-cooperative",
     });
@@ -9433,6 +9598,7 @@ describe("Windows cooperative stop", () => {
       const releaseDeadline = Promise.withResolvers<void>();
       const stopped = strict
         ? await controller.stopForRestart(label, {
+            stagedUpdate: false,
             force: false,
             shutdownMode: "require-cooperative",
           })
@@ -9616,6 +9782,7 @@ describe("Windows cooperative stop", () => {
 
       const restart = async () => {
         const stopped = await controller.stopForRestart(label, {
+          stagedUpdate: false,
           force: false,
           shutdownMode: "require-cooperative",
         });
@@ -9711,6 +9878,7 @@ describe("Windows cooperative stop", () => {
         },
       );
       const stopped = await controller.stopForRestart(label, {
+        stagedUpdate: false,
         force: false,
         shutdownMode: "require-cooperative",
       });
@@ -9773,6 +9941,7 @@ describe("Windows cooperative stop", () => {
     };
     const controller = createWindowsController(runner, noTimingDeps);
     const stopped = await controller.stopForRestart(label, {
+      stagedUpdate: false,
       force: false,
       shutdownMode: "require-cooperative",
     });
@@ -9840,6 +10009,7 @@ describe("Windows cooperative stop", () => {
       verifyPollMs: 1,
     });
     const stopped = await controller.stopForRestart(label, {
+      stagedUpdate: false,
       force: false,
       shutdownMode: "require-cooperative",
     });
@@ -9895,7 +10065,10 @@ describe("Windows cooperative stop", () => {
     );
     const { controller, calls } = idleController();
 
-    const stopping = controller.stop(label, { force: false });
+    const stopping = controller.stop(label, {
+      stagedUpdate: false,
+      force: false,
+    });
     // The ask follows the guard's scan, which is a service call behind its
     // own authority and stop-target checks: wait for it rather than count the
     // turns those checks take.
@@ -9928,8 +10101,11 @@ describe("Windows cooperative stop", () => {
   it("tells the host whether this is a plain stop or the stop half of a restart", async () => {
     const { controller } = idleController();
 
-    await controller.stop(label, { force: false });
-    await controller.stopForRestart(label, { force: false });
+    await controller.stop(label, { stagedUpdate: false, force: false });
+    await controller.stopForRestart(label, {
+      stagedUpdate: false,
+      force: false,
+    });
 
     expect(
       mocks.requestCooperativeShutdownReporting.mock.calls.map(
@@ -9956,7 +10132,11 @@ describe("Windows cooperative stop", () => {
     const onHostAddressed = vi.fn();
     const { controller } = idleController();
 
-    await controller.stop(label, { force: false, onHostAddressed });
+    await controller.stop(label, {
+      stagedUpdate: false,
+      force: false,
+      onHostAddressed,
+    });
 
     expect(onHostAddressed).toHaveBeenCalledTimes(1);
   });
@@ -10043,7 +10223,10 @@ describe("Windows cooperative stop", () => {
       }, noTimingDeps);
       const error = await withServiceMutationAuthority(race.verify, () =>
         withStopTarget("host restart", label.environment, CONFIRMED_HOST, () =>
-          controller.stopForRestart(label, { force: false }),
+          controller.stopForRestart(label, {
+            stagedUpdate: false,
+            force: false,
+          }),
         ),
       ).then(
         () => null,
@@ -10131,7 +10314,8 @@ describe("Windows cooperative stop", () => {
   const BUSY_SITES: readonly BusySite[] = [
     {
       name: "stop",
-      invoke: (controller) => controller.stop(label, { force: false }),
+      invoke: (controller) =>
+        controller.stop(label, { stagedUpdate: false, force: false }),
     },
     {
       name: "restart",
@@ -10140,7 +10324,7 @@ describe("Windows cooperative stop", () => {
     {
       name: "stopForRestart",
       invoke: (controller) =>
-        controller.stopForRestart(label, { force: false }),
+        controller.stopForRestart(label, { stagedUpdate: false, force: false }),
     },
   ];
 
@@ -10242,8 +10426,11 @@ describe("Windows cooperative stop", () => {
 
       const attempt =
         operation === "stop"
-          ? controller.stop(label, { force: false })
-          : controller.stopForRestart(label, { force: false });
+          ? controller.stop(label, { stagedUpdate: false, force: false })
+          : controller.stopForRestart(label, {
+              stagedUpdate: false,
+              force: false,
+            });
 
       await expect(attempt).rejects.toBe(lost);
       // stopForRestart may first read whether the task can start; no /End or
@@ -10274,10 +10461,13 @@ describe("Windows cooperative stop", () => {
         const controller = createWindowsController(runner, noTimingDeps);
 
         if (operation === "stop") {
-          await controller.stop(label, { force: false });
+          await controller.stop(label, { stagedUpdate: false, force: false });
         } else {
           await expect(
-            controller.stopForRestart(label, { force: false }),
+            controller.stopForRestart(label, {
+              stagedUpdate: false,
+              force: false,
+            }),
           ).resolves.toEqual({ forcedRecycle: false });
         }
 
@@ -10301,9 +10491,12 @@ describe("Windows cooperative stop", () => {
       const controller = createWindowsController(runner, noTimingDeps);
 
       if (operation === "stop") {
-        await controller.stop(label, { force: true });
+        await controller.stop(label, { stagedUpdate: false, force: true });
       } else {
-        await controller.stopForRestart(label, { force: true });
+        await controller.stopForRestart(label, {
+          stagedUpdate: false,
+          force: true,
+        });
       }
 
       expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
@@ -10909,7 +11102,7 @@ describe("the cooperative-shutdown guard", () => {
       operation: "stop",
       intent: "shutdown",
       invoke: async (controller, label) => {
-        await controller.stop(label, { force: false });
+        await controller.stop(label, { stagedUpdate: false, force: false });
       },
     },
     {
@@ -10917,7 +11110,10 @@ describe("the cooperative-shutdown guard", () => {
       operation: "restart",
       intent: "restart",
       invoke: async (controller, label) => {
-        await controller.stopForRestart(label, { force: false });
+        await controller.stopForRestart(label, {
+          stagedUpdate: false,
+          force: false,
+        });
       },
     },
     {
@@ -10998,6 +11194,7 @@ describe("the cooperative-shutdown guard", () => {
     const onHostAddressed = vi.fn();
 
     await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
       force: false,
       onHostAddressed,
     });
@@ -11020,13 +11217,16 @@ describe("the cooperative-shutdown guard", () => {
     {
       name: "stop",
       invoke: async (controller, label) => {
-        await controller.stop(label, { force: true });
+        await controller.stop(label, { stagedUpdate: false, force: true });
       },
     },
     {
       name: "stopForRestart",
       invoke: async (controller, label) => {
-        await controller.stopForRestart(label, { force: true });
+        await controller.stopForRestart(label, {
+          stagedUpdate: false,
+          force: true,
+        });
       },
     },
   ];
@@ -11324,7 +11524,10 @@ describe("the cooperative-shutdown guard", () => {
     };
     const controller = createWindowsController(runner, { now: () => 5000 });
 
-    await controller.stop(serviceLabelFor("staging"), { force: false });
+    await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
+      force: false,
+    });
 
     expect(events).toContain("/End");
     expect(events).toContain("kill");
@@ -11353,7 +11556,10 @@ describe("the cooperative-shutdown guard", () => {
     const controller = createWindowsController(runner, { now: () => 5000 });
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).rejects.toBeDefined();
 
     expect(mocks.requestShutdownClaimReporting).toHaveBeenCalledTimes(1);
@@ -11386,9 +11592,9 @@ describe("the cooperative-shutdown guard", () => {
     const { runner, calls } = guardTrippedRunner();
     const controller = createWindowsController(runner, { now: () => 5000 });
 
-    await expect(controller.stop(label, { force: false })).rejects.toBe(
-      successor,
-    );
+    await expect(
+      controller.stop(label, { stagedUpdate: false, force: false }),
+    ).rejects.toBe(successor);
 
     expect(queryTaskXml).toHaveBeenCalled();
     expect(verifyAddressedProcess).toHaveBeenCalledTimes(1);
@@ -11434,9 +11640,9 @@ describe("the cooperative-shutdown guard", () => {
     const { runner, calls } = guardTrippedRunner();
     const controller = createWindowsController(runner, { now: () => 5000 });
 
-    await expect(controller.stop(label, { force: false })).rejects.toBe(
-      refusedAbsentAddress,
-    );
+    await expect(
+      controller.stop(label, { stagedUpdate: false, force: false }),
+    ).rejects.toBe(refusedAbsentAddress);
 
     expect(queryTaskXml).toHaveBeenCalled();
     expect(verifyAddressedProcess).toHaveBeenCalledTimes(1);
@@ -11475,7 +11681,10 @@ describe("the cooperative-shutdown guard", () => {
     const controller = createWindowsController(runner, { now: () => 5000 });
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).rejects.toBe(successor);
 
     expect(verifyAddressedProcess).toHaveBeenCalledTimes(2);
@@ -11503,7 +11712,10 @@ describe("the cooperative-shutdown guard", () => {
     const controller = createWindowsController(runner, { now: () => 5000 });
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).resolves.toBeUndefined();
 
     expect(mocks.requestShutdownClaimReporting).toHaveBeenCalledTimes(1);
@@ -11540,7 +11752,10 @@ describe("the cooperative-shutdown guard", () => {
       const controller = createWindowsController(runner, noTimingDeps);
 
       await expect(
-        controller.stop(serviceLabelFor("staging"), { force: false }),
+        controller.stop(serviceLabelFor("staging"), {
+          stagedUpdate: false,
+          force: false,
+        }),
       ).resolves.toBeUndefined();
 
       // The ask genuinely ran and returned this outcome - not merely staged
@@ -11638,7 +11853,10 @@ describe("the cooperative-shutdown guard", () => {
     const controller = createWindowsController(runner, noTimingDeps);
 
     await expect(
-      controller.stop(serviceLabelFor("staging"), { force: false }),
+      controller.stop(serviceLabelFor("staging"), {
+        stagedUpdate: false,
+        force: false,
+      }),
     ).rejects.toBe(lost);
 
     // Only the guard's read-only scan ran: no /End, no kill, and the
@@ -11686,6 +11904,7 @@ describe("the cooperative-shutdown guard", () => {
     const controller = createWindowsController(runner, noTimingDeps);
 
     await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
       force: false,
       onHostAddressed,
     });
@@ -11713,6 +11932,7 @@ describe("the cooperative-shutdown guard", () => {
     const controller = createWindowsController(runner, noTimingDeps);
 
     await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
       force: false,
       onHostAddressed,
     });
@@ -11731,6 +11951,7 @@ describe("the cooperative-shutdown guard", () => {
     const controller = createWindowsController(runner, noTimingDeps);
 
     await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
       force: false,
       onHostAddressed,
     });
@@ -11744,7 +11965,10 @@ describe("the cooperative-shutdown guard", () => {
     ]);
     const controller = createWindowsController(runner, noTimingDeps);
 
-    await controller.stop(serviceLabelFor("staging"), { force: false });
+    await controller.stop(serviceLabelFor("staging"), {
+      stagedUpdate: false,
+      force: false,
+    });
 
     const firstKillIndex = calls.findIndex((call) =>
       isKillCall(call.command, call.args),

@@ -244,6 +244,14 @@ export const CLI_ERROR_CODES = {
    */
   HOST_UPDATE_RESTART_REQUIRED: "E_HOST_UPDATE_RESTART_REQUIRED",
   HOST_UPDATE_NOT_NEWER: "E_HOST_UPDATE_NOT_NEWER",
+  // The running host refused to be replaced by the staged build
+  // (`lifecycle.claimShutdown@1.3`): its signature check failed
+  // (`update-unverified`), or the host could not run that check now
+  // (`update-unchecked`). Deliberately NOT HOST_BUSY: waiting for work to
+  // finish clears neither, and `--force`, which skips the host's claim, is
+  // the bypass that check exists to close. Each ends the attempt `failed`.
+  HOST_UPDATE_UNVERIFIED: "E_HOST_UPDATE_UNVERIFIED",
+  HOST_UPDATE_UNCHECKED: "E_HOST_UPDATE_UNCHECKED",
   HOST_UPDATE_CONCURRENT_LEGACY_UPDATER:
     "E_HOST_UPDATE_CONCURRENT_LEGACY_UPDATER",
   // The selected host version declares a `requiredCliVersion` this CLI does

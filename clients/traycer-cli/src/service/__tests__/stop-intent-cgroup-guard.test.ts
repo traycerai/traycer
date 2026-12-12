@@ -280,7 +280,7 @@ describe("withStopIntent - Linux cgroup self-protection guard", () => {
     );
 
     await expect(
-      controller.stop(label, { force: false }),
+      controller.stop(label, { stagedUpdate: false, force: false }),
     ).rejects.toMatchObject({ code: "E_SERVICE_CONTROL_FAILED" });
 
     expect(mocks.writes).toEqual([]);
@@ -322,7 +322,7 @@ describe("withStopIntent - Linux cgroup self-protection guard", () => {
     );
 
     await expect(
-      controller.stopForRestart(label, { force: false }),
+      controller.stopForRestart(label, { stagedUpdate: false, force: false }),
     ).rejects.toMatchObject({ code: "E_SERVICE_CONTROL_FAILED" });
 
     expect(mocks.writes).toEqual([]);
@@ -390,7 +390,7 @@ describe("withStopIntent - Linux cgroup self-protection guard", () => {
         },
       }),
     );
-    await stopController.stop(label, { force: false });
+    await stopController.stop(label, { stagedUpdate: false, force: false });
 
     const stopForRestartController = withStopIntent(
       baseController({
@@ -400,7 +400,10 @@ describe("withStopIntent - Linux cgroup self-protection guard", () => {
         },
       }),
     );
-    await stopForRestartController.stopForRestart(label, { force: false });
+    await stopForRestartController.stopForRestart(label, {
+      stagedUpdate: false,
+      force: false,
+    });
 
     const uninstallController = withStopIntent(
       baseController({
@@ -467,10 +470,10 @@ describe("withStopIntent - Linux cgroup self-protection guard", () => {
     );
 
     await expect(
-      controller.stop(label, { force: false }),
+      controller.stop(label, { stagedUpdate: false, force: false }),
     ).rejects.toMatchObject({ code: "E_SERVICE_CONTROL_FAILED" });
     await expect(
-      controller.stopForRestart(label, { force: false }),
+      controller.stopForRestart(label, { stagedUpdate: false, force: false }),
     ).rejects.toMatchObject({ code: "E_SERVICE_CONTROL_FAILED" });
     await expect(
       controller.uninstall({ label, leaveForegroundRun: null }),
@@ -524,13 +527,13 @@ describe("withStopIntent - Linux cgroup self-protection guard", () => {
     );
 
     await expect(
-      controller.stop(label, { force: false }),
+      controller.stop(label, { stagedUpdate: false, force: false }),
     ).rejects.toMatchObject({
       code: "E_SERVICE_CONTROL_FAILED",
       details: { path: "/proc/self/cgroup", absent: true },
     });
     await expect(
-      controller.stopForRestart(label, { force: false }),
+      controller.stopForRestart(label, { stagedUpdate: false, force: false }),
     ).rejects.toMatchObject({ code: "E_SERVICE_CONTROL_FAILED" });
     await expect(
       controller.uninstall({ label, leaveForegroundRun: null }),

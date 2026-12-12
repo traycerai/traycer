@@ -52,8 +52,11 @@ import {
   type HostInstallRecord,
 } from "../manifest/host-install";
 import {
+  observeHostStage,
   readHostStagedRecord,
+  unreadableStageEvidenceError,
   type HostStagedRecord,
+  type ObservedHostStage,
 } from "../manifest/host-staged";
 import type { RegistryClient } from "../registry";
 import type { Environment } from "../runner/environment";
@@ -1512,7 +1515,8 @@ async function parkNeedsTransfer(
   if (expectAttempt !== null && record.attemptId !== expectAttempt)
     return false;
   if (record.continuation !== "resume-apply") return false;
-  const staged = await readHostStagedRecord(environment);
+  // Advisory: the resume arm decides on the stage under its own lock.
+  const staged = (await observeHostStage(environment))?.record ?? null;
   // "Usable" is all three: present, fingerprinted, and AT this park's target.
   return (
     staged === null ||
@@ -3174,9 +3178,17 @@ async function resumedApplyArm(
 ): Promise<LegacyHostUpdateResult> {
   const baseline = input.claim.record.claim;
   const target = input.claim.record.targetVersion;
-  const staged = await readHostStagedRecord(input.args.environment);
+  // A stage at the target is the one this resume applies, so its ML-DSA
+  // evidence must be readable. A private downgrade neither applies nor
+  // replaces the stage, so an unrelated stage's evidence does not stop it,
+  // and any other stage present, readable or not, is a changed handoff below.
+  const observed = await observeHostStage(input.args.environment);
+  const staged = observed?.record ?? null;
   const stageIsHere = staged !== null && staged.version === target;
   if (stageIsHere) {
+    if (observed?.evidenceReadable === false) {
+      throw unreadableStageEvidenceError(input.args.environment);
+    }
     return applyArm(
       input,
       writer,
@@ -4028,7 +4040,7 @@ async function activationArm(
         contenderOptions,
         controller,
         label,
-        { force: args.force, ...input.shutdown },
+        { stagedUpdate: false, force: args.force, ...input.shutdown },
         args.desktopActivation === undefined
           ? () => input.mirror.markDisturbed()
           : async () => {
@@ -4154,8 +4166,11 @@ async function parkForWork(
   await writer.park("waiting-for-work", refresh.refresh);
   // The staged version comes from the very read the PARK write recorded,
   // under the same lock span the busy decision was made in - never a later
-  // re-read that could disagree with the decision it describes.
-  const staged = refresh.stagedVersion;
+  // re-read that could disagree with the decision it describes. A stage whose
+  // evidence cannot be read neither installs nor downloads again on its own,
+  // so the refusal promises neither.
+  if (refresh.staged?.evidenceReadable === false) return busy;
+  const staged = refresh.staged?.record.version ?? null;
   return cliError({
     code: CLI_ERROR_CODES.HOST_BUSY,
     message:
@@ -4181,9 +4196,10 @@ async function parkForActivation(
   // staged while this park owes the restart onto the one already installed.
   // Named the way the apply arm's park names its own (D6), and read from the
   // very read the PARK write recorded, under the same lock span the busy
-  // decision was made in (#1752 round 14).
-  const staged = refresh.stagedVersion;
-  if (staged === null) return busy;
+  // decision was made in (#1752 round 14). One whose evidence cannot be read
+  // is not promised as installing.
+  if (refresh.staged === null || !refresh.staged.evidenceReadable) return busy;
+  const staged = refresh.staged.record.version;
   return cliError({
     code: CLI_ERROR_CODES.HOST_BUSY,
     message: `${busy.message} Host ${staged} stays staged; it installs on the next update once the host is idle, or now with --force.`,
@@ -4253,23 +4269,25 @@ async function generationWrittenBySwap(
 
 async function readClaimRefresh(environment: Environment): Promise<{
   readonly refresh: AttemptClaimRefresh | null;
-  readonly stagedVersion: string | null;
+  readonly staged: ObservedHostStage | null;
 }> {
   const installed = await readHostInstallRecord(environment);
-  const staged = await readHostStagedRecord(environment);
+  // Bookkeeping, also run after a committed swap: it records the stage's
+  // identity and must not fail on a stage it takes no decision on.
+  const staged = await observeHostStage(environment);
   if (installed === null) {
     // Nothing readable to refresh with. `null` carries the record's prior
     // baseline unchanged, which beats minting one from a read that saw no
     // install record at all.
-    return { refresh: null, stagedVersion: staged?.version ?? null };
+    return { refresh: null, staged };
   }
   return {
     refresh: {
       installedVersion: installed.version,
       installGeneration: installGenerationOf(installed),
-      stageFingerprint: staged?.stageId ?? null,
+      stageFingerprint: staged?.record.stageId ?? null,
     },
-    stagedVersion: staged?.version ?? null,
+    staged,
   };
 }
 

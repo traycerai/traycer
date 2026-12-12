@@ -63,7 +63,10 @@ import {
   SYSTEMCTL_JOB_TIMEOUT_MS,
 } from "../spawn-edge-bounds";
 import { SYSTEMD_UNIT_SERVICE_DIRECTIVES } from "../systemd-unit-directives";
-import { tryCooperativeServiceStop } from "./posix-cooperative-stop";
+import {
+  tryCooperativeServiceStop,
+  tryCooperativeServiceStopWithCause,
+} from "./posix-cooperative-stop";
 import { requireCooperativeShutdown } from "./required-cooperative-stop";
 
 // Linux service controller - systemd-user. The unit's ExecStart points
@@ -107,6 +110,7 @@ export function createLinuxController(
         options.force,
         "stop",
         options.onHostAddressed ?? null,
+        options.stagedUpdate ? "update" : undefined,
       );
     },
     start: (label) => startService(label, run),
@@ -717,6 +721,7 @@ async function stopService(
   // See `StopServiceOptions.onHostAddressed`: reported from this route's own
   // read of the record, immediately before the unit is told to stop.
   onHostAddressed: (() => void) | null,
+  restartCause: "update" | undefined,
 ): Promise<void> {
   let reportToFallback = onHostAddressed;
   const reportAddressed = (): void => {
@@ -725,10 +730,11 @@ async function stopService(
   };
   if (
     !force &&
-    (await tryCooperativeServiceStop(
+    (await tryCooperativeServiceStopWithCause(
       label.environment,
       operation,
       reportAddressed,
+      restartCause,
     ))
   ) {
     return;

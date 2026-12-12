@@ -412,6 +412,7 @@ describe("a task that is not the caller's: stop, restart's stop half and quit ne
     registered = { kind: "xml", xml: taskXml(CALLER_SID, "true") };
     const { runner, calls } = recordingRunner([401]);
     await createWindowsController(runner, noTimingDeps).stop(label, {
+      stagedUpdate: false,
       force: true,
       onHostAddressed: undefined,
     });
@@ -432,6 +433,7 @@ describe("a task that is not the caller's: stop, restart's stop half and quit ne
     const { runner, calls } = recordingRunner([]);
 
     await createWindowsController(runner, noTimingDeps).stop(label, {
+      stagedUpdate: false,
       force: true,
       onHostAddressed: undefined,
     });
@@ -446,6 +448,7 @@ describe("a task that is not the caller's: stop, restart's stop half and quit ne
       registered = c.query;
       const { runner, calls } = recordingRunner([401]);
       await createWindowsController(runner, noTimingDeps).stop(label, {
+        stagedUpdate: false,
         force: true,
         onHostAddressed: undefined,
       });
@@ -461,7 +464,7 @@ describe("a task that is not the caller's: stop, restart's stop half and quit ne
       const stopping = createWindowsController(
         runner,
         noTimingDeps,
-      ).stopForRestart(label, { force: true });
+      ).stopForRestart(label, { stagedUpdate: false, force: true });
       if (c.query.kind === "failed") {
         await expect(stopping).resolves.toMatchObject({ forcedRecycle: false });
         expect(killCalls(calls)).toHaveLength(1);

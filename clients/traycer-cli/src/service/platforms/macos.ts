@@ -23,7 +23,10 @@ import {
 } from "../../host/published-process-exit";
 import { hostPidMetadataPath } from "../../store/paths";
 import { probeHostHealth } from "../health-probe";
-import { tryCooperativeServiceStop } from "./posix-cooperative-stop";
+import {
+  tryCooperativeServiceStop,
+  tryCooperativeServiceStopWithCause,
+} from "./posix-cooperative-stop";
 import {
   releasedHostUpdateShutdown,
   requireCooperativeShutdown,
@@ -82,6 +85,7 @@ import {
   ReleasedHostShutdownIdentityError,
   requestCooperativeShutdown,
   requestCooperativeShutdownReporting,
+  requestCooperativeShutdownReportingWithCause,
   type CooperativeShutdownOutcome,
 } from "./desktop-agent-shutdown";
 import {
@@ -193,6 +197,7 @@ export function createMacosController(
         options.force,
         "stop",
         options.onHostAddressed ?? null,
+        options.stagedUpdate ? "update" : undefined,
       );
     },
     start: (label) => startService(label, run),
@@ -2146,17 +2151,26 @@ async function stopDesktopManagedHost(
   agent: DesktopAgentOwnership,
   force: boolean,
   onHostAddressed: (() => void) | null,
+  restartCause: "update" | undefined,
 ): Promise<void> {
   if (force) {
     await forceStopDesktopManagedHost(label, agent, onHostAddressed);
     return;
   }
-  const outcome = await requestCooperativeShutdownReporting(
-    label.environment,
-    "stop",
-    "shutdown",
-    onHostAddressed,
-  );
+  const outcome =
+    restartCause === undefined
+      ? await requestCooperativeShutdownReporting(
+          label.environment,
+          "stop",
+          "shutdown",
+          onHostAddressed,
+        )
+      : await requestCooperativeShutdownReportingWithCause(
+          label.environment,
+          "stop",
+          "update",
+          onHostAddressed,
+        );
   switch (outcome.kind) {
     case "stopped":
     case "no-host":
@@ -2274,6 +2288,7 @@ async function restartDesktopManagedHost(
 ): Promise<void> {
   const stop = await standDownDesktopManagedHost(label, agent, {
     force: false,
+    stagedUpdate: false,
   });
   await kickstartDesktopAgent(agent, stop.forcedRecycle, run);
 }
@@ -2969,10 +2984,17 @@ async function stopService(
   operation: "stop" | "restart",
   // See `StopServiceOptions.onHostAddressed`.
   onHostAddressed: (() => void) | null,
+  restartCause: "update" | undefined,
 ): Promise<void> {
   const desktopAgent = await probeDesktopAgentOwnership(label, run);
   if (desktopAgent !== null) {
-    await stopDesktopManagedHost(label, desktopAgent, force, onHostAddressed);
+    await stopDesktopManagedHost(
+      label,
+      desktopAgent,
+      force,
+      onHostAddressed,
+      restartCause,
+    );
     return;
   }
   if (force) {
@@ -3004,10 +3026,15 @@ async function stopService(
   }
   let reportOnFallback = onHostAddressed;
   if (
-    await tryCooperativeServiceStop(label.environment, operation, () => {
-      reportOnFallback?.();
-      reportOnFallback = null;
-    })
+    await tryCooperativeServiceStopWithCause(
+      label.environment,
+      operation,
+      () => {
+        reportOnFallback?.();
+        reportOnFallback = null;
+      },
+      restartCause,
+    )
   )
     return;
   await stopRawServiceBySignal(label, run, reportOnFallback);
@@ -3284,7 +3311,7 @@ async function stopServiceForRestart(
   // job and starts a stopped one. All it costs is the tail of a deliberate
   // stop's diagnostics, which describe a shutdown nobody is debugging.
   if (force) {
-    await stopService(label, run, true, "restart", null);
+    await stopService(label, run, true, "restart", null, undefined);
     return { forcedRecycle: true };
   }
   if (await tryCooperativeServiceStop(label.environment, "restart", null)) {
@@ -3293,7 +3320,13 @@ async function stopServiceForRestart(
   }
   const currentDesktopAgent = await probeDesktopAgentOwnership(label, run);
   if (currentDesktopAgent !== null) {
-    await stopDesktopManagedHost(label, currentDesktopAgent, false, null);
+    await stopDesktopManagedHost(
+      label,
+      currentDesktopAgent,
+      false,
+      null,
+      undefined,
+    );
   } else {
     await stopRawServiceBySignal(label, run, null);
   }

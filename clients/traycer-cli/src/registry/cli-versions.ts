@@ -70,15 +70,14 @@ export async function verifyArchivedCliFeed(
   body: string,
 ): Promise<CliVersionsManifest> {
   const source = "saved CLI release evidence";
-  const trusted = await loadTrustedKeys();
-  const payload = verifyEnvelope(body, source, trusted.keys);
+  const payload = verifyEnvelope(body, source, await loadTrustedKeys());
   if (payload.feed !== "cli" || payload.target !== releaseFeedTarget()) {
     throw invalidCliFeed(source);
   }
   return parseCliFeed(payload, source);
 }
 
-function parseCliFeed(
+export function parseCliFeed(
   obj: Record<string, unknown>,
   url: string,
 ): CliVersionsManifest {

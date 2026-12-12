@@ -30,8 +30,8 @@ export type {
 export { parseMinisignSignatureFile, verifyMinisignArchive } from "./minisign";
 export { loadTrustedKeys, parseMinisignPublicKey } from "./trusted-keys";
 export type { ParsedMinisignPublicKey, TrustedKeySet } from "./trusted-keys";
+export type { ParsedMinisignSignature } from "@traycer-clients/shared/release-verify/minisign";
 export type {
-  ParsedMinisignSignature,
   VerifyMinisignArchiveOptions,
   VerifyMinisignArchiveResult,
 } from "./minisign";

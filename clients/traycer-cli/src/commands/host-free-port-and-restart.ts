@@ -249,7 +249,7 @@ export function buildHostFreePortAndRestartCommand(
             contenderOptions,
             controller,
             label,
-            { force: false },
+            { stagedUpdate: false, force: false },
             "unconditional",
           );
         }

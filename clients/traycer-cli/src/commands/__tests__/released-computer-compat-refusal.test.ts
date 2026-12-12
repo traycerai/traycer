@@ -1,7 +1,20 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import { join, sep } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import {
   checkCompatibility,
   connectionManifestSchema,
@@ -10,6 +23,7 @@ import {
 } from "@traycer/protocol/framework/index";
 import type { ConnectionManifest } from "@traycer/protocol/framework/ws-protocol";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
+import { isJsonObject } from "@traycer/protocol/persistence/chat-sync/json";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import {
   encodeManagedCliOpen,
@@ -55,11 +69,13 @@ import {
   hostStagedDir,
 } from "../../store/paths";
 import {
+  readHostInstallRecord,
   writeHostInstallRecord,
   type HostInstallRecord,
 } from "../../manifest/host-install";
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
+  readHostStagedRecord,
   writeHostStagedRecordAt,
 } from "../../manifest/host-staged";
 import {
@@ -267,6 +283,7 @@ const RELEASED_SHUTDOWN_METHODS: ConnectionManifest = {
 /** The computer's door: the sign-in is admitted or refused by the version check on `list`. */
 class ComputerDoor extends UnaryDoor {
   readonly signInManifests: ConnectionManifest[] = [];
+  readonly claimShutdowns: { schemaVersion: unknown; params: unknown }[] = [];
   optionalManifest: ConnectionManifest | null = null;
   managedGuardedDispatch = false;
 
@@ -280,6 +297,15 @@ class ComputerDoor extends UnaryDoor {
 
   override heard(...args: Parameters<UnaryDoor["heard"]>): void {
     const [socket, frame] = args;
+    if (
+      frame.kind === "request" &&
+      frame.method === "lifecycle.claimShutdown"
+    ) {
+      this.claimShutdowns.push({
+        schemaVersion: frame.schemaVersion,
+        params: frame.params,
+      });
+    }
     if (
       frame.kind === "open" &&
       typeof frame.token === "string" &&
@@ -366,6 +392,7 @@ beforeEach(async () => {
 function serveUpdateCalls(
   peer: ComputerDoor,
   intent: "restart" | "shutdown",
+  claimResponse: { readonly denied: string } | null,
 ): void {
   peer.serve = (method, params) => {
     switch (method) {
@@ -391,9 +418,12 @@ function serveUpdateCalls(
         };
       case "lifecycle.claimShutdown":
         expect(params).toMatchObject({ intent });
-        return computer.busy
-          ? { denied: "busy" }
-          : { granted: { token: "claim-token" } };
+        return (
+          claimResponse ??
+          (computer.busy
+            ? { denied: "busy" }
+            : { granted: { token: "claim-token" } })
+        );
       case "lifecycle.commitShutdown":
         expect(params).toEqual({ token: "claim-token" });
         computer.live = false;
@@ -411,7 +441,7 @@ function releasedUpdatePeer(): ComputerDoor {
   computerAt(COMPUTER_1_5_4);
   door.optionalManifest = RELEASED_SHUTDOWN_METHODS;
   world.mint.respond("unavailable");
-  serveUpdateCalls(door, "restart");
+  serveUpdateCalls(door, "restart", null);
   return door;
 }
 
@@ -455,7 +485,7 @@ async function installedUpdate(
   computer.relaunch.mockImplementation(async () => {
     computerAt(TODAYS_LIST);
     computer.live = true;
-    serveUpdateCalls(door, "restart");
+    serveUpdateCalls(door, "restart", null);
     await publishComputer(environment);
   });
   return {
@@ -556,6 +586,48 @@ describe("cooperative update of a running 1.5.4 computer", () => {
     expect(computer.relaunch).toHaveBeenCalledOnce();
   });
 
+  it("keeps an unknown claim denial on the historical busy waiting path", async () => {
+    const released = releasedUpdatePeer();
+    serveUpdateCalls(released, "restart", { denied: "future-denial" });
+    const base = await installedUpdate(world.ctx.runtime.environment, false);
+    const unexpectedTransfer = async (): Promise<never> => {
+      throw new Error("the installed update should need no transfer");
+    };
+    const args: HostUpdateRunArgs = {
+      ...base,
+      registryClient: {
+        fetchManifest: async () => ({
+          schemaVersion: 1,
+          generatedAt: "2026-01-01T00:00:00.000Z",
+          latest: "2.0.0",
+          versions: [],
+        }),
+        resolveAsset: unexpectedTransfer,
+        downloadAndVerify: unexpectedTransfer,
+      },
+    };
+
+    await expect(runHostUpdate(args, {})).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.HOST_BUSY,
+      message: "The host isn't ready to restart. The update is still waiting.",
+    });
+    expect(
+      released.requests
+        .filter(({ method }) => method.startsWith("lifecycle."))
+        .map(({ method }) => method),
+    ).toEqual(["lifecycle.claimShutdown"]);
+    expect(computer.relaunch).not.toHaveBeenCalled();
+    await expect(
+      readUpdateAttemptRecord(hostHomeDir(args.environment)),
+    ).resolves.toMatchObject({
+      kind: "valid",
+      value: {
+        phase: "waiting-to-activate",
+        targetVersion: "2.0.0",
+      },
+    });
+  });
+
   it("releases a granted claim on the frozen floor when authorization is withdrawn before commit", async () => {
     const released = releasedUpdatePeer();
     await expect(
@@ -582,7 +654,7 @@ describe("cooperative update of a running 1.5.4 computer", () => {
       computerAt(TODAYS_LIST);
       computer.version = version;
       world.mint.respond("unavailable");
-      serveUpdateCalls(door, "restart");
+      serveUpdateCalls(door, "restart", null);
       await expect(
         callHostUpdateRpcAtEndpoint(
           "host.status",
@@ -625,10 +697,55 @@ async function installManagedAuth(hostHome: string): Promise<string> {
   return encodeManagedCliOpen({ token: bearer, taskCapability: null });
 }
 
+async function stageRefusedUpdate(
+  environment: Environment,
+): Promise<HostUpdateRunArgs> {
+  const base = await installedUpdate(environment, false);
+  const hostHome = hostHomeDir(environment);
+  const stage = hostStagedDir(environment);
+  const target = "2.1.0";
+  const executable = "verified staged bytes";
+  await mkdir(stage, { recursive: true });
+  await writeFile(join(stage, "traycer-host"), executable, { mode: 0o755 });
+  await writeHostStagedRecordAt(stage, {
+    schemaVersion: HOST_STAGED_RECORD_SCHEMA_VERSION,
+    stageId: "refused-update-stage",
+    version: target,
+    runtimeVersion: target,
+    platform: currentInstallPlatform(),
+    arch: currentInstallArch(),
+    source: { kind: "registry", value: target },
+    signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
+    signatureKeyId: "fixture-key",
+    archiveSha256: "c".repeat(64),
+    sizeBytes: executable.length,
+    executablePath: "traycer-host",
+    executableSha256: createHash("sha256").update(executable).digest("hex"),
+  });
+  await installManagedAuth(hostHome);
+  const unexpectedTransfer = async (): Promise<never> => {
+    throw new Error("the staged update should need no transfer");
+  };
+  return {
+    ...base,
+    versionRequest: target,
+    registryClient: {
+      fetchManifest: async () => ({
+        schemaVersion: 1,
+        generatedAt: "2026-01-01T00:00:00.000Z",
+        latest: target,
+        versions: [],
+      }),
+      resolveAsset: unexpectedTransfer,
+      downloadAndVerify: unexpectedTransfer,
+    },
+  };
+}
+
 it("requires guarded dispatch proof on the managed claim for an unforced stop", async () => {
   computerAt(TODAYS_LIST);
   const incumbent = door;
-  serveUpdateCalls(incumbent, "shutdown");
+  serveUpdateCalls(incumbent, "shutdown", null);
   await installManagedAuth(hostHomeDir(config.environment));
   await publishComputer(config.environment);
   const metadata = await readHostPidMetadata(config.environment);
@@ -658,7 +775,7 @@ it("requires guarded dispatch proof on the managed claim for an unforced stop", 
 it("resumes a managed machine's staged update through cooperative stop", async () => {
   computerAt(TODAYS_LIST);
   const incumbent = door;
-  serveUpdateCalls(incumbent, "restart");
+  serveUpdateCalls(incumbent, "restart", null);
   const base = await installedUpdate(config.environment, false);
   const { environment } = base;
   const hostHome = hostHomeDir(environment);
@@ -687,7 +804,7 @@ it("resumes a managed machine's staged update through cooperative stop", async (
     computerAt(TODAYS_LIST);
     computer.version = target;
     computer.live = true;
-    serveUpdateCalls(door, "restart");
+    serveUpdateCalls(door, "restart", null);
     await publishComputer(environment);
   });
   const unexpectedTransfer = async (): Promise<never> => {
@@ -757,6 +874,268 @@ it("resumes a managed machine's staged update through cooperative stop", async (
     },
   });
 });
+
+describe("a staged update whose running host refuses the claim", () => {
+  const refusals = [
+    {
+      denied: "update-unverified",
+      code: CLI_ERROR_CODES.HOST_UPDATE_UNVERIFIED,
+      message:
+        "The update wasn't installed: its signature could not be verified.",
+    },
+    {
+      denied: "update-unchecked",
+      code: CLI_ERROR_CODES.HOST_UPDATE_UNCHECKED,
+      message:
+        "The update wasn't installed: its signature could not be checked now. Try again later.",
+    },
+  ] as const;
+
+  it.each(refusals)(
+    "$denied ends the real apply failed with its sentence after one @1.3 claim",
+    async ({ denied, code, message }) => {
+      computerAt(TODAYS_LIST);
+      const incumbent = door;
+      serveUpdateCalls(incumbent, "restart", { denied });
+      const args = await stageRefusedUpdate(config.environment);
+      const { environment } = args;
+      const hostHome = hostHomeDir(environment);
+
+      await expect(
+        runHostUpdate(args, { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" }),
+      ).rejects.toMatchObject({ code, message });
+
+      expect(await readHostInstallRecord(environment)).toMatchObject({
+        installId: "installed-update",
+        version: "2.0.0",
+      });
+      expect(await readHostStagedRecord(environment)).toMatchObject({
+        stageId: "refused-update-stage",
+        version: "2.1.0",
+      });
+
+      expect(
+        incumbent.requests
+          .filter(({ method }) => method.startsWith("lifecycle."))
+          .map(({ method }) => method),
+      ).toEqual(["lifecycle.claimShutdown"]);
+      expect(incumbent.claimShutdowns).toHaveLength(1);
+      const claim = incumbent.claimShutdowns[0];
+      if (claim === undefined) throw new Error("expected the shutdown claim");
+      expect(claim.schemaVersion).toEqual({ major: 1, minor: 3 });
+      expect(claim.params).toMatchObject({
+        intent: "restart",
+        restartCause: "update",
+      });
+      expect(computer.relaunch).not.toHaveBeenCalled();
+
+      const recorded = await readUpdateAttemptRecord(hostHome);
+      if (
+        recorded.kind !== "valid" ||
+        recorded.value.phase !== "failed" ||
+        recorded.value.error === null
+      ) {
+        throw new Error("expected the attempt to fail");
+      }
+      expect(recorded.value.error).toMatchObject({ code, message });
+
+      const { hostStatusCommand } = await import("../host-status");
+      const status = await hostStatusCommand({
+        runtime: {
+          json: false,
+          quiet: false,
+          noProgress: true,
+          noBootstrap: true,
+          nonInteractive: true,
+          environment,
+          logger: world.ctx.runtime.logger,
+        },
+        output: {
+          progress: vi.fn(),
+          human: vi.fn(),
+          humanRequired: vi.fn(),
+          emitResult: vi.fn(),
+          emitError: vi.fn(),
+        },
+        progress: vi.fn(),
+      });
+      expect(status.human).toContain("Last update");
+      expect(status.human).toMatch(/Result\s+failed/);
+      expect(
+        (status.human ?? "")
+          .split("\n")
+          .some((line) => /^\s*Detail\s/.test(line) && line.endsWith(message)),
+      ).toBe(true);
+      expect(status.human).not.toContain("--force");
+      expect(status.data).toMatchObject({
+        lastUpdateAttempt: { outcome: "failed", code, message },
+      });
+      expect(JSON.stringify(status.data)).not.toContain("--force");
+    },
+  );
+
+  describe("a second process reading that refused apply", () => {
+    const testDir = dirname(fileURLToPath(import.meta.url));
+    const cliDir = resolve(testDir, "../../..");
+    let scratch = "";
+    let bundlePath = "";
+
+    beforeAll(async () => {
+      scratch = await mkdtemp(join(tmpdir(), "traycer-host-status-"));
+      bundlePath = join(scratch, "traycer");
+      await build({
+        entryPoints: [join(cliDir, "src/index.ts")],
+        outfile: bundlePath,
+        bundle: true,
+        platform: "node",
+        format: "cjs",
+        target: "node22",
+        tsconfig: join(cliDir, "tsconfig.json"),
+        external: ["bun:sqlite"],
+        define: {
+          "process.env.TRAYCER_CLI_VERSION": '"0.0.0-test"',
+          "process.env.TRAYCER_CLI_SENTRY_DSN": '""',
+        },
+      });
+    }, 60_000);
+
+    afterAll(async () => {
+      if (scratch.length > 0) {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    });
+
+    it.each(refusals)(
+      "reports a $denied apply from host status with its code and sentence and names no --force",
+      async ({ denied, code, message }) => {
+        const homePath = home.path;
+        if (homePath === null) throw new Error("expected the temporary home");
+        computerAt(TODAYS_LIST);
+        serveUpdateCalls(door, "restart", { denied });
+        const args = await stageRefusedUpdate(config.environment);
+
+        await expect(
+          runHostUpdate(args, { TRAYCER_HOST_UPDATE_TRIGGER: "automatic" }),
+        ).rejects.toMatchObject({ code, message });
+
+        const reported = await readHostStatusProcess(homePath, bundlePath);
+        expect(reported.code, reported.stderr.slice(0, 500)).toBe(0);
+        expect(reported.stdout.includes("--force")).toBe(false);
+        expect(lastUpdateFromStatus(reported.stdout)).toEqual({
+          outcome: "failed",
+          code,
+          message,
+        });
+      },
+      40_000,
+    );
+  });
+});
+
+// The child does not see this file's homedir mock. HOME is the apply's
+// temporary home. A dev slot, when this process has one, is what moves the
+// host directory under that home, so the child must be given that same slot.
+function statusProcessEnv(homePath: string): { [key: string]: string } {
+  const env: { [key: string]: string } = {
+    HOME: homePath,
+    USERPROFILE: homePath,
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+  };
+  const slot = process.env.DEV_DESKTOP_SLOT;
+  if (typeof slot === "string" && slot.length > 0) {
+    env.DEV_DESKTOP_SLOT = slot;
+  }
+  return env;
+}
+
+function lastUpdateFromStatus(stdout: string): {
+  readonly outcome: string;
+  readonly code: string | null;
+  readonly message: string | null;
+} {
+  for (const line of stdout.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (
+      !isJsonObject(parsed) ||
+      parsed.type !== "result" ||
+      parsed.status !== "ok" ||
+      !isJsonObject(parsed.data)
+    ) {
+      continue;
+    }
+    const attempt = parsed.data.lastUpdateAttempt;
+    if (!isJsonObject(attempt)) {
+      throw new Error("host status result has no last update");
+    }
+    const { outcome, code, message } = attempt;
+    if (typeof outcome !== "string") {
+      throw new Error("host status outcome is not text");
+    }
+    if (typeof code !== "string" && code !== null) {
+      throw new Error("host status code is not text");
+    }
+    if (typeof message !== "string" && message !== null) {
+      throw new Error("host status message is not text");
+    }
+    return { outcome, code, message };
+  }
+  throw new Error("host status printed no result");
+}
+
+function readHostStatusProcess(
+  homePath: string,
+  cliBundle: string,
+): Promise<{
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}> {
+  return new Promise((resolveResult, reject) => {
+    const child = spawn(
+      process.execPath,
+      [cliBundle, "host", "status", "--json"],
+      {
+        env: statusProcessEnv(homePath),
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const deadline = setTimeout(() => {
+      child.kill("SIGKILL");
+    }, 15_000);
+    const finish = (code: number | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      resolveResult({ code, stdout, stderr });
+    };
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.once("error", (error: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      reject(error);
+    });
+    child.once("close", (code) => {
+      finish(code);
+    });
+  });
+}
 
 afterEach(async () => {
   liveUnary.door = null;

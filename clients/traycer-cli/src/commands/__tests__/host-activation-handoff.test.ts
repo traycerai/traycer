@@ -10,7 +10,12 @@ import type { ResponseOfMethod } from "../../../../shared/host-transport/host-me
 import type { HostAuth } from "../../internal/host-auth";
 import type { HostPidMetadata } from "../../host/pid-metadata";
 import type { HostInstallRecord } from "../../manifest/host-install";
-import type { RestartStop, ServiceController } from "../../service";
+import type {
+  RestartStop,
+  ServiceController,
+  ServiceLabel,
+  StopServiceOptions,
+} from "../../service";
 
 type HostStatusResponse = ResponseOfMethod<HostRpcRegistry, "host.status">;
 
@@ -43,10 +48,12 @@ const fixture = vi.hoisted(() => ({
       throw new Error("restart is not on the activation path");
     },
     hostStartAdoptionLabel: async (label: { readonly id: string }) => label.id,
-    stopForRestart: vi.fn(async (): Promise<RestartStop> => ({
+    stopForRestart: vi.fn<ServiceController["stopForRestart"]>(async () => ({
       forcedRecycle: false,
     })),
-    relaunchAfterRestart: vi.fn(async (): Promise<void> => {}),
+    relaunchAfterRestart: vi.fn<ServiceController["relaunchAfterRestart"]>(
+      async () => {},
+    ),
     relaunchRegistration: vi.fn<ServiceController["relaunchRegistration"]>(),
     takeoverDesktopRegistration: async () => {
       throw new Error("takeover is not on the activation path");
@@ -193,6 +200,7 @@ import {
 } from "../../manifest/host-install";
 import {
   HOST_STAGED_RECORD_SCHEMA_VERSION,
+  readHostStagedRecord,
   writeHostStagedRecordAt,
 } from "../../manifest/host-staged";
 import {
@@ -201,6 +209,7 @@ import {
 } from "../../installer/install";
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
 import { verifyServiceMutationAuthority } from "../../service/mutation-authority";
+import { requireCooperativeShutdown } from "../../service/platforms/required-cooperative-stop";
 import { __setAsyncProcessStartIdentityReaderForTest } from "../../store/process-identity";
 import {
   __setAsyncProcessLivenessReaderForTest,
@@ -216,6 +225,7 @@ import type { CommandContext } from "../../runner/runner";
 import type { HostStagedRecord } from "../../manifest/host-staged";
 import { createMacosController } from "../../service/platforms/macos";
 import { buildHostActivationHandoffCommand } from "../host-activation-handoff";
+import { hostStatusCommand } from "../host-status";
 import { buildHostApplyCommand } from "../host-apply";
 import { buildHostUpdateCommand } from "../host-update";
 import type { HostUpdateArgs } from "../host-update";
@@ -336,6 +346,17 @@ async function publishInstalledRunningHost(
     ...currentStatus,
     hostVersion: INSTALLED_RUNTIME_VERSION,
   };
+}
+
+function isUpdateCauseClaim(params: unknown): boolean {
+  return (
+    typeof params === "object" &&
+    params !== null &&
+    "intent" in params &&
+    params.intent === "restart" &&
+    "restartCause" in params &&
+    params.restartCause === "update"
+  );
 }
 
 function commandContext(): CommandContext {
@@ -503,7 +524,11 @@ describe("host activation-handoff command", () => {
     expect(fixture.activityBusy).toHaveBeenCalledTimes(1);
     expect(fixture.serviceController.stopForRestart).toHaveBeenCalledWith(
       expect.objectContaining({ id: "ai.traycer.host" }),
-      { force: false, shutdownMode: "require-cooperative" },
+      {
+        force: false,
+        shutdownMode: "require-cooperative",
+        stagedUpdate: false,
+      },
     );
     expect(fixture.serviceController.relaunchAfterRestart).toHaveBeenCalledWith(
       expect.objectContaining({ id: "ai.traycer.host" }),
@@ -688,7 +713,11 @@ describe("host activation-handoff command", () => {
     expect(fixture.activityBusy).not.toHaveBeenCalled();
     expect(fixture.serviceController.stopForRestart).toHaveBeenCalledWith(
       expect.objectContaining({ id: "ai.traycer.host" }),
-      { force: false, shutdownMode: "require-cooperative" },
+      {
+        force: false,
+        shutdownMode: "require-cooperative",
+        stagedUpdate: false,
+      },
     );
     expect(fixture.serviceController.relaunchAfterRestart).toHaveBeenCalledWith(
       expect.objectContaining({ id: "ai.traycer.host" }),
@@ -1327,4 +1356,156 @@ describe("host activation-handoff command", () => {
       expect(await readFile(mirrorPath, "utf8")).toBe(appliedMirror);
     },
   );
+
+  it("a restart that already happened returns nothing-to-do with the target running and writes no attempt", async () => {
+    const installed = await writeVerifiedInstalledHost();
+    const startIdentity = formatDarwinProcessStartIdentity(
+      "Sun Jan  1 00:00:00 2023",
+    );
+    if (startIdentity === null)
+      throw new Error("the exact process stamp fixture is invalid");
+    __setProcessStartIdentityReaderForTest((pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    __setAsyncProcessStartIdentityReaderForTest(async (pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    await publishInstalledRunningHost(startIdentity);
+    const claims: unknown[] = [];
+    fixture.hostRpc.mockImplementation((method: string, params: unknown) => {
+      if (method === "lifecycle.claimShutdown") claims.push(params);
+      const status = fixture.status;
+      if (status === null) throw new Error("host status fixture is missing");
+      return Promise.resolve(status);
+    });
+    expect(await readHostStagedRecord(ENVIRONMENT)).toBeNull();
+    const before = await hostStatusCommand(commandContext());
+
+    const handoff = await submitDesktopActivationHandoff(
+      commandContext(),
+      INSTALLED_VERSION,
+      encodeInstallGeneration(installed),
+      true,
+    );
+
+    expect(claims).toEqual([]);
+    expect(handoff).toEqual({
+      outcome: "nothing-to-do",
+      targetRunning: true,
+    });
+    const command = await buildHostActivationHandoffCommand(
+      INSTALLED_VERSION,
+      encodeInstallGeneration(installed),
+      true,
+    )(commandContext());
+    expect(command.exitCode).toBe(0);
+    expect(command.data).toEqual({ outcome: "nothing-to-do" });
+    expect(claims).toEqual([]);
+    expect(await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT))).toEqual({
+      kind: "absent",
+    });
+    expect(
+      await readHostUpdateLastAttempt(hostHomeDir(ENVIRONMENT)),
+    ).toBeNull();
+    const after = await hostStatusCommand(commandContext());
+    expect(after.exitCode).toBe(0);
+    expect(after.human).toBe(before.human);
+    expect(after.data).toEqual(before.data);
+  });
+
+  it("an activation still pending with nothing staged grants one update-cause claim and returns activated", async () => {
+    const installed = await writeVerifiedInstalledHost();
+    const startIdentity = formatDarwinProcessStartIdentity(
+      "Sun Jan  1 00:00:00 2023",
+    );
+    if (startIdentity === null)
+      throw new Error("the exact process stamp fixture is invalid");
+    __setProcessStartIdentityReaderForTest((pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    __setAsyncProcessStartIdentityReaderForTest(async (pid) =>
+      pid === process.pid ? startIdentity : null,
+    );
+    await publishHostProcess(
+      process.pid,
+      RUNNING_RUNTIME_VERSION,
+      startIdentity,
+    );
+    fixture.activityBusy.mockResolvedValue(false);
+    const claims: unknown[] = [];
+    fixture.hostRpc.mockImplementation((method: string, params: unknown) => {
+      if (method === "lifecycle.claimShutdown") {
+        claims.push(params);
+        return Promise.resolve(
+          isUpdateCauseClaim(params)
+            ? { granted: { token: "activation-grant" } }
+            : { denied: "busy" },
+        );
+      }
+      if (method === "lifecycle.commitShutdown") {
+        __setAsyncProcessLivenessReaderForTest(async () => "dead");
+        return Promise.resolve({ committed: true });
+      }
+      if (method === "lifecycle.releaseShutdown") {
+        return Promise.resolve({ released: true });
+      }
+      const status = fixture.status;
+      if (status === null) throw new Error("host status fixture is missing");
+      return Promise.resolve(status);
+    });
+    fixture.serviceController.stopForRestart.mockImplementation(
+      async (
+        label: ServiceLabel,
+        options: StopServiceOptions,
+      ): Promise<RestartStop> => {
+        if (options.force) throw new Error("expected the cooperative stop");
+        if (options.shutdownMode !== "require-cooperative") {
+          throw new Error("expected the cooperative stop");
+        }
+        const stopped = await requireCooperativeShutdown(
+          label.environment,
+          "restart",
+          options,
+        );
+        if (stopped !== "stopped") {
+          throw new Error("the cooperative stop did not stand the host down");
+        }
+        return {
+          forcedRecycle: false,
+          cooperativeExit: true,
+          shutdownMode: options.shutdownMode,
+        };
+      },
+    );
+    fixture.serviceController.relaunchAfterRestart.mockImplementation(
+      async () => {
+        __setAsyncProcessLivenessReaderForTest(async (pid) =>
+          pid === process.pid ? "alive" : "dead",
+        );
+        await publishInstalledRunningHost(startIdentity);
+      },
+    );
+    expect(await readHostStagedRecord(ENVIRONMENT)).toBeNull();
+
+    const handoff = await submitDesktopActivationHandoff(
+      commandContext(),
+      INSTALLED_VERSION,
+      encodeInstallGeneration(installed),
+      true,
+    );
+
+    expect(claims).toEqual([
+      expect.objectContaining({
+        intent: "restart",
+        restartCause: "update",
+      }),
+    ]);
+    expect(handoff).toEqual({ outcome: "activated" });
+    expect(
+      await readUpdateAttemptRecord(hostHomeDir(ENVIRONMENT)),
+    ).toMatchObject({
+      kind: "valid",
+      value: { phase: "complete" },
+    });
+  });
 });

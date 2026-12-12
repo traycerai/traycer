@@ -519,7 +519,10 @@ async function runHostUninstallWithActuators(
       stopArgs,
       async () => {
         try {
-          await actuators.stop(controller, label, { force: args.force });
+          await actuators.stop(controller, label, {
+            stagedUpdate: false,
+            force: args.force,
+          });
         } catch (err) {
           stopError = err;
           throw err;

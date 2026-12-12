@@ -62,6 +62,7 @@ jobs:
     outputs:
       version: ${{ steps.compute.outputs.version }}
       dist_tag: ${{ steps.compute.outputs.dist_tag }}
+      publish_npm: ${{ steps.compute.outputs.publish_npm }}
       oss_ref: ${{ steps.provenance.outputs.oss_ref }}
       supported_host_version: ${{ steps.provenance.outputs.supported_host_version }}
     env:
@@ -73,6 +74,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           INPUT_TAG: ${{ inputs.tag }}
+          SKIP_NPM: ${{ inputs.skip_npm }}
         shell: bash
         run: |
           set -euo pipefail
@@ -99,18 +101,23 @@ jobs:
               exit 1
             fi
           fi
+          # A manual Homebrew-only backfill (skip_npm) builds nothing from the
+          # release's provenance, so it neither reads nor requires it.
+          publish_npm="true"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$SKIP_NPM" = "true" ]; then
+            publish_npm="false"
+          fi
           {
             echo "tag=$tag"
             echo "version=$version"
             echo "dist_tag=$dist_tag"
+            echo "publish_npm=$publish_npm"
           } >> "$GITHUB_OUTPUT"
-          echo "Resolved tag=$tag version=$version dist_tag=$dist_tag"
-      - name: Verify release + read provenance
-        id: provenance
+          echo "Resolved tag=$tag version=$version dist_tag=$dist_tag publish_npm=$publish_npm"
+      - name: Verify release is published
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.compute.outputs.tag }}
-          SUPPORTED_HOST_OVERRIDE: ${{ inputs.supported_host_version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -122,6 +129,16 @@ jobs:
             echo "::error::Release '$TAG' is still draft; publish the release before publishing to package managers."
             exit 1
           fi
+      - name: Read the npm build inputs from provenance
+        id: provenance
+        if: ${{ steps.compute.outputs.publish_npm == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.compute.outputs.tag }}
+          SUPPORTED_HOST_OVERRIDE: ${{ inputs.supported_host_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
           tmp="$(mktemp -d)"
           if ! gh release download "$TAG" --repo "$RELEASE_REPO" --pattern release-provenance.json --dir "$tmp" >/dev/null 2>&1; then
             echo "::error::release-provenance.json is missing from '$TAG'; cannot resolve the OSS source commit to build npm from."
@@ -147,14 +164,22 @@ jobs:
             echo "::error::No supported host version available: release-provenance.json for '$TAG' predates the supportedHostVersion field. Re-run with the supported_host_version input set."
             exit 1
           fi
-          echo "oss_ref=$oss_ref" >> "$GITHUB_OUTPUT"
-          echo "supported_host_version=$supported_host_version" >> "$GITHUB_OUTPUT"
+          # `oss_ref` is written last, so no value written before it can carry a
+          # second output line that overrides it.
+          if [[ "$supported_host_version" == *$'\n'* ]]; then
+            echo "::error::The supported host version for '$TAG' spans more than one line."
+            exit 1
+          fi
+          {
+            echo "supported_host_version=$supported_host_version"
+            echo "oss_ref=$oss_ref"
+          } >> "$GITHUB_OUTPUT"
           echo "OSS source ref: $oss_ref ; supported host version: $supported_host_version"
 
   publish-npm:
     name: Publish @traycerai/cli to npm
     needs: resolve
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_npm != true }}
+    if: ${{ needs.resolve.outputs.publish_npm == 'true' }}
     runs-on: ubuntu-24.04
     environment: release
     permissions:
@@ -180,6 +205,16 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.oss_ref }}
           persist-credentials: false
+      # The production ML-DSA public keys are this repository's trust root: read
+      # at this workflow's own commit, never at the source ref the release's
+      # provenance names.
+      - name: Check out the ML-DSA trust root at this workflow's commit
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          path: release-trust-root
+          persist-credentials: false
+          sparse-checkout: clients/traycer-cli/release-signing/mldsa-public-keys.json
+          sparse-checkout-cone-mode: false
       # The action and its lock come from the checked-out release ref, so no
       # `bun-version` is passed: the action's default at that ref is the Bun
       # its own lock pins, which is the Bun that release was built with.
@@ -196,11 +231,40 @@ jobs:
           node-version: "24.20.0"
       - name: Install workspace dependencies
         run: bun install --frozen-lockfile
+      # The feed floors come from this job's own read of both feeds at their
+      # GCS authority (the bucket the release publishes to, never a delivery
+      # replica that can lag it), verified under the same keys the package
+      # bakes. The stamper refuses an empty key list and any floor that is not
+      # a positive integer.
       - name: Stamp CLI production deploy target
         env:
           TRAYCER_SUPPORTED_HOST_VERSION: ${{ needs.resolve.outputs.supported_host_version }}
           TRAYCER_RELEASE_REPO: ${{ env.RELEASE_REPO }}
-        run: bun clients/traycer-cli/scripts/set-deploy-target.cjs --target=production
+          MLDSA_PUBLIC_KEYS_FILE: release-trust-root/clients/traycer-cli/release-signing/mldsa-public-keys.json
+          FEED_AUTHORITY_BUCKET: ${{ vars.RELEASE_CDN_PRODUCTION_BUCKET }}
+          OSS_REF: ${{ needs.resolve.outputs.oss_ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "$FEED_AUTHORITY_BUCKET" ]; then
+            echo "::error::vars.RELEASE_CDN_PRODUCTION_BUCKET is not available to this repository; the npm CLI's feed floors are read from that GCS authority."
+            exit 1
+          fi
+          reader=clients/traycer-cli/scripts/read-feed-floors.ts
+          if [ ! -f "$reader" ]; then
+            echo "::error::The release's source $OSS_REF has no $reader: it predates the ML-DSA countersignature, so no npm build from it can require one."
+            exit 1
+          fi
+          floors="$(bun "$reader" \
+            "--mldsa-public-keys-file=$MLDSA_PUBLIC_KEYS_FILE" \
+            "--authority-bucket=$FEED_AUTHORITY_BUCKET")"
+          host_feed_floor="$(jq -er '.hostFeedFloor' <<<"$floors")"
+          cli_feed_floor="$(jq -er '.cliFeedFloor' <<<"$floors")"
+          echo "Verified feed floors: host $host_feed_floor, cli $cli_feed_floor"
+          bun clients/traycer-cli/scripts/set-deploy-target.cjs --target=production \
+            "--host-feed-floor=$host_feed_floor" \
+            "--cli-feed-floor=$cli_feed_floor" \
+            "--mldsa-public-keys-file=$MLDSA_PUBLIC_KEYS_FILE"
       - name: Build npm package
         env:
           TRAYCER_CLI_SENTRY_DSN: ${{ secrets.TRAYCER_CLI_SENTRY_DSN }}

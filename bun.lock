@@ -299,6 +299,7 @@
         "traycer": "./src/index.ts",
       },
       "dependencies": {
+        "@noble/post-quantum": "0.7.1",
         "@sentry/node": "catalog:",
         "commander": "catalog:",
         "node-stream-zip": "catalog:",

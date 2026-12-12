@@ -66,6 +66,15 @@ const bakedConfig = {
     // Traycer host release signing key (minisign, key id 847ef539119a1961).
     "RWSEfvU5EZoZYQTQUOVHeQFv3poThl1VM7FZLkNQr0Zu0FyL2x+u2O2l",
   ] as readonly string[],
+  // ML-DSA-65 public keys (standard base64 of the raw 1952-byte key), one of
+  // which must countersign every minisign signature this build trusts. Empty
+  // in source, so source and dev builds look for no countersignature; the
+  // deploy script bakes the staging / production keys and refuses those
+  // targets without one; the npm package's production keys are committed in
+  // `release-signing/mldsa-public-keys.json`. The
+  // ~/.traycer/cli/host-trusted-mldsa-pubkeys overlay can ADD keys to a build
+  // that bakes at least one.
+  hostTrustedMldsaPubkeys: [] as readonly string[],
 };
 
 // The dev-gated backend URL overrides resolve once, at module init, so every

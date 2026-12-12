@@ -274,6 +274,7 @@ describe("install lifecycle home binding", () => {
       stubHome(join(tempHome, "second-home"));
 
       const lifecycle = createServiceInstallLifecycle({
+        stagedUpdate: false,
         command,
         environment: "production",
         bootstrap: null,
@@ -298,6 +299,7 @@ describe("install lifecycle home binding", () => {
     const expectedLabel = serviceLabelFor("dev");
 
     const lifecycle = createServiceInstallLifecycle({
+      stagedUpdate: false,
       command: "host install",
       environment: "dev",
       bootstrap: { enableLinger: false, allowSelfInvocation: true },

@@ -183,6 +183,8 @@ export interface CreateServiceInstallLifecycleOptions {
   // ensure/update/apply only skipped the busy PRE-check and the
   // cooperative stop's own busy denial still aborted the install.
   readonly force: boolean;
+  /** Whether this lifecycle swaps the staged host. */
+  readonly stagedUpdate: boolean;
   readonly shutdown?: UpdateShutdownOptions;
   /** The standalone apply command reports the committed swap even if start is deferred. */
   readonly reportPostSwapDeferralInResult?: true;
@@ -307,6 +309,7 @@ export function createServiceInstallLifecycle(
           verifyMutationCapability,
           () =>
             controller.stopForRestart(label, {
+              stagedUpdate: options.stagedUpdate,
               force: false,
               ...shutdown,
               onHostAddressed,
@@ -340,6 +343,7 @@ export function createServiceInstallLifecycle(
           stopDispatched = true;
           return controller.stop(label, {
             force: options.force,
+            stagedUpdate: options.stagedUpdate,
             onHostAddressed,
           });
         });
@@ -355,11 +359,11 @@ export function createServiceInstallLifecycle(
       // through the host's own lifecycle RPCs - or, when the caller
       // passed `--force`, a forced kill of the host child - so use it: a
       // busy denial still aborts (never swap over live work without the
-      // user's stated `--force` consent), while a host that cannot be
-      // stopped - already gone with its pid metadata purged, or too
-      // broken to answer its RPC - degrades to swapping anyway.
-      // Installing is strictly better than refusing there, and
-      // `afterSwap` kickstarts the agent either way, so the degrade never
+      // user's stated `--force` consent), and a typed verification refusal
+      // ends the run. A host that cannot be stopped - already gone with its
+      // pid metadata purged, or too broken to answer its RPC - degrades to
+      // swapping anyway. Installing is strictly better than refusing there,
+      // and `afterSwap` kickstarts the agent either way, so the degrade never
       // leaves the machine hostless.
       //
       // THAT DEGRADE IS NOT THE WHOLE STORY ANY MORE, and both halves have
@@ -383,26 +387,24 @@ export function createServiceInstallLifecycle(
           await withServiceMutationAuthority(
             verifyMutationCapability,
             async () => {
-              // Fired before a cooperative stop a busy host may still DENY;
-              // that denial is `HOST_BUSY`, which every caller routes to the
-              // park arm - the one exit that never reads the boundary.
+              // A busy denial parks; a typed verification refusal ends the run
+              // and retains this disturbance boundary.
               if (options.onWillStopHost !== null) options.onWillStopHost();
               stopDispatched = true;
-              // `externally-managed` says nothing about a process, so the
-              // route's own read is the only word on whether a host is being
-              // taken down here; see `onHostAddressed`.
+              // The route's own read determines whether a host is addressed.
               if (options.command === "host update" && options.force) {
-                // Even if stop confirmation is lost, a new supervisor may
-                // already serve the old install. Abort recovery must spare it.
+                // Abort recovery must spare a successor if confirmation is lost.
                 restartStop = { forcedRecycle: false };
                 restartStop = await controller.stopForRestart(label, {
                   restartForUpdate: true,
+                  stagedUpdate: options.stagedUpdate,
                   force: true,
                   onHostAddressed,
                 });
               } else {
                 await controller.stop(label, {
                   force: options.force,
+                  stagedUpdate: options.stagedUpdate,
                   onHostAddressed,
                 });
               }
@@ -413,7 +415,9 @@ export function createServiceInstallLifecycle(
           if (isServiceMutationAuthorityError(cause)) throw cause;
           if (
             cause instanceof CliError &&
-            cause.code === CLI_ERROR_CODES.HOST_BUSY
+            (cause.code === CLI_ERROR_CODES.HOST_BUSY ||
+              cause.code === CLI_ERROR_CODES.HOST_UPDATE_UNVERIFIED ||
+              cause.code === CLI_ERROR_CODES.HOST_UPDATE_UNCHECKED)
           ) {
             throw cause;
           }
@@ -892,7 +896,11 @@ export function createBytesOnlyInstallLifecycle(
         : await releasedHostUpdateShutdown(label.environment);
       strictUpdate = shutdown !== undefined;
       await withServiceMutationAuthority(verifyMutationCapability, () =>
-        controller.stop(label, { force: false, ...shutdown }),
+        controller.stop(label, {
+          force: false,
+          stagedUpdate: false,
+          ...shutdown,
+        }),
       );
       // A service that runs another home reports that home's host; its
       // start would be refused, so there is nothing of ours to put back.

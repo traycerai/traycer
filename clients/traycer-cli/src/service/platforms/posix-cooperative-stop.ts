@@ -1,19 +1,45 @@
 import type { Environment } from "../../runner/environment";
 import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
-import { requestCooperativeShutdownReporting } from "./desktop-agent-shutdown";
+import {
+  requestCooperativeShutdownReporting,
+  requestCooperativeShutdownReportingWithCause,
+} from "./desktop-agent-shutdown";
 
 /** When the host cannot answer, let the caller retain its service fallback. */
-export async function tryCooperativeServiceStop(
+export function tryCooperativeServiceStop(
   environment: Environment,
   operation: "stop" | "restart",
   onHostAddressed: (() => void) | null,
 ): Promise<boolean> {
-  const outcome = await requestCooperativeShutdownReporting(
+  return tryCooperativeServiceStopWithCause(
     environment,
     operation,
-    operation === "restart" ? "restart" : "shutdown",
     onHostAddressed,
+    undefined,
   );
+}
+
+export async function tryCooperativeServiceStopWithCause(
+  environment: Environment,
+  operation: "stop" | "restart",
+  onHostAddressed: (() => void) | null,
+  restartCause: "update" | undefined,
+): Promise<boolean> {
+  const intent = operation === "restart" ? "restart" : "shutdown";
+  const outcome =
+    restartCause === undefined
+      ? await requestCooperativeShutdownReporting(
+          environment,
+          operation,
+          intent,
+          onHostAddressed,
+        )
+      : await requestCooperativeShutdownReportingWithCause(
+          environment,
+          operation,
+          "update",
+          onHostAddressed,
+        );
   if (outcome.kind === "busy") {
     throw cliError({
       code: CLI_ERROR_CODES.HOST_BUSY,

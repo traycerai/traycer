@@ -204,7 +204,7 @@ async function stopHosts(
             contenderOptions,
             controller,
             label,
-            { force: false },
+            { stagedUpdate: false, force: false },
             "unconditional",
           ),
         );
