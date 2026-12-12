@@ -606,6 +606,18 @@ function nextOf(subject: Subject): Locator {
   return subject.next;
 }
 
+/** Presses Tab, at most a few times, until the button named `name` holds focus. */
+async function tabUntilFocused(page: Page, name: string): Promise<void> {
+  for (let press = 0; press < 4; press += 1) {
+    await page.keyboard.press("Tab");
+    const focused = await page.evaluate(
+      () => document.activeElement?.getAttribute("aria-label") ?? null,
+    );
+    if (focused === name) return;
+  }
+  throw new Error(`Tab did not reach ${name} within 4 presses`);
+}
+
 /** The actions have faded in: the pill is what the reader sees. */
 async function expectActionsShown(actions: Locator): Promise<void> {
   await expect
@@ -631,6 +643,7 @@ interface PillReading {
   /** The pill's left edge and right edge, from the bubble's left edge. */
   readonly pillLeftIn: number;
   readonly pillRightIn: number;
+  readonly pillHeight: number;
   readonly bubbleWidth: number;
   /** How far the pill's bottom is below the top of a "Ran on" footer's text it overlaps sideways (negative: clear). */
   readonly footerOverlap: number;
@@ -771,6 +784,7 @@ async function readPill(
       ).length,
       pillLeftIn: p.left - bubbleRect.left,
       pillRightIn: p.right - bubbleRect.left,
+      pillHeight: p.height,
       bubbleWidth: bubbleRect.width,
     };
   }, next);
@@ -798,6 +812,8 @@ async function expectPillClear(
   // A row paints only inside its own box.
   expect(reading.belowRow).toBeLessThanOrEqual(0.5);
   expect(reading.hang).toBeCloseTo(bubbleCase.hang, 0);
+  // Its buttons are 20px, so the pill is 20px tall, and no more.
+  expect(reading.pillHeight).toBeCloseTo(20, 0);
   if (bubbleCase.stamp !== null) {
     // The label is there to be cleared; the stamp check above covers its box.
     await expect(
@@ -877,7 +893,10 @@ test.describe("desktop 1000x900", () => {
     const subject = await subjectOf(page, ANSWERED_CASE);
     const rowsBefore = await rowBoxes(page);
 
-    await subject.group.getByRole("button", { name: "Reply" }).focus();
+    // From the bubble, which is not in the tab order itself, real Tab presses
+    // reach its first action: Reply.
+    await subject.bubble.focus();
+    await tabUntilFocused(page, "Reply");
     await expectActionsShown(subject.actions);
     await nextFrames(page, 4);
 
@@ -1059,6 +1078,25 @@ async function touchAt(
   });
   await nextFrames(page, 4);
   return events;
+}
+
+/**
+ * How many px tall the hit area of a button is: from its centre, points up and
+ * down in 1px steps while `elementFromPoint` still finds the button.
+ */
+async function hitSpanOf(button: Locator): Promise<number> {
+  return button.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const x = (rect.left + rect.right) / 2;
+    const middle = (rect.top + rect.bottom) / 2;
+    const reaches = (y: number): boolean =>
+      el.contains(document.elementFromPoint(x, y));
+    let up = 0;
+    while (up < 80 && reaches(middle - up - 1)) up += 1;
+    let down = 0;
+    while (down < 80 && reaches(middle + down + 1)) down += 1;
+    return up + down + 1;
+  });
 }
 
 /** What `elementFromPoint` finds at a point sits inside `locator`. */
@@ -1335,18 +1373,17 @@ test.describe("tablet 820x1180, touch", () => {
       const next = nextOf(subject);
       await openLine(page, subject);
 
+      // Details is the trigger the touch scope once left without a hit area:
+      // it must be there to be measured.
+      await expect(
+        subject.pill.getByRole("button", { name: "Message details" }),
+      ).toHaveCount(1);
       const buttons = subject.pill.getByRole("button");
       const count = await buttons.count();
       expect(count).toBeGreaterThan(0);
       for (let i = 0; i < count; i += 1) {
-        const button = buttons.nth(i);
-        const box = await boxOf(button);
-        const x = (box.left + box.right) / 2;
-        const middle = (box.top + box.bottom) / 2;
-        // 44px tall: points 21px either side of the centre still hit it.
-        for (const y of [middle - 21, middle + 21]) {
-          expect(await hitIsIn(button, x, y)).toBe(true);
-        }
+        // The hit area is one run of points that reach the button, 44px or more.
+        expect(await hitSpanOf(buttons.nth(i))).toBeGreaterThanOrEqual(44);
       }
 
       // What follows keeps its own top: a point on its first text is its own.
