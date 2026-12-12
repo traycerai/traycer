@@ -4638,7 +4638,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // long jump targets ESTIMATED heights; no mid-flight retargeting in the
   // installed LegendList.
   //
-  // `afterSettle` runs once the ROW landing is done (valid or exhausted), so
+  // `afterSettle` runs once the ROW landing is accepted, so
   // a block-level `scrollIntoView` cannot fight the 1px row-top re-issue.
   // Find and `navigateToMessage` both request the inner reveal here.
   //
@@ -4706,6 +4706,29 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         followLatchRef.current?.completeOwnedFreeNavigation();
         afterSettle?.();
       };
+      const cancelFreeNavigation = (): void => {
+        releaseSettle();
+        finishImperativeScrollOperation(imperativeScrollGeneration);
+        followLatchRef.current?.cancelOwnedFreeNavigation();
+        notifyCancelled();
+      };
+      const landedAtCurrentLocation = (): boolean => {
+        const index = currentIndex();
+        return (
+          index !== undefined &&
+          chatTimelineNavigationSettledAtLocation(
+            {
+              positionAtIndex: (index) =>
+                list.getState().positionAtIndex(index),
+              scroll: scrollNode.scrollTop,
+              topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
+            },
+            scrollNode.scrollHeight - scrollNode.clientHeight,
+            { index, viewOffset: location.viewOffset },
+            CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
+          )
+        );
+      };
       const cancelSettle = settleChatTimelineNavigation({
         awaitSettle: (onSettle) =>
           awaitChatTimelineScrollPromiseSettle(
@@ -4722,24 +4745,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // the generation and is caught above.
         shouldYieldToReader: () => false,
         isStillSettling: () => false,
-        validate: () => {
-          const index = currentIndex();
-          return (
-            index !== undefined &&
-            !lastSettleTimedOut &&
-            chatTimelineNavigationSettledAtLocation(
-              {
-                positionAtIndex: (index) =>
-                  list.getState().positionAtIndex(index),
-                scroll: scrollNode.scrollTop,
-                topOffsetAdjustment: listTopOffsetAdjustmentRef.current,
-              },
-              scrollNode.scrollHeight - scrollNode.clientHeight,
-              { index, viewOffset: location.viewOffset },
-              CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX,
-            )
-          );
-        },
+        validate: () => !lastSettleTimedOut && landedAtCurrentLocation(),
         reissue: () => {
           const index = currentIndex();
           // A missing row cannot supersede the last command. Keep waiting
@@ -4761,10 +4767,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                   pendingMeasuredFreeRestoreRef,
                 );
               }
-              releaseSettle();
-              finishImperativeScrollOperation(imperativeScrollGeneration);
-              followLatchRef.current?.cancelOwnedFreeNavigation();
-              notifyCancelled();
+              cancelFreeNavigation();
               return;
             }
             finishFreeNavigation();
@@ -4787,6 +4790,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
             ) {
               releaseSettle();
               notifyCancelled();
+              return;
+            }
+            // Hydration can reindex the target while the numeric command
+            // is queued. A stale landing cannot reveal or release restore.
+            if (!landedAtCurrentLocation()) {
+              cancelFreeNavigation();
               return;
             }
             finishExhausted();

@@ -1447,6 +1447,85 @@ describe("ChatMessages scroll policy", () => {
     expect(legendListItemSizeChanges.count).toBe(itemSizeChangesBeforeSearch);
   });
 
+  it("does not reveal a find match after a trailing command lands at its stale index", async () => {
+    installChatFindHighlights();
+    const fixture = makeInterviewFindTranscript(80);
+    const messages = [
+      ...fixture.slice(1, 41),
+      fixture[0],
+      ...fixture.slice(41),
+    ];
+    let adapter: TileFindAdapter | null = null;
+    const tileFindContext: TileFindContextValue = {
+      tileInstanceId: "find-trailing-reindexed",
+      registerAdapter: (registered) => {
+        adapter = registered;
+        return () => {
+          if (adapter === registered) adapter = null;
+        };
+      },
+    };
+    const view = renderChatMessages({ messages, tileFindContext });
+    await settleLegendList();
+    const getAdapter = (): TileFindAdapter => {
+      if (adapter === null) throw new Error("adapter not registered");
+      return adapter;
+    };
+    const list = requireList();
+    const placeRow = list.scrollToIndex.bind(list);
+    const held = holdListCommands();
+    const commands = vi
+      .spyOn(list, "scrollToIndex")
+      .mockImplementation(held.hold);
+    const reveal = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    try {
+      await act(async () => {
+        await getAdapter().search({
+          requestId: 1,
+          query: "offscreen interview detail",
+          matchCase: false,
+        });
+      });
+      await advanceLegendListTime(
+        5 * CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+      );
+      const staleCommand = commands.mock.calls.at(-1)?.[0];
+      if (staleCommand === undefined)
+        throw new Error("find issued no list command");
+      expect(staleCommand.index).toBe(40);
+      expect(reveal).not.toHaveBeenCalled();
+
+      const inserted = {
+        ...makeMessage(999, "user"),
+        id: "hydrated-before-find",
+      };
+      view.rerenderMessages([
+        ...messages.slice(0, 20),
+        inserted,
+        ...messages.slice(20),
+      ]);
+      await advanceLegendListFrames(2);
+      expect(list.getState().data[41]).toMatchObject({
+        key: "msg-interview-find",
+      });
+      act(() => {
+        void placeRow(staleCommand);
+      });
+      expect(getScrollNode().scrollTop).toBeLessThan(
+        (list.getState().positionAtIndex(41) ?? 0) - 1,
+      );
+      act(() => {
+        held.settleAll();
+      });
+      await advanceLegendListFrames(10);
+      expect(reveal).not.toHaveBeenCalled();
+    } finally {
+      held.settleAll();
+      commands.mockRestore();
+      reveal.mockRestore();
+    }
+  });
+
   it("starts following-end (no jump pill) when scroll cache is bottom-following", async () => {
     const messages = makeTranscript(12);
     renderChatMessages({ messages, scrollStateKey: "fresh-follow-key" });
