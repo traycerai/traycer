@@ -1,3 +1,4 @@
+import type { TaskLossEntry } from "@/stores/epics/task-loss-register-store";
 import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
 
 // The list needs the raw latest answer. Pin controls can retain their prior
@@ -31,4 +32,43 @@ export function patchPinReading(
   const updated = { ...data };
   retainPinReading(updated, next);
   return updated;
+}
+
+// Only a found reading sent after a loss answers it for this presentation
+// query. The chip and the destructive reconciler still need their own proof.
+// Do not make a subsequent loss, another host or a deletion disappear.
+const answered = new WeakMap<object, TaskLossEntry>();
+
+export function noteAnsweredLoss(data: object, loss: TaskLossEntry): void {
+  answered.set(data, loss);
+}
+
+export function unansweredLoss(
+  data: unknown,
+  loss: TaskLossEntry | null,
+): TaskLossEntry | null {
+  if (
+    loss === null ||
+    loss.loss === "gone" ||
+    data === null ||
+    typeof data !== "object"
+  )
+    return loss;
+  return answered.get(data) === loss ? null : loss;
+}
+
+export function carriesAnsweredLoss(data: object): boolean {
+  return answered.has(data);
+}
+
+export function copyAnsweredLoss(from: unknown, to: unknown): void {
+  if (
+    typeof from !== "object" ||
+    from === null ||
+    typeof to !== "object" ||
+    to === null
+  )
+    return;
+  const loss = answered.get(from);
+  if (loss !== undefined) answered.set(to, loss);
 }

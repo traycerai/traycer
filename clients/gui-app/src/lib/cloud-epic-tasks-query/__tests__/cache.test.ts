@@ -21,6 +21,7 @@ import {
   removeDeletedEpicsFromCloudTaskCaches,
   setEpicLocalHomeInCloudTaskCaches,
   setEpicPinnedInCloudTaskCaches,
+  setEpicPinnedInTaskContextsCaches,
   updateEpicTitleInCloudTaskCaches,
   updateEpicTitleInTaskContextsCaches,
   writeCloudEpicTasksLastKnown,
@@ -1098,6 +1099,125 @@ describe("a presentation read still waiting for its first answer when a task is 
       }
     },
   );
+});
+
+/**
+ * A presentation read nobody observes, already marked stale by an invalidation
+ * (a home or kind change, a reconnect), holds old data that a rename or a pin
+ * then patches in place. The patch writes the right data but is not a fresh
+ * answer: the read stays invalidated, with the old answer's timestamp, so its
+ * next observer still asks the host. Reads the patch does not concern keep
+ * their data, timestamp and invalidation exactly.
+ */
+describe("a patch over an inactive presentation read that was already invalidated", () => {
+  const USER = "user-patched";
+  const TASK = "task-patched";
+  const OLD_UPDATED_AT = 1_000;
+  const scope = { hostId: null, userId: USER };
+
+  /** One settled read with a chosen answer time, and its answer's own row. */
+  function settledAt(
+    queryClient: QueryClient,
+    key: readonly unknown[],
+    taskId: string,
+    title: string,
+  ): GetTaskContextsResponse {
+    const answer: GetTaskContextsResponse = {
+      tasks: { [taskId]: foundTask(listTaskLight(taskId, title, USER)) },
+    };
+    queryClient.setQueryData(key, answer, { updatedAt: OLD_UPDATED_AT });
+    return answer;
+  }
+
+  function rowOf(
+    queryClient: QueryClient,
+    key: readonly unknown[],
+    taskId: string,
+  ): { title: string | undefined; pinned: boolean | undefined } {
+    return {
+      title: taskTitleAt(queryClient, key, taskId),
+      pinned: taskPinnedAt(queryClient, key, taskId),
+    };
+  }
+
+  it.each([
+    ["a rename", "rename"],
+    ["a pin", "pin"],
+    ["a rename and then a pin", "both"],
+  ] as const)(
+    "keeps the read invalidated, with its old timestamp, after %s",
+    async (_label, patch) => {
+      const queryClient = new QueryClient();
+      const key = openTaskContextReadKey("host-a", USER, TASK);
+      const otherTask = openTaskContextReadKey("host-a", USER, "task-other");
+      const otherAccount = openTaskContextReadKey("host-a", "user-other", TASK);
+      settledAt(queryClient, key, TASK, "Old title");
+      const otherTaskAnswer = settledAt(
+        queryClient,
+        otherTask,
+        "task-other",
+        "Other title",
+      );
+      const otherAccountAnswer = settledAt(
+        queryClient,
+        otherAccount,
+        TASK,
+        "Their title",
+      );
+      // Nobody observes any of them: the invalidation marks the read stale and
+      // asks nobody. The promise settles once that has been done.
+      await queryClient.invalidateQueries({ queryKey: key });
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+      const stateBefore = (queryKey: readonly unknown[]) => {
+        const state = queryClient.getQueryState(queryKey);
+        return {
+          isInvalidated: state?.isInvalidated,
+          dataUpdatedAt: state?.dataUpdatedAt,
+        };
+      };
+      const otherTaskBefore = stateBefore(otherTask);
+      const otherAccountBefore = stateBefore(otherAccount);
+
+      if (patch === "rename" || patch === "both") {
+        updateEpicTitleInTaskContextsCaches(
+          queryClient,
+          scope,
+          TASK,
+          "New title",
+        );
+      }
+      if (patch === "pin" || patch === "both") {
+        setEpicPinnedInTaskContextsCaches(queryClient, scope, TASK, true);
+      }
+
+      // The right data was written...
+      expect(rowOf(queryClient, key, TASK)).toEqual({
+        title: patch === "pin" ? "Old title" : "New title",
+        pinned: patch === "rename" ? false : true,
+      });
+      // ...and it is still the stale read it was.
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(key)?.dataUpdatedAt).toBe(
+        OLD_UPDATED_AT,
+      );
+      // Reads the patch does not concern are exactly as they were.
+      expect(queryClient.getQueryData(otherTask)).toBe(otherTaskAnswer);
+      expect(queryClient.getQueryData(otherAccount)).toBe(otherAccountAnswer);
+      expect(stateBefore(otherTask)).toEqual(otherTaskBefore);
+      expect(stateBefore(otherAccount)).toEqual(otherAccountBefore);
+    },
+  );
+
+  it("leaves a read that was not invalidated fresh, and still patched", () => {
+    const queryClient = new QueryClient();
+    const key = openTaskContextReadKey("host-a", USER, TASK);
+    settledAt(queryClient, key, TASK, "Old title");
+
+    updateEpicTitleInTaskContextsCaches(queryClient, scope, TASK, "New title");
+
+    expect(taskTitleAt(queryClient, key, TASK)).toBe("New title");
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
+  });
 });
 
 function foundTask(

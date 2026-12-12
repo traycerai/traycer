@@ -25,7 +25,10 @@ import {
   isEpicTaskContextsQueryKey,
   queryKeys,
 } from "@/lib/query-keys";
-import { patchPinReading } from "@/lib/epics/open-task-pin-reading";
+import {
+  copyAnsweredLoss,
+  patchPinReading,
+} from "@/lib/epics/open-task-pin-reading";
 import {
   taskReferenceLookupTaskId,
   singleTaskContextId,
@@ -424,7 +427,7 @@ export function updateEpicTitleInTaskContextsCaches(
       normalizedTitle,
     );
     if (next === response) continue;
-    queryClient.setQueryData<GetTaskContextsResponse>(queryKey, next);
+    writePatch(queryClient, queryKey, response, next);
   }
 }
 
@@ -707,6 +710,33 @@ export function setEpicLocalHomeInCloudTaskCaches(
   );
 }
 
+// A title or pin write says nothing about age, kind, home or access. Keep
+// both the read's timestamp and any owed refresh while patching the data.
+function writePatch<T>(
+  client: QueryClient,
+  key: readonly unknown[],
+  previous: T,
+  next: T,
+): void {
+  if (key[5] !== OPEN_TASK_READ_TAG) {
+    client.setQueryData<T>(key, next);
+    return;
+  }
+  const state = client.getQueryState(key);
+  if (state === undefined) return;
+  copyAnsweredLoss(previous, next);
+  notifyManager.batch(() => {
+    client.setQueryData<T>(key, next, { updatedAt: state.dataUpdatedAt });
+    if (state.isInvalidated) {
+      void client.invalidateQueries({
+        queryKey: key,
+        exact: true,
+        refetchType: "none",
+      });
+    }
+  });
+}
+
 function patchMatchingQueries<TResponse>(
   queryClient: QueryClient,
   predicate: (query: Query) => boolean,
@@ -718,7 +748,7 @@ function patchMatchingQueries<TResponse>(
     if (response === undefined) continue;
     const next = patch(response);
     if (next === response) continue;
-    queryClient.setQueryData<TResponse>(queryKey, next);
+    writePatch(queryClient, queryKey, response, next);
   }
 }
 

@@ -278,6 +278,10 @@ export function useEpicSetPinned() {
             : null;
         if (windowContexts !== null) {
           await queryClient.invalidateQueries(windowContexts.filters);
+          for (const query of ctx.interrupted) {
+            if (windowContexts.filters.predicate(query))
+              ctx.interrupted.delete(query);
+          }
           // The computer's context cache can still answer with the old bit.
           // Acknowledgment from the writer is stronger evidence for this pin.
           setEpicPinnedInTaskContextsCaches(
@@ -318,6 +322,12 @@ export function useEpicSetPinned() {
               ? null
               : queryClient.invalidateQueries(contexts.filters),
           ]);
+          if (contexts !== null) {
+            for (const query of ctx.interrupted) {
+              if (contexts.filters.predicate(query))
+                ctx.interrupted.delete(query);
+            }
+          }
           return;
         }
         if (ctx !== undefined && ctx.hostId !== null && ctx.userId !== null) {

@@ -1,3 +1,4 @@
+import { unansweredLoss } from "@/lib/epics/open-task-pin-reading";
 import { TASK_CONTEXT_TITLE_STALE_TIME_MS } from "@/lib/epics/host-task-reads";
 import { isWaitingForTaskRetry } from "@/lib/epics/open-task-read-backoff";
 import {
@@ -163,7 +164,10 @@ function hasCurrentOpenTaskAnswer(query: Query): boolean {
     taskId !== null &&
     typeof userId === "string" &&
     taskContextsKeyAsksFor(key, taskId) &&
-    taskLossFor(useTaskLossRegister.getState(), userId, hostId, taskId) === null
+    unansweredLoss(
+      data,
+      taskLossFor(useTaskLossRegister.getState(), userId, hostId, taskId),
+    ) === null
   );
 }
 

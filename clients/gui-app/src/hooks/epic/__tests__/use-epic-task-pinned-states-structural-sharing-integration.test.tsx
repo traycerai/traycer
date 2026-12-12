@@ -1024,3 +1024,227 @@ describe("a task the account has lost after the pin controls and the list read i
     });
   });
 });
+
+describe("a menu retry after a chip withdrew a task the host has since granted again", () => {
+  useControlledTime();
+  const scope = { hostId: HOST_ID, userId: USER_ID };
+  const WITHDRAWN = {
+    pinned: false,
+    home: undefined,
+    hostId: null,
+    pinnedKnown: false,
+  };
+
+  async function renderRead() {
+    signIn(USER_ID);
+    world["epic-a"] = { pinned: true };
+    world["epic-b"] = { pinned: true };
+    const view = renderShared(["epic-a", "epic-b"], newQueryClient());
+    await elapse(0);
+    expect(view.result.current.pins.get("epic-a")?.pinned).toBe(true);
+    expect(asked()).toEqual([["epic-a", "epic-b"]]);
+    return view;
+  }
+
+  /** Holds every later request until the case releases it. */
+  function holdRequests(): Array<() => void> {
+    const held: Array<() => void> = [];
+    vi.spyOn(mockClient, "requestWithSignal").mockImplementation(
+      (_method, params) => {
+        const { taskIds } = params as GetTaskContextsParams;
+        transport.dispatched.push({ taskIds });
+        return new Promise<GetTaskContextsResponse>((resolve) => {
+          held.push(() => void answerAbout(taskIds).then(resolve));
+        });
+      },
+    );
+    return held;
+  }
+
+  it.each([
+    ["a denial", "denied"],
+    ["a recheck", "recheck"],
+  ] as const)(
+    "reads the new answer after %s, shows it, and asks nothing on later menus",
+    async (_label, loss) => {
+      const view = await renderRead();
+      act(() => {
+        recordTaskLoss(scope, ["epic-a"], loss);
+      });
+      await elapse(0);
+      if (loss === "denied") {
+        expect(view.result.current.pins.get("epic-a")).toEqual(WITHDRAWN);
+      }
+
+      // The host now says the account may read it, with a bit the first read
+      // did not have.
+      world["epic-a"] = { pinned: false };
+      act(() => {
+        view.result.current.retry("epic-a");
+      });
+      await elapse(0);
+
+      expect(asked()).toEqual([["epic-a", "epic-b"], ["epic-a"]]);
+      expect(view.result.current.pins.get("epic-a")).toMatchObject({
+        pinned: false,
+        pinnedKnown: true,
+      });
+      expect(view.result.current.list?.tasks["epic-a"]).toMatchObject({
+        status: "found",
+        task: { pinned: false },
+      });
+      expect(
+        view.queryClient.getQueryData(
+          openTaskContextReadKey(HOST_ID, USER_ID, "epic-a"),
+        ),
+      ).toMatchObject({ tasks: { "epic-a": { status: "found" } } });
+
+      // The grant is recorded, so each later menu is answered from the cache.
+      act(() => {
+        view.result.current.retry("epic-a");
+        view.result.current.retry("epic-b");
+        view.result.current.retry("epic-a");
+      });
+      await elapse(0);
+      expect(asked()).toHaveLength(2);
+    },
+  );
+
+  it("lets a loss learned while the retry is in flight win over its found answer", async () => {
+    const view = await renderRead();
+    act(() => {
+      recordTaskLoss(scope, ["epic-a"], "denied");
+    });
+    await elapse(0);
+    const held = holdRequests();
+    world["epic-a"] = { pinned: false };
+
+    act(() => {
+      view.result.current.retry("epic-a");
+    });
+    await elapse(0);
+    expect(held).toHaveLength(1);
+    act(() => {
+      recordTaskLoss(scope, ["epic-a"], "denied");
+    });
+    act(() => {
+      held[0]();
+    });
+    await elapse(0);
+
+    expect(view.result.current.pins.get("epic-a")).toEqual(WITHDRAWN);
+    expect(view.result.current.list?.tasks["epic-a"]).toEqual({
+      status: "unknown",
+      reason: "denied",
+    });
+  });
+
+  it("keeps a deleted task gone through a menu retry, a found answer and a later denial", async () => {
+    const view = await renderRead();
+    act(() => {
+      recordTaskLoss(scope, ["epic-a"], "gone");
+    });
+    await elapse(0);
+
+    act(() => {
+      view.result.current.retry("epic-a");
+    });
+    await elapse(0);
+    act(() => {
+      recordTaskLoss(scope, ["epic-a"], "denied");
+    });
+    await elapse(0);
+
+    expect(view.result.current.pins.get("epic-a")).toEqual(WITHDRAWN);
+    expect(view.result.current.list?.tasks["epic-a"]).toEqual({
+      status: "confirmed-absent",
+    });
+    expect(view.result.current.pins.get("epic-b")?.pinned).toBe(true);
+  });
+});
+
+describe("a task list remounted or widened after an optimistic pin write", () => {
+  useControlledTime();
+  const SECOND = 1_000;
+
+  /** The pin controls and the writer stay mounted; the list comes and goes. */
+  function renderStripAndList() {
+    signIn(USER_ID);
+    world["epic-a"] = { pinned: false };
+    world["epic-b"] = { pinned: false };
+    const queryClient = newQueryClient();
+    const wrapper = makeWrapper(queryClient);
+    const strip = renderHook(
+      () => ({
+        pins: useEpicTaskPinnedStates(["epic-a"]),
+        setPinned: useEpicSetPinned(),
+      }),
+      { wrapper },
+    );
+    const renderList = (initialIds: ReadonlyArray<string>) =>
+      renderHook(
+        (ids: ReadonlyArray<string>) =>
+          useHostTaskListRead(HOST_ID, ids, USER_ID),
+        { wrapper, initialProps: initialIds },
+      );
+    async function pinJustBeforeExpiry(): Promise<void> {
+      await elapse(TASK_CONTEXT_TITLE_STALE_TIME_MS - SECOND);
+      world["epic-a"] = { pinned: true };
+      act(() => {
+        strip.result.current.setPinned.mutate({
+          epicId: "epic-a",
+          pinned: true,
+          hostId: null,
+          isLocalHome: false,
+        });
+      });
+      await elapse(0);
+      expect(strip.result.current.setPinned.isSuccess).toBe(true);
+      expect(strip.result.current.pins.get("epic-a")?.pinned).toBe(true);
+    }
+
+    return { pinJustBeforeExpiry, renderList };
+  }
+
+  it("refreshes a remounted list when the last real read is five minutes old, not the write", async () => {
+    const { pinJustBeforeExpiry, renderList } = renderStripAndList();
+    const first = renderList(["epic-a"]);
+    await elapse(0);
+    expect(asked()).toEqual([["epic-a"]]);
+    first.unmount();
+
+    await pinJustBeforeExpiry();
+    expect(asked()).toEqual([["epic-a"]]);
+
+    // One millisecond short of the window: still fresh.
+    await elapse(SECOND - 1);
+    const early = renderList(["epic-a"]);
+    await elapse(0);
+    expect(asked()).toEqual([["epic-a"]]);
+    early.unmount();
+
+    await elapse(1);
+    const remounted = renderList(["epic-a"]);
+    await elapse(0);
+
+    expect(asked()).toEqual([["epic-a"], ["epic-a"]]);
+    expect(remounted.result.current?.tasks["epic-a"]).toMatchObject({
+      status: "found",
+      task: { pinned: true },
+    });
+  });
+
+  it("asks the stale task with the added one when the list widens", async () => {
+    const { pinJustBeforeExpiry, renderList } = renderStripAndList();
+    const list = renderList(["epic-a"]);
+    await elapse(0);
+    expect(asked()).toEqual([["epic-a"]]);
+
+    await pinJustBeforeExpiry();
+    await elapse(SECOND);
+    list.rerender(["epic-a", "epic-b"]);
+    await elapse(0);
+
+    expect(asked()).toEqual([["epic-a"], ["epic-a", "epic-b"]]);
+  });
+});

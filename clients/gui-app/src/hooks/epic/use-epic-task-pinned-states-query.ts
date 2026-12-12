@@ -2,7 +2,10 @@ import {
   taskLossFor,
   useTaskLossRegister,
 } from "@/stores/epics/task-loss-register-store";
-import { pinContextReading } from "@/lib/epics/open-task-pin-reading";
+import {
+  pinContextReading,
+  unansweredLoss,
+} from "@/lib/epics/open-task-pin-reading";
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import {
   POOL_HOST_ID,
@@ -671,8 +674,10 @@ export function useRetryUnansweredTaskPinReading(
       const answer =
         queryClient.getQueryData<GetTaskContextsResponse>(queryKey);
       if (
-        taskLossFor(useTaskLossRegister.getState(), userId, hostId, epicId) ===
-          null &&
+        unansweredLoss(
+          answer,
+          taskLossFor(useTaskLossRegister.getState(), userId, hostId, epicId),
+        ) === null &&
         taskContextsResponseAnswers(pinContextReading(answer), epicId)
       )
         return;

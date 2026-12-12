@@ -13,6 +13,7 @@ import {
 interface RetrySeries {
   readonly dataUpdates: number;
   readonly firstError: number;
+  consumed: number;
 }
 
 const RETRY_DELAYS_MS = [5_000, 15_000, 45_000, 60_000] as const;
@@ -94,9 +95,10 @@ export function useHostTaskListRead(
           : {
               dataUpdates: state.dataUpdateCount,
               firstError: state.errorUpdateCount,
+              consumed: 0,
             };
       current.set(id, series);
-      if (fetching) return [];
+      if (fetching || series.consumed === state.errorUpdateCount) return [];
       const step = Math.min(
         Math.max(state.errorUpdateCount - series.firstError, 0),
         RETRY_DELAYS_MS.length - 1,
@@ -106,6 +108,7 @@ export function useHostTaskListRead(
           key,
           time: at + RETRY_DELAYS_MS[step],
           errorCount: state.errorUpdateCount,
+          series,
         },
       ];
     });
@@ -118,14 +121,19 @@ export function useHostTaskListRead(
         // make one pass. A newer failure has its own deadline.
         const now = Date.now();
         const failed = new Set(
-          due.flatMap(({ key, time, errorCount }) => {
+          due.flatMap(({ key, time, errorCount, series }) => {
             if (time > now) return [];
             const state = queryClient.getQueryState(key);
-            return state?.status === "error" &&
-              state.fetchStatus === "idle" &&
-              state.errorUpdateCount === errorCount
-              ? [state]
-              : [];
+            if (
+              state?.status !== "error" ||
+              state.fetchStatus !== "idle" ||
+              state.errorUpdateCount !== errorCount
+            )
+              return [];
+            // Cancellation can restore this same error, including its old
+            // timestamp. Its deadline has already bought one attempt.
+            series.consumed = errorCount;
+            return [state];
           }),
         );
         if (failed.size === 0) return;

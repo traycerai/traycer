@@ -11,6 +11,12 @@ import {
   type GetTaskContextsResponse,
   type ListTaskLight,
 } from "@traycer/protocol/host/epic/unary-schemas";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  recordNegotiatedHostMethods,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { openTaskContextReadKey } from "@/lib/query-keys/host-query-keys";
 import {
@@ -36,6 +42,8 @@ import {
 
 const HOST_ID = "host-1";
 const USER_ID = "user-1";
+/** The personal computer that serves the window in the pool-pin cases. */
+const COMPUTER_ID = "personal-computer";
 
 interface SetPinnedRequest {
   readonly epicId: string;
@@ -63,6 +71,8 @@ const heldRequest: { release: (() => void) | null } = { release: null };
 const mockClient = {
   getActiveHostId: () => HOST_ID,
   getRequestContextUserId: () => USER_ID,
+  resolveHostById: (hostId: string) =>
+    hostId === COMPUTER_ID ? { ...mockLocalHostEntry, hostId } : null,
   request: (_method: string, params: unknown) => {
     if (failNextRequest.value) {
       failNextRequest.value = false;
@@ -79,9 +89,17 @@ const mockClient = {
   },
 };
 
-vi.mock("sonner", () => ({
-  toast: { error: vi.fn(), success: vi.fn() },
-}));
+vi.mock("sonner", () => {
+  const base = vi.fn();
+  return {
+    toast: Object.assign(base, {
+      error: vi.fn(),
+      success: vi.fn(),
+      warning: vi.fn(),
+      info: vi.fn(),
+    }),
+  };
+});
 
 // Real `useHostMutation` (unlike `use-epic-set-pinned-mutation.test.tsx`,
 // which mocks it to capture `onMutate`/`onSuccess` and call them by hand) -
@@ -104,6 +122,7 @@ vi.mock("@/lib/host/runtime", () => ({
 
 import { useEpicSetPinned } from "@/hooks/epic/use-epic-set-pinned-mutation";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 
 const PROFILE = { userId: USER_ID, userName: "U", email: "u@example.com" };
 const CONTEXT = { userId: USER_ID, username: "U" };
@@ -880,5 +899,143 @@ describe("useEpicSetPinned - task-contexts cache race (PR 2150 cold review)", ()
       rowOf(queryClient.getQueryData<GetTaskContextsResponse>(key)),
     ).toEqual({ title: "new-title", pinned: false });
     read.stop();
+  });
+
+  /**
+   * A pin dispatched to the pool while a personal computer serves the window.
+   * `onSuccess` asks the computer for the task's presentation read and then
+   * patches the acknowledged bit over whatever it answered, because the
+   * computer's own context cache can still hold the old bit. A read the pin
+   * interrupted is not asked again when the write settles: that second ask
+   * would be answered by the same stale cache and put the old bit back.
+   */
+  describe("a pool pin while a personal computer serves the window", () => {
+    // The selection authority is the harness's: it publishes only snapshots
+    // its own engine produced, and resets the store when the case finishes.
+    function servedByComputer(): void {
+      mountTestSelectionAuthority({
+        hosts: [
+          {
+            hostId: COMPUTER_ID,
+            kind: "local",
+            teamOwned: false,
+            route: "direct",
+          },
+        ],
+        localHostId: COMPUTER_ID,
+        savedPick: COMPUTER_ID,
+        readyComputers: [COMPUTER_ID],
+      });
+      recordNegotiatedHostMethods(COMPUTER_ID, ["epic.listTasks"]);
+    }
+
+    afterEach(() => {
+      resetNegotiatedManifests();
+    });
+
+    /** The computer's read with an outstanding refresh when the pin is clicked. */
+    async function readWithOutstandingRefresh(queryClient: QueryClient) {
+      const key = openTaskContextReadKey(COMPUTER_ID, USER_ID, "epic-b");
+      const answers = new Map<
+        number,
+        (answer: GetTaskContextsResponse) => void
+      >();
+      const recorder = recordPublications(queryClient);
+      const read = countedRead<GetTaskContextsResponse>(
+        queryClient,
+        key,
+        (call) =>
+          call === 1
+            ? Promise.resolve(titled("title", true))
+            : new Promise<GetTaskContextsResponse>((resolve) => {
+                answers.set(call, resolve);
+              }),
+        Infinity,
+      );
+      await recorder.published(key, 1);
+      // An invalidation (home, kind, a reconnect) started a refresh that holds
+      // the old data while it is out.
+      void queryClient.invalidateQueries({ queryKey: key });
+      await read.sent(2);
+      return { key, answers, read, recorder };
+    }
+
+    function newQueryClient(): QueryClient {
+      return new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+    }
+
+    it("asks the computer once for the pin, keeps the acknowledged bit over its stale answer, and does not ask again when the write settles", async () => {
+      useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
+      servedByComputer();
+      const queryClient = newQueryClient();
+      const { key, answers, read, recorder } =
+        await readWithOutstandingRefresh(queryClient);
+      const { result } = renderHook(() => useEpicSetPinned(), {
+        wrapper: makeWrapper(queryClient),
+      });
+
+      const pin = result.current.mutateAsync({
+        epicId: "epic-b",
+        pinned: false,
+        isLocalHome: false,
+        hostId: POOL_HOST_ID,
+      });
+      // The write succeeded; its onSuccess asks the computer, which is the
+      // third request: the first answered, the second is the one the pin
+      // interrupted.
+      await read.sent(3);
+      answers.get(3)?.(titled("title", true));
+      await pin;
+      recorder.unsubscribe();
+
+      // `mutateAsync` settles after `onSettled`, so a second ask from it would
+      // have been sent by now.
+      expect(read.fetches()).toBe(3);
+      expect(
+        rowOf(queryClient.getQueryData<GetTaskContextsResponse>(key)),
+      ).toEqual({ title: "title", pinned: false });
+      read.stop();
+    });
+
+    it("reconciles an unknown outcome with one ask of the computer and no second one when the write settles", async () => {
+      useAuthStore.getState().setSignedIn(PROFILE, CONTEXT, []);
+      servedByComputer();
+      const queryClient = newQueryClient();
+      const { key, answers, read, recorder } =
+        await readWithOutstandingRefresh(queryClient);
+      const { result } = renderHook(() => useEpicSetPinned(), {
+        wrapper: makeWrapper(queryClient),
+      });
+
+      // The pool never answers the write: it may or may not have been applied.
+      failNextRequest.value = true;
+      const pin = result.current
+        .mutateAsync({
+          epicId: "epic-b",
+          pinned: false,
+          isLocalHome: false,
+          hostId: POOL_HOST_ID,
+        })
+        .then(
+          () => "settled",
+          () => "rejected",
+        );
+      // Reconciliation asks the computer what it now holds.
+      await read.sent(3);
+      answers.get(3)?.(titled("reconciled", false));
+      expect(await pin).toBe("rejected");
+      recorder.unsubscribe();
+
+      expect(read.fetches()).toBe(3);
+      expect(
+        rowOf(queryClient.getQueryData<GetTaskContextsResponse>(key)),
+      ).toEqual({ title: "reconciled", pinned: false });
+      read.stop();
+    });
   });
 });

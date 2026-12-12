@@ -1,3 +1,4 @@
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { waitForTaskRetry } from "@/lib/epics/open-task-read-backoff";
 import {
   currentTaskLossSequence,
@@ -7,6 +8,9 @@ import {
 import { useMemo } from "react";
 import {
   pinContextReading,
+  noteAnsweredLoss,
+  unansweredLoss,
+  carriesAnsweredLoss,
   retainPinReading,
 } from "@/lib/epics/open-task-pin-reading";
 import { withHostQueryErrorBoundary } from "@/lib/query/host-query-error-boundary";
@@ -121,8 +125,11 @@ export function useOpenTaskContextReads<T>(
           const taskId = taskIds[index];
           if (read.data === undefined || !Object.hasOwn(losses, taskId))
             return read;
-          const loss = taskLossFor(state, userId, hostId, taskId);
-          if (loss === null || loss.loss === "recheck") return read;
+          const loss = unansweredLoss(
+            read.data,
+            taskLossFor(state, userId, hostId, taskId),
+          );
+          if (loss === null) return read;
           return {
             ...read,
             data: withdrawnAnswer(read.data, taskId, loss.loss),
@@ -130,7 +137,7 @@ export function useOpenTaskContextReads<T>(
         }),
       );
   }, [combine, hostId, losses, taskIds, userId]);
-  const result = useHostQueries<HostRpcRegistry, typeof method, T>({
+  const reads = useHostQueries<HostRpcRegistry, typeof method>({
     client,
     cacheKeyIdentity: userId ?? "",
     requests,
@@ -152,9 +159,36 @@ export function useOpenTaskContextReads<T>(
       ...(retry === null ? {} : { retry: false }),
       structuralSharing: shareTaskAnswer,
     },
-    combine: combineVisible,
   });
+  // QueriesObserver runs its combine synchronously on each individual
+  // publication. Project the batch once in React instead. Keep the result
+  // stable on a parent render when none of the observed fields changed.
+  const visible = useStableValue(reads, sameReadings);
+  const result = useMemo(
+    () => combineVisible(visible),
+    [combineVisible, visible],
+  );
   return { result, ready };
+}
+
+function sameReadings(
+  held: readonly OpenTaskReadResult[],
+  reads: readonly OpenTaskReadResult[],
+) {
+  return (
+    held.length === reads.length &&
+    reads.every((read, i) => {
+      const old = held[i];
+      return (
+        old.data === read.data &&
+        old.status === read.status &&
+        old.isFetching === read.isFetching &&
+        old.isError === read.isError &&
+        old.errorUpdatedAt === read.errorUpdatedAt &&
+        old.dataUpdatedAt === read.dataUpdatedAt
+      );
+    })
+  );
 }
 
 interface Scope {
@@ -348,6 +382,14 @@ function taskAnswer(
       : { recentAtByTaskId: { [taskId]: recentAt } }),
     ...(kind === undefined ? {} : { taskKindByTaskId: { [taskId]: kind } }),
   };
+  const row = response.tasks[taskId];
+  if (
+    loss !== null &&
+    isFoundTaskContext(row) &&
+    row.task.epic?.light?.id === taskId
+  ) {
+    noteAnsweredLoss(answer, loss);
+  }
   copyTaskContextSource(response, answer);
   return answer;
 }
@@ -402,9 +444,10 @@ function isTaskContextsResponse(
 function shareTaskAnswer(previous: unknown, incoming: unknown): unknown {
   // A write to a retained pin is already projected. Its raw list response
   // is intentionally equal, but this change must still reach pin observers.
+  // A re-grant can also have the same bytes as a withdrawn reading.
   if (
     isTaskContextsResponse(incoming) &&
-    pinContextReading(incoming) !== incoming
+    (pinContextReading(incoming) !== incoming || carriesAnsweredLoss(incoming))
   )
     return incoming;
   const shared = replaceEqualDeep(previous, incoming);

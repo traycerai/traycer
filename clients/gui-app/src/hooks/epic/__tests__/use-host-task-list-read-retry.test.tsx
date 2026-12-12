@@ -573,3 +573,45 @@ it("asks only for the stale task and the new one when a list stays mounted past 
   await elapse(10 * SECOND);
   expect(askedIds()).toHaveLength(3);
 });
+
+describe("useHostTaskListRead when the five-second retry is cancelled", () => {
+  it.each([
+    [
+      "a host below the minimum version",
+      () =>
+        new HostBelowMinimumError({
+          requestId: "req-1",
+          method: "epic.getTaskContexts",
+        }),
+    ],
+    [
+      "a request the coordinator cancelled",
+      () => new HostRequestControlFlowError("waiter-cancelled"),
+    ],
+  ])(
+    "does not arm the old deadline again after %s",
+    async (_name, makeCancellation) => {
+      // Only the second ask is refused. A third answers, so a loop shows as
+      // a count above two instead of an endless red run.
+      let calls = 0;
+      requestWithSignal.mockImplementation(() => {
+        calls += 1;
+        if (calls === 1) return Promise.reject(failure());
+        if (calls === 2) return Promise.reject(makeCancellation());
+        return Promise.resolve(answer("task-1"));
+      });
+      const { result } = renderRead(TASK_IDS);
+      await elapse(0);
+      expect(askedIds()).toHaveLength(1);
+
+      await elapse(5 * SECOND - 1);
+      expect(askedIds()).toHaveLength(1);
+      await elapse(1);
+      expect(askedIds()).toHaveLength(2);
+
+      await elapse(10 * 60 * SECOND);
+      expect(askedIds()).toHaveLength(2);
+      expect(result.current).toBeUndefined();
+    },
+  );
+});
