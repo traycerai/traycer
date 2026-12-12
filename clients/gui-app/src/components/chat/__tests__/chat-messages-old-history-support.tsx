@@ -84,6 +84,9 @@ function Scene(props: SceneProps): ReactElement {
           >
             <ElementHeightCapOverrideContext value={props.heightCap}>
               <ChatMessages
+                // As the chat tile keys it: the conversation and the full
+                // transcript list different rows, so a switch remounts the list.
+                key={props.courierSkin ? "courier" : "transcript"}
                 taskTitle="Old bot"
                 taskId={props.chatId}
                 epicId={props.epicId}

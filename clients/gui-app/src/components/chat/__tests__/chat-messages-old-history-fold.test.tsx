@@ -21,6 +21,7 @@ import {
   mount,
   newReplyPillShown,
   proseRow,
+  railEntries,
   rowOf,
   scene,
   scrollAwayFromEnd,
@@ -35,18 +36,6 @@ vi.mock("@/hooks/pr/use-owner-pr-references", () => ({
 }));
 
 beforeEach(installOldHistoryEnvironment);
-
-function railEntries(): string[] {
-  fireEvent.mouseEnter(
-    screen.getByRole("group", { name: "Message minimap controls" }),
-  );
-  return Array.from(
-    screen
-      .getByTestId("chat-turn-minimap-card")
-      .querySelectorAll("[data-minimap-list-row]"),
-    (row) => row.textContent,
-  );
-}
 
 afterEach(() => {
   cleanup();
