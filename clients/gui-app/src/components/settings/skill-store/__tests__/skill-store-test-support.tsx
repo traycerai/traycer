@@ -22,6 +22,7 @@ import { teamEnvironments } from "@/components/settings/environment/__tests__/mc
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import { SkillsSidebarCount } from "@/components/settings/skill-store/skills-sidebar-count";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { stopHoldingDrawing } from "./diff-drawing-gate";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /** The answers of `contract.md`, as the server sends them. */
@@ -474,6 +475,7 @@ export function noticeIsShown(title: string): boolean {
 
 /** Takes the mounted page down and gives the next test the same start. */
 export function unmountSkillsPage(): void {
+  stopHoldingDrawing();
   // The toaster's queue outlives a test; a notice left in it would answer the next test's question.
   toast.dismiss();
   cleanup();

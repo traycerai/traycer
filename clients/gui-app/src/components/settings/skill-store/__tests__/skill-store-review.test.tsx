@@ -2,6 +2,7 @@ import "../../../../../__tests__/test-browser-apis";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { holdDrawing } from "./diff-drawing-gate";
 import {
   SkillStoreShell,
   answered,
@@ -462,6 +463,154 @@ describe("deciding", () => {
         .getByRole("button", { name: "Decline" })
         .hasAttribute("disabled"),
     ).toBe(false);
+  });
+
+  it("cannot be decided while the comparison is read but not yet drawn, and can once it is", async () => {
+    const shell = shellWaiting([CHANGE], { frozen: true });
+    const draw = holdDrawing();
+    mountSkillsPage(shell, "team", "admin");
+    const user = userEvent.setup();
+
+    const review = await openReview(user);
+    // The comparison is on its way to the screen: its headings and text are in place, the painting is not.
+    await within(review).findByText("Proposed");
+    await waitFor(() => {
+      expect(diffLines().added).toEqual(["new line"]);
+    });
+
+    expect(
+      within(review)
+        .getByRole("button", { name: "Accept" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      within(review)
+        .getByRole("button", { name: "Decline" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+
+    draw();
+
+    await waitFor(() => {
+      expect(
+        within(review)
+          .getByRole("button", { name: "Accept" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+    expect(
+      within(review)
+        .getByRole("button", { name: "Decline" })
+        .hasAttribute("disabled"),
+    ).toBe(false);
+  });
+
+  describe("when what there is to see is not a drawn diff", () => {
+    function expectDecidable(review: HTMLElement): Promise<void> {
+      return waitFor(() => {
+        expect(
+          within(review)
+            .getByRole("button", { name: "Accept" })
+            .hasAttribute("disabled"),
+        ).toBe(false);
+        expect(
+          within(review)
+            .getByRole("button", { name: "Decline" })
+            .hasAttribute("disabled"),
+        ).toBe(false);
+      });
+    }
+
+    it("can be decided for a change that only renames the skill", async () => {
+      const shell = new SkillStoreShell();
+      shell.skills = [
+        skillWith([waitingChange({ version: "w1", name: "renamed" })], {
+          frozen: true,
+        }),
+      ];
+      shell.addVersion("v1", { "SKILL.md": "same\n" }, {});
+      shell.addVersion("w1", { "SKILL.md": "same\n" }, { name: "renamed" });
+      holdDrawing();
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const review = await openReview(user);
+
+      expect(
+        await within(review).findByText("Renames it to renamed."),
+      ).toBeTruthy();
+      await expectDecidable(review);
+    });
+
+    it("can be decided for a change that only moves where the skill applies", async () => {
+      const bot: Place = { kind: "bot", chatId: "chat-scribe", name: "Scribe" };
+      const shell = new SkillStoreShell();
+      shell.skills = [
+        skillWith([waitingChange({ version: "w1", name: "notes" })], {
+          frozen: true,
+        }),
+      ];
+      shell.addVersion("v1", { "SKILL.md": "same\n" }, {});
+      shell.addVersion("w1", { "SKILL.md": "same\n" }, { places: [bot] });
+      holdDrawing();
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const review = await openReview(user);
+
+      expect(
+        await within(review).findByText("Moves it from Team to Scribe."),
+      ).toBeTruthy();
+      await expectDecidable(review);
+    });
+
+    it("can be decided for a change with no difference at all, once it says so", async () => {
+      const shell = new SkillStoreShell();
+      shell.skills = [
+        skillWith([waitingChange({ version: "w1", name: "notes" })], {
+          frozen: true,
+        }),
+      ];
+      shell.addVersion("v1", { "SKILL.md": "same\n" }, {});
+      shell.addVersion("w1", { "SKILL.md": "same\n" }, {});
+      holdDrawing();
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const review = await openReview(user);
+
+      expect(await within(review).findByText("No changes.")).toBeTruthy();
+      await expectDecidable(review);
+    });
+
+    it("can be decided when the only file that differs has no preview", async () => {
+      const shell = new SkillStoreShell();
+      shell.skills = [
+        skillWith([waitingChange({ version: "w1", name: "notes" })], {
+          frozen: true,
+        }),
+      ];
+      shell.addVersion(
+        "v1",
+        { "SKILL.md": "same\n", "logo.bin": "\u0000\u0001" },
+        {},
+      );
+      shell.addVersion(
+        "w1",
+        { "SKILL.md": "same\n", "logo.bin": "\u0000\u0002" },
+        {},
+      );
+      holdDrawing();
+      mountSkillsPage(shell, "team", "admin");
+      const user = userEvent.setup();
+
+      const review = await openReview(user);
+
+      expect(
+        await within(review).findByText("No preview for this file."),
+      ).toBeTruthy();
+      await expectDecidable(review);
+    });
   });
 
   it("cannot be decided when the change could not be read, and Retry reads it again", async () => {

@@ -612,6 +612,22 @@ describe("the page's tabs", () => {
     expect(tabs[0].getAttribute("aria-selected")).toBe("true");
   });
 
+  it("shows no number on Skills or Deleted at zero, and one where there is something", async () => {
+    const empty = new SkillStoreShell();
+    mountSkillsPage(empty, "team", "admin");
+
+    await screen.findByText("No skills yet.");
+    await waitFor(() => {
+      expect(empty.callsTo("deleted")).toHaveLength(1);
+    });
+
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      "Skills",
+      "Built-in",
+      "Deleted",
+    ]);
+  });
+
   it("counts a new skill that only waits in no tab, because it has no row", async () => {
     const shell = new SkillStoreShell();
     shell.skills = [
