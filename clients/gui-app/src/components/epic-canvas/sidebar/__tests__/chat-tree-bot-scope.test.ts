@@ -38,16 +38,12 @@ describe("chatIsWorking", () => {
   });
 
   it("is false for a failure or a finished turn alone", () => {
-    expect(
-      chatIsWorking(
-        {
-          ...EMPTY_NOTIFICATION_INDICATOR_STATE,
-          unreadFailure: true,
-          unreadDone: true,
-        },
-        undefined,
-      ),
-    ).toBe(false);
+    const failedAndDone = {
+      ...EMPTY_NOTIFICATION_INDICATOR_STATE,
+      unreadFailure: true,
+      unreadDone: true,
+    };
+    expect(chatIsWorking(failedAndDone, undefined)).toBe(false);
   });
 });
 
