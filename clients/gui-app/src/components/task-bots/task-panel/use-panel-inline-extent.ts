@@ -104,6 +104,7 @@ function listenForFontChanges(
 function bestKeys(
   candidates: readonly PanelExtentLabel[],
   widths: ReadonlyMap<string, number>,
+  guideWidth: number,
 ): ReadonlySet<string> {
   const best = new Map<
     PanelExtentLabel["kind"],
@@ -112,7 +113,7 @@ function bestKeys(
   for (const candidate of candidates) {
     const width = widths.get(candidate.label);
     if (width === undefined || !Number.isFinite(width)) continue;
-    const score = candidate.indent + width;
+    const score = candidate.indent * guideWidth + width;
     const previous = best.get(candidate.kind);
     if (previous === undefined || score > previous.width)
       best.set(candidate.kind, { key: candidate.key, width: score });
@@ -346,6 +347,11 @@ export function usePanelInlineExtent(
     });
     layer.setAttribute("aria-hidden", "true");
     region.append(layer);
+    const guide = document.createElement("div");
+    guide.className = "w-3";
+    layer.append(guide);
+    const guideWidth = guide.getBoundingClientRect().width;
+    guide.remove();
     const missing = [...new Set(candidates.map(({ label }) => label))].filter(
       (label) => !cache.current.has(label),
     );
@@ -406,7 +412,7 @@ export function usePanelInlineExtent(
           setResult((current) =>
             id === generation.current
               ? {
-                  keys: bestKeys(candidates, cache.current),
+                  keys: bestKeys(candidates, cache.current, guideWidth),
                   complete: true,
                   source: candidates,
                   version,

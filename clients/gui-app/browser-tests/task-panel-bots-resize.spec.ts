@@ -79,6 +79,38 @@ async function open(page: Page): Promise<Locator> {
   return scrollport;
 }
 
+test("Bots search stays visible and hit-testable while archived rows scroll", async ({
+  page,
+}) => {
+  const scrollport = await open(page);
+  const search = page.getByTestId("task-panel-bots-search-input");
+  await expect(search).toBeVisible();
+  const port = await scrollport.boundingBox();
+  if (port === null) throw new Error("Bots scrollport has no box");
+  await page.mouse.move(port.x + port.width / 2, port.y + port.height * 0.7);
+  await page.mouse.wheel(0, 950);
+  await expect
+    .poll(() => scrollport.evaluate((element) => element.scrollTop))
+    .toBeGreaterThan(600);
+  const position = await search.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      box.x + box.width / 2,
+      box.y + box.height / 2,
+    );
+    return {
+      top: box.top,
+      bottom: box.bottom,
+      hit: hit === element || element.contains(hit),
+    };
+  });
+  expect(position.top).toBeGreaterThanOrEqual(port.y);
+  expect(position.bottom).toBeLessThanOrEqual(port.y + port.height);
+  expect(position.hit).toBe(true);
+  await search.click();
+  await expect(search).toBeFocused();
+});
+
 async function scrollToBot(
   page: Page,
   scrollport: Locator,
@@ -217,7 +249,12 @@ async function widenAndObserveFrames(
     ): HTMLElement | undefined =>
       rows.find((row) => {
         const rect = row.getBoundingClientRect();
-        return rect.top < viewportBottom && rect.bottom > viewportTop;
+        // A one-pixel sliver's midpoint can round onto the next row in hit testing.
+        return (
+          Math.min(rect.bottom, viewportBottom) -
+            Math.max(rect.top, viewportTop) >=
+          2
+        );
       });
     const hitTargets = (
       row: HTMLElement | undefined,
@@ -247,8 +284,16 @@ async function widenAndObserveFrames(
       phase: ResizeFrameSample["phase"],
     ): ResizeFrameSample => {
       const port = element.getBoundingClientRect();
-      const viewportTop = port.top + element.clientTop;
-      const viewportBottom = viewportTop + element.clientHeight;
+      const clientTop = port.top + element.clientTop;
+      const viewportBottom = clientTop + element.clientHeight;
+      const search = element.querySelector<HTMLElement>(
+        '[data-testid="task-panel-bots-search-input"]',
+      );
+      const stickySearch = search?.closest<HTMLElement>(".sticky");
+      const viewportTop = Math.max(
+        clientTop,
+        stickySearch?.getBoundingClientRect().bottom ?? clientTop,
+      );
       const rows = Array.from(
         element.querySelectorAll<HTMLElement>(
           '[data-testid="task-panel-archived-bot-row"]',
@@ -265,7 +310,8 @@ async function widenAndObserveFrames(
       const viewportHitChatIds = [
         0.08, 0.2, 0.32, 0.44, 0.56, 0.68, 0.8, 0.92,
       ].map((verticalPortion) => {
-        const y = viewportTop + element.clientHeight * verticalPortion;
+        const y =
+          viewportTop + (viewportBottom - viewportTop) * verticalPortion;
         return [0.2, 0.5, 0.8].map((horizontalPortion) => {
           const x =
             port.left +
@@ -610,7 +656,14 @@ test("narrowing at the bottom keeps the original top row and offset", async ({
   await scrollport.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
-  await nextFrames(page, 2);
+  await expect
+    .poll(() =>
+      scrollport.evaluate(
+        (element) =>
+          element.scrollHeight - element.clientHeight - element.scrollTop,
+      ),
+    )
+    .toBeLessThanOrEqual(0.5);
 
   const before = await archivedRowAtTopEdge(scrollport);
   const beforeScrollTop = await scrollport.evaluate(
@@ -853,7 +906,14 @@ test("widening at the near-bottom viewport edge keeps the final archived row vis
   await scrollport.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
-  await nextFrames(page, 2);
+  await expect
+    .poll(() =>
+      scrollport.evaluate(
+        (element) =>
+          element.scrollHeight - element.clientHeight - element.scrollTop,
+      ),
+    )
+    .toBeLessThanOrEqual(0.5);
   await expect(anchor).toBeVisible();
   const beforeWiden = await bottomScrollGeometry(
     scrollport,

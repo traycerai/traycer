@@ -9,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type {
@@ -55,6 +56,12 @@ import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { useOpenTaskBots } from "../use-task-bots";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
 
 const navigateSpy = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -247,6 +254,7 @@ function sidePaneChatIds(): string[] {
 }
 
 beforeEach(() => {
+  chatTreeLayout.reset();
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });

@@ -42,6 +42,11 @@ export interface PanelVirtualRow {
   readonly nodeId: string | null;
   readonly estimate: number;
   readonly content: ReactNode;
+  readonly semanticGroup?: {
+    readonly id: string;
+    readonly heading: boolean;
+    readonly open: boolean;
+  };
 }
 
 const NO_MOUNTED_KEYS: ReadonlySet<string> = new Set();
@@ -156,7 +161,7 @@ function remeasureMountedRows(
 ): boolean {
   let changed = false;
   for (const shell of region.querySelectorAll<HTMLDivElement>(
-    ":scope > [data-index]",
+    "[data-row-key]",
   )) {
     const index = Number(shell.dataset.index);
     const item = instance.measurementsCache.at(index);
@@ -180,9 +185,7 @@ function visibleWidthAnchor(
   const viewportBottom = viewportTop + scroller.clientHeight;
   let preceding: { readonly key: string; readonly top: number } | null = null;
   let following: { readonly key: string; readonly top: number } | null = null;
-  for (const shell of region.querySelectorAll<HTMLElement>(
-    ":scope > [data-row-key]",
-  )) {
+  for (const shell of region.querySelectorAll<HTMLElement>("[data-row-key]")) {
     const rect = shell.getBoundingClientRect();
     const key = shell.dataset.rowKey;
     if (
@@ -286,13 +289,15 @@ export function TaskPanelVirtualList(props: {
           "[data-row-key]",
         );
       if (
-        shell?.parentElement === region &&
+        shell !== null &&
+        shell !== undefined &&
+        region.contains(shell) &&
         shell.dataset.rowKey === focusedKey
       )
         return;
       clearFocusedKey(focusedKey);
     });
-    observer.observe(region, { childList: true });
+    observer.observe(region, { childList: true, subtree: true });
     return () => observer.disconnect();
   }, [clearFocusedKey, focusedKey, region]);
   const scroller = region?.parentElement ?? null;
@@ -428,7 +433,7 @@ export function TaskPanelVirtualList(props: {
           virtualizer.measure();
           virtualizer.getTotalSize();
           for (const shell of region.querySelectorAll<HTMLDivElement>(
-            ":scope > [data-index]",
+            "[data-row-key]",
           )) {
             const height = Number.parseFloat(getComputedStyle(shell).height);
             if (!Number.isFinite(height) || height <= 0) continue;
@@ -671,27 +676,30 @@ export function TaskPanelVirtualList(props: {
     virtualizer,
   ]);
 
-  const itemNodes = items.map((item) => (
-    <VirtualPanelItem
-      key={item.key}
-      row={rows[item.index]}
-      index={item.index}
-      top={item.start - margin}
-      measure={virtualizer.measureElement}
-      pin={pins.pin}
-      onLostFocus={clearFocusedKey}
-    />
-  ));
+  const itemNodes = items.map((item) => ({
+    item,
+    node: (
+      <VirtualPanelItem
+        key={item.key}
+        row={rows[item.index]}
+        index={item.index}
+        top={item.start - margin}
+        measure={virtualizer.measureElement}
+        pin={pins.pin}
+        onLostFocus={clearFocusedKey}
+      />
+    ),
+  }));
+  const contents = groupPanelItems(itemNodes, rows, props.id);
   return (
     <VirtualRowPinContext.Provider value={pins}>
       <div
         ref={bindRegion}
-        id={props.id}
         data-testid={props.testId}
         onFocus={(event) => {
           supersedeWidthAnchor();
           const row = event.target.closest<HTMLElement>("[data-row-key]");
-          if (row?.parentElement === event.currentTarget)
+          if (row !== null && event.currentTarget.contains(row))
             setFocusedKey(row.dataset.rowKey ?? null);
         }}
         onBlur={(event) => {
@@ -702,7 +710,7 @@ export function TaskPanelVirtualList(props: {
         style={{ height: totalSize }}
       >
         {props.extentLabels === null ? (
-          itemNodes
+          contents
         ) : (
           <PanelExtentFloor
             pending={inlineExtent.pending}
@@ -715,11 +723,74 @@ export function TaskPanelVirtualList(props: {
             localKeys={props.extentKeys}
             measuredKeys={inlineExtent.keys}
           >
-            {itemNodes}
+            {contents}
           </PanelExtentFloor>
         )}
       </div>
     </VirtualRowPinContext.Provider>
+  );
+}
+
+function groupPanelItems(
+  itemNodes: Array<{ readonly item: VirtualItem; readonly node: ReactNode }>,
+  rows: readonly PanelVirtualRow[],
+  id: string | undefined,
+): ReactNode {
+  const filter =
+    id === undefined
+      ? []
+      : itemNodes
+          .filter(({ item }) => rows[item.index].key === "filter")
+          .map(({ node }) => node);
+  const resultItems =
+    id === undefined
+      ? itemNodes
+      : itemNodes.filter(({ item }) => rows[item.index].key !== "filter");
+  const renderedItems: ReactNode[] = [];
+  for (let index = 0; index < resultItems.length;) {
+    const current = resultItems[index];
+    const group = rows[current.item.index].semanticGroup;
+    if (group === undefined) {
+      renderedItems.push(current.node);
+      index += 1;
+      continue;
+    }
+    const groupItems: typeof resultItems = [];
+    while (
+      index < resultItems.length &&
+      rows[resultItems[index].item.index].semanticGroup?.id === group.id
+    ) {
+      groupItems.push(resultItems[index]);
+      index += 1;
+    }
+    renderedItems.push(
+      <div
+        key={group.id}
+        className="contents"
+        data-testid="task-panel-agents-group"
+      >
+        {groupItems
+          .filter(({ item }) => rows[item.index].semanticGroup?.heading)
+          .map(({ node }) => node)}
+        {group.open ? (
+          <div id={group.id} className="contents">
+            {groupItems
+              .filter(({ item }) => !rows[item.index].semanticGroup?.heading)
+              .map(({ node }) => node)}
+          </div>
+        ) : null}
+      </div>,
+    );
+  }
+  return id === undefined ? (
+    renderedItems
+  ) : (
+    <>
+      {filter}
+      <div id={id} className="contents">
+        {renderedItems}
+      </div>
+    </>
   );
 }
 

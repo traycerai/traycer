@@ -97,14 +97,32 @@ import { usePanelSetAside } from "./use-panel-set-aside";
  * removed bots while the task's archive view asks for them, under a search
  * box whose results take the list's place while it holds a query.
  */
-export function TaskPanelBotsTab(props: {
+interface TaskPanelBotsTabProps {
   readonly epicId: string;
   /** The panel's view tab: a row dragged to a message box mentions in it. */
   readonly tabId: string;
   readonly sessionHostId: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly frontBotId: string | null;
-}): ReactNode {
+}
+
+export function TaskPanelBotsTab(props: TaskPanelBotsTabProps): ReactNode {
+  const [query, setQuery] = useState("");
+  const reveal = useSidebarNodeRevealRequest(useEpicViewTabId() ?? "");
+  const [seenReveal, setSeenReveal] = useState(reveal);
+  if (reveal !== seenReveal) {
+    setSeenReveal(reveal);
+    if (reveal !== null) setQuery("");
+  }
+  return <TaskBotsList {...props} query={query} setQuery={setQuery} />;
+}
+
+function TaskBotsList(
+  props: TaskPanelBotsTabProps & {
+    readonly query: string;
+    readonly setQuery: (query: string) => void;
+  },
+): ReactNode {
   const { epicId } = props;
   const isSetAside = usePanelSetAside();
   const reportAvailable = useDesktopDialogStore(
@@ -132,14 +150,8 @@ export function TaskPanelBotsTab(props: {
   const addBot = addBotAction;
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
-  const [query, setQuery] = useState("");
+  const { query } = props;
   const searching = query.trim().length > 0;
-  const reveal = useSidebarNodeRevealRequest(useEpicViewTabId() ?? "");
-  const [seenReveal, setSeenReveal] = useState(reveal);
-  if (reveal !== seenReveal) {
-    setSeenReveal(reveal);
-    if (reveal !== null) setQuery("");
-  }
   const archived = useArchivedTaskBots(showArchived && !searching);
   const teammateBots = use(TeammateTaskBotsContext);
   const open = useOpenCloudTaskChat(epicId);
@@ -316,34 +328,65 @@ export function TaskPanelBotsTab(props: {
       `archived-threads:${bot.chat.id}`,
       bot.chat.hostId ?? props.sessionHostId,
     );
-  const shownRows: PanelVirtualRow[] = [
-    { key: "search", nodeId: null, estimate: 40, content: <TaskBotsSearchField value={query} onValueChange={setQuery} /> },
-    ...(searching ? [{ key: "search-results", nodeId: null, estimate: 80, content: <TaskBotsSearchResults epicId={epicId} sessionHostId={props.sessionHostId} query={query} bots={props.bots} showArchived={showArchived} /> }] : rows),
-  ];
+  const shownRows = searchRows({ ...props, showArchived, searching, rows });
   return (
-    <TaskPanelVirtualList
-      id={undefined}
-      rows={shownRows}
-      testId="task-panel-bots"
-      canReveal={null}
-      extentKeys={null}
-      extentLabels={null}
-      extentReportAvailable={false}
-      canFocusRow={(key, cache) =>
-        canFocusBotRow(key, {
-          cache,
-          restoreHosts,
-          pendingRestores,
-          canEdit,
-          sessionHostId,
-          focusChats,
-          reportAvailable,
-          isSetAside,
-          addBotAvailable: addBot !== null,
-        })
-      }
-    />
+    <>
+      <TaskBotsSearchField value={query} onValueChange={props.setQuery} />
+      <TaskPanelVirtualList
+        id={undefined}
+        rows={shownRows}
+        testId="task-panel-bots"
+        canReveal={null}
+        extentKeys={null}
+        extentLabels={null}
+        extentReportAvailable={false}
+        canFocusRow={(key, cache) =>
+          canFocusBotRow(key, {
+            cache,
+            restoreHosts,
+            pendingRestores,
+            canEdit,
+            sessionHostId,
+            focusChats,
+            reportAvailable,
+            isSetAside,
+            addBotAvailable: addBot !== null,
+          })
+        }
+      />
+    </>
   );
+}
+
+function searchRows(
+  props: TaskPanelBotsTabProps & {
+    readonly query: string;
+    readonly setQuery: (query: string) => void;
+    readonly showArchived: boolean;
+    readonly searching: boolean;
+    readonly rows: PanelVirtualRow[];
+  },
+): PanelVirtualRow[] {
+  return [
+    ...(props.searching
+      ? [
+          {
+            key: "search-results",
+            nodeId: null,
+            estimate: 80,
+            content: (
+              <TaskBotsSearchResults
+                epicId={props.epicId}
+                sessionHostId={props.sessionHostId}
+                query={props.query}
+                bots={props.bots}
+                showArchived={props.showArchived}
+              />
+            ),
+          },
+        ]
+      : props.rows),
+  ];
 }
 
 function restoreHostsForPanel(input: {

@@ -138,23 +138,43 @@ export function TaskPanelAgentsTab(props: {
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const open = useOpenCloudTaskChat(epicId);
   const now = useSampledNow();
-  const localCandidates = useMemo(() => layout.groups.flatMap((group) =>
-    group.open ? group.agents.map(({ row: agent, depth }) => ({ key: `agent:${group.key}:${agent.chat.id}`, agent, depth })) : [],
-  ), [layout]);
+  const localCandidates = useMemo(
+    () =>
+      layout.groups.flatMap((group) =>
+        group.open
+          ? group.agents.map(({ row: agent, depth }) => ({
+              key: `agent:${group.key}:${agent.chat.id}`,
+              agent,
+              depth,
+            }))
+          : [],
+      ),
+    [layout],
+  );
   const agentModel = usePanelAgentPowers(localCandidates);
   const extentLabels = useMemo(() => {
     const unique = new Map<string, PanelExtentLabel>();
     for (const group of layout.groups) {
       const count = String(group.count);
-      unique.set(`count:${count}`, { key: `heading:${group.key}`, label: count, indent: 0, kind: "count" });
+      unique.set(`count:${count}`, {
+        key: `heading:${group.key}`,
+        label: count,
+        indent: 0,
+        kind: "count",
+      });
       if (!group.open) continue;
       for (const { row: agent, depth } of group.cloudAgents) {
         const label = panelTimeLabel(cloudChatLastActiveAt(agent.chat), now);
-        const indent = depth * 12;
+        const indent = depth;
         const id = `time:${label}`;
         const previous = unique.get(id);
         if (previous === undefined || indent > previous.indent)
-          unique.set(id, { key: `cloud:${group.key}:${agent.key}`, label, indent, kind: "time" });
+          unique.set(id, {
+            key: `cloud:${group.key}:${agent.key}`,
+            label,
+            indent,
+            kind: "time",
+          });
       }
     }
     return [...unique.values()];
@@ -170,14 +190,23 @@ export function TaskPanelAgentsTab(props: {
           bot={layout.bot}
           working={view.working}
           controls={listId}
-          onPickBot={(bot) => setAgentsView(props.tabId, pickAgentsBot(view, bot))}
-          onWorkingChange={(working) => setAgentsView(props.tabId, { ...view, working })}
+          onPickBot={(bot) =>
+            setAgentsView(props.tabId, pickAgentsBot(view, bot))
+          }
+          onWorkingChange={(working) =>
+            setAgentsView(props.tabId, { ...view, working })
+          }
         />
       ),
     },
     ...layout.groups.flatMap((group) => [
       {
         key: `heading:${group.key}`,
+        semanticGroup: {
+          id: `${listId}-${encodeURIComponent(group.key)}`,
+          heading: true,
+          open: group.open,
+        },
         nodeId: null,
         estimate: 28,
         content: (
@@ -185,31 +214,99 @@ export function TaskPanelAgentsTab(props: {
             label={group.label}
             count={group.count}
             open={group.open}
-            controls={undefined}
-            onToggle={() => setAgentsView(props.tabId, toggleAgentsGroup(view, group.key))}
+            controls={`${listId}-${encodeURIComponent(group.key)}`}
+            onToggle={() =>
+              setAgentsView(props.tabId, toggleAgentsGroup(view, group.key))
+            }
           />
         ),
       },
-      ...(group.open ? group.agents.map(({ row: agent, depth }) => ({
-        key: `agent:${group.key}:${agent.chat.id}`,
-        nodeId: agent.chat.id,
-        estimate: 48,
-        content: <AgentRow epicId={epicId} sessionHostId={props.sessionHostId} agent={agent} depth={depth} powers={panelAgentPower(agentModel.powers, `agent:${group.key}:${agent.chat.id}`)} line={botStateLine(agent.state, agent.chat, { byChatId }, now)} />,
-      })) : []),
-      ...(group.open ? group.cloudAgents.map(({ row: agent, depth }) => ({
-        key: `cloud:${group.key}:${agent.key}`,
-        nodeId: null,
-        estimate: 48,
-        content: <CloudAgentRowView epicId={epicId} agent={agent} depth={depth} time={panelTimeLabel(cloudChatLastActiveAt(agent.chat), now)} onOpen={(name) => open(agent.chat, name, "side")} />,
-      })) : []),
+      ...(group.open
+        ? group.agents.map(({ row: agent, depth }) => ({
+            key: `agent:${group.key}:${agent.chat.id}`,
+            semanticGroup: {
+              id: `${listId}-${encodeURIComponent(group.key)}`,
+              heading: false,
+              open: true,
+            },
+            nodeId: agent.chat.id,
+            estimate: 48,
+            content: (
+              <AgentRow
+                epicId={epicId}
+                sessionHostId={props.sessionHostId}
+                agent={agent}
+                depth={depth}
+                powers={panelAgentPower(
+                  agentModel.powers,
+                  `agent:${group.key}:${agent.chat.id}`,
+                )}
+                line={botStateLine(agent.state, agent.chat, { byChatId }, now)}
+              />
+            ),
+          }))
+        : []),
+      ...(group.open
+        ? group.cloudAgents.map(({ row: agent, depth }) => ({
+            key: `cloud:${group.key}:${agent.key}`,
+            semanticGroup: {
+              id: `${listId}-${encodeURIComponent(group.key)}`,
+              heading: false,
+              open: true,
+            },
+            nodeId: null,
+            estimate: 48,
+            content: (
+              <CloudAgentRowView
+                epicId={epicId}
+                agent={agent}
+                depth={depth}
+                time={panelTimeLabel(cloudChatLastActiveAt(agent.chat), now)}
+                onOpen={(name) => open(agent.chat, name, "side")}
+              />
+            ),
+          }))
+        : []),
     ]),
-    ...(layout.groups.length === 0 ? [{ key: "empty", nodeId: null, estimate: 28, content: <PanelEmpty text={NO_WORKING_AGENTS_TEXT} action={null} /> }] : []),
+    ...(layout.groups.length === 0
+      ? [
+          {
+            key: "empty",
+            nodeId: null,
+            estimate: 28,
+            content: <PanelEmpty text={NO_WORKING_AGENTS_TEXT} action={null} />,
+          },
+        ]
+      : []),
   ];
-  if (groups.length === 0) return <div data-testid="task-panel-agents"><PanelEmpty text={NO_AGENTS_TEXT} action={null} /></div>;
-  return <TaskPanelVirtualList id={listId} rows={rows} testId="task-panel-agents" extentKeys={agentModel.extentKeys} extentLabels={extentLabels} extentReportAvailable={reportAvailable} canFocusRow={(key) => reportAvailable || agentModel.powers.get(key) !== "set-aside"} canReveal={(nodeId) => {
-    const candidate = localCandidates.find(({ agent }) => agent.chat.id === nodeId);
-    return candidate === undefined || agentModel.powers.get(candidate.key) !== "set-aside";
-  }} />;
+  if (groups.length === 0)
+    return (
+      <div data-testid="task-panel-agents">
+        <PanelEmpty text={NO_AGENTS_TEXT} action={null} />
+      </div>
+    );
+  return (
+    <TaskPanelVirtualList
+      id={listId}
+      rows={rows}
+      testId="task-panel-agents"
+      extentKeys={agentModel.extentKeys}
+      extentLabels={extentLabels}
+      extentReportAvailable={reportAvailable}
+      canFocusRow={(key) =>
+        reportAvailable || agentModel.powers.get(key) !== "set-aside"
+      }
+      canReveal={(nodeId) => {
+        const candidate = localCandidates.find(
+          ({ agent }) => agent.chat.id === nodeId,
+        );
+        return (
+          candidate === undefined ||
+          agentModel.powers.get(candidate.key) !== "set-aside"
+        );
+      }}
+    />
+  );
 }
 
 /**

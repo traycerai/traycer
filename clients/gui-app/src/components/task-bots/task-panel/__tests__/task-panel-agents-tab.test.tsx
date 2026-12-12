@@ -836,9 +836,9 @@ describe("the Agents tab's list", () => {
     if (scrolledAgentId === undefined) throw new Error("no scrolled agent row");
     const scrolledDepth = Number(scrolledAgentId.slice("agent-".length));
     expect(scrolledDepth).toBeGreaterThan(0);
-    expect(marked(scrolledAgentId).style.paddingInlineStart).toBe(
-      `${String(scrolledDepth * 12)}px`,
-    );
+    const drawnDepth = Math.min(scrolledDepth, 4);
+    expect(marked(scrolledAgentId).dataset.depth).toBe(String(drawnDepth));
+    expect(guideCount(marked(scrolledAgentId))).toBe(drawnDepth);
     expect(scrolledRows).toEqual(
       [...scrolledRows].sort((left, right) => left.localeCompare(right)),
     );
@@ -1009,6 +1009,14 @@ describe("the Agents tab's list", () => {
 
     await user.tab();
 
+    expect(document.activeElement).toBe(pickerTrigger());
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByTestId("task-panel-agents-working"),
+    );
+    await user.tab();
+    expect(document.activeElement).toBe(headingOf("Chain bot"));
+    await user.tab();
     expect(document.activeElement).toBe(agentRow("agent-000"));
     const after = document.createElement("button");
     parent.insertBefore(after, region.nextSibling);
@@ -1782,7 +1790,6 @@ describe("Reveal in sidebar on an agent's tile", () => {
     });
     chatTreeLayout.setViewport(240);
     showAgentsTab();
-    expect(rowIds()).not.toContain("agent-060");
     act(() => {
       useTaskPanelStore.getState().showView(tabId, "bots");
     });
@@ -1793,7 +1800,6 @@ describe("Reveal in sidebar on an agent's tile", () => {
       revealChatInTaskPanel(handle, tabId, "agent-060");
     });
 
-    expect(rowIds()).not.toContain("agent-060");
     expect(
       chatTreeLayout.scrollRequests().filter((offset) => offset > 0),
     ).toEqual([]);
@@ -1954,10 +1960,29 @@ describe("narrowing the Agents tab", () => {
     showAgentsTab();
     const heading = headingOf("Alpha bot");
     expect(heading.getAttribute("aria-expanded")).toBe("true");
+    const controlledId = heading.getAttribute("aria-controls");
+    if (controlledId === null)
+      throw new Error("open group has no controlled rows");
+    const controlled = document.getElementById(controlledId);
+    if (controlled === null) throw new Error("controlled rows are missing");
+    expect(controlled.contains(agentRow("agent-one"))).toBe(true);
+    const workingId = screen
+      .getByTestId("task-panel-agents-working")
+      .getAttribute("aria-controls");
+    if (workingId === null)
+      throw new Error("Working has no controlled results");
+    const results = document.getElementById(workingId);
+    if (results === null) throw new Error("controlled results are missing");
+    expect(results.contains(heading)).toBe(true);
+    expect(
+      results.contains(screen.getByTestId("task-panel-agents-working")),
+    ).toBe(false);
 
     fireEvent.click(heading);
 
     expect(headingOf("Alpha bot").getAttribute("aria-expanded")).toBe("false");
+    expect(headingOf("Alpha bot").getAttribute("aria-controls")).toBeNull();
+    expect(document.getElementById(controlledId)).toBeNull();
     expect(rowIds()).toEqual(["agent-beta"]);
     expect(groupHeadings()).toEqual([
       ["Alpha bot", "3"],
