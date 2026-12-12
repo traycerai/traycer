@@ -625,6 +625,12 @@ describe("<MobileEpicTileView /> level 2 forms", () => {
 
     it("renders just the children and the task's drawer at bar", () => {
       shell.set({ width: SHELL_WIDTH_COLUMN_256, portrait: true });
+      const ref = { kind: "epic" as const, id: TAB_ID };
+      useTabsStore.setState({
+        items: [{ kind: "tab" as const, id: `tab:epic:${TAB_ID}`, ref }],
+        activeItemId: `tab:epic:${TAB_ID}`,
+        stripOrder: [ref],
+      });
       const { container } = renderEmpty();
       expect(screen.getByTestId("child").parentElement).toBe(container);
       expect(screen.queryByTestId("mobile-tile-chooser")).toBeNull();

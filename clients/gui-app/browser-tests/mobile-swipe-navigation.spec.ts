@@ -5,7 +5,6 @@ import { fixture } from "./support/fixtures.ts";
 declare global {
   interface Window {
     __mobileHistoryPath?: () => string;
-    __primaryDrawerOpen?: () => boolean;
   }
 }
 
@@ -62,7 +61,5 @@ test("the selector swipe preserves the pane engaged before edge contact", async 
   await primary.click({ position: { x: 80, y: 15 } });
   await swipeHorizontally(page, 892, 790, 15);
   // The swipe opens the task's drawer, for the task the engaged pane belongs to.
-  await expect
-    .poll(() => page.evaluate(() => window.__primaryDrawerOpen?.()))
-    .toBe(true);
+  await expect(page.getByTestId("mobile-task-panel-drawer")).toBeVisible();
 });
