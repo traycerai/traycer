@@ -91,6 +91,7 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { TaskListFoldMark, TaskListFoldMarkWords } from "./task-list-row";
 import { TaskListTabItem } from "./task-list-tab-item";
 import { useTaskListRows, type TaskListTabRow } from "./task-list-tab-rows";
+import { useComputerOwnedByViewer } from "./use-computer-owned-by-viewer";
 import { useTaskListEnvironments } from "./use-task-list-environments";
 import { taskChatCensus } from "@/lib/bots-in-tasks/task-chat-census";
 
@@ -460,7 +461,8 @@ function TaskListSectionHeader(props: {
 /**
  * A section's "+": New task and New factory in its environment. A computer's
  * group starts only a task, as a factory is never kept on one computer, and
- * "Shared with me" is no place to start anything.
+ * only while its computer is known to be the person's own. "Shared with me"
+ * is no place to start anything.
  */
 function TaskListSectionNew(props: {
   readonly section: DrawnSection;
@@ -468,7 +470,13 @@ function TaskListSectionNew(props: {
 }): ReactNode {
   const { section } = props;
   const inDrawer = useTaskListInDrawer();
+  const computerIsOwn = useComputerOwnedByViewer(
+    section.bucket === "local" ? section.hostId : null,
+  );
   if (section.bucket === "shared") return null;
+  // A task kept only on a computer is the person's only on a computer known
+  // to be theirs: a team's computer makes its tasks the team's.
+  if (section.bucket === "local" && !computerIsOwn) return null;
   // In the phone's drawer the draft it opens is the next thing to see, also
   // when it is the draft already shown, which no change of surface closes
   // the drawer for.
