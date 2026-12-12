@@ -1,5 +1,18 @@
-import { type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+import {
+  useMemo,
+  useSyncExternalStore,
+  type KeyboardEvent,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
+import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
+import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
+import {
+  readNativeKeyboardInsetPx,
+  subscribeNativeKeyboardState,
+} from "@/lib/native-keyboard";
+import type { SafeAreaInsets } from "@/lib/safe-area-insets";
 import {
   Popover,
   PopoverAnchor,
@@ -29,6 +42,7 @@ export function GroupEditorAnchor(props: {
   const { groupId, group } = props;
   const placement = useColumnOverlayPlacement("row");
   const { open, setOpen } = useGroupEditor(groupId);
+  const collisionPadding = useKeyboardCollisionPadding();
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverAnchor
@@ -54,6 +68,7 @@ export function GroupEditorAnchor(props: {
       <PopoverContent
         side={placement?.side}
         align={placement?.align ?? "start"}
+        collisionPadding={collisionPadding}
         className="w-fit max-w-xs"
       >
         <TabGroupEditor
@@ -65,6 +80,33 @@ export function GroupEditorAnchor(props: {
       </PopoverContent>
     </Popover>
   );
+}
+
+/**
+ * The device insets with the software keyboard's strip added at the bottom.
+ * The editor's name field brings the keyboard up under a phone's list, and
+ * the editor, its buttons included, keeps clear of it: above the row when
+ * there is no room below it any more.
+ */
+function useKeyboardCollisionPadding(): SafeAreaInsets {
+  const insets = useSafeAreaCollisionPadding();
+  // The installed iOS app overlays the keyboard and writes its height; a
+  // phone's browser overlays it too, and the visual viewport measures it.
+  const overlaid = useSyncExternalStore(
+    subscribeNativeKeyboardState,
+    readNativeKeyboardInsetPx,
+    noKeyboard,
+  );
+  const measured = useVirtualKeyboardInset();
+  const covered = Math.max(overlaid, measured);
+  return useMemo(
+    () => (covered > insets.bottom ? { ...insets, bottom: covered } : insets),
+    [covered, insets],
+  );
+}
+
+function noKeyboard(): number {
+  return 0;
 }
 
 function opensEditor(
