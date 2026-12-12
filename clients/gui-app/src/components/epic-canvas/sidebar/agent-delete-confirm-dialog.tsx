@@ -106,24 +106,23 @@ function AgentDeleteConfirmDialogBody(props: AgentDeleteConfirmDialogProps) {
           ids,
         );
         if (leavingBots === null) return;
-        const settleBots = (deleted: boolean): void => {
-          for (const botId of leavingBots) {
-            // A delete stopped partway took the bots the task no longer lists.
-            const gone =
-              deleted ||
-              !Object.hasOwn(handle.store.getState().chats.byId, botId);
-            settleBotDelete(handle.epicId, botId, handle.store, gone);
-          }
-        };
         settleDetachedEpicMutation(
           (async () => {
-            const deleted = await deletion.deleteSubtree(
+            const result = await deletion.deleteSubtree(
               props.nodeId,
               ids,
               null,
             );
-            settleBots(deleted);
-            if (deleted) props.onOpenChange(false);
+            // Per bot: one deleted before the run stopped is still leaving.
+            for (const botId of leavingBots) {
+              settleBotDelete(
+                handle.epicId,
+                botId,
+                handle.store,
+                result.deletedIds.has(botId),
+              );
+            }
+            if (result.complete) props.onOpenChange(false);
           })(),
           "sidebar tree",
           "delete nested agents",

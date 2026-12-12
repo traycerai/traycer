@@ -91,7 +91,10 @@ vi.mock("@/hooks/epic/use-epic-delete-agent-subtree", () => ({
             dialogRuntime.failure ?? new Error(dialogRuntime.errorAfterFailure),
           );
         }
-        return deleted;
+        return {
+          complete: deleted,
+          deletedIds: new Set(deleted ? confirmedIds : []),
+        };
       },
       mutation: {
         isPending: false,

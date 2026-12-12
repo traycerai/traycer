@@ -47,9 +47,14 @@ export function DeleteBotDialog(props: {
       deletion
         .deleteSubtree(bot.id, confirmed, recheckBotDelete(bot.id, confirmed))
         .then(
-          (deleted) => {
-            settleBotDelete(epicId, bot.id, handle.store, deleted);
-            if (deleted) props.onDeleted();
+          (result) => {
+            settleBotDelete(
+              epicId,
+              bot.id,
+              handle.store,
+              result.deletedIds.has(bot.id),
+            );
+            if (result.complete) props.onDeleted();
           },
           (error: unknown) => {
             settleBotDelete(epicId, bot.id, handle.store, false);

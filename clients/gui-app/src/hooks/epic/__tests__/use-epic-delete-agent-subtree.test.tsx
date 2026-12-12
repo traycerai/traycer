@@ -2,7 +2,10 @@ import { type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useEpicDeleteAgentSubtree } from "@/hooks/epic/use-epic-delete-agent-subtree";
+import {
+  useEpicDeleteAgentSubtree,
+  type SubtreeDeleteResult,
+} from "@/hooks/epic/use-epic-delete-agent-subtree";
 import {
   createRealSignInBinding,
   type RealSignInBinding,
@@ -215,7 +218,9 @@ describe("useEpicDeleteAgentSubtree", () => {
 
     let deleted = false;
     await act(async () => {
-      deleted = await result.current.deleteSubtree("root", CONFIRMED_IDS, null);
+      deleted = (
+        await result.current.deleteSubtree("root", CONFIRMED_IDS, null)
+      ).complete;
     });
 
     expect(deleted).toBe(true);
@@ -232,7 +237,7 @@ describe("useEpicDeleteAgentSubtree", () => {
     const { result } = renderHook(() => useEpicDeleteAgentSubtree(), {
       wrapper,
     });
-    let deletion: Promise<boolean> | null = null;
+    let deletion: Promise<SubtreeDeleteResult> | null = null;
 
     act(() => {
       deletion = result.current.deleteSubtree("root", CONFIRMED_IDS, null);
@@ -262,7 +267,7 @@ describe("useEpicDeleteAgentSubtree", () => {
     const { result } = renderHook(() => useEpicDeleteAgentSubtree(), {
       wrapper,
     });
-    let deletion: Promise<boolean> | null = null;
+    let deletion: Promise<SubtreeDeleteResult> | null = null;
 
     act(() => {
       deletion = result.current.deleteSubtree("root", CONFIRMED_IDS, null);
@@ -288,7 +293,7 @@ describe("useEpicDeleteAgentSubtree", () => {
     let deleted = true;
     await act(async () => {
       deletionRuntime.releaseFirst();
-      deleted = (await deletion) ?? true;
+      deleted = (await deletion)?.complete ?? true;
     });
 
     expect(deleted).toBe(false);
@@ -394,14 +399,16 @@ describe("useEpicDeleteAgentSubtree", () => {
 
     let deleted = true;
     await act(async () => {
-      deleted = await result.current.deleteSubtree(
-        "root",
-        CONFIRMED_IDS,
-        (_state, remaining) => {
-          remainingSeen.push(remaining);
-          return remaining.length === 2 ? "the bot changed" : null;
-        },
-      );
+      deleted = (
+        await result.current.deleteSubtree(
+          "root",
+          CONFIRMED_IDS,
+          (_state, remaining) => {
+            remainingSeen.push(remaining);
+            return remaining.length === 2 ? "the bot changed" : null;
+          },
+        )
+      ).complete;
     });
     await waitFor(() =>
       expect(result.current.mutation.error?.message).toBe(
@@ -427,7 +434,9 @@ describe("useEpicDeleteAgentSubtree", () => {
 
     let deleted = true;
     await act(async () => {
-      deleted = await result.current.deleteSubtree("root", CONFIRMED_IDS, null);
+      deleted = (
+        await result.current.deleteSubtree("root", CONFIRMED_IDS, null)
+      ).complete;
     });
     await waitFor(() =>
       expect(result.current.mutation.error?.message).toContain(
@@ -452,7 +461,9 @@ describe("useEpicDeleteAgentSubtree", () => {
 
     let deleted = true;
     await act(async () => {
-      deleted = await result.current.deleteSubtree("root", CONFIRMED_IDS, null);
+      deleted = (
+        await result.current.deleteSubtree("root", CONFIRMED_IDS, null)
+      ).complete;
     });
     await waitFor(() =>
       expect(result.current.mutation.error?.message).toContain(
@@ -475,7 +486,8 @@ describe("useEpicDeleteAgentSubtree", () => {
 
     let deleted = true;
     await act(async () => {
-      deleted = await result.current.deleteSubtree("root", ["root"], null);
+      deleted = (await result.current.deleteSubtree("root", ["root"], null))
+        .complete;
     });
     await waitFor(() =>
       expect(result.current.mutation.error?.message).toContain(
@@ -495,7 +507,9 @@ describe("useEpicDeleteAgentSubtree", () => {
 
     let deleted = true;
     await act(async () => {
-      deleted = await result.current.deleteSubtree("root", CONFIRMED_IDS, null);
+      deleted = (
+        await result.current.deleteSubtree("root", CONFIRMED_IDS, null)
+      ).complete;
     });
     await waitFor(() =>
       expect(result.current.mutation.error?.message).toContain("chat-child"),
@@ -515,7 +529,9 @@ describe("useEpicDeleteAgentSubtree", () => {
 
     let deleted = true;
     await act(async () => {
-      deleted = await result.current.deleteSubtree("root", CONFIRMED_IDS, null);
+      deleted = (
+        await result.current.deleteSubtree("root", CONFIRMED_IDS, null)
+      ).complete;
     });
     await waitFor(() =>
       expect(result.current.mutation.error?.message).toContain(
@@ -588,7 +604,9 @@ describe("useEpicDeleteAgentSubtree", () => {
 
     let deleted = true;
     await act(async () => {
-      deleted = await result.current.deleteSubtree("root", CONFIRMED_IDS, null);
+      deleted = (
+        await result.current.deleteSubtree("root", CONFIRMED_IDS, null)
+      ).complete;
     });
     await waitFor(() =>
       expect(result.current.mutation.error?.message).toContain(
