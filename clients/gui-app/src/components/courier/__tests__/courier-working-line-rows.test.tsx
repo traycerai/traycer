@@ -1,0 +1,215 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CourierWorkingLine } from "@/components/courier/courier-working-line";
+import type { CourierWorkerLists } from "@/components/courier/courier-workers";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
+import {
+  setWorkerListOpen,
+  workerListOpen,
+} from "@/stores/task-bots/working-agents-open-store";
+import { courierWorker } from "./courier-workers-fixture";
+
+const openTaskChat = vi.hoisted(() => vi.fn());
+vi.mock("@/components/task-bots/task-panel/task-panel-open", () => ({
+  openTaskChat,
+}));
+
+// Stopping is the host's call; the rows only say where it would go.
+vi.mock("@/components/chat/agent-stop-button", () => ({
+  AgentStopButton: (props: {
+    readonly agentId: string;
+    readonly hostId: string;
+  }) => (
+    <button
+      type="button"
+      data-testid="stop"
+      data-agent={props.agentId}
+      data-host={props.hostId}
+    >
+      Stop
+    </button>
+  ),
+}));
+
+/** The rows of the two lists above a bot's message box. */
+
+const EPIC_ID = "epic-rows";
+const CHAT_ID = "chat-rows";
+
+function show(workers: CourierWorkerLists): void {
+  render(
+    <TooltipProvider>
+      <CourierWorkingLine
+        epicId={EPIC_ID}
+        chatId={CHAT_ID}
+        workers={workers}
+        working
+      />
+    </TooltipProvider>,
+  );
+}
+
+function rows(): ReadonlyArray<HTMLElement> {
+  return screen.getAllByTestId("courier-worker-row");
+}
+
+beforeEach(() => {
+  openTaskChat.mockClear();
+});
+
+afterEach(() => {
+  cleanup();
+  setWorkerListOpen(CHAT_ID, null);
+});
+
+describe("the working list's rows", () => {
+  const lists: CourierWorkerLists = {
+    working: [
+      courierWorker("turn-1", { title: "Build", activity: "working" }),
+      courierWorker("bg-1", {
+        title: "Watch logs",
+        activity: "waiting",
+        hostId: null,
+      }),
+    ],
+    failed: [],
+  };
+
+  it("says Working with the typing dots for a worker in a turn, and Waiting without for one in the background", () => {
+    setWorkerListOpen(CHAT_ID, "working");
+    show(lists);
+
+    const [turn, background] = rows();
+    expect(turn.getAttribute("data-worker-state")).toBe("working");
+    expect(turn.textContent).toContain("Working");
+    expect(background.getAttribute("data-worker-state")).toBe("waiting");
+    expect(within(background).getByText("Waiting")).not.toBeNull();
+    expect(background.textContent).not.toContain("Working");
+  });
+
+  it("puts a Stop on every row, to the worker's host, else the task's, else none known", () => {
+    setWorkerListOpen(CHAT_ID, "working");
+    show(lists);
+
+    const stops = screen.getAllByTestId("stop");
+    expect(
+      stops.map((stop) => [stop.dataset.agent, stop.dataset.host]),
+    ).toEqual([
+      ["turn-1", "host-1"],
+      ["bg-1", UNKNOWN_HOST_PLACEHOLDER],
+    ]);
+  });
+});
+
+describe("the failed list's rows", () => {
+  const failed: CourierWorkerLists = {
+    working: [],
+    failed: [
+      courierWorker("bad-1", { title: "Deploy", activity: null, failed: true }),
+    ],
+  };
+
+  it("says Failed and has no Stop", () => {
+    setWorkerListOpen(CHAT_ID, "failed");
+    show(failed);
+
+    const [row] = rows();
+    expect(row.getAttribute("data-worker-state")).toBe("failed");
+    expect(within(row).getByText("Failed")).not.toBeNull();
+    expect(screen.queryByTestId("stop")).toBeNull();
+    expect(
+      screen.getByRole("group", { name: "Workers failed" }),
+    ).not.toBeNull();
+  });
+
+  it("says a retrying worker Failed in this list and Working in the other", () => {
+    const retry = courierWorker("retry", {
+      title: "Retry",
+      activity: "working",
+      failed: true,
+    });
+    setWorkerListOpen(CHAT_ID, "failed");
+    show({ working: [retry], failed: [retry] });
+    expect(rows()[0].getAttribute("data-worker-state")).toBe("failed");
+
+    fireEvent.click(screen.getByRole("button", { name: "1 working" }));
+
+    expect(rows()[0].getAttribute("data-worker-state")).toBe("working");
+  });
+});
+
+describe("a row's title and icon", () => {
+  it("opens that worker's chat and closes the list when pressed", () => {
+    setWorkerListOpen(CHAT_ID, "failed");
+    show({
+      working: [],
+      failed: [
+        courierWorker("bad-1", {
+          title: "First",
+          activity: null,
+          failed: true,
+        }),
+        courierWorker("bad-2", {
+          title: "Second",
+          activity: null,
+          failed: true,
+        }),
+      ],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Second" }));
+
+    expect(openTaskChat).toHaveBeenCalledTimes(1);
+    expect(openTaskChat).toHaveBeenCalledWith(EPIC_ID, "bad-2", null);
+    expect(workerListOpen(CHAT_ID)).toBeNull();
+  });
+
+  it("is disabled while the worker's chat is being moved", () => {
+    setWorkerListOpen(CHAT_ID, "working");
+    show({
+      working: [
+        courierWorker("moving", { title: "Moving", pendingMove: true }),
+      ],
+      failed: [],
+    });
+
+    const title = screen.getByRole("button", { name: "Moving" });
+    expect((title as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(title);
+    expect(openTaskChat).not.toHaveBeenCalled();
+  });
+
+  it("names an untitled worker", () => {
+    setWorkerListOpen(CHAT_ID, "working");
+    show({ working: [courierWorker("w", { title: "" })], failed: [] });
+
+    expect(
+      screen.getByRole("button", { name: "Untitled worker" }),
+    ).not.toBeNull();
+  });
+
+  it("draws the harness's icon for a harness the app has one for, and the worker mark otherwise", () => {
+    setWorkerListOpen(CHAT_ID, "working");
+    show({
+      working: [
+        courierWorker("known", { harnessId: "claude" }),
+        courierWorker("none", { harnessId: null }),
+        courierWorker("odd", { harnessId: "not-a-harness" }),
+      ],
+      failed: [],
+    });
+
+    const [known, none, odd] = rows();
+    expect(within(known).queryByTestId("worker-mark")).toBeNull();
+    expect(known.querySelector("svg")).not.toBeNull();
+    expect(within(none).getByTestId("worker-mark")).not.toBeNull();
+    expect(within(odd).getByTestId("worker-mark")).not.toBeNull();
+  });
+});

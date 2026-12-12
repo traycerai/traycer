@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { courierWorker } from "./courier-workers-fixture";
 import { CourierWorkingLine } from "@/components/courier/courier-working-line";
 import {
   chatProjection,
@@ -120,14 +121,15 @@ describe("a press on an agent in the working list", () => {
               epicId={EPIC_ID}
               chatId={BOT_ID}
               working
-              agents={[
-                {
-                  id: AGENT_ID,
-                  title: "Integration tests",
-                  activity: "turn",
-                  hostId: TEST_HOST_ID,
-                },
-              ]}
+              workers={{
+                working: [
+                  courierWorker(AGENT_ID, {
+                    title: "Integration tests",
+                    hostId: TEST_HOST_ID,
+                  }),
+                ],
+                failed: [],
+              }}
             />
             <Probe />
           </TabHostContext>
