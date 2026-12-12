@@ -196,6 +196,7 @@ describe("on a phone", () => {
     mobile.phone = true;
     renderIn(
       <CourierBubbleLine
+        place="below"
         align="end"
         actions={
           <CourierBubbleActions
