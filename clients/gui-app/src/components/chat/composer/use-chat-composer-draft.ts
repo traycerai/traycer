@@ -186,7 +186,6 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     editorRef,
     editorReadyTick: args.editorReadyTick,
     takesMention: args.takesMention === true,
-    hasPendingEdit,
   });
 
   useEffect(() => {
@@ -298,30 +297,15 @@ function useTakeComposerMention(args: {
   readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly editorReadyTick: number;
   readonly takesMention: boolean;
-  readonly hasPendingEdit: (() => boolean) | undefined;
 }): void {
-  const { address, editorRef, editorReadyTick, takesMention, hasPendingEdit } =
-    args;
+  const { address, editorRef, editorReadyTick, takesMention } = args;
   useEffect(() => {
     if (!takesMention) return;
     const take = (): void => {
       const editor = editorRef.current;
       if (editor === null || !editor.isReady()) return;
-      // An editor behind the stored draft (text typed in a copy of this tab)
-      // is brought up to it first, so the chip's edit does not save over that
-      // text; one the person is in, or with an edit not yet stored, is left
-      // alone, and the chip waits.
-      const draft = selectComposerDraft(
-        useComposerDraftStore.getState().drafts,
-        address,
-      );
-      const stale =
-        draft !== undefined &&
-        replaceEqualDeep(draft.content, editor.getJSON()) !== draft.content;
-      if (stale && (editor.hasFocus() || hasPendingEdit?.() === true)) return;
       const mention = takeComposerMention(address);
       if (mention === null) return;
-      if (stale) editor.syncContent(draft.content, draft.selection);
       editor.insertMentionAttachment(mention, "end");
       if (editor.hasFocus() || !typingElsewhere()) {
         editor.focusAtEnd("reveal-caret");
@@ -329,7 +313,7 @@ function useTakeComposerMention(args: {
     };
     take();
     return subscribeComposerMentions(address, take);
-  }, [address, editorReadyTick, editorRef, hasPendingEdit, takesMention]);
+  }, [address, editorReadyTick, editorRef, takesMention]);
 }
 
 /** Whether the person's caret is in a field other than a message box's own. */
