@@ -22,7 +22,7 @@ const RUNNING_TURN: Row = {
 
 describe("liveGreetingState", () => {
   it.each([
-    ["no greeting row", [PERSON, ENDED_TURN], false, "none"],
+    ["no greeting row", [PERSON, ENDED_TURN], false, "absent"],
     ["the greeting row alone", [GREETING], false, "working"],
     ["a turn flagged as working", [GREETING, ENDED_TURN], true, "working"],
     ["a turn still running", [GREETING, RUNNING_TURN], false, "working"],
@@ -31,9 +31,14 @@ describe("liveGreetingState", () => {
       "the person's message after it",
       [GREETING, ENDED_TURN, PERSON],
       false,
-      "none",
+      "answered",
     ],
-    ["the person's answer right after it", [GREETING, PERSON], true, "none"],
+    [
+      "the person's answer right after it",
+      [GREETING, PERSON],
+      true,
+      "answered",
+    ],
   ] as const)("%s reads as %s", (_case, messages, working, expected) => {
     expect(liveGreetingState({ messages, working })).toBe(expected);
   });

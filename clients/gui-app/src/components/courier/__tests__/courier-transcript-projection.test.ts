@@ -433,4 +433,29 @@ describe("projectCourierTranscript: a new bot's greeting turn", () => {
       "failed: error",
     ]);
   });
+
+  it("keeps only the first message of a greeting turn stopped before its question: no greeting row, no question card, no error", () => {
+    const stopped: ChatMessage = {
+      ...makeMessage(1, "assistant"),
+      segments: [
+        sendToPerson({
+          id: "send-hello",
+          message: "Hi Sam, I'm here.",
+          status: "completed",
+          parentId: null,
+        }),
+      ],
+      completedAt: 2,
+      stopped: {
+        stoppedAt: 2,
+        reason: null,
+        turnHadOutput: true,
+        turnReplySegments: [],
+      },
+    };
+
+    expect(drawn([greetingChat([])[0], stopped])).toEqual([
+      "send-hello: Hi Sam, I'm here.",
+    ]);
+  });
 });

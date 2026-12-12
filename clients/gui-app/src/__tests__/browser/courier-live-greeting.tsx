@@ -53,7 +53,9 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * message box and the working line above it belong to the chat tile and are
  * not drawn here. `?state=` picks the transcript: `running` (only the
  * greeting's row, its turn under way), `replied` (an ended turn that greeted
- * and asked a question) or `failed` (an ended turn with only an error).
+ * and asked a question) or `failed` (an ended turn with only an error), `stopped` (an ended turn stopped
+ * after its first message, before its question). The `retried-*` states hold
+ * the same transcripts for a chat whose device recorded a fixed greeting.
  */
 const EPIC_ID = "courier-live-greeting-epic";
 const CHAT_ID = "courier-live-greeting-chat";
@@ -62,7 +64,15 @@ const VIEW_TAB_ID = "courier-live-greeting-tab";
 const INSTANCE_ID = "courier-live-greeting-instance";
 const VIEWER_ID = "courier-live-greeting-viewer";
 const BOT_NAME = "Release helper";
-const STATES = ["running", "replied", "failed"] as const;
+const STATES = [
+  "running",
+  "replied",
+  "failed",
+  "stopped",
+  "retried-running",
+  "retried-replied",
+  "retried-answered",
+] as const;
 type State = (typeof STATES)[number];
 
 function readState(): State {
@@ -108,6 +118,43 @@ function toolCall(
   };
 }
 
+const HELLO_SEND = toolCall(
+  "send-hello",
+  "mcp__traycer_a2a__traycer_send_message",
+  {
+    agentMessageSend: {
+      receiverAgentId: COURIER_PERSON_RECIPIENT,
+      message:
+        "Hi Sam, I'm the Release helper. I can look after changelogs and release notes for this task.",
+      responseId: "reply-response",
+      expectReply: false,
+    },
+  },
+);
+
+const QUESTION_CALL = toolCall(
+  "ask",
+  "mcp__traycer_a2a__traycer_request_input",
+  {
+    request: stampOf(
+      "ask-request",
+      questionInput(null, [
+        choiceField("take-on", {
+          label: "What should I take on?",
+          options: [
+            plainOption("notes", "Write the release notes"),
+            plainOption("review", "Review the latest changes"),
+            plainOption("check", "Check the changelog"),
+          ],
+          allowsCustomAnswer: true,
+          pick: null,
+        }),
+      ]),
+      null,
+    ),
+  },
+);
+
 function greetingTurn(state: State): ChatMessage[] {
   const at = Date.now();
   const greeting: ChatMessage = {
@@ -126,43 +173,39 @@ function greetingTurn(state: State): ChatMessage[] {
     completedAt: at + 20,
     persistentMessageId: "record-1",
   };
+  const replied: ChatMessage = {
+    ...ended,
+    segments: [HELLO_SEND, QUESTION_CALL],
+  };
   switch (state) {
     case "running":
+    case "retried-running":
       return [greeting];
     case "replied":
+    case "retried-replied":
+      return [greeting, replied];
+    case "retried-answered":
+      return [
+        greeting,
+        replied,
+        {
+          ...makeMessageAt(2, "user", at + 30),
+          content: "Review the latest changes",
+          senderUserId: VIEWER_ID,
+        },
+      ];
+    case "stopped":
       return [
         greeting,
         {
           ...ended,
-          segments: [
-            toolCall("send-hello", "mcp__traycer_a2a__traycer_send_message", {
-              agentMessageSend: {
-                receiverAgentId: COURIER_PERSON_RECIPIENT,
-                message:
-                  "Hi Sam, I'm the Release helper. I can look after changelogs and release notes for this task.",
-                responseId: "reply-response",
-                expectReply: false,
-              },
-            }),
-            toolCall("ask", "mcp__traycer_a2a__traycer_request_input", {
-              request: stampOf(
-                "ask-request",
-                questionInput(null, [
-                  choiceField("take-on", {
-                    label: "What should I take on?",
-                    options: [
-                      plainOption("notes", "Write the release notes"),
-                      plainOption("review", "Review the latest changes"),
-                      plainOption("check", "Check the changelog"),
-                    ],
-                    allowsCustomAnswer: true,
-                    pick: null,
-                  }),
-                ]),
-                null,
-              ),
-            }),
-          ],
+          segments: [HELLO_SEND],
+          stopped: {
+            stoppedAt: at + 20,
+            reason: null,
+            turnHadOutput: true,
+            turnReplySegments: [],
+          },
         },
       ];
     case "failed":
@@ -245,7 +288,9 @@ recordChatGreeting({
   chatId: CHAT_ID,
   taskId: EPIC_ID,
   script: "bot",
-  mode: "live",
+  // A retried create whose first answer was lost recorded `fixed`, with the
+  // greeting row in the transcript all the same.
+  mode: readState().startsWith("retried") ? "fixed" : "live",
   at: Date.now(),
   opensInTabId: null,
 });
@@ -261,7 +306,8 @@ const messengerFactory = createFixtureMessengerFactory({
 
 function Conversation(props: { readonly state: State }): ReactNode {
   const transcript = useMemo(() => greetingTurn(props.state), [props.state]);
-  const working = props.state === "running";
+  const working =
+    props.state === "running" || props.state === "retried-running";
   const state = liveGreetingState({ messages: transcript, working });
   const live = useMemo(() => ({ state, working }), [state, working]);
   const subagentDrillIn = useSubagentDrillIn(true);
@@ -289,7 +335,7 @@ function Conversation(props: { readonly state: State }): ReactNode {
             <LiveGreetingContext value={live}>
               <ChatGreetingHeader
                 chatId={CHAT_ID}
-                hasMessages={state === "none" && transcript.length > 0}
+                hasMessages={state === "absent" && transcript.length > 0}
               >
                 <ChatMessages
                   taskTitle={BOT_NAME}

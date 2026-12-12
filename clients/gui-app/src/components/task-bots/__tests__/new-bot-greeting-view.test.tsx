@@ -134,7 +134,7 @@ async function mountEmptyChat(input: {
   };
 }
 
-const IDLE_NONE: LiveGreetingView = { state: "none", working: false };
+const IDLE_ABSENT: LiveGreetingView = { state: "absent", working: false };
 
 beforeEach(() => {
   localStorage.clear();
@@ -160,7 +160,7 @@ describe("a new bot's empty chat", () => {
     expect(screen.queryByRole("button", { name: CHOICE })).toBeNull();
   });
 
-  it("draws the fixed intro with its choices once the live greeting ended with nothing, and records the greeting as fixed", async () => {
+  it("draws the fixed intro with its choices once the live greeting ended with nothing, and leaves the record as the transcript's to override", async () => {
     const chat = await mountEmptyChat({
       mode: "live",
       live: { state: "ended", working: false },
@@ -169,13 +169,25 @@ describe("a new bot's empty chat", () => {
 
     expect(screen.queryByTestId("new-bot-waiting")).toBeNull();
     expect(screen.getByRole("button", { name: CHOICE })).toBeTruthy();
-    expect(chat.recordedMode()).toBe("fixed");
+    expect(chat.recordedMode()).toBe("live");
+  });
+
+  it("draws the mascot, not the intro, for a retried create whose record says fixed while the transcript holds the greeting row and its turn runs", async () => {
+    await mountEmptyChat({
+      mode: "fixed",
+      live: { state: "working", working: true },
+      surface: "empty",
+    });
+
+    expect(screen.getByTestId("new-bot-waiting")).toBeTruthy();
+    expect(screen.queryByTestId("new-bot-intro")).toBeNull();
+    expect(screen.queryByRole("button", { name: CHOICE })).toBeNull();
   });
 
   it("draws the mascot for a chat with no greeting turn while a turn runs", async () => {
     await mountEmptyChat({
       mode: "fixed",
-      live: { state: "none", working: true },
+      live: { state: "absent", working: true },
       surface: "empty",
     });
 
@@ -186,7 +198,7 @@ describe("a new bot's empty chat", () => {
   it("draws the fixed intro for an idle chat whose greeting is fixed", async () => {
     await mountEmptyChat({
       mode: "fixed",
-      live: IDLE_NONE,
+      live: IDLE_ABSENT,
       surface: "empty",
     });
 
@@ -197,7 +209,11 @@ describe("a new bot's empty chat", () => {
 
 describe("a new bot before its chat's snapshot", () => {
   it("draws the mascot for a live greeting", async () => {
-    await mountEmptyChat({ mode: "live", live: IDLE_NONE, surface: "loading" });
+    await mountEmptyChat({
+      mode: "live",
+      live: IDLE_ABSENT,
+      surface: "loading",
+    });
 
     expect(screen.getByTestId("new-bot-waiting")).toBeTruthy();
     expect(screen.queryByRole("button", { name: CHOICE })).toBeNull();
@@ -206,7 +222,7 @@ describe("a new bot before its chat's snapshot", () => {
   it("draws the intro for a fixed greeting", async () => {
     await mountEmptyChat({
       mode: "fixed",
-      live: IDLE_NONE,
+      live: IDLE_ABSENT,
       surface: "loading",
     });
 

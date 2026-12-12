@@ -409,7 +409,6 @@ async function mountGreeting(options: Options): Promise<Greeting> {
                 kind: "intro",
                 composerKey: BOT_ID,
                 at: Date.now(),
-                liveGreetingFailed: false,
               }}
             />
             <MessageBox />

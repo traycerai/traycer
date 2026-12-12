@@ -7,7 +7,14 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // the courier skin, its transcript projected by the list itself).
 // Each state is drawn on a desktop and a phone and screenshotted.
 
-type State = "running" | "replied" | "failed";
+type State =
+  | "running"
+  | "replied"
+  | "failed"
+  | "stopped"
+  | "retried-running"
+  | "retried-replied"
+  | "retried-answered";
 
 async function open(
   page: Page,
@@ -56,6 +63,51 @@ function defineStates(size: "desktop" | "390"): void {
       0,
     );
     await expect(page.getByTestId("new-bot-waiting")).toHaveCount(0);
+  });
+
+  test("a stopped greeting that sent its first message shows that bubble and no question, error, intro or mascot", async ({
+    page,
+  }) => {
+    await open(page, "stopped", size);
+    await expect(
+      page.getByText(/^Hi Sam, I.m the Release helper/),
+    ).toBeVisible();
+    await expect(page.getByText("What should I take on?")).toHaveCount(0);
+    await expect(page.getByTestId("new-bot-waiting")).toHaveCount(0);
+    await expect(page.getByTestId("new-bot-intro")).toHaveCount(0);
+    await expect(page.getByTestId("chat-greeting-intro")).toHaveCount(0);
+  });
+
+  test("a retried create whose record says fixed shows the mascot while the greeting runs", async ({
+    page,
+  }) => {
+    await open(page, "retried-running", size);
+    await expect(page.getByTestId("new-bot-waiting")).toBeVisible();
+    await expect(page.getByTestId("new-bot-intro")).toHaveCount(0);
+    await expect(page.getByTestId("chat-greeting-intro")).toHaveCount(0);
+  });
+
+  test("a retried create whose record says fixed shows the conversation, without the fixed bubble, once the greeting replied", async ({
+    page,
+  }) => {
+    await open(page, "retried-replied", size);
+    await expect(
+      page.getByText(/^Hi Sam, I.m the Release helper/),
+    ).toBeVisible();
+    await expect(page.getByText("What should I take on?")).toBeVisible();
+    await expect(page.getByTestId("chat-greeting-intro")).toHaveCount(0);
+    await expect(page.getByTestId("new-bot-intro")).toHaveCount(0);
+  });
+
+  test("a retried create whose record says fixed shows no fixed bubble after the person wrote", async ({
+    page,
+  }) => {
+    await open(page, "retried-answered", size);
+    await expect(
+      page.getByText("Review the latest changes").first(),
+    ).toBeVisible();
+    await expect(page.getByTestId("chat-greeting-intro")).toHaveCount(0);
+    await expect(page.getByTestId("new-bot-intro")).toHaveCount(0);
   });
 }
 
