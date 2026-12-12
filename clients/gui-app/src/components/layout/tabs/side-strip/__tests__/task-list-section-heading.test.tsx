@@ -55,7 +55,12 @@ describe("TaskListSectionHeading", () => {
       fixture.goCold(HOST_ID);
     });
     expect(leaseStatusOf(fixture, HOST_ID)).toBe("dead");
-    render(<TaskListSectionHeading heading="My Mac" hostId={HOST_ID} />);
+    render(<TaskListSectionHeading
+        heading="My Mac"
+        bucket="local"
+        hostId={HOST_ID}
+        count={2}
+      />);
 
     expect(screen.getByText("My Mac")).toBeTruthy();
     expect(word()).toBe("Unavailable");
@@ -64,7 +69,12 @@ describe("TaskListSectionHeading", () => {
   it("says Connecting while its lease is connecting", () => {
     const fixture = authority();
     expect(leaseStatusOf(fixture, HOST_ID)).toBe("connecting");
-    render(<TaskListSectionHeading heading="My Mac" hostId={HOST_ID} />);
+    render(<TaskListSectionHeading
+        heading="My Mac"
+        bucket="local"
+        hostId={HOST_ID}
+        count={2}
+      />);
 
     expect(word()).toBe("Connecting");
   });
@@ -76,7 +86,12 @@ describe("TaskListSectionHeading", () => {
       fixture.expectRestart(HOST_ID);
     });
     expect(leaseStatusOf(fixture, HOST_ID)).toBe("restarting-expected");
-    render(<TaskListSectionHeading heading="My Mac" hostId={HOST_ID} />);
+    render(<TaskListSectionHeading
+        heading="My Mac"
+        bucket="local"
+        hostId={HOST_ID}
+        count={2}
+      />);
 
     expect(word()).toBe("Connecting");
   });
@@ -87,7 +102,12 @@ describe("TaskListSectionHeading", () => {
       fixture.connectComputer(HOST_ID);
     });
     expect(leaseStatusOf(fixture, HOST_ID)).toBe("ready");
-    render(<TaskListSectionHeading heading="My Mac" hostId={HOST_ID} />);
+    render(<TaskListSectionHeading
+        heading="My Mac"
+        bucket="local"
+        hostId={HOST_ID}
+        count={2}
+      />);
 
     expect(screen.getByText("My Mac")).toBeTruthy();
     expect(word()).toBeNull();
@@ -98,7 +118,12 @@ describe("TaskListSectionHeading", () => {
     act(() => {
       fixture.goCold(HOST_ID);
     });
-    render(<TaskListSectionHeading heading="My Mac" hostId={HOST_ID} />);
+    render(<TaskListSectionHeading
+        heading="My Mac"
+        bucket="local"
+        hostId={HOST_ID}
+        count={2}
+      />);
     expect(word()).toBe("Unavailable");
 
     act(() => {
@@ -107,12 +132,31 @@ describe("TaskListSectionHeading", () => {
     expect(word()).toBeNull();
   });
 
+  it("names how many tabs the group holds, for a screen reader as words", () => {
+    render(
+      <TaskListSectionHeading
+        heading="Personal"
+        bucket="personal"
+        hostId={null}
+        count={3}
+      />,
+    );
+
+    expect(screen.getByText("3")).toBeTruthy();
+    expect(screen.getByText(", 3 open")).toBeTruthy();
+  });
+
   it("says nothing for a group that is no computer's, whatever the leases say", () => {
     const fixture = authority();
     act(() => {
       fixture.goCold(HOST_ID);
     });
-    render(<TaskListSectionHeading heading="Personal" hostId={null} />);
+    render(<TaskListSectionHeading
+        heading="Personal"
+        bucket="personal"
+        hostId={null}
+        count={2}
+      />);
 
     expect(screen.getByText("Personal")).toBeTruthy();
     expect(word()).toBeNull();
@@ -124,7 +168,12 @@ describe("TaskListSectionHeading", () => {
       fixture.connectComputer(HOST_ID);
       fixture.goCold(OTHER_ID);
     });
-    render(<TaskListSectionHeading heading="My Mac" hostId={HOST_ID} />);
+    render(<TaskListSectionHeading
+        heading="My Mac"
+        bucket="local"
+        hostId={HOST_ID}
+        count={2}
+      />);
 
     expect(word()).toBeNull();
   });

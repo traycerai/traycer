@@ -862,7 +862,7 @@ describe("a task the list reads by id", () => {
     return () => latest;
   }
 
-  it("puts a factory no loaded page names under Factories, in its colour", async () => {
+  it("puts a factory no loaded page names as a factory, in its colour", async () => {
     const facts = renderOpenTaskFacts([FACTORY_ID]);
     await waitFor(() => {
       expect(facts()?.byId.get(FACTORY_ID)?.kind).toBe("factory");
@@ -875,16 +875,12 @@ describe("a task the list reads by id", () => {
       openTaskId: FACTORY_ID,
     });
     expect(
-      model.categories.map((category) => [
-        category.kind,
-        category.sections.flatMap((section) =>
-          section.rows.map((row) => row.id),
-        ),
+      model.sections.map((section) => [
+        section.key,
+        section.factories.map((row) => row.id),
+        section.tasks.map((row) => row.id),
       ]),
-    ).toEqual([
-      ["factory", [FACTORY_ID]],
-      ["task", []],
-    ]);
+    ).toEqual([["personal", [FACTORY_ID], []]]);
     expect(facts()?.byId.get(FACTORY_ID)?.badgeColor).toBe("green");
   });
 

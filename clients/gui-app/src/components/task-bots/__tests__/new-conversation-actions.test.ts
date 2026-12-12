@@ -52,7 +52,7 @@ function readyTarget(
   spec: IntroDraftSpec,
   navigate: UseNavigateResult<string>,
 ) {
-  return { spec, navigate, answered: true };
+  return { spec, environments: [], navigate, answered: true };
 }
 
 /**
@@ -85,8 +85,7 @@ function resetWorld(): void {
   });
   useSideTabStripStore.setState({
     excludedEnvironmentIds: [],
-    factoriesFolded: false,
-    tasksFolded: false,
+    foldedSectionKeys: [],
   });
   // The drafts are persisted.
   localStorage.clear();
@@ -112,7 +111,7 @@ describe("startNewTask", () => {
   it("opens the task once, with its replace option, as soon as a target is registered", async () => {
     const { actions, navigate } = await load();
 
-    actions.startNewTask({ replace: true });
+    actions.startNewTask({ replace: true, environmentId: null });
 
     expect(navigation.open).not.toHaveBeenCalled();
 
@@ -133,8 +132,8 @@ describe("startNewTask", () => {
 
   it("keeps only the last request made before a target is registered", async () => {
     const { actions, navigate } = await load();
-    actions.startNewTask({ replace: true });
-    actions.startNewTask({ replace: false });
+    actions.startNewTask({ replace: true, environmentId: null });
+    actions.startNewTask({ replace: false, environmentId: null });
 
     actions.registerNewTaskTarget(readyTarget(taskSpec(PERSONAL), navigate));
 
@@ -142,7 +141,7 @@ describe("startNewTask", () => {
     expect(navigation.open.mock.calls[0][2]).toEqual({ replace: false });
   });
 
-  it("opens an intro draft marked as a new task under the target's spec, and unfolds the Tasks category", async () => {
+  it("opens an intro draft marked as a new task under the target's spec, and unfolds its section", async () => {
     const {
       actions,
       useLandingDraftStore,
@@ -153,11 +152,13 @@ describe("startNewTask", () => {
     navigation.open.mockImplementation(() => {
       useLandingDraftStore.getState().createDraft(null);
     });
-    useSideTabStripStore.getState().setCategoryFolded("tasks", true);
+    useSideTabStripStore.getState().setSectionFolded(TEAM.id, true);
     actions.registerNewTaskTarget(readyTarget(taskSpec(TEAM), navigate));
-    expect(useSideTabStripStore.getState().tasksFolded).toBe(true);
+    expect(useSideTabStripStore.getState().foldedSectionKeys).toEqual([
+      TEAM.id,
+    ]);
 
-    actions.startNewTask({ replace: false });
+    actions.startNewTask({ replace: false, environmentId: null });
 
     expect(navigation.open).toHaveBeenCalledTimes(1);
     expect(navigation.open.mock.calls[0][2]).toEqual({ replace: false });
@@ -169,7 +170,7 @@ describe("startNewTask", () => {
       badgeColor: null,
       hostId: "host-a",
     });
-    expect(useSideTabStripStore.getState().tasksFolded).toBe(false);
+    expect(useSideTabStripStore.getState().foldedSectionKeys).toEqual([]);
   });
 
   it("opens under the spec the shell published last", async () => {
@@ -183,7 +184,7 @@ describe("startNewTask", () => {
     unregisterFirst();
     actions.registerNewTaskTarget(readyTarget(taskSpec(TEAM), navigate));
 
-    actions.startNewTask({ replace: false });
+    actions.startNewTask({ replace: false, environmentId: null });
 
     const draftId = useLandingDraftStore.getState().activeDraftId;
     if (draftId === null) throw new Error("expected the new draft");
@@ -306,7 +307,7 @@ describe("registerNewTaskTarget", () => {
     );
 
     unregisterStale();
-    actions.startNewTask({ replace: false });
+    actions.startNewTask({ replace: false, environmentId: null });
 
     expect(navigation.open).toHaveBeenCalledTimes(1);
     const draftId = useLandingDraftStore.getState().activeDraftId;
@@ -315,7 +316,7 @@ describe("registerNewTaskTarget", () => {
 
     // The newer target's own unregister takes it away: a new task waits again.
     unregisterNewer();
-    actions.startNewTask({ replace: false });
+    actions.startNewTask({ replace: false, environmentId: null });
 
     expect(navigation.open).toHaveBeenCalledTimes(1);
   });
@@ -327,13 +328,13 @@ function target(
   navigate: UseNavigateResult<string>,
   state: { readonly answered: boolean },
 ) {
-  return { spec, navigate, ...state };
+  return { spec, environments: [], navigate, ...state };
 }
 
 describe("a target read before the environment directory answered", () => {
   it("opens a request made before the shell published as soon as one registers, exactly once", async () => {
     const { actions, navigate } = await load();
-    actions.startNewTask({ replace: true });
+    actions.startNewTask({ replace: true, environmentId: null });
 
     actions.registerNewTaskTarget(
       target(taskSpec(PERSONAL), navigate, { answered: false }),
@@ -352,7 +353,7 @@ describe("a target read before the environment directory answered", () => {
       target(taskSpec(PERSONAL), navigate, { answered: false }),
     );
 
-    actions.startNewTask({ replace: false });
+    actions.startNewTask({ replace: false, environmentId: null });
 
     expect(navigation.open).toHaveBeenCalledTimes(1);
   });
@@ -371,7 +372,7 @@ describe("a target read before the environment directory answered", () => {
 
   it("opens a request made before the shell published once, though the shell registers, leaves and registers again", async () => {
     const { actions, navigate } = await load();
-    actions.startNewTask({ replace: false });
+    actions.startNewTask({ replace: false, environmentId: null });
     const ready = target(taskSpec(PERSONAL), navigate, {
       answered: true,
     });
@@ -413,7 +414,7 @@ describe("a draft marked before the environment directory answered", () => {
     actions.registerNewTaskTarget(
       target(taskSpec(PERSONAL), navigate, { answered: false }),
     );
-    actions.startNewTask({ replace: false });
+    actions.startNewTask({ replace: false, environmentId: null });
     const draftId = useLandingDraftStore.getState().activeDraftId;
     if (draftId === null) throw new Error("expected the new draft");
     expect(row(draftId)?.intro?.environment).toEqual(PERSONAL);
@@ -772,7 +773,7 @@ describe("newTaskSendHold: what a send from a provisional new task waits for", (
 describe("__resetNewTaskActionsForTesting", () => {
   it("forgets a request waiting for a target, so the next target opens nothing", async () => {
     const { actions, navigate } = await load();
-    actions.startNewTask({ replace: false });
+    actions.startNewTask({ replace: false, environmentId: null });
 
     actions.__resetNewTaskActionsForTesting();
     actions.registerNewTaskTarget(readyTarget(taskSpec(PERSONAL), navigate));
@@ -796,7 +797,7 @@ describe("__resetNewTaskActionsForTesting", () => {
     actions.registerNewTaskTarget(readyTarget(taskSpec(PERSONAL), navigate));
 
     actions.__resetNewTaskActionsForTesting();
-    actions.startNewTask({ replace: false });
+    actions.startNewTask({ replace: false, environmentId: null });
 
     expect(navigation.open).not.toHaveBeenCalled();
   });
