@@ -149,6 +149,8 @@ import {
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
+import { makePublishedChatTileRef } from "@/stores/epics/canvas/tile-schema/published-chat-tile";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { readyHost } from "@/lib/chats/__tests__/mounted-surface-fixtures";
@@ -3753,20 +3755,32 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     expect(useTaskPanelStore.getState().viewByTabId[VIEW_TAB_ID]).toBe("bots");
   });
 
-  function renderArchivedChatTab(): void {
-    warmEpic("epic-1", [
-      chatProjection(CHAT.id, { archivedAt: 1_700_000_000 }),
-    ]);
+  function renderTabMenu(
+    chats: ReadonlyArray<ChatProjection>,
+    tab: EpicCanvasTileRef,
+  ): void {
+    warmEpic("epic-1", chats);
     const session = __getOpenEpicRegistryForTests().peek("epic-1");
     if (session === null) throw new Error("epic-1 is not warm");
-    const tabs = [SPEC, CHAT];
+    const tabs = [SPEC, tab];
     seedCanvas(tabs, SPEC.instanceId);
     render(
       <EpicSessionContext.Provider value={session}>
         {groupView(tabs, SPEC.instanceId, true)}
       </EpicSessionContext.Provider>,
     );
-    fireEvent.contextMenu(screen.getByTestId(`tab-item-${CHAT.instanceId}`));
+    fireEvent.contextMenu(screen.getByTestId(`tab-item-${tab.instanceId}`));
+  }
+
+  function renderArchivedChatTab(): void {
+    renderTabMenu(
+      [chatProjection(CHAT.id, { archivedAt: 1_700_000_000 })],
+      CHAT,
+    );
+  }
+
+  function revealItem(): HTMLElement | null {
+    return screen.queryByRole("menuitem", { name: "Reveal in Sidebar" });
   }
 
   it("reveals an archived chat's tab in the Agents tree on desktop, showing every bot with Working off", () => {
@@ -3808,6 +3822,48 @@ describe("<TabGroupView /> Reveal in Sidebar", () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  it("offers no Reveal in Sidebar for a teammate's published tab whose chat id is a local archived chat's", () => {
+    renderTabMenu(
+      [chatProjection(CHAT.id, { archivedAt: 1_700_000_000 })],
+      makePublishedChatTileRef({
+        taskId: "epic-1",
+        chatId: CHAT.id,
+        ownerUserId: "teammate-user",
+        ownerHostId: "host-B",
+        name: "Teammate's chat",
+        hostId: "host-A",
+      }),
+    );
+
+    expect(revealItem()).toBeNull();
+  });
+
+  it("offers no Reveal in Sidebar for an archived chat's tab while the Agents panel is switched off, and changes nothing", () => {
+    useLayoutStore.setState({
+      ...DEFAULT_LAYOUT_SNAPSHOT,
+      overrides: { railAgents: { shown: "hidden" } },
+    });
+    useChatTreeViewStore.getState().pickBot(VIEW_TAB_ID, "bot-picked");
+    useChatTreeViewStore.getState().setWorking(VIEW_TAB_ID, true);
+
+    renderArchivedChatTab();
+
+    expect(revealItem()).toBeNull();
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[VIEW_TAB_ID],
+    ).toBeUndefined();
+    expect(useChatTreeViewStore.getState().viewByTabId[VIEW_TAB_ID]).toEqual({
+      pick: { bot: "bot-picked" },
+      working: true,
+    });
+  });
+
+  it("offers no Reveal in Sidebar for a chat tab whose chat the task does not hold", () => {
+    renderTabMenu([chatProjection("chat-other", {})], CHAT);
+
+    expect(revealItem()).toBeNull();
   });
 
   it("targets a host-bound terminal row", () => {

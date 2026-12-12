@@ -23,6 +23,33 @@ async function picture(
   await page.screenshot({ path: testInfo.outputPath(name) });
 }
 
+// Rows that leave the tree slide away for a moment, so a picture taken as the
+// reveal lands shows them mid-move. Waits until the tree's rows have kept the
+// same count and positions for ten frames in a row.
+async function settled(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        let previous = "";
+        let steady = 0;
+        const check = (): void => {
+          const rows = Array.from(
+            document.querySelectorAll('[role="treeitem"]'),
+          ).map((element) => Math.round(element.getBoundingClientRect().top));
+          const key = rows.join(",");
+          steady = key === previous ? steady + 1 : 0;
+          previous = key;
+          if (steady >= 10) {
+            resolve();
+            return;
+          }
+          requestAnimationFrame(check);
+        };
+        requestAnimationFrame(check);
+      }),
+  );
+}
+
 test("Reveal in Sidebar on an archived chat's tab shows its row in the Agents tree", async ({
   page,
 }, testInfo) => {
@@ -48,6 +75,12 @@ test("Reveal in Sidebar on an archived chat's tab shows its row in the Agents tr
   await expect(page.getByRole("switch", { name: "Working" })).not.toBeChecked();
   await expect(row).toBeVisible();
   await expect(row).toContainText("Archived");
-  await nextFrames(page, 4);
+  const target = page.locator('[data-sidebar-node-id="wp-old-sweep"]');
+  await expect(target).toHaveAttribute(
+    "data-sidebar-reveal-highlighted",
+    "true",
+  );
+  await expect(target).toBeInViewport({ ratio: 1 });
+  await settled(page);
   await picture(page, testInfo, "revealed-archived-row-dark.png");
 });

@@ -604,7 +604,7 @@ function ArchivedChatTab(): ReactNode {
         onRevealInSidebar={() => {
           revealChatInTaskPanel(SESSION, VIEW_TAB_ID, ARCHIVED_CHAT_ID);
         }}
-        revealRow={{ kind: "chat", id: ARCHIVED_CHAT_ID }}
+        revealRow={{ kind: "chat", id: ARCHIVED_CHAT_ID, published: false }}
         onCopyFilePath={null}
         onRename={() => undefined}
         canRename={false}
