@@ -11,7 +11,7 @@ import {
   COMPOSER_ATTACHMENT_DROP_TARGET_TYPE,
   type ComposerAttachmentDropTargetData,
 } from "@/components/epic-canvas/dnd/dnd";
-import { readActiveDragSource } from "@/components/epic-canvas/dnd/root-dnd-collision";
+import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { ComposerDropOverlay } from "@/components/home/composer/composer-shell";
 
@@ -55,13 +55,13 @@ export function ComposerAttachmentDropZone(props: {
     props.viewTabId,
   ]);
   const occurrenceId = useId();
-  const { setNodeRef, isOver, active } = useDroppable({
+  const { setNodeRef, isOver } = useDroppable({
     id: `composer-attachment:${occurrenceId}`,
     data: target ?? undefined,
     disabled: target === null,
   });
   // Over a drop it swallows, the box shows nothing: it does not take it.
-  const activeSource = active === null ? null : readActiveDragSource(active);
+  const activeSource = useEpicDndStore((state) => state.activeSource);
   const accepting =
     isOver &&
     target !== null &&
