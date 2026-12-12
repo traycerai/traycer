@@ -1182,9 +1182,9 @@ description: Reviews a   # what the agent matches on
 ...instructions the agent follows...`;
 
 /**
- * What the open skill's dialog offers. A skill applied from Personal's old
- * settings keeps only Remove: the host forwards only Remove for it, so edit
- * and update are held off.
+ * What the open skill's dialog offers. The host forwards only Remove for a
+ * skill applied from Personal's old settings, so its edit and update are held
+ * off.
  */
 function useOpenSkillActions({
   providerId,
