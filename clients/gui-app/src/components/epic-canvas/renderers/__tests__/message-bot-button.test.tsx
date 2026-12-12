@@ -282,6 +282,45 @@ describe("Message <bot>", () => {
     expect(chipFor(BUILD_ID)).toMatchObject({ chatId: WORKER_ID });
   });
 
+  it("keeps a writable destination when the worker's bot becomes listed as unchecked", () => {
+    mount([
+      chat(RELEASE_ID, RELEASE.title, {
+        parentId: "unavailable-parent",
+        createdAt: RELEASE.createdAt,
+      }),
+      BUILD,
+      WORKER,
+    ]);
+    const task = getOpenEpicRegistry().peek(EPIC_ID);
+    if (task === null) throw new Error("task not warm");
+    expect(primaryLabel()).toBe("Message Build runner");
+
+    act(() => {
+      task.store.setState((state) => ({
+        chatMigration: {
+          ...state.chatMigration,
+          result: {
+            runId: 1,
+            quiet: false,
+            outcome: "done",
+            reason: null,
+            kindlessAreUpdating: false,
+            exemptChatIds: [],
+            uncheckedChatIds: [{ chatId: RELEASE_ID, ownerUserId: "owner-1" }],
+            setAsideChatIds: [],
+            counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 0 },
+          },
+        },
+      }));
+    });
+
+    expect(primaryLabel()).toBe("Message Build runner");
+    expect(screen.queryByTestId("message-bot-more")).toBeNull();
+    fireEvent.click(screen.getByTestId("message-bot-primary"));
+    expect(chipFor(BUILD_ID)).toMatchObject({ chatId: WORKER_ID });
+    expect(openChatIds()).toEqual([BUILD_ID]);
+  });
+
   it("brings the button back when the refusal of a sole bot's computer clears", () => {
     act(() => {
       recordHostOlderThanDataRefusal({
