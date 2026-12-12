@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { QueryClient } from "@tanstack/react-query";
 import * as Y from "yjs";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
@@ -41,12 +41,15 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
  * table, the person's long message, and last the person's message the host
  * has not accepted yet. `?timestamps=hidden` is the Layout setting that hides
  * message times. `window.__bubbleTime.accept()` is the host accepting the last
- * message; `browser-tests/courier-bubble-time.spec.ts` drives it.
+ * message, and `setLastText` gives that message another text, for a sweep
+ * over lengths; `browser-tests/courier-bubble-time.spec.ts` drives it.
  */
 
 interface BubbleTimeProbe {
   readonly ready: true;
   readonly accept: () => void;
+  /** Replaces the text of the person's last message, sent or not. */
+  readonly setLastText: (text: string) => void;
 }
 
 declare global {
@@ -62,6 +65,8 @@ const VIEW_TAB_ID = "bubble-time-tab";
 const INSTANCE_ID = "bubble-time-instance";
 const PARAMS = new URLSearchParams(window.location.search);
 const TIMESTAMPS_HIDDEN = PARAMS.get("timestamps") === "hidden";
+/** The last message's status until accepted: `?status=Setting up`, else Sending. */
+const STATUS = PARAMS.get("status") ?? "Sending";
 
 /** Ten in the morning today, so every time reads as a clock and no date. */
 const START = new Date().setHours(10, 0, 0, 0);
@@ -150,11 +155,11 @@ const SETTLED_ROWS: ReadonlyArray<ChatMessage> = [
   ),
 ];
 
-/** The person's last message, before and after the host accepts it. */
-const ACCEPTED_ROW = person(6, START + 11 * MINUTE, "A short note");
-const SENDING_ROW: ChatMessage = { ...ACCEPTED_ROW, statusLabel: "Sending" };
-const WHILE_SENDING = [...SETTLED_ROWS, SENDING_ROW];
-const ONCE_ACCEPTED = [...SETTLED_ROWS, ACCEPTED_ROW];
+/** The person's last message, before or after the host accepts it. */
+function lastRow(text: string, accepted: boolean): ChatMessage {
+  const row = person(6, START + 11 * MINUTE, text);
+  return accepted ? row : { ...row, statusLabel: STATUS };
+}
 
 function encodeBase64(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes));
@@ -220,6 +225,11 @@ const LAYOUT = TIMESTAMPS_HIDDEN
 
 function Transcript(): ReactNode {
   const [accepted, setAccepted] = useState(false);
+  const [lastText, setLastText] = useState("A short note");
+  const messages = useMemo(
+    () => [...SETTLED_ROWS, lastRow(lastText, accepted)],
+    [accepted, lastText],
+  );
   const subagentDrillIn = useSubagentDrillIn(true);
   useLayoutEffect(() => {
     setInstanceLive(INSTANCE_ID, true);
@@ -228,6 +238,7 @@ function Transcript(): ReactNode {
       accept: () => {
         setAccepted(true);
       },
+      setLastText,
     };
     return () => {
       window.__bubbleTime = undefined;
@@ -249,7 +260,7 @@ function Transcript(): ReactNode {
                 epicId={EPIC_ID}
                 hostId={null}
                 payerHostId={null}
-                messages={accepted ? ONCE_ACCEPTED : WHILE_SENDING}
+                messages={messages}
                 transcriptWindow={null}
                 onVisibleOrdinalRangeChange={() => undefined}
                 onFindReadOrdinalChange={() => undefined}
@@ -287,7 +298,7 @@ export function CourierBubbleTimeFixture(): ReactNode {
       <EpicSessionContext value={SESSION}>
         <EpicViewTabContext value={VIEW_TAB_ID}>
           <TabHostContext value={HOST_ID}>
-            <div className="flex h-dvh w-full flex-col bg-canvas text-canvas-foreground">
+            <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
               <Transcript />
             </div>
           </TabHostContext>
