@@ -185,9 +185,16 @@ for (const phone of PHONES) {
           await page.getByTestId("user-menu-trigger").tap();
           const menu = page.getByTestId("user-menu-content");
           await expect(menu).toBeVisible();
-          await page.touchscreen.tap(phone.width - 5, phone.height / 2);
+          // The empty space beside the Tasks heading's + : a tap in the list.
+          const plus = await page
+            .locator('button[aria-label="New task"]')
+            .boundingBox();
+          expect(plus).not.toBeNull();
+          if (plus === null) return;
+          await page.touchscreen.tap(plus.x - 40, plus.y + plus.height / 2);
           await expect(menu).toBeHidden();
-          await nextFrames(page, 10);
+          // A label opens on a delay after the focus returns; the wait is the claim.
+          await page.waitForTimeout(1200);
           await expect(
             page.getByRole("tooltip").filter({ hasText: NAME }),
           ).toHaveCount(0);
