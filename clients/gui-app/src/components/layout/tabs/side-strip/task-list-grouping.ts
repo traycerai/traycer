@@ -38,6 +38,8 @@ export function computerGroupName(
 }
 
 const SHARED_HEADING = "Shared with me";
+/** The shared group's id among the groups the list draws; no environment's id. */
+const SHARED_GROUP_ID = "shared";
 
 export type TaskListBucket = "personal" | "team" | "local";
 
@@ -109,7 +111,7 @@ export interface TaskListSection<
   Row extends TaskListGroupInput = TaskListGroupInput,
 > {
   readonly key: string;
-  /** Hidden when the tick set names exactly one environment. */
+  /** `null` when the list shows no environment headings. */
   readonly heading: string | null;
   /** The computer of a group of computer-only tasks; `null` for any other. */
   readonly hostId: string | null;
@@ -127,7 +129,13 @@ export interface TaskListCategory<
 export interface TaskListModel<
   Row extends TaskListGroupInput = TaskListGroupInput,
 > {
-  /** Environment sub-headings, hidden when exactly one environment is ticked. */
+  /**
+   * Environment sub-headings: shown while the list holds tasks in more than
+   * one group, Factories and Tasks together, and "Shared with me" a group of
+   * its own. A computer's group alone keeps its heading, which names the
+   * computer and says when it cannot answer, unless the switcher names it
+   * as the one environment shown.
+   */
   readonly showEnvironmentHeadings: boolean;
   readonly categories: readonly TaskListCategory<Row>[];
 }
@@ -228,6 +236,9 @@ export function environmentSwitchLabel(
  * environment then shows as if ticked, holding just that row.
  *
  * Each section keeps the rows in the order they came in.
+ *
+ * A list whose tasks are all in one group names no group: an environment
+ * ticked with no tasks draws nothing, so it does not count.
  */
 export function groupTaskList<Row extends TaskListGroupInput>(input: {
   readonly rows: readonly Row[];
@@ -249,26 +260,37 @@ export function groupTaskList<Row extends TaskListGroupInput>(input: {
     if (row.kind === "factory") factoryRows.push(row);
     else taskRows.push(row);
   }
-  const showEnvironmentHeadings = shownIds.size !== 1;
-  const categories: TaskListCategory<Row>[] = [];
-  const factories = categoryOf({
-    kind: "factory",
-    rows: factoryRows,
-    environments,
-    viewerId,
-    showEnvironmentHeadings,
-  });
-  categories.push(factories);
-  categories.push(
+  const groups = new Map<string, string | null>();
+  const categories = [
+    categoryOf({
+      kind: "factory",
+      rows: factoryRows,
+      environments,
+      viewerId,
+      groups,
+    }),
     categoryOf({
       kind: "task",
       rows: taskRows,
       environments,
       viewerId,
-      showEnvironmentHeadings,
+      groups,
     }),
-  );
-  return { showEnvironmentHeadings, categories };
+  ];
+  const showEnvironmentHeadings =
+    groups.size > 1 ||
+    (shownIds.size > 1 && [...groups.values()].some((host) => host !== null));
+  if (showEnvironmentHeadings) return { showEnvironmentHeadings, categories };
+  return {
+    showEnvironmentHeadings,
+    categories: categories.map((category) => ({
+      ...category,
+      sections: category.sections.map((section) => ({
+        ...section,
+        heading: null,
+      })),
+    })),
+  };
 }
 
 export function groupInputFromTask(
@@ -346,9 +368,10 @@ function categoryOf<Row extends TaskListGroupInput>(input: {
   readonly rows: readonly Row[];
   readonly environments: readonly TaskListEnvironmentOption[];
   readonly viewerId: string | null;
-  readonly showEnvironmentHeadings: boolean;
+  /** Each group a section is drawn for, by id, with its computer; filled here. */
+  readonly groups: Map<string, string | null>;
 }): TaskListCategory<Row> {
-  const { kind, rows, environments, viewerId, showEnvironmentHeadings } = input;
+  const { kind, rows, environments, viewerId, groups } = input;
   const sections: TaskListSection<Row>[] = [];
   const shared: Row[] = [];
   for (const environment of environments) {
@@ -360,15 +383,17 @@ function categoryOf<Row extends TaskListGroupInput>(input: {
       else own.push(row);
     }
     if (own.length > 0) {
+      groups.set(environment.id, environment.hostId);
       sections.push({
         key: `${kind}:${environment.id}`,
-        heading: showEnvironmentHeadings ? environment.label : null,
+        heading: environment.label,
         hostId: environment.hostId,
         rows: own,
       });
     }
   }
   if (shared.length > 0) {
+    groups.set(SHARED_GROUP_ID, null);
     sections.push({
       key: `${kind}:shared`,
       heading: SHARED_HEADING,
