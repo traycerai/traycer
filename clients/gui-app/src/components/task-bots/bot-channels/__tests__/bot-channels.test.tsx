@@ -1,6 +1,8 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
-import { userEvent } from "@testing-library/user-event";
+import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { encodeBase64 } from "@traycer-clients/shared/cloud-chat/bytes";
 import type { BotConnectorSettingsFailure } from "@traycer-clients/shared/host-client/bot-connector-settings";
 import {
   BOT,
@@ -25,7 +27,10 @@ import {
   isChecked,
   signIn,
   signOut,
+  type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
+import { BLUE_LOOK } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-looks";
+import { mascotPng } from "@/lib/task-bots/mascot-png";
 
 const navigateMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/settings-navigation", () => ({
@@ -41,6 +46,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   signOut();
 });
 
@@ -660,4 +666,250 @@ describe("the reads of a bot after a Connect", () => {
       expect(opsOf(server, "audience.get")).toHaveLength(reads);
     },
   );
+});
+
+describe("the picture a Connect sends", () => {
+  const PICTURE_ROUTES = { ...EDITABLE, pictureRoutes: true };
+
+  /** Mounts with every read answered, so the picture read has settled. */
+  async function mountSettled(server: Server): Promise<QueryClient> {
+    const view = mount(server, PICTURE_ROUTES);
+    await sectionLoaded();
+    await waitFor(() => {
+      expect(opsOf(server, "picture.get")).toHaveLength(1);
+      expect(view.queryClient.isFetching()).toBe(0);
+    });
+    return view.queryClient;
+  }
+
+  it("stages and names the harness look's picture before the channel is enabled, when the bot has none", async () => {
+    const server = createServer({ channels: [DISABLED_SLACK] });
+    const user = userEvent.setup();
+    await mountSettled(server);
+
+    await user.click(buttonNamed("Connect"));
+
+    await screen.findByText("Connected");
+    expect(
+      server.requests
+        .map((request) => request.op)
+        .filter(
+          (op) =>
+            op === "picture.stage" ||
+            op === "picture.update" ||
+            op === "channels.update",
+        ),
+    ).toEqual(["picture.stage", "picture.update", "channels.update"]);
+    expect(opsOf(server, "picture.stage")).toEqual([
+      {
+        op: "picture.stage",
+        upload: {
+          ...BOT,
+          pngBase64: encodeBase64(mascotPng(BLUE_LOOK)),
+          expectedUpdatedAt: STAMP,
+        },
+      },
+    ]);
+    expect(opsOf(server, "picture.update")).toEqual([
+      {
+        op: "picture.update",
+        write: { ...BOT, pictureId: "picture-1", expectedUpdatedAt: STAMP },
+      },
+    ]);
+  });
+
+  it("sends no picture when the bot already has one", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      picture: {
+        pictureId: "picture-stored",
+        pictureUrl: "https://pictures.example.test/picture-stored",
+        updatedAt: STAMP,
+      },
+    });
+    const user = userEvent.setup();
+    await mountSettled(server);
+
+    await user.click(buttonNamed("Connect"));
+
+    await screen.findByText("Connected");
+    expect(opsOf(server, "picture.stage")).toEqual([]);
+    expect(opsOf(server, "picture.update")).toEqual([]);
+    expect(opsOf(server, "channels.update")).toHaveLength(1);
+  });
+
+  it("says the connect failed, and enables nothing, when the picture does not upload", async () => {
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      pictureStageFailure: { kind: "unavailable" },
+    });
+    const user = userEvent.setup();
+    await mountSettled(server);
+
+    await user.click(buttonNamed("Connect"));
+
+    await screen.findByText("Couldn't connect. Try again.");
+    expect(opsOf(server, "picture.stage")).toHaveLength(1);
+    expect(opsOf(server, "picture.update")).toEqual([]);
+    expect(opsOf(server, "channels.update")).toEqual([]);
+    expect(screen.queryByText("Connected")).toBeNull();
+  });
+
+  describe("when the press reads the picture itself", () => {
+    /** Every request after `since` that sends a picture or enables Slack, in order. */
+    function sentSince(server: Server, since: number): string[] {
+      return server.requests
+        .slice(since)
+        .map((request) => request.op)
+        .filter(
+          (op) =>
+            op === "picture.stage" ||
+            op === "picture.update" ||
+            op === "channels.update",
+        );
+    }
+
+    async function advance(milliseconds: number): Promise<void> {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(milliseconds);
+      });
+    }
+
+    function newUser(): UserEvent {
+      return userEvent.setup({
+        advanceTimers: (milliseconds) => vi.advanceTimersByTime(milliseconds),
+      });
+    }
+
+    it("waits for the press's read before staging or enabling, then sends the upload and the channel in order", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const server = createServer({ channels: [DISABLED_SLACK] });
+      const user = newUser();
+      await mountSettled(server);
+      const gate = Promise.withResolvers<void>();
+      server.state.pictureGates.push(gate.promise);
+
+      await user.click(buttonNamed("Connect"));
+      await waitFor(() => {
+        expect(opsOf(server, "picture.get")).toHaveLength(2);
+      });
+      await advance(5_000);
+
+      expect(opsOf(server, "picture.stage")).toEqual([]);
+      expect(opsOf(server, "channels.update")).toEqual([]);
+      gate.resolve();
+      await screen.findByText("Connected");
+      expect(sentSince(server, 0)).toEqual([
+        "picture.stage",
+        "picture.update",
+        "channels.update",
+      ]);
+    });
+
+    it("says the connect failed, and reads nothing in the background, when the press's read fails; the next press reads and sends again", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const server = createServer({ channels: [DISABLED_SLACK] });
+      const user = newUser();
+      const view = mount(server, PICTURE_ROUTES);
+      await sectionLoaded();
+      await waitFor(() => {
+        expect(opsOf(server, "picture.get")).toHaveLength(1);
+        expect(view.queryClient.isFetching()).toBe(0);
+      });
+      server.state.pictureFailure = { kind: "unavailable" };
+
+      await user.click(buttonNamed("Connect"));
+
+      await screen.findByText("Couldn't connect. Try again.");
+      await waitFor(() => {
+        expect(view.queryClient.isFetching()).toBe(0);
+      });
+      const asked = opsOf(server, "picture.get").length;
+      await advance(120_000);
+      expect(opsOf(server, "picture.get")).toHaveLength(asked);
+      expect(sentSince(server, 0)).toEqual([]);
+      server.state.pictureFailure = null;
+      const before = server.requests.length;
+      await user.click(buttonNamed("Connect"));
+
+      await screen.findByText("Connected");
+      expect(server.requests.at(before)?.op).toBe("picture.get");
+      expect(sentSince(server, before)).toEqual([
+        "picture.stage",
+        "picture.update",
+        "channels.update",
+      ]);
+    });
+
+    // The section is drawn for the account signed in now, so the press's
+    // failure shows nowhere; what it sent is the proof.
+    it("sends nothing, and enables nothing, when the sign-in moved after the press's read", async () => {
+      const server = createServer({ channels: [DISABLED_SLACK] });
+      const user = userEvent.setup();
+      const queryClient = await mountSettled(server);
+      server.state.onPictureRead = () => {
+        server.state.onPictureRead = null;
+        server.moveClientIdentity("user-2");
+      };
+
+      await user.click(buttonNamed("Connect"));
+      await waitFor(() => {
+        expect(opsOf(server, "picture.get").length).toBeGreaterThan(1);
+        expect(queryClient.isMutating()).toBe(0);
+      });
+
+      expect(sentSince(server, 0)).toEqual([]);
+    });
+
+    it("sends the upload once when the naming lost to newer settings, enables nothing, reads again, and stages anew on the next press", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const moved = "2026-12-12T11:00:00.000Z";
+      const server = createServer({ channels: [DISABLED_SLACK] });
+      server.state.onPictureStaged = () => {
+        // Another writer moves the settings after the stage answered.
+        server.state.onPictureStaged = null;
+        server.state.picture = { ...server.state.picture, updatedAt: moved };
+      };
+      const user = newUser();
+      await mountSettled(server);
+      const before = {
+        audience: opsOf(server, "audience.get").length,
+        bindings: opsOf(server, "bindings.list").length,
+        pictures: opsOf(server, "picture.get").length,
+      };
+
+      await user.click(buttonNamed("Connect"));
+
+      await screen.findByText("Couldn't connect. Try again.");
+      await advance(120_000);
+      expect(opsOf(server, "picture.stage")).toHaveLength(1);
+      expect(opsOf(server, "picture.update")).toHaveLength(1);
+      expect(opsOf(server, "channels.update")).toEqual([]);
+      expect(opsOf(server, "audience.get").length).toBeGreaterThan(
+        before.audience,
+      );
+      expect(opsOf(server, "bindings.list").length).toBeGreaterThan(
+        before.bindings,
+      );
+      const asked = opsOf(server, "picture.get").length;
+      expect(asked).toBeGreaterThan(before.pictures + 1);
+      await user.click(buttonNamed("Connect"));
+
+      await screen.findByText("Connected");
+      expect(opsOf(server, "picture.get").length).toBeGreaterThan(asked);
+      expect(opsOf(server, "picture.stage")[1]).toEqual({
+        op: "picture.stage",
+        upload: {
+          ...BOT,
+          pngBase64: encodeBase64(mascotPng(BLUE_LOOK)),
+          expectedUpdatedAt: moved,
+        },
+      });
+      expect(opsOf(server, "picture.update")[1]).toEqual({
+        op: "picture.update",
+        write: { ...BOT, pictureId: "picture-2", expectedUpdatedAt: moved },
+      });
+      expect(opsOf(server, "channels.update")).toHaveLength(1);
+    });
+  });
 });

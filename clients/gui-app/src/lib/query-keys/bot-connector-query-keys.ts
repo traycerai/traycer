@@ -80,6 +80,15 @@ export const botConnectorQueryKeys = {
     ...scopeParts(scope),
     ...botParts(bot),
   ],
+  picture: (
+    scope: BotConnectorReadScope,
+    bot: ConnectorBotKey,
+  ): readonly unknown[] => [
+    "bot-connector-settings",
+    "picture",
+    ...scopeParts(scope),
+    ...botParts(bot),
+  ],
 };
 
 /**

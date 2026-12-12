@@ -78,6 +78,7 @@ import {
   chatMascotColor,
   drawsSameMascot,
   savedChatAppearance,
+  type MascotLook,
 } from "@/lib/task-bots/mascot-mark";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
@@ -298,6 +299,14 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
     enabled: ownsChat && memorySupported,
   });
   const memory = useMemoryDraft(memoryQuery.data?.memory);
+  // A look the host saved whose picture did not reach the chat platform:
+  // the next Save sends the look again (the same look changes nothing on the
+  // host) and then the picture, though the saved appearance now draws it.
+  const [pictureOwed, setPictureOwed] = useState<ChatAppearance | null>(null);
+  const mascotUnsaved =
+    appearance === null ||
+    !drawsSameMascot(chat.id, appearance, mascot) ||
+    (pictureOwed !== null && drawsSameMascot(chat.id, pictureOwed, mascot));
   const [runSettings, setRunSettings] = useState<ChatRunSettings | null>(null);
   const [runsOnPickPending, setRunsOnPickPending] = useState(false);
 
@@ -344,30 +353,25 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
           ),
       });
     }
-    if (
-      canWriteOwn &&
-      appearanceSupported &&
-      (appearance === null || !drawsSameMascot(chat.id, appearance, mascot))
-    ) {
-      writes.push({
-        field: "Mascot",
-        write: () =>
-          setAppearance
-            .mutateAsync({
-              epicId,
-              chatId: chat.id,
-              hostId,
-              appearance: mascot,
-            })
-            .then((answer) => {
-              if (answer.updated) {
-                connectors?.channels.appearanceSaved(
-                  chatMascot(chat.id, mascot),
-                );
-              }
-              return answer.updated;
-            }),
-      });
+    if (canWriteOwn && appearanceSupported && mascotUnsaved) {
+      writes.push(
+        mascotFieldOf({
+          connectors,
+          look: chatMascot(chat.id, mascot),
+          writeLook: async () =>
+            (
+              await setAppearance.mutateAsync({
+                epicId,
+                chatId: chat.id,
+                hostId,
+                appearance: mascot,
+              })
+            ).updated,
+          owePicture: (owed) => {
+            setPictureOwed(owed ? mascot : null);
+          },
+        }),
+      );
     }
     const trimmedMemory = memory.text.trim();
     if (
@@ -705,6 +709,7 @@ function closeSettingsOf(botChatId: string): void {
 
 /** The rename's entry among a Save's fields. */
 const NAME_FIELD = "Name";
+const MASCOT_FIELD = "Mascot";
 
 /** A byte count as the Memory limit says it. */
 function byteSize(bytes: number): string {
@@ -717,6 +722,36 @@ function byteSize(bytes: number): string {
 interface FieldWrite {
   readonly field: string;
   readonly write: () => Promise<boolean>;
+}
+
+/**
+ * The Mascot field of a Save. The look saved on the host is what the bot is:
+ * it is written first, and only once the host applied it is the picture of
+ * that look sent to the chat platform, against the bot's settings as this
+ * Save read them. A picture that does not land fails the field and stays
+ * owed, so Save again sends it; nothing is undone or sent on its own.
+ */
+function mascotFieldOf(args: {
+  readonly connectors: BotConnectorForms | null;
+  readonly look: MascotLook;
+  readonly writeLook: () => Promise<boolean>;
+  readonly owePicture: (owed: boolean) => void;
+}): FieldWrite {
+  const picture =
+    args.connectors === null
+      ? null
+      : args.connectors.channels.pictureUpload(args.look);
+  return {
+    field: MASCOT_FIELD,
+    write: async () => {
+      if (!(await args.writeLook())) return false;
+      const sent =
+        picture === null ||
+        ((await picture.stage()) && (await picture.commit()));
+      args.owePicture(!sent);
+      return sent;
+    },
+  };
 }
 
 /** Runs every write and answers the fields that did not land. */

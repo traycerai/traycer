@@ -13,6 +13,5 @@ function lookOfColor(hex: string): MascotLook {
   });
 }
 
-/** The mascot a bot is saved with, and a recoloured one it is saved with next. */
+/** The mascot a bot is saved with. */
 export const BLUE_LOOK = lookOfColor("#6aa7f5");
-export const AMBER_LOOK = lookOfColor("#e3ad55");
