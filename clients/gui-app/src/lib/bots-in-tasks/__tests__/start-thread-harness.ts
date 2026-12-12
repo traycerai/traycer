@@ -72,7 +72,8 @@ export interface App {
   readonly archiveRequests: SetChatArchivedRequest[];
   /** Resolves every held `epic.createChat`, each with the chat id it asked for. */
   readonly answerCreates: () => void;
-  readonly createTaskBot: () => void;
+  /** Whether Add a bot focused an open, unused bot rather than send a create. */
+  readonly createTaskBot: () => boolean;
   /** The task's own computer shakes hands as a Traycer that labels no chats. */
   readonly runOlderTraycerOnTaskHost: () => void;
   /** `hostId` shakes hands as a Traycer that labels no chats. */
@@ -359,7 +360,7 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
       });
     },
     createTaskBot: () => {
-      startThread.createTaskBot(TASK_ID);
+      return startThread.createTaskBot(TASK_ID);
     },
     startFreshThread: () => {
       startThread.startFreshThread(TASK_ID, BOT_ID);

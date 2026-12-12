@@ -146,6 +146,7 @@ function TaskBotsList(props: {
 }): ReactNode {
   const { epicId, showArchived } = props;
   const addBot = addBotAction;
+  const closeDrawer = useTaskPanelDrawerClose();
   // Every row listed under the heading: the person's bots and a teammate's.
   const teammateBots = use(TeammateTaskBotsContext);
   return (
@@ -158,7 +159,13 @@ function TaskBotsList(props: {
             <PanelIconButton
               label="Add a bot"
               onClick={() => {
-                addBot(epicId);
+                const focusedOpenBot = addBot(epicId);
+                // On a phone an open bot that is focused may already be the
+                // tile in front, which would not move the drawer, so the
+                // drawer goes. A new bot's tile closes it once the host makes
+                // it; a create that fails leaves the drawer open over its
+                // error.
+                if (focusedOpenBot && closeDrawer !== null) closeDrawer();
               }}
             >
               <Plus />
