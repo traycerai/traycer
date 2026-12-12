@@ -7633,24 +7633,29 @@ describe("chat tree on a mounting surface", () => {
     expect(startNewChat).not.toHaveBeenCalled();
   });
 
-  it("shows the row's controls at finger size when the surface reveals them, and as desktop's when not", () => {
+  it("shows the row's controls with their own row-tall hit area when the surface reveals them, and as desktop's when not", () => {
     seedChatTree();
     const revealed = renderOnSurface(mountedSurface({}));
     const menu = screen.getByTestId("epic-sidebar-more-chat-root");
     expect(menu.className).toContain("opacity-100");
-    expect(menu.className).toContain("pointer-coarse:min-h-[44px]");
-    expect(
-      screen.getByTestId("epic-sidebar-item-chat-root").className,
-    ).toContain("min-h-11");
+    expect(menu.className).toContain("before:-inset-x-1.5");
+    expect(menu.hasAttribute("data-own-hit-area")).toBe(true);
     revealed.unmount();
 
     renderOnSurface(mountedSurface({ revealRowControls: false }));
     const hoverMenu = screen.getByTestId("epic-sidebar-more-chat-root");
     expect(hoverMenu.className).toContain("opacity-0");
-    expect(hoverMenu.className).not.toContain("min-h-[44px]");
-    expect(
-      screen.getByTestId("epic-sidebar-item-chat-root").className,
-    ).not.toContain("min-h-11");
+    expect(hoverMenu.className).not.toContain("before:-inset-x-1.5");
+    expect(hoverMenu.hasAttribute("data-own-hit-area")).toBe(false);
+  });
+
+  it("keeps the row 28px tall on touch too", () => {
+    seedChatTree();
+    renderOnSurface(mountedSurface({}));
+
+    const row = screen.getByTestId("epic-sidebar-item-chat-root");
+    expect(row.className).toContain("min-h-7");
+    expect(row.className).not.toContain("min-h-11");
   });
 });
 
@@ -7745,7 +7750,7 @@ describe("artifact tree on a mounting surface", () => {
     ]);
   });
 
-  it("shows the row's controls at finger size when the surface reveals them", () => {
+  it("shows the row's controls with their own row-tall hit area when the surface reveals them", () => {
     renderArtifactsOnSurface(mountedArtifactSurface({}));
 
     for (const id of [
@@ -7754,11 +7759,17 @@ describe("artifact tree on a mounting surface", () => {
     ]) {
       const control = screen.getByTestId(id);
       expect(control.className).not.toContain("opacity-0");
-      expect(control.className).toContain("pointer-coarse:min-h-[44px]");
+      expect(control.className).toContain("before:-inset-x-1.5");
+      expect(control.hasAttribute("data-own-hit-area")).toBe(true);
     }
-    expect(
-      screen.getByTestId("epic-sidebar-item-spec-root").className,
-    ).toContain("h-11");
+  });
+
+  it("keeps the row 28px tall on touch too", () => {
+    renderArtifactsOnSurface(mountedArtifactSurface({}));
+
+    const row = screen.getByTestId("epic-sidebar-item-spec-root");
+    expect(row.className).toContain("h-7");
+    expect(row.className).not.toContain("h-11");
   });
 
   it("keeps the controls hover-revealed and compact when the surface does not reveal them", () => {
@@ -7772,11 +7783,9 @@ describe("artifact tree on a mounting surface", () => {
     ]) {
       const control = screen.getByTestId(id);
       expect(control.className).toContain("opacity-0");
-      expect(control.className).not.toContain("min-h-[44px]");
+      expect(control.className).not.toContain("before:-inset-x-1.5");
+      expect(control.hasAttribute("data-own-hit-area")).toBe(false);
     }
-    expect(
-      screen.getByTestId("epic-sidebar-item-spec-root").className,
-    ).not.toContain("h-11");
   });
 
   it("opens a finger's long press as the row's own … menu", async () => {

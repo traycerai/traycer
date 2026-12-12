@@ -1,6 +1,13 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
+import { boxRect, hitAreaOf, type Rect } from "./support/hit-area.ts";
+import {
+  anyOverlap,
+  measureRow,
+  type MeasuredRow,
+  type TreeRowTarget,
+} from "./support/tree-measure.ts";
 
 declare global {
   interface Window {
@@ -180,6 +187,79 @@ async function longPress(target: Locator): Promise<void> {
   await target.dispatchEvent("pointerup", init);
 }
 
+const ARTIFACT_ROWS = [PLAN, TICKET, SUB];
+const AGENT_ROWS = [BOT_DOCS, WORKER_DOCS, BOT, WORKER];
+
+function rowTarget(page: Page, id: string): TreeRowTarget {
+  const rowButton = row(page, id);
+  return {
+    id,
+    row: rowButton,
+    holder: rowButton.locator("xpath=.."),
+    title: rowButton.locator("span.truncate").first(),
+  };
+}
+
+/** Each listed row is 28px tall and the next one starts 2px below it. */
+async function expectRowsTight(
+  page: Page,
+  ids: ReadonlyArray<string>,
+): Promise<void> {
+  const measured: MeasuredRow[] = [];
+  for (const id of ids) measured.push(await measureRow(rowTarget(page, id)));
+  for (const [index, entry] of measured.entries()) {
+    expect(Math.abs(entry.box.height - 28)).toBeLessThanOrEqual(1);
+    const next = measured.at(index + 1);
+    if (next === undefined) continue;
+    expect(
+      Math.abs(next.box.y - (entry.box.y + entry.box.height) - 2),
+    ).toBeLessThanOrEqual(1);
+  }
+}
+
+/**
+ * Every control's hit area is at least 35.5 wide and as tall as its row, stays
+ * inside the row's own height, and meets no other control's.
+ */
+async function expectControlsFillTheRow(
+  page: Page,
+  ids: ReadonlyArray<string>,
+): Promise<void> {
+  const hits: Rect[] = [];
+  for (const id of ids) {
+    const measured = await measureRow(rowTarget(page, id));
+    expect(measured.controls.length).toBeGreaterThanOrEqual(2);
+    const own: Rect[] = [];
+    for (const control of measured.controls) {
+      expect(control.hit.width).toBeGreaterThanOrEqual(35.5);
+      expect(
+        Math.abs(control.hit.height - measured.box.height),
+      ).toBeLessThanOrEqual(1);
+      expect(control.hit.y).toBeGreaterThanOrEqual(measured.box.y - 1);
+      expect(control.hit.y + control.hit.height).toBeLessThanOrEqual(
+        measured.box.y + measured.box.height + 1,
+      );
+      expect(control.edgesReach).toBe(true);
+      own.push(control.hit);
+    }
+    expect(anyOverlap(own)).toBe(false);
+    hits.push(...own);
+  }
+  expect(anyOverlap(hits)).toBe(false);
+}
+
+/**
+ * A finger at the top-left corner of the control's hit area, which lies
+ * outside the control's drawn 24px box.
+ */
+async function tapCorner(page: Page, control: Locator): Promise<void> {
+  await settled(page);
+  const hit = await hitAreaOf(control);
+  const drawn = await boxRect(control);
+  expect(hit.x).toBeLessThan(drawn.x);
+  await page.touchscreen.tap(hit.x + 1, hit.y + 1);
+}
+
 for (const width of [360, 390] as const) {
   test.describe(`touch phone ${String(width)} wide`, () => {
     test.use({
@@ -355,65 +435,105 @@ for (const width of [360, 390] as const) {
       await expectOnScreen(page, width);
     });
 
-    test("artifact rows and their controls are finger-sized, and a long title ends before the first control", async ({
+    test("artifact rows are 28px tall, 2px apart", async ({ page }) => {
+      await openTree(page, "artifacts");
+
+      await expectRowsTight(page, ARTIFACT_ROWS);
+    });
+
+    test("agent rows are 28px tall, 2px apart", async ({ page }) => {
+      await openTree(page, "agents");
+
+      await expectRowsTight(page, AGENT_ROWS);
+    });
+
+    test("an artifact row's controls reach the row's height and no further, without meeting", async ({
+      page,
+    }) => {
+      await openTree(page, "artifacts");
+
+      await expectControlsFillTheRow(page, ARTIFACT_ROWS);
+    });
+
+    test("an agent row's controls reach the row's height and no further, without meeting", async ({
+      page,
+    }) => {
+      await openTree(page, "agents");
+
+      await expectControlsFillTheRow(page, AGENT_ROWS);
+    });
+
+    test("the chevron's hit area is 28px square", async ({ page }) => {
+      await openTree(page, "artifacts");
+
+      const hit = await hitAreaOf(chevronOf(page, PLAN));
+      expect(Math.abs(hit.width - 28)).toBeLessThanOrEqual(1);
+      expect(Math.abs(hit.height - 28)).toBeLessThanOrEqual(1);
+    });
+
+    test("a press at the corner of the ⋯'s hit area, outside its drawn box, opens its menu", async ({
+      page,
+    }) => {
+      await openTree(page, "artifacts");
+
+      await tapCorner(page, menuOf(page, TICKET));
+
+      await expect(menuOf(page, TICKET)).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+    });
+
+    test("a press at the corner of the add-child button's hit area, outside its drawn box, opens its menu", async ({
+      page,
+    }) => {
+      await openTree(page, "artifacts");
+
+      await tapCorner(page, page.getByTestId(`epic-sidebar-add-${TICKET}`));
+
+      await expect(
+        page.getByTestId(`epic-sidebar-add-${TICKET}`),
+      ).toHaveAttribute("aria-expanded", "true");
+    });
+
+    test("a press at the corner of the archive button's hit area, outside its drawn box, archives", async ({
+      page,
+    }) => {
+      await openTree(page, "agents");
+      const archive = page.getByTestId(`epic-sidebar-archive-${WORKER}`);
+      await archive.evaluate((node) => {
+        node.addEventListener("click", () => {
+          node.setAttribute("data-pressed", "true");
+        });
+      });
+
+      await tapCorner(page, archive);
+
+      await expect(archive).toHaveAttribute("data-pressed", "true");
+      expect(await closeCount(page)).toBe(0);
+    });
+
+    test("an artifact's long title ends before the first control", async ({
       page,
     }) => {
       await openTree(page, "artifacts");
       await expect(row(page, LONG)).toBeVisible();
 
-      expect((await boxOf(row(page, PLAN))).height).toBeGreaterThanOrEqual(
-        43.5,
-      );
-      for (const control of [
-        menuOf(page, PLAN),
-        page.getByTestId(`epic-sidebar-add-${PLAN}`),
-      ]) {
-        expect(await opacityOf(control)).toBe(1);
-        const box = await boxOf(control);
-        expect(box.width).toBeGreaterThanOrEqual(43.5);
-        expect(box.height).toBeGreaterThanOrEqual(43.5);
-      }
-      expect(
-        await chevronOf(page, PLAN).evaluate((node) =>
-          parseFloat(getComputedStyle(node, "::before").height),
-        ),
-      ).toBeGreaterThanOrEqual(43.5);
-      const firstControl = await boxOf(
-        page.getByTestId(`epic-sidebar-add-${LONG}`),
-      );
+      const hit = await hitAreaOf(page.getByTestId(`epic-sidebar-add-${LONG}`));
       expect(await labelRight(row(page, LONG))).toBeLessThanOrEqual(
-        firstControl.x + 0.5,
+        hit.x + 0.5,
       );
     });
 
-    test("agent rows and their controls are finger-sized, and a worker's title ends before the first control", async ({
-      page,
-    }) => {
+    test("a worker's title ends before the first control", async ({ page }) => {
       await openTree(page, "agents");
       await expect(row(page, WORKER)).toBeVisible();
 
-      expect((await boxOf(row(page, WORKER))).height).toBeGreaterThanOrEqual(
-        43.5,
-      );
-      for (const control of [
-        menuOf(page, WORKER),
-        page.getByTestId(`epic-sidebar-archive-${WORKER}`),
-      ]) {
-        expect(await opacityOf(control)).toBe(1);
-        const box = await boxOf(control);
-        expect(box.width).toBeGreaterThanOrEqual(43.5);
-        expect(box.height).toBeGreaterThanOrEqual(43.5);
-      }
-      expect(
-        await chevronOf(page, BOT).evaluate((node) =>
-          parseFloat(getComputedStyle(node, "::before").height),
-        ),
-      ).toBeGreaterThanOrEqual(43.5);
-      const firstControl = await boxOf(
+      const hit = await hitAreaOf(
         page.getByTestId(`epic-sidebar-archive-${WORKER}`),
       );
       expect(await labelRight(row(page, WORKER))).toBeLessThanOrEqual(
-        firstControl.x + 0.5,
+        hit.x + 0.5,
       );
     });
   });
