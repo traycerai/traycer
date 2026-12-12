@@ -84,3 +84,44 @@ test("Reveal in Sidebar on an archived chat's tab shows its row in the Agents tr
   await settled(page);
   await picture(page, testInfo, "revealed-archived-row-dark.png");
 });
+
+// A fork keeps its source's chat id, so a teammate's chat can share the
+// archived chat's id and sort above it in the tree. The reveal lands on the
+// first row with the id: it must never flash the teammate's.
+for (const archive of ["", "&archive=all"]) {
+  test(`Reveal in Sidebar never highlights a teammate's chat that shares the archived chat's id${archive === "" ? "" : " with all chats shown"}`, async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("workers-panel")}?archived=1&teammate=1${archive}`,
+    );
+    await page.waitForFunction(
+      () => window.__workersPanelProbe?.ready === true,
+    );
+    await expect(page.getByTestId("epic-chat-tree-region")).toBeVisible();
+    await nextFrames(page, 4);
+    const teammateRow = page.getByTestId(
+      "epic-sidebar-cloud-item-wp-old-sweep",
+    );
+    const localRow = page.getByTestId("epic-sidebar-item-wp-old-sweep");
+
+    await page.getByTestId("archived-chat-tab").click({ button: "right" });
+    await expect(
+      page.getByRole("menuitem", { name: "Close", exact: true }),
+    ).toBeVisible();
+    const item = page.getByRole("menuitem", { name: "Reveal in Sidebar" });
+    if ((await item.count()) > 0) {
+      await item.click();
+      await expect(localRow).toHaveAttribute(
+        "data-sidebar-reveal-highlighted",
+        "true",
+      );
+    }
+    await settled(page);
+
+    await expect(teammateRow).not.toHaveAttribute(
+      "data-sidebar-reveal-highlighted",
+      "true",
+    );
+  });
+}

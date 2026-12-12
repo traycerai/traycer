@@ -5,6 +5,7 @@ import {
   NotificationIndicatorsContext,
 } from "@/components/notifications/notification-indicator-context";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
 import * as Y from "yjs";
@@ -24,6 +25,7 @@ import { ContextMenu, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { TabStripContextMenu } from "@/components/epic-canvas/canvas/tab-strip-context-menu";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
+import { CHAT_ARCHIVE_VISIBILITY } from "@/stores/epics/left-panel-persisted";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
 import { useEpicSidebarExpansionStore } from "@/stores/epics/epic-sidebar-expansion-store";
@@ -84,6 +86,7 @@ recordNegotiatedHostManifest(HOST_ID, {
   "epic.createChat": { major: 1, minor: 6 },
   // Archived rows are hidden only where the host can archive.
   "epic.setChatArchived": { major: 1, minor: 1 },
+  "epic.listCloudChats": { major: 1, minor: 3 },
 });
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
   "terminal.list": () => ({
@@ -157,16 +160,47 @@ const INDICATORS = createNotificationIndicatorsStore({
   byOriginHostId: { [HOST_ID]: APPROVAL_ANSWER },
 });
 
+// `?teammate=1` lists a teammate's chat that shares the archived chat's id, as
+// a fork does: a live bot of its own, created at the same time and updated
+// later, so it sorts first in the tree.
+const TEAMMATE =
+  new URLSearchParams(window.location.search).get("teammate") === "1";
+const TEAMMATE_ROW: CloudChatSummaryV13 = {
+  identity: {
+    taskId: EPIC_ID,
+    chatId: "wp-old-sweep",
+    ownerUserId: "teammate-user",
+  },
+  ownerHostId: "teammate-host",
+  createdAt: NOW - 3_600_000 + 4500,
+  visibility: "task",
+  title: "Team fork",
+  isTitleEditedByUser: false,
+  parentChatId: null,
+  isArchived: false,
+  runSettingsSummary: null,
+  metadataUpdatedAt: NOW,
+  headSha256: null,
+  publishedAt: null,
+  throughRecordSeq: null,
+  isOwnedByViewer: false,
+  chatKind: "bot",
+};
+const CLOUD_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
+  "epic.listCloudChats": () =>
+    Promise.resolve({ chats: TEAMMATE ? [TEAMMATE_ROW] : [] }),
+};
+
 const SESSION_HOST_CLIENT = createFixtureSessionHostClient({
   queryClient,
   requestId: () => "task-column-session",
   bearerToken: "tok-1",
-  handlers: { ...TERMINAL_HANDLERS, ...INDICATOR_HANDLERS },
+  handlers: { ...TERMINAL_HANDLERS, ...INDICATOR_HANDLERS, ...CLOUD_HANDLERS },
 });
 
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "task-column",
-  extra: { ...TERMINAL_HANDLERS, ...INDICATOR_HANDLERS },
+  extra: { ...TERMINAL_HANDLERS, ...INDICATOR_HANDLERS, ...CLOUD_HANDLERS },
 });
 
 function encodeBase64(bytes: Uint8Array): string {
@@ -579,6 +613,12 @@ if (ARCHIVED) {
   bringToFront(ARCHIVED_CHAT_ID);
   useChatTreeViewStore.getState().pickBot(VIEW_TAB_ID, "wp-release-bot");
   useChatTreeViewStore.getState().setWorking(VIEW_TAB_ID, true);
+  // `?archive=all` shows archived rows without a reveal.
+  if (new URLSearchParams(window.location.search).get("archive") === "all") {
+    useLeftPanelStore
+      .getState()
+      .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);
+  }
 }
 
 function ArchivedChatTab(): ReactNode {
