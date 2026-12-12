@@ -1,5 +1,6 @@
 import "./start-thread-stubs";
 import { describe, expect, it, vi } from "vitest";
+import { threadPreviewTitle } from "@/lib/bots-in-tasks/start-thread";
 import { OLDER_TASK_COMPUTER_NOTICE } from "@/lib/bots-in-tasks/older-computer";
 import {
   BOT_ID,
@@ -113,11 +114,7 @@ describe("a thread preview's cut", () => {
       `${"x".repeat(42)} @${FAMILY}`,
       `${"x".repeat(42)} @\u{1F680}\u2026`,
     ],
-  ])("cuts a line %s between graphemes", async (_what, line, cut) => {
-    await boot("answer");
-    const { threadPreviewTitle } =
-      await import("@/lib/bots-in-tasks/start-thread");
-
+  ])("cuts a line %s between graphemes", (_what, line, cut) => {
     const title = threadPreviewTitle(line);
 
     expect(title).toBe(cut);
