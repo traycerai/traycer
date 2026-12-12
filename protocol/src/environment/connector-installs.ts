@@ -315,7 +315,6 @@ function hasConsistentConnector(connector: {
   } | null;
   readonly actionSnapshot: ConnectorServiceActionSnapshot;
 }): boolean {
-  const selectedServerId = connector.tools?.serverId;
   const events = connector.events;
   const selectedInstall = events?.installs[0];
   return (
@@ -324,8 +323,10 @@ function hasConsistentConnector(connector: {
       connector.catalogueId === "github") &&
     (connector.catalogueId !== "github" ||
       connector.actionSnapshot.install === null) &&
-    (selectedServerId == null ||
-      selectedServerId === connector.actionSnapshot.tools?.serverId) &&
+    // A hidden tools part may retain its snapshot for fenced disconnects.
+    (connector.tools === null ||
+      connector.tools.serverId ===
+        (connector.actionSnapshot.tools?.serverId ?? null)) &&
     (events === null ||
       (selectedInstall === undefined
         ? connector.actionSnapshot.install === null
