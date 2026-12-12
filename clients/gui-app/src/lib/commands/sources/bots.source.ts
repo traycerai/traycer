@@ -1,0 +1,60 @@
+/**
+ * React-aware source: one row per bot of the open task, each opening that
+ * bot's tab as its row in the Bots panel does. Read from the task's live
+ * projection, so a bot appears as soon as the task holds it; an archived bot
+ * has no row, nor does a task's chat that is not a bot. Rendered in the "Bots"
+ * group, right after Tasks. No scope prefix of its own, so any prefix hides
+ * them.
+ */
+import { useMemo } from "react";
+import { taskPanelChatList } from "@/components/task-bots/chat-rows";
+import { openTaskChat } from "@/components/task-bots/task-panel/task-panel-open";
+import { useActiveEpicProjection } from "@/lib/commands/sources/open/use-active-epic-projection";
+import { displayTitle } from "@/lib/display-title";
+import type {
+  CommandContext,
+  CommandItem,
+  ReactCommandSource,
+} from "@/lib/commands/types";
+import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+
+function taskBotItems(
+  taskId: string,
+  state: OpenEpicState,
+): ReadonlyArray<CommandItem> {
+  const items: CommandItem[] = [];
+  for (const chatId of state.chats.allIds) {
+    if (taskPanelChatList(state, chatId) !== "bots") continue;
+    const name = displayTitle(state.chats.byId[chatId].title, "bot");
+    items.push({
+      id: `bot:${chatId}`,
+      label: name,
+      description: null,
+      keywords: [name, "bot"],
+      group: "bots",
+      scope: "bots",
+      shortcut: null,
+      actionId: null,
+      run: () => {
+        openTaskChat(taskId, chatId, null);
+      },
+      subpage: null,
+    });
+  }
+  return items;
+}
+
+function useBotsItems(ctx: CommandContext): ReadonlyArray<CommandItem> {
+  const taskId = ctx.activeEpicId;
+  const state = useActiveEpicProjection(taskId);
+  return useMemo<ReadonlyArray<CommandItem>>(
+    () =>
+      taskId === null || state === null ? [] : taskBotItems(taskId, state),
+    [taskId, state],
+  );
+}
+
+export const botsSource: ReactCommandSource = {
+  id: "bots",
+  useItems: useBotsItems,
+};
