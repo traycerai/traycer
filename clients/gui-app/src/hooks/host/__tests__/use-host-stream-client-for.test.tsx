@@ -331,6 +331,12 @@ function frozenFatal(): FatalErrorDetails {
 }
 
 describe("useHostStreamClientFor", () => {
+  beforeEach(() => {
+    // These cases pin the legacy per-socket local transport. The mux path has
+    // separate coverage through its public consumer and carrier seams.
+    localStorage.setItem("traycer:disable-local-stream-mux", "");
+  });
+
   afterEach(() => {
     cleanup();
     globalClientRef.value = null;

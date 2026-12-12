@@ -105,6 +105,7 @@ function remoteIdentity(hostId: string): RemoteSessionIdentity {
     authRecovery: "revalidate",
     authEpoch: "lease-1",
     openAuth: "session-grant-or-sign-in",
+    localGeneration: "",
   };
 }
 

@@ -40,6 +40,8 @@ export interface WebSocketCloseEvent {
  */
 export interface DialStartSignal {
   readonly dialStarted?: Promise<void>;
+  /** Synchronous observation for a gated socket; absent means it dials immediately. */
+  hasDialStarted?(): boolean;
   /**
    * Dequeues a socket still waiting for its turn, synchronously, and answers
    * whether it did: `false` once the gate has granted it a slot, however soon

@@ -25,6 +25,14 @@ import {
   isFinalStopForHostInstance,
 } from "@traycer/protocol/framework/ws-protocol";
 import {
+  STREAM_CAPABILITY_MUX_V1,
+  STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
+  hostStreamFatalErrorFrameSchema,
+  hostStreamOpenAckFrameSchema,
+  type ClientStreamOpenFrame,
+  type HostCredentialState,
+} from "@traycer/protocol/framework/stream-ws-protocol";
+import {
   mergeConnectionManifests,
   selectConnectionManifestForPeer,
   splitConnectionManifest,
@@ -112,6 +120,7 @@ import {
   ATTACH_ACK_TIMEOUT_MS,
   NOISE_HANDSHAKE_TIMEOUT_MS,
   SESSION_OPEN_ACK_TIMEOUT_MS,
+  LOCAL_STREAM_OPEN_ACK_TIMEOUT_MS,
   RECONNECT_INITIAL_BACKOFF_MS,
   RECONNECT_MAX_BACKOFF_MS,
   RECONNECT_STABLE_RESET_MS,
@@ -146,12 +155,14 @@ import {
   encodeMuxFrame,
   encodedSubscribeStreamId,
   fatalPayloadSchema,
+  hostCredentialStatePayloadSchema,
   sessionOpenAckPayloadSchema,
   unaryResponsePayloadSchema,
   type EncodeMuxFrameInput,
   type MuxFrame,
   type QosClassValue,
   type SessionManifests,
+  type SessionOpenAckPayload,
   type SessionOpenPayload,
 } from "@traycer/protocol/host-transport/mux";
 import {
@@ -414,7 +425,10 @@ function relayKillProvenance(
  * selection authority, which may only ever choose a host, cannot be handed a
  * pool session's evidence.
  */
-export type RemoteSessionTransportKind = "remote-relay" | "pool-direct";
+export type RemoteSessionTransportKind =
+  | "remote-relay"
+  | "pool-direct"
+  | "local-ws";
 
 export interface RemoteSessionEvidence<
   Kind extends RemoteSessionTransportKind = "remote-relay",
@@ -716,6 +730,45 @@ export interface PoolSessionOptions<
   readonly evidence: RemoteSessionEvidence<"pool-direct"> | null;
 }
 
+/** One local admission attempt and the fences on its socket. */
+export interface LocalPreparedStreamOpen {
+  readonly frame: ClientStreamOpenFrame;
+  readonly mayWrite: () => boolean;
+  readonly mayContinue: () => boolean;
+  /** An admitted local one-shot may finish on its existing socket after an address move. */
+  readonly mayDrainSentReplies?: () => boolean;
+  readonly mayWriteCredential: (bearer: string) => boolean;
+  readonly onWritten: () => void;
+  readonly onAcknowledged: () => void;
+  readonly onEnded: () => void;
+  /** A local door may answer a probe without reporting it as a refusal. */
+  readonly recoverFatal: (
+    details: FatalErrorDetails,
+  ) => "none" | "immediate" | "backoff";
+}
+
+/** A stream-only mux on the host's authenticated local `/stream` socket. */
+export interface LocalSessionOptions<
+  RpcRegistry extends VersionedRpcRegistry,
+  StreamRegistry extends VersionedStreamRpcRegistry,
+> extends SessionCommonOptions<RpcRegistry, StreamRegistry> {
+  readonly localUrl: () => string | null;
+  readonly auth: PoolSessionAuth;
+  readonly evidence: RemoteSessionEvidence<"local-ws"> | null;
+  readonly prepareOpen: (
+    manifest: ConnectionManifest,
+    identity: ClientHandshakeIdentity,
+    cloudAuthorized: boolean | undefined,
+    dialedUrl: string,
+    stillCurrent: () => boolean,
+  ) => Promise<LocalPreparedStreamOpen | null>;
+  readonly onLegacyRequired: () => void;
+  readonly onHostCredentialState: (
+    state: HostCredentialState,
+    canProvision: boolean,
+  ) => void;
+}
+
 /** A session's evidence sink with its transport kind already applied. */
 interface BoundSessionEvidence {
   established(
@@ -783,6 +836,11 @@ type SessionDial =
   | {
       readonly kind: "pool";
       readonly poolUrl: string;
+      readonly auth: PoolSessionAuth;
+    }
+  | {
+      readonly kind: "local";
+      readonly localUrl: () => string | null;
       readonly auth: PoolSessionAuth;
     };
 
@@ -900,6 +958,15 @@ export interface IRemoteSession<
     paramsProvider: StreamParamsProvider<StreamRegistry, Method>,
   ): IStreamSession;
   notifyBearerRotated(): void;
+  pushHostCredentialProvision?(
+    credential: {
+      readonly token: string;
+      readonly refreshToken: string;
+      readonly familyId: string;
+      readonly provisionedAt: string;
+    },
+    mayWrite: () => boolean,
+  ): Promise<boolean>;
   /**
    * Pushes the session's current cloud verdict in place, if the host advertised
    * the capability. Independent of {@link notifyBearerRotated}: a verdict can
@@ -1384,9 +1451,44 @@ export class RemoteSession<
 {
   private readonly options:
     | RemoteSessionOptions<RpcRegistry, StreamRegistry>
-    | PoolSessionOptions<RpcRegistry, StreamRegistry>;
+    | PoolSessionOptions<RpcRegistry, StreamRegistry>
+    | LocalSessionOptions<RpcRegistry, StreamRegistry>;
   /** How this session reaches its peer; fixed for its life. */
   private readonly dial: SessionDial;
+  private localPendingAck: {
+    readonly generation: number;
+    readonly ack: SessionOpenAckPayload;
+    readonly credentialState: HostCredentialState | null;
+  } | null = null;
+  private localHostProvisionSupported = false;
+  private readonly localPreparedOpens = new WeakMap<
+    ActiveConnection,
+    LocalPreparedStreamOpen
+  >();
+  private readonly localWriteGuards = new WeakMap<
+    ActiveConnection,
+    {
+      readonly mayContinue: () => boolean;
+      // hasSentOpenRequest is sticky across reconnects and stream id changes.
+      // A retiring socket can answer only its own writes.
+      readonly sent: WeakMap<LogicalStream, number>;
+      readonly mayWriteCredential: (bearer: string) => boolean;
+    }
+  >();
+  private readonly localProvisionWrites = new WeakMap<
+    ActiveConnection,
+    {
+      readonly pending: Set<(sent: boolean) => void>;
+      readonly bySeq: Map<
+        number,
+        {
+          readonly done: (sent: boolean) => void;
+          readonly mayWrite: () => boolean;
+          last: boolean;
+        }
+      >;
+    }
+  >();
   /** Where this session's dial outcomes and liveness go, or `null`. */
   private readonly evidence: BoundSessionEvidence | null;
   private readonly clientManifests: SessionManifests;
@@ -1776,13 +1878,15 @@ export class RemoteSession<
   constructor(
     options:
       | RemoteSessionOptions<RpcRegistry, StreamRegistry>
-      | PoolSessionOptions<RpcRegistry, StreamRegistry>,
+      | PoolSessionOptions<RpcRegistry, StreamRegistry>
+      | LocalSessionOptions<RpcRegistry, StreamRegistry>,
   ) {
     // An unusable `K` means the host is not dialled: refused here, with the
     // decoder's own check, before any grant is minted and with nothing to
     // retry. The session keeps the copy it checked.
     const hostStaticPqPublicKey =
       "poolUrl" in options ||
+      "localUrl" in options ||
       options.hostStaticPqPublicKey === null ||
       options.hostStaticPqPublicKey === undefined
         ? null
@@ -1792,21 +1896,25 @@ export class RemoteSession<
     }
     this.options = options;
     this.dial =
-      "poolUrl" in options
-        ? { kind: "pool", poolUrl: options.poolUrl, auth: options.auth }
-        : {
-            kind: "relay",
-            attachBaseUrl: options.attachBaseUrl,
-            hostStaticPublicKey: options.hostStaticPublicKey,
-            hostStaticPqPublicKey,
-            grantProvider: options.grantProvider,
-            identityAdmitted: options.identityAdmitted ?? (() => true),
-            auth: options.auth,
-          };
+      "localUrl" in options
+        ? { kind: "local", localUrl: options.localUrl, auth: options.auth }
+        : "poolUrl" in options
+          ? { kind: "pool", poolUrl: options.poolUrl, auth: options.auth }
+          : {
+              kind: "relay",
+              attachBaseUrl: options.attachBaseUrl,
+              hostStaticPublicKey: options.hostStaticPublicKey,
+              hostStaticPqPublicKey,
+              grantProvider: options.grantProvider,
+              identityAdmitted: options.identityAdmitted ?? (() => true),
+              auth: options.auth,
+            };
     this.evidence =
-      "poolUrl" in options
-        ? bindSessionEvidence(options.evidence, "pool-direct")
-        : bindSessionEvidence(options.evidence, "remote-relay");
+      "localUrl" in options
+        ? bindSessionEvidence(options.evidence, "local-ws")
+        : "poolUrl" in options
+          ? bindSessionEvidence(options.evidence, "pool-direct")
+          : bindSessionEvidence(options.evidence, "remote-relay");
     // The same floor/optional split the local `WsRpcClient` advertises, from
     // the same released-floor list - the remote handshake's compatibility
     // check runs over the floor ONLY, so a peer that lacks an optional
@@ -2789,6 +2897,63 @@ export class RemoteSession<
     );
   }
 
+  pushHostCredentialProvision(
+    credential: {
+      readonly token: string;
+      readonly refreshToken: string;
+      readonly familyId: string;
+      readonly provisionedAt: string;
+    },
+    mayWrite: () => boolean,
+  ): Promise<boolean> {
+    const connection = this.connection;
+    if (
+      this.dial.kind !== "local" ||
+      this.phase !== "ready" ||
+      connection === null ||
+      !this.localHostProvisionSupported
+    )
+      return Promise.resolve(false);
+
+    let writes = this.localProvisionWrites.get(connection);
+    if (writes === undefined) {
+      writes = { pending: new Set(), bySeq: new Map() };
+      this.localProvisionWrites.set(connection, writes);
+    }
+    const state = writes;
+    return new Promise<boolean>((resolve) => {
+      let lastSeq: number | null = null;
+      const done = (sent: boolean): void => {
+        state.pending.delete(done);
+        for (const [seq, write] of state.bySeq)
+          if (write.done === done) state.bySeq.delete(seq);
+        resolve(sent);
+      };
+      const source = new OutboundChunkSource(
+        {
+          type: MuxFrameType.HOST_CREDENTIAL_PROVISION,
+          streamId: SESSION_CONTROL_STREAM_ID,
+          qos: QosClass.INTERACTIVE,
+          json: { ...credential },
+          binary: null,
+        },
+        () => {
+          lastSeq = this.nextSeq(SESSION_CONTROL_STREAM_ID);
+          state.bySeq.set(lastSeq, { done, mayWrite, last: false });
+          return lastSeq;
+        },
+        false,
+      );
+      state.pending.add(done);
+      source.onDrained = () => {
+        const last = lastSeq === null ? undefined : state.bySeq.get(lastSeq);
+        if (last === undefined) done(false);
+        else last.last = true;
+      };
+      connection.scheduler.enqueue(source);
+    });
+  }
+
   /**
    * Pushes the session's current cloud verdict in place if the host advertised
    * the capability - see {@link IRemoteSession.notifyCloudVerdictChanged}.
@@ -3168,6 +3333,28 @@ export class RemoteSession<
       startedAt: Date.now(),
     };
 
+    if (dial.kind === "local") {
+      const localUrl = dial.localUrl();
+      if (localUrl === null) {
+        throw new Error("local endpoint unavailable");
+      }
+      const options = this.options;
+      if (!("localUrl" in options)) return;
+      const stillCurrent = (): boolean =>
+        generation === this.connectGeneration && !this.isClosed();
+      const prepared = await options.prepareOpen(
+        this.clientManifests.stream,
+        this.clientIdentity,
+        options.cloudAuthorized?.(),
+        localUrl,
+        stillCurrent,
+      );
+      if (!stillCurrent()) return;
+      if (prepared === null || !prepared.mayWrite())
+        throw new Error("local admission unavailable");
+      this.attachLocal(generation, localUrl, prepared);
+      return;
+    }
     if (dial.kind === "pool") {
       this.attachDirect(generation, dial.poolUrl);
       return;
@@ -3444,6 +3631,200 @@ export class RemoteSession<
     this.installConnection(generation, null, null, socket, PLAIN_MUX_CHANNEL);
   }
 
+  private attachLocal(
+    generation: number,
+    localUrl: string,
+    prepared: LocalPreparedStreamOpen,
+  ): void {
+    this.localPendingAck = null;
+    this.localHostProvisionSupported = false;
+    const socket: RelaySocket = new RelaySocket({
+      localUrl,
+      webSocketFactory: this.options.webSocketFactory,
+      handlers: this.socketHandlers((): RelaySocket => socket),
+      onText: (text) => this.onLocalText(generation, socket, text),
+      sendPing: () => this.sendLocalPing(generation),
+    });
+    const connection = this.installConnection(
+      generation,
+      null,
+      null,
+      socket,
+      PLAIN_MUX_CHANNEL,
+    );
+    this.localPreparedOpens.set(connection, prepared);
+  }
+
+  private canDrainLocalReplies(connection: ActiveConnection): boolean {
+    return (
+      this.phase === "ready" &&
+      this.connection === connection &&
+      this.localPreparedOpens.get(connection)?.mayDrainSentReplies?.() === true
+    );
+  }
+
+  private sendLocalPing(generation: number): boolean | null {
+    const connection = this.connection;
+    if (!this.isCurrent(generation) || connection === null) return false;
+    // The text open may be awaiting local admission. Its own deadline owns
+    // that wait; a keepalive tick cannot send mux framing before the ACK.
+    if (this.phase !== "ready" && this.localPendingAck === null) return null;
+    this.enqueueMessage(connection, {
+      type: MuxFrameType.LOCAL_PING,
+      streamId: SESSION_CONTROL_STREAM_ID,
+      qos: QosClass.INTERACTIVE,
+      json: null,
+      binary: null,
+    });
+    return true;
+  }
+
+  private async sendLocalOpen(
+    generation: number,
+    connection: ActiveConnection,
+  ): Promise<void> {
+    const options = this.options;
+    if (!("localUrl" in options)) return;
+    this.phase = "opening";
+    const cloudAuthorized = options.cloudAuthorized?.();
+    const stillCurrent = (): boolean =>
+      this.isCurrent(generation) && this.connection === connection;
+    const prepared = this.localPreparedOpens.get(connection);
+    if (prepared === undefined) {
+      this.handleConnectionLost(
+        generation,
+        options.auth.missingOpenAuthCause,
+        "not-host-evidence",
+      );
+      return;
+    }
+    const frame = { ...prepared.frame, cloudAuthorized };
+    this.openFrameBearer = options.auth.currentFingerprint() ?? frame.token;
+    this.openFrameCloudAuthorized = cloudAuthorized;
+    const capabilities = new Set(frame.capabilities ?? []);
+    capabilities.add(STREAM_CAPABILITY_MUX_V1);
+    capabilities.add(CLIENT_CAPABILITY_FINAL_STOP);
+    if (options.takesOwnDeleteVerdict === true)
+      capabilities.add(CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1);
+    if (options.showsLocalRecordStalled === true)
+      capabilities.add(CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1);
+    if (options.showsNobodySignedIn)
+      capabilities.add(CLIENT_CAPABILITY_NOBODY_SIGNED_IN_V1);
+    const text = JSON.stringify({ ...frame, capabilities: [...capabilities] });
+    if (!stillCurrent()) return;
+    if (!prepared.mayWrite() || !stillCurrent()) {
+      this.handleConnectionLost(
+        generation,
+        "local-open-no-longer-current",
+        "not-host-evidence",
+      );
+      return;
+    }
+    this.localWriteGuards.set(connection, {
+      mayContinue: prepared.mayContinue,
+      sent: new WeakMap(),
+      mayWriteCredential: prepared.mayWriteCredential,
+    });
+    this.armPhaseTimer(
+      generation,
+      LOCAL_STREAM_OPEN_ACK_TIMEOUT_MS,
+      "open-ack-timeout",
+    );
+    if (!connection.socket.sendLocalText(text)) {
+      this.handleConnectionLost(
+        generation,
+        "local-open-send-failed",
+        "host-transport-plane",
+      );
+      return;
+    }
+    prepared.onWritten();
+  }
+
+  private onLocalText(
+    generation: number,
+    socket: RelaySocket,
+    text: string,
+  ): void {
+    const options = this.options;
+    const connection = this.connection;
+    if (
+      !("localUrl" in options) ||
+      !this.isCurrent(generation) ||
+      connection?.socket !== socket
+    )
+      return;
+    const guards = this.localWriteGuards.get(connection);
+    if (guards === undefined || !guards.mayContinue()) {
+      this.handleConnectionLost(
+        generation,
+        "local-open-no-longer-current",
+        "not-host-evidence",
+      );
+      return;
+    }
+    if (this.phase !== "opening") {
+      this.handleConnectionLost(
+        generation,
+        "unexpected-local-text",
+        "host-transport-plane",
+      );
+      return;
+    }
+    if (this.localPendingAck !== null) {
+      options.onLegacyRequired();
+      this.close();
+      return;
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      options.onLegacyRequired();
+      this.close();
+      return;
+    }
+    const fatal = hostStreamFatalErrorFrameSchema.safeParse(raw);
+    if (fatal.success) {
+      this.handleSessionFatal(generation, connection, fatal.data.details);
+      return;
+    }
+    const ack = hostStreamOpenAckFrameSchema.safeParse(raw);
+    if (ack.success) this.localPreparedOpens.get(connection)?.onAcknowledged();
+    if (!this.isCurrent(generation) || this.connection !== connection) return;
+    if (
+      this.phase !== "opening" ||
+      !ack.success ||
+      !ack.data.capabilities.includes(STREAM_CAPABILITY_MUX_V1)
+    ) {
+      options.onLegacyRequired();
+      this.close();
+      return;
+    }
+    this.localPendingAck = {
+      generation,
+      credentialState: ack.data.hostCredentialState,
+      ack: {
+        manifest: {
+          rpc: this.clientManifests.rpc,
+          optionalRpc: this.clientManifests.optionalRpc,
+          stream: ack.data.manifest,
+        },
+        capabilities: ack.data.capabilities,
+        hostInstanceId: ack.data.hostInstanceId,
+      },
+    };
+    this.localHostProvisionSupported = ack.data.capabilities.includes(
+      STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
+    );
+    this.armPhaseTimer(
+      generation,
+      LOCAL_STREAM_OPEN_ACK_TIMEOUT_MS,
+      "local-switch-timeout",
+    );
+    this.sendLocalPing(generation);
+  }
+
   /**
    * One leg's socket callbacks. `socket` is read lazily: the handlers are built
    * before the socket they belong to exists.
@@ -3502,6 +3883,15 @@ export class RemoteSession<
           adopting.legEnd = { code: info.code, reason: info.reason };
         }
         deliver((generation) => {
+          if (
+            "localUrl" in this.options &&
+            this.localPendingAck?.generation === generation
+          ) {
+            this.localPendingAck = null;
+            this.options.onLegacyRequired();
+            this.close();
+            return;
+          }
           // The socket's own verdict on the current wake-probe arm, read at
           // the one moment it matters: this close IS the arm's negative
           // ending, whatever delivered it - the arm's own deadline, an
@@ -3545,6 +3935,7 @@ export class RemoteSession<
     channel: MuxChannel,
   ): ActiveConnection {
     const scheduler = new PriorityScheduler({
+      ...(this.dial.kind === "local" ? { localCarrier: true } : {}),
       write: (frame, reportSent) =>
         this.writeFrame(generation, frame, reportSent),
       onWriteError: () =>
@@ -3558,6 +3949,10 @@ export class RemoteSession<
     });
     scheduler.onFrameWritten = (streamId) =>
       this.subscriptions.get(streamId)?.notifyOutboundProgress();
+    const ledger = new ResumeLedger((report) => this.logResumeGap(report));
+    // A local socket cannot be resumed through a relay. Disable retention
+    // before the first frame, including the switch probe and credentials.
+    if (this.dial.kind === "local") ledger.drop();
     const connection: ActiveConnection = {
       generation,
       attachGrant,
@@ -3581,7 +3976,7 @@ export class RemoteSession<
       tunnelStreamsSupported: false,
       hostAttached: true,
       admitted: false,
-      ledger: new ResumeLedger((report) => this.logResumeGap(report)),
+      ledger,
       resumeNegotiated: false,
       relayClaim: null,
       relinking: false,
@@ -3668,6 +4063,17 @@ export class RemoteSession<
     connection.legAttached = true;
     connection.relayClaim = resumeKey === null ? null : { sid, key: resumeKey };
     this.reattachMarks.attachAckAt = Date.now();
+    if (this.dial.kind === "local") {
+      void this.sendLocalOpen(generation, connection).catch(() => {
+        if (this.isCurrent(generation))
+          this.handleConnectionLost(
+            generation,
+            "local-open-failed",
+            "not-host-evidence",
+          );
+      });
+      return;
+    }
     const handshake = connection.channel.handshake;
     if (handshake === null) {
       // A direct leg has nothing to agree before the session can speak: the
@@ -3780,6 +4186,18 @@ export class RemoteSession<
       });
       return;
     }
+    // A local peer cannot switch before it sends the text OPEN_ACK that
+    // advertises the capability. Do not treat an early binary OPEN_ACK as
+    // permission to send logical subscriptions.
+    if (
+      "localUrl" in this.options &&
+      this.phase === "opening" &&
+      this.localPendingAck === null
+    ) {
+      this.options.onLegacyRequired();
+      this.close();
+      return;
+    }
     // Established transport: decrypt → decode → reassemble → dispatch.
     //
     // ORDERING INVARIANT (load-bearing once every large message is a long
@@ -3813,6 +4231,19 @@ export class RemoteSession<
         if (!this.isCurrent(generation) || connection.channelRetired) {
           return;
         }
+        const guards =
+          this.dial.kind === "local"
+            ? this.localWriteGuards.get(connection)
+            : undefined;
+        const draining = this.dial.kind === "local" && !guards?.mayContinue();
+        if (draining && !this.canDrainLocalReplies(connection)) {
+          this.handleConnectionLost(
+            generation,
+            "local-carrier-no-longer-current",
+            "not-host-evidence",
+          );
+          return;
+        }
         // Here, before anything can drop the frame: the count is of frames that
         // passed the AEAD check, or a frame lost to a tombstone below would be
         // resent forever.
@@ -3821,6 +4252,27 @@ export class RemoteSession<
           connection.ledger.receive(muxBytes);
         }
         const frame = decodeMuxFrame(muxBytes);
+        if (draining) {
+          // No new exchange or credential state on a retiring socket. A
+          // session FATAL still terminates the admitted connection.
+          if (frame.streamId === SESSION_CONTROL_STREAM_ID) {
+            if (
+              frame.type !== MuxFrameType.FATAL &&
+              frame.type !== MuxFrameType.LOCAL_PONG
+            )
+              return;
+          } else {
+            const stream = this.subscriptions.get(frame.streamId);
+            if (
+              stream === undefined ||
+              guards?.sent.get(stream) !== frame.streamId ||
+              (frame.type !== MuxFrameType.STREAM_FRAME &&
+                frame.type !== MuxFrameType.CLOSE &&
+                frame.type !== MuxFrameType.FATAL)
+            )
+              return;
+          }
+        }
         this.traffic?.classifyMux(
           frame,
           bytes.byteLength,
@@ -3952,6 +4404,14 @@ export class RemoteSession<
         }
       } catch {
         if (connection.channelRetired) {
+          return;
+        }
+        if (
+          "localUrl" in this.options &&
+          this.localPendingAck?.generation === generation
+        ) {
+          this.options.onLegacyRequired();
+          this.close();
           return;
         }
         // In this frame's own turn, because the frames behind it resume next:
@@ -4100,7 +4560,7 @@ export class RemoteSession<
     connection: ActiveConnection,
   ): RemoteSessionOpenAuth | null {
     const dial = this.dial;
-    if (dial.kind === "pool") {
+    if (dial.kind === "pool" || dial.kind === "local") {
       const auth = dial.auth.readOpenAuth();
       return auth === null
         ? null
@@ -4209,6 +4669,37 @@ export class RemoteSession<
     connection: ActiveConnection,
     message: ReassembledMessage,
   ): void {
+    if (
+      "localUrl" in this.options &&
+      this.localPendingAck?.generation === generation
+    ) {
+      // The host can announce a restart or final stop as soon as it switches
+      // framing. Match the notice against this leg's ACK without opening any
+      // subscriptions before the first PONG.
+      if (
+        message.streamId === SESSION_CONTROL_STREAM_ID &&
+        message.type === MuxFrameType.FATAL &&
+        message.binary === null
+      ) {
+        const fatal = fatalPayloadSchema.safeParse(message.json);
+        if (fatal.success) {
+          connection.hostInstanceId = this.localPendingAck.ack.hostInstanceId;
+          this.localPendingAck = null;
+          this.handleSessionFatal(generation, connection, fatal.data.details);
+          return;
+        }
+      }
+      if (
+        message.streamId !== SESSION_CONTROL_STREAM_ID ||
+        message.type !== MuxFrameType.LOCAL_PONG ||
+        message.json !== null ||
+        message.binary !== null
+      ) {
+        this.options.onLegacyRequired();
+        this.close();
+        return;
+      }
+    }
     if (message.streamId === SESSION_CONTROL_STREAM_ID) {
       this.dispatchControl(generation, connection, message);
       return;
@@ -4229,6 +4720,26 @@ export class RemoteSession<
         const parsed = creditPayloadSchema.safeParse(message.json);
         if (parsed.success) {
           connection.scheduler.grantCredits(parsed.data.credits);
+        }
+        return;
+      }
+      case MuxFrameType.HOST_CREDENTIAL_STATE: {
+        if (!("localUrl" in this.options) || !this.localHostProvisionSupported)
+          return;
+        const parsed = hostCredentialStatePayloadSchema.safeParse(message.json);
+        if (parsed.success)
+          this.options.onHostCredentialState(parsed.data.state, true);
+        return;
+      }
+      case MuxFrameType.LOCAL_PONG: {
+        const pending = this.localPendingAck;
+        if (
+          pending !== null &&
+          pending.generation === generation &&
+          "localUrl" in this.options
+        ) {
+          this.handleOpenAck(generation, connection, { ...pending.ack });
+          if (this.localPendingAck === pending) this.localPendingAck = null;
         }
         return;
       }
@@ -4533,7 +5044,8 @@ export class RemoteSession<
     // tells us truthfully which methods the host has. A long-lived session
     // refreshes this on every re-attach, which is when a host upgraded
     // underneath us re-handshakes.
-    this.options.onNegotiatedMethods?.(this.options.hostId, hostRpcMerged);
+    if (this.dial.kind !== "local")
+      this.options.onNegotiatedMethods?.(this.options.hostId, hostRpcMerged);
     // Floor vs floor ONLY - optional methods are deliberately outside the
     // session-fatal surface (see `SessionManifests`); a peer lacking one
     // degrades per-call/per-gate instead.
@@ -4580,12 +5092,12 @@ export class RemoteSession<
     connection.idempotencyKeySupported = parsed.data.capabilities.includes(
       UNARY_CAPABILITY_IDEMPOTENCY_KEY,
     );
-    connection.bodyCompressionSupported = parsed.data.capabilities.includes(
-      SESSION_CAPABILITY_BODY_COMPRESSION,
-    );
-    connection.resumeNegotiated = parsed.data.capabilities.includes(
-      SESSION_CAPABILITY_RESUME,
-    );
+    connection.bodyCompressionSupported =
+      this.dial.kind !== "local" &&
+      parsed.data.capabilities.includes(SESSION_CAPABILITY_BODY_COMPRESSION);
+    connection.resumeNegotiated =
+      this.dial.kind !== "local" &&
+      parsed.data.capabilities.includes(SESSION_CAPABILITY_RESUME);
     if (!connection.resumeNegotiated) {
       connection.ledger.drop();
     }
@@ -4603,7 +5115,7 @@ export class RemoteSession<
       );
     }
     connection.hostInstanceId =
-      this.dial.kind === "relay" ? parsed.data.hostInstanceId : undefined;
+      this.dial.kind === "pool" ? undefined : parsed.data.hostInstanceId;
     this.completeOpen(generation, connection);
   }
 
@@ -4662,6 +5174,27 @@ export class RemoteSession<
     // mid-window does the same thing and cannot be ordered away), but there is
     // no reason to hand it an off-by-ε it can avoid.
     this.noteInChannelEvidence(connection);
+    // A held credential can be handed off now, before subscriptions reopen.
+    // Minting remains asynchronous and does not block opening the streams.
+    const localAck = this.localPendingAck;
+    if (
+      "localUrl" in this.options &&
+      localAck !== null &&
+      localAck.generation === generation
+    ) {
+      this.localPendingAck = null;
+      if (localAck.credentialState !== null)
+        this.options.onHostCredentialState(
+          localAck.credentialState,
+          this.localHostProvisionSupported,
+        );
+      if (
+        !this.isCurrent(generation) ||
+        this.connection !== connection ||
+        this.phase !== "ready"
+      )
+        return;
+    }
     for (const stream of this.subscriptions.values()) {
       this.openSubscription(connection, stream);
     }
@@ -6775,6 +7308,27 @@ export class RemoteSession<
     connection: ActiveConnection,
     details: FatalErrorDetails,
   ): void {
+    const localRecovery =
+      this.dial.kind === "local"
+        ? this.localPreparedOpens.get(connection)?.recoverFatal(details)
+        : undefined;
+    if (localRecovery === "immediate") {
+      this.loseLegRedialingNow(
+        generation,
+        "local-door-recovery",
+        "not-host-evidence",
+        "local-door-recovery",
+      );
+      return;
+    }
+    if (localRecovery === "backoff") {
+      this.handleConnectionLost(
+        generation,
+        "local-door-recovery",
+        "not-host-evidence",
+      );
+      return;
+    }
     // An observer may start a new request synchronously on this refusal.
     // Only callers already waiting at ingress own this OPEN.
     const updateRefusedWaiters =
@@ -6928,8 +7482,36 @@ export class RemoteSession<
       // revalidation was in flight.
       return;
     }
-    if (outcome === "rejected" || outcome === "local-plane-retained") {
+    if (
+      outcome === "rejected" ||
+      (outcome === "local-plane-retained" && this.dial.kind !== "local")
+    ) {
       this.goTerminalFatal(details);
+      return;
+    }
+    if (outcome === "local-plane-retained") {
+      // The local plane can still be usable without a cloud verdict. As on
+      // the legacy local stream, bound repeated refusals rather than ending
+      // the first one or retrying the same credential without limit.
+      this.noProgressUnauthorizedReconnects += 1;
+      if (
+        this.noProgressUnauthorizedReconnects >=
+        MAX_NO_PROGRESS_UNAUTHORIZED_RECONNECTS
+      ) {
+        this.goTerminalFatal(details);
+        return;
+      }
+      const retryInMs = this.scheduleReconnectForFailedGeneration(
+        generation,
+        "backoff",
+        "failed-dial",
+      );
+      this.dialFailures.recordFailure({
+        cause: "local authorization is retained without a cloud verdict",
+        context: "",
+        retryInMs,
+      });
+      this.reportEvidenceOutcome(this.credentialAttemptId(), "indeterminate");
       return;
     }
     if (outcome === "network-error") {
@@ -8069,6 +8651,40 @@ export class RemoteSession<
       this.dropUnwritableCredential(generation);
       return;
     }
+    if (this.dial.kind === "local") {
+      const guards = this.localWriteGuards.get(connection);
+      // Credit and liveness keep a pending response flowing. The old
+      // endpoint never receives a new request or credential.
+      const drainControl =
+        muxFrame[1] === MuxFrameType.CREDIT ||
+        muxFrame[1] === MuxFrameType.LOCAL_PING ||
+        muxFrame[1] === MuxFrameType.CLOSE;
+      if (
+        guards === undefined ||
+        (!guards.mayContinue() &&
+          !(drainControl && this.canDrainLocalReplies(connection))) ||
+        (sealedBearer !== null && !guards.mayWriteCredential(sealedBearer))
+      ) {
+        this.dropUnwritableCredential(generation);
+        return;
+      }
+    }
+    const provision =
+      this.dial.kind === "local" &&
+      muxFrame[1] === MuxFrameType.HOST_CREDENTIAL_PROVISION
+        ? this.localProvisionWrites
+            .get(connection)
+            ?.bySeq.get(decodeMuxFrame(muxFrame).seq)
+        : undefined;
+    if (
+      this.dial.kind === "local" &&
+      muxFrame[1] === MuxFrameType.HOST_CREDENTIAL_PROVISION &&
+      (provision === undefined || !provision.mayWrite())
+    ) {
+      this.dropUnwritableCredential(generation);
+      return;
+    }
+    if (!current()) return;
     // A rewrite reaches the ledger only as it is sent; one that would evict a
     // retained frame to fit is not sent, and its entry stands.
     if (
@@ -8085,7 +8701,14 @@ export class RemoteSession<
     // ledger resend pass through here.
     const subscribeStreamId = encodedSubscribeStreamId(muxFrame);
     if (subscribeStreamId !== null) {
-      this.subscriptions.get(subscribeStreamId)?.noteOpenRequestSent();
+      const stream = this.subscriptions.get(subscribeStreamId);
+      if (stream !== undefined) {
+        stream.noteOpenRequestSent();
+        if (this.dial.kind === "local")
+          this.localWriteGuards
+            .get(connection)
+            ?.sent.set(stream, subscribeStreamId);
+      }
       this.inboundTransfers.noteSubscribeSent(subscribeStreamId, Date.now());
     }
     // Charged whatever `sendData` answers: the bytes may have left.
@@ -8097,6 +8720,12 @@ export class RemoteSession<
     }
     if (!connection.socket.sendData(sealed)) {
       this.handleLegLost(generation, "write-failed", "host-transport-plane");
+      return;
+    }
+    if (provision !== undefined) {
+      const sent = decodeMuxFrame(muxFrame);
+      this.localProvisionWrites.get(connection)?.bySeq.delete(sent.seq);
+      if (provision.last) provision.done(true);
     }
   }
 
@@ -8496,7 +9125,7 @@ export class RemoteSession<
     this.evidence?.established(
       this.options.hostId,
       sessionId,
-      this.dial.kind === "relay" ? (hostInstanceId ?? null) : undefined,
+      this.dial.kind === "pool" ? undefined : (hostInstanceId ?? null),
     );
   }
 
@@ -8687,6 +9316,16 @@ export class RemoteSession<
     if (connection === null) {
       return;
     }
+    try {
+      this.localPreparedOpens.get(connection)?.onEnded();
+    } catch {
+      // An admission observer must not interrupt socket and resolver teardown.
+    }
+    const provisions = this.localProvisionWrites.get(connection);
+    if (provisions !== undefined) {
+      for (const done of [...provisions.pending]) done(false);
+      this.localProvisionWrites.delete(connection);
+    }
     if (connection.legEnd !== null) {
       this.recordReplacedLeg(connection.legAttached, connection.legEnd);
     } else if (!keepLeg) {
@@ -8723,6 +9362,15 @@ export class RemoteSession<
     this.clearPhaseTimer();
     this.phaseTimer = setTimeout(() => {
       this.phaseTimer = null;
+      if (
+        cause === "local-switch-timeout" &&
+        "localUrl" in this.options &&
+        this.localPendingAck?.generation === generation
+      ) {
+        this.options.onLegacyRequired();
+        this.close();
+        return;
+      }
       this.handleLegLost(generation, cause, "host-transport-plane");
     }, timeoutMs);
   }

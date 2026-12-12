@@ -35,6 +35,7 @@ import {
 } from "@traycer/protocol/framework/index";
 import {
   CLIENT_CAPABILITY_FINAL_STOP,
+  CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
   CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
   CLIENT_CAPABILITY_PROFILE_REFUSAL_CODES_V1,
   CLIENT_CAPABILITY_TASK_UNAVAILABLE_V1,
@@ -54,6 +55,9 @@ import { draftsSubscribeV10 } from "@traycer/protocol/host/drafts/index";
 import {
   SESSION_CLOSED_FATAL_CODE,
   SESSION_NOT_READY_FATAL_CODE,
+  STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
+  STREAM_CAPABILITY_CREDENTIAL_UPDATE,
+  STREAM_CAPABILITY_MUX_V1,
 } from "@traycer/protocol/framework/stream-ws-protocol";
 import {
   RemoteTrafficAccounting,
@@ -64,6 +68,8 @@ import {
   MuxFrameType,
   QosClass,
   SESSION_CONTROL_STREAM_ID,
+  decodeMuxFrame,
+  encodeMuxFrame,
   encodedSubscribeStreamId,
   SESSION_CAPABILITY_BODY_COMPRESSION,
   SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
@@ -71,6 +77,7 @@ import {
   SESSION_CAPABILITY_TUNNEL_STREAMS,
   OPEN_AUTHZ_SESSION_GRANT_VERSION,
   type EncodeMuxFrameInput,
+  type MuxFrame,
   type MuxFrameTypeValue,
   type QosClassValue,
 } from "@traycer/protocol/host-transport/mux";
@@ -81,7 +88,11 @@ import {
   wasUpdateRestartRefusedBeforeEntry,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { MutableBearerLease } from "@traycer-clients/shared/auth/bearer-source";
-import { processReleasedHosts } from "../../released-sign-on";
+import {
+  createReleasedHostMemory,
+  processReleasedHosts,
+  type ReleasedHostMemory,
+} from "../../released-sign-on";
 import {
   clockCanMakeValidBearersLookExpired,
   type ServerClockSkewSignal,
@@ -111,6 +122,7 @@ import type {
 } from "../../ws-stream-factory";
 import {
   BULK_CHUNK_SIZE_BYTES,
+  ChunkReassembler,
   encodeMuxMessageBody,
   nextSeqValue,
   OutboundChunkSource,
@@ -129,9 +141,17 @@ import {
   RemoteSession,
   type RemoteSessionOptions,
 } from "../remote-session";
-import { RemoteSession as ProtocolRemoteSession } from "@traycer/protocol/host-transport/remote/session";
+import { LocalStreamAdmission } from "../local-stream-admission";
+import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
+import {
+  RemoteSession as ProtocolRemoteSession,
+  type LocalPreparedStreamOpen,
+  type LocalSessionOptions,
+  type RemoteSessionEvidence as ProtocolRemoteSessionEvidence,
+} from "@traycer/protocol/host-transport/remote/session";
 import type { RemoteSessionAuth } from "@traycer/protocol/host-transport/remote/auth";
 import { RemoteStreamClient } from "../remote-stream-client";
+import { EpicStateStreamClient } from "../../epic-state-stream-client";
 import { RemoteHostMessenger } from "../remote-host-messenger";
 import {
   hostDoorStateOfRefusal,
@@ -5445,6 +5465,7 @@ describe("RemoteSession wake", () => {
       authRecovery: "revalidate",
       authEpoch: "epoch-1",
       openAuth: "session-grant-or-sign-in",
+      localGeneration: "",
     };
     const view = acquireRemoteSession(
       identity,
@@ -6221,6 +6242,1717 @@ describe("RemoteSession openAck without optionalRpc", () => {
     },
     TEST_BUDGET_MS,
   );
+});
+
+describe("local multiplexed RemoteSession transport", () => {
+  interface AdmissionFixture {
+    readonly admission: LocalStreamAdmission;
+    readonly credentialStates: Array<{
+      readonly hostId: string;
+      readonly state: string;
+      readonly invited: boolean;
+    }>;
+    readonly hosts: ReleasedHostMemory;
+    readonly refusals: FatalErrorDetails[];
+    readonly signIn: MutableBearerLease;
+    readonly state: {
+      currentUserId: string;
+      endpointUrl: string;
+      rowAllowsSignIn: boolean;
+      isCurrent: boolean;
+    };
+    readonly admissions: () => number;
+  }
+
+  type AdmissionPrepareOpen = LocalSessionOptions<
+    VersionedRpcRegistry,
+    typeof cursorStreamRegistry
+  >["prepareOpen"];
+
+  type LocalProtocolSessionOptionsInput = Omit<
+    LocalSessionOptions<VersionedRpcRegistry, typeof cursorStreamRegistry>,
+    "onNegotiatedMethods" | "servedStreamMajors" | "unaryResponseMs"
+  >;
+
+  function createProtocolLocalSession<
+    StreamRegistry extends VersionedStreamRpcRegistry,
+  >(
+    options: Omit<
+      LocalSessionOptions<VersionedRpcRegistry, StreamRegistry>,
+      "onNegotiatedMethods" | "servedStreamMajors" | "unaryResponseMs"
+    >,
+  ): ProtocolRemoteSession<VersionedRpcRegistry, StreamRegistry> {
+    return new ProtocolRemoteSession({
+      ...options,
+      onNegotiatedMethods: null,
+      servedStreamMajors: SERVES_EVERY_INSTALLED_MAJOR,
+      unaryResponseMs: UNARY_RESPONSE_TIMEOUT_MS,
+    });
+  }
+
+  function createAdmissionFixture(): AdmissionFixture {
+    const state = {
+      currentUserId: "user-1",
+      endpointUrl: "wss://localhost:43127/stream",
+      rowAllowsSignIn: true,
+      isCurrent: true,
+    };
+    const hosts = createReleasedHostMemory();
+    hosts.observeInstance("host-1", "process-one");
+    const signIn = new MutableBearerLease(
+      "person-sign-in",
+      state.currentUserId,
+    );
+    const credentialStates: Array<{
+      readonly hostId: string;
+      readonly state: string;
+      readonly invited: boolean;
+    }> = [];
+    const refusals: FatalErrorDetails[] = [];
+    let admissions = 0;
+    const admission = new LocalStreamAdmission({
+      hostId: "host-1",
+      userId: "user-1",
+      endpoint: () => ({
+        hostId: "host-1",
+        websocketUrl: state.endpointUrl,
+      }),
+      bearer: () => null,
+      currentUserId: () => state.currentUserId,
+      released: {
+        signIn: () => signIn,
+        mayPresentSignIn: () => state.rowAllowsSignIn,
+        recovery: null,
+        hostTokenUnobtainable: (hostId) => hostId === "host-1",
+        ownerSignInEligible: (hostId) => hostId === "host-1",
+        heldTokenRefused: () => false,
+        forgetHeldRefusal: () => undefined,
+        hosts,
+        ownerInvitation: {
+          onCredentialState: (hostId, credentialState, invitedOwner) => {
+            credentialStates.push({
+              hostId,
+              state: credentialState,
+              invited: invitedOwner !== null,
+            });
+          },
+        },
+      },
+      auth: null,
+      allowAdmittedRecovery: true,
+      door: {
+        admitted: () => {
+          admissions += 1;
+          return () => {
+            admissions -= 1;
+          };
+        },
+        refused: (details) => refusals.push(details),
+      },
+      isCurrent: () => state.isCurrent,
+    });
+    return {
+      admission,
+      credentialStates,
+      hosts,
+      refusals,
+      signIn,
+      state,
+      admissions: () => admissions,
+    };
+  }
+
+  function createAdmissionSession(
+    fixture: AdmissionFixture,
+    relay: FakeRelayHost,
+    lease: MutableBearerLease,
+    webSocketFactory: IStreamWebSocketFactory,
+    prepareOpen: AdmissionPrepareOpen,
+  ): ProtocolRemoteSession<VersionedRpcRegistry, typeof cursorStreamRegistry> {
+    return createProtocolLocalSession({
+      ...buildSessionOptions(relay, lease, null),
+      localUrl: () => fixture.state.endpointUrl,
+      auth: fixture.admission.auth,
+      evidence: null,
+      streamRegistry: cursorStreamRegistry,
+      webSocketFactory,
+      prepareOpen,
+      onLegacyRequired: () => undefined,
+      onHostCredentialState: (state) =>
+        fixture.admission.noteCredentialState(state),
+    });
+  }
+
+  function createAdmissionSocketFactory(
+    onOpen: (
+      socket: FakeSocket,
+      open: { readonly manifest: unknown; readonly token: string },
+      socketIndex: number,
+    ) => void,
+    onMuxMessage: (
+      socket: FakeSocket,
+      message: ReassembledMessage,
+      socketIndex: number,
+    ) => void,
+    onSocketClosed: (socketIndex: number) => void,
+  ): IStreamWebSocketFactory {
+    let nextSocketIndex = 0;
+    return {
+      create: () => {
+        const socketIndex = nextSocketIndex++;
+        const reassembler = new ChunkReassembler(undefined);
+        let hostControlSeq = 0;
+        const socket = new FakeSocket(
+          (data) => {
+            if (typeof data === "string") {
+              const open = JSON.parse(data) as {
+                readonly manifest: unknown;
+                readonly token: string;
+              };
+              onOpen(socket, open, socketIndex);
+              return;
+            }
+            const message = reassembler.accept(decodeMuxFrame(data));
+            if (message === null) return;
+            if (message.type === MuxFrameType.LOCAL_PING) {
+              const pong = encodeMuxFrame({
+                type: MuxFrameType.LOCAL_PONG,
+                streamId: SESSION_CONTROL_STREAM_ID,
+                seq: hostControlSeq,
+                qos: QosClass.INTERACTIVE,
+                chunked: false,
+                chunkFirst: false,
+                chunkLast: false,
+                compressed: false,
+                json: null,
+                binary: encodeMuxMessageBody(null, null),
+              });
+              hostControlSeq += 1;
+              queueMicrotask(() =>
+                socket.onmessage?.({ type: "binary", data: pong }),
+              );
+            }
+            onMuxMessage(socket, message, socketIndex);
+          },
+          () => onSocketClosed(socketIndex),
+        );
+        queueMicrotask(() => socket.onopen?.({ type: "open" }));
+        return socket;
+      },
+    };
+  }
+
+  it("keeps the invited sign-in fingerprint after its token-expired refusal", async () => {
+    const fixture = createAdmissionFixture();
+    const manifest = buildStreamManifest(
+      cursorStreamRegistry,
+      SERVES_EVERY_INSTALLED_MAJOR,
+    );
+    const prepare = () =>
+      fixture.admission.prepareOpen(
+        manifest,
+        {
+          ...TEST_CLIENT_IDENTITY,
+          appVersion: TEST_CLIENT_IDENTITY.appVersion ?? undefined,
+        },
+        false,
+        fixture.state.endpointUrl,
+        () => true,
+      );
+    const probe = await prepare();
+    if (probe === null) throw new Error("local probe was not prepared");
+    expect(probe.frame.token).toBe(NO_HOST_TOKEN_PROBE);
+    expect(
+      probe.recoverFatal({
+        code: "UNAUTHORIZED",
+        reason: "The host invited its owner to sign in",
+        doorReason: "owner_sign_in",
+        retryable: false,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      }),
+    ).toBe("immediate");
+
+    const invited = await prepare();
+    if (invited === null) throw new Error("invited sign-in was not prepared");
+    expect(invited.frame.token).toBe("person-sign-in");
+    invited.onWritten();
+    expect(fixture.admission.auth.currentFingerprint()).toBe("person-sign-in");
+
+    expect(
+      invited.recoverFatal({
+        code: "UNAUTHORIZED",
+        reason: "The invited sign-in expired",
+        doorReason: "token_expired",
+        retryable: false,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      }),
+    ).toBe("none");
+    expect(fixture.admission.auth.currentFingerprint()).toBe("person-sign-in");
+  });
+
+  it("withholds OPEN when owner identity changes during credential preparation", async () => {
+    const relay = new FakeRelayHost();
+    const lease = new MutableBearerLease("token", "user-1");
+    const openPreparationStarted = Promise.withResolvers<void>();
+    const writeGateChecked = Promise.withResolvers<void>();
+    type PreparedLocalOpen = LocalPreparedStreamOpen | null;
+    const finishPreparation = Promise.withResolvers<PreparedLocalOpen>();
+    const sent: Array<string | Uint8Array> = [];
+    let socketCreations = 0;
+    let endpoint = "wss://localhost:43127/stream";
+    let accountEpoch = 1;
+    let hostInstance = "host-instance-one";
+    let preparedDialedUrl = "";
+
+    const session = createProtocolLocalSession({
+      ...buildSessionOptions(relay, lease, null),
+      localUrl: () => endpoint,
+      auth: {
+        missingOpenAuthCause: "missing-local-host-token",
+        readOpenAuth: () => ({
+          bearer: "local-host-token",
+          fingerprint: "local-host-token",
+        }),
+        readCredentialUpdateBearer: () => "local-host-token",
+        currentFingerprint: () => "local-host-token",
+        revalidateForReconnect: null,
+      },
+      evidence: null,
+      streamRegistry: cursorStreamRegistry,
+      webSocketFactory: {
+        create: () => {
+          socketCreations += 1;
+          const created = new FakeSocket(
+            (data) => sent.push(data),
+            () => undefined,
+          );
+          queueMicrotask(() => created.onopen?.({ type: "open" }));
+          return created;
+        },
+      },
+      prepareOpen: async (manifest, _identity, _cloudAuthorized, dialedUrl) => {
+        preparedDialedUrl = dialedUrl;
+        openPreparationStarted.resolve();
+        const prepared = await finishPreparation.promise;
+        return prepared === null
+          ? null
+          : {
+              frame: { ...prepared.frame, manifest },
+              mayWrite: () => {
+                const allowed = prepared.mayWrite();
+                writeGateChecked.resolve();
+                return allowed;
+              },
+              mayContinue: () => true,
+              mayWriteCredential: () => true,
+              onWritten: () => undefined,
+              onAcknowledged: () => undefined,
+              onEnded: () => undefined,
+              recoverFatal: () => "none",
+            };
+      },
+      onLegacyRequired: () => undefined,
+      onHostCredentialState: () => undefined,
+    });
+    const consumer = new RemoteStreamClient(session);
+    const stream = consumer.subscribe("cursor.subscribe", { cursor: null });
+
+    try {
+      session.start();
+      await openPreparationStarted.promise;
+      expect(socketCreations).toBe(0);
+      endpoint = "wss://localhost:43128/stream";
+      accountEpoch = 2;
+      hostInstance = "host-instance-two";
+      finishPreparation.resolve({
+        frame: {
+          kind: "open",
+          token: "stale-local-host-token",
+          manifest: {},
+          clientIdentity: {
+            ...TEST_CLIENT_IDENTITY,
+            appVersion: TEST_CLIENT_IDENTITY.appVersion ?? undefined,
+          },
+        },
+        mayWrite: () =>
+          endpoint === preparedDialedUrl &&
+          accountEpoch === 1 &&
+          hostInstance === "host-instance-one",
+        mayContinue: () => true,
+        mayWriteCredential: () => true,
+        onWritten: () => undefined,
+        onAcknowledged: () => undefined,
+        onEnded: () => undefined,
+        recoverFatal: () => "none",
+      });
+
+      await writeGateChecked.promise;
+      expect(socketCreations).toBe(0);
+      expect(sent).toEqual([]);
+      expect(preparedDialedUrl).toBe("wss://localhost:43127/stream");
+    } finally {
+      stream.close();
+      session.close();
+    }
+  });
+
+  it.each(["legacy-openAck", "binary-before-openAck"] as const)(
+    "falls back before any consumer subscription reaches the socket (%s)",
+    async (switchFailure) => {
+      const relay = new FakeRelayHost();
+      const lease = new MutableBearerLease("token", "user-1");
+      const sent: Array<string | Uint8Array> = [];
+      let legacyRequiredCount = 0;
+      let resolveLegacyRequired: () => void = () => undefined;
+      const legacyRequired = new Promise<void>((resolve) => {
+        resolveLegacyRequired = resolve;
+      });
+
+      const session = createProtocolLocalSession({
+        ...buildSessionOptions(relay, lease, null),
+        localUrl: () => "wss://localhost:43127/stream",
+        auth: {
+          missingOpenAuthCause: "missing-local-host-token",
+          readOpenAuth: () => ({
+            bearer: "local-host-token",
+            fingerprint: "local-host-token",
+          }),
+          readCredentialUpdateBearer: () => "local-host-token",
+          currentFingerprint: () => "local-host-token",
+          revalidateForReconnect: null,
+        },
+        evidence: null,
+        streamRegistry: cursorStreamRegistry,
+        webSocketFactory: {
+          create: () => {
+            const created = new FakeSocket(
+              (data) => {
+                sent.push(data);
+                if (typeof data === "string") {
+                  const open = JSON.parse(data) as {
+                    readonly manifest: unknown;
+                  };
+                  if (switchFailure === "binary-before-openAck") {
+                    queueMicrotask(() =>
+                      created.onmessage?.({
+                        type: "binary",
+                        data: new Uint8Array([1]),
+                      }),
+                    );
+                  } else {
+                    queueMicrotask(() =>
+                      created.onmessage?.({
+                        type: "text",
+                        data: JSON.stringify({
+                          kind: "openAck",
+                          manifest: open.manifest,
+                          capabilities: [],
+                        }),
+                      }),
+                    );
+                  }
+                }
+              },
+              () => undefined,
+            );
+            queueMicrotask(() => created.onopen?.({ type: "open" }));
+            return created;
+          },
+        },
+        prepareOpen: async (manifest, identity) => ({
+          frame: {
+            kind: "open",
+            token: "local-host-token",
+            manifest,
+            clientIdentity: identity,
+            capabilities: [
+              CLIENT_CAPABILITY_FINAL_STOP,
+              CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
+              CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
+            ],
+          },
+          mayWrite: () => true,
+          mayContinue: () => true,
+          mayWriteCredential: () => true,
+          onWritten: () => undefined,
+          onAcknowledged: () => undefined,
+          onEnded: () => undefined,
+          recoverFatal: () => "none",
+        }),
+        onLegacyRequired: () => {
+          legacyRequiredCount += 1;
+          resolveLegacyRequired();
+        },
+        onHostCredentialState: () => undefined,
+      });
+      const consumer = new RemoteStreamClient(session);
+      const stream = consumer.subscribe("cursor.subscribe", { cursor: null });
+
+      try {
+        session.start();
+        await legacyRequired;
+        expect(legacyRequiredCount).toBe(1);
+        expect(sent).toHaveLength(1);
+        expect(typeof sent[0]).toBe("string");
+        expect(session.isClosed()).toBe(true);
+      } finally {
+        stream.close();
+        session.close();
+      }
+    },
+  );
+
+  it("immediately redials an invited owner and balances admission on write, ACK, or end", async () => {
+    const relay = new FakeRelayHost();
+    const lease = new MutableBearerLease("token", "user-1");
+    const lifecycle: string[] = [];
+    const recoveredFatals: string[] = [];
+    const socketUrls: string[] = [];
+    const firstAttemptEnded = Promise.withResolvers<void>();
+    const subscriptionSent = Promise.withResolvers<void>();
+    let openCount = 0;
+    let attemptCount = 0;
+    let legacyRequiredCount = 0;
+
+    const session = createProtocolLocalSession({
+      ...buildSessionOptions(relay, lease, null),
+      localUrl: () => "wss://localhost:43127/stream",
+      auth: {
+        missingOpenAuthCause: "missing-local-host-token",
+        readOpenAuth: () => ({
+          bearer: "local-host-token",
+          fingerprint: "local-host-token",
+        }),
+        readCredentialUpdateBearer: () => "local-host-token",
+        currentFingerprint: () => "local-host-token",
+        revalidateForReconnect: null,
+      },
+      evidence: null,
+      streamRegistry: cursorStreamRegistry,
+      webSocketFactory: {
+        create: (url) => {
+          socketUrls.push(url);
+          const reassembler = new ChunkReassembler(undefined);
+          let hostControlSeq = 0;
+          const created = new FakeSocket(
+            (data) => {
+              if (typeof data === "string") {
+                openCount += 1;
+                const open = JSON.parse(data) as { readonly manifest: unknown };
+                const response =
+                  openCount === 1
+                    ? {
+                        kind: "fatalError",
+                        details: {
+                          code: "UNAUTHORIZED",
+                          reason: "Invitation is still being registered",
+                          incompatibleMethods: null,
+                          upgradeGuidance: null,
+                        },
+                      }
+                    : {
+                        kind: "openAck",
+                        manifest: open.manifest,
+                        capabilities: [STREAM_CAPABILITY_MUX_V1],
+                        hostCredentialState: null,
+                      };
+                queueMicrotask(() =>
+                  created.onmessage?.({
+                    type: "text",
+                    data: JSON.stringify(response),
+                  }),
+                );
+                return;
+              }
+              const message = reassembler.accept(decodeMuxFrame(data));
+              if (message === null) return;
+              if (message.type === MuxFrameType.LOCAL_PING) {
+                const pong = encodeMuxFrame({
+                  type: MuxFrameType.LOCAL_PONG,
+                  streamId: SESSION_CONTROL_STREAM_ID,
+                  seq: hostControlSeq,
+                  qos: QosClass.INTERACTIVE,
+                  chunked: false,
+                  chunkFirst: false,
+                  chunkLast: false,
+                  compressed: false,
+                  json: null,
+                  binary: encodeMuxMessageBody(null, null),
+                });
+                hostControlSeq += 1;
+                queueMicrotask(() =>
+                  created.onmessage?.({ type: "binary", data: pong }),
+                );
+              }
+              if (message.type === MuxFrameType.SUBSCRIBE)
+                subscriptionSent.resolve();
+            },
+            () => undefined,
+          );
+          queueMicrotask(() => created.onopen?.({ type: "open" }));
+          return created;
+        },
+      },
+      prepareOpen: async (manifest, identity) => {
+        attemptCount += 1;
+        const attempt = attemptCount;
+        return {
+          frame: {
+            kind: "open",
+            token: "local-host-token",
+            manifest,
+            clientIdentity: identity,
+          },
+          mayWrite: () => true,
+          mayContinue: () => true,
+          mayWriteCredential: () => true,
+          onWritten: () => lifecycle.push(`written-${attempt}`),
+          onAcknowledged: () => lifecycle.push(`acknowledged-${attempt}`),
+          onEnded: () => {
+            lifecycle.push(`ended-${attempt}`);
+            if (attempt === 1) firstAttemptEnded.resolve();
+          },
+          recoverFatal: (details) => {
+            recoveredFatals.push(details.code);
+            return attempt === 1 ? "immediate" : "none";
+          },
+        };
+      },
+      onLegacyRequired: () => {
+        legacyRequiredCount += 1;
+      },
+      onHostCredentialState: () => undefined,
+    });
+    const consumer = new RemoteStreamClient(session);
+    const stream = consumer.subscribe("cursor.subscribe", { cursor: null });
+
+    try {
+      session.start();
+      await firstAttemptEnded.promise;
+      await subscriptionSent.promise;
+      expect(session.isReady()).toBe(true);
+      expect(openCount).toBe(2);
+      expect(socketUrls).toHaveLength(2);
+      expect(recoveredFatals).toEqual(["UNAUTHORIZED"]);
+      expect(legacyRequiredCount).toBe(0);
+      expect(lifecycle).toEqual([
+        "written-1",
+        "ended-1",
+        "written-2",
+        "acknowledged-2",
+      ]);
+    } finally {
+      stream.close();
+      session.close();
+    }
+    expect(lifecycle).toContain("ended-2");
+  });
+
+  it("uses LocalStreamAdmission for an owner invitation through the real local session", async () => {
+    const fixture = createAdmissionFixture();
+    const relay = new FakeRelayHost();
+    const lease = new MutableBearerLease("relay-credential", "user-1");
+    const secondOpenSent = Promise.withResolvers<{
+      readonly socket: FakeSocket;
+      readonly open: { readonly manifest: unknown; readonly token: string };
+    }>();
+    const subscriptionSent = Promise.withResolvers<void>();
+    const opens: Array<{ readonly token: string }> = [];
+    const webSocketFactory = createAdmissionSocketFactory(
+      (socket, open, socketIndex) => {
+        opens.push({ token: open.token });
+        if (socketIndex === 0) {
+          queueMicrotask(() =>
+            socket.onmessage?.({
+              type: "text",
+              data: JSON.stringify({
+                kind: "fatalError",
+                details: {
+                  code: "UNAUTHORIZED",
+                  reason: "The host invited its owner to sign in",
+                  doorReason: "owner_sign_in",
+                  retryable: false,
+                  incompatibleMethods: null,
+                  upgradeGuidance: null,
+                },
+              }),
+            }),
+          );
+          return;
+        }
+        secondOpenSent.resolve({ socket, open });
+      },
+      (_socket, message) => {
+        if (message.type === MuxFrameType.SUBSCRIBE) subscriptionSent.resolve();
+      },
+      () => undefined,
+    );
+    const session = createAdmissionSession(
+      fixture,
+      relay,
+      lease,
+      webSocketFactory,
+      (manifest, identity, cloudAuthorized, dialedUrl, stillCurrent) =>
+        fixture.admission.prepareOpen(
+          manifest,
+          identity,
+          cloudAuthorized,
+          dialedUrl,
+          stillCurrent,
+        ),
+    );
+    const consumer = new RemoteStreamClient(session);
+    const stream = consumer.subscribe("cursor.subscribe", { cursor: null });
+
+    try {
+      session.start();
+      const invitedOpen = await secondOpenSent.promise;
+      expect(opens.map(({ token }) => token)).toEqual([
+        NO_HOST_TOKEN_PROBE,
+        "person-sign-in",
+      ]);
+      expect(fixture.hosts.invitedSignInPending("host-1")).toBe(true);
+      expect(fixture.refusals).toEqual([]);
+
+      invitedOpen.socket.onmessage?.({
+        type: "text",
+        data: JSON.stringify({
+          kind: "openAck",
+          manifest: invitedOpen.open.manifest,
+          hostInstanceId: "process-one",
+          capabilities: [
+            STREAM_CAPABILITY_MUX_V1,
+            SESSION_CAPABILITY_CREDENTIAL_UPDATE,
+          ],
+          hostCredentialState: "active",
+        }),
+      });
+      await subscriptionSent.promise;
+
+      expect(session.isReady()).toBe(true);
+      expect(fixture.credentialStates).toEqual([
+        { hostId: "host-1", state: "active", invited: true },
+      ]);
+      expect(fixture.hosts.invitedSignInPending("host-1")).toBe(false);
+      expect(fixture.refusals).toEqual([]);
+      expect(fixture.admissions()).toBe(1);
+    } finally {
+      stream.close();
+      session.close();
+    }
+    expect(fixture.admissions()).toBe(0);
+  });
+
+  it.each(["account", "host-instance", "row"] as const)(
+    "withdraws an invited OPEN when its live %s fence changes while prepared",
+    async (fence) => {
+      const fixture = createAdmissionFixture();
+      const relay = new FakeRelayHost();
+      const lease = new MutableBearerLease("relay-credential", "user-1");
+      const secondOpenPrepared = Promise.withResolvers<void>();
+      const releaseSecondOpen = Promise.withResolvers<void>();
+      const writeGuardChecked = Promise.withResolvers<void>();
+      const opens: string[] = [];
+      let prepareCount = 0;
+      const webSocketFactory = createAdmissionSocketFactory(
+        (socket, open, socketIndex) => {
+          opens.push(open.token);
+          if (socketIndex === 0) {
+            queueMicrotask(() =>
+              socket.onmessage?.({
+                type: "text",
+                data: JSON.stringify({
+                  kind: "fatalError",
+                  details: {
+                    code: "UNAUTHORIZED",
+                    reason: "The host invited its owner to sign in",
+                    doorReason: "owner_sign_in",
+                    retryable: false,
+                    incompatibleMethods: null,
+                    upgradeGuidance: null,
+                  },
+                }),
+              }),
+            );
+          }
+        },
+        () => undefined,
+        () => undefined,
+      );
+      const session = createAdmissionSession(
+        fixture,
+        relay,
+        lease,
+        webSocketFactory,
+        async (
+          manifest,
+          identity,
+          cloudAuthorized,
+          dialedUrl,
+          stillCurrent,
+        ) => {
+          const prepared = await fixture.admission.prepareOpen(
+            manifest,
+            identity,
+            cloudAuthorized,
+            dialedUrl,
+            stillCurrent,
+          );
+          prepareCount += 1;
+          if (prepared === null || prepareCount !== 2) return prepared;
+          secondOpenPrepared.resolve();
+          await releaseSecondOpen.promise;
+          return {
+            ...prepared,
+            mayWrite: () => {
+              writeGuardChecked.resolve();
+              return prepared.mayWrite();
+            },
+          };
+        },
+      );
+      const consumer = new RemoteStreamClient(session);
+      const stream = consumer.subscribe("cursor.subscribe", { cursor: null });
+
+      try {
+        session.start();
+        await secondOpenPrepared.promise;
+        expect(opens).toEqual([NO_HOST_TOKEN_PROBE]);
+        if (fence === "account") fixture.state.currentUserId = "user-2";
+        if (fence === "host-instance")
+          fixture.hosts.observeInstance("host-1", "process-two");
+        if (fence === "row") fixture.state.rowAllowsSignIn = false;
+        releaseSecondOpen.resolve();
+        await writeGuardChecked.promise;
+
+        expect(opens).toEqual([NO_HOST_TOKEN_PROBE]);
+        expect(fixture.refusals).toEqual([]);
+      } finally {
+        releaseSecondOpen.resolve();
+        stream.close();
+        session.close();
+      }
+    },
+  );
+
+  it.each(["account", "host-instance", "row"] as const)(
+    "withholds a queued invited credential update when its live %s fence changes",
+    async (fence) => {
+      const fixture = createAdmissionFixture();
+      const relay = new FakeRelayHost();
+      const lease = new MutableBearerLease("relay-credential", "user-1");
+      const secondOpenSent = Promise.withResolvers<{
+        readonly socket: FakeSocket;
+        readonly open: { readonly manifest: unknown; readonly token: string };
+      }>();
+      const subscriptionSent = Promise.withResolvers<void>();
+      const socketClosed = Promise.withResolvers<void>();
+      const clientFrames: ReassembledMessage[] = [];
+      const openTokens: string[] = [];
+      const webSocketFactory = createAdmissionSocketFactory(
+        (socket, open, socketIndex) => {
+          openTokens.push(open.token);
+          if (socketIndex === 0) {
+            queueMicrotask(() =>
+              socket.onmessage?.({
+                type: "text",
+                data: JSON.stringify({
+                  kind: "fatalError",
+                  details: {
+                    code: "UNAUTHORIZED",
+                    reason: "The host invited its owner to sign in",
+                    doorReason: "owner_sign_in",
+                    retryable: false,
+                    incompatibleMethods: null,
+                    upgradeGuidance: null,
+                  },
+                }),
+              }),
+            );
+            return;
+          }
+          if (socketIndex === 1) secondOpenSent.resolve({ socket, open });
+        },
+        (_socket, message) => {
+          clientFrames.push(message);
+          if (message.type === MuxFrameType.SUBSCRIBE)
+            subscriptionSent.resolve();
+        },
+        (socketIndex) => {
+          if (socketIndex === 1) socketClosed.resolve();
+        },
+      );
+      const session = createAdmissionSession(
+        fixture,
+        relay,
+        lease,
+        webSocketFactory,
+        (manifest, identity, cloudAuthorized, dialedUrl, stillCurrent) =>
+          fixture.admission.prepareOpen(
+            manifest,
+            identity,
+            cloudAuthorized,
+            dialedUrl,
+            stillCurrent,
+          ),
+      );
+      const consumer = new RemoteStreamClient(session);
+      const stream = consumer.subscribe("cursor.subscribe", { cursor: null });
+
+      try {
+        session.start();
+        const invitedOpen = await secondOpenSent.promise;
+        expect(openTokens).toEqual([NO_HOST_TOKEN_PROBE, "person-sign-in"]);
+        invitedOpen.socket.onmessage?.({
+          type: "text",
+          data: JSON.stringify({
+            kind: "openAck",
+            manifest: invitedOpen.open.manifest,
+            hostInstanceId: "process-one",
+            capabilities: [
+              STREAM_CAPABILITY_MUX_V1,
+              SESSION_CAPABILITY_CREDENTIAL_UPDATE,
+            ],
+            hostCredentialState: "active",
+          }),
+        });
+        await subscriptionSent.promise;
+
+        fixture.signIn.rotate("person-sign-in-rotated");
+        session.notifyBearerRotated();
+        if (fence === "account") fixture.state.currentUserId = "user-2";
+        if (fence === "host-instance")
+          fixture.hosts.observeInstance("host-1", "process-two");
+        if (fence === "row") fixture.state.rowAllowsSignIn = false;
+        await socketClosed.promise;
+
+        expect(
+          clientFrames.some(
+            (message) => message.type === MuxFrameType.CREDENTIAL_UPDATE,
+          ),
+        ).toBe(false);
+        expect(fixture.refusals).toEqual([]);
+      } finally {
+        stream.close();
+        session.close();
+      }
+    },
+  );
+
+  it("delivers team-unavailable credential state without provision capability", async () => {
+    const relay = new FakeRelayHost();
+    const lease = new MutableBearerLease("token", "user-1");
+    const reassembler = new ChunkReassembler(undefined);
+    const clientFrames: ReassembledMessage[] = [];
+    const subscriptionSent = Promise.withResolvers<void>();
+    const credentialStateSeen = Promise.withResolvers<void>();
+    let pendingCredential = true;
+    const session = createProtocolLocalSession({
+      ...buildSessionOptions(relay, lease, null),
+      localUrl: () => "wss://localhost:43127/stream",
+      auth: {
+        missingOpenAuthCause: "missing-local-host-token",
+        readOpenAuth: () => ({
+          bearer: "local-host-token",
+          fingerprint: "local-host-token",
+        }),
+        readCredentialUpdateBearer: () => "local-host-token",
+        currentFingerprint: () => "local-host-token",
+        revalidateForReconnect: null,
+      },
+      evidence: null,
+      streamRegistry: cursorStreamRegistry,
+      webSocketFactory: {
+        create: () => {
+          const created = new FakeSocket(
+            (data) => {
+              if (typeof data === "string") {
+                const open = JSON.parse(data) as { readonly manifest: unknown };
+                queueMicrotask(() =>
+                  created.onmessage?.({
+                    type: "text",
+                    data: JSON.stringify({
+                      kind: "openAck",
+                      manifest: open.manifest,
+                      capabilities: [STREAM_CAPABILITY_MUX_V1],
+                      hostCredentialState: "team-unavailable",
+                    }),
+                  }),
+                );
+                return;
+              }
+              const frame = reassembler.accept(decodeMuxFrame(data));
+              if (frame === null) return;
+              clientFrames.push(frame);
+              if (frame.type === MuxFrameType.LOCAL_PING) {
+                queueMicrotask(() =>
+                  created.onmessage?.({
+                    type: "binary",
+                    data: encodeMuxFrame({
+                      type: MuxFrameType.LOCAL_PONG,
+                      streamId: SESSION_CONTROL_STREAM_ID,
+                      seq: 0,
+                      qos: QosClass.INTERACTIVE,
+                      chunked: false,
+                      chunkFirst: false,
+                      chunkLast: false,
+                      compressed: false,
+                      json: null,
+                      binary: encodeMuxMessageBody(null, null),
+                    }),
+                  }),
+                );
+              }
+              if (frame.type === MuxFrameType.SUBSCRIBE)
+                subscriptionSent.resolve();
+            },
+            () => undefined,
+          );
+          queueMicrotask(() => created.onopen?.({ type: "open" }));
+          return created;
+        },
+      },
+      prepareOpen: async (manifest, identity) => ({
+        frame: {
+          kind: "open",
+          token: "local-host-token",
+          manifest,
+          clientIdentity: identity,
+        },
+        mayWrite: () => true,
+        mayContinue: () => true,
+        mayWriteCredential: () => true,
+        onWritten: () => undefined,
+        onAcknowledged: () => undefined,
+        onEnded: () => undefined,
+        recoverFatal: () => "none",
+      }),
+      onLegacyRequired: () => undefined,
+      onHostCredentialState: (state, canProvision) => {
+        expect(state).toBe("team-unavailable");
+        expect(canProvision).toBe(false);
+        pendingCredential = false;
+        credentialStateSeen.resolve();
+      },
+    });
+    const consumer = new RemoteStreamClient(session);
+    const stream = consumer.subscribe("cursor.subscribe", { cursor: null });
+
+    try {
+      session.start();
+      await credentialStateSeen.promise;
+      await subscriptionSent.promise;
+      expect(pendingCredential).toBe(false);
+      expect(
+        await session.pushHostCredentialProvision(
+          {
+            token: "held-token",
+            refreshToken: "held-refresh",
+            familyId: "family-1",
+            provisionedAt: "2026-12-12T00:00:00.000Z",
+          },
+          () => true,
+        ),
+      ).toBe(false);
+      expect(
+        clientFrames.some(
+          ({ type }) => type === MuxFrameType.HOST_CREDENTIAL_PROVISION,
+        ),
+      ).toBe(false);
+      expect(session.isReady()).toBe(true);
+    } finally {
+      stream.close();
+      session.close();
+    }
+  });
+
+  it("offers only the epic-state cursor the consumer applied before reconnect", async () => {
+    const relay = new FakeRelayHost();
+    const lease = new MutableBearerLease("token", "user-1");
+    const sockets: FakeSocket[] = [];
+    const cursorOffers: Array<{
+      authorityEpoch: string;
+      position: number;
+    } | null> = [];
+    const firstPartialSent = Promise.withResolvers<void>();
+    const secondSubscribeSeen = Promise.withResolvers<void>();
+    const firstSnapshotApplied = Promise.withResolvers<void>();
+    const thirdSubscribeSeen = Promise.withResolvers<void>();
+    const resumedApplied = Promise.withResolvers<void>();
+    let appliedCursor: { authorityEpoch: string; position: number } | null =
+      null;
+    let subscribeCount = 0;
+
+    const session = createProtocolLocalSession({
+      ...buildSessionOptions(relay, lease, null),
+      localUrl: () => "wss://localhost:43127/stream",
+      auth: {
+        missingOpenAuthCause: "missing-local-host-token",
+        readOpenAuth: () => ({
+          bearer: "local-host-token",
+          fingerprint: "local-host-token",
+        }),
+        readCredentialUpdateBearer: () => "local-host-token",
+        currentFingerprint: () => "local-host-token",
+        revalidateForReconnect: null,
+      },
+      evidence: null,
+      streamRegistry: hostStreamRpcRegistry,
+      webSocketFactory: {
+        create: () => {
+          const received = new ChunkReassembler(undefined);
+          const hostSeqByStream = new Map<number, number>();
+          const nextHostSeq = (streamId: number): number => {
+            const seq = hostSeqByStream.get(streamId) ?? 0;
+            hostSeqByStream.set(streamId, nextSeqValue(seq));
+            return seq;
+          };
+          const sendHostMessage = (
+            created: FakeSocket,
+            type: MuxFrameTypeValue,
+            streamId: number,
+            json: Record<string, unknown> | null,
+          ): void => {
+            created.onmessage?.({
+              type: "binary",
+              data: encodeMuxFrame({
+                type,
+                streamId,
+                seq: nextHostSeq(streamId),
+                qos: QosClass.INTERACTIVE,
+                chunked: false,
+                chunkFirst: false,
+                chunkLast: false,
+                compressed: false,
+                json: null,
+                binary: encodeMuxMessageBody(json, null),
+              }),
+            });
+          };
+          const created = new FakeSocket(
+            (data) => {
+              if (typeof data === "string") {
+                const open = JSON.parse(data) as { readonly manifest: unknown };
+                queueMicrotask(() =>
+                  created.onmessage?.({
+                    type: "text",
+                    data: JSON.stringify({
+                      kind: "openAck",
+                      manifest: open.manifest,
+                      capabilities: [STREAM_CAPABILITY_MUX_V1],
+                      hostCredentialState: null,
+                    }),
+                  }),
+                );
+                return;
+              }
+              const message = received.accept(decodeMuxFrame(data));
+              if (message === null) return;
+              if (message.type === MuxFrameType.LOCAL_PING) {
+                sendHostMessage(
+                  created,
+                  MuxFrameType.LOCAL_PONG,
+                  SESSION_CONTROL_STREAM_ID,
+                  null,
+                );
+                return;
+              }
+              if (message.type !== MuxFrameType.SUBSCRIBE) return;
+              const parsed = z
+                .object({
+                  params: z.object({
+                    resume: z
+                      .object({
+                        authorityEpoch: z.string(),
+                        position: z.number(),
+                      })
+                      .nullable(),
+                  }),
+                })
+                .parse(message.json);
+              cursorOffers.push(parsed.params.resume);
+              subscribeCount += 1;
+              if (subscribeCount === 1) {
+                const partial = new OutboundChunkSource(
+                  {
+                    type: MuxFrameType.STREAM_FRAME,
+                    streamId: message.streamId,
+                    qos: QosClass.BULK,
+                    json: {
+                      kind: "snapshot",
+                      authorityEpoch: "epoch-1",
+                      position: 7,
+                      basis: "cold",
+                      reconciledWithCloud: false,
+                      epicMeta: {
+                        revision: 0,
+                        meta: {
+                          title: "x".repeat(BULK_CHUNK_SIZE_BYTES * 2),
+                          updatedAt: 1,
+                        },
+                      },
+                      artifactRecords: [],
+                      deletedArtifacts: [],
+                      roleClaims: { revision: 0, claims: [] },
+                      commentThreads: [],
+                      hasBinaryPayload: false,
+                    },
+                    binary: null,
+                  },
+                  () => nextHostSeq(message.streamId),
+                  false,
+                );
+                created.onmessage?.({
+                  type: "binary",
+                  data: encodeMuxFrame(partial.nextFrame()),
+                });
+                firstPartialSent.resolve();
+                return;
+              }
+              if (subscribeCount === 2) {
+                secondSubscribeSeen.resolve();
+                sendHostMessage(
+                  created,
+                  MuxFrameType.STREAM_FRAME,
+                  message.streamId,
+                  {
+                    kind: "snapshot",
+                    authorityEpoch: "epoch-1",
+                    position: 7,
+                    basis: "cold",
+                    reconciledWithCloud: false,
+                    epicMeta: {
+                      revision: 0,
+                      meta: { title: "Epic", updatedAt: 1 },
+                    },
+                    artifactRecords: [],
+                    deletedArtifacts: [],
+                    roleClaims: { revision: 0, claims: [] },
+                    commentThreads: [],
+                    hasBinaryPayload: false,
+                  },
+                );
+                return;
+              }
+              if (subscribeCount === 3) {
+                thirdSubscribeSeen.resolve();
+                sendHostMessage(
+                  created,
+                  MuxFrameType.STREAM_FRAME,
+                  message.streamId,
+                  {
+                    kind: "resumed",
+                    authorityEpoch: "epoch-1",
+                    position: 7,
+                    reconciledWithCloud: false,
+                    hasBinaryPayload: false,
+                  },
+                );
+              }
+            },
+            () => undefined,
+          );
+          sockets.push(created);
+          queueMicrotask(() => created.onopen?.({ type: "open" }));
+          return created;
+        },
+      },
+      prepareOpen: async (manifest, identity) => ({
+        frame: {
+          kind: "open",
+          token: "local-host-token",
+          manifest,
+          clientIdentity: identity,
+        },
+        mayWrite: () => true,
+        mayContinue: () => true,
+        mayWriteCredential: () => true,
+        onWritten: () => undefined,
+        onAcknowledged: () => undefined,
+        onEnded: () => undefined,
+        recoverFatal: () => "none",
+      }),
+      onLegacyRequired: () => undefined,
+      onHostCredentialState: () => undefined,
+    });
+    const streamClient = new RemoteStreamClient(session);
+    const snapshots: number[] = [];
+    const consumer = new EpicStateStreamClient({
+      wsStreamClient: streamClient,
+      epicId: "epic-1",
+      resumeProvider: () => appliedCursor,
+      callbacks: {
+        onSnapshot: (frame) => {
+          snapshots.push(frame.position);
+          appliedCursor = {
+            authorityEpoch: frame.authorityEpoch,
+            position: frame.position,
+          };
+          firstSnapshotApplied.resolve();
+        },
+        onResumed: (frame) => {
+          appliedCursor = {
+            authorityEpoch: frame.authorityEpoch,
+            position: frame.position,
+          };
+          resumedApplied.resolve();
+        },
+        onDelta: () => undefined,
+        onTrustChanged: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+
+    try {
+      await firstPartialSent.promise;
+      expect(snapshots).toEqual([]);
+      session.forceReconnect("drop-mid-snapshot");
+      await secondSubscribeSeen.promise;
+      await firstSnapshotApplied.promise;
+      expect(cursorOffers).toEqual([null, null]);
+      expect(snapshots).toEqual([7]);
+
+      session.forceReconnect("resume-applied-cursor");
+      await thirdSubscribeSeen.promise;
+      await resumedApplied.promise;
+      expect(cursorOffers).toEqual([
+        null,
+        null,
+        { authorityEpoch: "epoch-1", position: 7 },
+      ]);
+      expect(snapshots).toEqual([7]);
+      expect(sockets).toHaveLength(3);
+    } finally {
+      consumer.close();
+      streamClient.close("test-finished");
+      session.close();
+    }
+  });
+
+  it("switches after openAck, then carries fifteen subscriptions and consumer delivery on one local socket", async () => {
+    const relay = new FakeRelayHost();
+    const lease = new MutableBearerLease("token", "user-1");
+    const sent: Array<string | Uint8Array> = [];
+    const urls: string[] = [];
+    const clientFrames: ReassembledMessage[] = [];
+    const clientReassembler = new ChunkReassembler(undefined);
+    const subscribed: ReassembledMessage[] = [];
+    const evidenceKinds: string[] = [];
+    const credentialStates: string[] = [];
+    const delivered: Array<{
+      readonly envelope: unknown;
+      readonly binary: Uint8Array | null;
+    }> = [];
+    const sockets: FakeSocket[] = [];
+    let nextHostControlSeq = 0;
+    let resolveSubscriptions: () => void = () => undefined;
+    const allSubscriptions = new Promise<void>((resolve) => {
+      resolveSubscriptions = resolve;
+    });
+    let resolveConsumerFrame: () => void = () => undefined;
+    const consumerFrame = new Promise<void>((resolve) => {
+      resolveConsumerFrame = resolve;
+    });
+    let resolveWakeProbe: () => void = () => undefined;
+    const wakeProbe = new Promise<void>((resolve) => {
+      resolveWakeProbe = resolve;
+    });
+    let resolveCredentialProvision: () => void = () => undefined;
+    const credentialProvision = new Promise<void>((resolve) => {
+      resolveCredentialProvision = resolve;
+    });
+    const localOptions: LocalProtocolSessionOptionsInput = {
+      ...buildSessionOptions(relay, lease, null),
+      localUrl: () => "wss://localhost:43127/stream",
+      takesOwnDeleteVerdict: true,
+      showsLocalRecordStalled: true,
+      auth: {
+        missingOpenAuthCause: "missing-local-host-token",
+        readOpenAuth: () => ({
+          bearer: "local-host-token",
+          fingerprint: "local-host-token",
+        }),
+        readCredentialUpdateBearer: () => "local-host-token",
+        currentFingerprint: () => "local-host-token",
+        revalidateForReconnect: null,
+      },
+      evidence: {
+        sessionEstablished: (_hostId, _sessionId, kind) => {
+          evidenceKinds.push(kind);
+        },
+        sessionLost: () => undefined,
+        reportDialSuccess: () => undefined,
+        reportDialRefusal: () => undefined,
+        reportDialHostAbsent: () => undefined,
+        reportHostAbsenceEnded: () => undefined,
+        reportDialIndeterminate: () => undefined,
+        reportRestartIntent: () => undefined,
+        reportFinalStop: () => undefined,
+      } satisfies ProtocolRemoteSessionEvidence<"local-ws">,
+      streamRegistry: cursorStreamRegistry,
+      webSocketFactory: {
+        create: (url) => {
+          urls.push(url);
+          const created = new FakeSocket(
+            (data) => {
+              sent.push(data);
+              if (typeof data === "string") {
+                const openFrame = JSON.parse(data) as {
+                  readonly manifest: unknown;
+                };
+                const ack = {
+                  kind: "openAck",
+                  manifest: openFrame.manifest,
+                  hostInstanceId: "host-instance-local-test",
+                  capabilities: [
+                    STREAM_CAPABILITY_MUX_V1,
+                    STREAM_CAPABILITY_HOST_CREDENTIAL_PROVISION,
+                    STREAM_CAPABILITY_CREDENTIAL_UPDATE,
+                  ],
+                  hostCredentialState: "active",
+                };
+                queueMicrotask(() =>
+                  created.onmessage?.({
+                    type: "text",
+                    data: JSON.stringify(ack),
+                  }),
+                );
+                return;
+              }
+              const wireFrame = decodeMuxFrame(data);
+              const frame = clientReassembler.accept(wireFrame);
+              if (frame === null) return;
+              clientFrames.push(frame);
+              if (frame.type === MuxFrameType.LOCAL_PING) {
+                const pong = encodeMuxFrame({
+                  type: MuxFrameType.LOCAL_PONG,
+                  streamId: SESSION_CONTROL_STREAM_ID,
+                  seq: nextHostControlSeq,
+                  qos: QosClass.INTERACTIVE,
+                  chunked: false,
+                  chunkFirst: false,
+                  chunkLast: false,
+                  compressed: false,
+                  json: null,
+                  binary: encodeMuxMessageBody(null, null),
+                });
+                nextHostControlSeq += 1;
+                const pingCount = clientFrames.filter(
+                  ({ type }) => type === MuxFrameType.LOCAL_PING,
+                ).length;
+                queueMicrotask(() => {
+                  created.onmessage?.({ type: "binary", data: pong });
+                  if (pingCount === 2) resolveWakeProbe();
+                });
+              }
+              if (frame.type === MuxFrameType.SUBSCRIBE) {
+                subscribed.push(frame);
+                if (subscribed.length === 15) resolveSubscriptions();
+              }
+              if (frame.type === MuxFrameType.HOST_CREDENTIAL_PROVISION) {
+                resolveCredentialProvision();
+              }
+            },
+            () => undefined,
+          );
+          sockets.push(created);
+          queueMicrotask(() => created.onopen?.({ type: "open" }));
+          return created;
+        },
+      },
+      prepareOpen: async (manifest, identity) => ({
+        frame: {
+          kind: "open",
+          token: "local-host-token",
+          manifest,
+          clientIdentity: identity,
+        },
+        mayWrite: () => true,
+        mayContinue: () => true,
+        mayWriteCredential: () => true,
+        onWritten: () => undefined,
+        onAcknowledged: () => undefined,
+        onEnded: () => undefined,
+        recoverFatal: () => "none",
+      }),
+      onLegacyRequired: () => undefined,
+      onHostCredentialState: (state, canProvision) =>
+        credentialStates.push(`${state}:${canProvision}`),
+    };
+
+    const session = createProtocolLocalSession(localOptions);
+    const consumer = new RemoteStreamClient(session);
+    const streams = Array.from({ length: 15 }, (_, index) =>
+      consumer.subscribe("cursor.subscribe", { cursor: index }),
+    );
+    streams[0]?.onServerFrame((envelope, binary) => {
+      delivered.push({ envelope, binary });
+      resolveConsumerFrame();
+    });
+
+    try {
+      session.start();
+      await allSubscriptions;
+      expect(session.isReady()).toBe(true);
+      expect(urls).toEqual(["wss://localhost:43127/stream"]);
+      expect(subscribed).toHaveLength(15);
+      expect(new Set(subscribed.map(({ streamId }) => streamId)).size).toBe(15);
+      expect(evidenceKinds).toEqual(["local-ws"]);
+      expect(credentialStates).toEqual(["active:true"]);
+      expect(clientFrames[0]).toMatchObject({
+        type: MuxFrameType.LOCAL_PING,
+        streamId: SESSION_CONTROL_STREAM_ID,
+        json: null,
+        binary: null,
+      });
+      const textWrites = sent.filter(
+        (entry): entry is string => typeof entry === "string",
+      );
+      expect(textWrites).toHaveLength(1);
+      const openSent = JSON.parse(textWrites[0] ?? "null") as {
+        readonly kind?: unknown;
+        readonly capabilities?: unknown;
+      };
+      expect(openSent.kind).toBe("open");
+      expect(openSent.capabilities).toEqual(
+        expect.arrayContaining([
+          STREAM_CAPABILITY_MUX_V1,
+          CLIENT_CAPABILITY_FINAL_STOP,
+          CLIENT_CAPABILITY_OWN_DELETE_VERDICT_V1,
+          CLIENT_CAPABILITY_LOCAL_RECORD_STALLED_V1,
+        ]),
+      );
+      expect(
+        sent.every((entry, index) => index === 0 || typeof entry !== "string"),
+      ).toBe(true);
+      expect(clientFrames.every(({ type }) => type !== MuxFrameType.OPEN)).toBe(
+        true,
+      );
+
+      const activeSocket = sockets[0];
+      const firstSubscription = subscribed[0];
+      expect(activeSocket).toBeDefined();
+      expect(firstSubscription).toBeDefined();
+      if (activeSocket === undefined) {
+        throw new Error("local multiplexed socket was not created");
+      }
+      if (firstSubscription === undefined) {
+        throw new Error("local subscription was not created");
+      }
+      activeSocket.onmessage?.({
+        type: "binary",
+        data: encodeMuxFrame({
+          type: MuxFrameType.STREAM_FRAME,
+          streamId: firstSubscription.streamId,
+          seq: 0,
+          qos: QosClass.INTERACTIVE,
+          chunked: false,
+          chunkFirst: false,
+          chunkLast: false,
+          compressed: false,
+          json: null,
+          binary: encodeMuxMessageBody(
+            { kind: "snapshot", hasBinaryPayload: false },
+            null,
+          ),
+        }),
+      });
+      await consumerFrame;
+      expect(delivered).toEqual([
+        {
+          envelope: { kind: "snapshot", hasBinaryPayload: false },
+          binary: null,
+        },
+      ]);
+      expect(
+        await session.pushHostCredentialProvision(
+          {
+            token: "delegated-token",
+            refreshToken: "delegated-refresh",
+            familyId: "family-1",
+            provisionedAt: "2026-12-12T00:00:00.000Z",
+          },
+          () => true,
+        ),
+      ).toBe(true);
+      await credentialProvision;
+      expect(
+        clientFrames.find(
+          ({ type }) => type === MuxFrameType.HOST_CREDENTIAL_PROVISION,
+        ),
+      ).toMatchObject({
+        type: MuxFrameType.HOST_CREDENTIAL_PROVISION,
+        streamId: SESSION_CONTROL_STREAM_ID,
+        json: {
+          token: "delegated-token",
+          refreshToken: "delegated-refresh",
+          familyId: "family-1",
+          provisionedAt: "2026-12-12T00:00:00.000Z",
+        },
+      });
+      session.wake("local-wake", null);
+      await wakeProbe;
+      expect(session.isReady()).toBe(true);
+      expect(
+        clientFrames.filter(({ type }) => type === MuxFrameType.LOCAL_PING),
+      ).toHaveLength(2);
+      expect(sent.filter((entry) => typeof entry === "string")).toHaveLength(1);
+
+      expect(
+        await session.pushHostCredentialProvision(
+          {
+            token: "retired-account-token",
+            refreshToken: "retired-account-refresh",
+            familyId: "family-retired",
+            provisionedAt: "2026-12-12T00:00:00.000Z",
+          },
+          () => false,
+        ),
+      ).toBe(false);
+      expect(
+        clientFrames.filter(
+          ({ type }) => type === MuxFrameType.HOST_CREDENTIAL_PROVISION,
+        ),
+      ).toHaveLength(1);
+    } finally {
+      for (const stream of streams) stream.close();
+      session.close();
+    }
+  });
+
+  it("keeps fifteen subscriptions in each of two window sessions on one carrier per window", async () => {
+    const createWindowSession = (windowIndex: number) => {
+      const relay = new FakeRelayHost();
+      const lease = new MutableBearerLease("token", `user-${windowIndex}`);
+      const socketUrls: string[] = [];
+      const subscriptions: ReassembledMessage[] = [];
+      const reassembler = new ChunkReassembler(undefined);
+      let controlSeq = 0;
+      let resolveSubscriptions: () => void = () => undefined;
+      const allSubscriptions = new Promise<void>((resolve) => {
+        resolveSubscriptions = resolve;
+      });
+      const localOptions: LocalProtocolSessionOptionsInput = {
+        ...buildSessionOptions(relay, lease, null),
+        localUrl: () => "wss://localhost:43127/stream",
+        auth: {
+          missingOpenAuthCause: "missing-local-host-token",
+          readOpenAuth: () => ({
+            bearer: "local-host-token",
+            fingerprint: "local-host-token",
+          }),
+          readCredentialUpdateBearer: () => "local-host-token",
+          currentFingerprint: () => "local-host-token",
+          revalidateForReconnect: null,
+        },
+        evidence: null,
+        streamRegistry: cursorStreamRegistry,
+        webSocketFactory: {
+          create: (url) => {
+            socketUrls.push(url);
+            const created = new FakeSocket(
+              (data) => {
+                if (typeof data === "string") {
+                  const open = JSON.parse(data) as {
+                    readonly manifest: unknown;
+                  };
+                  queueMicrotask(() =>
+                    created.onmessage?.({
+                      type: "text",
+                      data: JSON.stringify({
+                        kind: "openAck",
+                        manifest: open.manifest,
+                        capabilities: [STREAM_CAPABILITY_MUX_V1],
+                        hostCredentialState: null,
+                      }),
+                    }),
+                  );
+                  return;
+                }
+                const message = reassembler.accept(decodeMuxFrame(data));
+                if (message === null) return;
+                if (message.type === MuxFrameType.LOCAL_PING) {
+                  const pong = encodeMuxFrame({
+                    type: MuxFrameType.LOCAL_PONG,
+                    streamId: SESSION_CONTROL_STREAM_ID,
+                    seq: controlSeq,
+                    qos: QosClass.INTERACTIVE,
+                    chunked: false,
+                    chunkFirst: false,
+                    chunkLast: false,
+                    compressed: false,
+                    json: null,
+                    binary: encodeMuxMessageBody(null, null),
+                  });
+                  controlSeq += 1;
+                  queueMicrotask(() =>
+                    created.onmessage?.({ type: "binary", data: pong }),
+                  );
+                }
+                if (message.type === MuxFrameType.SUBSCRIBE) {
+                  subscriptions.push(message);
+                  if (subscriptions.length === 15) resolveSubscriptions();
+                }
+              },
+              () => undefined,
+            );
+            queueMicrotask(() => created.onopen?.({ type: "open" }));
+            return created;
+          },
+        },
+        prepareOpen: async (manifest, identity) => ({
+          frame: {
+            kind: "open",
+            token: "local-host-token",
+            manifest,
+            clientIdentity: identity,
+          },
+          mayWrite: () => true,
+          mayContinue: () => true,
+          mayWriteCredential: () => true,
+          onWritten: () => undefined,
+          onAcknowledged: () => undefined,
+          onEnded: () => undefined,
+          recoverFatal: () => "none",
+        }),
+        onLegacyRequired: () => undefined,
+        onHostCredentialState: () => undefined,
+      };
+      const session = createProtocolLocalSession(localOptions);
+      const consumer = new RemoteStreamClient(session);
+      const streams = Array.from({ length: 15 }, (_, index) =>
+        consumer.subscribe("cursor.subscribe", { cursor: index }),
+      );
+      session.start();
+      return { session, streams, socketUrls, subscriptions, allSubscriptions };
+    };
+
+    const windows = [createWindowSession(0), createWindowSession(1)];
+    try {
+      await Promise.all(
+        windows.map(({ allSubscriptions }) => allSubscriptions),
+      );
+      expect(windows.map(({ socketUrls }) => socketUrls.length)).toEqual([
+        1, 1,
+      ]);
+      expect(windows.map(({ subscriptions }) => subscriptions.length)).toEqual([
+        15, 15,
+      ]);
+      expect(
+        windows.map(
+          ({ subscriptions }) =>
+            new Set(subscriptions.map(({ streamId }) => streamId)).size,
+        ),
+      ).toEqual([15, 15]);
+    } finally {
+      for (const window of windows) {
+        for (const stream of window.streams) stream.close();
+        window.session.close();
+      }
+    }
+  });
 });
 
 describe("RemoteSession unary idempotency negotiation", () => {

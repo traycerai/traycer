@@ -71,6 +71,7 @@ function waitForSentFrame(
     const send = socket.send.bind(socket);
     socket.send = (raw) => {
       send(raw);
+      if (typeof raw !== "string") return;
       const frame = frameOf(raw);
       if (!matches(frame)) return;
       socket.send = send;

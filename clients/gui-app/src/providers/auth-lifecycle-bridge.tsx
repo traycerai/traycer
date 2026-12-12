@@ -8,6 +8,7 @@ import { clearSessionCreatedEpics } from "@/lib/epics/session-created-epics";
 import { clearLandedInitialChats } from "@/lib/epics/landed-initial-chats";
 import { closeAllNewChatPrestarts } from "@/lib/epics/new-chat-prestart";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
+import { forgetLocalDiscovery } from "@traycer-clients/shared/host-transport/remote/local-fallback-stream-client";
 import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import { useSoundtrackStore } from "@/stores/soundtrack/soundtrack-store";
@@ -90,6 +91,11 @@ export function EpicSessionLifecycleBridge(
       closeAllNewChatPrestarts();
       // A released computer this window remembered was the outgoing person's.
       processReleasedHosts.forgetAll();
+      // `forgetAll` above resets only the per-person marks, not the per-host
+      // instance map, so a local host's discovery state (its ticket, its
+      // waiters, its socket) would otherwise be adopted by the incoming
+      // account's first subscription on the same host id.
+      forgetLocalDiscovery();
       // Settings selections and pending entries are cleared, and the
       // incoming account's restored, by the Environment pick bridge, in the
       // auth store's own update: a reset here, after that restore, would

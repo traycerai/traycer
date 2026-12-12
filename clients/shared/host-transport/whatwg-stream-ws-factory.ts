@@ -135,6 +135,10 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
     return true;
   }
 
+  hasDialStarted(): boolean {
+    return this.native !== null;
+  }
+
   send(data: string | Uint8Array): void {
     const native = this.native;
     if (native === null) {

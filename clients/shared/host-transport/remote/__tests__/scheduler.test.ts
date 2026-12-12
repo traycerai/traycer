@@ -70,6 +70,108 @@ function chunkedSource(
 }
 
 describe("PriorityScheduler", () => {
+  it("drains large local bulk streams past the relay burst and round-robins them with a frozen clock", async () => {
+    const clock = 1_000_000;
+    const first = chunkedSource(40, QosClass.BULK, 65);
+    const second = chunkedSource(41, QosClass.BULK, 65);
+    const firstFrames = Math.ceil(first.totalBodyBytes / BULK_CHUNK_SIZE_BYTES);
+    const secondFrames = Math.ceil(
+      second.totalBodyBytes / BULK_CHUNK_SIZE_BYTES,
+    );
+    expect(firstFrames).toBeGreaterThan(CHUNK_PACE_BURST_FRAMES);
+    expect(secondFrames).toBeGreaterThan(CHUNK_PACE_BURST_FRAMES);
+    const expectedWrites = firstFrames + secondFrames;
+    const firstStarted = Promise.withResolvers<void>();
+    const firstWrite = Promise.withResolvers<void>();
+    const allWrites = Promise.withResolvers<void>();
+    const written: number[] = [];
+    const scheduler = new PriorityScheduler({
+      localCarrier: true,
+      write: async (frame) => {
+        written.push(frame.streamId);
+        if (written.length === 1) {
+          firstStarted.resolve();
+          await firstWrite.promise;
+        }
+        if (written.length === expectedWrites) allWrites.resolve();
+      },
+      onWriteError: (error) => {
+        throw error instanceof Error ? error : new Error(String(error));
+      },
+      initialBulkCredits: expectedWrites,
+      now: () => clock,
+    });
+
+    scheduler.pause();
+    scheduler.enqueue(first);
+    scheduler.enqueue(second);
+    scheduler.resume();
+
+    try {
+      await firstStarted.promise;
+      firstWrite.resolve();
+      await allWrites.promise;
+
+      expect(written).toHaveLength(expectedWrites);
+      expect(written.slice(0, 4)).toEqual([40, 41, 40, 41]);
+      expect(written.filter((streamId) => streamId === 40)).toHaveLength(
+        firstFrames,
+      );
+      expect(written.filter((streamId) => streamId === 41)).toHaveLength(
+        secondFrames,
+      );
+      expect(clock).toBe(1_000_000);
+      expect(scheduler.availableCredits()).toBe(0);
+    } finally {
+      firstWrite.resolve();
+      scheduler.stop();
+    }
+  });
+
+  it("lets an interactive local frame run between bulk chunks", async () => {
+    const bulk = chunkedSource(42, QosClass.BULK, 2);
+    const bulkFrames = Math.ceil(bulk.totalBodyBytes / BULK_CHUNK_SIZE_BYTES);
+    const firstBulkStarted = Promise.withResolvers<void>();
+    const interactiveWritten = Promise.withResolvers<void>();
+    const allWrites = Promise.withResolvers<void>();
+    const firstWrite = Promise.withResolvers<void>();
+    const written: number[] = [];
+    const scheduler = new PriorityScheduler({
+      localCarrier: true,
+      write: async (frame) => {
+        written.push(frame.streamId);
+        if (written.length === 1) {
+          firstBulkStarted.resolve();
+          await firstWrite.promise;
+        }
+        if (written.length === 2) interactiveWritten.resolve();
+        if (written.length === bulkFrames + 1) allWrites.resolve();
+      },
+      onWriteError: (error) => {
+        throw error instanceof Error ? error : new Error(String(error));
+      },
+      initialBulkCredits: bulkFrames,
+      now: () => 1_000_000,
+    });
+
+    try {
+      scheduler.enqueue(bulk);
+      await firstBulkStarted.promise;
+      scheduler.enqueue(messageSource(43, QosClass.INTERACTIVE));
+      firstWrite.resolve();
+      await interactiveWritten.promise;
+
+      expect(written.slice(0, 2)).toEqual([42, 43]);
+      await allWrites.promise;
+      expect(written.filter((streamId) => streamId === 42)).toHaveLength(
+        bulkFrames,
+      );
+    } finally {
+      firstWrite.resolve();
+      scheduler.stop();
+    }
+  });
+
   it("sends interactive frames without consuming credits", async () => {
     const written: number[] = [];
     const scheduler = new PriorityScheduler({

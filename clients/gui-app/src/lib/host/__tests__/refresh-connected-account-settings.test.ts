@@ -82,6 +82,7 @@ function remoteIdentity(userId: string): RemoteSessionIdentity {
     authRecovery: "revalidate",
     authEpoch: "notification-refresh-context",
     openAuth: "session-grant-or-sign-in",
+    localGeneration: "",
   };
 }
 
