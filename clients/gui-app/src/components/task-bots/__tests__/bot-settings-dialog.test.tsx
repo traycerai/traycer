@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -19,6 +20,7 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
+import { AgentDeleteConfirmDialog } from "@/components/epic-canvas/sidebar/agent-delete-confirm-dialog";
 import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
 import {
   closeBotSettings,
@@ -154,6 +156,8 @@ interface Scenario {
   readonly refusedDeletes: ReadonlyArray<string>;
   /** Chats whose archive the host answers with a failure. */
   readonly failedArchives: ReadonlyArray<string>;
+  /** What else the task's page draws beside the settings dialog. */
+  readonly alongside: ReactNode;
 }
 
 interface Mounted {
@@ -206,6 +210,7 @@ function mountDialog(options: { readonly mascotWriteLands: boolean }): Mounted {
     notInTree: [],
     refusedDeletes: [],
     failedArchives: [],
+    alongside: null,
   });
 }
 
@@ -310,6 +315,7 @@ function mountScenario(scenario: Scenario): Mounted {
         >
           <EpicViewTabContext value={viewTabId}>
             <BotSettingsDialogMount epicId={TASK_ID} />
+            {scenario.alongside}
           </EpicViewTabContext>
         </EpicSessionHostClientContext>
       </EpicSessionContext>
@@ -502,6 +508,7 @@ function scenarioOf(
     notInTree: [],
     refusedDeletes: [],
     failedArchives: [],
+    alongside: null,
     ...rest,
   };
 }
@@ -1041,6 +1048,91 @@ describe("a bot's Delete bot", () => {
         "Another bot is under this one. Release helper stays.",
       );
       expect(mounted.requested).toEqual([]);
+    });
+
+    it("keeps another bot's Delete and Archive off while a nested delete of a bot runs, and until the task drops it", async () => {
+      const chats = [
+        ...pair,
+        chatProjection(WORKER_ID, {
+          title: "Notes worker",
+          hostId: HOST_ID,
+          userId: OWNER_ID,
+          parentId: BOT_ID,
+        }),
+      ];
+      const mounted = mountScenario(
+        scenarioOf(chats, {
+          alongside: (
+            <AgentDeleteConfirmDialog
+              nodeId={BOT_ID}
+              open
+              onOpenChange={() => undefined}
+              title='Delete agent "Release helper"?'
+              description="It is deleted for good."
+              cascadeSummary={null}
+              actionLabel="Delete"
+              isPending={false}
+              blockedReason={null}
+              onConfirm={() => undefined}
+            />
+          ),
+        }),
+      );
+      const release = mounted.hold(BOT_ID);
+      const confirm = await screen.findByRole("dialog", {
+        name: 'Delete agent "Release helper"?',
+      });
+      fireEvent.click(
+        within(confirm).getByRole("checkbox", {
+          name: "Also delete all 1 nested agent",
+        }),
+      );
+      fireEvent.click(
+        within(confirm).getByRole("button", { name: "Delete 2 agents" }),
+      );
+      await waitFor(() => {
+        expect(mounted.deletes).toEqual([WORKER_ID, BOT_ID]);
+      });
+      act(() => {
+        seedTask(mounted.store, pair, []);
+      });
+      const leavingKey = `${TASK_ID}\u0000${BOT_ID}`;
+      expect(useBotLeavingStore.getState().leaving).toEqual({
+        [leavingKey]: "delete",
+      });
+
+      // The other bot's settings are what refuse. The confirm is modal, so the
+      // dialog behind it is hidden from the accessibility tree.
+      openSettingsOf(SIBLING_ID);
+      const note = await screen.findByText("A task needs at least one bot.");
+      const buttons = ["Delete bot", "Archive bot"].map((name) =>
+        screen.getByRole("button", { name, hidden: true }),
+      );
+      for (const button of buttons) {
+        expect(button.hasAttribute("disabled")).toBe(true);
+        expect(button.getAttribute("aria-describedby")).toBe(note.id);
+        fireEvent.click(button);
+      }
+      expect(mounted.deletes).toEqual([WORKER_ID, BOT_ID]);
+      expect(mounted.archives).toEqual([]);
+
+      release();
+      await waitFor(() => {
+        expect(
+          within(confirm)
+            .getByRole("button", { name: /^Delete/ })
+            .hasAttribute("disabled"),
+        ).toBe(false);
+      });
+      // Deleted, but the task still lists it: it is still leaving.
+      expect(useBotLeavingStore.getState().leaving).toEqual({
+        [leavingKey]: "delete",
+      });
+      act(() => {
+        seedTask(mounted.store, [pair[1]], []);
+      });
+
+      expect(useBotLeavingStore.getState().leaving).toEqual({});
     });
 
     it("says the bot is being archived when its own settings are reopened", async () => {
