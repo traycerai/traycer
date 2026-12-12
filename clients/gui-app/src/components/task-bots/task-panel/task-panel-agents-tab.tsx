@@ -360,6 +360,12 @@ function CloudAgentRowView(props: {
   const inFront = useInFrontOnCanvas([agent.chat.identity.chatId]);
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const words = useNotUpdatedWords(props.epicId, agent.chat, agent.unlabelled);
+  let subtitle: ReactNode = null;
+  if (words !== null) {
+    subtitle = <NotUpdatedLine words={words} inDrawer={inDrawer} />;
+  } else if (agent.theirs) {
+    subtitle = <TeammateChatLine epicId={props.epicId} chat={agent.chat} />;
+  }
   return (
     <NestedRow
       depth={props.depth}
@@ -375,13 +381,7 @@ function CloudAgentRowView(props: {
         lead={null}
         title={title}
         bold={false}
-        subtitle={
-          words !== null ? (
-            <NotUpdatedLine words={words} inDrawer={inDrawer} />
-          ) : agent.theirs ? (
-            <TeammateChatLine epicId={props.epicId} chat={agent.chat} />
-          ) : null
-        }
+        subtitle={subtitle}
         right={<span>{props.time}</span>}
         active={inFront}
         onClick={() => {
