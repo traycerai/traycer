@@ -2134,12 +2134,18 @@ async function assertGroupIconAndKeys(page: Page): Promise<void> {
   await waitForFiniteAnimations(page);
   const violations = violationLog();
   const rail = await page.evaluate<RailGroupRead | null>(RAIL_GROUP_PROBE);
-  if (rail === null || rail.groups.length !== 1) {
+  // The shipped rail stacks Bots with Artifacts, and Terminals with Browsers
+  // (and Simulators where a task has one): the case is about the group that
+  // holds Artifacts, whichever others the rail draws.
+  const group =
+    rail?.groups.find(
+      (entry) => entry.id?.includes("railArtifacts") === true,
+    ) ?? null;
+  if (rail === null || group === null) {
     violations.add(
-      `${String(rail?.groups.length ?? 0)} groups on the rail, expected the one stacked pair`,
+      `no group on the rail holds Artifacts (groups: ${rail === null ? "no rail" : rail.groups.map((entry) => entry.id ?? "?").join(", ")})`,
     );
   } else {
-    const group = rail.groups[0];
     // The count is the pair's two members, painted on the icon's own box.
     if (group.count === null || group.count.text !== "2") {
       violations.add(

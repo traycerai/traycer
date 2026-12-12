@@ -5,17 +5,24 @@ import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/
 import { DRAFT_HEAD_DIALECT } from "@traycer/protocol/persistence/draft/version";
 import type { CloudDraftReadOutcome } from "@/lib/drafts/cloud-draft-reader";
 import {
+  CLOUD_DRAFT_READ_ADMISSION_LIMIT,
+  promoteCloudDraftRead,
+} from "@/lib/drafts/cloud-draft-read-admission";
+import {
   cloudDraftHeadReading,
   cloudDraftHeadSettled,
+  LANDING_APPLY_WINDOW_MS,
   resetDraftMirrorCoordinatorForTests,
   settleLandingAppliesForTests,
   sweepAbsentCloudDraftMirrors,
 } from "@/lib/drafts/draft-mirror-coordinator";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { resetLandingDraftRetirementsForTests } from "@/lib/drafts/landing-draft-retirement";
 import { appLogger } from "@/lib/logger";
 import {
   emptyLandingDraftWorkspaceSnapshot,
   freshLandingMirrorState,
+  setLandingDraftDesktopProjectionBridge,
   useLandingDraftStore,
   type LandingDraftTab,
 } from "@/stores/home/landing-draft-store";
@@ -36,9 +43,16 @@ const readMock = vi.hoisted(() => ({
     // The host client the read went out on: each mount's port wraps its own,
     // so a test can say WHICH mount issued a read.
     client: object;
+    signal: AbortSignal | undefined;
+    settled: boolean;
     resolve: (outcome: CloudDraftReadOutcome) => void;
     reject: (error: Error) => void;
   }>,
+  // Unresolved `readCloudDraft` calls. The head RPC is the first await inside
+  // that read, so this is the in-flight `epic.resolveCloudChatHead` count.
+  // `maxOpen` records a fifth call even if it settles before the next expect.
+  open: 0,
+  maxOpen: 0,
 }));
 
 vi.mock("@/hooks/drafts/use-cloud-drafts-directory", () => ({
@@ -51,22 +65,49 @@ vi.mock("@/hooks/drafts/use-cloud-drafts-directory", () => ({
   }),
 }));
 vi.mock("@/lib/chats/cloud-chat-read-port", () => ({
-  createHostCloudChatReadPort: (client: object): { client: object } => ({
+  createHostCloudChatReadPort: (
+    client: object,
+    _mayReadCloud: unknown,
+    signal: AbortSignal | undefined,
+  ): { client: object; signal: AbortSignal | undefined } => ({
     client,
+    signal,
   }),
 }));
 vi.mock("@/lib/drafts/cloud-draft-reader", () => ({
   readCloudDraft: (options: {
     identity: { chatId: string };
-    port: { client: object };
+    port: { client: object; signal: AbortSignal | undefined };
   }): Promise<CloudDraftReadOutcome> =>
     new Promise((resolve, reject) => {
-      readMock.pending.push({
+      const { signal } = options.port;
+      const finish = (): void => {
+        if (pending.settled) return;
+        pending.settled = true;
+        signal?.removeEventListener("abort", onAbort);
+        readMock.open -= 1;
+      };
+      const onAbort = (): void => {
+        pending.reject(new DOMException("Aborted", "AbortError"));
+      };
+      readMock.open += 1;
+      if (readMock.open > readMock.maxOpen) readMock.maxOpen = readMock.open;
+      const pending = {
         chatId: options.identity.chatId,
         client: options.port.client,
-        resolve,
-        reject,
-      });
+        signal,
+        settled: false,
+        resolve: (outcome: CloudDraftReadOutcome) => {
+          finish();
+          resolve(outcome);
+        },
+        reject: (error: Error) => {
+          finish();
+          reject(error);
+        },
+      };
+      readMock.pending.push(pending);
+      signal?.addEventListener("abort", onAbort, { once: true });
     }),
 }));
 
@@ -106,6 +147,14 @@ const CLIENT = { request: () => Promise.reject(new Error("unused")) };
 const SECOND_CLIENT = { request: () => Promise.reject(new Error("unused")) };
 
 function row(chatId: string): CloudChatSummary {
+  return rowAt(chatId, HEAD_SHA, 1);
+}
+
+function rowAt(
+  chatId: string,
+  headSha256: string,
+  publishedAt: number,
+): CloudChatSummary {
   return {
     identity: { taskId: "scp_1", chatId, ownerUserId: "user-1" },
     ownerHostId: OWNER_HOST_ID,
@@ -117,8 +166,8 @@ function row(chatId: string): CloudChatSummary {
     isArchived: false,
     runSettingsSummary: null,
     metadataUpdatedAt: 1,
-    headSha256: HEAD_SHA,
-    publishedAt: 1,
+    headSha256,
+    publishedAt,
     throughRecordSeq: 1,
     isOwnedByViewer: true,
   };
@@ -233,10 +282,13 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   readMock.pending.length = 0;
+  readMock.open = 0;
+  readMock.maxOpen = 0;
   directoryMock.chats = [];
   directoryMock.fenceSeq = 0;
   resetDraftMirrorCoordinatorForTests();
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  useAuthStore.setState({ contextMetadata: null });
   resetLandingDraftRetirementsForTests();
 });
 
@@ -275,6 +327,61 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     mount();
     await nextTick();
     expect(readMock.pending).toHaveLength(3);
+  });
+
+  it("aborts only the desktop mount's in-flight transport and hands its queued heads to a surviving mount", async () => {
+    setLandingDraftDesktopProjectionBridge({
+      update: () => Promise.resolve(),
+      flush: () => Promise.resolve(),
+      dispose: () => undefined,
+    });
+    const heads = Array.from({ length: 12 }, (_, index) =>
+      row(`desktop-abort-${index}`),
+    );
+    directoryMock.chats = heads;
+    try {
+      const first = mount();
+      const second = mountOnSecondHost();
+      const limit = CLOUD_DRAFT_READ_ADMISSION_LIMIT;
+      await vi.waitFor(() => expect(readMock.pending).toHaveLength(limit));
+      const abandoned = readMock.pending.slice();
+      expect(
+        abandoned.every(
+          ({ client, signal }) =>
+            client === CLIENT && signal?.aborted === false,
+        ),
+      ).toBe(true);
+
+      first.unmount();
+      await vi.waitFor(() => expect(readMock.pending).toHaveLength(limit * 2));
+      expect(
+        abandoned.every(
+          ({ signal, settled }) => signal?.aborted === true && settled,
+        ),
+      ).toBe(true);
+      expect(
+        readMock.pending
+          .slice(limit)
+          .every(
+            ({ client, signal }) =>
+              client === SECOND_CLIENT && signal?.aborted === false,
+          ),
+      ).toBe(true);
+      expect(readMock.maxOpen).toBe(limit);
+      for (let index = 0; index < heads.length; index += 1) {
+        await vi.waitFor(() => {
+          expect(readMock.pending[limit + index]).toBeDefined();
+        });
+        readMock.pending[limit + index].resolve({ kind: "unpublished" });
+      }
+      await vi.waitFor(() =>
+        expect(heads.every((head) => cloudDraftHeadSettled(head))).toBe(true),
+      );
+      second.unmount();
+    } finally {
+      cleanup();
+      setLandingDraftDesktopProjectionBridge(null);
+    }
   });
 
   it("settles heads that answer a terminal refusal, so a later mount reads nothing", async () => {
@@ -695,10 +802,21 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
     await flushMicrotasks();
     await nextTick();
 
-    // The reads in flight were abandoned by the torn-down runs and read once
-    // more by the new runs: each head was resolved twice over its lifetime (the
-    // abandoned read plus one fresh read), never once more per mount.
-    expect(readMock.pending).toHaveLength(heads.length * 2);
+    // The torn-down reads are still on the wire, so they keep their
+    // admission slots. A fresh read starts only in a slot those leave.
+    const freshWhileAbandoned = Math.max(
+      0,
+      CLOUD_DRAFT_READ_ADMISSION_LIMIT - heads.length,
+    );
+    expect(readMock.pending).toHaveLength(heads.length + freshWhileAbandoned);
+
+    // Settling the abandoned reads installs nothing and frees the slots.
+    // Each head is then read once more, never once more per mount.
+    for (const head of heads) {
+      readsFor(head.identity.chatId)[0].resolve({ kind: "ok", record: HEAD });
+    }
+    await flushMicrotasks();
+    await nextTick();
     for (const head of heads) {
       expect(readsFor(head.identity.chatId)).toHaveLength(2);
       expect(cloudDraftHeadReading(head)).toBe(true);
@@ -706,9 +824,6 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
 
     // The fresh reads decide the heads; the abandoned ones install nothing
     // and add no read.
-    for (const head of heads) {
-      readsFor(head.identity.chatId)[0].resolve({ kind: "ok", record: HEAD });
-    }
     await afterInstalls();
     expect(landingIds()).toEqual([]);
     for (const head of heads) {
@@ -761,5 +876,236 @@ describe("useCloudDraftsIngest across mounts, on the real coordinator", () => {
       expect(landingIds()).toEqual(["draft-20"]);
     });
     expect(cloudDraftHeadSettled(directoryMock.chats[0])).toBe(true);
+  });
+
+  it("admits at most four head reads across two mounts for 400 heads, including retries, and settles every head", async () => {
+    vi.useFakeTimers();
+    const heads = Array.from({ length: 400 }, (_, index) =>
+      row(`draft-${String(index)}`),
+    );
+    directoryMock.chats = heads;
+    // One component, two mounts. A later delivery re-runs both: the first
+    // mount's in-flight reads are abandoned but stay on the wire.
+    const view = renderHook(() => {
+      useCloudDraftsIngest(CLIENT as never, HOST_ID);
+      useCloudDraftsIngest(SECOND_CLIENT as never, SECOND_HOST_ID);
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(readMock.open).toBe(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
+    expect(readMock.pending).toHaveLength(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
+    const abandoned = readMock.pending.slice();
+
+    // The abandoned reads still hold their slots, so the remount's walk
+    // cannot start a fifth resolve.
+    directoryMock.chats = heads.map((head) => ({ ...head }));
+    act(() => {
+      view.rerender();
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readMock.open).toBe(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
+    expect(readMock.pending).toHaveLength(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
+    expect(readMock.maxOpen).toBeLessThanOrEqual(
+      CLOUD_DRAFT_READ_ADMISSION_LIMIT,
+    );
+
+    for (const read of abandoned) {
+      read.resolve({ kind: "ok", record: HEAD });
+    }
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readMock.open).toBeLessThanOrEqual(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
+    expect(landingIds()).toEqual([]);
+
+    // The slot is released when the read settles, then the retry waits 2s
+    // without one. Other heads take the freed slots; the retry does not
+    // start a fifth call while those are in flight.
+    const failed = readMock.pending.filter((read) => !abandoned.includes(read));
+    expect(failed.length).toBeGreaterThan(0);
+    expect(failed.length).toBeLessThanOrEqual(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
+    const failedIds = new Set(failed.map((read) => read.chatId));
+    // The abandoned wave already read these same heads, so the count here is
+    // that read plus the one just admitted. A retry must not add another
+    // during the 2s wait, and it must not hold a slot while it waits.
+    const readsAtFailure = new Map(
+      [...failedIds].map(
+        (chatId) => [chatId, readsFor(chatId).length] as const,
+      ),
+    );
+    for (const read of failed) read.reject(new Error("read failed"));
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readMock.open).toBeLessThanOrEqual(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
+    for (const [chatId, count] of readsAtFailure) {
+      expect(readsFor(chatId)).toHaveLength(count);
+    }
+    await vi.advanceTimersByTimeAsync(HEAD_READ_RETRY_BASE_MS - 1);
+    for (const [chatId, count] of readsAtFailure) {
+      expect(readsFor(chatId)).toHaveLength(count);
+    }
+    expect(readMock.open).toBeLessThanOrEqual(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
+
+    await vi.advanceTimersByTimeAsync(1);
+    await flushMicrotasks();
+    expect(readMock.open).toBeLessThanOrEqual(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
+
+    for (
+      let step = 0;
+      step < 900 && landingIds().length < heads.length;
+      step += 1
+    ) {
+      expect(readMock.open).toBeLessThanOrEqual(
+        CLOUD_DRAFT_READ_ADMISSION_LIMIT,
+      );
+      const wave = readMock.pending.filter((read) => !read.settled);
+      if (wave.length === 0) {
+        // Nothing is on the wire. A retry, if one is due, starts when its
+        // wait ends and a slot is free. Advancing the backoff also fires a
+        // landing-apply window that was already scheduled.
+        await vi.advanceTimersByTimeAsync(HEAD_READ_RETRY_BASE_MS);
+        continue;
+      }
+      for (const read of wave) read.resolve({ kind: "ok", record: HEAD });
+      // The install waits one 16ms landing-apply window. Advancing that
+      // window runs it; awaiting the apply promise first would deadlock
+      // under fake timers, because that promise is the window's timer.
+      await vi.advanceTimersByTimeAsync(LANDING_APPLY_WINDOW_MS);
+    }
+
+    expect(readMock.maxOpen).toBeLessThanOrEqual(
+      CLOUD_DRAFT_READ_ADMISSION_LIMIT,
+    );
+    expect(new Set(landingIds()).size).toBe(heads.length);
+    for (const head of heads) {
+      expect(cloudDraftHeadSettled(head)).toBe(true);
+    }
+  }, 60_000);
+
+  it("never reads a head superseded while it was queued, and drops a queued read when the account scope ends", async () => {
+    const fillers = ["draft-s0", "draft-s1", "draft-s2", "draft-s3"].map(
+      (chatId) => row(chatId),
+    );
+    const queuedId = "draft-queued";
+    const oldHead = "c".repeat(64);
+    const newHead = "d".repeat(64);
+    const queued = rowAt(queuedId, oldHead, 1);
+    directoryMock.chats = [...fillers, queued];
+
+    mount();
+    await vi.waitFor(() => {
+      expect(readMock.open).toBe(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
+    });
+    expect(readsFor(queuedId)).toHaveLength(0);
+    expect(cloudDraftHeadReading(queued)).toBe(true);
+
+    // A second mount lists a newer head of the same row. Claiming that head
+    // cancels the queued read of the older one, which never reaches the wire.
+    const newer = rowAt(queuedId, newHead, 2);
+    directoryMock.chats = [...fillers, newer];
+    mountOnSecondHost();
+    await flushMicrotasks();
+    await nextTick();
+    expect(readsOn(CLIENT, queuedId)).toHaveLength(0);
+    expect(readsFor(queuedId)).toHaveLength(0);
+    expect(cloudDraftHeadReading(queued)).toBe(false);
+    expect(cloudDraftHeadReading(newer)).toBe(true);
+
+    const released = readMock.pending[0];
+    released.resolve({ kind: "ok", record: HEAD });
+    await flushMicrotasks();
+    await nextTick();
+    expect(readsOn(CLIENT, queuedId)).toHaveLength(0);
+    expect(readsOn(SECOND_CLIENT, queuedId)).toHaveLength(1);
+    expect(readMock.open).toBeLessThanOrEqual(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
+
+    cleanup();
+    readMock.pending.length = 0;
+    readMock.open = 0;
+    resetDraftMirrorCoordinatorForTests();
+    directoryMock.chats = [];
+
+    // Phone path: no desktop projection, so the account subscriber drops the
+    // queue directly. The mount is still current, and the claim it still owns
+    // is abandoned rather than left "reading".
+    useAuthStore.setState({
+      contextMetadata: { userId: "user-a", username: "a" },
+    });
+    const accountFillers = ["draft-a0", "draft-a1", "draft-a2", "draft-a3"].map(
+      (chatId) => row(chatId),
+    );
+    const accountQueued = row("draft-account-queued");
+    directoryMock.chats = [...accountFillers, accountQueued];
+    mount();
+    await vi.waitFor(() => {
+      expect(readMock.open).toBe(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
+    });
+    expect(readsFor(accountQueued.identity.chatId)).toHaveLength(0);
+    expect(cloudDraftHeadReading(accountQueued)).toBe(true);
+
+    useAuthStore.setState({
+      contextMetadata: { userId: "user-b", username: "b" },
+    });
+    await flushMicrotasks();
+    await nextTick();
+
+    // The cancel continuation abandons the claim. This mount is still
+    // current (a phone account change does not abort the effect), and it
+    // must not claim the head again. The queued read never starts, and the
+    // row does not stay "reading".
+    expect(readsFor(accountQueued.identity.chatId)).toHaveLength(0);
+    expect(cloudDraftHeadReading(accountQueued)).toBe(false);
+    expect(readMock.open).toBe(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
+    for (const filler of accountFillers) {
+      expect(cloudDraftHeadReading(filler)).toBe(true);
+    }
+  });
+
+  it("starts a foreground read, from promote or the open draft, ahead of 400 queued background reads without preempting in-flight work", async () => {
+    const heads = Array.from({ length: 404 }, (_, index) =>
+      row(`draft-fg-${String(index)}`),
+    );
+    directoryMock.chats = heads;
+    mount();
+    await vi.waitFor(() => {
+      expect(readMock.open).toBe(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
+    });
+    const inFlight = readMock.pending.slice();
+    expect(inFlight.map((read) => read.chatId)).toEqual([
+      "draft-fg-0",
+      "draft-fg-1",
+      "draft-fg-2",
+      "draft-fg-3",
+    ]);
+    expect(readsFor("draft-fg-50")).toHaveLength(0);
+    expect(readsFor("draft-fg-80")).toHaveLength(0);
+
+    promoteCloudDraftRead("draft-fg-50");
+    await nextTick();
+    // The four calls already on the wire stay there.
+    expect(readMock.pending.slice(0, 4)).toEqual(inFlight);
+    expect(readMock.open).toBe(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
+    expect(readsFor("draft-fg-50")).toHaveLength(0);
+
+    inFlight[0].resolve({ kind: "ok", record: HEAD });
+    await flushMicrotasks();
+    await nextTick();
+    expect(readsFor("draft-fg-50")).toHaveLength(1);
+    expect(readsFor("draft-fg-4")).toHaveLength(0);
+    expect(readMock.pending[1]).toBe(inFlight[1]);
+    expect(readMock.pending[2]).toBe(inFlight[2]);
+    expect(readMock.pending[3]).toBe(inFlight[3]);
+    expect(readMock.open).toBe(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
+
+    // The open-draft reader is the other way a waiting draft jumps the queue.
+    useLandingDraftStore.setState({ activeDraftId: "draft-fg-80" });
+    inFlight[1].resolve({ kind: "ok", record: HEAD });
+    await flushMicrotasks();
+    await nextTick();
+    expect(readsFor("draft-fg-80")).toHaveLength(1);
+    expect(readsFor("draft-fg-4")).toHaveLength(0);
+    expect(readMock.pending[2]).toBe(inFlight[2]);
+    expect(readMock.pending[3]).toBe(inFlight[3]);
+    expect(readMock.open).toBeLessThanOrEqual(CLOUD_DRAFT_READ_ADMISSION_LIMIT);
   });
 });

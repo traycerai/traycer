@@ -24,7 +24,6 @@ declare global {
       readonly ready: true;
       readonly decisions: () => ReadonlyArray<readonly [string, boolean]>;
       readonly openRevertQuestion: () => void;
-      readonly showDetailedView: (detailed: boolean) => void;
       readonly revertCalls: () => ReadonlyArray<boolean | "keep">;
     };
   }
@@ -142,63 +141,6 @@ test("Approve all approves the two answerable approvals and leaves the cautious 
     "git push --force",
   );
   await pictures(page, testInfo, "bot-chat-approvals-after-approve-all");
-});
-
-test("an edit's revert question is not on the page while the bubble view hides it, no key reaches it, and it comes back with the person's choice", async ({
-  page,
-}) => {
-  await open(page);
-  const revertCalls = (): Promise<ReadonlyArray<boolean | "keep">> =>
-    page.evaluate(() => window.__botChatApprovals?.revertCalls() ?? []);
-  await page.evaluate(() => window.__botChatApprovals?.openRevertQuestion());
-  const dialog = page.getByTestId("revert-on-edit-dialog");
-  await expect(dialog).toBeVisible();
-  const checkbox = page.getByRole("checkbox", { name: /also revert/i });
-  await checkbox.click();
-  await expect(checkbox).toHaveAttribute("aria-checked", "false");
-
-  // Hidden, it is gone at once: no element lingers for an exit animation...
-  expect(
-    await page.evaluate(async () => {
-      window.__botChatApprovals?.showDetailedView(false);
-      // The first frame that has committed the switch.
-      while (
-        document.querySelector('[data-fixture-detailed-view="false"]') === null
-      ) {
-        await new Promise((resolve) => requestAnimationFrame(resolve));
-      }
-      return document.querySelectorAll(
-        '[role="dialog"], [data-slot="dialog-overlay"]',
-      ).length;
-    }),
-  ).toBe(0);
-  // ...so no key, pressed at once, confirms, keeps or dismisses it...
-  await page.keyboard.press("Enter");
-  await page.keyboard.press("Shift+Enter");
-  await page.keyboard.press("Escape");
-  await nextFrames(page, 4);
-  expect(await revertCalls()).toEqual([]);
-  await expect(page.locator('[role="dialog"]')).toHaveCount(0);
-  // ...and nothing of it is under the pointer where it lay.
-  expect(
-    await page.evaluate(() => {
-      const atCentre = document.elementFromPoint(
-        window.innerWidth / 2,
-        window.innerHeight / 2,
-      );
-      return (
-        atCentre !== null &&
-        atCentre.closest('[role="dialog"], [data-slot="dialog-overlay"]') ===
-          null
-      );
-    }),
-  ).toBe(true);
-
-  await page.evaluate(() => window.__botChatApprovals?.showDetailedView(true));
-  await expect(dialog).toBeVisible();
-  await expect(checkbox).toHaveAttribute("aria-checked", "false");
-  await dialog.press("Enter");
-  await expect.poll(revertCalls).toEqual([false]);
 });
 
 for (const how of ["Cancel", "Escape"] as const) {

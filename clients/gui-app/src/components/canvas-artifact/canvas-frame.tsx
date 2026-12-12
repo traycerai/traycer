@@ -41,6 +41,10 @@ export interface CanvasFrameEvents {
   readonly onPan?: (gesture: CanvasPanGesture) => void;
   readonly commentsEnabled?: boolean;
   readonly onCanvasView?: (view: CanvasCommentView | null) => void;
+  /** Asked before comment mode ends. It settles an unsent comment the way
+   * Escape does and drops what was picked while commenting; false keeps the
+   * mode on, holding the comment the person chose to keep. */
+  readonly onLeaveCommentMode?: () => boolean;
   /** A comment-mode click on blank canvas: its screen spot for the composer,
    * and the canvas-space point on the page the pin is stored at. */
   readonly onPaneComment?: (point: {
@@ -90,8 +94,13 @@ export interface CanvasFrameEvents {
     panel: CanvasPanelControls,
   ) => ReactNode;
   readonly renderCommentDraft?: () => ReactNode;
-  /** The independent commenting-mode control. */
-  readonly renderToolbarControls?: () => ReactNode;
+  /**
+   * The independent commenting-mode control, for the canvas or for the board
+   * a full screen header shows.
+   */
+  readonly renderToolbarControls?: (
+    fullscreenBoard: string | null,
+  ) => ReactNode;
 }
 const NO_PERMISSIONS = [] as const;
 const noop = (): void => undefined;
@@ -174,6 +183,9 @@ export function CanvasBoardFrame({
   } | null;
 }) {
   const actions = useContext(CanvasNodeContext);
+  // A playing board under the comment shield is not being tried out, so its
+  // page does not hear Escape before the board.
+  const covered = mode === "play" && actions?.commentMode === true;
   const bridgeRef = useRef<SandboxBridgeHost | null>(null);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const appliedNavigation = useRef<typeof navigation>(null);
@@ -265,12 +277,13 @@ export function CanvasBoardFrame({
     (status: SandboxStatus) => {
       if (status === "ready") {
         void bridgeRef.current?.setMode(mode);
+        void bridgeRef.current?.setCovered(covered);
         navigate();
       }
       if (status === "crashed") setCrashed(true);
       events?.onStatus(path, status);
     },
-    [events, path, mode, navigate],
+    [events, path, mode, covered, navigate],
   );
   const onFrame = useCallback(
     (iframe: HTMLIFrameElement | null) => {
@@ -306,6 +319,9 @@ export function CanvasBoardFrame({
   useEffect(() => {
     void bridgeRef.current?.setMode(mode);
   }, [mode]);
+  useEffect(() => {
+    void bridgeRef.current?.setCovered(covered);
+  }, [covered]);
   const sourceEquivalent = useCallback(
     (previous: SandboxSource, next: SandboxSource): boolean => {
       const verdict = boardSourceEquivalent(

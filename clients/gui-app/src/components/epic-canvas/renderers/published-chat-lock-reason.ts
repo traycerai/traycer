@@ -7,6 +7,10 @@
  */
 import { formatAbsoluteDateTime } from "@/lib/relative-time";
 import { collaboratorReference } from "@/lib/chats/collaborator-reference";
+import {
+  OPEN_TASK_THERE_SENTENCE,
+  teammateUnlabelledNotice,
+} from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 
@@ -86,6 +90,17 @@ export function publishedChatLockReason(input: {
    */
   readonly ownerName: string | null;
   readonly ownerLabel: string;
+  /**
+   * Whether the chat's own computer has not labelled it yet: the task's cloud
+   * list states no kind for it. A collaborator's then says whose it is and
+   * what they need to do; the person's own, offline, says the step it needs.
+   */
+  readonly unlabelled: boolean;
+  /**
+   * Whether the host directory says the owning computer runs a current
+   * Traycer, which labels the task's chats once the task opens there.
+   */
+  readonly ownerReportsCurrent: boolean;
   readonly unreadableCount: number;
   readonly fidelityNotice: string | null;
   /** When the copy on screen was published. `null` when the row omits it. */
@@ -168,6 +183,10 @@ export function replicaChatLockReason(input: {
   /** Same fact, same reason, as `publishedChatLockReason`'s. */
   readonly ownerName: string | null;
   readonly ownerLabel: string;
+  /** Same fact, same reason, as `publishedChatLockReason`'s. */
+  readonly unlabelled: boolean;
+  /** Same fact, same reason, as `publishedChatLockReason`'s. */
+  readonly ownerReportsCurrent: boolean;
   readonly unreadableCount: number;
   /** The chat's kind, which the sentences name it by ("this bot"). */
   readonly chatKind: ChatTitleKind;
@@ -214,6 +233,8 @@ function publishedCopySentence(input: {
   readonly environmentOwned: boolean;
   readonly ownerName: string | null;
   readonly ownerLabel: string;
+  readonly unlabelled: boolean;
+  readonly ownerReportsCurrent: boolean;
   readonly chatKind: ChatTitleKind;
 }): string {
   const noun = chatNoun(input.chatKind);
@@ -228,10 +249,14 @@ function publishedCopySentence(input: {
   // cannot observe. Aligned with the dead-tile banner's foreign-owner
   // sentence, which sits directly above this footer.
   if (!input.environmentOwned && !input.ownedByViewer) {
+    if (input.unlabelled) return teammateUnlabelledNotice(input.ownerName);
     return `This ${noun} belongs to ${collaboratorReference(input.ownerName)} — showing the last published copy.`;
   }
   if (!input.ownerIsReachable) {
-    return `This ${noun} lives on ${input.ownerLabel}, which is offline — showing the last published copy. Sending resumes when that host is back.`;
+    return withOpenTaskStep(
+      `This ${noun} lives on ${input.ownerLabel}, which is offline — showing the last published copy. Sending resumes when that host is back.`,
+      input,
+    );
   }
   // A reachable host that cannot READ the chat: its build is older than the
   // store a newer host wrote. "Live history is no longer on this host" would
@@ -248,6 +273,24 @@ function publishedCopySentence(input: {
   return `Showing the last published copy of this ${noun}, which lives on ${input.ownerLabel}.`;
 }
 
+/**
+ * An offline computer's sentence, with the step its unlabelled chat needs
+ * when that computer is known to run a current Traycer: the task opened there.
+ * On an older Traycer, or with its version not known, that step may not be
+ * the one it needs, so none is said.
+ */
+function withOpenTaskStep(
+  sentence: string,
+  input: {
+    readonly unlabelled: boolean;
+    readonly ownerReportsCurrent: boolean;
+  },
+): string {
+  return input.unlabelled && input.ownerReportsCurrent
+    ? `${sentence} ${OPEN_TASK_THERE_SENTENCE}`
+    : sentence;
+}
+
 /** The doc-replica branch's counterpart, splitting the same three ways. */
 function replicaCopySentence(input: {
   readonly ownerIsReachable: boolean;
@@ -257,6 +300,8 @@ function replicaCopySentence(input: {
   readonly environmentOwned: boolean;
   readonly ownerName: string | null;
   readonly ownerLabel: string;
+  readonly unlabelled: boolean;
+  readonly ownerReportsCurrent: boolean;
   readonly chatKind: ChatTitleKind;
 }): string {
   const noun = chatNoun(input.chatKind);
@@ -266,10 +311,14 @@ function replicaCopySentence(input: {
     return `This ${noun}'s host isn't available — showing this device's synced copy.`;
   }
   if (!input.environmentOwned && !input.ownedByViewer) {
+    if (input.unlabelled) return teammateUnlabelledNotice(input.ownerName);
     return `This ${noun} belongs to ${collaboratorReference(input.ownerName)} — showing this device's synced copy.`;
   }
   if (!input.ownerIsReachable) {
-    return `This ${noun} lives on ${input.ownerLabel}, which is offline — showing this device's synced copy. Sending resumes when that host is back.`;
+    return withOpenTaskStep(
+      `This ${noun} lives on ${input.ownerLabel}, which is offline — showing this device's synced copy. Sending resumes when that host is back.`,
+      input,
+    );
   }
   // Same arm, same reason, as `publishedCopySentence`'s store-refusal one.
   if (input.ownerRefusesStore) {

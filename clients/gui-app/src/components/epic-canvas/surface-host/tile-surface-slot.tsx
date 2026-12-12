@@ -32,6 +32,8 @@ import {
 } from "@/components/epic-tabs/pane-visibility-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
+  getTileSurfaceEnvironment,
+  hasLiveTileEnvironment,
   publishTileSurfaceEnvironment,
   retractTileSurfacePresentation,
 } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
@@ -39,6 +41,7 @@ import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import { SelectedRestoredChatDraftContext } from "@/lib/composer/restored-chat-draft";
 import { useMobileHeaderChatId } from "@/components/epic-canvas/mobile/mobile-header-chat-context";
 
 export interface TileSurfaceSlotProps {
@@ -48,6 +51,15 @@ export interface TileSurfaceSlotProps {
   readonly viewTabId: string;
   readonly tabSelected: boolean;
   readonly canvasPaneActive: boolean;
+  readonly restoreGeometryOnly?: boolean;
+}
+
+function hasConnectedLiveAnchor(instanceId: string): boolean {
+  const environment = getTileSurfaceEnvironment(instanceId);
+  return (
+    hasLiveTileEnvironment(environment) &&
+    environment.services.geometryAnchorElement.isConnected
+  );
 }
 
 export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
@@ -65,12 +77,28 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
   const openEpicHandle = useMaybeOpenEpicHandle();
   const hostClient = useEpicSessionHostClient();
   const mobileOpenTarget = use(MobileTileOpenTargetContext);
+  const localRestore =
+    props.restoreGeometryOnly === true
+      ? use(SelectedRestoredChatDraftContext)
+      : null;
   const mobileHeaderChatId = useMobileHeaderChatId();
 
   useLayoutEffect(() => {
     if (slotElement === null) return;
-    if (openEpicHandle === null) return;
-    publishTileSurfaceEnvironment({
+    const geometryOnly = props.restoreGeometryOnly === true;
+    if (
+      geometryOnly &&
+      (localRestore?.tile.epicId !== epicId ||
+        localRestore.tile.viewTabId !== viewTabId ||
+        localRestore.tile.tileInstanceId !== node.instanceId ||
+        localRestore.tile.chatId !== node.id ||
+        localRestore.hostId !== node.hostId ||
+        !localRestore.mayEdit() ||
+        hasConnectedLiveAnchor(node.instanceId))
+    )
+      return;
+    if (!geometryOnly && openEpicHandle === null) return;
+    const environment = {
       identity: {
         instanceId: node.instanceId,
         tileKind: node.type,
@@ -82,16 +110,26 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
       presentation: { topLevelVisible, topLevelFocused, readOnly },
       canvasActivity: { tabSelected, canvasPaneActive },
       paneActivation: { focusIntent: paneActivationFocusIntent },
-      services: {
-        openEpicHandle,
-        hostClient,
-        geometryAnchorElement: slotElement,
-        panePortalContainer,
-        isPaneFocusedNow,
-        mobileOpenTarget,
-        mobileHeaderChatId,
-      },
-    });
+    };
+    const services = {
+      hostClient,
+      geometryAnchorElement: slotElement,
+      panePortalContainer,
+      isPaneFocusedNow,
+      mobileOpenTarget,
+      mobileHeaderChatId,
+    };
+    if (!geometryOnly && openEpicHandle !== null) {
+      publishTileSurfaceEnvironment({
+        ...environment,
+        services: { ...services, openEpicHandle },
+      });
+    } else {
+      publishTileSurfaceEnvironment({
+        ...environment,
+        services: { ...services, openEpicHandle: null },
+      });
+    }
   }, [
     slotElement,
     openEpicHandle,
@@ -112,6 +150,8 @@ export function TileSurfaceSlot(props: TileSurfaceSlotProps): ReactNode {
     panePortalContainer,
     isPaneFocusedNow,
     mobileOpenTarget,
+    props.restoreGeometryOnly,
+    localRestore,
     mobileHeaderChatId,
   ]);
 

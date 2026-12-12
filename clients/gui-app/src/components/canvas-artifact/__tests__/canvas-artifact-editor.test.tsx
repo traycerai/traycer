@@ -26,6 +26,8 @@ import {
 import * as Y from "yjs";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
 import {
+  applyCanvasJson,
+  canvasJsonV1Schema,
   readCanvasLayout,
   removeNote,
   setBoardFrame,
@@ -1528,6 +1530,215 @@ describe("CanvasArtifactEditor revealing a canvas point", () => {
     // the stage at 0x0, so the centered origin is -point * zoom.
     expect(flow.setCenter).not.toHaveBeenCalled();
     expect(flow.viewport).toEqual({ x: -120 * 0.6, y: -80 * 0.6, zoom: 0.6 });
+  });
+});
+
+describe("CanvasArtifactEditor where a page's view lands", () => {
+  const LANDING_ZOOM = 0.6;
+  // Where a page's first board's top-left sits on screen once it has landed.
+  const landedOn = (board: { x: number; y: number }): FlowViewport => ({
+    x: 60 - board.x * LANDING_ZOOM,
+    y: 100 - board.y * LANDING_ZOOM,
+    zoom: LANDING_ZOOM,
+  });
+  const frame = (x: number, y: number) => ({ x, y, w: 640, h: 480 });
+  const onPage = (x: number, y: number, page: string) => ({
+    ...frame(x, y),
+    page,
+  });
+  const FIRST = "boards/first.html";
+  const SECOND = "boards/second.html";
+  const ELSEWHERE = "boards/elsewhere.html";
+  const ONE_PAGE = [{ id: "page-1", name: "Flow" }];
+  const TWO_PAGES = [
+    { id: "page-1", name: "Flow" },
+    { id: "page-2", name: "Details" },
+  ];
+
+  function mountLayout(layout: CanvasFixtureFile): CanvasLayoutStore {
+    const store = storeFromFixture(layout);
+    mountStore(store);
+    return store;
+  }
+  function mountStore(store: CanvasLayoutStore): void {
+    render(
+      <TooltipProvider>
+        {editorElement(
+          store,
+          vi.fn<(path: string) => SandboxSource | null>(() => null),
+          null,
+        )}
+      </TooltipProvider>,
+    );
+  }
+  // A peer's edit, as the layout arrives after the canvas has opened.
+  function layoutChanges(store: CanvasLayoutStore, next: CanvasFixtureFile) {
+    act(() => {
+      store.doc.transact(() => {
+        applyCanvasJson(
+          store.handle,
+          canvasJsonV1Schema.parse({ v: 1, title: "Study", ...next }),
+          { baseline: null, protectedBoardPaths: [] },
+        );
+      }, "remote");
+    });
+  }
+  // A person's pan, which xyflow reports with a real event.
+  function personPansTo(viewport: FlowViewport): void {
+    act(() => {
+      flow.onMoveStart?.(new MouseEvent("mousedown"), viewport);
+      flow.onMove?.(new MouseEvent("mousemove"), viewport);
+      flow.onMoveEnd?.(new MouseEvent("mouseup"), viewport);
+    });
+  }
+  function showPage(name: string): void {
+    openPageMenu();
+    fireEvent.click(screen.getByRole("button", { name }));
+  }
+  const PANNED = { x: -5, y: -6, zoom: 0.6 };
+
+  it("opens on the first board in reading order, not the top-left-most one", () => {
+    mountLayout({
+      pages: ONE_PAGE,
+      boards: { [FIRST]: frame(3000, 2000), [SECOND]: frame(0, 0) },
+      notes: {},
+      order: [FIRST, SECOND],
+    });
+
+    expect(flow.viewport).toEqual(landedOn({ x: 3000, y: 2000 }));
+  });
+
+  it("lands each page on its own first board, and restores the view left on a page the person moved", () => {
+    mountLayout({
+      pages: TWO_PAGES,
+      boards: {
+        [FIRST]: frame(3000, 2000),
+        [ELSEWHERE]: onPage(500, 800, "page-2"),
+      },
+      notes: {},
+      order: [FIRST, ELSEWHERE],
+    });
+    personPansTo(PANNED);
+
+    showPage("Details");
+    expect(flow.viewport).toEqual(landedOn({ x: 500, y: 800 }));
+
+    showPage("Flow");
+    expect(flow.viewport).toEqual(PANNED);
+  });
+
+  it("lands a page the person never moved on the boards it has by the time it is shown again", () => {
+    const store = mountLayout({
+      pages: TWO_PAGES,
+      boards: {
+        [FIRST]: frame(3000, 2000),
+        [ELSEWHERE]: onPage(500, 800, "page-2"),
+      },
+      notes: {},
+      order: [FIRST, ELSEWHERE],
+    });
+    showPage("Details");
+
+    layoutChanges(store, {
+      pages: TWO_PAGES,
+      boards: {
+        [FIRST]: frame(3000, 2000),
+        [SECOND]: frame(100, 200),
+        [ELSEWHERE]: onPage(500, 800, "page-2"),
+      },
+      notes: {},
+      order: [SECOND, FIRST, ELSEWHERE],
+    });
+    showPage("Flow");
+
+    expect(flow.viewport).toEqual(landedOn({ x: 100, y: 200 }));
+  });
+
+  describe("on a page that was empty when it landed", () => {
+    const EMPTY: CanvasFixtureFile = {
+      pages: ONE_PAGE,
+      boards: {},
+      notes: {},
+      order: [],
+    };
+    const firstArrives: CanvasFixtureFile = {
+      pages: ONE_PAGE,
+      boards: { [FIRST]: frame(1000, 500) },
+      notes: {},
+      order: [FIRST],
+    };
+
+    it("lands on its first board once it arrives, and stays put for a board that comes before it", () => {
+      const store = mountLayout(EMPTY);
+      expect(flow.viewport).toEqual(landedOn({ x: 0, y: 0 }));
+
+      layoutChanges(store, firstArrives);
+      expect(flow.viewport).toEqual(landedOn({ x: 1000, y: 500 }));
+
+      layoutChanges(store, {
+        ...firstArrives,
+        boards: { ...firstArrives.boards, [SECOND]: frame(0, 0) },
+        order: [SECOND, FIRST],
+      });
+      expect(flow.viewport).toEqual(landedOn({ x: 1000, y: 500 }));
+    });
+
+    it("leaves the view where the person put it", () => {
+      const store = mountLayout(EMPTY);
+      personPansTo(PANNED);
+
+      layoutChanges(store, firstArrives);
+
+      expect(flow.viewport).toEqual(PANNED);
+    });
+  });
+
+  it("leaves the view alone when a board is added to a page that already has boards", () => {
+    const store = mountLayout({
+      pages: ONE_PAGE,
+      boards: { [FIRST]: frame(3000, 2000) },
+      notes: {},
+      order: [FIRST],
+    });
+    const landed = flow.viewport;
+
+    layoutChanges(store, {
+      pages: ONE_PAGE,
+      boards: { [FIRST]: frame(3000, 2000), [SECOND]: frame(0, 0) },
+      notes: {},
+      order: [SECOND, FIRST],
+    });
+
+    expect(flow.viewport).toEqual(landed);
+  });
+
+  it("starts over at the landing when the canvas is opened again", () => {
+    const store = mountLayout({
+      pages: ONE_PAGE,
+      boards: { [FIRST]: frame(3000, 2000) },
+      notes: {},
+      order: [FIRST],
+    });
+    personPansTo(PANNED);
+    expect(flow.viewport).toEqual(PANNED);
+
+    cleanup();
+    mountStore(store);
+
+    expect(flow.viewport).toEqual(landedOn({ x: 3000, y: 2000 }));
+  });
+
+  it("lands on the first board of pages that arrive after the canvas opened", () => {
+    const store = mountLayout({ pages: [], boards: {}, notes: {}, order: [] });
+
+    layoutChanges(store, {
+      pages: ONE_PAGE,
+      boards: { [FIRST]: frame(1000, 500) },
+      notes: {},
+      order: [FIRST],
+    });
+
+    expect(flow.viewport).toEqual(landedOn({ x: 1000, y: 500 }));
   });
 });
 

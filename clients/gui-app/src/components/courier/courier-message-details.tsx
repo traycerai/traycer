@@ -1,0 +1,191 @@
+import { useRef, type ReactNode } from "react";
+import { Info } from "lucide-react";
+import { AssistantMetaRow } from "@/components/chat/assistant-meta-row";
+import { Button } from "@/components/ui/button";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { useSafeAreaCollisionPadding } from "@/components/ui/safe-area-collision-padding";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import {
+  formatFullTimestamp,
+  hasRenderableMessageTime,
+} from "@/lib/relative-time";
+import { cn } from "@/lib/utils";
+
+const LABEL = "Message details";
+
+/** Room kept between the card and the screen's edge, inside the device insets. */
+const EDGE_GUTTER_PX = 8;
+
+/** The chat tile the button sits in, and that tile's view switch. */
+const CHAT_TILE = '[data-testid="chat-tile"]';
+const VIEW_SWITCH = '[data-testid="courier-detailed-view-toggle"]';
+
+/**
+ * What a bubble's details card says, all of it already on the row: nothing is
+ * read or fetched when it opens.
+ */
+export interface CourierMessageDetails {
+  /** When the bubble's message was sent. */
+  readonly sentAt: number;
+  /** Whether the person's message was steered into the bot's running turn. */
+  readonly steered: boolean;
+  /**
+   * Whether an agent the bot started sent it rather than the bot itself: the
+   * turn's agent rows then describe the bot's turn, not who wrote it.
+   */
+  readonly sentByStartedAgent: boolean;
+  /**
+   * The turn's own details card as the Detailed view draws it on the turn's
+   * footer, for a bot's bubble; `null` on the person's. It describes the whole
+   * turn - a turn that sent three bubbles shows its one cost on each - so it
+   * is drawn under its own "Turn" heading, never as the message's.
+   */
+  readonly turn: ReactNode;
+  /** Shows this bubble in the Detailed view, or `null` where it cannot. */
+  readonly openInDetailedView: (() => void) | null;
+}
+
+/**
+ * The "i" on a bubble's line in a bot's conversation: a card with what the
+ * Detailed view would say about the message, on the same surface as that
+ * view's turn card so the two read alike. Text in it can be selected and
+ * copied; Escape closes it and returns focus to the button.
+ */
+export function CourierMessageDetailsButton(props: {
+  readonly details: CourierMessageDetails;
+}): ReactNode {
+  const size = useIsMobileViewport() ? "icon" : "icon-xs";
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  // A person's bubble sits at the right edge and a phone is narrow, so the
+  // card is shifted to fit: it keeps a gutter there rather than touching it.
+  const insets = useSafeAreaCollisionPadding();
+  const collisionPadding = {
+    top: insets.top + EDGE_GUTTER_PX,
+    right: insets.right + EDGE_GUTTER_PX,
+    bottom: insets.bottom + EDGE_GUTTER_PX,
+    left: insets.left + EDGE_GUTTER_PX,
+  };
+  const open = props.details.openInDetailedView;
+  // The switch unmounts this button, so focus would fall to the page. Where
+  // the tile draws its view switch it goes there: it names the view the
+  // person is now in and is the way back. A phone's tile has none (the task's
+  // panel drawer holds the switch), and focus is left alone.
+  const openInDetailedView =
+    open === null
+      ? null
+      : () => {
+          const tile = buttonRef.current?.closest(CHAT_TILE) ?? null;
+          open();
+          requestAnimationFrame(() => {
+            tile?.querySelector<HTMLElement>(VIEW_SWITCH)?.focus();
+          });
+        };
+  return (
+    <Popover>
+      {/* The popover's trigger outside the tooltip's, so the button carries
+          the popover's `data-state`: the bubble's line stays open (and on a
+          phone keeps its height) while the card is, by that attribute. */}
+      <PopoverTrigger asChild>
+        <TooltipWrapper
+          label={LABEL}
+          side="top"
+          sideOffset={undefined}
+          align={undefined}
+        >
+          <Button
+            ref={buttonRef}
+            type="button"
+            variant="ghost"
+            size={size}
+            aria-label={LABEL}
+          >
+            <Info className="size-3.5" aria-hidden />
+          </Button>
+        </TooltipWrapper>
+      </PopoverTrigger>
+      <PopoverContent
+        appearance="tooltip"
+        align="start"
+        side="top"
+        collisionPadding={collisionPadding}
+        aria-label={LABEL}
+        data-testid="courier-message-details"
+      >
+        <CourierMessageDetailsCard
+          details={props.details}
+          openInDetailedView={openInDetailedView}
+        />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function CourierMessageDetailsCard(props: {
+  readonly details: CourierMessageDetails;
+  readonly openInDetailedView: (() => void) | null;
+}): ReactNode {
+  const { sentAt, steered, sentByStartedAgent, turn } = props.details;
+  const { openInDetailedView } = props;
+  const timed = hasRenderableMessageTime(sentAt);
+  const message = timed || steered || sentByStartedAgent;
+  return (
+    // The rows scroll and "Open in Detailed view" stays put: on a short
+    // screen the card is capped to the room beside its button, and the way
+    // into the Detailed view must not scroll out of sight with the rows.
+    <div className="flex min-h-0 flex-col gap-1.5 text-ui-xs select-text">
+      <div className="flex min-h-0 flex-col gap-1.5 overflow-y-auto">
+        {message ? (
+          <div className="flex shrink-0 flex-col gap-1.5">
+            <div className="border-b border-background/20 pb-1.5 font-medium">
+              Message
+            </div>
+            {timed ? (
+              <AssistantMetaRow
+                label="Sent"
+                value={formatFullTimestamp(sentAt)}
+              />
+            ) : null}
+            {steered ? (
+              <AssistantMetaRow
+                label="Delivery"
+                value="Steered into the running turn"
+              />
+            ) : null}
+            {sentByStartedAgent ? (
+              <div className="text-background/65">
+                Sent by an agent this bot started
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        {turn === null ? null : (
+          // The turn's own card already heads its sections ("Agent", "Timing"),
+          // so "Turn" sits over them as a rule, not as one more underlined title.
+          <div
+            className={cn(
+              "flex shrink-0 flex-col gap-1.5",
+              message && "border-t border-background/20 pt-1.5",
+            )}
+          >
+            <div className="font-semibold">Turn</div>
+            {turn}
+          </div>
+        )}
+      </div>
+      {openInDetailedView === null ? null : (
+        <button
+          type="button"
+          onClick={openInDetailedView}
+          className="mt-0.5 -mx-1 rounded-sm px-1 py-0.5 text-left font-medium underline-offset-2 hover:underline focus-visible:ring-1 focus-visible:ring-background/60 focus-visible:outline-none"
+        >
+          Open in Detailed view
+        </button>
+      )}
+    </div>
+  );
+}

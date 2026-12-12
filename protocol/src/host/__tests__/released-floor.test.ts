@@ -12,12 +12,8 @@ describe("released floor production module", () => {
     expect(RELEASED_FLOOR_METHOD_NAMES).toEqual(releasedMethodNames);
   });
 
-  it("keeps host.notifications unary methods off the released floor", () => {
-    expect(
-      RELEASED_FLOOR_METHOD_NAMES.filter((method) =>
-        method.startsWith("host.notifications."),
-      ),
-    ).toEqual([]);
+  it("is the status-only floor, so every other method is optional", () => {
+    expect(RELEASED_FLOOR_METHOD_NAMES).toEqual(["host.status"]);
   });
 
   it("advertises every host.notifications unary method as an optional capability", () => {

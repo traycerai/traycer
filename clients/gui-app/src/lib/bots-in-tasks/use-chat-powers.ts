@@ -14,6 +14,7 @@ import {
   hostRunsOlderTraycer,
   useHostRunsOlderTraycer,
 } from "@/lib/bots-in-tasks/older-computer";
+import { useHostReportsOlderTraycer } from "@/lib/bots-in-tasks/older-computer-version";
 import { getEpicSessionHandleHostId } from "@/lib/registries/epic-session-registry";
 import type { ChatKind } from "@traycer/protocol/host/epic/chat-records";
 import type {
@@ -123,6 +124,28 @@ export function useChatPowers(
     (state) => chatPowersIn(state, { chatId, hostId }, laneHostId, facts),
     chatPowersWithNoTask(chatId, hostId, facts),
   );
+}
+
+/**
+ * {@link useChatPowers} as a list row says it: a chat nothing says is open,
+ * on a computer other than the task's own that the host directory says runs
+ * an older Traycer, is `older`, as its open chat's notice says from the same
+ * directory (`chat-tile-lower-surfaces.tsx`), though this app has not reached
+ * that computer in this run.
+ */
+export function useChatRowPowers(
+  chatId: string,
+  hostId: string | null,
+): ChatPowers {
+  const powers = useChatPowers(chatId, hostId);
+  const laneHostId = useEpicSessionHostId();
+  const reportsOlder = useHostReportsOlderTraycer(hostId);
+  return powers === "unknown" &&
+    hostId !== null &&
+    hostId !== laneHostId &&
+    reportsOlder
+    ? "older"
+    : powers;
 }
 
 /** {@link chatPowersIn} with no task open: no row, no lane, no result. */

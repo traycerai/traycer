@@ -155,6 +155,40 @@ function viewForLeftPanel(panelId: LeftPanelId): TaskPanelView {
   }
 }
 
+/**
+ * The rail panels that show a panel view on desktop, in order of preference:
+ * Changes is Git Diff's stack, Open is Terminals', and Agents is the task's
+ * whole chat tree, which also lists the bots and threads when their own
+ * panels are switched off.
+ */
+const RAIL_PANELS_FOR_VIEW: Readonly<
+  Record<TaskPanelView, ReadonlyArray<LeftPanelId>>
+> = {
+  bots: ["bots", "chats"],
+  agents: ["chats"],
+  artifacts: ["artifacts"],
+  skills: ["skills", "artifacts"],
+  threads: ["threads", "chats"],
+  changes: ["git-diff", "pull-requests"],
+  open: ["terminals", "browsers", "simulators"],
+  files: ["file-tree"],
+  comments: ["comments"],
+  sharing: ["sharing"],
+};
+
+/**
+ * The rail panel a desktop column opens for `view`: the first that the
+ * person has not switched off, or null when every one is off.
+ */
+export function railPanelForTaskPanelView(
+  view: TaskPanelView,
+  switchedOff: (panelId: LeftPanelId) => boolean,
+): LeftPanelId | null {
+  return (
+    RAIL_PANELS_FOR_VIEW[view].find((panelId) => !switchedOff(panelId)) ?? null
+  );
+}
+
 export function showTaskPanelViewForLeftPanel(
   tabId: string,
   panelId: LeftPanelId,

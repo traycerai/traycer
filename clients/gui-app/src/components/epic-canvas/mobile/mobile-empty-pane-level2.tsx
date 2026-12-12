@@ -26,6 +26,7 @@ export function MobileEmptyPaneLevel2(props: {
           epicId={epicId}
           tabId={tabId}
           frontInstanceId={null}
+          frontChat={null}
         />
       </>
     );

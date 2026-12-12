@@ -1,4 +1,5 @@
 import type { ButtonHTMLAttributes, Ref } from "react";
+import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { useRegionValue } from "@/lib/layout-overrides";
 import type { ToolbarStyle } from "@/lib/layout/layout-values";
 import { cn } from "@/lib/utils";
@@ -60,6 +61,22 @@ export function ToolbarIconButton(props: ToolbarButtonProps) {
     >
       {children}
     </button>
+  );
+}
+
+export function ToolbarLoadingButton(props: {
+  readonly label: string;
+  readonly className?: string;
+}) {
+  return (
+    <ToolbarIconButton
+      aria-busy
+      aria-label={props.label}
+      className={props.className}
+      disabled
+    >
+      <MutedAgentSpinner />
+    </ToolbarIconButton>
   );
 }
 

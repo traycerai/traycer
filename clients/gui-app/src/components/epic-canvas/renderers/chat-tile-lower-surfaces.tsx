@@ -1,4 +1,5 @@
 import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
+import type { RestoredChatDraft } from "@/lib/composer/restored-chat-draft";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
 import { usePoolComputerUnavailable } from "@/hooks/host/use-pool-computer-unavailable";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -57,10 +58,10 @@ import type { InterviewAnswer } from "@traycer/protocol/persistence/epic/schemas
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { ChatForkMode } from "@/components/chat/chat-message";
 import {
-  ChatComposer,
   type ChatComposerSideChatInput,
   type ChatComposerSubmitInput,
 } from "@/components/chat/composer/chat-composer";
+import { ChatComposerInSlot } from "@/components/chat/composer/restored-chat-composer";
 import { ChatComposerBannerPortalProvider } from "@/components/chat/composer/chat-composer-banner-portal";
 import {
   ComposerCompositionContext,
@@ -150,6 +151,7 @@ import {
   ChatComposerDeliveryStatus,
 } from "@/components/chat/composer/chat-composer-delivery-status";
 import { ChatComposerOpencodeLineHeld } from "@/components/chat/composer/chat-composer-opencode-line-held";
+import { ChatRetirementHoldBanner } from "@/components/chat/composer/chat-retirement-hold";
 import type { RestingChatSandbox } from "@/lib/sandboxes/chat-sandbox-state";
 import type {
   PendingInterviewView,
@@ -221,6 +223,7 @@ export interface ChatLowerInteractionSurfacesProps {
 
 export interface ChatLowerRuntimeState {
   readonly snapshotLoaded: boolean;
+  readonly restoredDraft?: RestoredChatDraft | null;
 }
 
 export interface ChatLowerAccessState {
@@ -1320,6 +1323,18 @@ function ComposerSurface(props: {
     model,
     composerSlotOpen(hideComposer, stateLine, poolActionsReplaceComposer),
   );
+  if (model.runtime.restoredDraft) {
+    return (
+      <ComposerCompositionContext value={composition.report}>
+        <LiveChatComposer
+          model={model}
+          topSpacing={layout.topSpacing}
+          hasPendingApprovals={false}
+          heldForComposition={heldForComposition}
+        />
+      </ComposerCompositionContext>
+    );
+  }
   if (hideComposer) return null;
   const standIn = composerStandIn(
     model,
@@ -1332,21 +1347,7 @@ function ComposerSurface(props: {
   // either: a stuck block can coexist with an answerable one, and the composer
   // must stay reachable in case the host would in fact accept a send (only
   // `detached` waits gate it host-side, which the renderer cannot observe).
-  const escapeHatch =
-    model.interview.unanswerable.length > 0 ? (
-      <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
-        <UnanswerableInterviewNotice
-          interviews={model.interview.unanswerable}
-          isBusy={model.interview.unanswerableBusy}
-          onDismiss={
-            interviewAnswerable(model.access)
-              ? (blockId, reason) =>
-                  model.interview.onSkip(blockId, reason, undefined)
-              : null
-          }
-        />
-      </ComposerSlotShell>
-    ) : null;
+  const escapeHatch = composerEscapeHatch(model, layout.topSpacing);
   // The notice already paid the surface's top spacing, so whatever follows it
   // connects flush underneath.
   const belowSpacing: ChatLowerSurfaceTopSpacing =
@@ -1501,6 +1502,27 @@ function ComposerWithOpenRequestsBar(props: {
 }
 
 /** The slot is neither hidden nor taken by a state line or pool actions. */
+function composerEscapeHatch(
+  model: ComposerSurfaceModel,
+  topSpacing: ChatLowerSurfaceTopSpacing,
+): ReactNode {
+  if (model.interview.unanswerable.length === 0) return null;
+  return (
+    <ComposerSlotShell topSpacing={topSpacing} bottomSpacing="normal">
+      <UnanswerableInterviewNotice
+        interviews={model.interview.unanswerable}
+        isBusy={model.interview.unanswerableBusy}
+        onDismiss={
+          interviewAnswerable(model.access)
+            ? (blockId, reason) =>
+                model.interview.onSkip(blockId, reason, undefined)
+            : null
+        }
+      />
+    </ComposerSlotShell>
+  );
+}
+
 function composerSlotOpen(
   hidden: boolean,
   stateLine: ChatStateLine | null,
@@ -1839,10 +1861,12 @@ function ViewerComposerSurface(props: {
 function composerSendGate(
   model: ComposerSurfaceModel,
   chatKind: ChatTitleKind,
+  heldForComposition: boolean,
 ): {
   readonly disabled: boolean;
   readonly hint: string | null;
 } {
+  if (heldForComposition) return { disabled: true, hint: null };
   const editing = model.queue.editingItem !== null;
   const restingMessage = model.access.restingSandbox !== undefined && !editing;
   const evictedMessage = model.access.parksEvictedSend === true && !editing;
@@ -1869,9 +1893,10 @@ function LiveChatComposer(props: {
   const sandboxSays = useContext(ChatSandboxLineContext);
   const focusLayout = useContext(ComposerFocusLayoutContext);
   const chatKind = useTileChatTitleKind();
-  const sendGate = props.heldForComposition
-    ? { disabled: true, hint: null }
-    : composerSendGate(model, chatKind);
+  const sendGate = composerSendGate(model, chatKind, props.heldForComposition);
+  const restoredDraft = model.runtime.snapshotLoaded
+    ? null
+    : (model.runtime.restoredDraft ?? null);
   const chatId = model.composer.nodeId;
   const editingQueuedMessage = model.queue.editingItem !== null;
   const replyKey = useMemo(
@@ -1884,12 +1909,13 @@ function LiveChatComposer(props: {
     submit: model.composer.onSubmitMessage,
   });
   return (
-    <ChatComposer
+    <ChatComposerInSlot
       key={model.queue.editingItem?.queueItemId}
       taskId={model.composer.nodeId}
       isActive={model.composer.isActive}
-      sendDisabled={sendGate.disabled}
-      sendDisabledHint={sendGate.hint}
+      sendDisabled={restoredDraft !== null || sendGate.disabled}
+      sendDisabledHint={restoredDraft === null ? sendGate.hint : null}
+      restoredDraft={restoredDraft ?? undefined}
       mentionRoots={model.composer.mentionRoots}
       runWorkingDirectory={model.composer.runWorkingDirectory}
       fallbackToGlobalMentionRoots={model.composer.fallbackToGlobalMentionRoots}
@@ -1900,9 +1926,11 @@ function LiveChatComposer(props: {
       }
       fallbackSettingsSeed={model.composer.fallbackSettingsSeed}
       defaultsSignedOutAccount={model.composer.defaultsSignedOutAccount}
-      onSubmitMessage={onSubmitMessage}
-      onSideChat={model.composer.onSideChat}
-      onSettingsChange={model.composer.onSettingsChange}
+      onSubmitMessage={restoredDraft === null ? onSubmitMessage : null}
+      onSideChat={restoredDraft === null ? model.composer.onSideChat : null}
+      onSettingsChange={
+        restoredDraft === null ? model.composer.onSettingsChange : null
+      }
       activeTurnStatus={model.turn.activeTurnStatus}
       steerCapable={model.turn.steerCapable}
       steerProtocolSupported={model.turn.steerProtocolSupported}
@@ -1941,6 +1969,7 @@ function LiveChatComposer(props: {
           </div>
           <ChatComposerDeliveryStatus hideReconnecting={sandboxSays} />
           <ChatComposerOpencodeLineHeld />
+          <ChatRetirementHoldBanner />
         </>
       }
       restingSandbox={model.access.restingSandbox ?? null}

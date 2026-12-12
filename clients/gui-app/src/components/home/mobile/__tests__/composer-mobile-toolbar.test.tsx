@@ -91,6 +91,7 @@ function renderToolbar(
       dictation={voice.dictation}
       dictationPreparing={voice.preparing}
       settingsLocked={false}
+      settingsPending={false}
       createProfileHostId={null}
       runTargetHostId={runTargetHostId}
       terminalLoginSurface={null}

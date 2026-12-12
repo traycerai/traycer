@@ -1,0 +1,110 @@
+import { useEffect, useMemo, type ReactNode } from "react";
+import { NoGitWorktreesActionContext } from "@/components/epic-canvas/git-diff/empty-states/no-git-worktrees-action";
+import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import {
+  isLeftPanelSwitchedOff,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
+import {
+  railPanelForTaskPanelView,
+  useTaskPanelStore,
+} from "@/stores/task-bots/task-panel-store";
+import { TaskChatIndicatorScope } from "./task-chat-indicator-scope";
+import { useAddFolderAction } from "./task-panel-sections";
+import { TaskRailBotsContext, type TaskRailBots } from "./task-rail-bodies";
+import {
+  TeammateTaskBotsContext,
+  useTeammateTaskBots,
+} from "./use-teammate-task-bots";
+import {
+  TaskPanelCanvasScreenProvider,
+  useFrontBotChatId,
+  useOpenTaskBots,
+  useOpenTaskChatRows,
+} from "./use-task-bots";
+
+/**
+ * What the desktop column's panels read from the task's bots, given around
+ * the column once its session is open: the notification indicators of the
+ * task's chats, which the bots' states read; the canvas screen the front bot
+ * is found on; the bots and teammates' bots the Bots, Threads and Skills
+ * panels list; and Git Diff's Add folder, which goes to a bot's box.
+ */
+export function TaskRailScope(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const chats = useOpenTaskChatRows();
+  return (
+    <TaskChatIndicatorScope epicId={props.epicId} chats={chats}>
+      <TaskPanelCanvasScreenProvider>
+        <TaskRailBotsScope epicId={props.epicId} tabId={props.tabId}>
+          {props.children}
+        </TaskRailBotsScope>
+      </TaskPanelCanvasScreenProvider>
+    </TaskChatIndicatorScope>
+  );
+}
+
+function TaskRailBotsScope(props: {
+  readonly epicId: string;
+  readonly tabId: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { epicId, tabId } = props;
+  const sessionHostId = useOpenEpicHandle().hostId;
+  const bots = useOpenTaskBots(epicId);
+  const teammateBots = useTeammateTaskBots(epicId);
+  const frontBotId = useFrontBotChatId(tabId);
+  const addFolder = useAddFolderAction({
+    epicId,
+    sessionHostId,
+    bots,
+    frontBotId,
+  });
+  const railBots = useMemo<TaskRailBots>(
+    () => ({ bots, frontBotId, sessionHostId }),
+    [bots, frontBotId, sessionHostId],
+  );
+  useApplyPendingPanel(epicId, tabId);
+  return (
+    <TaskRailBotsContext value={railBots}>
+      <TeammateTaskBotsContext value={teammateBots}>
+        <NoGitWorktreesActionContext value={addFolder}>
+          {props.children}
+        </NoGitWorktreesActionContext>
+      </TeammateTaskBotsContext>
+    </TaskRailBotsContext>
+  );
+}
+
+/**
+ * Opens the column on the panel a hover card asked for before this task's tab
+ * existed (the first of its view's panels the person has not switched off),
+ * with the Threads filter it needs.
+ */
+function useApplyPendingPanel(epicId: string, tabId: string): void {
+  const pending = useTaskPanelStore((state) =>
+    Object.hasOwn(state.pendingViewByEpicId, epicId)
+      ? state.pendingViewByEpicId[epicId]
+      : null,
+  );
+  useEffect(() => {
+    if (pending === null) return;
+    const request = useTaskPanelStore.getState().takePendingView(epicId);
+    if (request === null) return;
+    if (request.threadFilter !== null) {
+      useTaskPanelStore.getState().setThreadFilter(tabId, request.threadFilter);
+    }
+    const panelId = railPanelForTaskPanelView(
+      request.view,
+      isLeftPanelSwitchedOff,
+    );
+    if (panelId === null) {
+      useLeftPanelStore.getState().setMainCollapsed(tabId, false);
+      return;
+    }
+    useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
+  }, [epicId, pending, tabId]);
+}

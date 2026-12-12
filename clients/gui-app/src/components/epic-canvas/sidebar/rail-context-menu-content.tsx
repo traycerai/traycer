@@ -27,15 +27,17 @@ import {
   railRegionForLeftPanelId,
   railPanelShownByValue,
   railStackOf,
+  type RailEntry,
 } from "@/lib/layout/rail";
 import { effectiveLayoutValues } from "@/lib/layout/layout-presets";
+import type { RailRegionId } from "@/lib/layout/region-id";
 import { type LeftPanelId } from "@/lib/left-panel-ids";
 import { useLayoutSnapshot } from "@/stores/layout/layout-store";
 import { useArrangementValue } from "@/lib/layout-overrides";
 
 /**
- * Rail context menu: every panel we have, each with a checkmark for whether it
- * is in the rail right now. Unchecking hides a panel; checking one reveals it -
+ * Rail context menu: every panel we have, in the rail's order, each with a
+ * checkmark for whether it is in the rail right now. Unchecking hides a panel; checking one reveals it -
  * including the presence-gated `pull-requests` / `comments`, where an explicit
  * check keeps the icon there even before the thing that would reveal it exists.
  *
@@ -72,32 +74,35 @@ export function RailContextMenuContent(props: {
   const values = effectiveLayoutValues(snapshot.basePreset, snapshot.overrides);
   const presetValues = effectiveLayoutValues(snapshot.basePreset, {});
   const reasonIdBase = useId();
-  const entries = LEFT_PANEL_DEFINITIONS.map((definition) => {
-    const visible = isLeftPanelVisible(definition, context);
-    const autoVisible = definition.isAutoVisible(context);
-    const presetShown =
-      presetValues[railRegionForLeftPanelId(definition.id)].shown;
-    const unchosenVisible =
-      presetShown === "auto" ? autoVisible : presetShown === "shown";
-    // The last one standing stays put; see the note above. Asked of the
-    // SAVED values, exactly as the layout form asks it (T3), not of what this
-    // task happens to draw: the layout must hold in a task with no pull
-    // requests or comments, so an `auto` panel never counts as the one left.
-    const locked = isLastShownRailPanel(
-      railRegionForLeftPanelId(definition.id),
-      (regionId) => railPanelShownByValue(values, regionId),
-    );
-    return {
-      definition,
-      visible,
-      unchosenVisible,
-      locked,
-      // The forced-on hint is a fact about a live item; a locked one says
-      // why it is off instead, as its description.
-      hint: !locked && visible && !autoVisible ? definition.forcedOnHint : null,
-      reasonId: `${reasonIdBase}-${definition.id}`,
-    };
-  });
+  const entries = railOrdered(LEFT_PANEL_DEFINITIONS, rail).map(
+    (definition) => {
+      const visible = isLeftPanelVisible(definition, context);
+      const autoVisible = definition.isAutoVisible(context);
+      const presetShown =
+        presetValues[railRegionForLeftPanelId(definition.id)].shown;
+      const unchosenVisible =
+        presetShown === "auto" ? autoVisible : presetShown === "shown";
+      // The last one standing stays put; see the note above. Asked of the
+      // SAVED values, exactly as the layout form asks it (T3), not of what this
+      // task happens to draw: the layout must hold in a task with no pull
+      // requests or comments, so an `auto` panel never counts as the one left.
+      const locked = isLastShownRailPanel(
+        railRegionForLeftPanelId(definition.id),
+        (regionId) => railPanelShownByValue(values, regionId),
+      );
+      return {
+        definition,
+        visible,
+        unchosenVisible,
+        locked,
+        // The forced-on hint is a fact about a live item; a locked one says
+        // why it is off instead, as its description.
+        hint:
+          !locked && visible && !autoVisible ? definition.forcedOnHint : null,
+        reasonId: `${reasonIdBase}-${definition.id}`,
+      };
+    },
+  );
   const pointedEntry =
     entries.find((entry) => entry.definition.id === contextPanelId) ?? null;
   const pointedStack =
@@ -203,4 +208,30 @@ export function RailContextMenuContent(props: {
       />
     </ContextMenuContent>
   );
+}
+
+/**
+ * The panels in the order the rail draws them, so the list reads as the row
+ * beside it; a panel the rail does not name keeps its registry place after
+ * the rest.
+ */
+function railOrdered<T extends { readonly id: LeftPanelId }>(
+  definitions: ReadonlyArray<T>,
+  rail: ReadonlyArray<RailEntry>,
+): ReadonlyArray<T> {
+  const position = new Map<RailRegionId, number>();
+  for (const entry of rail) {
+    if (entry.kind === "panel" && !position.has(entry.id)) {
+      position.set(entry.id, position.size);
+    }
+  }
+  const ranked = definitions.map((definition, registryIndex) => ({
+    definition,
+    rank:
+      position.get(railRegionForLeftPanelId(definition.id)) ??
+      position.size + registryIndex,
+  }));
+  return ranked
+    .sort((left, right) => left.rank - right.rank)
+    .map((entry) => entry.definition);
 }

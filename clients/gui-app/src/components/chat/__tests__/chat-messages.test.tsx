@@ -245,6 +245,10 @@ vi.mock("@/components/chat/chat-message", async () => {
 // internal `chatTimelineRef`.
 const legendListRefHolder = vi.hoisted(() => ({
   current: null as import("@legendapp/list/react").LegendListRef | null,
+  onMount: null as
+    | ((list: import("@legendapp/list/react").LegendListRef) => void)
+    | null,
+  onData: null as ((data: readonly unknown[]) => void) | null,
 }));
 
 // Every scroll command the list's ref has returned and not yet settled. The
@@ -284,6 +288,7 @@ vi.mock("@legendapp/list/react", async (importOriginal) => {
             track(scrollIndexIntoView(params));
           instance.scrollItemIntoView = (params) =>
             track(scrollItemIntoView(params));
+          legendListRefHolder.onMount?.(instance);
         }
         if (typeof ref === "function") {
           ref(instance);
@@ -294,6 +299,7 @@ vi.mock("@legendapp/list/react", async (importOriginal) => {
       [ref],
     );
     useLayoutEffect(() => {
+      legendListRefHolder.onData?.(props.data ?? []);
       if (!legendListViewabilityProbe.enabled) return;
       installedViewabilityCallback.current?.({
         changed: [],
@@ -1445,6 +1451,258 @@ describe("ChatMessages scroll policy", () => {
       });
     });
     expect(legendListItemSizeChanges.count).toBe(itemSizeChangesBeforeSearch);
+  });
+
+  it("does not reveal a find match after a trailing command lands at its stale index", async () => {
+    installChatFindHighlights();
+    const fixture = makeInterviewFindTranscript(80);
+    const messages = [
+      ...fixture.slice(1, 41),
+      fixture[0],
+      ...fixture.slice(41),
+    ];
+    let adapter: TileFindAdapter | null = null;
+    const tileFindContext: TileFindContextValue = {
+      tileInstanceId: "find-trailing-reindexed",
+      registerAdapter: (registered) => {
+        adapter = registered;
+        return () => {
+          if (adapter === registered) adapter = null;
+        };
+      },
+    };
+    const view = renderChatMessages({ messages, tileFindContext });
+    await settleLegendList();
+    const getAdapter = (): TileFindAdapter => {
+      if (adapter === null) throw new Error("adapter not registered");
+      return adapter;
+    };
+    const list = requireList();
+    const placeRow = list.scrollToIndex.bind(list);
+    const held = holdListCommands();
+    const commands = vi
+      .spyOn(list, "scrollToIndex")
+      .mockImplementation(held.hold);
+    const reveal = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    try {
+      await act(async () => {
+        await getAdapter().search({
+          requestId: 1,
+          query: "offscreen interview detail",
+          matchCase: false,
+        });
+      });
+      await advanceLegendListTime(
+        5 * CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+      );
+      const staleCommand = commands.mock.calls.at(-1)?.[0];
+      if (staleCommand === undefined)
+        throw new Error("find issued no list command");
+      expect(staleCommand.index).toBe(40);
+      expect(reveal).not.toHaveBeenCalled();
+
+      const inserted = {
+        ...makeMessage(999, "user"),
+        id: "hydrated-before-find",
+      };
+      view.rerenderMessages([
+        ...messages.slice(0, 20),
+        inserted,
+        ...messages.slice(20),
+      ]);
+      await advanceLegendListFrames(2);
+      expect(list.getState().data[41]).toMatchObject({
+        key: "msg-interview-find",
+      });
+      act(() => {
+        void placeRow(staleCommand);
+      });
+      expect(getScrollNode().scrollTop).toBeLessThan(
+        (list.getState().positionAtIndex(41) ?? 0) - 1,
+      );
+      act(() => {
+        held.settleAll();
+      });
+      await advanceLegendListFrames(10);
+      expect(reveal).not.toHaveBeenCalled();
+    } finally {
+      held.settleAll();
+      commands.mockRestore();
+      reveal.mockRestore();
+    }
+  });
+
+  it.each(["reindexed", "unchanged"] as const)(
+    "validates the final Find retry that settles before its deadline: %s",
+    async (change) => {
+      installChatFindHighlights();
+      const fixture = makeInterviewFindTranscript(80);
+      const messages = [
+        ...fixture.slice(1, 41),
+        fixture[0],
+        ...fixture.slice(41),
+      ];
+      let adapter: TileFindAdapter | null = null;
+      const tileFindContext: TileFindContextValue = {
+        tileInstanceId: "find-final-retry-before-deadline",
+        registerAdapter: (registered) => {
+          adapter = registered;
+          return () => {
+            if (adapter === registered) adapter = null;
+          };
+        },
+      };
+      const view = renderChatMessages({ messages, tileFindContext });
+      await settleLegendList();
+      const getAdapter = (): TileFindAdapter => {
+        if (adapter === null) throw new Error("adapter not registered");
+        return adapter;
+      };
+      const list = requireList();
+      const placeRow = list.scrollToIndex.bind(list);
+      const held = holdListCommands();
+      const commands = vi
+        .spyOn(list, "scrollToIndex")
+        .mockImplementation(held.hold);
+      const reveal = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+      try {
+        await act(async () => {
+          await getAdapter().search({
+            requestId: 1,
+            query: "offscreen interview detail",
+            matchCase: false,
+          });
+        });
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          await advanceLegendListTime(
+            CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS + 50,
+          );
+        }
+        expect(commands).toHaveBeenCalledTimes(4);
+        const last = commands.mock.calls.at(-1)?.[0];
+        if (last === undefined) throw new Error("find issued no command");
+        expect(last.index).toBe(40);
+        expect(reveal).not.toHaveBeenCalled();
+        if (change === "reindexed") {
+          view.rerenderMessages([
+            ...messages.slice(0, 20),
+            { ...makeMessage(999, "user"), id: "final-retry-inserted" },
+            ...messages.slice(20),
+          ]);
+          await advanceLegendListFrames(2);
+        }
+        const targetIndex = change === "reindexed" ? 41 : 40;
+        expect(list.getState().data[targetIndex]).toMatchObject({
+          key: "msg-interview-find",
+        });
+        act(() => {
+          void placeRow(last);
+        });
+        const targetPosition = list.getState().positionAtIndex(targetIndex);
+        if (targetPosition === undefined)
+          throw new Error("target position not measured");
+        const distance = Math.abs(
+          getScrollNode().scrollTop -
+            (targetPosition + LEGEND_LIST_HEADER_PX - (last.viewOffset ?? 0)),
+        );
+        if (change === "reindexed") expect(distance).toBeGreaterThan(1);
+        else expect(distance).toBeLessThanOrEqual(1);
+        act(() => {
+          held.settleAll();
+        });
+        await advanceLegendListFrames(10);
+        if (change === "reindexed") expect(reveal).not.toHaveBeenCalled();
+        else expect(reveal).toHaveBeenCalled();
+      } finally {
+        held.settleAll();
+        commands.mockRestore();
+        reveal.mockRestore();
+      }
+    },
+  );
+
+  it("does not reveal a trailing Find landing after a kept box later collapses", async () => {
+    installChatFindHighlights();
+    const messages = makeInterviewFindTranscript(30);
+    let adapter: TileFindAdapter | null = null;
+    const tileFindContext: TileFindContextValue = {
+      tileInstanceId: "find-trailing-collapsed-box",
+      registerAdapter: (registered) => {
+        adapter = registered;
+        return () => {
+          if (adapter === registered) adapter = null;
+        };
+      },
+    };
+    const view = renderChatMessages({
+      messages,
+      tileFindContext,
+      concealmentKeepsBox: () => true,
+    });
+    await settleLegendList();
+    const getAdapter = (): TileFindAdapter => {
+      if (adapter === null) throw new Error("adapter not registered");
+      return adapter;
+    };
+    const list = requireList();
+    const placeRow = list.scrollToIndex.bind(list);
+    const held = holdListCommands();
+    const commands = vi
+      .spyOn(list, "scrollToIndex")
+      .mockImplementation((params) => {
+        void placeRow(params);
+        return held.hold();
+      });
+    const reveal = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+    const node = getScrollNode();
+    try {
+      await act(async () => {
+        await getAdapter().search({
+          requestId: 1,
+          query: "offscreen interview detail",
+          matchCase: false,
+        });
+      });
+      await advanceLegendListTime(
+        5 * CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+      );
+      expect(commands).toHaveBeenCalled();
+      expect(
+        document.querySelector(
+          '[data-chat-find-unit="interview:interview-find:question:0:answer:value:0"]',
+        ),
+      ).not.toBeNull();
+      expect(reveal).not.toHaveBeenCalled();
+      expect(node.clientHeight).toBeGreaterThan(0);
+      view.rerenderWith({ visible: false });
+      expect(node.clientHeight).toBeGreaterThan(0);
+      Object.defineProperty(node, "clientHeight", {
+        configurable: true,
+        value: 0,
+      });
+      Object.defineProperty(node, "scrollHeight", {
+        configurable: true,
+        value: 0,
+      });
+      node.scrollTop = 0;
+      expect(
+        document.querySelector(
+          '[data-chat-find-unit="interview:interview-find:question:0:answer:value:0"]',
+        ),
+      ).not.toBeNull();
+      act(() => {
+        held.settleAll();
+      });
+      await advanceLegendListFrames(10);
+      expect(reveal).not.toHaveBeenCalled();
+    } finally {
+      held.settleAll();
+      commands.mockRestore();
+      reveal.mockRestore();
+      Reflect.deleteProperty(node, "clientHeight");
+      Reflect.deleteProperty(node, "scrollHeight");
+    }
   });
 
   it("starts following-end (no jump pill) when scroll cache is bottom-following", async () => {
@@ -12195,6 +12453,407 @@ describe("ChatMessages scroll policy", () => {
       throw new Error(`no answer within ${MAX_ANSWER_FRAMES} frames`);
     }
 
+    it.each(["semantic", "legacy"] as const)(
+      "recovers the mount-time surviving neighbor after a missed Find landing: %s",
+      async (kind) => {
+        installChatFindHighlights();
+        const fixture = makeInterviewFindTranscript(80);
+        const messages = [
+          ...fixture.slice(1, 41),
+          fixture[0],
+          ...fixture.slice(41),
+        ];
+        const neighborIndex = 0;
+        const offset = 0;
+        const key = "mount-neighbor-stale-find";
+        const identity = makeDefaultTestIdentity(key);
+        saveChatTabState({
+          identity,
+          mode: "free-scrolling",
+          anchorMessageId: "deleted-mount-anchor",
+          ...(kind === "semantic"
+            ? { anchorRowKey: "deleted-mount-anchor" }
+            : {}),
+          anchorIndex: 15,
+          offset: 12,
+          readerAnchorFallbacks: [{ key: messages[neighborIndex].id, offset }],
+        });
+        const completeWindow = (
+          rows: readonly ChatMessageModel[],
+        ): TranscriptWindow => ({
+          ...emptyTranscriptWindow(),
+          epoch: 1,
+          rowCount: rows.length,
+          skeleton: rows.map((message) => ({
+            rowId: message.id,
+            createdAt: message.createdAt,
+            role: message.role,
+            byteLength: 80,
+            bodyDigest: message.id,
+          })),
+          skeletonComplete: true,
+          skeletonStreamCoveredThrough: rows.length,
+          indexRevisionRebuilding: false,
+        });
+        let adapter: TileFindAdapter | null = null;
+        const tileFindContext: TileFindContextValue = {
+          tileInstanceId: key,
+          registerAdapter: (registered) => {
+            adapter = registered;
+            return () => {
+              if (adapter === registered) adapter = null;
+            };
+          },
+        };
+        const restoreHeld = holdListCommands();
+        const findHeld = holdListCommands();
+        const mountList: {
+          list: import("@legendapp/list/react").LegendListRef | null;
+        } = { list: null };
+        legendListRefHolder.onMount = (list) => {
+          mountList.list = list;
+          vi.spyOn(list, "scrollToIndex").mockImplementation(restoreHeld.hold);
+        };
+        try {
+          const view = renderChatMessages({
+            messages,
+            instanceId: key,
+            transcriptWindow: completeWindow(messages),
+            tileFindContext,
+          });
+          legendListRefHolder.onMount = null;
+          const list = mountList.list;
+          if (list === null) throw new Error("list not mounted");
+          const commands = vi.mocked(list.scrollToIndex);
+          expect(commands).toHaveBeenCalledWith(
+            expect.objectContaining({
+              index: neighborIndex,
+              viewOffset: offset,
+            }),
+          );
+          commands.mockImplementation(findHeld.hold);
+          commands.mockClear();
+          const getAdapter = (): TileFindAdapter => {
+            if (adapter === null) throw new Error("adapter not registered");
+            return adapter;
+          };
+          await act(async () => {
+            await getAdapter().search({
+              requestId: 1,
+              query: "offscreen interview detail",
+              matchCase: false,
+            });
+          });
+          await advanceLegendListTime(
+            5 * CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+          );
+          expect(commands).toHaveBeenCalledTimes(4);
+          const stale = commands.mock.calls.at(-1)?.[0];
+          if (stale === undefined) throw new Error("Find did not issue");
+          expect(list.getState().data[stale.index]).toMatchObject({
+            key: "msg-interview-find",
+          });
+          const livePosition = list.getState().positionAtIndex(stale.index);
+          if (livePosition === undefined)
+            throw new Error("Find row not measured");
+          expect(getScrollNode().scrollTop).toBeLessThan(
+            livePosition + LEGEND_LIST_HEADER_PX - (stale.viewOffset ?? 0),
+          );
+          commands.mockRestore();
+          const recovery = vi.spyOn(list, "scrollToIndex");
+          onTestFinished(() => recovery.mockRestore());
+          act(() => {
+            findHeld.settleAll();
+            restoreHeld.settleAll();
+          });
+          await settleLegendList();
+          expect(recovery).toHaveBeenCalledWith(
+            expect.objectContaining({
+              index: neighborIndex,
+              viewOffset: offset,
+            }),
+          );
+          const layout = askWhenLaidOut(view.layoutHandleRef);
+          await framesToAnswer(layout);
+          expect(layout.answer()).toBe("laid-out");
+          const neighborPosition = list
+            .getState()
+            .positionAtIndex(neighborIndex);
+          if (neighborPosition === undefined)
+            throw new Error("neighbor position not measured");
+          expect(getScrollNode().scrollTop).toBe(
+            neighborPosition + LEGEND_LIST_HEADER_PX - offset,
+          );
+        } finally {
+          legendListRefHolder.onMount = null;
+          restoreHeld.settleAll();
+          findHeld.settleAll();
+          if (
+            mountList.list !== null &&
+            vi.isMockFunction(mountList.list.scrollToIndex)
+          ) {
+            vi.mocked(mountList.list.scrollToIndex).mockRestore();
+          }
+        }
+      },
+    );
+
+    it("recovers the surviving saved-position neighbor after a stale trailing Find landing", async () => {
+      installChatFindHighlights();
+      const fixture = makeInterviewFindTranscript(80);
+      const messages = [
+        ...fixture.slice(1, 41),
+        fixture[0],
+        ...fixture.slice(41),
+      ];
+      const key = "restore-superseded-by-stale-find";
+      const savedIndex = 10;
+      saveChatTabState({
+        identity: makeDefaultTestIdentity(key),
+        mode: "free-scrolling",
+        anchorMessageId: messages[savedIndex].id,
+        anchorIndex: savedIndex,
+        offset: 24,
+      });
+      let adapter: TileFindAdapter | null = null;
+      const tileFindContext: TileFindContextValue = {
+        tileInstanceId: key,
+        registerAdapter: (registered) => {
+          adapter = registered;
+          return () => {
+            if (adapter === registered) adapter = null;
+          };
+        },
+      };
+      const view = renderChatMessages({
+        messages,
+        scrollStateKey: key,
+        tileFindContext,
+      });
+      await settleLegendList();
+      await hideWithCollapsedScrollBox(view.rerenderWith);
+      const remaining = messages.filter((_, index) => index !== savedIndex);
+      view.rerenderMessages(remaining);
+      const replay = restoreChatTabState(
+        makeDefaultTestIdentity(key),
+        remaining.map((message) => message.id),
+      );
+      expect(replay).toMatchObject({
+        anchorMessageId: remaining[savedIndex].id,
+        anchorIndex: savedIndex,
+        offset: 0,
+      });
+      const list = requireList();
+      const placeRow = list.scrollToIndex.bind(list);
+      const restoreHeld = holdListCommands();
+      const findHeld = holdListCommands();
+      const commands = vi
+        .spyOn(list, "scrollToIndex")
+        .mockImplementation(restoreHeld.hold);
+      try {
+        view.rerenderWith({ visible: true });
+        expect(commands.mock.calls.at(-1)?.[0]).toMatchObject({
+          index: savedIndex,
+        });
+        commands.mockImplementation(findHeld.hold);
+        const getAdapter = (): TileFindAdapter => {
+          if (adapter === null) throw new Error("adapter not registered");
+          return adapter;
+        };
+        await act(async () => {
+          await getAdapter().search({
+            requestId: 1,
+            query: "offscreen interview detail",
+            matchCase: false,
+          });
+        });
+        await advanceLegendListTime(
+          5 * CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+        );
+        const stale = commands.mock.calls.at(-1)?.[0];
+        if (stale === undefined) throw new Error("find issued no command");
+        expect(stale.index).toBe(39);
+        view.rerenderMessages([
+          ...remaining.slice(0, 20),
+          { ...makeMessage(999, "user"), id: "hydrated-before-find" },
+          ...remaining.slice(20),
+        ]);
+        await advanceLegendListFrames(2);
+        expect(list.getState().data[40]).toMatchObject({
+          key: "msg-interview-find",
+        });
+        act(() => {
+          void placeRow(stale);
+        });
+        commands.mockRestore();
+        act(() => {
+          findHeld.settleAll();
+          restoreHeld.settleAll();
+        });
+        await advanceLegendListFrames(10);
+        const wait = askWhenLaidOut(view.layoutHandleRef);
+        await framesToAnswer(wait);
+        expect(wait.answer()).toBe("laid-out");
+        expect(getScrollNode().scrollTop).toBe(
+          LEGEND_LIST_HEADER_PX + savedIndex * TICKET_13_ROW_HEIGHT_PX,
+        );
+      } finally {
+        restoreHeld.settleAll();
+        findHeld.settleAll();
+        commands.mockRestore();
+      }
+    });
+
+    it.each(["hydrate", "edge wheel"] as const)(
+      "keeps a newer unhydrated scroll request pending after stale Find recovery: %s",
+      async (outcome) => {
+        installChatFindHighlights();
+        const fixture = makeInterviewFindTranscript(80);
+        const messages = [
+          ...fixture.slice(1, 41),
+          fixture[0],
+          ...fixture.slice(41),
+        ];
+        const key = "stale-find-newer-unhydrated-request";
+        const identity = makeDefaultTestIdentity(key);
+        const saved = messages[10];
+        setLegendListScrollContainerScrollHeightOverride(
+          LEGEND_LIST_HEADER_PX +
+            messages.length * TICKET_13_ROW_HEIGHT_PX +
+            40,
+        );
+        saveChatTabState({
+          identity,
+          mode: "free-scrolling",
+          anchorMessageId: saved.id,
+          anchorRowKey: saved.id,
+          anchorIndex: 10,
+          offset: 24,
+        });
+        let adapter: TileFindAdapter | null = null;
+        const tileFindContext: TileFindContextValue = {
+          tileInstanceId: key,
+          registerAdapter: (registered) => {
+            adapter = registered;
+            return () => {
+              if (adapter === registered) adapter = null;
+            };
+          },
+        };
+        const onScrollRequestSettled = vi.fn();
+        const view = renderChatMessages({
+          messages,
+          scrollStateKey: key,
+          tileFindContext,
+          onScrollRequestSettled,
+        });
+        await settleLegendList();
+        await hideWithCollapsedScrollBox(view.rerenderWith);
+        const list = requireList();
+        const placeRow = list.scrollToIndex.bind(list);
+        const restoreHeld = holdListCommands();
+        const findHeld = holdListCommands();
+        const commands = vi
+          .spyOn(list, "scrollToIndex")
+          .mockImplementation(restoreHeld.hold);
+        try {
+          view.rerenderWith({ visible: true });
+          expect(commands.mock.calls.at(-1)?.[0]).toMatchObject({ index: 10 });
+          commands.mockImplementation(findHeld.hold);
+          commands.mockClear();
+          const getAdapter = (): TileFindAdapter => {
+            if (adapter === null) throw new Error("adapter not registered");
+            return adapter;
+          };
+          await act(async () => {
+            await getAdapter().search({
+              requestId: 1,
+              query: "offscreen interview detail",
+              matchCase: false,
+            });
+          });
+          await advanceLegendListTime(
+            5 * CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+          );
+          expect(commands).toHaveBeenCalledTimes(4);
+          const stale = commands.mock.calls.at(-1)?.[0];
+          if (stale === undefined) throw new Error("find issued no command");
+          expect(stale.index).toBe(40);
+          const remaining = messages.filter(
+            (message) => message.id !== saved.id,
+          );
+          view.rerenderMessages(remaining);
+          await advanceLegendListFrames(2);
+          expect(list.getState().data[39]).toMatchObject({
+            key: "msg-interview-find",
+          });
+          expect(
+            restoreChatTabState(
+              identity,
+              remaining.map((message) => message.id),
+            ).anchorMessageId,
+          ).toBeNull();
+          const requested = {
+            ...makeMessage(900, "user"),
+            id: "late-cross-tile-target",
+          };
+          expect(remaining.some((message) => message.id === requested.id)).toBe(
+            false,
+          );
+          view.rerenderWith({
+            scrollRequest: {
+              kind: "message",
+              messageId: requested.id,
+              blockId: null,
+              requestId: 901,
+            },
+          });
+          expect(onScrollRequestSettled).not.toHaveBeenCalled();
+          act(() => {
+            void placeRow(stale);
+          });
+          commands.mockRestore();
+          act(() => {
+            findHeld.settleAll();
+            restoreHeld.settleAll();
+          });
+          await advanceLegendListFrames(10);
+          expect(onScrollRequestSettled).not.toHaveBeenCalled();
+          if (outcome === "edge wheel") {
+            const node = getScrollNode();
+            await fireScrollTopAndFlush(0);
+            expect(node.scrollTop).toBe(0);
+            expect(onScrollRequestSettled).not.toHaveBeenCalled();
+            expect(peekSavedChatTabState(identity)?.anchorMessageId).toBe(
+              saved.id,
+            );
+            fireEvent.wheel(node, { deltaY: -120 });
+            expect(onScrollRequestSettled).toHaveBeenCalledExactlyOnceWith(
+              901,
+              "cancelled",
+            );
+            await settleLegendList();
+            await settleLegendList();
+            expect(node.dataset.scrollMode).toBe("following-end");
+            return;
+          }
+          view.rerenderMessages([
+            ...remaining.slice(0, 30),
+            requested,
+            ...remaining.slice(30),
+          ]);
+          await settleLegendList();
+          await waitFor(() =>
+            expect(onScrollRequestSettled).toHaveBeenCalledWith(901, "landed"),
+          );
+        } finally {
+          restoreHeld.settleAll();
+          findHeld.settleAll();
+          commands.mockRestore();
+        }
+      },
+    );
+
     // The jsdom scroll container reports a fixed height unless told the
     // content's: a follower can only reach the strict end of a height it knows.
     function contentHeightFor(rowCount: number): number {
@@ -12891,6 +13550,398 @@ describe("ChatMessages scroll policy", () => {
       return keys;
     }
 
+    const keepsSavedRow = (timing: string): boolean =>
+      [
+        "slice saved",
+        "slice saved clamp",
+        "issued request",
+        "issued request wheel",
+        "issued request replaced",
+      ].includes(timing);
+    const injectsAtSlice = (timing: string): boolean =>
+      ["slice", "slice wheel", "slice saved", "slice saved clamp"].includes(
+        timing,
+      );
+
+    it.each([
+      {
+        pointerTiming: "before",
+        gesture: "pointerdown before stale settlement",
+      },
+      { pointerTiming: "after", gesture: "pointerdown after stale settlement" },
+      {
+        pointerTiming: "slice",
+        gesture: "pointerdown before the tail slice commits",
+      },
+      {
+        pointerTiming: "slice wheel",
+        gesture: "reader wheel before the tail slice commits",
+      },
+      {
+        pointerTiming: "slice saved",
+        gesture: "pointerdown before the saved-row slice commits",
+      },
+      {
+        pointerTiming: "slice saved clamp",
+        gesture: "pointerdown before a saved row clamped at the tail",
+      },
+      {
+        pointerTiming: "issued request",
+        gesture: "issued request cancelled by pointerdown before saved restore",
+      },
+      {
+        pointerTiming: "issued request wheel",
+        gesture: "reader wheel supersedes an issued request and saved restore",
+      },
+      {
+        pointerTiming: "issued request replaced",
+        gesture:
+          "newer request supersedes a cancelled request before it drains",
+      },
+    ] as const)(
+      "recovers after a blocking row pin is released: $gesture",
+      async ({ pointerTiming }) => {
+        installChatFindHighlights();
+        const fixture = makeInterviewFindTranscript(300);
+        const messages = [
+          ...fixture.slice(1, 13),
+          fixture[0],
+          ...fixture.slice(13),
+        ];
+        const instanceId = "row-slice-pin-failed-find-restore";
+        const identity = makeTestIdentity(instanceId, "epic-1", "task-1");
+        const savedId = messages[0].id;
+        const pinnedId = messages[1].id;
+        saveChatTabState({
+          identity,
+          mode: "free-scrolling",
+          anchorMessageId: savedId,
+          anchorRowKey: savedId,
+          anchorIndex: 0,
+          offset: 0,
+        });
+        let adapter: TileFindAdapter | null = null;
+        const tileFindContext: TileFindContextValue = {
+          tileInstanceId: instanceId,
+          registerAdapter: (registered) => {
+            adapter = registered;
+            return () => {
+              if (adapter === registered) adapter = null;
+            };
+          },
+        };
+        const onScrollRequestSettled = vi.fn();
+        const view = renderChatMessages({
+          instanceId,
+          messages,
+          heightCap: 16000,
+          tileFindContext,
+          onScrollRequestSettled,
+        });
+        await settleLegendList();
+        await hideWithCollapsedScrollBox(view.rerenderWith);
+        const list = requireList();
+        const placeRow = list.scrollToIndex.bind(list);
+        const restoreHeld = holdListCommands();
+        const findHeld = holdListCommands();
+        const commands = vi
+          .spyOn(list, "scrollToIndex")
+          .mockImplementation(restoreHeld.hold);
+        const reveal = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+        const pin: { release: (() => void) | null } = { release: null };
+        try {
+          view.rerenderWith({ visible: true });
+          expect(commands.mock.calls.at(-1)?.[0]).toMatchObject({ index: 0 });
+          act(() => {
+            pin.release = holdTranscriptRow(pinnedId);
+          });
+          expect(currentSliceKeys()).toContain(pinnedId);
+          expect(currentSliceKeys()).not.toContain(messages.at(-1)?.id);
+          commands.mockImplementation(findHeld.hold);
+          commands.mockClear();
+          expect(currentSliceKeys()).toContain("msg-interview-find");
+          expect(
+            document.querySelector(
+              '[data-chat-find-unit="interview:interview-find:question:0:answer:value:0"]',
+            ),
+          ).toBeNull();
+          const getAdapter = (): TileFindAdapter => {
+            if (adapter === null) throw new Error("adapter not registered");
+            return adapter;
+          };
+          await act(async () => {
+            await getAdapter().search({
+              requestId: 1,
+              query: "offscreen interview detail",
+              matchCase: false,
+            });
+          });
+          await advanceLegendListTime(
+            5 * CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+          );
+          expect(commands).toHaveBeenCalledTimes(4);
+          const stale = commands.mock.calls.at(-1)?.[0];
+          if (stale === undefined) throw new Error("find issued no command");
+          const before = currentSliceKeys().indexOf("msg-interview-find");
+          expect(stale.index).toBe(before);
+          expect(
+            commands.mock.calls.every(([command]) => command.index === before),
+          ).toBe(true);
+          expect(reveal).not.toHaveBeenCalled();
+          const remaining = messages.filter(
+            (message) => message.id !== savedId,
+          );
+          view.rerenderMessages([
+            ...remaining.slice(0, 2),
+            { ...makeMessage(998, "user"), id: "hydrated-pin-998" },
+            { ...makeMessage(999, "assistant"), id: "hydrated-pin-999" },
+            ...remaining.slice(
+              2,
+              pointerTiming === "slice saved clamp" ? -1 : -20,
+            ),
+            ...(keepsSavedRow(pointerTiming) ? [messages[0]] : []),
+            ...remaining.slice(
+              pointerTiming === "slice saved clamp" ? -1 : -20,
+            ),
+          ]);
+          await advanceLegendListFrames(2);
+          expect(currentSliceKeys().indexOf("msg-interview-find")).not.toBe(
+            before,
+          );
+          expect(
+            restoreChatTabState(identity, currentSliceKeys()).anchorMessageId,
+          ).toBeNull();
+          act(() => {
+            void placeRow(stale);
+          });
+          const targetIndex = currentSliceKeys().indexOf("msg-interview-find");
+          const targetPosition = list.getState().positionAtIndex(targetIndex);
+          expect(targetPosition).toBeDefined();
+          expect(
+            Math.abs(
+              getScrollNode().scrollTop -
+                ((targetPosition ?? 0) +
+                  LEGEND_LIST_HEADER_PX -
+                  (stale.viewOffset ?? 0)),
+            ),
+          ).toBeGreaterThan(1);
+          commands.mockRestore();
+          if (pointerTiming === "before") {
+            fireEvent.pointerDown(
+              screen.getByTestId("chat-transcript-container"),
+            );
+          }
+          act(() => {
+            findHeld.settleAll();
+            restoreHeld.settleAll();
+          });
+          await advanceLegendListFrames(10);
+          expect(reveal).not.toHaveBeenCalled();
+          expect(currentSliceKeys()).toContain(pinnedId);
+          expect(currentSliceKeys()).not.toContain(messages.at(-1)?.id);
+          if (pointerTiming === "after") {
+            fireEvent.pointerDown(
+              screen.getByTestId("chat-transcript-container"),
+            );
+          }
+          expect(peekSavedChatTabState(identity)?.anchorMessageId).toBe(
+            savedId,
+          );
+          const cancelIssuedRequest = async (): Promise<void> => {
+            if (
+              pointerTiming === "issued request" ||
+              pointerTiming === "issued request wheel" ||
+              pointerTiming === "issued request replaced"
+            ) {
+              const requestHeld = holdListCommands();
+              const requestCommands = vi
+                .spyOn(list, "scrollToOffset")
+                .mockImplementation(requestHeld.hold);
+              const requestTarget = currentSliceKeys()[5];
+              try {
+                view.rerenderWith({
+                  scrollRequest: {
+                    kind: "message",
+                    messageId: requestTarget,
+                    blockId: null,
+                    requestId: 753,
+                  },
+                });
+                expect(requestCommands).toHaveBeenCalled();
+                if (pointerTiming !== "issued request wheel") {
+                  fireEvent.pointerDown(
+                    screen.getByTestId("chat-transcript-container"),
+                  );
+                } else {
+                  expect(getScrollNode().scrollTop).toBeGreaterThan(0);
+                  fireEvent.wheel(getScrollNode(), { deltaY: -120 });
+                }
+                await advanceLegendListTime(
+                  CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS + 50,
+                );
+                expect(onScrollRequestSettled).toHaveBeenCalledWith(
+                  753,
+                  "cancelled",
+                );
+                requestCommands.mockRestore();
+                if (pointerTiming === "issued request") {
+                  act(() => {
+                    pin.release?.();
+                    pin.release = null;
+                  });
+                  await advanceLegendListFrames(2);
+                  expect(currentSliceKeys()).not.toContain(savedId);
+                }
+                if (pointerTiming === "issued request replaced") {
+                  view.rerenderWith({
+                    scrollRequest: {
+                      kind: "message",
+                      messageId: currentSliceKeys()[8],
+                      blockId: null,
+                      requestId: 754,
+                    },
+                  });
+                  await settleLegendList();
+                  expect(onScrollRequestSettled).toHaveBeenCalledWith(
+                    754,
+                    "landed",
+                  );
+                }
+                const replacementScrollTop = getScrollNode().scrollTop;
+                act(() => {
+                  requestHeld.settleAll();
+                });
+                await advanceLegendListFrames(10);
+                if (pointerTiming === "issued request replaced") {
+                  expect(getScrollNode().scrollTop).toBe(replacementScrollTop);
+                }
+              } finally {
+                requestHeld.settleAll();
+                requestCommands.mockRestore();
+              }
+            }
+          };
+          await cancelIssuedRequest();
+          const verifyReleasedPin = async (): Promise<void> => {
+            const endCommand = vi.spyOn(list, "scrollToEnd");
+            onTestFinished(() => endCommand.mockRestore());
+            let injected = false;
+            const savedCommand = vi.spyOn(list, "scrollToIndex");
+            onTestFinished(() => savedCommand.mockRestore());
+            if (injectsAtSlice(pointerTiming)) {
+              legendListRefHolder.onData = (data) => {
+                const target =
+                  pointerTiming === "slice saved" ||
+                  pointerTiming === "slice saved clamp"
+                    ? savedId
+                    : messages.at(-1)?.id;
+                if (
+                  !data.some(
+                    (row) =>
+                      typeof row === "object" &&
+                      row !== null &&
+                      "key" in row &&
+                      row.key === target,
+                  )
+                )
+                  return;
+                legendListRefHolder.onData = null;
+                expect(endCommand).not.toHaveBeenCalled();
+                expect(savedCommand).not.toHaveBeenCalled();
+                injected = true;
+                if (pointerTiming === "slice saved clamp") {
+                  setLegendListScrollContainerScrollHeightOverride(
+                    list.getState().contentLength,
+                  );
+                }
+                if (pointerTiming !== "slice wheel") {
+                  fireEvent.pointerDown(
+                    screen.getByTestId("chat-transcript-container"),
+                  );
+                } else {
+                  expect(getScrollNode().scrollTop).toBeGreaterThan(0);
+                  fireEvent.wheel(getScrollNode(), { deltaY: -120 });
+                }
+              };
+            }
+            await act(async () => {
+              pin.release?.();
+              await Promise.resolve();
+            });
+            await advanceLegendListFrames(10);
+            if (
+              pointerTiming === "issued request wheel" ||
+              pointerTiming === "issued request replaced"
+            ) {
+              expect(currentSliceKeys()).not.toContain(savedId);
+              expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+              return;
+            }
+            if (pointerTiming === "slice saved clamp") {
+              await advanceLegendListTime(
+                5 * CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS,
+              );
+            }
+            if (injectsAtSlice(pointerTiming)) expect(injected).toBe(true);
+            if (pointerTiming === "slice wheel") {
+              expect(endCommand).not.toHaveBeenCalled();
+              expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
+              return;
+            }
+            if (
+              pointerTiming === "slice saved" ||
+              pointerTiming === "slice saved clamp" ||
+              pointerTiming === "issued request"
+            ) {
+              const index = currentSliceKeys().indexOf(savedId);
+              expect(index).toBeGreaterThanOrEqual(0);
+              const position = list.getState().positionAtIndex(index);
+              if (position === undefined)
+                throw new Error("saved row not measured");
+              if (pointerTiming === "slice saved clamp") {
+                expect(position + LEGEND_LIST_HEADER_PX).toBeGreaterThan(
+                  maxScrollTopFor(getScrollNode()),
+                );
+                expect(getScrollNode().scrollTop).toBe(
+                  maxScrollTopFor(getScrollNode()),
+                );
+                expect(endCommand).not.toHaveBeenCalled();
+              } else
+                expect(getScrollNode().scrollTop).toBe(
+                  position + LEGEND_LIST_HEADER_PX,
+                );
+            } else {
+              expect(currentSliceKeys()).toContain(messages.at(-1)?.id);
+              expect(reveal).not.toHaveBeenCalled();
+              setLegendListScrollContainerScrollHeightOverride(
+                list.getState().contentLength + LEGEND_LIST_HEADER_PX,
+              );
+              await advanceLegendListFrames(10);
+              expect(getScrollNode().scrollTop).toBe(
+                maxScrollTopFor(getScrollNode()),
+              );
+            }
+            const layout = view.layoutHandleRef.current;
+            if (layout === null) throw new Error("layout handle not published");
+            let answer: ChatTranscriptLayoutOutcome | null = null;
+            void layout.whenLaidOut().then((result) => {
+              answer = result;
+            });
+            await advanceLegendListFrames(14);
+            expect(answer).toBe("laid-out");
+          };
+          await verifyReleasedPin();
+        } finally {
+          legendListRefHolder.onData = null;
+          pin.release?.();
+          restoreHeld.settleAll();
+          findHeld.settleAll();
+          commands.mockRestore();
+          reveal.mockRestore();
+        }
+      },
+    );
+
     it("refuses an out-of-budget End reveal while a row in this list is pinned, and allows it once released", () => {
       const messages = makeSlicedTranscript(40);
       const instanceId = "row-slice-pin-local";
@@ -12975,6 +14026,72 @@ describe("ChatMessages scroll policy", () => {
       act(() => releasePin?.());
 
       await waitFor(() => expect(currentSliceKeys()).toContain("message-0"));
+    });
+
+    describe("the rest wait of a slice move", () => {
+      const REST_WAIT = "data-row-slice-rest-wait";
+
+      /**
+       * A chat over the slice's height limit, its reader scrolled in the
+       * slice: the move that follows is not urgent, so it waits for the
+       * scroll to rest and the scroll node says so.
+       */
+      async function renderUntilRestWaitArms(): Promise<HTMLElement> {
+        setLegendListScrollContainerScrollHeightOverride(4000);
+        const instanceId = "row-slice-rest-wait";
+        saveChatTabState({
+          identity: makeTestIdentity(instanceId, "epic-1", "task-1"),
+          mode: "free-scrolling",
+          anchorMessageId: "message-0",
+          anchorIndex: 0,
+          offset: 0,
+        });
+        renderChatMessages({
+          instanceId,
+          messages: makeSlicedTranscript(40),
+          heightCap: 4000,
+        });
+        const scroller = legendListRefHolder.current?.getScrollableNode();
+        if (scroller === null || scroller === undefined) {
+          throw new Error("Expected the mounted list's scroller");
+        }
+        await settleLegendList();
+        act(() => {
+          scroller.scrollTop = 1500;
+          scroller.dispatchEvent(new Event("scroll"));
+        });
+        for (let frames = 0; frames < 120; frames += 1) {
+          if (scroller.hasAttribute(REST_WAIT)) break;
+          await advanceLegendListFrames(1);
+        }
+        expect(scroller.hasAttribute(REST_WAIT)).toBe(true);
+        return scroller;
+      }
+
+      it("is marked on the scroll node while the move waits, and the move comes once the quiet spell has passed", async () => {
+        const scroller = await renderUntilRestWaitArms();
+        const rowsBefore = currentSliceKeys().length;
+
+        await advanceLegendListTime(CHAT_ANCHOR_SETTLE_FALLBACK_MS - 1);
+        expect(scroller.hasAttribute(REST_WAIT)).toBe(true);
+        expect(currentSliceKeys()).toHaveLength(rowsBefore);
+
+        await advanceLegendListTime(1);
+        expect(scroller.hasAttribute(REST_WAIT)).toBe(false);
+        expect(currentSliceKeys()).not.toHaveLength(rowsBefore);
+      });
+
+      it("is cleared at once by the scroll ending, and the move comes with it", async () => {
+        const scroller = await renderUntilRestWaitArms();
+        const rowsBefore = currentSliceKeys().length;
+
+        act(() => {
+          scroller.dispatchEvent(new Event("scrollend"));
+        });
+
+        expect(scroller.hasAttribute(REST_WAIT)).toBe(false);
+        expect(currentSliceKeys()).not.toHaveLength(rowsBefore);
+      });
     });
 
     it("does not block slice moves when the pinned row belongs to another tile", () => {

@@ -171,6 +171,7 @@ import {
   holdsActiveTurnAssistantMessage,
   hydratedRowContext,
   isActiveTurnStreamingEcho,
+  isStaleSnapshotEpoch,
   isTailHydrated,
   mapWindowMessages,
   planTranscriptHydration,
@@ -415,6 +416,7 @@ import type {
 // receives is open (`OpenMessage` above).
 import type { UserMessageSender } from "@traycer/protocol/persistence/epic/schemas";
 import type { OpenChatSnapshot } from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatRetirementHold } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpencodeLineHeld } from "@traycer/protocol/common/opencode-line";
 
 /**
@@ -477,6 +479,14 @@ export type RequestDecision = Extract<
   ChatOwnerActionFrame,
   { readonly kind: "requestDecide" }
 >["decision"];
+
+/** Omitted means unchanged (a host below 1.55 never sends it); only an explicit null releases the hold. */
+function retirementHoldAfter(
+  incoming: ChatRetirementHold | null | undefined,
+  current: ChatRetirementHold | null | undefined,
+): ChatRetirementHold | null {
+  return incoming === undefined ? (current ?? null) : incoming;
+}
 
 /** See `readLocalHostIdSnapshot`: stamped beside `accountContext` at send time. */
 function sentFromHostIdSnapshot(): string | null {
@@ -657,6 +667,7 @@ type DeferredWindowedSnapshotAux = Pick<
   | "queue"
   | "messageDelivery"
   | "runStatus"
+  | "retirementHold"
   | "activeTurn"
   | "turnInProgress"
   | "sendWouldQueue"
@@ -696,6 +707,7 @@ function deferredWindowedSnapshotAuxOf(
     queue: snapshot.queue,
     messageDelivery: snapshot.messageDelivery,
     runStatus: snapshot.runStatus,
+    retirementHold: snapshot.retirementHold,
     activeTurn: snapshot.activeTurn,
     turnInProgress: snapshot.turnInProgress,
     sendWouldQueue: snapshot.sendWouldQueue,
@@ -1596,6 +1608,7 @@ export interface ChatSessionState {
    * moment a stop is requested. Never derived on the renderer.
    */
   readonly runStatus: ChatRunStatus;
+  readonly retirementHold: ChatRetirementHold | null;
   readonly activeTurn: ChatActiveTurn | null;
   /** Counts observed turn boundaries, including separate ID-less activations. */
   readonly turnLifecycleRevision: number;
@@ -5969,6 +5982,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           sendHostFrameRevision: (state.sendHostFrameRevision ?? 0) + 1,
           lastSendSnapshotRevision: (state.sendHostFrameRevision ?? 0) + 1,
           runStatus: frame.snapshot.runStatus,
+          retirementHold: frame.snapshot.retirementHold ?? null,
           activeTurn: frame.snapshot.activeTurn,
           turnInProgress: frame.snapshot.turnInProgress,
           turnLifecycleRevision: nextTurnLifecycleRevision(state, {
@@ -7839,6 +7853,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           queue: current.queue,
           messageDelivery: current.messageDelivery,
           runStatus: current.runStatus,
+          retirementHold: current.retirementHold,
           activeTurn: current.activeTurn,
           pendingApprovals: current.pendingApprovals,
           pendingInterviews: current.pendingInterviews,
@@ -7923,6 +7938,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         set((state) => ({
           ...aux,
           messageDelivery: heldDelivery,
+          retirementHold: seatedAux.retirementHold ?? null,
           ...withoutWithdrawnOpeningCopies(state, heldDelivery),
           lastFallbackOutcome: seatedAux.lastFallbackOutcome,
           messages: records.messages,
@@ -9501,6 +9517,15 @@ export function createChatSessionStoreWithNotificationDependencies(
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {
           return;
         }
+        if (
+          isStaleSnapshotEpoch(
+            get().transcriptWindow.epoch,
+            frame.snapshot.transcriptEpoch,
+            frame.snapshot.indexRevision,
+          )
+        ) {
+          return;
+        }
         if (!acceptPoolSnapshot(frame.snapshot)) return;
         noteSendSnapshot(frame.snapshot.tail.messages, frame.snapshot.queue);
         windowedLine = true;
@@ -10669,6 +10694,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         // final buffered deltas are captured before it freezes.
         flushBlockDeltas();
         set((state) => {
+          const retirementHold = retirementHoldAfter(
+            frame.retirementHold,
+            state.retirementHold,
+          );
           // Resolved ONCE and reused: the same two ids drove four separate
           // `?.turnId ?? null` reads, which is both noise and four extra
           // branches in an updater already at the complexity budget.
@@ -10795,6 +10824,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             sendWouldQueue: frame.sendWouldQueue ?? state.sendWouldQueue,
             sendHostFrameRevision: (state.sendHostFrameRevision ?? 0) + 1,
             runStatus: frame.runStatus,
+            retirementHold,
             activeTurn: frame.activeTurn,
             turnInProgress: frame.turnInProgress ?? state.turnInProgress,
             turnLifecycleRevision: nextTurnLifecycleRevision(state, {
@@ -10887,6 +10917,10 @@ export function createChatSessionStoreWithNotificationDependencies(
         advanceDeferredSnapshotAux((held) => ({
           sendWouldQueue: frame.sendWouldQueue ?? held.sendWouldQueue,
           runStatus: frame.runStatus,
+          retirementHold: retirementHoldAfter(
+            frame.retirementHold,
+            held.retirementHold,
+          ),
           activeTurn: frame.activeTurn,
           turnInProgress: frame.turnInProgress ?? held.turnInProgress,
           backgroundItems: frame.backgroundItems ?? held.backgroundItems,
@@ -11563,6 +11597,7 @@ export function createChatSessionStoreWithNotificationDependencies(
             connectionStatus: status,
             snapshotLoaded: poolBuildFailed ? false : state.snapshotLoaded,
             ...turn,
+            retirementHold: status === "closed" ? null : state.retirementHold,
             turnLifecycleRevision: nextTurnLifecycleRevision(state, {
               ...turn,
               turnInProgress: state.turnInProgress,
@@ -11595,6 +11630,9 @@ export function createChatSessionStoreWithNotificationDependencies(
             preSnapshotRetries: resolvePreSnapshotRetries(),
           };
         });
+        if (status === "closed") {
+          advanceDeferredSnapshotAux(() => ({ retirementHold: null }));
+        }
         noteAttentionConnection(status, get);
         if (
           isUnauthorizedClose(status, reason) &&
@@ -12050,6 +12088,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       lastFailedAttempt: undefined,
       lastFallbackOutcome: undefined,
       opencodeLineHeld: undefined,
+      retirementHold: null,
       thinkingTokens: null,
       managedCommands: [],
       heldUpdates: [],

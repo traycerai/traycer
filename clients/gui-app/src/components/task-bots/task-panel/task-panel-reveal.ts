@@ -1,16 +1,23 @@
 import {
   taskPanelChatList,
   type PanelRowRef,
+  type TaskPanelChatList,
 } from "@/components/task-bots/chat-rows";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 import {
   TILE_KIND_PUBLISHED_CHAT,
   TILE_KIND_SNAPSHOT_DIFF,
 } from "@/stores/epics/canvas/tile-kinds";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import type { LeftPanelId } from "@/lib/left-panel-ids";
+import {
+  isLeftPanelSwitchedOff,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { requestSidebarNodeReveal } from "@/stores/epics/sidebar-node-reveal-store";
 import {
+  railPanelForTaskPanelView,
   useTaskPanelStore,
   type TaskPanelView,
 } from "@/stores/task-bots/task-panel-store";
@@ -43,8 +50,12 @@ export function revealedPanelRowOf(tab: EpicCanvasTileRef): PanelRowRef | null {
 /**
  * Shows the list that has a row for a chat and asks it to reveal the row: a
  * bot in Bots, a thread in Threads, switching Threads to every thread when
- * the person does not follow this one. Any other chat has no row, so nothing
- * moves.
+ * the person does not follow this one, and an agent in Agents.
+ *
+ * On the desktop column Agents is the task's whole chat tree, so it also
+ * takes any other chat, and a chat whose own panel the person switched off.
+ * The phone's drawer has no such list: there a chat with no row moves
+ * nothing.
  */
 export function revealChatInTaskPanel(
   handle: OpenEpicStoreHandle,
@@ -53,7 +64,6 @@ export function revealChatInTaskPanel(
 ): void {
   const state = handle.store.getState();
   const list = taskPanelChatList(state, chatId);
-  if (list === null) return;
   if (list === "threads") {
     const chat = state.chats.byId[chatId];
     if (
@@ -62,7 +72,18 @@ export function revealChatInTaskPanel(
       useTaskPanelStore.getState().setThreadFilter(tabId, "all");
     }
   }
-  revealIn(tabId, list, chatId);
+  if (isMobileViewport()) {
+    if (list === null) return;
+    revealInDrawer(tabId, list, chatId);
+    return;
+  }
+  revealOnRail(tabId, railPanelForChatList(list), chatId);
+}
+
+function railPanelForChatList(list: TaskPanelChatList): LeftPanelId {
+  const view: TaskPanelView =
+    list === "bots" || list === "threads" ? list : "agents";
+  return railPanelForTaskPanelView(view, isLeftPanelSwitchedOff) ?? "chats";
 }
 
 /**
@@ -77,12 +98,32 @@ export function revealSkillInTaskPanel(
 ): boolean {
   const rowId = taskSkillRowId(handle.store.getState().artifacts, artifactId);
   if (rowId === null) return false;
-  revealIn(tabId, "skills", rowId);
+  if (isMobileViewport()) {
+    revealInDrawer(tabId, "skills", rowId);
+    return true;
+  }
+  // The desktop column's Artifacts tree lists a skill's folder too, so a
+  // Skills panel the person switched off leaves the reveal to it.
+  if (isLeftPanelSwitchedOff("skills")) return false;
+  revealOnRail(tabId, "skills", rowId);
   return true;
 }
 
-function revealIn(tabId: string, view: TaskPanelView, nodeId: string): void {
+function revealInDrawer(
+  tabId: string,
+  view: TaskPanelView,
+  nodeId: string,
+): void {
   requestSidebarNodeReveal(tabId, nodeId);
   useTaskPanelStore.getState().showView(tabId, view);
   useLeftPanelStore.getState().setMainCollapsed(tabId, false);
+}
+
+function revealOnRail(
+  tabId: string,
+  panelId: LeftPanelId,
+  nodeId: string,
+): void {
+  requestSidebarNodeReveal(tabId, nodeId);
+  useLeftPanelStore.getState().setActivePanelIdAndExpand(tabId, panelId);
 }

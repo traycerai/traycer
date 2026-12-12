@@ -1,7 +1,10 @@
 import { renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
-import { useHostReportsOlderTraycer } from "@/lib/bots-in-tasks/older-computer-version";
+import {
+  useHostReportsCurrentTraycer,
+  useHostReportsOlderTraycer,
+} from "@/lib/bots-in-tasks/older-computer-version";
 
 // Whether the host directory says a computer runs an older Traycer than this
 // app: the version it last reported against this app's own, `false` while the
@@ -79,5 +82,45 @@ describe("useHostReportsOlderTraycer", () => {
     world.appVersion = null;
 
     expect(reports(HOST)).toBe(false);
+  });
+});
+
+describe("useHostReportsCurrentTraycer", () => {
+  function reportsCurrent(hostId: string | null): boolean {
+    return renderHook(() => useHostReportsCurrentTraycer(hostId)).result
+      .current;
+  }
+
+  it.each([
+    ["the same version as this app", "2.0.0"],
+    ["a newer version than this app", "2.1.0"],
+  ] as const)("is true when the directory holds %s", (_what, version) => {
+    world.entry = entryReporting(version);
+
+    expect(reportsCurrent(HOST)).toBe(true);
+  });
+
+  it("is false when the directory's version is behind this app's", () => {
+    world.entry = entryReporting("1.9.0");
+
+    expect(reportsCurrent(HOST)).toBe(false);
+  });
+
+  it.each([
+    ["no version", entryReporting(null)],
+    ["an unreadable version", entryReporting("not-a-version")],
+    ["no row for the computer", null],
+  ] as const)("is false when the directory holds %s", (_what, entry) => {
+    world.entry = entry;
+
+    expect(reportsCurrent(HOST)).toBe(false);
+  });
+
+  it("is false for no host, and while this app knows no version of its own", () => {
+    world.entry = entryReporting("2.0.0");
+    expect(reportsCurrent(null)).toBe(false);
+
+    world.appVersion = null;
+    expect(reportsCurrent(HOST)).toBe(false);
   });
 });

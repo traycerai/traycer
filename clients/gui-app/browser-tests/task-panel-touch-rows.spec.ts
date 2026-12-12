@@ -14,11 +14,17 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
 const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
 
+// Keep 12-hour AM/PM formatting and day-boundary math deterministic across locales and timezones.
+test.use({ locale: "en-US", timezoneId: "UTC" });
+
 async function openPanel(
   page: Page,
   view: string,
   drawer: boolean,
 ): Promise<void> {
+  // Pin midday UTC before load so `NOW - 3_600_000` stays on the same calendar
+  // day ("Today" -> HH:MM AM/PM) even when the runner clock is in 00:00-00:59.
+  await page.clock.setFixedTime(new Date("2026-01-15T12:00:00Z"));
   await page.goto(
     `${fixture("task-panel-tabs")}?drawer=${drawer ? "1" : "0"}&view=${view}`,
   );
@@ -163,13 +169,13 @@ for (const width of [360, 390] as const) {
   });
 }
 
-test.describe("desktop column with a mouse", () => {
-  test.use({ viewport: { width: 1280, height: 800 } });
+test.describe("a 390 window with a mouse", () => {
+  test.use({ viewport: { width: 390, height: 740 } });
 
   test("an artifact row's menu is hidden until the row is hovered", async ({
     page,
   }) => {
-    await openPanel(page, "artifacts", false);
+    await openPanel(page, "artifacts", true);
     const row = page.locator(".group\\/artifact-row").first();
     await expect(row).toBeVisible();
 
@@ -178,43 +184,17 @@ test.describe("desktop column with a mouse", () => {
     await expect.poll(() => opacityOf(artifactMenu(page))).toBe(1);
   });
 
-  test("a terminal row is 28px tall and its actions wait for hover", async ({
+  test("the terminal row's menu stays 24px, in a 28px row", async ({
     page,
   }) => {
-    await openPanel(page, "open", false);
+    await openPanel(page, "open", true);
     await expect(terminalRow(page)).toBeVisible();
 
-    const box = await terminalRow(page).boundingBox();
-    expect(Math.abs((box?.height ?? 0) - 28)).toBeLessThanOrEqual(1);
-    const actions = terminalRow(page)
-      .locator("xpath=..")
-      .getByRole("button")
-      .last();
-    expect(await opacityOf(actions.locator("xpath=.."))).toBe(0);
-    await terminalRow(page).hover();
-    await expect
-      .poll(async () => opacityOf(actions.locator("xpath=..")))
-      .toBe(1);
+    const trigger = await boxOf(terminalMenu(page));
+    expect(Math.abs(trigger.width - 24)).toBeLessThanOrEqual(1);
+    expect(Math.abs(trigger.height - 24)).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs((await boxOf(terminalRow(page))).height - 28),
+    ).toBeLessThanOrEqual(1);
   });
 });
-
-for (const [name, width, height] of [
-  ["a 390 window with a mouse", 390, 740],
-  ["desktop at 1280", 1280, 800],
-] as const) {
-  test.describe(`${name}, the terminal row's menu`, () => {
-    test.use({ viewport: { width, height } });
-
-    test("stays 24px, in a 28px row", async ({ page }) => {
-      await openPanel(page, "open", width === 390);
-      await expect(terminalRow(page)).toBeVisible();
-
-      const trigger = await boxOf(terminalMenu(page));
-      expect(Math.abs(trigger.width - 24)).toBeLessThanOrEqual(1);
-      expect(Math.abs(trigger.height - 24)).toBeLessThanOrEqual(1);
-      expect(
-        Math.abs((await boxOf(terminalRow(page))).height - 28),
-      ).toBeLessThanOrEqual(1);
-    });
-  });
-}

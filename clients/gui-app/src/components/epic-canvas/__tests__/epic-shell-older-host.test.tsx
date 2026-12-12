@@ -401,25 +401,31 @@ vi.mock(
 vi.mock("@/hooks/agent/use-agent-activity-presence-degraded", () => ({
   useAgentActivityPresenceDegraded: () => null,
 }));
-vi.mock("@/components/epic-canvas/canvas/tile-canvas", async () => {
-  const { useState: useLocalState } = await import("react");
-  return {
-    TileCanvas: () => {
-      const [draft, setDraft] = useLocalState("");
-      return (
-        <div data-testid="tile-canvas-stub">
-          {seams.showDraftPane ? (
-            <textarea
-              aria-label="Pane draft"
-              value={draft}
-              onChange={(event) => setDraft(event.currentTarget.value)}
-            />
-          ) : null}
-        </div>
-      );
-    },
-  };
-});
+vi.mock(
+  "@/components/epic-canvas/canvas/tile-canvas",
+  async (importOriginal) => {
+    const { useState: useLocalState } = await import("react");
+    return {
+      ...(await importOriginal<
+        typeof import("@/components/epic-canvas/canvas/tile-canvas")
+      >()),
+      TileCanvas: () => {
+        const [draft, setDraft] = useLocalState("");
+        return (
+          <div data-testid="tile-canvas-stub">
+            {seams.showDraftPane ? (
+              <textarea
+                aria-label="Pane draft"
+                value={draft}
+                onChange={(event) => setDraft(event.currentTarget.value)}
+              />
+            ) : null}
+          </div>
+        );
+      },
+    };
+  },
+);
 vi.mock("@/providers/resources-stream-mount", () => ({
   EpicResourcesFallbackMount: () => null,
 }));
@@ -998,12 +1004,12 @@ describe("a task tab whose computer falls below the minimum host version", () =>
     const optionalManifest: Record<string, { major: number; minor: number }> =
       {};
     for (const [method, version] of Object.entries(currentHostManifest)) {
-      if (releasedFloorMethods.has(method)) {
-        floorManifest[method] =
-          method === "epic.createArtifact" ? { major: 1, minor: 0 } : version;
-      } else {
-        optionalManifest[method] = version;
-      }
+      // The original host serves `epic.createArtifact` at its older 1.0.
+      const served =
+        method === "epic.createArtifact" ? { major: 1, minor: 0 } : version;
+      (releasedFloorMethods.has(method) ? floorManifest : optionalManifest)[
+        method
+      ] = served;
     }
     relay.floorRpcManifest = floorManifest;
     relay.optionalRpcManifest = optionalManifest;

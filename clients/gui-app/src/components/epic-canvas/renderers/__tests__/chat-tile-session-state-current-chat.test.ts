@@ -71,6 +71,7 @@ function editingFor(
     fallbackToGlobalMentionRoots: true,
     currentEpicId,
     currentChatId,
+    clearsLaterMessages: false,
     onSnapshot: vi.fn(),
     onSubmit: vi.fn(),
     onCancel: vi.fn(),
