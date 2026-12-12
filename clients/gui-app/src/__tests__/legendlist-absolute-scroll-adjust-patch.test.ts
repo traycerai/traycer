@@ -428,7 +428,9 @@ function loadPrepareEdgePass(source: string): {
     const getStartOffsetAdjustment = () => 0;
     const commandHoldingScroller = () => undefined;
     const getContentSize = () => 10000;
-    const updateAnchorLock = () => {};
+    ${moduleVar(source, "MVCP_ANCHOR_LOCK_TTL_MS")}
+    ${moduleVar(source, "MVCP_ANCHOR_LOCK_QUIET_PASSES_TO_RELEASE")}
+    ${sliceFunction(source, "updateAnchorLock")}
     const shouldQueueNativeMVCPAdjust = () => false;
     const MVCP_POSITION_EPSILON = 0;
     const peek$ = (ctx, signal) => signal === "readyToRender" ? true : undefined;
@@ -1380,6 +1382,73 @@ function loadDataChangeEffect(
   return (scope) => {
     Reflect.apply(effect, undefined, [scope]);
   };
+}
+
+function widthReflowFixture(source: string) {
+  const { apply } = loadApplyItemSize(source);
+  const update = loadUpdateItemPositions(source);
+  const { prepare, adjustments } = loadPrepareEdgePass(source);
+  const { ctx: layout, state } = layoutList(undefined);
+  const row = document.createElement("div");
+  const scroller = document.createElement("div");
+  scroller.scrollTop = 1000;
+  row.getBoundingClientRect = () => DOMRect.fromRect({ y: -400, height: 230 });
+  scroller.getBoundingClientRect = () =>
+    DOMRect.fromRect({ y: 0, height: 400, width: 900 });
+  const edgeAnchor = {
+    key: "r7",
+    node: document.createElement("span"),
+    head: "old",
+    rowSize: 380,
+    offset: 0,
+    cross: 600,
+    measuredCross: 600,
+    measuredExtent: 380,
+    measuredCrossUnverified: false,
+  };
+  const lock = {
+    id: "r8",
+    position: 1080,
+    pendingWidthReflow: undefined as
+      | {
+          key: string;
+          prior: { extent: number; cross: number };
+          position: number;
+          cross: number;
+        }
+      | undefined,
+  };
+  Object.assign(state, {
+    fixtureSizes: true,
+    idsInView: ["r8"],
+    indexByKey: new Map(state.props.data.map((key, index) => [key, index])),
+    props: {
+      ...state.props,
+      horizontal: false,
+      maintainVisibleContentPosition: { data: true, size: true },
+    },
+    containerItemKeys: new Map([["r7", 1]]),
+    refScroller: {
+      current: {
+        getScrollableNode: () => scroller,
+        getCurrentScrollOffset: () => scroller.scrollTop,
+      },
+    },
+    itemTypeChangedInBatch: new Set(),
+    edgeAnchor,
+    mvcpAnchorLock: lock,
+    didContainersLayout: true,
+    startBuffered: 0,
+    endBuffered: 39,
+    scroll: 1000,
+    scrollLength: 400,
+  });
+  state.positions[6] = 500;
+  state.positions[7] = 700;
+  state.positions[8] = 1080;
+  state.sizesKnown.set("r7", 380);
+  const ctx = { ...layout, viewRefs: new Map([[1, { current: row }]]) };
+  return { apply, update, prepare, adjustments, state, edgeAnchor, lock, ctx };
 }
 
 describe("@legendapp/list web patch", () => {
@@ -2376,71 +2445,8 @@ recheckReaderAnchor(ctx);`,
     );
 
     it(`${file} keeps the first width snapshot through a second position-only layout`, () => {
-      const source = readFileSync(join(packageDir, file), "utf8");
-      const { apply } = loadApplyItemSize(source);
-      const update = loadUpdateItemPositions(source);
-      const { prepare, adjustments } = loadPrepareEdgePass(source);
-      const { ctx: layout, state } = layoutList(undefined);
-      const row = document.createElement("div");
-      const scroller = document.createElement("div");
-      scroller.scrollTop = 1000;
-      row.getBoundingClientRect = () =>
-        DOMRect.fromRect({ y: -400, height: 230 });
-      scroller.getBoundingClientRect = () =>
-        DOMRect.fromRect({ y: 0, height: 400, width: 900 });
-      const edgeAnchor = {
-        key: "r7",
-        node: document.createElement("span"),
-        head: "old",
-        rowSize: 380,
-        offset: 0,
-        cross: 600,
-        measuredCross: 600,
-        measuredExtent: 380,
-        measuredCrossUnverified: false,
-      };
-      const lock = {
-        id: "r8",
-        position: 1080,
-        pendingWidthReflow: undefined as
-          | {
-              key: string;
-              prior: { extent: number; cross: number };
-              position: number;
-              cross: number;
-            }
-          | undefined,
-      };
-      Object.assign(state, {
-        fixtureSizes: true,
-        idsInView: ["r8"],
-        indexByKey: new Map(state.props.data.map((key, index) => [key, index])),
-        props: {
-          ...state.props,
-          horizontal: false,
-          maintainVisibleContentPosition: { data: true, size: true },
-        },
-        containerItemKeys: new Map([["r7", 1]]),
-        refScroller: {
-          current: {
-            getScrollableNode: () => scroller,
-            getCurrentScrollOffset: () => scroller.scrollTop,
-          },
-        },
-        itemTypeChangedInBatch: new Set(),
-        edgeAnchor,
-        mvcpAnchorLock: lock,
-        didContainersLayout: true,
-        startBuffered: 0,
-        endBuffered: 39,
-        scroll: 1000,
-        scrollLength: 400,
-      });
-      state.positions[6] = 500;
-      state.positions[7] = 700;
-      state.positions[8] = 1080;
-      state.sizesKnown.set("r7", 380);
-      const ctx = { ...layout, viewRefs: new Map([[1, { current: row }]]) };
+      const { apply, update, prepare, adjustments, lock, ctx } =
+        widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
       apply(ctx, "r7", 240, 900);
       update(ctx, { startIndex: 7, scrollVelocity: 0 });
       expect(lock.pendingWidthReflow).toMatchObject({
@@ -2455,6 +2461,55 @@ recheckReaderAnchor(ctx);`,
       pass?.();
       expect(adjustments).toEqual([-100]);
     });
+
+    it.each([
+      { width: 900, adjustment: -100 },
+      { width: 600, adjustment: -240 },
+    ])(
+      `${file} resolves an unverified width after positions commit at $width`,
+      ({ width, adjustment }) => {
+        const { apply, update, prepare, adjustments, state, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        apply(ctx, "r7", 240, undefined);
+        update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        apply(ctx, "r7", 240, width);
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        pass?.();
+        expect(adjustments).toEqual([adjustment]);
+        expect(state.remeasuredKeys?.has("r7") ?? false).toBe(false);
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([adjustment]);
+      },
+    );
+
+    it.each([
+      { lastWidth: 899.625, adjustment: -100 },
+      { lastWidth: 899, adjustment: -240 },
+    ])(
+      `${file} restores a suspended pair against the saved width at $lastWidth`,
+      ({ lastWidth, adjustment }) => {
+        const { apply, update, prepare, adjustments, lock, ctx } =
+          widthReflowFixture(readFileSync(join(packageDir, file), "utf8"));
+        apply(ctx, "r7", 240, 900);
+        update(ctx, { startIndex: 7, scrollVelocity: 0 });
+        apply(ctx, "r7", 240, undefined);
+        apply(ctx, "r7", 240, 900.375);
+        apply(ctx, "r7", 240, undefined);
+        apply(ctx, "r7", 240, lastWidth);
+        const pass = prepare(ctx);
+        expect(pass).toBeDefined();
+        pass?.();
+        expect(adjustments).toEqual([adjustment]);
+        if (lastWidth === 899) expect(lock.pendingWidthReflow).toBeUndefined();
+        const nextPass = prepare(ctx);
+        expect(nextPass).toBeDefined();
+        nextPass?.();
+        expect(adjustments).toEqual([adjustment]);
+      },
+    );
 
     it(`${file} selects the saved row using unreported native scroll`, () => {
       const { prepare, adjustments } = loadPrepareEdgePass(
