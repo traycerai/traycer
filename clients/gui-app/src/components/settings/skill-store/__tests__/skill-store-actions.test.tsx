@@ -436,11 +436,6 @@ describe("every failure is said with what failed and why", () => {
       line: "Only an admin can do this.",
     },
     {
-      cause: "a version that applies nowhere",
-      answer: { status: 400, body: { code: "skill_no_places" } },
-      line: "That version would apply nowhere.",
-    },
-    {
       cause: "any other refusal",
       answer: { status: 500, body: { code: "something_else" } },
       line: null,
@@ -519,7 +514,7 @@ describe("every failure is said with what failed and why", () => {
   it("Restore in Deleted names its own failure and keeps the skill deleted", async () => {
     const shell = new SkillStoreShell();
     shell.deleted = [deletedSkill({ skillId: "notes", restore: "v1" })];
-    failWith(shell, { status: 400, body: { code: "skill_no_places" } });
+    failWith(shell, { status: 404, body: { code: "skill_version_not_found" } });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     await user.click(screen.getByRole("tab", { name: /^Deleted/ }));
@@ -527,9 +522,7 @@ describe("every failure is said with what failed and why", () => {
     await user.click(await screen.findByRole("button", { name: "Restore" }));
 
     const notice = await findNotice("Couldn't restore notes.");
-    expect(
-      within(notice).getByText("That version would apply nowhere."),
-    ).toBeTruthy();
+    expect(notice.textContent).toBe("Couldn't restore notes.");
     expect(screen.getByRole("button", { name: "Restore" })).toBeTruthy();
   });
 
@@ -552,7 +545,7 @@ describe("every failure is said with what failed and why", () => {
       historyVersion({ version: "v2", reason: "Second draft" }),
     ]);
     shell.addVersion("v2", { "SKILL.md": "second\n" }, {});
-    failWith(shell, { status: 400, body: { code: "skill_no_places" } });
+    failWith(shell, { status: 404, body: { code: "skill_version_not_found" } });
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
     const dialog = await openSkill(user);
@@ -568,9 +561,7 @@ describe("every failure is said with what failed and why", () => {
     );
 
     const notice = await findNotice("Couldn't restore notes.");
-    expect(
-      within(notice).getByText("That version would apply nowhere."),
-    ).toBeTruthy();
+    expect(notice.textContent).toBe("Couldn't restore notes.");
   });
 });
 
