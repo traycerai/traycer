@@ -59,6 +59,7 @@ class FailingFs implements UndeliveredSendsFs {
   failRead: NodeJS.ErrnoException | null = null;
   failWrites = 0;
   failSyncs = 0;
+  syncCalls = 0;
   failUnlinks = false;
   failRenames = false;
 
@@ -81,6 +82,7 @@ class FailingFs implements UndeliveredSendsFs {
   }
 
   syncDirectory(path: string): void {
+    this.syncCalls += 1;
     if (this.failSyncs > 0) {
       this.failSyncs -= 1;
       throw ioError("EIO");
@@ -1030,6 +1032,76 @@ describe("UndeliveredSendsStore", () => {
 
     expect(read(reopened, handoff)).toBe(later);
     expect(await heldJournals()).toEqual([]);
+  });
+
+  it("removes a leftover previous journal without replaying it", async () => {
+    const key = undeliveredSendRecordKey(HANDOFFS, "recovered");
+    const current = JSON.stringify({ chatId: "current" });
+    const stale = JSON.stringify({ chatId: "stale" });
+    const previous =
+      "undelivered-sends.held-0000000000000004-recovered.json.prev";
+    await seedSendsFile({ [key]: current }, []);
+    await seedHeldJournal(previous, 1, { [key]: stale });
+
+    const reopened = await launch();
+
+    expect(read(reopened, key)).toBe(current);
+    expect(await readdir(directory)).not.toContain(previous);
+  });
+
+  it("retries removing a replayed journal after unlink fails", async () => {
+    const key = undeliveredSendRecordKey(HANDOFFS, "unlink-retry");
+    const current = JSON.stringify({ chatId: "current" });
+    const earlier = JSON.stringify({ chatId: "earlier" });
+    const journal = "undelivered-sends.held-0000000000000005-unlink.json";
+    await seedSendsFile({ [key]: current }, [journal]);
+    await seedHeldJournal(journal, 1, { [key]: earlier });
+    fs.failUnlinks = true;
+
+    const reopened = await launch();
+
+    expect(read(reopened, key)).toBe(current);
+    expect(await heldJournals()).toContain(journal);
+    fs.failUnlinks = false;
+    reopened.clock.advance(1_000);
+    expect(await heldJournals()).not.toContain(journal);
+  });
+
+  it("retries proving removal of a replayed journal after folder sync fails", async () => {
+    const key = undeliveredSendRecordKey(HANDOFFS, "proof-retry");
+    const current = JSON.stringify({ chatId: "current" });
+    const earlier = JSON.stringify({ chatId: "earlier" });
+    const journal = "undelivered-sends.held-0000000000000006-proof.json";
+    await seedSendsFile({ [key]: current }, [journal]);
+    await seedHeldJournal(journal, 1, { [key]: earlier });
+    fs.failSyncs = 1;
+
+    const reopened = await launch();
+
+    expect(read(reopened, key)).toBe(current);
+    expect(await heldJournals()).toContain(journal);
+    expect(fs.syncCalls).toBe(2);
+    reopened.clock.advance(1_000);
+    expect(await heldJournals()).not.toContain(journal);
+    expect(fs.syncCalls).toBe(4);
+  });
+
+  it("holds the store when the merged journal file cannot be proven", async () => {
+    const key = undeliveredSendRecordKey(HANDOFFS, "unproven-replay");
+    const earlier = JSON.stringify({ chatId: "earlier" });
+    const journal = "undelivered-sends.held-0000000000000007-unproven.json";
+    await seedHeldJournal(journal, 1, { [key]: earlier });
+    fs.failSyncs = 1;
+
+    const reopened = await launch();
+
+    const merged = JSON.parse(
+      await readFile(join(directory, UNDELIVERED_SENDS_FILE_NAME), "utf8"),
+    );
+    expect(merged.body.entries[key]).toBe(earlier);
+    expect(() => reopened.store.rootHashes()).toThrow(
+      "undelivered sends are not readable",
+    );
   });
 
   describe("while import.json cannot be read", () => {
