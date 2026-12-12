@@ -1150,3 +1150,83 @@ describe("a sign-in that moves without the store showing it", () => {
     expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(false);
   });
 });
+
+describe("the install a channel setting belongs to", () => {
+  it("holds a setting while its install is disconnected, and gives it back when the same install reconnects", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [MENTION_ONLY],
+    });
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+
+    await screen.findByText("general");
+    await user.click(nth(checkboxes("Every message"), 0));
+    expect(pendingFields()).toBe("Channels");
+    const sentBefore = server.requests.length;
+    server.state.channels = [NOT_CONNECTED_SLACK];
+    await refetch(view.queryClient, "channels");
+    await refetch(view.queryClient, "bindings");
+
+    await screen.findByText("Not connected");
+    expect(buttonNamed("Connectors")).not.toBeNull();
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "Add channel" })).toBeNull();
+    expect(screen.queryByText("general")).toBeNull();
+    server.state.channels = [ENABLED_SLACK];
+    await refetch(view.queryClient, "channels");
+    await refetch(view.queryClient, "bindings");
+
+    await screen.findByText("general");
+    expect(isChecked(nth(checkboxes("Every message"), 0))).toBe(true);
+    expect(pendingFields()).toBe("Channels");
+    expect(writeRequests(server, sentBefore)).toEqual([]);
+    expect(server.state.bindings).toEqual([MENTION_ONLY]);
+  });
+
+  it("reads a different install like one never configured, never removes the old settings, and creates under the new install", async () => {
+    const server = createServer({
+      channels: [ENABLED_SLACK],
+      bindings: [MENTION_ONLY],
+    });
+    const user = userEvent.setup();
+    const view = mount(server, EDITABLE);
+
+    await screen.findByText("general");
+    await user.click(nth(checkboxes("Every message"), 0));
+    expect(pendingFields()).toBe("Channels");
+    const sentBefore = server.requests.length;
+    server.state.channels = [{ ...ENABLED_SLACK, installKey: "T2" }];
+    server.state.bindings = [];
+    await refetch(view.queryClient, "channels");
+    await refetch(view.queryClient, "bindings");
+
+    await waitFor(() => {
+      expect(screen.queryByText("general")).toBeNull();
+    });
+    expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
+    expect(pendingFields()).toBe("");
+    await waitFor(() => {
+      expect(
+        server.requests.some(
+          (request) =>
+            request.op === "options.list" && request.query.installKey === "T2",
+        ),
+      ).toBe(true);
+    });
+    await user.click(buttonNamed("Save"));
+    expect(writeRequests(server, sentBefore)).toEqual([]);
+
+    await addChannelNamed(user, /random/);
+    await user.click(buttonNamed("Save"));
+
+    await waitFor(() => {
+      expect(opsOf(server, "bindings.create")).toHaveLength(1);
+    });
+    expect(opsOf(server, "bindings.create")[0]).toMatchObject({
+      binding: { installKey: "T2", scopeKey: "channel:C2" },
+    });
+    expect(opsOf(server, "bindings.update")).toEqual([]);
+    expect(opsOf(server, "bindings.remove")).toEqual([]);
+  });
+});

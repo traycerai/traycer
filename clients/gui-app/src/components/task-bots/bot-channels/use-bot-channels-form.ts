@@ -184,7 +184,7 @@ export function useBotChannelsForm(args: {
   const channels = useBotChannelsQuery(bot);
   const slack = connectedSlack(channels.data);
   const installKey = slack === null ? null : slack.installKey;
-  const bindings = useSlackChannelBindingsQuery(bot, installKey);
+  const bindings = useSlackChannelBindingsQuery(bot, installKey !== null);
   const options = useSlackChannelOptionsQuery(bot, installKey);
   const audience = useBotAudienceQuery(bot, (channels.data ?? []).length > 0);
 
