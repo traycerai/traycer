@@ -104,7 +104,7 @@ describe("a mention in a reply's quote", () => {
     });
   });
 
-  it("reads an untitled bot and an untitled thread by their own untitled names", () => {
+  it("reads an untitled bot, thread and spec by their own untitled names", () => {
     const session = openBotSession("");
     act(() => {
       session.store.setState((state) => ({
@@ -120,15 +120,32 @@ describe("a mention in a reply's quote", () => {
             }),
           },
         },
+        artifacts: {
+          allIds: ["spec-9"],
+          byId: {
+            "spec-9": {
+              id: "spec-9",
+              kind: "spec",
+              title: "",
+              folderName: "",
+              parentId: null,
+              artifactRoomId: null,
+              createdAt: 0,
+              updatedAt: 0,
+              status: null,
+              createdManually: false,
+            },
+          },
+        },
       }));
     });
     renderStrip(
       session,
-      `ask @chat:${EPIC_ID}/${BOT_CHAT_ID} and @chat:${EPIC_ID}/thread-9`,
+      `ask @chat:${EPIC_ID}/${BOT_CHAT_ID} and @chat:${EPIC_ID}/thread-9 and @spec:${EPIC_ID}/spec-9`,
     );
 
     expect(screen.getByTestId("courier-bubble-quote").textContent).toContain(
-      "ask @New bot and @New thread",
+      "ask @New bot and @New thread and @Untitled spec",
     );
   });
 
