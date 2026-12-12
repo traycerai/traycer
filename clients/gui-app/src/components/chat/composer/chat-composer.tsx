@@ -235,6 +235,8 @@ export interface ChatComposerProps {
    * `sendDisabled` is false or the caller has no reason to give.
    */
   readonly sendDisabledHint: string | null | undefined;
+  /** The confirmed host-bound dock is inert while the task changes hosts. */
+  readonly inertForHostChange?: boolean;
   readonly restoredDraft?: RestoredChatDraft | undefined;
   readonly mentionRoots: ReadonlyArray<string> | null;
   /**
@@ -1105,16 +1107,18 @@ function ChatComposerImpl(props: ChatComposerProps) {
       restingSandbox,
       remedies: boundSandboxRemedies,
     });
-  const { sendBlocked, sendBlockedHint } = resolveSendBlock({
-    workspaceDisabledHint: workspaceAvailability.disabledHint,
-    profileMissing: reauthGate.reason === "profile_missing",
-    packPreparingHint: agentRunGate.hint,
-    packBlocked: agentRunGate.blocked,
-    profileDisabled: profileEligibility.disabled,
-    defaultAccountReady,
-    sendDisabled,
-    sendDisabledHint,
-  });
+  const { sendBlocked, sendBlockedHint, dispatchBlocked, fallbackCanAct } =
+    resolveSendBlock({
+      inertForHostChange: props.inertForHostChange,
+      workspaceDisabledHint: workspaceAvailability.disabledHint,
+      profileMissing: reauthGate.reason === "profile_missing",
+      packPreparingHint: agentRunGate.hint,
+      packBlocked: agentRunGate.blocked,
+      profileDisabled: profileEligibility.disabled,
+      defaultAccountReady,
+      sendDisabled,
+      sendDisabledHint,
+    });
   // ONE value for both readers: the chain's `rateLimitVisible` below and the
   // return banner, which OUTRANKS the advisory in that chain and so absorbs
   // its sentence rather than silencing it (MF09). Withheld while the
@@ -1355,7 +1359,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
       steerProtocolSupported,
       getActiveTurnForSteer,
       hasPendingApprovals,
-      sendDisabled: sendBlocked,
+      sendDisabled: dispatchBlocked,
       sendDisabledHint: sendBlockedHint,
       workspaceBlocked,
       imagesUnsupported,
@@ -1421,7 +1425,8 @@ function ChatComposerImpl(props: ChatComposerProps) {
   // store-derived `modelResolved` onto the send button, and the submit hook
   // re-checks it at dispatch, so this composer never re-renders when the
   // model catalog resolves.
-  const canSubmit = canSubmitDraft({
+  const { canSubmit, maySubmit } = composerSubmitAvailability({
+    dispatchBlocked,
     activeTurnStatus,
     hasPendingApprovals,
     sendDisabled: sendBlocked,
@@ -1439,9 +1444,9 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const handleSubmitDraft = useCallback(
     (source: ChatComposerSubmitSource): void => {
       submitDraft(source);
-      if (canSubmit) setComposerExpanded(false);
+      if (maySubmit) setComposerExpanded(false);
     },
-    [canSubmit, setComposerExpanded, submitDraft],
+    [maySubmit, setComposerExpanded, submitDraft],
   );
   const handleSubmitFromButton = useCallback((): void => {
     handleSubmitDraft("enter");
@@ -1459,7 +1464,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
   const introPlaceholder = useIntroChoiceSubmit({
     key: taskId,
     editorRef,
-    canSubmit,
+    canSubmit: maySubmit,
     editorReadyTick,
     sendGate: introSendGate,
     submit: handleSubmitFromButton,
@@ -1475,7 +1480,7 @@ function ChatComposerImpl(props: ChatComposerProps) {
         chatId={taskId}
         epicId={currentEpicId}
         hostId={tabHostId}
-        canAct={fallbackControlsCanAct(sendDisabled)}
+        canAct={fallbackCanAct}
       />
       {topBannerKind === "rate-limit" ? (
         <ChatComposerBannerPortal>
@@ -1806,6 +1811,7 @@ interface CanSubmitDraftArgs {
  * grey button reads as broken.
  */
 function resolveSendBlock(args: {
+  readonly inertForHostChange: boolean | undefined;
   readonly workspaceDisabledHint: string | null;
   readonly profileMissing: boolean;
   readonly packPreparingHint: string | null;
@@ -1817,15 +1823,22 @@ function resolveSendBlock(args: {
 }): {
   readonly sendBlocked: boolean;
   readonly sendBlockedHint: string | null;
+  readonly dispatchBlocked: boolean;
+  readonly fallbackCanAct: boolean;
 } {
+  const sendBlocked =
+    !args.defaultAccountReady ||
+    args.sendDisabled === true ||
+    args.profileDisabled ||
+    args.profileMissing ||
+    args.packBlocked;
   return {
-    sendBlocked:
-      !args.defaultAccountReady ||
-      args.sendDisabled === true ||
-      args.profileDisabled ||
-      args.profileMissing ||
-      args.packBlocked,
+    sendBlocked,
     sendBlockedHint: resolveSendBlockedHint(args),
+    dispatchBlocked: sendBlocked || args.inertForHostChange === true,
+    fallbackCanAct:
+      args.inertForHostChange !== true &&
+      fallbackControlsCanAct(args.sendDisabled),
   };
 }
 
@@ -1875,16 +1888,18 @@ function fallbackControlsCanAct(sendDisabled: boolean | undefined): boolean {
   return sendDisabled !== true;
 }
 
-function canSubmitDraft(args: CanSubmitDraftArgs): boolean {
-  return (
+function composerSubmitAvailability(
+  args: CanSubmitDraftArgs & { readonly dispatchBlocked: boolean },
+): { readonly canSubmit: boolean; readonly maySubmit: boolean } {
+  const canSubmit =
     args.activeTurnStatus !== "stopping" &&
     !args.hasPendingApprovals &&
     !args.sendDisabled &&
     !args.workspaceBlocked &&
     !args.imagesUnsupported &&
     !args.attachmentPreparationPending &&
-    (args.draftHasText || args.draftHasImages || args.draftHasFiles)
-  );
+    (args.draftHasText || args.draftHasImages || args.draftHasFiles);
+  return { canSubmit, maySubmit: canSubmit && !args.dispatchBlocked };
 }
 
 function useFirstTaskSubmit(
