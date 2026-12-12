@@ -1,9 +1,10 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import {
   LIST_CLOUD_CHATS_KIND_MINOR,
   type CloudChatSummaryV13,
 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
+  getNegotiatedHostMethods,
   getNegotiatedHostMethodVersion,
   subscribeNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -28,11 +29,11 @@ function cloudChatListStatesKinds(hostId: string | null): boolean {
 }
 
 /**
- * A host's {@link cloudChatListStatesKinds}, and since when: `0` while it has
- * not changed since this app first read it, else when it last changed. The
- * list's cache entry carries no method version, so rows fetched before a
- * change answer under the version they were fetched with until they are
- * fetched again ({@link cloudChatRowsStateKinds}).
+ * A host's {@link cloudChatListStatesKinds}, and since when: the moment this
+ * app first read it for that host, or when it last changed. The list's cache
+ * entry carries no method version, so only rows fetched after that moment are
+ * known to answer under it ({@link cloudChatRowsStateKinds}); older ones are
+ * fetched again ({@link useCloudChatRowsStateKinds}).
  */
 export interface CloudChatListKinds {
   readonly states: boolean;
@@ -47,17 +48,22 @@ function cloudChatListKindsOn(hostId: string): CloudChatListKinds {
   if (!watchingManifests) {
     watchingManifests = true;
     // Notes when each host already read changes, whether or not anything
-    // renders it then, so a reader mounted later still sees when.
+    // renders it then, so a reader mounted later still sees when. A host with
+    // no handshake left is forgotten: its next read is a first read.
     subscribeNegotiatedManifests(() => {
       for (const knownHostId of [...kindsByHost.keys()]) {
-        cloudChatListKindsOn(knownHostId);
+        if (getNegotiatedHostMethods(knownHostId) === null) {
+          kindsByHost.delete(knownHostId);
+        } else {
+          cloudChatListKindsOn(knownHostId);
+        }
       }
     });
   }
   const states = cloudChatListStatesKinds(hostId);
   const known = kindsByHost.get(hostId);
   if (known !== undefined && known.states === states) return known;
-  const next = { states, since: known === undefined ? 0 : Date.now() };
+  const next = { states, since: Date.now() };
   kindsByHost.set(hostId, next);
   return next;
 }
@@ -72,14 +78,39 @@ export function useCloudChatListKinds(): CloudChatListKinds {
 
 /**
  * Whether rows the list answered at `fetchedAt` (its `dataUpdatedAt`) state
- * kinds: the host's list states them, and they were fetched since it began
- * to.
+ * kinds: the host's list states them, and they were fetched after this app
+ * knew it did. A fetch in the same millisecond may have answered before, so
+ * it does not count.
  */
 export function cloudChatRowsStateKinds(
   kinds: CloudChatListKinds,
   fetchedAt: number,
 ): boolean {
-  return kinds.states && fetchedAt >= kinds.since;
+  return kinds.states && fetchedAt > kinds.since;
+}
+
+/**
+ * {@link cloudChatRowsStateKinds} for a cloud chat list's answer, fetching
+ * it again once when the rows it holds predate what the host now states, so
+ * a list the side list or a tile read first is not left unread by position
+ * until something else refetches it.
+ */
+export function useCloudChatRowsStateKinds(list: {
+  readonly dataUpdatedAt: number;
+  readonly isFetching: boolean;
+  readonly hasData: boolean;
+  readonly refetch: (options: { readonly cancelRefetch: boolean }) => unknown;
+}): boolean {
+  const kinds = useCloudChatListKinds();
+  const statesKinds = cloudChatRowsStateKinds(kinds, list.dataUpdatedAt);
+  const stale =
+    kinds.states && list.hasData && !statesKinds && !list.isFetching;
+  const { refetch } = list;
+  useEffect(() => {
+    // Joins a fetch already under way, so readers of one list ask once.
+    if (stale) void refetch({ cancelRefetch: false });
+  }, [refetch, stale]);
+  return statesKinds;
 }
 
 /**
@@ -110,7 +141,12 @@ export function useUnlabelledCloudChat(input: {
     enabled: epicId.length > 0 && ownerUserId !== null && kinds.states,
   });
   const rows = list.data?.chats;
-  const statesKinds = cloudChatRowsStateKinds(kinds, list.dataUpdatedAt);
+  const statesKinds = useCloudChatRowsStateKinds({
+    dataUpdatedAt: list.dataUpdatedAt,
+    isFetching: list.isFetching,
+    hasData: rows !== undefined,
+    refetch: list.refetch,
+  });
   return useMemo(() => {
     if (!statesKinds || rows === undefined || ownerUserId === null) {
       return false;

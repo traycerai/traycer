@@ -6,10 +6,7 @@ import {
 } from "@/hooks/chats/use-chat-publication-targets";
 import { useCloudChatList } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
-import {
-  cloudChatRowsStateKinds,
-  useCloudChatListKinds,
-} from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
+import { useCloudChatRowsStateKinds } from "@/lib/bots-in-tasks/unlabelled-cloud-chat";
 import { selectUnfoldedCloudChats } from "@/lib/chats/unified-chat-list";
 import {
   useEpicChatIds,
@@ -33,8 +30,8 @@ const NO_CLOUD_CHATS: readonly CloudChatSummaryV13[] = [];
  */
 function useUnfoldedTaskCloudChats(epicId: string): {
   readonly rows: readonly CloudChatSummaryV13[];
-  /** When the list last answered (`dataUpdatedAt`). */
-  readonly fetchedAt: number;
+  /** Whether those rows state kinds (`useCloudChatRowsStateKinds`). */
+  readonly statesKinds: boolean;
 } {
   const sessionHostClient = useEpicSessionHostClient();
   const localChatIds = useEpicChatIds();
@@ -71,7 +68,13 @@ function useUnfoldedTaskCloudChats(epicId: string): {
       }),
     [cloudChats.data, localChatIds, publicationTargets.data],
   );
-  return { rows, fetchedAt: cloudChats.dataUpdatedAt };
+  const statesKinds = useCloudChatRowsStateKinds({
+    dataUpdatedAt: cloudChats.dataUpdatedAt,
+    isFetching: cloudChats.isFetching,
+    hasData: cloudChats.data !== undefined,
+    refetch: cloudChats.refetch,
+  });
+  return { rows, statesKinds };
 }
 
 /**
@@ -84,12 +87,8 @@ export function useTaskCloudAgents(input: {
   readonly chats: ReadonlyArray<TaskChatRow>;
   readonly teammateBots: ReadonlyArray<TeammateTaskBot>;
 }): CloudTaskAgents {
-  const { rows: cloudRows, fetchedAt } = useUnfoldedTaskCloudChats(
+  const { rows: cloudRows, statesKinds } = useUnfoldedTaskCloudChats(
     input.epicId,
-  );
-  const statesKinds = cloudChatRowsStateKinds(
-    useCloudChatListKinds(),
-    fetchedAt,
   );
   const artifactIds = useTaskArtifactIds();
   const { groups, chats, teammateBots } = input;
