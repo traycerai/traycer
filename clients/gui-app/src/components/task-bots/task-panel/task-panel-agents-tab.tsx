@@ -1,4 +1,4 @@
-import { use, useId, useLayoutEffect, type ReactNode } from "react";
+import { use, useId, useLayoutEffect, useMemo, type ReactNode } from "react";
 import { Lock } from "lucide-react";
 import {
   FailedIcon,
@@ -10,7 +10,10 @@ import {
   CHAT_POWERS_ROW_LINE,
   SET_ASIDE_REPORT_CONTEXT,
 } from "@/lib/bots-in-tasks/chat-powers";
-import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+import type { ChatPowers } from "@/lib/bots-in-tasks/chat-powers";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { useHostReportsOlderTraycer } from "@/lib/bots-in-tasks/older-computer-version";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { cloudChatLastActiveAt } from "@/lib/chats/unified-chat-list";
 import { displayTitle } from "@/lib/display-title";
 import { useSampledNow } from "@/lib/relative-time";
@@ -27,7 +30,6 @@ import {
   pickAgentsBot,
   toggleAgentsGroup,
   type AgentGroup,
-  type ShownAgentGroup,
 } from "./task-agents-view";
 import type { TaskAgentRow, TaskBotSummary } from "./task-bots-model";
 import { AgentsFilterBar } from "./task-panel-agents-filter";
@@ -36,13 +38,15 @@ import { openAgentChat } from "./task-panel-open";
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import { PanelEmpty, PanelRow } from "./task-panel-parts";
 import {
-  NotUpdatedLine,
-  TeammateChatLine,
-  useNotUpdatedWords,
-} from "./task-panel-teammate-rows";
+  TaskPanelVirtualList,
+  type PanelVirtualRow,
+} from "./task-panel-virtual-list";
+import { usePanelAgentPowers } from "./use-panel-agent-powers";
+import type { PanelExtentLabel } from "./use-panel-inline-extent";
+import { NotUpdatedLine, TeammateChatLine } from "./task-panel-teammate-rows";
 import { botStateLine, panelTimeLabel } from "./task-thread-state";
+import { useNotUpdatedWords } from "./use-not-updated-words";
 import { useOpenCloudTaskChat } from "./use-open-cloud-task-chat";
-import { usePanelNodeReveal } from "./use-panel-node-reveal";
 import { useTaskCloudAgents } from "./use-task-cloud-agents";
 import {
   useInFrontOnCanvas,
@@ -80,6 +84,9 @@ export function TaskPanelAgentsTab(props: {
   readonly bots: ReadonlyArray<TaskBotSummary>;
 }): ReactNode {
   const { epicId } = props;
+  const reportAvailable = useDesktopDialogStore(
+    (state) => state.reportIssueAvailable,
+  );
   const local = useOpenTaskBotAgents(epicId, props.bots);
   const outside = useOpenTaskAgentsOutsideBots(epicId, local);
   const chats = useOpenTaskChatRows();
@@ -90,29 +97,33 @@ export function TaskPanelAgentsTab(props: {
     chats,
     teammateBots,
   });
-  const groups: AgentGroup[] = [
-    ...local.map(({ bot, agents }) => ({
-      key: bot.id,
-      label: displayTitle(bot.title, "bot"),
-      agents,
-      cloudAgents: cloud.byLocalBot.get(bot.id) ?? [],
-    })),
-    ...teammateBots.map((bot) => ({
-      key: bot.key,
-      label: displayTitle(bot.chat.title ?? "", "bot"),
-      agents: [],
-      cloudAgents: cloud.byTeammateBot.get(bot.key) ?? [],
-    })),
-    {
-      key: "other-agents",
-      label: OTHER_AGENTS_LABEL,
-      agents: outside,
-      cloudAgents: cloud.others,
-    },
-  ].filter((group) => group.agents.length + group.cloudAgents.length > 0);
+  const groups: AgentGroup[] = useMemo(
+    () =>
+      [
+        ...local.map(({ bot, agents }) => ({
+          key: bot.id,
+          label: displayTitle(bot.title, "bot"),
+          agents,
+          cloudAgents: cloud.byLocalBot.get(bot.id) ?? [],
+        })),
+        ...teammateBots.map((bot) => ({
+          key: bot.key,
+          label: displayTitle(bot.chat.title ?? "", "bot"),
+          agents: [],
+          cloudAgents: cloud.byTeammateBot.get(bot.key) ?? [],
+        })),
+        {
+          key: "other-agents",
+          label: OTHER_AGENTS_LABEL,
+          agents: outside,
+          cloudAgents: cloud.others,
+        },
+      ].filter((group) => group.agents.length + group.cloudAgents.length > 0),
+    [local, teammateBots, outside, cloud],
+  );
   const view = useTaskAgentsView(props.tabId);
   const setAgentsView = useTaskPanelStore((state) => state.setAgentsView);
-  const layout = layoutAgentsTab(groups, view);
+  const layout = useMemo(() => layoutAgentsTab(groups, view), [groups, view]);
   // A reveal of an agent this view hides (another bot picked, "Working" on,
   // or its group folded) widens the view; the reveal below then finds its row.
   const revealRequest = useSidebarNodeRevealRequest(props.tabId);
@@ -124,105 +135,178 @@ export function TaskPanelAgentsTab(props: {
   useLayoutEffect(() => {
     if (revealing !== null) setAgentsView(props.tabId, revealing);
   }, [props.tabId, revealing, setAgentsView]);
-  const region = usePanelNodeReveal<HTMLDivElement>(layout.groups);
   const listId = useId();
   const byChatId = useThreadReadStore((state) => state.byChatId);
   const open = useOpenCloudTaskChat(epicId);
   const now = useSampledNow();
-  if (groups.length === 0) {
+  const localCandidates = useMemo(
+    () =>
+      layout.groups.flatMap((group) =>
+        group.open
+          ? group.agents.map(({ row: agent, depth }) => ({
+              key: `agent:${group.key}:${agent.chat.id}`,
+              agent,
+              depth,
+            }))
+          : [],
+      ),
+    [layout],
+  );
+  const agentModel = usePanelAgentPowers(localCandidates);
+  const extentLabels = useMemo(() => {
+    const unique = new Map<string, PanelExtentLabel>();
+    for (const group of layout.groups) {
+      const count = String(group.count);
+      unique.set(`count:${count}`, {
+        key: `heading:${group.key}`,
+        label: count,
+        indent: 0,
+        kind: "count",
+      });
+      if (!group.open) continue;
+      for (const { row: agent, depth } of group.cloudAgents) {
+        const label = panelTimeLabel(cloudChatLastActiveAt(agent.chat), now);
+        const indent = depth;
+        const id = `time:${label}`;
+        const previous = unique.get(id);
+        if (previous === undefined || indent > previous.indent)
+          unique.set(id, {
+            key: `cloud:${group.key}:${agent.key}`,
+            label,
+            indent,
+            kind: "time",
+          });
+      }
+    }
+    return [...unique.values()];
+  }, [layout, now]);
+  const rows: PanelVirtualRow[] = [
+    {
+      key: "filter",
+      nodeId: null,
+      estimate: 44,
+      content: (
+        <AgentsFilterBar
+          options={layout.options}
+          bot={layout.bot}
+          working={view.working}
+          controls={listId}
+          onPickBot={(bot) =>
+            setAgentsView(props.tabId, pickAgentsBot(view, bot))
+          }
+          onWorkingChange={(working) =>
+            setAgentsView(props.tabId, { ...view, working })
+          }
+        />
+      ),
+    },
+    ...layout.groups.flatMap((group) => [
+      {
+        key: `heading:${group.key}`,
+        semanticGroup: {
+          id: `${listId}-${encodeURIComponent(group.key)}`,
+          heading: true,
+          open: group.open,
+        },
+        nodeId: null,
+        estimate: 28,
+        content: (
+          <PanelFoldingGroupHeading
+            label={group.label}
+            count={group.count}
+            open={group.open}
+            controls={`${listId}-${encodeURIComponent(group.key)}`}
+            onToggle={() =>
+              setAgentsView(props.tabId, toggleAgentsGroup(view, group.key))
+            }
+          />
+        ),
+      },
+      ...(group.open
+        ? group.agents.map(({ row: agent, depth }) => ({
+            key: `agent:${group.key}:${agent.chat.id}`,
+            semanticGroup: {
+              id: `${listId}-${encodeURIComponent(group.key)}`,
+              heading: false,
+              open: true,
+            },
+            nodeId: agent.chat.id,
+            estimate: 48,
+            content: (
+              <AgentRow
+                epicId={epicId}
+                sessionHostId={props.sessionHostId}
+                agent={agent}
+                depth={depth}
+                powers={panelAgentPower(
+                  agentModel.powers,
+                  `agent:${group.key}:${agent.chat.id}`,
+                )}
+                line={botStateLine(agent.state, agent.chat, { byChatId }, now)}
+              />
+            ),
+          }))
+        : []),
+      ...(group.open
+        ? group.cloudAgents.map(({ row: agent, depth }) => ({
+            key: `cloud:${group.key}:${agent.key}`,
+            semanticGroup: {
+              id: `${listId}-${encodeURIComponent(group.key)}`,
+              heading: false,
+              open: true,
+            },
+            nodeId: null,
+            estimate: 48,
+            content: (
+              <CloudAgentRowView
+                epicId={epicId}
+                agent={agent}
+                depth={depth}
+                time={panelTimeLabel(cloudChatLastActiveAt(agent.chat), now)}
+                onOpen={(name) => open(agent.chat, name, "side")}
+              />
+            ),
+          }))
+        : []),
+    ]),
+    ...(layout.groups.length === 0
+      ? [
+          {
+            key: "empty",
+            nodeId: null,
+            estimate: 28,
+            content: <PanelEmpty text={NO_WORKING_AGENTS_TEXT} action={null} />,
+          },
+        ]
+      : []),
+  ];
+  if (groups.length === 0)
     return (
-      <div
-        ref={region}
-        className="flex flex-col"
-        data-testid="task-panel-agents"
-      >
+      <div data-testid="task-panel-agents">
         <PanelEmpty text={NO_AGENTS_TEXT} action={null} />
       </div>
     );
-  }
   return (
-    <div ref={region} className="flex flex-col" data-testid="task-panel-agents">
-      <AgentsFilterBar
-        options={layout.options}
-        bot={layout.bot}
-        working={view.working}
-        controls={listId}
-        onPickBot={(bot) => {
-          setAgentsView(props.tabId, pickAgentsBot(view, bot));
-        }}
-        onWorkingChange={(working) => {
-          setAgentsView(props.tabId, { ...view, working });
-        }}
-      />
-      <div id={listId} className="flex flex-col">
-        {layout.groups.length === 0 ? (
-          <PanelEmpty text={NO_WORKING_AGENTS_TEXT} action={null} />
-        ) : (
-          layout.groups.map((group) => (
-            <AgentGroupView
-              key={group.key}
-              group={group}
-              onToggle={() => {
-                setAgentsView(props.tabId, toggleAgentsGroup(view, group.key));
-              }}
-            >
-              {group.agents.map(({ row: agent, depth }) => (
-                <AgentRow
-                  key={agent.chat.id}
-                  epicId={epicId}
-                  sessionHostId={props.sessionHostId}
-                  agent={agent}
-                  depth={depth}
-                  line={botStateLine(
-                    agent.state,
-                    agent.chat,
-                    { byChatId },
-                    now,
-                  )}
-                />
-              ))}
-              {group.cloudAgents.map(({ row: agent, depth }) => (
-                <CloudAgentRowView
-                  key={agent.key}
-                  epicId={epicId}
-                  agent={agent}
-                  depth={depth}
-                  time={panelTimeLabel(cloudChatLastActiveAt(agent.chat), now)}
-                  onOpen={(name) => {
-                    open(agent.chat, name, "side");
-                  }}
-                />
-              ))}
-            </AgentGroupView>
-          ))
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** A group: its folding heading, and its rows while it is open. */
-function AgentGroupView(props: {
-  readonly group: ShownAgentGroup;
-  readonly onToggle: () => void;
-  readonly children: ReactNode;
-}): ReactNode {
-  const rowsId = useId();
-  return (
-    <div className="flex flex-col" data-testid="task-panel-agents-group">
-      <PanelFoldingGroupHeading
-        label={props.group.label}
-        count={props.group.count}
-        open={props.group.open}
-        controls={rowsId}
-        onToggle={props.onToggle}
-      />
-      {props.group.open ? (
-        <div id={rowsId} className="flex flex-col">
-          {props.children}
-        </div>
-      ) : null}
-    </div>
+    <TaskPanelVirtualList
+      id={listId}
+      rows={rows}
+      testId="task-panel-agents"
+      extentKeys={agentModel.extentKeys}
+      extentLabels={extentLabels}
+      extentReportAvailable={reportAvailable}
+      canFocusRow={(key) =>
+        reportAvailable || agentModel.powers.get(key) !== "set-aside"
+      }
+      canReveal={(nodeId) => {
+        const candidate = localCandidates.find(
+          ({ agent }) => agent.chat.id === nodeId,
+        );
+        return (
+          candidate === undefined ||
+          agentModel.powers.get(candidate.key) !== "set-aside"
+        );
+      }}
+    />
   );
 }
 
@@ -257,19 +341,37 @@ function NestedRow(props: {
   );
 }
 
+function panelAgentPower(
+  powers: ReadonlyMap<string, ChatPowers>,
+  key: string,
+): ChatPowers {
+  const power = powers.get(key);
+  if (power === undefined)
+    throw new Error(`Missing task agent power for ${key}`);
+  return power;
+}
+
 function AgentRow(props: {
   readonly epicId: string;
   readonly sessionHostId: string;
   readonly agent: TaskAgentRow;
-  /** The level it is drawn at (`drawnRows`). */
   readonly depth: number;
+  readonly powers: ChatPowers;
   /** Its state line, as a bot's row says it. */
   readonly line: string;
 }): ReactNode {
   const { agent } = props;
   const { chat } = agent;
   const title = displayTitle(chat.title, "agent");
-  const powers = useChatRowPowers(chat.id, chat.hostId);
+  const laneHostId = useEpicSessionHostId();
+  const reportsOlder = useHostReportsOlderTraycer(chat.hostId);
+  const powers =
+    props.powers === "unknown" &&
+    chat.hostId !== null &&
+    chat.hostId !== laneHostId &&
+    reportsOlder
+      ? "older"
+      : props.powers;
   const inFront = useInFrontOnCanvas([chat.id]);
   // Set aside: it does not open, and Report is all it offers, as a thread's
   // row in the Threads tab.
@@ -360,6 +462,12 @@ function CloudAgentRowView(props: {
   const inFront = useInFrontOnCanvas([agent.chat.identity.chatId]);
   const inDrawer = useTaskPanelDrawerClose() !== null;
   const words = useNotUpdatedWords(props.epicId, agent.chat, agent.unlabelled);
+  let subtitle: ReactNode = null;
+  if (words !== null) {
+    subtitle = <NotUpdatedLine words={words} inDrawer={inDrawer} />;
+  } else if (agent.theirs) {
+    subtitle = <TeammateChatLine epicId={props.epicId} chat={agent.chat} />;
+  }
   return (
     <NestedRow
       depth={props.depth}
@@ -375,13 +483,7 @@ function CloudAgentRowView(props: {
         lead={null}
         title={title}
         bold={false}
-        subtitle={
-          words !== null ? (
-            <NotUpdatedLine words={words} inDrawer={inDrawer} />
-          ) : agent.theirs ? (
-            <TeammateChatLine epicId={props.epicId} chat={agent.chat} />
-          ) : null
-        }
+        subtitle={subtitle}
         right={<span>{props.time}</span>}
         active={inFront}
         onClick={() => {

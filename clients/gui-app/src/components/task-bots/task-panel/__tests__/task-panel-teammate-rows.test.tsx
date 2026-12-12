@@ -15,6 +15,7 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   chatProjection,
@@ -30,12 +31,22 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { TaskPanelThreadsTab } from "../task-panel-threads-tab";
 import { teammateTaskBots } from "../teammate-task-chats";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { useOpenTaskBots } from "../use-task-bots";
 import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
 
 const opened = vi.hoisted(() => ({
   inBotsPane: [] as Array<{ epicId: string; ref: unknown }>,
@@ -233,6 +244,7 @@ const LOCK_LINE =
   "On Dana's computer, not reachable from here. Opens read-only from the last published copy.";
 
 beforeEach(() => {
+  chatTreeLayout.reset();
   tooltipsSuppressed = false;
   opened.inBotsPane = [];
   opened.inSidePane = [];
@@ -245,6 +257,9 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  useLeftPanelStore
+    .getState()
+    .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Unarchived);
 });
 
 describe("a teammate's bot in the Bots list", () => {

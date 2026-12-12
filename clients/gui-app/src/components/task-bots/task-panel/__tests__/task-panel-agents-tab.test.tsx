@@ -5,7 +5,7 @@
  * it, marks a read-only or set-aside agent as the Bots tab does, offers no way
  * to make an agent, and opens an agent's chat on a press.
  */
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -13,11 +13,15 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
+import { userEvent } from "@testing-library/user-event";
 import {
   recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
@@ -36,6 +40,8 @@ import {
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -61,10 +67,104 @@ import {
   TASK_PANEL_TABS,
   useTaskPanelStore,
 } from "@/stores/task-bots/task-panel-store";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import {
+  PaneFocusProbeContext,
+  PaneSurfaceActivityContext,
+} from "@/components/epic-tabs/pane-visibility-context";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import { TaskPanel } from "../task-panel";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
+import { SET_CHAT_ARCHIVED_METHOD } from "@/hooks/epic/use-chat-archive-support";
+import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
+import {
+  closeBotSettings,
+  useBotSettingsDialogStore,
+} from "@/components/task-bots/bot-settings-dialog-store";
+
+const archiveMutations = vi.hoisted(() => ({
+  pending: false,
+  resolvePending: null as (() => void) | null,
+  calls: [] as Array<{
+    readonly epicId: string;
+    readonly archived: boolean;
+    readonly chats: ReadonlyArray<{
+      readonly chatId: string;
+      readonly hostId: string;
+    }>;
+  }>,
+}));
+const originalGetClientRects = Object.getOwnPropertyDescriptor(
+  HTMLElement.prototype,
+  "getClientRects",
+);
+
+function exposeFocusableLayout(): void {
+  Object.defineProperty(HTMLElement.prototype, "getClientRects", {
+    configurable: true,
+    value: () => [new DOMRect(0, 0, 1, 1)],
+  });
+}
+
+function restoreFocusableLayout(): void {
+  if (originalGetClientRects === undefined) {
+    Reflect.deleteProperty(HTMLElement.prototype, "getClientRects");
+  } else {
+    Object.defineProperty(
+      HTMLElement.prototype,
+      "getClientRects",
+      originalGetClientRects,
+    );
+  }
+}
+
+vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/epic/use-epic-chat-mutations")
+  >()),
+  useEpicArchiveChats: () => ({
+    mutateAsync: (input: {
+      readonly epicId: string;
+      readonly archived: boolean;
+      readonly chats: ReadonlyArray<{
+        readonly chatId: string;
+        readonly hostId: string;
+      }>;
+    }) => {
+      archiveMutations.calls.push({
+        epicId: input.epicId,
+        archived: input.archived,
+        chats: input.chats.map(({ chatId, hostId }) => ({ chatId, hostId })),
+      });
+      if (archiveMutations.pending) {
+        return new Promise((resolve) => {
+          archiveMutations.resolvePending = () => {
+            resolve([
+              {
+                status: "fulfilled",
+                value: { updated: true, outcome: "applied" },
+              },
+            ]);
+          };
+        });
+      }
+      return Promise.resolve([
+        { status: "fulfilled", value: { updated: true, outcome: "applied" } },
+      ]);
+    },
+  }),
+}));
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
 
 /** Each host's answer to the indicator query, by host id. */
 const answers = vi.hoisted(() => ({
@@ -190,8 +290,12 @@ vi.mock("../task-panel-sections", async (importOriginal) => ({
   TaskPanelSection: () => null,
 }));
 
-vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+vi.mock("@/hooks/host/use-host-client-for-host-id", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/host/use-host-client-for-host-id")
+  >()),
   useHostClientForHostId: () => null,
+  useHostDirectoryEntryForHostId: () => null,
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -207,7 +311,20 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/components/epic-canvas/panels/epic-connection-pill")
     >()),
-    EpicConnectionStatusReader: () => null,
+    EpicConnectionStatusReader: (props: {
+      readonly children: (status: {
+        readonly text: string;
+        readonly sentences: ReadonlyArray<string>;
+        readonly severity: "steady";
+        readonly announcement: null;
+      }) => ReactNode;
+    }) =>
+      props.children({
+        text: "Connected",
+        sentences: [],
+        severity: "steady",
+        announcement: null,
+      }),
   }),
 );
 
@@ -315,6 +432,72 @@ function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
+function PaneActivityProviders(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  const [focused, setFocused] = useState(true);
+  const focusRef = useRef(focused);
+  const otherPaneRef = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    focusRef.current = focused;
+    if (!focused) otherPaneRef.current?.focus();
+  }, [focused]);
+  return (
+    <PaneFocusProbeContext.Provider value={() => focusRef.current}>
+      <PaneSurfaceActivityContext.Provider value={{ visible: true, focused }}>
+        <Providers>{props.children}</Providers>
+        <button
+          ref={otherPaneRef}
+          data-testid="pane-focus-toggle"
+          type="button"
+          onClick={() => setFocused((current) => !current)}
+        >
+          Other pane
+        </button>
+      </PaneSurfaceActivityContext.Provider>
+    </PaneFocusProbeContext.Provider>
+  );
+}
+
+function ReportIssueHandoffProbe(): ReactNode {
+  const reportOpen = useDesktopDialogStore(
+    (state) => state.activeDialog === "report-issue",
+  );
+  const closeReport = useDesktopDialogStore((state) => state.close);
+  const [successorOpen, setSuccessorOpen] = useState(false);
+  return (
+    <>
+      <Dialog
+        open={reportOpen}
+        onOpenChange={(open) => {
+          if (!open) closeReport();
+        }}
+      >
+        <DialogContent>
+          <DialogTitle>Report issue</DialogTitle>
+          <Button
+            type="button"
+            onClick={() => {
+              setSuccessorOpen(true);
+              closeReport();
+            }}
+          >
+            Continue to details
+          </Button>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={successorOpen} onOpenChange={setSuccessorOpen}>
+        <DialogContent>
+          <DialogTitle>Issue details</DialogTitle>
+          <Button type="button" onClick={() => setSuccessorOpen(false)}>
+            Finish report
+          </Button>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
 function setCloudRows(rows: CloudChatSummaryV13[]): void {
   // Fetched after the computer's manifest is first read, whenever that is.
   cloud.result = {
@@ -368,6 +551,22 @@ function showAgentsTab(): void {
   });
 }
 
+function showBotsTab(): void {
+  render(<TaskPanel epicId={EPIC_ID} tabId={tabId} />, { wrapper: Providers });
+}
+
+function botRowIds(): string[] {
+  return screen
+    .queryAllByTestId("task-panel-bot-row")
+    .map((row) => row.dataset.chatId ?? "");
+}
+
+function restoreButton(row: HTMLElement): HTMLButtonElement {
+  return within(row).getByRole<HTMLButtonElement>("button", {
+    name: "Restore",
+  });
+}
+
 function setResult(result: Partial<ChatMigrationResult>): void {
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
@@ -410,6 +609,16 @@ function rowIds(): string[] {
 }
 
 beforeEach(() => {
+  archiveMutations.calls = [];
+  archiveMutations.pending = false;
+  archiveMutations.resolvePending = null;
+  useLeftPanelStore
+    .getState()
+    .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Unarchived);
+  chatTreeLayout.reset();
+  chatTreeLayout.setViewport(10_000);
+  useThreadReadStore.setState(useThreadReadStore.getInitialState(), true);
+  exposeFocusableLayout();
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -420,12 +629,17 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  resetNegotiatedManifests();
+  restoreFocusableLayout();
   disposeAllChatSessions();
   coolAllEpics();
   queryClient.clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   useTaskPanelStore.setState(useTaskPanelStore.getInitialState(), true);
+  useBotSettingsDialogStore.setState({ target: null });
+  useLeftPanelStore
+    .getState()
+    .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Unarchived);
+  resetNegotiatedManifests();
   __setHostAgentActivityStateForTests(HOST, {}, "local", null);
   useDesktopDialogStore.setState({ reportIssueAvailable: false });
   act(() => {
@@ -601,6 +815,511 @@ describe("the Agents tab's list", () => {
       expect(row.tagName.toLowerCase()).toBe("button");
     }
   });
+
+  it("mounts a bounded window and draws later agents in order at their depth when scrolled", () => {
+    const count = 240;
+    const chain: Chats = [
+      chatOf("bot-chain", { title: "Chain bot", chatKind: "bot" }),
+      ...Array.from({ length: count }, (_, index) =>
+        chatOf(`agent-${String(index).padStart(3, "0")}`, {
+          title: `Agent ${String(index).padStart(3, "0")}`,
+          parentId:
+            index === 0
+              ? "bot-chain"
+              : `agent-${String(index - 1).padStart(3, "0")}`,
+          chatKind: "agent",
+          createdAt: index + 1,
+        }),
+      ),
+    ];
+    warm(chain);
+    chatTreeLayout.setViewport(240);
+    showAgentsTab();
+
+    const initiallyMounted = rowIds();
+    expect(initiallyMounted.length).toBeLessThan(count);
+    expect(initiallyMounted.length).toBeGreaterThan(0);
+    expect(initiallyMounted[0]).toBe("agent-000");
+    expect(initiallyMounted).toEqual(
+      [...initiallyMounted].sort((left, right) => left.localeCompare(right)),
+    );
+
+    chatTreeLayout.scrollTo(4_320);
+
+    const scrolledRows = rowIds();
+    expect(scrolledRows.length).toBeLessThan(count);
+    expect(scrolledRows).not.toEqual(initiallyMounted);
+    const scrolledAgentId = scrolledRows.find(
+      (id) =>
+        id.startsWith("agent-") && id !== "agent-000" && id !== "agent-239",
+    );
+    if (scrolledAgentId === undefined) throw new Error("no scrolled agent row");
+    const scrolledDepth = Number(scrolledAgentId.slice("agent-".length));
+    expect(scrolledDepth).toBeGreaterThan(0);
+    const drawnDepth = Math.min(scrolledDepth, 4);
+    expect(marked(scrolledAgentId).dataset.depth).toBe(String(drawnDepth));
+    expect(guideCount(marked(scrolledAgentId))).toBe(drawnDepth);
+    expect(scrolledRows).toEqual(
+      [...scrolledRows].sort((left, right) => left.localeCompare(right)),
+    );
+  });
+
+  it("updates the offscreen extent witness when canonical agent powers change", async () => {
+    warm(
+      Array.from({ length: 120 }, (_, index) =>
+        chatOf(`agent-${String(index).padStart(3, "0")}`, {
+          title: `Agent ${String(index).padStart(3, "0")}`,
+          parentId: "bot-alpha",
+          chatKind: "agent",
+          createdAt: index + 1,
+        }),
+      ),
+    );
+    chatTreeLayout.setViewport(240);
+    showAgentsTab();
+
+    expect(rowIds()).not.toContain("agent-020");
+
+    setResult({
+      setAsideChatIds: [{ ownerUserId: OWNER, chatId: "agent-020" }],
+      counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+    });
+
+    await waitFor(() => expect(rowIds()).toContain("agent-020"));
+    expect(marked("agent-020").dataset.chatPowers).toBe("set-aside");
+
+    setResult({ setAsideChatIds: [] });
+
+    await waitFor(() => expect(rowIds()).not.toContain("agent-020"));
+  });
+
+  it("releases the focused row and its neighbor pins when that control becomes set aside", async () => {
+    warm(
+      Array.from({ length: 120 }, (_, index) =>
+        chatOf(`agent-${String(index).padStart(3, "0")}`, {
+          title: `Agent ${String(index).padStart(3, "0")}`,
+          parentId: "bot-alpha",
+          chatKind: "agent",
+          createdAt: index + 1,
+        }),
+      ),
+    );
+    chatTreeLayout.setViewport(240);
+    chatTreeLayout.scrollTo(960);
+    showAgentsTab();
+
+    const control = agentRow("agent-020").closest<HTMLElement>("button");
+    if (control === null) throw new Error("agent row has no focus control");
+    control.focus();
+    expect(rowIds()).toEqual(
+      expect.arrayContaining(["agent-019", "agent-020", "agent-021"]),
+    );
+
+    setResult({
+      setAsideChatIds: [
+        { ownerUserId: OWNER, chatId: "agent-010" },
+        { ownerUserId: OWNER, chatId: "agent-020" },
+      ],
+      counts: { labelled: 0, unchecked: 0, setAside: 2, waiting: 0 },
+    });
+
+    await waitFor(() => expect(document.activeElement).not.toBe(control));
+    chatTreeLayout.scrollTo(4_800);
+
+    expect(rowIds()).not.toContain("agent-019");
+    expect(rowIds()).not.toContain("agent-020");
+    expect(rowIds()).not.toContain("agent-021");
+  });
+
+  it("keeps keyboard focus on its agent row while scrolling the virtual window", async () => {
+    const count = 80;
+    warm([
+      chatOf("bot-chain", { title: "Chain bot", chatKind: "bot" }),
+      ...Array.from({ length: count }, (_, index) =>
+        chatOf(`agent-${String(index).padStart(3, "0")}`, {
+          title: `Agent ${String(index).padStart(3, "0")}`,
+          parentId:
+            index === 0
+              ? "bot-chain"
+              : `agent-${String(index - 1).padStart(3, "0")}`,
+          chatKind: "agent",
+          createdAt: index + 1,
+        }),
+      ),
+    ]);
+    chatTreeLayout.setViewport(240);
+    showAgentsTab();
+    const user = userEvent.setup();
+    const first = agentRow("agent-000");
+
+    first.focus();
+    await user.tab();
+
+    expect(document.activeElement).toBe(agentRow("agent-001"));
+    chatTreeLayout.scrollTo(2_880);
+    expect(document.activeElement).toBe(agentRow("agent-001"));
+    expect(rowIds()).toContain("agent-001");
+  });
+
+  it("tabs across the virtual-window boundary and back without skipping an agent", async () => {
+    const count = 100;
+    warm([
+      chatOf("bot-chain", { title: "Chain bot", chatKind: "bot" }),
+      ...Array.from({ length: count }, (_, index) =>
+        chatOf(`agent-${String(index).padStart(3, "0")}`, {
+          title: `Agent ${String(index).padStart(3, "0")}`,
+          parentId:
+            index === 0
+              ? "bot-chain"
+              : `agent-${String(index - 1).padStart(3, "0")}`,
+          chatKind: "agent",
+          createdAt: index + 1,
+        }),
+      ),
+    ]);
+    chatTreeLayout.setViewport(240);
+    showAgentsTab();
+    const user = userEvent.setup();
+    // The final mounted row is pinned at the far end of the list. Cross from
+    // the last row in the initial virtual window instead.
+    const lastInitiallyMountedId = rowIds().at(-2);
+    if (lastInitiallyMountedId === undefined)
+      throw new Error("no initially mounted agent rows");
+    const lastInitiallyMounted = agentRow(lastInitiallyMountedId);
+    const lastIndex = Number(lastInitiallyMountedId.slice("agent-".length));
+    lastInitiallyMounted.focus();
+
+    await user.tab();
+
+    const nextId = `agent-${String(lastIndex + 1).padStart(3, "0")}`;
+    expect(document.activeElement).toBe(agentRow(nextId));
+    expect(rowIds()).toContain(nextId);
+
+    await user.tab({ shift: true });
+
+    expect(document.activeElement).toBe(agentRow(lastInitiallyMountedId));
+  });
+
+  it("enters at the first or last agent from outside after scrolling", async () => {
+    const count = 120;
+    warm([
+      chatOf("bot-chain", { title: "Chain bot", chatKind: "bot" }),
+      ...Array.from({ length: count }, (_, index) =>
+        chatOf(`agent-${String(index).padStart(3, "0")}`, {
+          title: `Agent ${String(index).padStart(3, "0")}`,
+          parentId:
+            index === 0
+              ? "bot-chain"
+              : `agent-${String(index - 1).padStart(3, "0")}`,
+          chatKind: "agent",
+          createdAt: index + 1,
+        }),
+      ),
+    ]);
+    chatTreeLayout.setViewport(240);
+    showAgentsTab();
+    chatTreeLayout.scrollTo(3_600);
+    const region = screen.getByTestId("task-panel-agents");
+    const parent = region.parentElement;
+    if (parent === null) throw new Error("agents region has no scroll parent");
+    const user = userEvent.setup();
+    const before = document.createElement("button");
+    parent.insertBefore(before, region);
+    before.focus();
+
+    await user.tab();
+
+    expect(document.activeElement).toBe(pickerTrigger());
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByTestId("task-panel-agents-working"),
+    );
+    await user.tab();
+    expect(document.activeElement).toBe(headingOf("Chain bot"));
+    await user.tab();
+    expect(document.activeElement).toBe(agentRow("agent-000"));
+    const after = document.createElement("button");
+    parent.insertBefore(after, region.nextSibling);
+    after.focus();
+
+    await user.tab({ shift: true });
+
+    expect(document.activeElement).toBe(agentRow("agent-119"));
+  });
+});
+
+describe("the Bots tab's virtual rows", () => {
+  it("mounts a bounded window for 3,594 live bots and followed threads", () => {
+    const count = 3_594;
+    const followedThreadCount = 128;
+    const chats: Chats = [
+      ...Array.from({ length: count }, (_, index) =>
+        chatOf(`bot-${String(index).padStart(3, "0")}`, {
+          title: `Bot ${String(index).padStart(3, "0")}`,
+          chatKind: "bot",
+          createdAt: index + 1,
+        }),
+      ),
+      ...Array.from({ length: followedThreadCount }, (_, index) =>
+        chatOf(`thread-${String(index).padStart(3, "0")}`, {
+          title: `Thread ${String(index).padStart(3, "0")}`,
+          chatKind: "thread",
+          threadOf: "bot-000",
+          createdAt: count + index + 1,
+        }),
+      ),
+    ];
+    warm(chats);
+    for (let index = 0; index < followedThreadCount; index += 1) {
+      useThreadReadStore
+        .getState()
+        .setThreadFollowing(`thread-${String(index).padStart(3, "0")}`, true);
+    }
+    chatTreeLayout.setViewport(240);
+    showBotsTab();
+
+    const initialRows = botRowIds();
+    expect(initialRows.length).toBeGreaterThan(0);
+    expect(initialRows.length).toBeLessThan(count);
+    expect(initialRows[0]).toBe("bot-000");
+    const initialThreadRows = screen.getAllByTestId("task-panel-thread-row");
+    expect(initialThreadRows.length).toBeGreaterThan(0);
+    expect(initialRows.length + initialThreadRows.length).toBeLessThan(80);
+
+    chatTreeLayout.scrollTo(11_000);
+
+    const scrolledRows = botRowIds();
+    expect(scrolledRows.length).toBeLessThan(count);
+    expect(scrolledRows).not.toEqual(initialRows);
+    expect(scrolledRows).toContain("bot-150");
+    expect(
+      scrolledRows.length +
+        screen.queryAllByTestId("task-panel-thread-row").length,
+    ).toBeLessThan(80);
+    expect(scrolledRows).toEqual(
+      [...scrolledRows].sort((left, right) => left.localeCompare(right)),
+    );
+  });
+
+  it("keeps a pending Restore disabled when its archived row scrolls out and back in", async () => {
+    const count = 100;
+    warm(
+      Array.from({ length: count }, (_, index) =>
+        chatOf(`archived-${String(index).padStart(3, "0")}`, {
+          title: `Archived ${String(index).padStart(3, "0")}`,
+          chatKind: "bot",
+          archivedAt: count - index,
+          createdAt: index + 1,
+        }),
+      ),
+    );
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    handle.store.setState({ permissionRole: "owner" });
+    recordNegotiatedHostMethods(HOST, [SET_CHAT_ARCHIVED_METHOD]);
+    useLeftPanelStore
+      .getState()
+      .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Archived);
+    archiveMutations.pending = true;
+    chatTreeLayout.setViewport(240);
+    showBotsTab();
+    chatTreeLayout.scrollTo(2_000);
+    const targetRow = screen
+      .getAllByTestId("task-panel-archived-bot-row")
+      .find((row) => row.dataset.chatId === "archived-040");
+    if (targetRow === undefined)
+      throw new Error("scrolled archived bot missing");
+    const restore = restoreButton(targetRow);
+
+    fireEvent.click(restore);
+    await waitFor(() => expect(restore.disabled).toBe(true));
+    chatTreeLayout.scrollTo(0);
+    chatTreeLayout.scrollTo(2_000);
+
+    const restoredRow = screen
+      .getAllByTestId("task-panel-archived-bot-row")
+      .find((row) => row.dataset.chatId === "archived-040");
+    if (restoredRow === undefined)
+      throw new Error("pending bot row is missing");
+    await waitFor(() => expect(restoreButton(restoredRow).disabled).toBe(true));
+    fireEvent.mouseDown(screen.getByTestId("task-panel-tab-agents"), {
+      button: 0,
+    });
+    expect(screen.getByTestId("task-panel-agents")).not.toBeNull();
+    fireEvent.mouseDown(screen.getByTestId("task-panel-tab-bots"), {
+      button: 0,
+    });
+    chatTreeLayout.scrollTo(2_000);
+    const returnedRow = screen
+      .getAllByTestId("task-panel-archived-bot-row")
+      .find((row) => row.dataset.chatId === "archived-040");
+    if (returnedRow === undefined)
+      throw new Error("pending bot row is missing after tab switch");
+    expect(restoreButton(returnedRow).disabled).toBe(true);
+    const complete = archiveMutations.resolvePending;
+    if (complete === null) throw new Error("restore mutation is not pending");
+    act(() => {
+      complete();
+    });
+    await waitFor(() =>
+      expect(restoreButton(returnedRow).disabled).toBe(false),
+    );
+  });
+
+  it("keeps bot settings focus return working while the settings row is scrolled away", async () => {
+    const count = 120;
+    warm(
+      Array.from({ length: count }, (_, index) =>
+        chatOf(`bot-${String(index).padStart(3, "0")}`, {
+          title: `Bot ${String(index).padStart(3, "0")}`,
+          chatKind: "bot",
+          createdAt: index + 1,
+        }),
+      ),
+    );
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    handle.store.setState({ permissionRole: "owner" });
+    chatTreeLayout.setViewport(240);
+    chatTreeLayout.scrollTo(960);
+    render(
+      <>
+        <TaskPanel epicId={EPIC_ID} tabId={tabId} />
+        <BotSettingsDialogMount epicId={EPIC_ID} />
+      </>,
+      { wrapper: Providers },
+    );
+    const settingsBot = screen
+      .getAllByTestId("task-panel-bot-row")
+      .find((row) => row.dataset.chatId === "bot-020");
+    if (settingsBot === undefined) throw new Error("settings bot is missing");
+    const trigger = within(settingsBot).getByRole("button", {
+      name: "Bot settings",
+    });
+    const user = userEvent.setup();
+
+    await user.click(trigger);
+    await screen.findByRole("dialog");
+    chatTreeLayout.scrollTo(4_800);
+
+    expect(botRowIds()).toContain("bot-020");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+
+  it("releases the bot row lease when settings close after pane defocus", async () => {
+    const count = 120;
+    warm(
+      Array.from({ length: count }, (_, index) =>
+        chatOf(`bot-${String(index).padStart(3, "0")}`, {
+          title: `Bot ${String(index).padStart(3, "0")}`,
+          chatKind: "bot",
+          createdAt: index + 1,
+        }),
+      ),
+    );
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    handle.store.setState({ permissionRole: "owner" });
+    chatTreeLayout.setViewport(240);
+    chatTreeLayout.scrollTo(960);
+    render(
+      <>
+        <TaskPanel epicId={EPIC_ID} tabId={tabId} />
+        <BotSettingsDialogMount epicId={EPIC_ID} />
+      </>,
+      { wrapper: PaneActivityProviders },
+    );
+    const settingsBot = screen
+      .getAllByTestId("task-panel-bot-row")
+      .find((row) => row.dataset.chatId === "bot-020");
+    if (settingsBot === undefined) throw new Error("settings bot is missing");
+    await userEvent
+      .setup()
+      .click(within(settingsBot).getByRole("button", { name: "Bot settings" }));
+    await screen.findByRole("dialog");
+    chatTreeLayout.scrollTo(4_800);
+
+    expect(botRowIds()).toContain("bot-020");
+    fireEvent.click(screen.getByTestId("pane-focus-toggle"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(
+      screen.getByTestId("pane-focus-toggle"),
+    );
+    expect(botRowIds()).toContain("bot-020");
+    fireEvent.click(screen.getByTestId("pane-focus-toggle"));
+    await screen.findByRole("dialog");
+    expect(botRowIds()).toContain("bot-020");
+    fireEvent.click(screen.getByTestId("pane-focus-toggle"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    act(() => {
+      closeBotSettings();
+    });
+
+    await waitFor(() => expect(botRowIds()).not.toContain("bot-020"));
+  });
+
+  it("keeps the archive toggle in More when archived bots are indexed", async () => {
+    warm([
+      chatOf("archived-menu-bot", {
+        title: "Archived menu bot",
+        chatKind: "bot",
+        archivedAt: 1,
+      }),
+    ]);
+    showBotsTab();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByTestId("task-panel-more"));
+
+    const menuItem = await screen.findByRole("menuitemcheckbox", {
+      name: "Show archived bots",
+    });
+    expect(menuItem.getAttribute("aria-checked")).toBe("false");
+    await user.click(menuItem);
+    expect(
+      useLeftPanelStore.getState().chatArchiveVisibilityByEpicId[EPIC_ID],
+    ).toBe(CHAT_ARCHIVE_VISIBILITY.All);
+  });
+
+  it("exits past archived rows without Restore without scrolling across the archive", async () => {
+    const count = 240;
+    warm(
+      Array.from({ length: count }, (_, index) =>
+        chatOf(`archived-${String(index).padStart(3, "0")}`, {
+          title: `Archived ${String(index).padStart(3, "0")}`,
+          chatKind: "bot",
+          archivedAt: count - index,
+          createdAt: index + 1,
+        }),
+      ),
+    );
+    useLeftPanelStore
+      .getState()
+      .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Archived);
+    chatTreeLayout.setViewport(240);
+    showBotsTab();
+    const region = screen.getByTestId("task-panel-bots");
+    const parent = region.parentElement;
+    if (parent === null) throw new Error("Bots region has no scroll parent");
+    const outside = document.createElement("button");
+    parent.insertBefore(outside, region.nextSibling);
+    const addBot = screen.getByRole("button", { name: "Add a bot" });
+    const user = userEvent.setup();
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+    expect(
+      screen.getAllByTestId("task-panel-archived-bot-row").length,
+    ).toBeLessThan(count);
+
+    addBot.focus();
+    await user.tab();
+
+    expect(document.activeElement).toBe(outside);
+    expect(
+      chatTreeLayout.scrollRequests().every((offset) => offset === 0),
+    ).toBe(true);
+  });
 });
 
 describe("an agent's state, as a bot's row says it", () => {
@@ -723,6 +1442,118 @@ describe("an agent the task's chats are being updated under", () => {
     fireEvent.click(within(row).getByText("kindless-agent"));
     expect(openChatTiles()).toEqual([]);
   });
+
+  it("returns Report issue focus to scrolled-off set-aside bot, thread, and agent rows after dialog handoff", async () => {
+    const count = 120;
+    warm([
+      ...Array.from({ length: count }, (_, index) =>
+        chatOf(`bot-${String(index).padStart(3, "0")}`, {
+          title: `Bot ${String(index).padStart(3, "0")}`,
+          chatKind: "bot",
+          createdAt: index + 1,
+        }),
+      ),
+      ...Array.from({ length: count }, (_, index) =>
+        chatOf(`thread-${String(index).padStart(3, "0")}`, {
+          title: `Thread ${String(index).padStart(3, "0")}`,
+          chatKind: "thread",
+          threadOf: "bot-000",
+          createdAt: count + index + 1,
+        }),
+      ),
+      ...Array.from({ length: count }, (_, index) =>
+        chatOf(`agent-${String(index).padStart(3, "0")}`, {
+          title: `Agent ${String(index).padStart(3, "0")}`,
+          parentId: "bot-000",
+          chatKind: "agent",
+          createdAt: count * 2 + index + 1,
+        }),
+      ),
+    ]);
+    setResult({
+      setAsideChatIds: [
+        { ownerUserId: OWNER, chatId: "bot-050" },
+        { ownerUserId: OWNER, chatId: "thread-050" },
+        { ownerUserId: OWNER, chatId: "agent-050" },
+      ],
+      counts: { labelled: 0, unchecked: 0, setAside: 3, waiting: 0 },
+    });
+    for (let index = 0; index < count; index += 1) {
+      useThreadReadStore
+        .getState()
+        .setThreadFollowing(`thread-${String(index).padStart(3, "0")}`, true);
+    }
+    chatTreeLayout.setViewport(240);
+    render(
+      <>
+        <TaskPanel epicId={EPIC_ID} tabId={tabId} />
+        <ReportIssueHandoffProbe />
+      </>,
+      { wrapper: Providers },
+    );
+    const handoff = async (
+      view: "bots" | "threads" | "agents",
+      row: HTMLElement,
+      nextView: "bots" | "threads" | "agents",
+    ): Promise<void> => {
+      const report = within(row).getByRole<HTMLButtonElement>("button", {
+        name: "Report issue",
+      });
+      await userEvent.setup().click(report);
+      await screen.findByRole("dialog", { name: "Report issue" });
+      chatTreeLayout.scrollTo(9_600);
+      expect(row.isConnected).toBe(true);
+
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Continue to details" }));
+      await screen.findByRole("dialog", { name: "Issue details" });
+      expect(row.isConnected).toBe(true);
+
+      await userEvent
+        .setup()
+        .click(screen.getByRole("button", { name: "Finish report" }));
+      await waitFor(() => expect(document.activeElement).toBe(report));
+      expect(row.isConnected).toBe(true);
+      screen.getByTestId(`task-panel-tab-${view}`).focus();
+      act(() => {
+        useTaskPanelStore.getState().showView(tabId, nextView);
+      });
+    };
+
+    act(() => {
+      useTaskPanelStore.getState().showView(tabId, "bots");
+    });
+    chatTreeLayout.scrollTo(6_200);
+    const botRow = screen
+      .getAllByTestId("task-panel-bot-row")
+      .find((row) => row.dataset.chatId === "bot-050");
+    if (botRow === undefined) throw new Error("set-aside bot row is missing");
+    await handoff("bots", botRow, "bots");
+
+    chatTreeLayout.scrollTo(0);
+    expect(
+      screen
+        .getAllByTestId("task-panel-bot-row")
+        .some((row) => row.dataset.chatId === "bot-000"),
+    ).toBe(true);
+    chatTreeLayout.scrollTo(1_400);
+    const botsRegion = screen.getByTestId("task-panel-bots");
+    const threadRow = within(botsRegion)
+      .getAllByTestId("task-panel-thread-row")
+      .find((row) => row.textContent.includes("Thread 050"));
+    if (threadRow === undefined)
+      throw new Error("followed thread under its bot is missing");
+    const threadShell = threadRow.closest<HTMLElement>("[data-row-key]");
+    if (threadShell === null)
+      throw new Error("the followed thread has no virtual row");
+    expect(threadShell.dataset.rowKey).toBe("thread:thread-050");
+    await handoff("bots", threadRow, "agents");
+
+    chatTreeLayout.scrollTo(2_400);
+    const agent = agentRow("agent-050");
+    await handoff("agents", agent, "bots");
+  });
 });
 
 /** A task with the person's two bots, one with an agent. */
@@ -793,12 +1624,13 @@ describe("the agents only the cloud lists, and the ones under no listed bot", ()
     setCloudRows([LOOSE_AGENT]);
     showAgentsTab();
 
-    const lastGroup = screen.getAllByTestId("task-panel-agents-group").at(-1);
     expect(
-      Array.from(lastGroup?.querySelectorAll("[data-chat-id]") ?? []).map(
-        (row) => row.getAttribute("data-chat-id"),
-      ),
-    ).toEqual(["agent-of-gone", "loose-agent"]);
+      Array.from(
+        screen
+          .getByTestId("task-panel-agents")
+          .querySelectorAll("[data-chat-id]"),
+      ).map((row) => row.getAttribute("data-chat-id")),
+    ).toEqual(["agent-one", "agent-of-gone", "loose-agent"]);
 
     cleanup();
     coolAllEpics();
@@ -848,8 +1680,7 @@ describe("the agents only the cloud lists, and the ones under no listed bot", ()
     expect(rows).toHaveLength(1);
     expect(rows[0]?.textContent).toContain("Title of their-unlabelled-agent");
     expect(
-      within(rows[0] as HTMLElement).getByTestId("task-panel-not-updated")
-        .textContent,
+      within(rows[0]).getByTestId("task-panel-not-updated").textContent,
     ).toBe("Not updated yet");
     expect(groupHeadings()).toContainEqual(["Title of their-top", "1"]);
   });
@@ -948,6 +1779,87 @@ describe("Reveal in sidebar on an agent's tile", () => {
     expect(
       useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId],
     ).toBeUndefined();
+  });
+
+  it("scrolls an off-screen agent into the virtual window and serves its reveal request", () => {
+    const count = 120;
+    warm([
+      chatOf("bot-chain", { title: "Chain bot", chatKind: "bot" }),
+      ...Array.from({ length: count }, (_, index) =>
+        chatOf(`agent-${String(index).padStart(3, "0")}`, {
+          title: `Agent ${String(index).padStart(3, "0")}`,
+          parentId:
+            index === 0
+              ? "bot-chain"
+              : `agent-${String(index - 1).padStart(3, "0")}`,
+          chatKind: "agent",
+          createdAt: index + 1,
+        }),
+      ),
+    ]);
+    chatTreeLayout.setViewport(240);
+    showAgentsTab();
+    expect(rowIds()).not.toContain("agent-060");
+    act(() => {
+      useTaskPanelStore.getState().showView(tabId, "bots");
+    });
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("not warm");
+
+    act(() => {
+      revealChatInTaskPanel(handle, tabId, "agent-060");
+    });
+
+    expect(screen.getByTestId("task-panel-agents")).not.toBeNull();
+    expect(
+      agentRow("agent-060").closest("[data-sidebar-node-id]"),
+    ).not.toBeNull();
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId],
+    ).toBeUndefined();
+  });
+
+  it("does not scroll for an off-screen set-aside agent that has no sidebar reveal target", () => {
+    const count = 120;
+    warm([
+      chatOf("bot-chain", { title: "Chain bot", chatKind: "bot" }),
+      ...Array.from({ length: count }, (_, index) =>
+        chatOf(`agent-${String(index).padStart(3, "0")}`, {
+          title: `Agent ${String(index).padStart(3, "0")}`,
+          parentId:
+            index === 0
+              ? "bot-chain"
+              : `agent-${String(index - 1).padStart(3, "0")}`,
+          chatKind: "agent",
+          createdAt: index + 1,
+        }),
+      ),
+    ]);
+    setResult({
+      setAsideChatIds: [
+        { ownerUserId: OWNER, chatId: "agent-060" },
+        { ownerUserId: OWNER, chatId: "agent-080" },
+      ],
+      counts: { labelled: 0, unchecked: 0, setAside: 2, waiting: 0 },
+    });
+    chatTreeLayout.setViewport(240);
+    showAgentsTab();
+    act(() => {
+      useTaskPanelStore.getState().showView(tabId, "bots");
+    });
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("not warm");
+
+    act(() => {
+      revealChatInTaskPanel(handle, tabId, "agent-060");
+    });
+
+    expect(
+      chatTreeLayout.scrollRequests().filter((offset) => offset > 0),
+    ).toEqual([]);
+    expect(
+      useSidebarNodeRevealStore.getState().requestsByViewTabId[tabId],
+    ).not.toBeUndefined();
   });
 });
 
@@ -1102,10 +2014,29 @@ describe("narrowing the Agents tab", () => {
     showAgentsTab();
     const heading = headingOf("Alpha bot");
     expect(heading.getAttribute("aria-expanded")).toBe("true");
+    const controlledId = heading.getAttribute("aria-controls");
+    if (controlledId === null)
+      throw new Error("open group has no controlled rows");
+    const controlled = document.getElementById(controlledId);
+    if (controlled === null) throw new Error("controlled rows are missing");
+    expect(controlled.contains(agentRow("agent-one"))).toBe(true);
+    const workingId = screen
+      .getByTestId("task-panel-agents-working")
+      .getAttribute("aria-controls");
+    if (workingId === null)
+      throw new Error("Working has no controlled results");
+    const results = document.getElementById(workingId);
+    if (results === null) throw new Error("controlled results are missing");
+    expect(results.contains(heading)).toBe(true);
+    expect(
+      results.contains(screen.getByTestId("task-panel-agents-working")),
+    ).toBe(false);
 
     fireEvent.click(heading);
 
     expect(headingOf("Alpha bot").getAttribute("aria-expanded")).toBe("false");
+    expect(headingOf("Alpha bot").getAttribute("aria-controls")).toBeNull();
+    expect(document.getElementById(controlledId)).toBeNull();
     expect(rowIds()).toEqual(["agent-beta"]);
     expect(groupHeadings()).toEqual([
       ["Alpha bot", "3"],

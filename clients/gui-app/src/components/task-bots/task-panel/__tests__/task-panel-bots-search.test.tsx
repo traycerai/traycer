@@ -9,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
+import { chatTreeLayout } from "@/__tests__/chat-tree-virtual-layout";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type {
@@ -60,6 +61,12 @@ import { teammateTaskBots, type TeammateTaskBot } from "../teammate-task-chats";
 import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
 import { useOpenTaskBots } from "../use-task-bots";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+
+vi.mock("@tanstack/react-virtual", async (importOriginal) =>
+  (await import("@/__tests__/chat-tree-virtual-layout")).mockReactVirtual(
+    importOriginal,
+  ),
+);
 
 const navigateSpy = vi.hoisted(() => vi.fn<(...args: unknown[]) => void>());
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -265,6 +272,7 @@ function sidePaneChatIds(): string[] {
 }
 
 beforeEach(() => {
+  chatTreeLayout.reset();
   queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -790,7 +798,7 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
     const user = userEvent.setup();
     renderPanel();
     await user.type(searchInput(), text);
-    return await screen.findByTestId("task-panel-bots-search-result");
+    return screen.findByTestId("task-panel-bots-search-result");
   }
 
   it("marks a teammate's not-updated bot Not updated yet, and says the notice once, with the collaborator's name, as the tooltip on focus", async () => {
