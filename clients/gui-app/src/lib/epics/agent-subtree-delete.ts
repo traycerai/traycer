@@ -61,8 +61,7 @@ export function agentSubtreeDeleteBlockedReason(
         : chatActivityIndicator(session.store.getState())) ??
       awareness.get(target.id) ??
       false;
-    if (running !== false)
-      return `“${target.name}” is working. You can still delete only the selected agent.`;
+    if (running !== false) return `“${target.name}” is working. Stop it first.`;
     if (isProvisionalRecordRow(state, target.id))
       return `“${target.name}” is still loading.`;
     if (

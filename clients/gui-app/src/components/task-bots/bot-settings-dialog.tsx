@@ -3,6 +3,11 @@ import { useMutation } from "@tanstack/react-query";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
+import {
+  DeleteBotDialog,
+  LAST_BOT_REASON,
+  useBotDeleteRefusal,
+} from "@/components/task-bots/delete-bot-dialog";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import { MascotEditor } from "@/components/task-bots/mascot-editor";
 import {
@@ -291,7 +296,7 @@ function BotSettingsForm(props: {
   );
 }
 
-/** Archive bot, Cancel and Save; Archive bot opens its confirm. */
+/** Archive bot, Delete bot, Cancel and Save; Archive and Delete open their confirms. */
 function EditFooterActions(props: {
   readonly epicId: string;
   readonly chat: ChatProjection;
@@ -302,9 +307,18 @@ function EditFooterActions(props: {
 }): ReactNode {
   const { epicId, chat, hostId, saving } = props;
   const [confirmingArchive, setConfirmingArchive] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const last = useTaskBots().length < 2;
   return (
     <>
+      {confirmingDelete ? (
+        <DeleteBotDialog
+          bot={chat}
+          last={last}
+          onOpenChange={setConfirmingDelete}
+          onDeleted={() => closeSettingsOf(chat.id)}
+        />
+      ) : null}
       {confirmingArchive ? (
         <ArchiveBotDialog
           epicId={epicId}
@@ -315,11 +329,20 @@ function EditFooterActions(props: {
           onArchived={() => closeSettingsOf(chat.id)}
         />
       ) : null}
-      <ArchiveBotButton
-        hostId={hostId}
-        disabled={saving}
-        onArchive={() => setConfirmingArchive(true)}
-      />
+      <div className="mr-auto flex items-center gap-2">
+        <ArchiveBotButton
+          hostId={hostId}
+          last={last}
+          disabled={saving}
+          onArchive={() => setConfirmingArchive(true)}
+        />
+        <DeleteBotButton
+          bot={chat}
+          last={last}
+          disabled={saving}
+          onDelete={() => setConfirmingDelete(true)}
+        />
+      </div>
       <Button
         type="button"
         variant="ghost"
@@ -583,33 +606,62 @@ function useArchiveSupported(hostId: string): boolean {
 
 function ArchiveBotButton(props: {
   readonly hostId: string;
+  readonly last: boolean;
   readonly disabled: boolean;
   readonly onArchive: () => void;
 }): ReactNode {
   const supported = useArchiveSupported(props.hostId);
-  const last = useTaskBots().length < 2;
-  const button = (
-    <Button
-      type="button"
-      variant="destructive-ghost"
-      size="sm"
-      className={last ? undefined : "mr-auto"}
-      disabled={last || !supported || props.disabled}
-      onClick={props.onArchive}
-    >
-      Archive bot
-    </Button>
+  return (
+    <WithDisabledReason reason={props.last ? LAST_BOT_REASON : null}>
+      <Button
+        type="button"
+        variant="destructive-ghost"
+        size="sm"
+        disabled={props.last || !supported || props.disabled}
+        onClick={props.onArchive}
+      >
+        Archive bot
+      </Button>
+    </WithDisabledReason>
   );
-  if (!last) return button;
-  // A disabled button takes no pointer, so the reason hangs on its wrapper.
+}
+
+function DeleteBotButton(props: {
+  readonly bot: ChatProjection;
+  readonly last: boolean;
+  readonly disabled: boolean;
+  readonly onDelete: () => void;
+}): ReactNode {
+  const refusal = useBotDeleteRefusal(props.bot, props.last);
+  return (
+    <WithDisabledReason reason={refusal}>
+      <Button
+        type="button"
+        variant="destructive-ghost"
+        size="sm"
+        disabled={refusal !== null || props.disabled}
+        onClick={props.onDelete}
+      >
+        Delete bot
+      </Button>
+    </WithDisabledReason>
+  );
+}
+
+/** A disabled button takes no pointer, so its reason hangs on a wrapper. */
+function WithDisabledReason(props: {
+  readonly reason: string | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  if (props.reason === null) return props.children;
   return (
     <TooltipWrapper
-      label="A task needs at least one bot."
+      label={props.reason}
       side="top"
       sideOffset={undefined}
       align={undefined}
     >
-      <span className="flex mr-auto">{button}</span>
+      <span className="flex">{props.children}</span>
     </TooltipWrapper>
   );
 }

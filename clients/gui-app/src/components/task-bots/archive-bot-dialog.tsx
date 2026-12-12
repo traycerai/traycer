@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
+import { LAST_BOT_REASON } from "@/components/task-bots/delete-bot-dialog";
 import type { BotGroupMember } from "@/components/task-bots/task-panel/task-bots-model";
 import { useActiveBotGroup } from "@/components/task-bots/task-panel/use-task-bots";
 import { useEpicArchiveChats } from "@/hooks/epic/use-epic-chat-mutations";
@@ -169,7 +170,7 @@ export function ArchiveBotDialog(props: {
       cascadeSummary={null}
       actionLabel={busy.length > 0 ? "Stop & archive" : "Archive"}
       isPending={archive.isPending}
-      blockedReason={props.last ? "A task needs at least one bot." : null}
+      blockedReason={props.last ? LAST_BOT_REASON : null}
       onConfirm={() => {
         archive.mutate();
       }}
