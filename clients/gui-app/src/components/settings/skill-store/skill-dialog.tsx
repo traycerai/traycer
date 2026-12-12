@@ -238,7 +238,10 @@ function RemoveMenu(props: {
   readonly description: string;
   readonly onRemoved: () => void;
 }): ReactNode {
-  const [confirming, setConfirming] = useState(false);
+  // The base the question was asked on, held while it is open: a reread can
+  // move the list's base, and the confirmation must not remove a version it
+  // did not show. The store answers that base as stale instead.
+  const [askedBase, setAskedBase] = useState<string | null>(null);
   const remove = useSkillRemove(props.environmentId, props.skill);
   const writing = useSkillWriteOnItsWay(props.skill.skillId);
   return (
@@ -261,32 +264,35 @@ function RemoveMenu(props: {
           <DropdownMenuItem
             variant="destructive"
             disabled={writing}
-            onSelect={() => setConfirming(true)}
+            onSelect={() => setAskedBase(props.skill.base)}
           >
             Remove
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <ConfirmDestructiveDialog
-        open={confirming}
-        onOpenChange={setConfirming}
+        open={askedBase !== null}
+        onOpenChange={(open) => {
+          if (!open) setAskedBase(null);
+        }}
         title={removeTitle(props.skill.name)}
         description={props.description}
         cascadeSummary={null}
         actionLabel="Remove"
         isPending={remove.isPending}
         blockedReason={null}
-        onConfirm={() =>
-          remove.mutate(undefined, {
+        onConfirm={() => {
+          if (askedBase === null) return;
+          remove.mutate(askedBase, {
             // Written, the skill closes: removed here, it leaves the list and
             // the page lets it go; sent for approval, its line is in the
             // strip. Too late, only the question closes.
             onSuccess: (result) => {
               if (result.kind === "written") props.onRemoved();
-              else setConfirming(false);
+              else setAskedBase(null);
             },
-          })
-        }
+          });
+        }}
       />
     </>
   );

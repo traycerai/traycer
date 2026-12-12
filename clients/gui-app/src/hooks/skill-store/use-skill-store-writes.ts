@@ -235,20 +235,23 @@ function changedNotice(
   };
 }
 
-/** Remove: agents here stop using the skill, at once or once an admin accepts. */
+/**
+ * Remove, on top of `base`: agents here stop using the skill, at once or once
+ * an admin accepts. The base is sent as the caller asked, not read at send.
+ */
 export function useSkillRemove(
   environmentId: string,
-  skill: ChangeableSkill,
-): UseMutationResult<SkillWriteResult, Error, void> {
+  skill: { readonly skillId: string; readonly name: string },
+): UseMutationResult<SkillWriteResult, Error, string> {
   return useSkillStoreWrite(
     environmentId,
     skill.skillId,
     skillStoreMutationKeys.write(skill.skillId, "remove"),
-    () => ({
+    (base: string) => ({
       operation: {
         kind: "delete",
         skillId: skill.skillId,
-        base: skill.base,
+        base,
         reason: "Removed",
       },
       failure: `Couldn't remove ${skill.name}.`,
