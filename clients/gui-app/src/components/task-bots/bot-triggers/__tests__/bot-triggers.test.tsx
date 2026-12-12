@@ -2098,6 +2098,53 @@ describe("Triggers page, save, and conflict races", () => {
     ]);
   });
 
+  it("keeps Save usable when another Triggers view mounts during a save", async () => {
+    const held = deferred();
+    const server = createServer({
+      bindings: [MAIN_ONLY],
+      writeAnswerHold: held.promise,
+    });
+    const user = userEvent.setup();
+    const { queryClient } = renderTriggers(server, BASE);
+    await scopeLoaded();
+    fireEvent.change(branchInput(), { target: { value: "old" } });
+    await user.click(saveButton());
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(1);
+    });
+
+    render(triggerTree(queryClient, server, BASE));
+    await waitFor(() => {
+      expect(screen.getAllByRole("combobox", { name: "Scope" })).toHaveLength(
+        2,
+      );
+    });
+    server.state.writeAnswerHold = null;
+    held.resolve();
+
+    await waitFor(() => {
+      expect(screen.queryAllByTestId("bot-triggers-save-spinner")).toHaveLength(
+        0,
+      );
+      expect(cachedTriggers(queryClient, server)).toEqual([
+        { kind: "push", parameters: { branch: "old" } },
+      ]);
+    });
+    const [first] = screen.getAllByRole("textbox", { name: "branch" });
+    fireEvent.change(first, { target: { value: "again" } });
+    const [firstSave] = screen.getAllByRole("button", { name: "Save" });
+    await waitFor(() => {
+      expect(firstSave).toHaveProperty("disabled", false);
+    });
+    await user.click(firstSave);
+    await waitFor(() => {
+      expect(only(server, "bindings.update")).toHaveLength(2);
+    });
+    expect(only(server, "bindings.update")[1].binding.triggers).toEqual([
+      { kind: "push", parameters: { branch: "again" } },
+    ]);
+  });
+
   it("retires a held options page when the scope returns to a cached first page", async () => {
     const later = deferred();
     const server = createServer({

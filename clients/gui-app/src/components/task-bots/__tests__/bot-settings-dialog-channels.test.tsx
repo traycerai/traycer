@@ -377,7 +377,7 @@ describe("the bot settings dialog's Channels section", () => {
     await within(dialog).findByText("Couldn't load Channels.");
     expect(saveButton().disabled).toBe(true);
     expect(screen.getByRole("dialog")).not.toBeNull();
-    expect(useBotSettingsDialogStore.getState().target).toEqual({
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
       taskId: EPIC_ID,
       botChatId: BOT_ID,
     });
@@ -424,7 +424,7 @@ describe("the bot settings dialog's Channels section", () => {
     await within(dialog).findByText(
       "Couldn't save Channels. Save again to retry.",
     );
-    expect(useBotSettingsDialogStore.getState().target).toEqual({
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
       taskId: EPIC_ID,
       botChatId: BOT_ID,
     });
@@ -640,7 +640,7 @@ describe("the picture a Save of a changed look sends", () => {
     await within(dialog).findByText(MASCOT_FAILED);
     expect(host.appearanceWrites).toBe(1);
     expect(pictureWrites(server)).toEqual([]);
-    expect(useBotSettingsDialogStore.getState().target).toEqual({
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
       taskId: EPIC_ID,
       botChatId: BOT_ID,
     });
@@ -1074,7 +1074,7 @@ describe("the picture a Save of a changed look sends", () => {
     expect(host.appearanceWrites).toBe(1);
     expect(opsOf(server, "picture.stage")).toHaveLength(1);
     expect(opsOf(server, "picture.update")).toEqual([]);
-    expect(useBotSettingsDialogStore.getState().target).toEqual({
+    expect(useBotSettingsDialogStore.getState().target).toMatchObject({
       taskId: EPIC_ID,
       botChatId: BOT_ID,
     });
@@ -1211,7 +1211,12 @@ function triggerInput(testId: string): HTMLInputElement {
   return element;
 }
 
-function deferred(): { readonly promise: Promise<void>; resolve: () => void } {
+interface Deferred {
+  readonly promise: Promise<void>;
+  resolve: () => void;
+}
+
+function deferred(): Deferred {
   let resolve = (): void => undefined;
   const promise = new Promise<void>((done) => {
     resolve = done;
@@ -1528,28 +1533,7 @@ describe("the bot settings dialog's Triggers section", () => {
   });
 
   it("does not close a reopened dialog when an older save answers", async () => {
-    const held = deferred();
-    const server = createServer({
-      channels: [DISABLED_SLACK],
-      bindings: [LINEAR_ROW],
-      descriptors: [LINEAR_DESCRIPTOR],
-      bindingUpdateGate: held.promise,
-    });
-    const user = userEvent.setup();
-    openDialog(server, OWNER_ID, false, true);
-
-    const dialog = await screen.findByRole("dialog");
-    const branch = await within(dialog).findByRole("textbox", {
-      name: "branch",
-    });
-    fireEvent.change(branch, { target: { value: "old" } });
-    await waitFor(() => {
-      expect(saveButton().disabled).toBe(false);
-    });
-    await user.click(saveButton());
-    await waitFor(() => {
-      expect(opsOf(server, "bindings.update")).toHaveLength(1);
-    });
+    const { server, held } = await saveWithHeldAnswer();
 
     act(() => {
       closeBotSettings();
@@ -1572,14 +1556,8 @@ describe("the bot settings dialog's Triggers section", () => {
       { target: { value: "fresh" } },
     );
 
-    held.resolve();
     server.state.bindingUpdateGate = null;
-    await act(async () => {
-      await held.promise;
-      await new Promise((resolve) => {
-        setTimeout(resolve, 0);
-      });
-    });
+    held.resolve();
     await waitFor(() => {
       expect(queryClient.isMutating()).toBe(0);
     });
@@ -1594,4 +1572,55 @@ describe("the bot settings dialog's Triggers section", () => {
     ).toBeNull();
     expect(opsOf(server, "bindings.update")).toHaveLength(1);
   });
+
+  it("does not close a dialog opened again over a pending save", async () => {
+    const { server, held } = await saveWithHeldAnswer();
+    const pressedOn = useBotSettingsDialogStore.getState().target;
+
+    act(() => {
+      openBotSettings(EPIC_ID, BOT_ID);
+    });
+    const opening = useBotSettingsDialogStore.getState().target;
+    expect(opening?.opening).not.toBe(pressedOn?.opening);
+
+    server.state.bindingUpdateGate = null;
+    held.resolve();
+    await waitFor(() => {
+      expect(queryClient.isMutating()).toBe(0);
+    });
+
+    expect(useBotSettingsDialogStore.getState().target).toBe(opening);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(opsOf(server, "bindings.update")).toHaveLength(1);
+  });
 });
+
+/** Opens the dialog, edits the Linear branch, and presses Save; the server stores it and holds the answer. */
+async function saveWithHeldAnswer(): Promise<{
+  readonly server: Server;
+  readonly held: Deferred;
+}> {
+  const held = deferred();
+  const server = createServer({
+    channels: [DISABLED_SLACK],
+    bindings: [LINEAR_ROW],
+    descriptors: [LINEAR_DESCRIPTOR],
+    bindingUpdateGate: held.promise,
+  });
+  const user = userEvent.setup();
+  openDialog(server, OWNER_ID, false, true);
+
+  const dialog = await screen.findByRole("dialog");
+  const branch = await within(dialog).findByRole("textbox", {
+    name: "branch",
+  });
+  fireEvent.change(branch, { target: { value: "old" } });
+  await waitFor(() => {
+    expect(saveButton().disabled).toBe(false);
+  });
+  await user.click(saveButton());
+  await waitFor(() => {
+    expect(opsOf(server, "bindings.update")).toHaveLength(1);
+  });
+  return { server, held };
+}

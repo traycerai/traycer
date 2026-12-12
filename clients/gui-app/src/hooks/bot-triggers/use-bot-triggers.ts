@@ -1095,7 +1095,6 @@ async function runSave(input: SaveRun): Promise<BotTriggerSaveResult> {
   }
   if (gate.kind !== "go") return "idle";
   const target = gate.io;
-  const current = (): boolean => mine() && epochCurrent(target);
   // The write was captured while the read looked settled. It may no longer be.
   if (settledBindingList(target) === null) return "idle";
   input.savingRef.current = true;
@@ -1110,7 +1109,7 @@ async function runSave(input: SaveRun): Promise<BotTriggerSaveResult> {
       now: input.now,
       newId: input.newId,
     });
-    if (!current()) return outcome;
+    if (!mine()) return outcome;
     if (outcome === "saved" || outcome === "partial") {
       input.setSaveFailed(false);
       await refreshBindings(target);
@@ -1120,14 +1119,14 @@ async function runSave(input: SaveRun): Promise<BotTriggerSaveResult> {
     return outcome;
   } catch (error) {
     const outcome = stopOf(error);
-    if (outcome !== "unavailable" && current()) {
+    if (outcome !== "unavailable" && mine()) {
       target.setHeld(markStaleConfirm);
       await refreshBotReads(target);
     }
-    if (current()) input.setSaveFailed(true);
+    if (mine()) input.setSaveFailed(true);
     return outcome;
   } finally {
-    if (current()) {
+    if (mine()) {
       input.savingRef.current = false;
       input.setSaving(false);
     }
@@ -1426,12 +1425,6 @@ function bindingsEpochKeyFor(
   return bindingsEpochKeyOf(viewer.client, viewer.signIn, bot);
 }
 
-function epochCurrent(io: WriteIO): boolean {
-  return (
-    bindingsEpochValue(io.queryClient, io.bindingsEpochKey) === io.bindingsEpoch
-  );
-}
-
 function bindingsSeenUpdatedAt(io: WriteIO): number {
   const state = io.queryClient.getQueryState(
     botConnectorQueryKeys.bindings(io.scope, io.bot),
@@ -1441,7 +1434,8 @@ function bindingsSeenUpdatedAt(io: WriteIO): number {
 }
 
 function bindingsWriteCurrent(io: WriteIO, seenUpdatedAt: number): boolean {
-  if (!epochCurrent(io)) return false;
+  const epoch = bindingsEpochValue(io.queryClient, io.bindingsEpochKey);
+  if (epoch !== io.bindingsEpoch) return false;
   const state = io.queryClient.getQueryState(
     botConnectorQueryKeys.bindings(io.scope, io.bot),
   );
