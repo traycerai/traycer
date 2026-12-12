@@ -662,6 +662,8 @@ interface ChatTileSessionViewProps {
   readonly titleOwner?: ChatTitleOwner;
   readonly cloudChat?: CloudChatSummary;
   readonly ownerHostId?: string;
+  /** The person whose chat a published copy is, as its tile names them. */
+  readonly ownerUserId?: string;
   readonly restingSandbox?: RestingChatSandbox;
   /**
    * The road for a message to a chat its host may have dropped the records
@@ -2176,9 +2178,10 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   const courierSkin = useCourierChatSkin(view.node.id);
   const oldHistory = useDrawnOldHistory(view.node.id, courierSkin);
   const hasMessages = courierHasMessages(view.messages, view.transcriptWindow);
-  // The tile's own owner, as its title reads it: the live tile's tab names
-  // it, a published copy's cloud row does.
+  // The tile's own owner: the live tile's tab names it, a published copy's
+  // tile does, and its cloud row when it has one.
   const ownerUserId =
+    props.ownerUserId ??
     props.titleOwner?.ownerUserId ??
     props.cloudChat?.identity.ownerUserId ??
     null;
