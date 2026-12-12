@@ -1,8 +1,8 @@
 // A Personal MCP server or skill is one of the person's settings: the host
 // forwards only Remove and an MCP server's tool switches for it, and refuses
-// the rest with "Change this in Settings ▸ Personal." The rows say so up front and
-// hold those controls off. Rendered inside a real Personal page frame over a
-// fake host whose `environment.status` carries the items with `appliedAs`.
+// the rest. The rows hold those controls off. Rendered inside a real Personal
+// page frame over a fake host whose `environment.status` carries the items
+// with `appliedAs`.
 
 // The Personal pages read through the window's own host. Mocked at the scope
 // boundary, as the other Personal suites do.

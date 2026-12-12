@@ -611,7 +611,8 @@ describe("the page's tabs", () => {
     mountSkillsPage(shell, "team", "admin");
 
     await waitFor(() => {
-      expect(pageTab("Deleted", 2)).toBeTruthy();
+      pageTab("Skills", 6);
+      pageTab("Deleted", 2);
     });
     expect(pageTab("Skills", 6).getAttribute("aria-selected")).toBe("true");
   });
@@ -625,8 +626,8 @@ describe("the page's tabs", () => {
       expect(empty.callsTo("deleted")).toHaveLength(1);
     });
 
-    expect(pageTab("Skills", 0)).toBeTruthy();
-    expect(pageTab("Deleted", 0)).toBeTruthy();
+    pageTab("Skills", 0);
+    pageTab("Deleted", 0);
   });
 
   it("counts a new skill that only waits in no tab, because it has no row", async () => {

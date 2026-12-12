@@ -139,9 +139,7 @@ describe("The MCP servers page, viewing another host", () => {
       "providers.list": (request) =>
         request.native === null
           ? {
-              providers: CAPABLE.map((id) =>
-                providerState(id, { mcp: true }),
-              ),
+              providers: CAPABLE.map((id) => providerState(id, ["global"])),
               native: null,
             }
           : {

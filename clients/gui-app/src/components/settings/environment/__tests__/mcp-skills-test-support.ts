@@ -61,10 +61,10 @@ export const teamEnvironments = {
   ],
 };
 
-/** A provider row of the catalog, with the native lists it advertises. */
+/** A provider row of the catalog, with the scopes its MCP list reaches, or null for none. */
 export function providerState(
   providerId: ProviderId,
-  lists: { readonly mcp: boolean },
+  mcpListScopes: readonly ProviderNativeScope[] | null,
 ): ProviderCliState {
   return {
     providerId,
@@ -72,34 +72,35 @@ export function providerState(
     disabledBy: null,
     nativeCapabilities: {
       supportedTabs: [],
-      mcp: lists.mcp
-        ? {
-            transports: ["stdio", "http"],
-            authTypes: ["none"],
-            authActions: [],
-            actionScopes: {
-              list: ["global"],
-              add: ["global"],
-              update: ["global"],
-              remove: ["global"],
-              toggleServer: ["global"],
-              toggleTool: ["global"],
-              discover: ["global"],
-              auth: [],
+      mcp:
+        mcpListScopes === null
+          ? null
+          : {
+              transports: ["stdio", "http"],
+              authTypes: ["none"],
+              authActions: [],
+              actionScopes: {
+                list: mcpListScopes,
+                add: ["global"],
+                update: ["global"],
+                remove: ["global"],
+                toggleServer: ["global"],
+                toggleTool: ["global"],
+                discover: ["global"],
+                auth: [],
+              },
+              addServer: "cli",
+              removeServer: "cli",
+              updateServer: "patch",
+              perToolBacking: "native",
+              statusSource: "probe",
+              toolsSource: "probe",
+              schemasSource: "probe",
+              instructionsSource: "probe",
+              traycerSessionsOnlyEnforcement: false,
+              stdioDegradeNotice: false,
+              oauthDegradesToConfigOnly: false,
             },
-            addServer: "cli",
-            removeServer: "cli",
-            updateServer: "patch",
-            perToolBacking: "native",
-            statusSource: "probe",
-            toolsSource: "probe",
-            schemasSource: "probe",
-            instructionsSource: "probe",
-            traycerSessionsOnlyEnforcement: false,
-            stdioDegradeNotice: false,
-            oauthDegradesToConfigOnly: false,
-          }
-        : null,
       plugins: null,
       skills: null,
       modelProviders: null,
@@ -196,30 +197,6 @@ export function nativeScopeFor(listScopes: readonly ProviderNativeScope[]) {
     listWorkspaceRoot: null,
     listEnabled: true,
     workspacesLoading: false,
-  };
-}
-
-/** A provider whose MCP list reaches projects as well as global. */
-export function projectScopedProviderState(
-  providerId: ProviderId,
-): ProviderCliState {
-  const base = providerState(providerId, { mcp: true });
-  const { mcp } = base.nativeCapabilities;
-  return {
-    ...base,
-    nativeCapabilities: {
-      ...base.nativeCapabilities,
-      mcp:
-        mcp === null
-          ? null
-          : {
-              ...mcp,
-              actionScopes: {
-                ...mcp.actionScopes,
-                list: ["global", "project"],
-              },
-            },
-    },
   };
 }
 

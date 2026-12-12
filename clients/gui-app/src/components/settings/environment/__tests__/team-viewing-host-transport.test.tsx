@@ -176,7 +176,7 @@ describe("a team page whose viewing host's read failed in transport", () => {
       accentColor: null,
     };
     const state: ProviderCliState = {
-      ...providerState("openrouter", { mcp: false }),
+      ...providerState("openrouter", null),
       profiles: [profile],
     };
     const harness = mountTeamPage(poolSource("editor"), {

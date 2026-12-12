@@ -140,7 +140,7 @@ export function cursorProviderWithTeamRecordKey(): ProviderCliState {
 
 export function claudeLoginProviderRow(): ProviderCliState {
   return {
-    ...providerState("claude-code", { mcp: false }),
+    ...providerState("claude-code", null),
     candidates: [
       {
         kind: "bundled",

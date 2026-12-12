@@ -216,7 +216,7 @@ function handlers(options: {
       request.native === null
         ? {
             providers: (options.providers ?? CAPABLE).map((id) =>
-              providerState(id, { mcp: true }),
+              providerState(id, ["global"]),
             ),
             native: null,
           }

@@ -55,13 +55,6 @@ describe("the Skills page as Settings mounts it", () => {
     });
     const harness = mountTeamPage(source, {
       "environment.list": () => teamEnvironments,
-      "environment.configuration.skills.list": () => ({
-        outcome: "listed" as const,
-        revision: "rev-1",
-        policyRevision: null,
-        skills: [],
-        deletedBundled: [],
-      }),
     });
     vi.spyOn(harness.auth, "skillsRequest").mockImplementation(shell.request);
     useAuthStore.setState({
