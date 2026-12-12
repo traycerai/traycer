@@ -73,8 +73,8 @@ export function CourierMessageDetailsButton(props: {
   const open = props.details.openInDetailedView;
   // The switch unmounts this button, so focus would fall to the page. Where
   // the tile draws its view switch it goes there: it names the view the
-  // person is now in and is the way back. A phone's tile has none (its
-  // header's menu holds the switch), and focus is left alone.
+  // person is now in and is the way back. A phone's tile has none (the task's
+  // panel drawer holds the switch), and focus is left alone.
   const openInDetailedView =
     open === null
       ? null

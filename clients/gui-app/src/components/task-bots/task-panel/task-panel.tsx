@@ -84,7 +84,10 @@ import {
 import { TaskPanelAgentsTab } from "./task-panel-agents-tab";
 import { TaskPanelArtifactsTab } from "./task-panel-artifacts-tab";
 import { TaskPanelBotsTab } from "./task-panel-bots-tab";
-import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
+import {
+  useTaskPanelDrawerClose,
+  useTaskPanelDrawerFrontItems,
+} from "./task-panel-drawer-context";
 import { PanelFooter } from "./task-panel-parts";
 import { useTaskPanelFooterText } from "./task-panel-footer-text";
 import {
@@ -495,7 +498,8 @@ type TaskPanelDialog = "usage" | "sweep" | "write-commands";
  * The task's views beyond the six tabs, and the task's own upkeep, in the
  * panel menu board's order: how its changes are syncing, first and read
  * rather than pressed, with outstanding changes and the paused export under it
- * while either applies; then Files, Comments, Sharing and the factory; then
+ * while either applies; then, in the phone's drawer, the Detailed view of the
+ * chat behind it; then Files, Comments, Sharing and the factory; then
  * Usage, worktree cleanup and archived bots; then the music. A status that
  * wants a person to look marks the button too.
  *
@@ -543,6 +547,7 @@ function TaskPanelMoreMenuBody(props: {
 }): ReactNode {
   const { epicId, tabId, snapshotLoaded, status } = props;
   const inDrawer = useTaskPanelDrawerClose() !== null;
+  const frontItems = useTaskPanelDrawerFrontItems();
   const showView = useTaskPanelStore((state) => state.showView);
   const placement = useColumnOverlayPlacement("top");
   const viewsOffered = props.moreRegion !== null;
@@ -614,6 +619,7 @@ function TaskPanelMoreMenuBody(props: {
           {viewsOffered || factoryOffered || !snapshotLoaded ? (
             <DropdownMenuSeparator />
           ) : null}
+          {frontItems}
           {(viewsOffered ? MORE_VIEW_ORDER : []).map((view) => {
             const { label, icon: Icon } = MORE_VIEWS[view];
             return (
