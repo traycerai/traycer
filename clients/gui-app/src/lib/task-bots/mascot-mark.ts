@@ -1071,6 +1071,7 @@ export interface MascotMarkDrawing {
 
 // Bound retained drawings while allowing recently seen mascots to be reused.
 const MASCOT_DRAWING_CACHE_LIMIT = 256;
+// Discarded renders may change eviction order, but each value is pure for its key.
 const mascotDrawings = new Map<string, MascotMarkDrawing>();
 
 /** The mascot in whole CSS pixels at `size`, centred on the avatar. */
