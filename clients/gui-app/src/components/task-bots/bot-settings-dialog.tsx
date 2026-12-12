@@ -10,7 +10,6 @@ import {
   useBotSettingsDialogStore,
 } from "@/components/task-bots/bot-settings-dialog-store";
 import { useRenameCanvasTabCommit } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
-import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
 import { SlackMark } from "@/components/icons/slack-mark";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -92,18 +91,16 @@ function BotSettingsDialog(props: {
   const onOpenChange = (open: boolean) => {
     if (!open) closeBotSettings();
   };
-  // Every read and write here goes to the host that owns the chat.
+  // Every write here goes to the host that owns the chat.
   const form = (
-    <TabHostContext.Provider value={hostId}>
-      <BotSettingsForm
-        key={chat.id}
-        epicId={props.epicId}
-        viewTabId={viewTabId}
-        chat={chat}
-        hostId={hostId}
-        boxes={sheet ? SHEET_FORM_BOXES : DIALOG_FORM_BOXES}
-      />
-    </TabHostContext.Provider>
+    <BotSettingsForm
+      key={chat.id}
+      epicId={props.epicId}
+      viewTabId={viewTabId}
+      chat={chat}
+      hostId={hostId}
+      boxes={sheet ? SHEET_FORM_BOXES : DIALOG_FORM_BOXES}
+    />
   );
   if (sheet) {
     return (
