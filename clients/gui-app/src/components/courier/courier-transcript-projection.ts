@@ -1,5 +1,6 @@
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import type { ToolCallQuotedPersonMessage } from "@traycer/protocol/persistence/epic/content-blocks";
 import { isUncheckedCommandNotice } from "@/components/chat/segments/unchecked-command-notice";
 import { requestIdOfAnswerMessage } from "@/components/chat/segments/use-request-session";
@@ -109,6 +110,20 @@ function greetingTurnRow(row: ChatMessage): ChatMessage | null {
   );
   if (kept.length === 0) return null;
   return kept.length === row.segments.length ? row : { ...row, segments: kept };
+}
+
+/**
+ * Whether the bot view never draws a row as a row of its own, from its index
+ * entry alone, before its body loads: a message another agent sent (the rule
+ * {@link projectCourierTranscript} applies to the body), or a person's
+ * reaction to a send. Every other row is decided by its body.
+ */
+export function courierHidesUnloadedRow(entry: RowSkeletonEntry): boolean {
+  if (entry.role !== "user") return false;
+  if (entry.personReaction === true) return true;
+  return (
+    entry.sentByAgent === true && requestIdOfAnswerMessage(entry.rowId) === null
+  );
 }
 
 /** What a row's projection reads beyond the row itself. */
