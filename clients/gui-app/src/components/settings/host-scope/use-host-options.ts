@@ -14,7 +14,6 @@ import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 import { useDerivedEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
 import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
-import { useNowMs } from "@/components/settings/panels/host-settings-panel-hooks";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import {
   readLocalHostSnapshot,
@@ -38,9 +37,7 @@ import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { hasReadyRemoteSession } from "@traycer-clients/shared/host-transport/remote/index";
-
-/** The cadence relative-time labels in the host pickers refresh at. */
-const HOST_OPTION_LABEL_TICK_MS = 60_000;
+import { useSampledNow } from "@/lib/relative-time";
 
 /**
  * THE answer to "what hosts does this account have, and can I reach them".
@@ -197,9 +194,12 @@ export function useHostOptions(): HostOptions {
   // hook - narrators take this one, gates take that one - and this file is a
   // narrator in all four of its consumers.
   const activeHostId = useDerivedEffectiveHostId();
-  // A minute: this clock only feeds relative-time labels, which are allowed to
-  // be up to a tick behind. Nothing here holds a gate on it.
-  const nowMs = useNowMs(HOST_OPTION_LABEL_TICK_MS, true);
+  // The app's shared minute clock: this only feeds relative-time labels, which
+  // are allowed to be up to a tick behind, and nothing here holds a gate on
+  // it. Sharing it lets every picker's refresh land in the commit that
+  // refreshes every other relative-time label, rather than one commit per
+  // picker on a clock of its own.
+  const nowMs = useSampledNow();
 
   const directoryQuery = useHostDirectoryList();
   const registryQuery = useRegisteredHosts();

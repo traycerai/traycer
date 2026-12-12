@@ -7,16 +7,24 @@ import {
   vi,
   type Mock,
 } from "vitest";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { Profiler, type ReactNode } from "react";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxListResponse } from "@traycer/protocol/host/sandbox-control";
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { pickableHostOptions } from "@/components/settings/host-scope/host-option-model";
 import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
+import { useRelativeTimestamp } from "@/lib/relative-time";
 
 /**
  * A sandbox list whose FIRST read failed leaves every sandbox's control-plane
@@ -69,12 +77,14 @@ const queries = vi.hoisted<{
   readonly sandboxRefetch: Mock;
   sandboxList: QueryStub<SandboxListResponse> | null;
   registryHosts: readonly HostListItem[];
+  leases: readonly HostLeaseSnapshot[];
 }>(() => ({
   directoryRefetch: vi.fn(),
   registryRefetch: vi.fn(),
   sandboxRefetch: vi.fn(),
   sandboxList: null,
   registryHosts: [],
+  leases: [],
 }));
 
 vi.mock("@/lib/host", () => ({
@@ -106,7 +116,7 @@ vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({
   useRemoteSessionsPollReadiness: () => () => false,
 }));
 vi.mock("@/hooks/host/use-host-lease", () => ({
-  useHostLeases: () => [],
+  useHostLeases: () => queries.leases,
 }));
 vi.mock("@/hooks/host/use-selection-authority-attached", () => ({
   useSelectionAuthorityAttached: () => true,
@@ -126,7 +136,7 @@ function sandboxList(
   return { data, isError, isLoading, refetch: queries.sandboxRefetch };
 }
 
-function renderOptions() {
+function installRunnerHost(): void {
   runnerHost.current = new MockRunnerHost({
     signInUrl: "https://auth.traycer.invalid/sign-in",
     authnBaseUrl: "http://localhost:5005",
@@ -145,17 +155,27 @@ function renderOptions() {
     traycerCli: undefined,
     hostManagement: null,
   });
+}
+
+function queryWrapper(): (props: {
+  readonly children: ReactNode;
+}) => ReactNode {
   const queryClient = new QueryClient();
-  const wrapper = (props: { readonly children: ReactNode }): ReactNode => (
+  return (props) => (
     <QueryClientProvider client={queryClient}>
       {props.children}
     </QueryClientProvider>
   );
-  return renderHook(() => useHostOptions(), { wrapper });
+}
+
+function renderOptions() {
+  installRunnerHost();
+  return renderHook(() => useHostOptions(), { wrapper: queryWrapper() });
 }
 
 beforeEach(() => {
   queries.registryHosts = [registryRow("sandbox")];
+  queries.leases = [];
   queries.directoryRefetch.mockClear();
   queries.registryRefetch.mockClear();
   queries.sandboxRefetch.mockClear();
@@ -260,5 +280,104 @@ describe("useHostOptions while the sandbox list is on its first read", () => {
     expect(
       pickableHostOptions(result.current.hosts, null).map((h) => h.hostId),
     ).toContain(SANDBOX_HOST_ID);
+  });
+});
+
+// The picker's relative-time labels run on the app's shared minute clock, so
+// every picker (and every other relative-time label) refreshes in one commit
+// rather than one commit per picker on a clock of its own.
+describe("useHostOptions on the shared minute clock", () => {
+  const T0 = Date.parse("2026-01-01T12:00:00Z");
+
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "Date",
+      ],
+    });
+    vi.setSystemTime(T0);
+    queries.sandboxList = sandboxList({ sandboxes: [] }, false, false);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function OptionsConsumer(props: { readonly id: string }): ReactNode {
+    const options = useHostOptions();
+    return <output data-testid={props.id}>{options.nowMs}</output>;
+  }
+
+  function TimestampLabel(): ReactNode {
+    return (
+      <output data-testid="label">
+        {useRelativeTimestamp(T0 - 3_600_000)}
+      </output>
+    );
+  }
+
+  it("refreshes two pickers mounted apart, and a relative-time label, in one commit at the minute tick", async () => {
+    installRunnerHost();
+    const Wrapper = queryWrapper();
+    const commits: string[] = [];
+    const tree = (second: boolean): ReactNode => (
+      <Wrapper>
+        <Profiler
+          id="pickers"
+          onRender={(_id, phase) => {
+            commits.push(phase);
+          }}
+        >
+          <OptionsConsumer id="first" />
+          {second ? <OptionsConsumer id="second" /> : null}
+          <TimestampLabel />
+        </Profiler>
+      </Wrapper>
+    );
+    const view = render(tree(false));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    // Mounted 20 s after the first: clocks of their own would tick 20 s apart.
+    view.rerender(tree(true));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const firstNow = screen.getByTestId("first").textContent;
+    commits.length = 0;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(65_000);
+    });
+
+    expect(screen.getByTestId("first").textContent).not.toBe(firstNow);
+    expect(screen.getByTestId("second").textContent).toBe(
+      screen.getByTestId("first").textContent,
+    );
+    expect(commits).toEqual(["update"]);
+  });
+
+  it("moves an offline host's last-seen label on the minute tick", async () => {
+    const lastSeenAt = new Date(T0 - 50 * 60_000).toISOString();
+    const row = registryRow("personal");
+    queries.registryHosts = [{ ...row, status: { ...row.status, lastSeenAt } }];
+    queries.leases = [
+      { hostId: SANDBOX_HOST_ID, status: "dead", dead: { reason: "offline" } },
+    ];
+    const { result } = renderOptions();
+    const detail = (): string | null | undefined =>
+      result.current.hosts.find((host) => host.hostId === SANDBOX_HOST_ID)
+        ?.health.detail;
+    expect(detail()).toBe("Last seen 50m ago");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    expect(detail()).toBe("Last seen 51m ago");
   });
 });
