@@ -1096,7 +1096,7 @@ function SkillBody(props: {
       ) : null}
       {body.trim().length === 0 ? (
         <p className="min-h-0 flex-1 py-3 text-ui-sm text-muted-foreground">
-          This skill has frontmatter but no instructions.
+          This skill has no instructions.
         </p>
       ) : (
         <div

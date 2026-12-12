@@ -235,6 +235,12 @@ function ProviderSkillsTabBody({
     [skills, hiddenSources, sourceFilterActive, searchQuery],
   );
   const skillSearchActive = isProviderListSearchActive(searchQuery);
+  // A search result is announced only over a list that was read: while it is
+  // loading, failed or waits for an account there is nothing it could match.
+  const searchResultCount =
+    canList && listQuery.data !== undefined && !listQuery.isError
+      ? filteredSkills.length
+      : null;
   const isMutating = mutate.isPending;
   // `canList &&` is load-bearing: a disabled TanStack query stays `isPending`
   // forever (pending status, idle fetchStatus), so without it a contract whose
@@ -704,7 +710,7 @@ function ProviderSkillsTabBody({
           <ProviderListSearch
             query={searchQuery}
             onQueryChange={setSearchQuery}
-            resultCount={filteredSkills.length}
+            resultCount={searchResultCount}
             resourceLabel="skills"
           />
           <SkillSourceFilterMenu
@@ -1183,13 +1189,13 @@ function SkillsEmptyState({
 }
 
 /**
- * Annotated rather than bare: the two frontmatter keys are the entire contract
- * between a skill and the agent, and `description` is the one that decides
- * whether the skill is ever loaded.
+ * Copied as it stands, it must read as a skill. A YAML comment ends a plain
+ * value, so only `name`, which fits on its line, carries one: on
+ * `description` it would drop the lines that follow and the whole frontmatter.
  */
 const EXAMPLE_SKILL_MD = `---
 name: review-pr          # the /command you type
-description: Reviews a   # what the agent matches on
+description: Reviews a
   pull request for bugs.
   Use when asked to
   review code or a diff.
