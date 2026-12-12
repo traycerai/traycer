@@ -7,7 +7,10 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { SandboxUsageSummary } from "@/components/usage-analytics/sandbox-usage-summary";
+import {
+  SandboxResourcesSummary,
+  SandboxUsageSummary,
+} from "@/components/usage-analytics/sandbox-usage-summary";
 import { useSandboxUsageSummary } from "@/hooks/usage-analytics/use-sandbox-usage-summary-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -467,6 +470,15 @@ function AccountSandboxUsage(props: {
         model={props.model}
         onSelect={null}
       />
+      {enabled && query.data !== undefined ? (
+        <SandboxResourcesSummary
+          key={ownerScope}
+          client={props.client}
+          owner={props.owner}
+          window={query.data.window}
+          timezone={query.timezone}
+        />
+      ) : null}
       {query.isEnabled && (retryable || retrying) ? (
         <Button
           type="button"
