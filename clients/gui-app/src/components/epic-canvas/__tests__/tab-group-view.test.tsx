@@ -41,12 +41,19 @@ import {
   chatPlacementAuthority,
   type ChatOpenAddress,
 } from "@/lib/chats/chat-open-expectations";
-import type { ChatOpenExpectation } from "@traycer/protocol/host/agent/gui/subscribe";
+import type {
+  ChatOpenExpectation,
+  ChatSubscribeClientFrame,
+} from "@traycer/protocol/host/agent/gui/subscribe";
+import type { ChatLoadRangeRequest } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { HOST_OLDER_THAN_DATA_FATAL_CODE } from "@traycer/protocol/host/store-formats";
 
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { ChatOwnerPoolState } from "@/lib/chats/chat-owner-pool-state";
+import { retryClosedChatSessions } from "@/lib/chats/chat-session-wake-retry";
 import type { ChatSessionAddress } from "@/stores/chats/session-registry";
 import {
+  hostRefusesEpicStore,
   recordHostOlderThanDataRefusal,
   resetHostOlderThanDataRefusalsForTests,
 } from "@/lib/chats/host-older-than-data-refusals";
@@ -459,6 +466,10 @@ vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => {
         ? actual.useExistingChatSessionHandle(...args)
         : null,
     useChatSessionHandle: () => null,
+    useChatTileSessionBinding: () => ({
+      binding: null,
+      retryOwnerProbe: null,
+    }),
     // What the tile's own binding recorded (the registry's suite proves the
     // binding records it) stands in for the record where a test names one;
     // every other tile reads the real record, which holds nothing here.
@@ -498,6 +509,9 @@ vi.mock("@/lib/chats/chat-owner-pool-state", async (importOriginal) => {
     await importOriginal<typeof import("@/lib/chats/chat-owner-pool-state")>();
   return {
     ...actual,
+    readChatOwnerPoolState: (
+      ...args: Parameters<typeof actual.readChatOwnerPoolState>
+    ) => testState.ownerPoolState ?? actual.readChatOwnerPoolState(...args),
     useChatOwnerPoolState: (hostId: string | null) => {
       const real = actual.useChatOwnerPoolState(hostId);
       return testState.ownerPoolState ?? real;
@@ -730,18 +744,25 @@ function createChatHandle(args: {
   readonly servingHostId: string;
   readonly scopeKey: string;
   readonly expectedOwnerUserId: string | null;
+  readonly beforeCreateStream?: () => void;
 }): {
   readonly handle: ChatSessionStoreHandle;
   readonly callbacks: ChatStreamCallbacks;
+  readonly callbacksAt: (index: number) => ChatStreamCallbacks;
+  readonly sent: ChatSubscribeClientFrame[];
+  readonly rangeRequests: ChatLoadRangeRequest[];
+  readonly streamCreations: () => number;
 } {
   const { instanceId, servingHostId, scopeKey, expectedOwnerUserId } = args;
-  const callbacksRef: { current: ChatStreamCallbacks | null } = {
-    current: null,
-  };
+  const callbacksByStream: ChatStreamCallbacks[] = [];
+  const sent: ChatSubscribeClientFrame[] = [];
+  const rangeRequests: ChatLoadRangeRequest[] = [];
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: CHAT.hostId,
     servingHostId,
+    readServingHostVersion: () =>
+      testState.directoryEntries.get(servingHostId)?.version ?? null,
     epicId: "epic-1",
     chatId: CHAT.id,
     userId: "clicked-owner",
@@ -753,12 +774,15 @@ function createChatHandle(args: {
       : {}),
     streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
     streamClientFactory: (_epicId, _chatId, nextCallbacks) => {
-      callbacksRef.current = nextCallbacks;
+      args.beforeCreateStream?.();
+      callbacksByStream.push(nextCallbacks);
       return {
-        sendAction: () => undefined,
+        sendAction: (frame) => sent.push(frame),
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => false,
-        requestTranscriptRange: () => undefined,
+        requestTranscriptRange: (request) => {
+          rangeRequests.push(request);
+        },
         requestResnapshot: () => undefined,
         close: () => undefined,
       };
@@ -778,11 +802,24 @@ function createChatHandle(args: {
   onTestFinished(() => {
     registry.disposeForEpic("epic-1");
   });
-  const callbacks = callbacksRef.current;
-  if (callbacks === null) {
+  const callbacks = callbacksByStream.at(0);
+  if (callbacks === undefined) {
     throw new Error("expected the chat store to open its stream factory");
   }
-  return { handle, callbacks };
+  return {
+    handle,
+    callbacks,
+    callbacksAt: (index) => {
+      const streamCallbacks = callbacksByStream.at(index);
+      if (streamCallbacks === undefined) {
+        throw new Error(`expected chat stream callback ${index}`);
+      }
+      return streamCallbacks;
+    },
+    sent,
+    rangeRequests,
+    streamCreations: () => callbacksByStream.length,
+  };
 }
 
 function createIndexUnavailableChatHandle(
@@ -872,6 +909,36 @@ function clickedOwnerPoolSnapshot(): WindowedChatSnapshot {
         interviewAnswerability: [],
         latestAssistantAuthFailureTurnKey: null,
         setupCardWindows: [],
+      },
+    },
+  };
+}
+
+function ownerRetrySnapshot(
+  sentFrame: Extract<ChatSubscribeClientFrame, { kind: "send" }>,
+): WindowedChatSnapshot {
+  const sentMessage: OpenMessage = {
+    role: "user",
+    messageId: sentFrame.messageId,
+    sender: sentFrame.sender,
+    message: {
+      kind: "user",
+      content: sentFrame.content,
+      browserAnnotations: sentFrame.browserAnnotations,
+    },
+    timestamp: 2,
+    sessionAnchor: null,
+  };
+  const initial = clickedOwnerPoolSnapshot();
+  return {
+    ...initial,
+    snapshot: {
+      ...initial.snapshot,
+      transcriptEpoch: 2,
+      rowCount: 2,
+      tail: {
+        ...initial.snapshot.tail,
+        messages: [...initial.snapshot.tail.messages, sentMessage],
       },
     },
   };
@@ -1247,6 +1314,7 @@ describe("<TabGroupView />", () => {
     cleanup();
     testState.mounts.clear();
     testState.unmounts.clear();
+    testState.renderedTileRefs.clear();
     testState.renderedTileRefs.clear();
     testState.deferredClicks.clear();
     testState.deferredRemovalClicks.clear();
@@ -4017,6 +4085,9 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     testState.directoryEntries.clear();
     testState.poolConfigured = false;
     testState.useActualChatSessionRegistry = false;
+    testState.ownerPoolState = null;
+    testState.projectedOwnerUserId = "user-1";
+    testState.tileSessionAddresses.clear();
     testState.sessionHostId = null;
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -4024,7 +4095,423 @@ describe("<TabGroupView /> published-copy fallback follows the chat's serving wi
     resetChatRemoteDeletionRegistryForTesting();
     resetTileSurfaceMembershipForTesting();
     resetTileSurfaceEnvironmentRegistryForTesting();
+    resetHostOlderThanDataRefusalsForTests();
   });
+
+  it.each([
+    "automatic recovery",
+    "a failed factory",
+    "a failed probe",
+    "a wake retry on an unknown build",
+  ] as const)(
+    "retains the offscreen owner's refusal until fresh proof with %s",
+    async (recovery) => {
+      const taggedChat: EpicCanvasTileRef = {
+        ...CHAT,
+        ownerUserId: "clicked-owner",
+      };
+      const copyId = "published-chat:epic-1:clicked-owner:chat-1";
+      const unknownBuild = recovery === "a wake retry on an unknown build";
+      const initialEntry = {
+        ...remoteEntry(CHAT.hostId, sandboxFacts("team-1")),
+        version: unknownBuild ? null : "2.0.0",
+      };
+      testState.poolConfigured = true;
+      testState.projectedOwnerUserId = "clicked-owner";
+      testState.ownerPoolState = "ready";
+      testState.useActualChatSessionRegistry = true;
+      testState.tileSessionAddresses.set(taggedChat.instanceId, CHAT.id);
+      testState.directoryEntries.set(CHAT.hostId, initialEntry);
+      witness.set({
+        ownerHostId: CHAT.hostId,
+        state: "live",
+        catchingUp: null,
+      });
+      useAuthStore.setState({
+        status: "signed-in",
+        profile: {
+          userId: "clicked-owner",
+          userName: "Clicked owner",
+          email: "clicked-owner@example.test",
+        },
+        contextMetadata: {
+          userId: "clicked-owner",
+          username: "Clicked owner",
+        },
+      });
+      onTestFinished(() => useAuthStore.getState().setSignedOut());
+      const beforeCreateStream = vi.fn();
+      const owner = createChatHandle({
+        instanceId: null,
+        servingHostId: CHAT.hostId,
+        scopeKey: "clicked-owner:owner-chat\u0000no-expectation",
+        expectedOwnerUserId: "clicked-owner",
+        beforeCreateStream,
+      });
+      const baseSnapshot = clickedOwnerPoolSnapshot();
+      const initialSnapshot: WindowedChatSnapshot = {
+        ...baseSnapshot,
+        snapshot: {
+          ...baseSnapshot.snapshot,
+          access: { ...baseSnapshot.snapshot.access, canAct: true },
+        },
+      };
+      const taggedView = () => (
+        <ChatServingWitnessContext.Provider value={witness}>
+          {groupView([taggedChat], taggedChat.instanceId, true)}
+        </ChatServingWitnessContext.Provider>
+      );
+      act(() => {
+        owner.callbacks.onConnectionStatus("open", null, null, null);
+        owner.callbacks.onWindowedSnapshot(initialSnapshot);
+      });
+      seedCanvas([taggedChat], taggedChat.instanceId);
+      const firstMount = render(taggedView());
+      await waitFor(() => {
+        expect(testState.renderedTileRefs.get(CHAT.id)).toMatchObject({
+          type: "chat",
+          instanceId: taggedChat.instanceId,
+        });
+      });
+
+      const content = {
+        type: "doc" as const,
+        content: [
+          {
+            type: "paragraph" as const,
+            content: [{ type: "text" as const, text: "Unacknowledged send" }],
+          },
+        ],
+      };
+      act(() => {
+        owner.handle.store.getState().sendMessage({
+          content,
+          sender: { type: "user", userId: "clicked-owner" },
+          settings: {
+            ultracode: false,
+            harnessId: "claude",
+            model: "claude-live",
+            permissionMode: "full_access",
+            reasoningEffort: "low",
+            serviceTier: null,
+            agentMode: "regular",
+            profileId: null,
+          },
+          attachments: [],
+          deliveryPolicy: "auto",
+          restore: { content, browserAnnotations: [] },
+        });
+      });
+      const sent = owner.sent.filter((frame) => frame.kind === "send");
+      expect(sent).toHaveLength(1);
+      const sentFrame = sent.at(0);
+      if (sentFrame === undefined) throw new Error("expected a user send");
+
+      firstMount.unmount();
+      const registry = __getChatSessionRegistryForTests();
+      act(() => {
+        registry.releaseHandle("epic-1", CHAT.id, CHAT.hostId, owner.handle);
+      });
+      expect(registry.peek("epic-1", CHAT.id, CHAT.hostId)).toBe(owner.handle);
+
+      const fatalClose: FatalErrorDetails = {
+        code: HOST_OLDER_THAN_DATA_FATAL_CODE,
+        reason: "The host is older than the data",
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      };
+      act(() => {
+        owner.callbacks.onConnectionStatus(
+          "closed",
+          { kind: "fatalError", signInVerdict: null, details: fatalClose },
+          null,
+          null,
+        );
+      });
+      const refusesInitialBuild = () =>
+        hostRefusesEpicStore({
+          hostId: CHAT.hostId,
+          epicId: "epic-1",
+          hostVersion: initialEntry.version,
+        });
+      expect(refusesInitialBuild()).toBe(true);
+      expect(owner.handle.store.getState().snapshotLoaded).toBe(true);
+      expect(owner.handle.store.getState().pendingUserMessages).toHaveLength(1);
+      expect(owner.sent.filter((frame) => frame.kind === "send")).toHaveLength(
+        1,
+      );
+      const retainedClose = owner.handle.store.getState().fatalClose;
+      expect(retainedClose?.code).toBe(HOST_OLDER_THAN_DATA_FATAL_CODE);
+      const currentSnapshot = ownerRetrySnapshot(sentFrame);
+
+      if (unknownBuild) {
+        seedCanvas([taggedChat], taggedChat.instanceId);
+        const blocked = render(taggedView());
+        expect(blocked.getByTestId(`tile-${copyId}`)).toBeTruthy();
+        expect(refusesInitialBuild()).toBe(true);
+        blocked.unmount();
+
+        act(() => {
+          retryClosedChatSessions([owner.handle], "wake-resume");
+        });
+        expect(owner.streamCreations()).toBe(2);
+        const reopened = owner.callbacksAt(1);
+        act(() => {
+          reopened.onConnectionStatus("open", null, null, null);
+          owner.callbacks.onWindowedSnapshot(currentSnapshot);
+        });
+        expect(refusesInitialBuild()).toBe(true);
+        expect(owner.handle.store.getState().pendingUserMessages).toHaveLength(
+          1,
+        );
+
+        const pendingTail: WindowedChatSnapshot = {
+          ...currentSnapshot,
+          snapshot: {
+            ...currentSnapshot.snapshot,
+            indexRevision: 2,
+            tail: { fromOrdinal: 2, messages: [], events: [] },
+          },
+        };
+        act(() => reopened.onWindowedSnapshot(pendingTail));
+        const request = owner.rangeRequests.at(-1);
+        if (request === undefined) {
+          throw new Error("expected an owner range read");
+        }
+        expect(request).toMatchObject({ epoch: 2, fromOrdinal: 0 });
+        act(() => {
+          reopened.onWindowedSnapshot({
+            ...pendingTail,
+            snapshot: {
+              ...pendingTail.snapshot,
+              indexRevision: 1,
+              queue: { status: "paused", items: [] },
+            },
+          });
+        });
+        const waiting = owner.handle.store.getState();
+        expect(waiting.transcriptWindow.indexRevision).toBe(2);
+        expect(waiting.transcriptBaselineEpoch).not.toBe(
+          waiting.connectionEpoch,
+        );
+        expect(refusesInitialBuild()).toBe(true);
+        expect(waiting.pendingUserMessages).toHaveLength(1);
+
+        const { entries } = clickedOwnerPoolSkeleton(currentSnapshot).chunk;
+        const rowIds = entries.map((entry) => entry.rowId);
+        act(() => {
+          reopened.onRange({
+            kind: "range",
+            hasBinaryPayload: false,
+            epicId: currentSnapshot.epicId,
+            chatId: currentSnapshot.chatId,
+            range: {
+              requestId: request.requestId,
+              epoch: request.epoch,
+              fromOrdinal: request.fromOrdinal,
+              rowIds,
+              messages: currentSnapshot.snapshot.tail.messages,
+              events: [],
+              rowContext: {},
+              reachedStart: true,
+              reachedEnd: true,
+            },
+          });
+        });
+        const hydrated = owner.handle.store.getState();
+        expect(hydrated.transcriptBaselineEpoch).toBe(hydrated.connectionEpoch);
+        expect(hydrated.queue.status).toBe("paused");
+        expect(hydrated.pendingUserMessages).toHaveLength(0);
+        expect(refusesInitialBuild()).toBe(false);
+
+        seedCanvas([taggedChat], taggedChat.instanceId);
+        const live = render(taggedView());
+        expect(live.getByTestId(`tile-${CHAT.id}`)).toBeTruthy();
+        expect(live.queryByTestId(`tile-${copyId}`)).toBeNull();
+        expect(owner.streamCreations()).toBe(2);
+        expect(
+          owner.sent.filter((frame) => frame.kind === "send"),
+        ).toHaveLength(1);
+        return;
+      }
+
+      const upgradedEntry = { ...initialEntry, version: "2.1.0" };
+      seedCanvas([taggedChat], taggedChat.instanceId);
+      const remount = render(taggedView());
+      expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+      expect(registry.peek("epic-1", CHAT.id, CHAT.hostId)).toBe(owner.handle);
+      expect(
+        remount.queryByRole("button", { name: "Retry loading chat" }),
+      ).toBeNull();
+      testState.directoryEntries.set(CHAT.hostId, upgradedEntry);
+      for (const ownerState of ["holding", "connecting"] as const) {
+        testState.ownerPoolState = ownerState;
+        remount.rerender(taggedView());
+        expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+        expect(beforeCreateStream).toHaveBeenCalledTimes(1);
+        expect(
+          remount.queryByRole("button", { name: "Retry loading chat" }),
+        ).toBeNull();
+      }
+      if (recovery === "a failed factory") {
+        beforeCreateStream.mockImplementationOnce(() => {
+          throw new Error("owner stream failed to open");
+        });
+      }
+      testState.ownerPoolState = "ready";
+      remount.rerender(taggedView());
+      if (recovery === "a failed factory") {
+        await waitFor(() =>
+          expect(beforeCreateStream).toHaveBeenCalledTimes(2),
+        );
+        expect(owner.streamCreations()).toBe(1);
+        expect(owner.handle.store.getState().fatalClose).toBe(retainedClose);
+        expect(
+          remount.container.querySelector(`[data-testid="tile-${copyId}"]`),
+        ).not.toBeNull();
+        fireEvent.click(
+          remount.getByRole("button", { name: "Retry loading chat" }),
+        );
+        expect(beforeCreateStream).toHaveBeenCalledTimes(3);
+        expect(
+          remount.queryByRole("button", { name: "Retry loading chat" }),
+        ).toBeNull();
+      }
+      await waitFor(() => {
+        expect(owner.streamCreations()).toBe(2);
+      });
+      expect(
+        hostRefusesEpicStore({
+          hostId: CHAT.hostId,
+          epicId: "epic-1",
+          hostVersion: "2.1.0",
+        }),
+      ).toBe(false);
+      await waitFor(() => {
+        expect(
+          remount.container.querySelector(`[data-testid="tile-${copyId}"]`),
+        ).not.toBeNull();
+        expect(testState.renderedTileRefs.get(copyId)).toMatchObject({
+          type: "published-chat",
+          ownerUserId: "clicked-owner",
+        });
+      });
+      expect(owner.handle.store.getState().snapshotLoaded).toBe(true);
+      expect(
+        owner.handle.store
+          .getState()
+          .messages.map((message) => message.messageId),
+      ).toContain("loaded-pool-message");
+      expect(owner.handle.store.getState().messages).toHaveLength(1);
+      expect(owner.handle.store.getState().pendingUserMessages).toHaveLength(1);
+      expect(owner.sent.filter((frame) => frame.kind === "send")).toHaveLength(
+        1,
+      );
+
+      if (recovery === "a failed probe") {
+        act(() => {
+          owner.callbacksAt(1).onConnectionStatus(
+            "closed",
+            {
+              kind: "fatalError",
+              signInVerdict: null,
+              details: {
+                ...fatalClose,
+                code: "CHAT_INDEX_UNAVAILABLE",
+                reason: "The chat index is unavailable",
+              },
+            },
+            null,
+            null,
+          );
+        });
+        expect(owner.handle.store.getState().fatalClose?.code).toBe(
+          "CHAT_INDEX_UNAVAILABLE",
+        );
+        expect(
+          remount.container.querySelector(`[data-testid="tile-${copyId}"]`),
+        ).not.toBeNull();
+        testState.directoryEntries.set(CHAT.hostId, initialEntry);
+        remount.rerender(taggedView());
+        expect(
+          remount.queryByRole("button", { name: "Retry loading chat" }),
+        ).toBeNull();
+        testState.directoryEntries.set(CHAT.hostId, upgradedEntry);
+      }
+      for (const ownerState of ["holding", "connecting"] as const) {
+        testState.ownerPoolState = ownerState;
+        remount.rerender(taggedView());
+        expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+        expect(owner.streamCreations()).toBe(2);
+        expect(
+          remount.queryByRole("button", { name: "Retry loading chat" }),
+        ).toBeNull();
+      }
+      testState.ownerPoolState = "ready";
+      remount.rerender(taggedView());
+      expect(remount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+      remount.unmount();
+      seedCanvas([taggedChat], taggedChat.instanceId);
+      const proofRemount = render(taggedView());
+      expect(registry.peek("epic-1", CHAT.id, CHAT.hostId)).toBe(owner.handle);
+      await waitFor(() => {
+        expect(
+          proofRemount.container.querySelector(
+            `[data-testid="tile-${copyId}"]`,
+          ),
+        ).not.toBeNull();
+      });
+      expect(owner.streamCreations()).toBe(2);
+      expect(beforeCreateStream).toHaveBeenCalledTimes(
+        recovery === "a failed factory" ? 3 : 2,
+      );
+      expect(owner.sent.filter((frame) => frame.kind === "send")).toHaveLength(
+        1,
+      );
+
+      let proofStream = owner.callbacksAt(1);
+      if (recovery === "a failed probe") {
+        const retry = proofRemount.getByRole("button", {
+          name: "Retry loading chat",
+        });
+        testState.ownerPoolState = "connecting";
+        fireEvent.click(retry);
+        expect(owner.streamCreations()).toBe(2);
+        testState.ownerPoolState = "ready";
+        fireEvent.click(retry);
+        expect(owner.streamCreations()).toBe(3);
+        expect(proofRemount.getByTestId(`tile-${copyId}`)).toBeTruthy();
+        const waiting = owner.handle.store.getState();
+        expect(waiting.transcriptBaselineEpoch).not.toBe(
+          waiting.connectionEpoch,
+        );
+        expect(waiting.pendingUserMessages).toHaveLength(1);
+        expect(
+          proofRemount.queryByRole("button", { name: "Retry loading chat" }),
+        ).toBeNull();
+        proofStream = owner.callbacksAt(2);
+      }
+      act(() => {
+        proofStream.onConnectionStatus("open", null, null, null);
+        proofStream.onWindowedSnapshot(currentSnapshot);
+      });
+      await waitFor(() => {
+        expect(testState.renderedTileRefs.get(CHAT.id)).toMatchObject({
+          type: "chat",
+          instanceId: taggedChat.instanceId,
+        });
+      });
+      expect(
+        proofRemount.container.querySelector(`[data-testid="tile-${copyId}"]`),
+      ).toBeNull();
+      const proven = owner.handle.store.getState();
+      expect(proven.transcriptBaselineEpoch).toBe(proven.connectionEpoch);
+      expect(proven.pendingUserMessages).toHaveLength(0);
+      expect(owner.sent.filter((frame) => frame.kind === "send")).toHaveLength(
+        1,
+      );
+    },
+  );
 
   it("keeps the live surface for a sleeping sandbox whose chat the pool serves", async () => {
     witness.set({

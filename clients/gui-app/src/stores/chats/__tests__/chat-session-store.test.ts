@@ -14336,9 +14336,11 @@ describe("preSnapshotRetries", () => {
     // real instant here. Without this the whole assertion would pass on a
     // `NaN` or an `Infinity`, and the gate's elapsed arm compares against it.
     expect(Number.isFinite(first.firstAt)).toBe(true);
+    expect(Number.isFinite(first.firstElapsedAt)).toBe(true);
     expect(first).toEqual({
       count: 1,
       firstAt: first.firstAt,
+      firstElapsedAt: first.firstElapsedAt,
       code: null,
       reason: null,
     });
@@ -14348,6 +14350,7 @@ describe("preSnapshotRetries", () => {
     expect(second).toEqual({
       count: 2,
       firstAt: first.firstAt,
+      firstElapsedAt: first.firstElapsedAt,
       code: null,
       reason: null,
     });
@@ -14377,6 +14380,7 @@ describe("preSnapshotRetries", () => {
     expect(retries).toEqual({
       count: 1,
       firstAt: retries.firstAt,
+      firstElapsedAt: retries.firstElapsedAt,
       code: "CHAT_OPEN_FAILED",
       reason: "CHAT_OPEN_FAILED: host refused to open this chat",
     });
@@ -14444,6 +14448,7 @@ describe("preSnapshotRetries", () => {
     expect(preSnapshotRetries(harness)).toEqual({
       count: 3,
       firstAt: beforeRetry.firstAt,
+      firstElapsedAt: beforeRetry.firstElapsedAt,
       code: null,
       reason: null,
     });
@@ -14456,7 +14461,8 @@ describe("preSnapshotRetries", () => {
   it("retry() stamps a later wait only once a snapshot has landed", () => {
     const harness = createHarness();
     const reloadStartedAt = () =>
-      harness.handle.store.getState().preSnapshotReloadStartedAt;
+      harness.handle.store.getState().preSnapshotReloadStartedAt?.startedAt ??
+      null;
 
     // Before the first snapshot every retry is still the SAME wait: the tile
     // owns its clock, and stamping here would restart it under the reader.

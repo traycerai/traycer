@@ -418,6 +418,7 @@ import {
   type ChatDeadTileBannerReason,
 } from "./dead-tile-banner";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuses-epic-store";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostRecoversMissingFolders } from "@/hooks/workspace/use-host-recovers-missing-folders";
@@ -428,6 +429,10 @@ import {
   useCloudChatViewerId,
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { cloudRowKeepsChatTileLive } from "@/lib/chats/unified-chat-list";
+import {
+  cloudChatListQueryKey,
+  cloudChatViewerIdSnapshot,
+} from "@/lib/chats/cloud-chat-list-cache";
 import {
   readChatOpenExpectation,
   useAdmittedChatOpenMember,
@@ -564,6 +569,7 @@ import {
 import { toast } from "sonner";
 import type { ChatSurfaceNode } from "./chat-tile-types";
 import {
+  ChatOriginalComputerRetryRow,
   ChatTilePendingMove,
   ChatTileSetAside,
   ChatTilePreContent,
@@ -577,9 +583,10 @@ import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-sto
 import { MobileDrawerVisibleTilePaintReporter } from "@/components/layout/shell/mobile-drawer-history-gate";
 import {
   chatPreContentStrip,
-  type ChatLoadWait,
   type ChatTilePreContentFrame,
 } from "./chat-pre-content";
+import { useChatTileLoadWait } from "./use-chat-tile-load-wait";
+import { useChatOriginalComputerRetryAction } from "./use-chat-original-computer-retry";
 import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { SurfaceActivityProvider } from "@/components/home/composer/surface-activity-context";
 import { chatTileCatalogActivity } from "./chat-tile-surface-activity";
@@ -693,75 +700,18 @@ interface ChatTileSessionViewProps {
  * the chat tile identity, title, tree placement, and mention catalog, but chat
  * content now comes from the host-owned per-chat stream.
  *
- * Keyed by the chat. What the tile decides once per mount - the cross-host
- * exemption below, and the wait its pre-content body narrates - belongs to
- * one chat, so a tile handed another chat starts both over instead of
- * inheriting them. Tiles are one chat for life today; the key keeps that
- * true by construction rather than by a property of the surface host.
+ * Keyed by the chat and occurrence so a different tile starts its own wait.
  */
 export function ChatTile(props: ChatTileProps) {
   return (
     <ChatTileForChat
-      key={props.node.id}
+      key={JSON.stringify([props.node.id, props.node.instanceId])}
       node={props.node}
       viewTabId={props.viewTabId}
       tileId={props.tileId}
       isActive={props.isActive}
     />
   );
-}
-
-/**
- * The wait for this chat's first transcript, with what the pre-content body
- * needs from above the handle branch. See `ChatLoadWait` for why it lives
- * here and not in the body.
- */
-function useChatTilePreContentFrame(
-  servingHostId: string,
-  reachability: HostReachability,
-  hasReadySession: boolean,
-  sandboxFooter: boolean,
-): ChatTilePreContentFrame {
-  const [peerWait, setPeerWait] = useState(() =>
-    beginChatTileWait(servingHostId),
-  );
-  if (peerWait.hostId !== servingHostId) {
-    setPeerWait(() => beginChatTileWait(servingHostId));
-  }
-  const { wait } = peerWait;
-  const restartWait = useCallback(
-    (attemptsNow: number) => {
-      setPeerWait({
-        hostId: servingHostId,
-        wait: {
-          startedAt: Date.now(),
-          attemptsBefore: attemptsNow,
-          inheritsStreak: false,
-        },
-      });
-    },
-    [servingHostId],
-  );
-  return useMemo(
-    () => ({
-      wait,
-      restartWait,
-      reachability,
-      hasReadySession,
-      sandboxFooter,
-    }),
-    [wait, restartWait, reachability, hasReadySession, sandboxFooter],
-  );
-}
-
-function beginChatTileWait(hostId: string): {
-  readonly hostId: string;
-  readonly wait: ChatLoadWait;
-} {
-  return {
-    hostId,
-    wait: { startedAt: Date.now(), attemptsBefore: 0, inheritsStreak: true },
-  };
 }
 
 function useChatTileOwnerScope(node: EpicNodeRef, servingKey: ChatServingKey) {
@@ -864,7 +814,7 @@ function useRoutingHeldWhileComposing(
 function useChatTileTranscript(
   node: EpicNodeRef,
   servingKey: ChatServingKey,
-  canOpen: boolean,
+  admission: ChatTileOpenEvidence,
   tile: { readonly parked: boolean; readonly composing: boolean },
 ) {
   const { hostId, chatId } = servingKey;
@@ -885,18 +835,26 @@ function useChatTileTranscript(
   // the gate's own evidence arrives.
   const { epicId } = servingKey;
   const createLanded = useInitialChatLanded(hostId, epicId, chatId);
+  const canOpen = admission.known;
   useEffect(() => {
     if (canOpen && createLanded)
       retireInitialChatLanded(hostId, epicId, chatId);
   }, [canOpen, createLanded, hostId, epicId, chatId]);
-  const binding = useChatTileSessionBinding(chatId, hostId, {
-    enabled:
-      !tile.parked && (canOpen || createLanded || routedPoolState !== "legacy"),
-    instanceId: node.instanceId,
-    ownerUserId: sessionOwnerUserId,
-    ownerPoolState: routedPoolState,
-  });
+  const enabled =
+    !tile.parked && (canOpen || createLanded || routedPoolState !== "legacy");
+  const { binding, servingHostId, retryAcquisition, retryOwnerProbe } =
+    useChatTileSessionBinding(chatId, hostId, {
+      enabled,
+      instanceId: node.instanceId,
+      ownerUserId: sessionOwnerUserId,
+      ownerPoolState: routedPoolState,
+      // A ready owner can seat its baseline while the visible reader is held
+      // for composition. Only the display switch has to wait.
+      ownerProbeReady: ownerPoolState === "ready",
+      holdOwnerReturn: tile.composing,
+    });
   const handle = binding?.handle ?? null;
+  const address = binding?.address ?? null;
   // The selected live binding alone can adopt an open recovery attempt.
   useLayoutEffect(() => handle?.retainLiveView?.(), [handle]);
   useChatTileLiveSurface({
@@ -906,48 +864,73 @@ function useChatTileTranscript(
     instanceId: node.instanceId,
     ownerTag: ownerUserId,
     handle,
-    address: binding?.address ?? null,
+    address,
   });
-  const witnessedHost = useChatServingHostId({
-    ...servingKey,
-    offlineOwner:
-      ownerPoolState === "offline" || ownerPoolState === "connecting",
-  });
-  const servingHostId =
-    handle?.servingHostId ??
-    (ownerPoolState === "ready" ? hostId : witnessedHost);
+  const evictionHostId = useChatTileEvictionHost(
+    servingKey,
+    ownerPoolState,
+    handle,
+  );
   const eviction = useChatEvictionServing({
     ...servingKey,
     offlineOwner:
       routingOwnerUserId !== undefined &&
       !ownerIsTeamSandbox &&
-      servingHostId === POOL_HOST_ID,
-    activeServingHostId: servingHostId,
+      evictionHostId === POOL_HOST_ID,
+    activeServingHostId: evictionHostId,
   });
-  const snapshotLoaded = useSyncExternalStore(
-    useCallback(
-      (onChange: () => void) =>
-        handle === null ? () => undefined : handle.store.subscribe(onChange),
-      [handle],
-    ),
-    () => handle?.store.getState().snapshotLoaded ?? false,
-  );
-  const identityMismatch = useSyncExternalStore(
-    useCallback(
-      (onChange: () => void) =>
-        handle === null ? () => undefined : handle.store.subscribe(onChange),
-      [handle],
-    ),
-    () => handle?.store.getState().poolChatIdentityMismatch === true,
+  const streamEvidence = useChatTileStreamEvidence(handle);
+  const retryLiveAcquisition = useCallback(
+    (beginWait: () => void) => {
+      beginWait();
+      retryAcquisition();
+    },
+    [retryAcquisition],
   );
   return {
     handle,
-    address: binding?.address ?? null,
+    address,
     servingHostId,
+    retryAcquisition: enabled ? retryLiveAcquisition : admission.retry,
+    waitingForRecord: !enabled && !tile.parked,
+    retryOwnerProbe,
+    routingOwnerUserId,
     eviction,
-    snapshotLoaded,
-    identityMismatch,
+    ...streamEvidence,
   };
+}
+
+function useChatTileEvictionHost(
+  servingKey: ChatServingKey,
+  ownerPoolState: ChatOwnerPoolState,
+  handle: ChatSessionStoreHandle | null,
+): string {
+  const witnessedHost = useChatServingHostId({
+    ...servingKey,
+    offlineOwner:
+      ownerPoolState === "offline" || ownerPoolState === "connecting",
+  });
+  return (
+    handle?.servingHostId ??
+    (ownerPoolState === "ready" ? servingKey.hostId : witnessedHost)
+  );
+}
+
+function useChatTileStreamEvidence(handle: ChatSessionStoreHandle | null) {
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      handle === null ? () => undefined : handle.store.subscribe(onChange),
+    [handle],
+  );
+  const snapshotLoaded = useSyncExternalStore(
+    subscribe,
+    () => handle?.store.getState().snapshotLoaded ?? false,
+  );
+  const identityMismatch = useSyncExternalStore(
+    subscribe,
+    () => handle?.store.getState().poolChatIdentityMismatch === true,
+  );
+  return { snapshotLoaded, identityMismatch };
 }
 
 /**
@@ -1020,13 +1003,20 @@ function RestoredChatComposerTerminal(
  * Existence evidence for a chat with no record here that this tile did not
  * open across hosts: a published cloud row, or an open by address.
  */
+interface ChatTileOpenEvidence {
+  readonly known: boolean;
+  readonly retry: ChatTilePreContentFrame["retryAcquisition"];
+}
+
 function useRecordlessOpenEvidence(args: {
   readonly epicId: string;
   readonly chatId: string;
   readonly tabHostId: string;
   readonly wanted: boolean;
-}): boolean {
+}): ChatTileOpenEvidence {
+  const { epicId } = args;
   const tabHostClientForRecordEvidence = useTabHostClient();
+  const queryClient = useQueryClient();
   const cloudChatsForRecordEvidence = useCloudChatList({
     client: tabHostClientForRecordEvidence,
     taskId: args.epicId,
@@ -1056,41 +1046,36 @@ function useRecordlessOpenEvidence(args: {
       chatId: args.chatId,
       hostId: args.tabHostId,
     }) !== null;
-  return isCloudKnown || openedByAddress;
+  const { isEnabled, fetchStatus, refetch } = cloudChatsForRecordEvidence;
+  const retry = useCallback(
+    (beginWait: () => void) => {
+      // Refetch joins a pending query, including its retry backoff. Keep the
+      // existing deadline visible until a click starts a fresh request.
+      const listKey = cloudChatListQueryKey({
+        hostId: tabHostClientForRecordEvidence?.getActiveHostId() ?? null,
+        viewerUserId: cloudChatViewerIdSnapshot(),
+        taskId: epicId,
+      });
+      const current =
+        queryClient.getQueryState(listKey)?.fetchStatus ?? fetchStatus;
+      void refetch({ cancelRefetch: false });
+      if (current === "idle") beginWait();
+    },
+    [epicId, fetchStatus, queryClient, refetch, tabHostClientForRecordEvidence],
+  );
+  return {
+    known: isCloudKnown || openedByAddress,
+    retry: args.wanted && isEnabled ? retry : undefined,
+  };
 }
 
-function LiveChatTile(props: ChatTileProps) {
-  const chipIdentityMismatch = useAgentChipIdentityMismatch(
-    props.node.instanceId,
-  );
-  const { node, viewTabId, isActive } = props;
-  const epicId = useOpenEpicId();
-  const chatKind = useChatTitleKind(node.id);
-  const titleOwner = useChatTitleOwner(
-    node.type === "chat"
-      ? { epicId, chatId: node.id, hostId: node.hostId }
-      : null,
-    node.instanceId,
-    node.type === "chat" ? node.ownerUserId : undefined,
-  );
-  // Gate the host `chat.subscribe` on this tile having some EVIDENCE that the
-  // chat exists (mirrors the terminal tile's `enabled: agent !== null`). The
-  // gate exists for exactly one race - a chat created here, subscribed to
-  // before the create landed - so the bar is evidence of existence, not
-  // evidence of a doc record.
-  //
-  // The doc record used to be the whole gate, on the premise that "the create
-  // seeds the chat into the epic doc". That premise died with the create path
-  // (creation no longer projects) and the sweep (`ChatDocEntrySweep` deletes
-  // every entry whose publication it has proven), which together made "no doc
-  // record" the ORDINARY steady state of a healthy owned chat. Left as-is,
-  // this gate refused `chat.subscribe` for every migrated chat on its own
-  // connected host - the second, independent half of the
-  // permanently-read-only defect (the first is `tab-group-view.tsx`'s
-  // substitution arm, which cannot even observe a `CHAT_NOT_VISIBLE`
-  // terminate until this gate lets the open through).
-  const chatRecord = useChatById(node.id);
-  const tabHostId = useTabHostId();
+function useChatTileOpenAdmission(input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly tabHostId: string;
+  readonly hasLocalRecord: boolean;
+}): { readonly parked: boolean; readonly evidence: ChatTileOpenEvidence } {
+  const { epicId, chatId, tabHostId, hasLocalRecord } = input;
   // A CROSS-HOST live open (a connected peer host's chat, opened from the
   // unified sidebar) may never get a local projection record at all - the
   // chat lives in the owner host's registry, not this device's. The record
@@ -1145,9 +1130,9 @@ function LiveChatTile(props: ChatTileProps) {
   // so the two share one cache entry and one request.
   const recordlessEvidence = useRecordlessOpenEvidence({
     epicId,
-    chatId: node.id,
+    chatId,
     tabHostId,
-    wanted: chatRecord === null && !isCrossHostOpen,
+    wanted: !hasLocalRecord && !isCrossHostOpen,
   });
   // Renderer parking: a parked epic holds no
   // `chat.subscribe`, because that subscription claims a VISIBLE lease on the
@@ -1160,7 +1145,54 @@ function LiveChatTile(props: ChatTileProps) {
   // redundant, they are the release and the refusal to re-open: without this
   // gate a tile still mounted at park time would re-acquire on its next
   // render, immediately after the disposal.
-  const epicParked = useEpicParked(epicId);
+  const parked = useEpicParked(epicId);
+  return {
+    parked,
+    evidence: {
+      known: hasLocalRecord || isCrossHostOpen || recordlessEvidence.known,
+      retry: parked ? undefined : recordlessEvidence.retry,
+    },
+  };
+}
+
+function LiveChatTile(props: ChatTileProps) {
+  const chipIdentityMismatch = useAgentChipIdentityMismatch(
+    props.node.instanceId,
+  );
+  const { node, viewTabId, isActive } = props;
+  const epicId = useOpenEpicId();
+  const chatKind = useChatTitleKind(node.id);
+  const titleOwner = useChatTitleOwner(
+    node.type === "chat"
+      ? { epicId, chatId: node.id, hostId: node.hostId }
+      : null,
+    node.instanceId,
+    node.type === "chat" ? node.ownerUserId : undefined,
+  );
+  // Gate the host `chat.subscribe` on this tile having some EVIDENCE that the
+  // chat exists (mirrors the terminal tile's `enabled: agent !== null`). The
+  // gate exists for exactly one race - a chat created here, subscribed to
+  // before the create landed - so the bar is evidence of existence, not
+  // evidence of a doc record.
+  //
+  // The doc record used to be the whole gate, on the premise that "the create
+  // seeds the chat into the epic doc". That premise died with the create path
+  // (creation no longer projects) and the sweep (`ChatDocEntrySweep` deletes
+  // every entry whose publication it has proven), which together made "no doc
+  // record" the ORDINARY steady state of a healthy owned chat. Left as-is,
+  // this gate refused `chat.subscribe` for every migrated chat on its own
+  // connected host - the second, independent half of the
+  // permanently-read-only defect (the first is `tab-group-view.tsx`'s
+  // substitution arm, which cannot even observe a `CHAT_NOT_VISIBLE`
+  // terminate until this gate lets the open through).
+  const chatRecord = useChatById(node.id);
+  const tabHostId = useTabHostId();
+  const { evidence, parked } = useChatTileOpenAdmission({
+    epicId,
+    chatId: node.id,
+    tabHostId,
+    hasLocalRecord: chatRecord !== null,
+  });
   const servingKey = { hostId: tabHostId, epicId, chatId: node.id };
   // Held here, above the session routing, so a word being composed keeps the
   // session its box is in, and reported to the tab body, which holds its swap
@@ -1176,15 +1208,17 @@ function LiveChatTile(props: ChatTileProps) {
     handle,
     address,
     servingHostId,
+    retryAcquisition,
+    waitingForRecord,
+    retryOwnerProbe,
+    routingOwnerUserId,
     eviction,
     snapshotLoaded,
     identityMismatch,
-  } = useChatTileTranscript(
-    node,
-    servingKey,
-    chatRecord !== null || isCrossHostOpen || recordlessEvidence,
-    { parked: epicParked, composing: composition.composing },
-  );
+  } = useChatTileTranscript(node, servingKey, evidence, {
+    parked,
+    composing: composition.composing,
+  });
   // The session this tile acquired, for the transcript's own readers of it.
   const tileSession = useMemo<ChatTileSessionValue | null>(
     () => (address === null ? null : { epicId, address, hostId: tabHostId }),
@@ -1223,6 +1257,12 @@ function LiveChatTile(props: ChatTileProps) {
     });
   const lease = useHostLease(servingHostId);
   const hasReadySession = useRemoteSessionPollReadiness(servingHostId);
+  const ownerRetryAction = useChatOriginalComputerRetryAction(
+    { ...servingKey, instanceId: node.instanceId },
+    routingOwnerUserId,
+    retryOwnerProbe,
+  );
+  const originalComputerRetry = explainsLoad ? null : ownerRetryAction;
   // The chat's own bounded load (invariant 6), for both halves of the wait:
   // while `handle === null`, and after it until the first snapshot. The
   // handle-pending half has THREE causes that look identical from here: the
@@ -1232,11 +1272,40 @@ function LiveChatTile(props: ChatTileProps) {
   // on the difference, so all three get one sentence naming the host - and an
   // end. The wait is recorded here, above the branch, so the handle arriving
   // restarts none of its deadlines.
-  const preContentFrame = useChatTilePreContentFrame(
-    servingHostId,
-    reachability,
-    hasReadySession,
-    explainsLoad,
+  const { wait, restartWait } = useChatTileLoadWait({
+    identity: {
+      epicId,
+      chatId: node.id,
+      instanceId: node.instanceId,
+      hostId: tabHostId,
+    },
+    viewTabId,
+    handle,
+    snapshotLoaded,
+  });
+  const preContentFrame = useMemo<ChatTilePreContentFrame>(
+    () => ({
+      wait,
+      restartWait,
+      servingHostId,
+      retryAcquisition,
+      waitingForRecord,
+      originalComputerRetry,
+      reachability,
+      hasReadySession,
+      sandboxFooter: explainsLoad,
+    }),
+    [
+      wait,
+      restartWait,
+      servingHostId,
+      retryAcquisition,
+      waitingForRecord,
+      originalComputerRetry,
+      reachability,
+      hasReadySession,
+      explainsLoad,
+    ],
   );
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const loadFocusHold = useChatLoadFocusHold({
@@ -1380,6 +1449,9 @@ function LiveChatTile(props: ChatTileProps) {
       <ChatTileCatchingUpBanner
         chat={servingKey}
         sandboxSays={sandbox.line !== null}
+      />
+      <ChatOriginalComputerRetryRow
+        action={snapshotLoaded ? originalComputerRetry : null}
       />
       <PendingSandboxSendForChat
         epicId={epicId}
@@ -2141,9 +2213,15 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
   // The transcript's hidden-row rule reads its OWN session's answer, from
   // whichever handle this view renders - a published or replica handle is
   // never registered, so this is the only route that reaches it.
-  const queuePauseReasonSupport = useStore(
+  const { queuePauseReasonSupport, currentSnapshot } = useStore(
     viewHandle.store,
-    (s) => s.queuePauseReasonProtocolSupported,
+    useShallow((s) => ({
+      queuePauseReasonSupport: s.queuePauseReasonProtocolSupported,
+      currentSnapshot:
+        s.snapshotLoaded &&
+        s.connectionStatus === "open" &&
+        s.transcriptBaselineEpoch === s.connectionEpoch,
+    })),
   );
   const judgingApprovalIdList = useStore(
     viewHandle.store,
@@ -2185,8 +2263,8 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
     hostId,
     epicId: view.currentEpicId,
     hostVersion,
-    fatalCloseCode: view.fatalClose?.code ?? null,
-    snapshotLoaded: view.snapshotLoaded,
+    fatalClose: view.fatalClose,
+    snapshotLoaded: currentSnapshot,
     isLiveSession: props.isLiveSession,
     servingHostId: viewHandle.servingHostId,
     retry: view.onChatRetry,
@@ -2924,9 +3002,6 @@ function ChatTileSessionViewBody(props: ChatTileSessionViewProps) {
                                 connectionStatus={view.connectionStatus}
                                 fatalClose={view.fatalClose}
                                 preSnapshotRetries={view.preSnapshotRetries}
-                                preSnapshotReloadStartedAt={
-                                  view.preSnapshotReloadStartedAt
-                                }
                                 onRetry={view.onChatRetryFromUser}
                                 preContent={view.preContent}
                                 restoreContext={view.restoreContext}
@@ -3783,9 +3858,6 @@ function useChatTileSessionViewModel(
       // Written only while `snapshotLoaded` is false and cleared by the
       // snapshot, so a loaded tile's renders never move with it.
       preSnapshotRetries: s.preSnapshotRetries,
-      // Written only by an automatic `retry()` on a LOADED session, which is
-      // the same render that clears `snapshotLoaded` above.
-      preSnapshotReloadStartedAt: s.preSnapshotReloadStartedAt,
       chat: s.chat,
       access: s.access,
       queue: s.queue,
@@ -6234,7 +6306,6 @@ function useChatTileSessionViewModel(
     connectionStatus: state.connectionStatus,
     fatalClose: state.fatalClose,
     preSnapshotRetries: state.preSnapshotRetries,
-    preSnapshotReloadStartedAt: state.preSnapshotReloadStartedAt,
     preContent: props.preContent,
     // TWO retries, deliberately, and they are not interchangeable.
     //
@@ -6397,8 +6468,6 @@ export interface ChatSessionMessagesSurfaceProps {
   readonly fatalClose: FatalErrorDetails | null;
   /** Failed pre-snapshot attempts; see `ChatTilePreContent`. */
   readonly preSnapshotRetries: PreSnapshotRetryEvidence | null;
-  /** When a later pre-snapshot wait began; see `chatLoadWaitBeganAt`. */
-  readonly preSnapshotReloadStartedAt: number | null;
   readonly onRetry: () => void;
   /** See `ChatTileSessionViewProps.preContent`. */
   readonly preContent: ChatTilePreContentFrame | null;
@@ -6490,7 +6559,6 @@ export function ChatSessionMessagesSurface(
           fatalClose: props.fatalClose,
           connectionStatus: props.connectionStatus,
           retries: props.preSnapshotRetries,
-          reloadStartedAt: props.preSnapshotReloadStartedAt,
           onRetry: props.onRetry,
         }}
       />

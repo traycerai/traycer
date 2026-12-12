@@ -28,7 +28,18 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
-import { useBoundedHostLoad } from "@/hooks/host/use-bounded-host-load";
+import {
+  type BoundedHostLoad,
+  useBoundedHostLoad,
+} from "@/hooks/host/use-bounded-host-load";
+import { redialHostForRetry } from "@/lib/host/session-connectivity";
+import { forgetChatTileLoadEpisode } from "@/stores/chats/chat-tile-load-waits";
+import { CHAT_LOAD_DEADLINE_MS } from "./chat-pre-content";
+import {
+  SubstitutedChatOccurrenceContext,
+  useChatLoadDeadline,
+  useChatTileLoadWait,
+} from "./use-chat-tile-load-wait";
 import { TileHostLoadState } from "./tile-host-load-state";
 import {
   useHostReachability,
@@ -423,11 +434,11 @@ function cloudCopyIdentityMismatch(
 }
 
 function useQualifiedCloudCopy(
-  node: PublishedChatTileRef,
-  epicId: string,
+  props: CopyReaderProps,
   client: HostClient<HostRpcRegistry> | null,
   qualified: boolean,
 ) {
+  const { node, epicId, retryId } = props;
   const identity = useMemo(
     () => ({
       taskId: node.taskId,
@@ -447,6 +458,7 @@ function useQualifiedCloudCopy(
   );
   const state = useCloudChatTranscript({
     client,
+    retryId,
     identity,
     expectedOwnerHostId: qualified ? node.ownerHostId : undefined,
     enabled: true,
@@ -503,11 +515,16 @@ function useQualifiedReplicaCopy(
   node: PublishedChatTileRef,
   epicId: string,
   client: HostClient<HostRpcRegistry> | null,
-  read: { readonly cloudUnpublished: boolean; readonly qualified: boolean },
+  read: {
+    readonly cloudUnpublished: boolean;
+    readonly qualified: boolean;
+    readonly retryId: string | undefined;
+  },
 ) {
   const { cloudUnpublished, qualified } = read;
   const replicaQuery = useChatReplicaRead({
     client,
+    retryId: read.retryId,
     epicId: epicId,
     chatId: node.chatId,
     enabled: cloudUnpublished,
@@ -573,6 +590,7 @@ function useQualifiedReplicaCopy(
  */
 export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
   const setAside = usePublishedChatSetAside(props.node);
+  const [retryId, setRetryId] = useState<string>();
   if (setAside) {
     return (
       <div className="flex h-full min-h-0 flex-col">
@@ -583,10 +601,75 @@ export function PublishedChatTile(props: PublishedChatTileProps): ReactNode {
       </div>
     );
   }
-  return <PublishedChatCopyTile {...props} />;
+  // Replace only this pending reader. Its queries consume their abort
+  // signals, so another tile sharing a read keeps its own subscription.
+  return (
+    <PublishedChatCopyTile
+      key={retryId}
+      {...props}
+      retryId={retryId}
+      restartRead={() => setRetryId(crypto.randomUUID())}
+    />
+  );
 }
 
-function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
+function usePublishedCopyLoad(
+  props: CopyReaderProps,
+  reader: PublishedChatSessionHandle | null,
+  copyPending: boolean,
+): { readonly load: BoundedHostLoad; readonly retry: () => void } {
+  const { node } = props;
+  // The host SERVING this copy - the one `client` addresses and the one whose
+  // absence is what leaves the reads pending. Deliberately distinct from
+  // `ownerReachability` below, which is about the machine that OWNS the chat;
+  // the two are different hosts and this tile exists because of that.
+  const servingHostId = useTabHostId();
+  const servingReachability = useHostReachability(servingHostId);
+  const occurrence = use(SubstitutedChatOccurrenceContext);
+  const identity = {
+    instanceId: occurrence ?? node.instanceId,
+    epicId: props.epicId,
+    chatId: node.chatId,
+    hostId: node.ownerHostId,
+  };
+  const { wait } = useChatTileLoadWait({
+    identity,
+    viewTabId: props.viewTabId,
+    handle: reader,
+    snapshotLoaded: reader !== null,
+  });
+  // The copy has its own shorter host budget. A late substitution must not
+  // extend the original tab's wait by even that shorter interval.
+  const overdue = useChatLoadDeadline(
+    copyPending && occurrence !== null ? wait : null,
+    null,
+    CHAT_LOAD_DEADLINE_MS,
+  );
+  const boundedLoad = useBoundedHostLoad({
+    hostId: servingHostId,
+    hostLabel: resolvedHostLabel(servingReachability),
+    pending: copyPending,
+  });
+  const retry = (): void => {
+    redialHostForRetry(servingHostId);
+    forgetChatTileLoadEpisode(identity);
+    props.restartRead();
+  };
+  if (!overdue || boundedLoad.kind === "ready" || boundedLoad.kind === "dead") {
+    return { load: boundedLoad, retry };
+  }
+  return {
+    load: { kind: "timed-out", hostLabel: boundedLoad.hostLabel },
+    retry,
+  };
+}
+
+type CopyReaderProps = PublishedChatTileProps & {
+  readonly retryId: string | undefined;
+  readonly restartRead: () => void;
+};
+
+function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
   const { node } = props;
   const chatKind = useChatTitleKind(node.chatId);
   const qualified = use(QualifiedPublishedCopyContext);
@@ -597,12 +680,6 @@ function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
   // previously readable tab could turn unsupported without anything about the
   // chat changing. Host-for-life applies to the serving host too.
   const client = useTabHostClient();
-  // The host SERVING this copy - the one `client` addresses and the one whose
-  // absence is what leaves the reads pending. Deliberately distinct from
-  // `ownerReachability` below, which is about the machine that OWNS the chat;
-  // the two are different hosts and this tile exists because of that.
-  const servingHostId = useTabHostId();
-  const servingReachability = useHostReachability(servingHostId);
   const {
     identity,
     state,
@@ -611,7 +688,7 @@ function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
     applied,
     handle,
     cloudUnpublished,
-  } = useQualifiedCloudCopy(node, props.epicId, client, qualified);
+  } = useQualifiedCloudCopy(props, client, qualified);
   const owner = usePublishedChatOwner(node, props.epicId, matchingCloudChat);
   const publishedSource = useMemo(
     () => ({ identity, client }),
@@ -648,6 +725,7 @@ function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
     useQualifiedReplicaCopy(node, props.epicId, client, {
       cloudUnpublished,
       qualified,
+      retryId: props.retryId,
     });
 
   // At the surface the catalog names: this tile's reads go through
@@ -675,11 +753,11 @@ function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
     cloudUnpublished,
     replicaPending: replicaQuery.isPending,
   });
-  const boundedLoad = useBoundedHostLoad({
-    hostId: servingHostId,
-    hostLabel: resolvedHostLabel(servingReachability),
-    pending: copyPending,
-  });
+  const { load: boundedLoad, retry } = usePublishedCopyLoad(
+    props,
+    handle ?? replicaHandle,
+    copyPending,
+  );
 
   if (cloudMismatch || replicaMismatch) {
     const outcome = {
@@ -703,7 +781,7 @@ function PublishedChatCopyTile(props: PublishedChatTileProps): ReactNode {
         <TileHostLoadState
           load={boundedLoad}
           subject="agent"
-          onRetry={null}
+          onRetry={retry}
           testId={`published-chat-tile-load-${node.id}`}
         />
       </div>

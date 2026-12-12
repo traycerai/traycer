@@ -32,7 +32,15 @@ import { useEffect, useState } from "react";
  *    wait's verdict describes the new one.
  */
 export function useDeadlineReached(atMs: number | null): boolean {
-  const [observedAt, setObservedAt] = useState(() => Date.now());
+  return useClockDeadline(atMs, Date.now);
+}
+
+/** A deadline and every sample used to arm it must use the same clock. */
+export function useClockDeadline(
+  atMs: number | null,
+  now: () => number,
+): boolean {
+  const [observedAt, setObservedAt] = useState(now);
   // The instant whose timer FIRED, kept apart from the clock sample. The
   // timer is monotonic and the deadline is wall-clock: when the clock is
   // corrected backwards after the timer is armed (a bad clock fixed after
@@ -54,18 +62,18 @@ export function useDeadlineReached(atMs: number | null): boolean {
     if (atMs === null || reached) return;
     const timer = window.setTimeout(
       () => {
-        setObservedAt(Date.now());
+        setObservedAt(now());
         setFiredFor(atMs);
       },
       // Clamped because the deadline can be behind an ADVANCED sample: the
       // stored sample is only as fresh as the last firing, so a deadline that
       // fell due between firings is late rather than impossible.
-      Math.max(0, atMs - Date.now()),
+      Math.max(0, Math.ceil(atMs - now())),
     );
     return () => {
       window.clearTimeout(timer);
     };
-  }, [atMs, reached]);
+  }, [atMs, reached, now]);
 
   return reached;
 }

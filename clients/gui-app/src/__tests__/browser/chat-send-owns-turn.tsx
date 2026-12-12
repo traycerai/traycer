@@ -599,7 +599,6 @@ export function Fixture(): ReactElement {
           connectionStatus="open"
           fatalClose={null}
           preSnapshotRetries={null}
-          preSnapshotReloadStartedAt={null}
           onRetry={sampleNoop}
           preContent={null}
           restoreContext={RESTORE}

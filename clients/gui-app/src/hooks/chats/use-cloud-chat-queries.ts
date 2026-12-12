@@ -310,6 +310,7 @@ export function cloudChatListAuthorizesRecordSweep(
 
 export interface UseCloudChatReadArgs {
   readonly client: HostClient<HostRpcRegistry> | null;
+  readonly retryId?: string | undefined;
   /**
    * The full identity TRIPLE, or `null` to disable. `chatId` alone is NOT an
    * identity - it is host-minted and two hosts can produce the same one under a
@@ -324,6 +325,15 @@ export interface UseCloudChatReadArgs {
    * query key - see "one read per HEAD" below.
    */
   readonly recordHeadSha256: string | null;
+}
+
+// Normal readers share one request. An explicit retry must make progress
+// even when another observer keeps that request alive.
+export function copyReadKey(
+  key: readonly unknown[],
+  retryId: string | undefined,
+): readonly unknown[] {
+  return retryId === undefined ? key : [...key, { retryId }];
 }
 
 /**
@@ -402,11 +412,22 @@ export function useCloudChatRead(
     }
     try {
       const port = createHostCloudChatReadPort(
-        client,
+        args.retryId === undefined
+          ? client
+          : {
+              request: (method, params) =>
+                client.requestWithOptions(method, params, {
+                  copyReadRetryId: args.retryId,
+                  idempotencyKey: null,
+                  responseTimeoutMs: null,
+                  requiredHostMethodVersion: null,
+                  signal,
+                }),
+            },
         () =>
           !signal.aborted &&
           authorizesCloudCapability(useAuthStore.getState().status),
-        undefined,
+        signal,
       );
       const head =
         expectedOwnerHostId === undefined
@@ -468,10 +489,12 @@ export function useCloudChatRead(
   );
   return useQuery<CloudChatRead, HostRpcError>(
     queryOptions<CloudChatRead, HostRpcError>({
-      queryKey:
+      queryKey: copyReadKey(
         expectedOwnerHostId === undefined
           ? readKey
           : [...readKey, expectedOwnerHostId],
+        args.retryId,
+      ),
       queryFn: run,
       enabled:
         args.enabled &&
@@ -591,13 +614,9 @@ export function useCloudChatRead(
  * and one refetch per head edge - are pinned in
  * `__tests__/cloud-chat-payload-list-healing.test.tsx`.
  */
-export function useCloudChatPayloadList(args: {
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly identity: CloudChatIdentity | null;
-  readonly enabled: boolean;
-  /** Same value `useCloudChatRead` keys on; a change is the heal edge. */
-  readonly recordHeadSha256: string | null;
-}): UseQueryResult<
+export function useCloudChatPayloadList(
+  args: UseCloudChatReadArgs,
+): UseQueryResult<
   ResponseOfMethod<HostRpcRegistry, "epic.listCloudChatPayloads">,
   HostRpcError
 > {
@@ -650,11 +669,13 @@ export function useCloudChatPayloadList(args: {
       .then(() => queryClient.invalidateQueries({ queryKey }));
   }, [invalidationHostId, params, queryClient, recordHeadSha256]);
   return useHostQuery<HostRpcRegistry, "epic.listCloudChatPayloads">({
-    cacheKeyIdentity: [viewerUserId],
+    cacheKeyIdentity: copyReadKey([viewerUserId], args.retryId),
+    copyReadRetryId: args.retryId,
     client: args.client,
     method: "epic.listCloudChatPayloads",
     params,
     options: {
+      ...(args.retryId === undefined ? {} : { gcTime: 0 }),
       enabled:
         args.enabled &&
         cloudAuthorized &&

@@ -5,7 +5,10 @@ import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-m
 import type { ChatReplicaReadResponse } from "@traycer/protocol/host/epic/chat-replica-read";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useHostQueryWithResponseMap } from "@/hooks/host/use-host-query";
-import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import {
+  copyReadKey,
+  useCloudChatViewerId,
+} from "@/hooks/chats/use-cloud-chat-queries";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 export type ChatReplicaReadResult =
@@ -32,6 +35,7 @@ export type ChatReplicaReadResult =
  */
 
 export interface UseChatReplicaReadArgs {
+  readonly retryId?: string | undefined;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly epicId: string;
   readonly chatId: string;
@@ -55,10 +59,12 @@ export function useChatReplicaRead(
     "epic.chatReplicaRead",
     ChatReplicaReadResult
   >({
-    cacheKeyIdentity:
+    cacheKeyIdentity: copyReadKey(
       expectedOwner === undefined
         ? [viewerUserId]
         : [viewerUserId, expectedOwner.userId, expectedOwner.hostId],
+      args.retryId,
+    ),
     mapResponse: ({ response }) => {
       const { outcome } = response;
       if (
@@ -73,8 +79,10 @@ export function useChatReplicaRead(
     },
     client: args.client,
     method: "epic.chatReplicaRead",
+    copyReadRetryId: args.retryId,
     params,
     options: {
+      ...(args.retryId === undefined ? {} : { gcTime: 0 }),
       enabled:
         args.enabled &&
         viewerUserId.length > 0 &&
