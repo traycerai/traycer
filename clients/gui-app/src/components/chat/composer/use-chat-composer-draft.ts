@@ -33,6 +33,7 @@ import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-j
 
 import {
   appendMentionToDraftContent,
+  composerMentionWantsFocus,
   draftEndSelection,
   subscribeComposerMentions,
   takeComposerMention,
@@ -309,22 +310,23 @@ function useTakeComposerMention(args: {
   } = args;
   useEffect(() => {
     if (!takesMention) return;
-    let frame = 0;
-    // A box that has just come forward may not hold focus at once (its tab
-    // still settling as the one before it goes); it tries again for a few
-    // frames, only while nothing holds the focus.
-    const focusBox = (editor: ComposerPromptEditorHandle, tries: number) => {
-      editor.focusAtEnd("reveal-caret");
-      if (editor.hasFocus() || tries === 0) return;
-      frame = window.requestAnimationFrame(() => {
-        if (focusHeldByNothing()) focusBox(editor, tries - 1);
-      });
-    };
     const take = (): void => {
       const editor = editorRef.current;
       if (editor === null || !editor.isReady()) return;
       const mention = takeComposerMention(address);
-      if (mention === null) return;
+      if (mention === null) {
+        // An editor of this box built again just after it took its chip
+        // (its tab settling as the one before it goes) takes the focus back,
+        // while nothing else holds it.
+        if (
+          composerMentionWantsFocus(address) &&
+          !editor.hasFocus() &&
+          focusHeldByNothing()
+        ) {
+          editor.focusAtEnd("reveal-caret");
+        }
+        return;
+      }
       const next = appendMentionToDraftContent(
         readComposerDraftSnapshot(address).content,
         mention,
@@ -336,20 +338,13 @@ function useTakeComposerMention(args: {
         applyPendingDraft();
       }
       if (editor.hasFocus() || !typingElsewhere()) {
-        focusBox(editor, FOCUS_RETRY_FRAMES);
+        editor.focusAtEnd("reveal-caret");
       }
     };
     take();
-    const unsubscribe = subscribeComposerMentions(address, take);
-    return () => {
-      unsubscribe();
-      window.cancelAnimationFrame(frame);
-    };
+    return subscribeComposerMentions(address, take);
   }, [address, applyPendingDraft, editorReadyTick, editorRef, takesMention]);
 }
-
-/** How many more frames a box that took a chip tries to take the focus. */
-const FOCUS_RETRY_FRAMES = 10;
 
 /** Whether no element holds the focus: what the person last focused has gone. */
 function focusHeldByNothing(): boolean {

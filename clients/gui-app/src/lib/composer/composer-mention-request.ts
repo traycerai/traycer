@@ -10,11 +10,20 @@ import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
  * person can write in never takes it, and it lapses after
  * {@link COMPOSER_MENTION_LIFETIME_MS}. One waits per chat; a newer one
  * replaces it.
+ *
+ * Once taken, the item stays for {@link COMPOSER_MENTION_FOCUS_MS} with no
+ * chip, saying the box should hold the focus: an editor of that chat built
+ * again in that time (its tab settling as the one before it goes) takes the
+ * focus too, while nothing else holds it.
  */
 export const COMPOSER_MENTION_LIFETIME_MS = 10_000;
 
+/** How long after its chip was taken a chat's message box still takes the focus. */
+export const COMPOSER_MENTION_FOCUS_MS = 2000;
+
 interface PendingMention {
-  readonly mention: JsonContent;
+  /** `null` once taken. */
+  readonly mention: JsonContent | null;
   readonly expiresAt: number;
 }
 
@@ -38,18 +47,36 @@ export function requestComposerMention(
   for (const listener of listeners.get(key) ?? []) listener();
 }
 
+/** The item waiting for `address`, dropped once it has lapsed. */
+function liveItem(key: string): PendingMention | null {
+  const item = pending.get(key);
+  if (item === undefined) return null;
+  if (Date.now() <= item.expiresAt) return item;
+  pending.delete(key);
+  return null;
+}
+
 /**
  * The chip waiting for the message box of `address`, handed over once: it is
- * no longer waiting after this. `null` when none waits or it lapsed.
+ * no longer waiting after this, and the box should hold the focus for
+ * {@link COMPOSER_MENTION_FOCUS_MS}. `null` when none waits or it lapsed.
  */
 export function takeComposerMention(
   address: ChatDraftAddress,
 ): JsonContent | null {
   const key = requestKey(address);
-  const item = pending.get(key);
-  if (item === undefined) return null;
-  pending.delete(key);
-  return Date.now() <= item.expiresAt ? item.mention : null;
+  const item = liveItem(key);
+  if (item?.mention === undefined || item.mention === null) return null;
+  pending.set(key, {
+    mention: null,
+    expiresAt: Date.now() + COMPOSER_MENTION_FOCUS_MS,
+  });
+  return item.mention;
+}
+
+/** Whether the message box of `address` took a chip and should hold the focus. */
+export function composerMentionWantsFocus(address: ChatDraftAddress): boolean {
+  return liveItem(requestKey(address))?.mention === null;
 }
 
 /** Calls `listener` whenever a chip is left for `address`. */
