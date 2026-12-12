@@ -43,7 +43,7 @@ async function inView(page: Page, selector: string): Promise<boolean> {
 
 async function expectLanded(page: Page): Promise<void> {
   await expect
-    .poll(() => inView(page, `[data-message-id="${PICKED_ROW}"]`))
+    .poll(() => inView(page, `[data-message-id="${PICKED_ROW}"][data-row-key]`))
     .toBe(true);
 }
 
@@ -75,7 +75,7 @@ test.describe("desktop 1280", () => {
   }) => {
     await openFixture(page);
     await expect
-      .poll(() => inView(page, `[data-message-id="${PICKED_ROW}"]`))
+      .poll(() => inView(page, `[data-message-id="${PICKED_ROW}"][data-row-key]`))
       .toBe(false);
 
     await page.locator(CONTROLS).hover();
