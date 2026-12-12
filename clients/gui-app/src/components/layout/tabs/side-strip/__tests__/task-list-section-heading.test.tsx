@@ -49,7 +49,7 @@ afterEach(() => {
 });
 
 describe("TaskListSectionHeading", () => {
-  it("says Unavailable beside the computer's name while its lease is dead", () => {
+  it("says Unavailable under the computer's name while its lease is dead", () => {
     const fixture = authority();
     act(() => {
       fixture.goCold(HOST_ID);
@@ -66,6 +66,32 @@ describe("TaskListSectionHeading", () => {
 
     expect(screen.getByText("My Mac")).toBeTruthy();
     expect(word()).toBe("Unavailable");
+  });
+
+  it("draws the computer's state on a line of its own under the name and the count, so a narrow list keeps the name", () => {
+    const fixture = authority();
+    act(() => {
+      fixture.goCold(HOST_ID);
+    });
+    render(
+      <TaskListSectionHeading
+        heading="My Mac"
+        bucket="local"
+        hostId={HOST_ID}
+        count={2}
+      />,
+    );
+
+    const name = screen.getByText("My Mac");
+    const count = screen.getByText("2");
+    const state = screen.getByTestId("task-list-section-host-word");
+    // The name and the count share a row; the state is not in that row.
+    const nameRow = count.parentElement;
+    expect(nameRow?.contains(name)).toBe(true);
+    expect(nameRow?.contains(state)).toBe(false);
+    expect(
+      name.compareDocumentPosition(state) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
   });
 
   it("says Connecting while its lease is connecting", () => {

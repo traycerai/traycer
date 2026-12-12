@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TaskListEnvironmentOption } from "@/components/layout/tabs/side-strip/task-list-grouping";
 import type { UseNavigateResult } from "@tanstack/react-router";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -37,6 +38,26 @@ const TEAM: IntroDraftEnvironment = {
   ownerId: "org-acme",
   hostId: null,
 };
+
+/** The task list's environments, as the target carries them. */
+const LIST_ENVIRONMENTS: readonly TaskListEnvironmentOption[] = [
+  {
+    id: PERSONAL.id,
+    directoryId: "env-personal",
+    ownerId: null,
+    bucket: "personal",
+    label: "Personal",
+    hostId: null,
+  },
+  {
+    id: TEAM.id,
+    directoryId: TEAM.id,
+    ownerId: TEAM.ownerId,
+    bucket: "team",
+    label: "acme",
+    hostId: null,
+  },
+];
 
 const TYPED: JsonContent = {
   type: "doc",
@@ -185,24 +206,7 @@ describe("startNewTask", () => {
     useSideTabStripStore.getState().setSectionFolded(TEAM.id, true);
     actions.registerNewTaskTarget({
       ...readyTarget(taskSpec(PERSONAL), navigate),
-      environments: [
-        {
-          id: PERSONAL.id,
-          directoryId: "env-personal",
-          ownerId: null,
-          bucket: "personal",
-          label: "Personal",
-          hostId: null,
-        },
-        {
-          id: TEAM.id,
-          directoryId: TEAM.id,
-          ownerId: TEAM.ownerId,
-          bucket: "team",
-          label: "acme",
-          hostId: null,
-        },
-      ],
+      environments: LIST_ENVIRONMENTS,
     });
 
     actions.startNewTask({ replace: false, environmentId: TEAM.id });
@@ -216,6 +220,60 @@ describe("startNewTask", () => {
     expect(useSideTabStripStore.getState().foldedSectionKeys).toEqual([
       PERSONAL.id,
     ]);
+  });
+
+  it("keeps a place picked from a section when the directory answers with another default", async () => {
+    const { actions, useLandingDraftStore, navigate, row } = await load();
+    actions.registerNewTaskTarget({
+      ...target(taskSpec(PERSONAL), navigate, { answered: false }),
+      environments: LIST_ENVIRONMENTS,
+    });
+
+    actions.startNewTask({ replace: false, environmentId: PERSONAL.id });
+    const draftId = useLandingDraftStore.getState().activeDraftId;
+    if (draftId === null) throw new Error("expected the new draft");
+    expect(row(draftId)?.intro?.provisional).toBeUndefined();
+
+    actions.registerNewTaskTarget({
+      ...target(taskSpec(TEAM), navigate, { answered: true }),
+      environments: LIST_ENVIRONMENTS,
+    });
+
+    expect(row(draftId)?.intro?.environment).toEqual(PERSONAL);
+  });
+
+  it("takes a draft's guessed place for the person's own when its + is pressed", async () => {
+    const { actions, useLandingDraftStore, navigate, row } = await load();
+    actions.registerNewTaskTarget({
+      ...target(taskSpec(PERSONAL), navigate, { answered: false }),
+      environments: LIST_ENVIRONMENTS,
+    });
+    actions.startNewTask({ replace: false, environmentId: null });
+    const draftId = useLandingDraftStore.getState().activeDraftId;
+    if (draftId === null) throw new Error("expected the new draft");
+    expect(row(draftId)?.intro?.provisional).toBe(true);
+
+    actions.startNewTask({ replace: false, environmentId: PERSONAL.id });
+    actions.registerNewTaskTarget({
+      ...target(taskSpec(TEAM), navigate, { answered: true }),
+      environments: LIST_ENVIRONMENTS,
+    });
+
+    expect(row(draftId)?.intro?.provisional).toBeUndefined();
+    expect(row(draftId)?.intro?.environment).toEqual(PERSONAL);
+  });
+
+  it("opens nothing for an environment the list does not have", async () => {
+    const { actions, useLandingDraftStore, navigate } = await load();
+    actions.registerNewTaskTarget({
+      ...readyTarget(taskSpec(PERSONAL), navigate),
+      environments: LIST_ENVIRONMENTS,
+    });
+
+    actions.startNewTask({ replace: false, environmentId: "env-gone" });
+
+    expect(navigation.open).not.toHaveBeenCalled();
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
   });
 
   it("opens under the spec the shell published last", async () => {

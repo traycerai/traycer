@@ -16,6 +16,7 @@ import { NewTaskActionHost } from "@/components/task-bots/new-conversation-actio
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { tabItemId, tabRefKey } from "@/stores/tabs/layout";
@@ -23,6 +24,7 @@ import { useTabVisualOrderStore } from "@/stores/tabs/tab-visual-order-store";
 import type { HeaderTab, TabRef } from "@/stores/tabs/types";
 import type { HeaderStripItem } from "@/stores/tabs/use-header-tabs";
 import { TaskList } from "../task-list";
+import { TaskListInDrawerContext } from "../task-list-in-drawer";
 import { TASK_LIST_SECTION_ROWS_CLASS } from "../side-strip-tokens";
 import {
   taskListEnvironments,
@@ -271,15 +273,17 @@ function controller(): TabStripController {
   };
 }
 
-function Mount(): ReactNode {
+function Mount(props: { readonly inDrawer: boolean }): ReactNode {
   return (
     <TestRouterProvider>
       <QueryClientProvider client={queryClient}>
         <NotificationFeedModeContext.Provider value="cloud">
-          <StrictMode>
-            <NewTaskActionHost />
-            <TaskList controller={controller()} edge="left" />
-          </StrictMode>
+          <TaskListInDrawerContext.Provider value={props.inDrawer}>
+            <StrictMode>
+              <NewTaskActionHost />
+              <TaskList controller={controller()} edge="left" />
+            </StrictMode>
+          </TaskListInDrawerContext.Provider>
         </NotificationFeedModeContext.Provider>
       </QueryClientProvider>
     </TestRouterProvider>
@@ -287,7 +291,12 @@ function Mount(): ReactNode {
 }
 
 async function renderList(): Promise<void> {
-  render(<Mount />);
+  render(<Mount inDrawer={false} />);
+  await screen.findByRole("tablist", { name: "Open tabs" });
+}
+
+async function renderListInDrawer(): Promise<void> {
+  render(<Mount inDrawer />);
   await screen.findByRole("tablist", { name: "Open tabs" });
 }
 
@@ -618,6 +627,76 @@ describe("the + of a section", () => {
     expect(intro()?.environment.id).toBe(TEAM.environmentId);
     expect(rowsOf(TEAM.environmentId)).toHaveLength(1);
     expect(rowsOf("personal")).toHaveLength(0);
+  });
+});
+
+describe("the + of a section in the phone's drawer", () => {
+  beforeEach(() => {
+    useMobileNavStore.getState().setOpen(true);
+    world.environments = ALL;
+    openTabs([epicTab("a")], [mine("a")], "a");
+  });
+
+  afterEach(() => {
+    useMobileNavStore.getState().setOpen(false);
+  });
+
+  it("closes the drawer when New task is chosen, and not before", async () => {
+    await renderListInDrawer();
+
+    openMenu(screen.getByRole("button", { name: "New in acme" }));
+    await screen.findByRole("menuitem", { name: "New task" });
+    expect(useMobileNavStore.getState().open).toBe(true);
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "New task" }));
+
+    expect(useMobileNavStore.getState().open).toBe(false);
+  });
+
+  it("closes the drawer when New factory is chosen", async () => {
+    await renderListInDrawer();
+
+    openMenu(screen.getByRole("button", { name: "New in acme" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "New factory" }),
+    );
+
+    expect(useMobileNavStore.getState().open).toBe(false);
+  });
+
+  it("closes the drawer from a computer's group's + button", async () => {
+    await renderListInDrawer();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "New task in Ada's Mac" }),
+    );
+
+    expect(useMobileNavStore.getState().open).toBe(false);
+  });
+
+  it("closes it also when the draft opened is the one already shown", async () => {
+    await renderListInDrawer();
+    openMenu(screen.getByRole("button", { name: "New in Personal" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "New task" }));
+    useMobileNavStore.getState().setOpen(true);
+
+    openMenu(screen.getByRole("button", { name: "New in Personal" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "New task" }));
+
+    expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    expect(useMobileNavStore.getState().open).toBe(false);
+  });
+
+  it("does not touch the drawer outside it", async () => {
+    await renderList();
+
+    openMenu(screen.getByRole("button", { name: "New in acme" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "New task" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "New task in Ada's Mac" }),
+    );
+
+    expect(useMobileNavStore.getState().open).toBe(true);
   });
 });
 
