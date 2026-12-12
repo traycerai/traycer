@@ -137,6 +137,7 @@ export interface MountControllerOptions {
    * a keyDown and its matching keyUp.
    */
   readonly readHostIsMac: () => boolean | null;
+  readonly readNativeTouch?: () => boolean;
 }
 
 /**
@@ -172,6 +173,7 @@ export function mountController(
       readRequestCloseTab: () => requestCloseTab,
       readVideoPainting: () => videoPainting,
       readHostJudgesStalePress: () => hostJudgesStalePress,
+      readNativeTouch: options?.readNativeTouch,
       refs: {
         tileRef,
         viewportRef,

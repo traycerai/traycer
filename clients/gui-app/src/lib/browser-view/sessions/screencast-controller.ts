@@ -157,6 +157,9 @@ export interface ScreencastOverlayHandlers {
   readonly onPointerCancel: (
     event: ReactPointerEvent<HTMLButtonElement>,
   ) => void;
+  readonly onLostPointerCapture: (
+    event: ReactPointerEvent<HTMLButtonElement>,
+  ) => void;
   readonly onContextMenu: (event: ReactMouseEvent<HTMLButtonElement>) => void;
 }
 
@@ -210,6 +213,7 @@ export interface ScreencastController {
   readonly desiredArmEpoch: () => number | null;
   readonly activeDialog: () => ScreencastDialog | null;
   readonly setVisible: (visible: boolean) => void;
+  readonly setInputEnabled: (enabled: boolean) => void;
   readonly setFrameSize: (frameSize: ScreencastFrameSize | null) => void;
   readonly setActiveDialog: (dialog: ScreencastDialog | null) => void;
   /**
@@ -702,6 +706,7 @@ export function createScreencastController(options: {
   } = options;
 
   let visible = false;
+  let inputEnabled = true;
   /** Whether what is sent now reaches the host, or waits for it on a resume. */
   let streamOpen = false;
   let armEpochCounter = 0;
@@ -844,6 +849,7 @@ export function createScreencastController(options: {
   let navUrl: string | null = null;
   let navLoading = false;
   const suppressedPointers = new Set<number>();
+  const retiredTouches = new Set<number>();
   let pointerClickCount: PointerClickCount | null = null;
   const pointerDowns = new Map<
     ScreencastPointerInput["button"],
@@ -949,7 +955,7 @@ export function createScreencastController(options: {
     frame: ScreencastInputFrame,
     channel: BrowserInputChannelLabel | null,
   ): void => {
-    if (activeArmEpoch === null) return;
+    if (!inputEnabled || activeArmEpoch === null) return;
     if (isPointerPressStart(frame)) {
       textTargetLost = false;
       setPendingKey(null);
@@ -1144,6 +1150,7 @@ export function createScreencastController(options: {
     forwardedKeyDowns.clear();
     claimedLocalCodes.clear();
     suppressedPointers.clear();
+    retiredTouches.clear();
     pointerDowns.clear();
     pointerClickCount = null;
     moveInput.cancel();
@@ -1168,6 +1175,7 @@ export function createScreencastController(options: {
   };
 
   const resetLocalArmRefs = (): number | null => {
+    cancelNativeTouch(performance.now());
     const armEpoch = activeArmEpoch ?? desiredArmEpoch;
     const composition = openComposition;
     const endsMirroredWord = composition?.mirror?.armEpoch === armEpoch;
@@ -1216,6 +1224,7 @@ export function createScreencastController(options: {
   };
 
   const preArm = (): void => {
+    if (!inputEnabled) return;
     if (desiredArmEpoch !== null || activeArmEpoch !== null || preArmDenied) {
       return;
     }
@@ -1231,6 +1240,7 @@ export function createScreencastController(options: {
    * epoch matches it any more).
    */
   const armForGesture = (): void => {
+    if (!inputEnabled) return;
     // The proxy move can run even after its arm was revoked.
     if (mirroredImeHandoffFrom !== null) return;
     if (activeArmEpoch !== null) {
@@ -1457,6 +1467,49 @@ export function createScreencastController(options: {
     pendingInput.push({ kind: "claim" });
   };
 
+  const retireHeldNativeTouch = (held: readonly PendingInput[]): void => {
+    if (nativeTouch === null) return;
+    const touchId = nativeTouch.id;
+    if (
+      !held.some(
+        (entry) =>
+          entry.kind === "touch" &&
+          entry.frame.type === "touchStart" &&
+          entry.frame.touchId === touchId,
+      )
+    )
+      return;
+    retiredTouches.add(touchId);
+    nativeTouch = null;
+    releaseCapturedPointer();
+  };
+
+  const retainInputAcrossNavigation = (
+    entry: PendingInput,
+    judged: boolean,
+  ): void => {
+    switch (entry.kind) {
+      case "text":
+      case "key":
+      case "keyUp":
+      case "claim":
+        claimControl();
+        break;
+      case "wheel":
+        if (judged) pendingInput.push({ ...entry, navigated: true });
+        break;
+      case "touch":
+        break;
+      case "composition":
+      case "pointer":
+      case "lostPress":
+      case "nav":
+      case "tap":
+        pendingInput.push(entry);
+        break;
+    }
+  };
+
   /**
    * The page navigated under the input held for the grant. Typing goes no
    * further (`claimControl`). A click, a tap and a scroll name the frame they
@@ -1478,26 +1531,8 @@ export function createScreencastController(options: {
     }
     const held = pendingInput;
     pendingInput = [];
-    for (const entry of held) {
-      switch (entry.kind) {
-        case "text":
-        case "key":
-        case "keyUp":
-        case "claim":
-          claimControl();
-          break;
-        case "wheel":
-          if (judged) pendingInput.push({ ...entry, navigated: true });
-          break;
-        case "composition":
-        case "pointer":
-        case "lostPress":
-        case "nav":
-        case "tap":
-          pendingInput.push(entry);
-          break;
-      }
-    }
+    retireHeldNativeTouch(held);
+    for (const entry of held) retainInputAcrossNavigation(entry, judged);
   };
 
   /**
@@ -2103,6 +2138,7 @@ export function createScreencastController(options: {
   };
 
   const requestNav = (frame: ScreencastNavInput): void => {
+    if (!inputEnabled) return;
     invalidateLegacyTextTarget("displaced");
     if (activeArmEpoch !== null) {
       sendInput(frame);
@@ -2190,14 +2226,7 @@ export function createScreencastController(options: {
   };
 
   const abandonPointers = (): void => {
-    if (nativeTouch !== null) {
-      sendNativeTouch({
-        ...nativeTouch.lastFrame,
-        type: "touchCancel",
-        clientTimeMs: performance.now(),
-      });
-      nativeTouch = null;
-    }
+    cancelNativeTouch(performance.now());
     if (activeTouch !== null && !activeTouch.scrolling) noteLostPress();
     activeTouch = null;
     focusPress = null;
@@ -2757,6 +2786,17 @@ export function createScreencastController(options: {
     else sendInput(frame);
   };
 
+  const cancelNativeTouch = (at: number): void => {
+    const touch = nativeTouch;
+    if (touch === null) return;
+    sendNativeTouch({
+      ...touch.lastFrame,
+      type: "touchCancel",
+      clientTimeMs: at,
+    });
+    nativeTouch = null;
+  };
+
   const nativeTouchFrame = (
     event: ReactPointerEvent<HTMLButtonElement>,
     type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel",
@@ -2778,14 +2818,10 @@ export function createScreencastController(options: {
   ): void => {
     event.preventDefault();
     if (nativeTouch !== null) {
-      sendNativeTouch({
-        ...nativeTouch.lastFrame,
-        type: "touchCancel",
-        clientTimeMs: event.timeStamp,
-      });
-      nativeTouch = null;
+      cancelNativeTouch(event.timeStamp);
       return;
     }
+    if (!event.isPrimary) return;
     const frame = nativeTouchFrame(event, "touchStart");
     if (frame === null) return;
     capturePointer(event);
@@ -2824,13 +2860,15 @@ export function createScreencastController(options: {
   ): void => {
     const touch = nativeTouch;
     if (touch === null || touch.id !== event.pointerId) return;
-    nativeTouch = null;
-    releaseCapturedPointer();
     const frame = nativeTouchFrame(
       event,
       cancelled ? "touchCancel" : "touchEnd",
     );
-    if (frame === null) return;
+    if (frame === null) {
+      cancelNativeTouch(event.timeStamp);
+      releaseCapturedPointer();
+      return;
+    }
     const moved =
       touch.moved ||
       Math.abs(event.clientX - touch.startX) > TOUCH_SCROLL_SLOP_PX ||
@@ -2840,6 +2878,8 @@ export function createScreencastController(options: {
         ? {}
         : focusTapFor(commitCompositionForPress(), true, touch.localFocus);
     sendNativeTouch({ ...frame, ...focus });
+    nativeTouch = null;
+    releaseCapturedPointer();
   };
 
   const onTouchPointerUp = (
@@ -3132,6 +3172,12 @@ export function createScreencastController(options: {
     setVisible: (next) => {
       visible = next;
     },
+    setInputEnabled: (enabled) => {
+      if (inputEnabled === enabled) return;
+      inputEnabled = enabled;
+      if (!enabled) clearLocalArm(true);
+      else resetTransientInput();
+    },
     setFrameSize: (next) => {
       frameSize = next;
     },
@@ -3186,6 +3232,7 @@ export function createScreencastController(options: {
     },
     noteStreamOpened: (focused) => {
       streamOpen = true;
+      if (!inputEnabled) return null;
       if (focused) return newArmRequest("arm");
       if (desiredArmEpoch === null) return null;
       return newArmRequest(pendingArmIsPreArm ? "preArm" : "arm");
@@ -3400,6 +3447,7 @@ export function createScreencastController(options: {
     abandonKeystrokes,
     abandonPointers,
     handleWheel: (event, surface) => {
+      if (!inputEnabled) return;
       // A tile without control that is not showing asks for nothing.
       if (activeArmEpoch === null && !visible) return;
       event.preventDefault();
@@ -3430,6 +3478,7 @@ export function createScreencastController(options: {
     },
     overlayHandlers: {
       onFocus: (event) => {
+        if (!inputEnabled) return;
         if (followsPageTextFocus() || isWindowFocusRestore(event.target))
           return;
         keyInput()?.focus();
@@ -3453,6 +3502,7 @@ export function createScreencastController(options: {
       // settlement when the touch viewer can read page focus; its other
       // buttons keep the pointer path and their button.
       onPointerDown: (event) => {
+        if (!inputEnabled) return;
         if (event.pointerType === "touch" && readNativeTouch?.() === true) {
           onNativeTouchDown(event);
           return;
@@ -3469,6 +3519,7 @@ export function createScreencastController(options: {
         onPointerDown(event, false);
       },
       onPointerMove: (event) => {
+        if (!inputEnabled) return;
         if (
           event.pointerType === "touch" &&
           (nativeTouch !== null || readNativeTouch?.() === true)
@@ -3486,6 +3537,8 @@ export function createScreencastController(options: {
         onPointerMove(event);
       },
       onPointerUp: (event) => {
+        if (retiredTouches.delete(event.pointerId)) return;
+        if (!inputEnabled) return;
         if (
           event.pointerType === "touch" &&
           (nativeTouch !== null || readNativeTouch?.() === true)
@@ -3505,6 +3558,8 @@ export function createScreencastController(options: {
         settlePressWaiters();
       },
       onPointerCancel: (event) => {
+        if (retiredTouches.delete(event.pointerId)) return;
+        if (!inputEnabled) return;
         if (
           event.pointerType === "touch" &&
           (nativeTouch !== null || readNativeTouch?.() === true)
@@ -3523,6 +3578,9 @@ export function createScreencastController(options: {
         }
         settlePressWaiters();
       },
+      onLostPointerCapture: (event) => {
+        if (nativeTouch?.id === event.pointerId) onNativeTouchEnd(event, true);
+      },
       onContextMenu: (event) => {
         if (
           activeArmEpoch !== null ||
@@ -3539,6 +3597,7 @@ export function createScreencastController(options: {
     },
     imeHandlers: {
       onFocus: (event) => {
+        if (!inputEnabled) return;
         if (event.currentTarget === spentMirroredInput)
           spentMirroredInput = null;
         spareInputHasKeys =
@@ -3573,9 +3632,12 @@ export function createScreencastController(options: {
         // outside the IME, so release it from the frame we actually sent.
         releaseForwardedKeys(true);
       },
-      onKeyDown: onImeKeyDown,
+      onKeyDown: (event) => {
+        if (inputEnabled) onImeKeyDown(event);
+      },
       onKeyUp: onImeKeyUp,
       onPaste: (event) => {
+        if (!inputEnabled) return;
         setPendingKey(null);
         if (!visible) return;
         const text = event.clipboardData.getData("text/plain");
@@ -3586,6 +3648,7 @@ export function createScreencastController(options: {
         commitText(text, typedStamp());
       },
       onCompositionStart: (event) => {
+        if (!inputEnabled) return;
         if (event.currentTarget === spentMirroredInput) return;
         // The key that started it is part of the composition, not a key.
         setPendingKey(null);
@@ -3615,6 +3678,7 @@ export function createScreencastController(options: {
         }
       },
       onCompositionEnd: (event) => {
+        if (!inputEnabled) return;
         if (event.currentTarget === spentMirroredInput) return;
         // `composing` is cleared by a lost or refused arm, which cannot end
         // the keyboard's own composition. Its eventual end, however the
@@ -3642,6 +3706,7 @@ export function createScreencastController(options: {
         else if (compositionVoidedBy === "navigated") claimControl();
       },
       onInput: (event) => {
+        if (!inputEnabled) return;
         if (event.currentTarget === spentMirroredInput) {
           event.currentTarget.value = "";
           return;

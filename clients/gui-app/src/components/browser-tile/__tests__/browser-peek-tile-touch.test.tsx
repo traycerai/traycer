@@ -16,10 +16,25 @@ import {
   ScreencastLineStreamClient,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import { BrowserPeekTile } from "@/components/browser-tile/browser-peek-tile";
+import {
+  BrowserSessionsContext,
+  type BrowserSessionsState,
+} from "@/components/epic-canvas/renderers/browser-sessions-context";
+import type { BrowserViewportState } from "@traycer/protocol/host/browser/viewport";
+import { browserTabId } from "@/lib/browser-tab-identity";
+import {
+  sessionInfo,
+  tabInfo,
+} from "@/lib/browser-view/sessions/__tests__/browser-session-test-kit";
 
 const hookState = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
   visible: true,
+}));
+
+vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
+  useCoarsePointer: () => true,
+  isCoarsePointer: () => true,
 }));
 
 vi.mock("@/hooks/runner/use-open-external-link-mutation", () =>
@@ -145,6 +160,79 @@ function renderTile(): FakeStreamSession {
       node={PEEK_NODE}
       completeMeans="ended"
     />,
+  );
+  const stream = liveStream();
+  presentLiveFrame(stream);
+  return stream;
+}
+
+function appliedTouchSessions(): BrowserSessionsState {
+  const viewerId = JSON.stringify([browserTabId(), PEEK_NODE.instanceId]);
+  const viewport: BrowserViewportState = {
+    sessionId: PEEK_NODE.sessionId,
+    tabId: PEEK_NODE.tabId,
+    intent: { mode: "fit" },
+    applied: { width: 800, height: 600, dpr: 1 },
+    revision: 1,
+    source: "user",
+    fitOwnerId: viewerId,
+    touch: true,
+  };
+  return {
+    supportsNativeBrowserShape: true,
+    viewports: { [PEEK_NODE.tabId]: viewport },
+    takeOverTab: () => undefined,
+    releaseTab: () => undefined,
+    setViewport: () => Promise.resolve(),
+    reportViewport: () => undefined,
+    hostId: PEEK_NODE.hostId,
+    lifecycle: "live",
+    inventoryReady: true,
+    canMaterializeElectron: false,
+    remoteDesktopAcceptance: null,
+    remoteDesktopPlacementPending: false,
+    reopenTabHere: null,
+    openTabOnWindow: () => Promise.reject(new Error("not used")),
+    prepareOpenTabOnWindow: () => {
+      throw new Error("not used");
+    },
+    connectionGeneration: 1,
+    items: [
+      sessionInfo({
+        sessionId: PEEK_NODE.sessionId,
+        hostId: PEEK_NODE.hostId,
+        tabs: [tabInfo({ tabId: PEEK_NODE.tabId, agentDriven: false })],
+      }),
+    ],
+    errorMessage: null,
+    retry: () => undefined,
+    openTab: () => Promise.reject(new Error("unused")),
+    prepareOpenTab: () => {
+      throw new Error("unused");
+    },
+    closeTab: () => Promise.resolve(),
+    attachTab: () => Promise.resolve(),
+    moveTab: () => Promise.resolve(),
+  };
+}
+
+function renderNativeTouchTile(line: {
+  readonly major: number;
+  readonly minor: number;
+}): FakeStreamSession {
+  hookState.streamClient = new ScreencastLineStreamClient(true, line);
+  renderPeekTile(
+    <BrowserSessionsContext.Provider value={appliedTouchSessions()}>
+      <BrowserPeekTile
+        scope={{ kind: "epic", epicId: "epic-1" }}
+        visible={hookState.visible}
+        onConvertToPip={() => {}}
+        onRequestNewTab={null}
+        onRequestCloseTab={null}
+        node={PEEK_NODE}
+        completeMeans="ended"
+      />
+    </BrowserSessionsContext.Provider>,
   );
   const stream = liveStream();
   presentLiveFrame(stream);
@@ -396,6 +484,72 @@ describe("BrowserPeekTile touch translation", () => {
     expect(downs[0].button).toBe("left");
     expect(ups[0].button).toBe("left");
     expect(document.activeElement).toBe(imeInput());
+  });
+
+  it("sends native touch frames only for applied touch on a negotiated minor", () => {
+    const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE);
+    const overlay = overlayButton();
+    fireEvent.pointerDown(overlay, {
+      ...touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
+      isPrimary: true,
+    });
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+    });
+    fireEvent.pointerUp(
+      overlay,
+      touchInit({ clientX: 400, clientY: 300, buttons: 0 }),
+    );
+
+    expect(pointerFrames(stream, "touchStart")).toHaveLength(1);
+    expect(pointerFrames(stream, "touchEnd")).toHaveLength(1);
+    expect(pointerFrames(stream, "down")).toHaveLength(0);
+    expect(pointerFrames(stream, "up")).toHaveLength(0);
+  });
+
+  it("does not start native touch for a non-primary contact without an active primary", () => {
+    const stream = renderNativeTouchTile(CURRENT_SCREENCAST_LINE);
+    emitArmed(stream);
+    fireEvent.pointerDown(overlayButton(), {
+      ...touchInit({ clientX: 400, clientY: 300, buttons: 1 }),
+      pointerId: 4,
+      isPrimary: false,
+    });
+
+    expect(pointerFrames(stream, "touchStart")).toHaveLength(0);
+  });
+
+  it("keeps the wheel fallback when native touch was not negotiated", () => {
+    const stream = renderNativeTouchTile({
+      major: CURRENT_SCREENCAST_LINE.major,
+      minor: Math.max(0, CURRENT_SCREENCAST_LINE.minor - 1),
+    });
+    const overlay = overlayButton();
+    fireEvent.pointerDown(overlay, {
+      ...touchInit({ clientX: 400, clientY: 400, buttons: 1 }),
+      isPrimary: true,
+    });
+    act(() => {
+      stream.emit(
+        { kind: "armed", hasBinaryPayload: false, armEpoch: 1 },
+        null,
+      );
+    });
+    fireEvent.pointerMove(
+      overlay,
+      touchInit({ clientX: 400, clientY: 370, buttons: 1 }),
+    );
+    fireEvent.pointerUp(
+      overlay,
+      touchInit({ clientX: 400, clientY: 370, buttons: 0 }),
+    );
+
+    expect(pointerFrames(stream, "touchStart")).toHaveLength(0);
+    expect(pointerFrames(stream, "touchEnd")).toHaveLength(0);
+    expect(pointerFrames(stream, "wheel")).toHaveLength(1);
   });
 
   it("leaves the keyboard alone while a finger is scrolling", () => {

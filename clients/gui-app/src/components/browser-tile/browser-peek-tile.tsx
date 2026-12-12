@@ -373,12 +373,10 @@ function useBrowserPeekRetryTimer(
 
 function useScreencastWatchOnly(
   watchOnly: boolean,
-  disarm: () => void,
   refs: ScreencastSession["refs"],
 ): void {
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!watchOnly) return;
-    disarm();
     const focused = document.activeElement;
     if (
       focused instanceof HTMLElement &&
@@ -386,7 +384,7 @@ function useScreencastWatchOnly(
         focused === refs.imeSpareInputRef.current)
     )
       focused.blur();
-  }, [watchOnly, disarm, refs]);
+  }, [watchOnly, refs]);
 }
 
 function BrowserPeekViewer(props: BrowserPeekViewerProps) {
@@ -403,6 +401,17 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     visible,
   });
   const frameCacheKey = browserPeekFrameKey(node);
+  const viewport = useBrowserViewport({
+    hostId: node.hostId,
+    sessionId: node.sessionId,
+    tabId: node.tabId,
+    instanceId: node.instanceId,
+    visible,
+    disabled: client === null,
+    pageZoom: 1,
+    native: false,
+    registrationId: null,
+  });
   const session = useScreencastSession({
     client,
     scope: props.scope,
@@ -412,6 +421,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
     sessionId: node.sessionId,
     tabId: node.tabId,
     viewerId,
+    watchOnly: viewport.watchOnly,
     visible: props.streamVisible,
     captureDormantSnapshot: (video, wasActivePlane) => {
       snapshotVideoFrameIntoPeekCache(frameCacheKey, video, wasActivePlane);
@@ -437,19 +447,8 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
       ? null
       : BROWSER_DIALOG_MESSAGE_MAX_CHARS;
   const { image, navState, armedEpoch, dialog } = session;
-  const viewport = useBrowserViewport({
-    hostId: node.hostId,
-    sessionId: node.sessionId,
-    tabId: node.tabId,
-    instanceId: node.instanceId,
-    visible,
-    disabled: client === null,
-    pageZoom: 1,
-    native: false,
-    registrationId: null,
-  });
   const { tileRef, viewportRef } = session.refs;
-  useScreencastWatchOnly(viewport.watchOnly, session.disarm, session.refs);
+  useScreencastWatchOnly(viewport.watchOnly, session.refs);
   useBrowserPeekRetryTimer(tileRef, visible, props.retryDelay, props.onRetry);
   useRetainLastBrowserPeekFrame(frameCacheKey, image);
   const inputOwnerId =
@@ -693,6 +692,7 @@ function BrowserPeekViewer(props: BrowserPeekViewerProps) {
             ) : null}
             <ScreencastPeekSurface
               session={session}
+              watchOnly={viewport.watchOnly}
               overlay={status.overlay}
               showStartPage={showStartPage}
               inputOwnerId={inputOwnerId}
@@ -767,6 +767,7 @@ function PeekNativeElsewhereGate(props: {
 /** The pixels and everything that reaches them. */
 function ScreencastPeekSurface(props: {
   readonly session: ScreencastSession;
+  readonly watchOnly: boolean;
   readonly overlay: string | null;
   readonly showStartPage: boolean;
   /** The armed tile's owner id, `null` while unarmed. */
@@ -784,7 +785,7 @@ function ScreencastPeekSurface(props: {
     // Without a hint the soft keyboard's action key can be "Next", which moves
     // focus to the app's next field instead of sending Enter to the page.
     enterKeyHint: "enter" as const,
-    disabled: props.showStartPage,
+    disabled: props.showStartPage || props.watchOnly,
     className: "pointer-events-none absolute left-0 top-0 size-px opacity-0",
     ...session.imeHandlers,
   };
@@ -794,6 +795,8 @@ function ScreencastPeekSurface(props: {
         ref={overlayButtonRef}
         type="button"
         hidden={props.showStartPage}
+        disabled={props.watchOnly}
+        tabIndex={props.watchOnly ? -1 : undefined}
         className={SCREENCAST_SURFACE_CLASS}
         aria-label="Browser screencast controls"
         data-history-gesture-owner=""

@@ -496,7 +496,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
   // to the front hands focus to the guest without anyone using it - so the
   // claim waits for a press, key or scroll in the guest, never for focus.
   useEffect(() => {
-    if (browserView === null) return;
+    if (browserView === null || viewport.nativeShape) return;
     const subscription = browserView.onTileInteracted((interactedTile) => {
       if (!isSameBrowserViewTile(interactedTile, tileKey)) return;
       claimViewport();
@@ -504,7 +504,7 @@ export function ElectronTabSurface(props: ElectronTabSurfaceProps) {
     return () => {
       subscription.dispose();
     };
-  }, [browserView, tileKey, claimViewport]);
+  }, [browserView, tileKey, claimViewport, viewport.nativeShape]);
 
   useEffect(() => {
     if (browserView === null) return;

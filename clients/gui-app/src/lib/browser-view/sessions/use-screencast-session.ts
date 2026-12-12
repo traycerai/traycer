@@ -255,6 +255,7 @@ export interface ScreencastSessionOptions {
   readonly sessionId: string;
   readonly tabId: string;
   readonly viewerId?: string;
+  readonly watchOnly?: boolean;
   readonly visible: boolean;
   /**
    * Called from the `<video>` attach effect's cleanup, before `srcObject` is
@@ -547,6 +548,9 @@ export function useScreencastSession(
       },
     }),
   );
+  useLayoutEffect(() => {
+    controller.setInputEnabled(options.watchOnly !== true);
+  }, [controller, options.watchOnly]);
 
   // No subscription means no plane: the last round's view would otherwise
   // keep a dead `srcObject` painting and keep reporting video geometry until
