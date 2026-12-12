@@ -97,6 +97,7 @@ import type {
   PoolReplacementWriteEvidence,
   PoolTaskUnserved,
 } from "./epic-runtime-projection";
+import { unservedCauseAfterIncompatible } from "./pool-task-unserved";
 import {
   EMPTY_RECORDS_PROJECTION,
   EMPTY_ROOMS_PROJECTION,
@@ -1666,9 +1667,11 @@ export function createEpicReplicaRuntime(
         applyPoolAccessDenied(event.ownsControlCycle);
       return;
     }
-    // EPIC_NOT_FOUND is the pool's task-wide refusal. An independent status
-    // failure can precede the records verdict, so leave records alive for it.
-    if (!taskReady && event.ownsControlCycle && fatal !== "EPIC_NOT_FOUND") {
+    // EPIC_NOT_FOUND and a task no instance can hold are the pool's task-wide
+    // refusals. An independent status failure can precede the records
+    // verdict, so leave records alive for it.
+    const taskWide = refusesWholeTask(event, fatal);
+    if (!taskReady && event.ownsControlCycle && !taskWide) {
       endPoolOpenStatus(fatal === null ? "closed" : "failed");
       return;
     }
@@ -1678,6 +1681,36 @@ export function createEpicReplicaRuntime(
       (event.carriesRecords && poolOpenStatus === "failed")
     )
       fenceTask("failed");
+  }
+
+  /**
+   * A refusal that says in so many words it is not retryable, with the code of
+   * a pool that cannot hold the task on any instance, not a full replica.
+   * Whichever lane reports it first, the task ends with that cause. A refusal
+   * that leaves `retryable` out stays one Retry may clear.
+   */
+  function noteTooLarge(
+    event: Extract<EpicControlEvent, { kind: "transport-status" }>,
+  ): boolean {
+    const tooLarge =
+      event.reason?.kind === "fatalError" &&
+      event.reason.details.code === "EPIC_OVER_CAPACITY" &&
+      event.reason.details.retryable === false;
+    if (tooLarge) unservedCause = "too-large";
+    return tooLarge;
+  }
+
+  /** Whether a lane's close is a verdict on the whole task, not on that lane alone. */
+  function refusesWholeTask(
+    event: Extract<EpicControlEvent, { kind: "transport-status" }>,
+    fatal: string | null,
+  ): boolean {
+    return noteTooLarge(event) || fatal === "EPIC_NOT_FOUND";
+  }
+
+  /** An incompatible connection, unless a lane already said no instance can hold the task. */
+  function noteLanesUnserved(): void {
+    unservedCause = unservedCauseAfterIncompatible(unservedCause);
   }
 
   /**
@@ -1692,7 +1725,10 @@ export function createEpicReplicaRuntime(
       event.reason?.kind === "fatalError"
         ? event.reason.details.taskUnavailable
         : undefined;
-    if (unavailable === "not-in-cloud" || unavailable === "old-format")
+    if (
+      (unavailable === "not-in-cloud" || unavailable === "old-format") &&
+      unservedCause !== "too-large"
+    )
       unservedCause = "task";
     fenceTask("refused");
   }
@@ -2083,7 +2119,7 @@ export function createEpicReplicaRuntime(
         : readEpicAdapterVerdict(laneSelection.support);
     if (onPool) {
       if (verdict === "legacy") {
-        unservedCause = "lanes";
+        noteLanesUnserved();
         fenceTask("failed");
       }
       if (verdict === "lanes") executeTransition(verdict);
@@ -2124,7 +2160,7 @@ export function createEpicReplicaRuntime(
     if (onPool) {
       // Every report here is an `INCOMPATIBLE` close: this connection cannot
       // serve a task lane to this app, which no Retry on it changes.
-      unservedCause = "lanes";
+      noteLanesUnserved();
       if (lane === "status" && !taskReady) {
         delivery.batch(() => endPoolOpenStatus("failed"));
       } else {
