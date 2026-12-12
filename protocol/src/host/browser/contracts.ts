@@ -2592,6 +2592,15 @@ export const browserSessionsClientFrameSchema = lazySchema(() =>
         viewerId: z.string().min(1).max(128),
       })
       .strict(),
+    z
+      .object({
+        kind: z.literal("retryCrashedTab"),
+        ...requestFrameFields,
+        sessionId: z.string(),
+        tabId: z.string(),
+        viewerId: z.string().min(1).max(128),
+      })
+      .strict(),
   ]),
 );
 export type BrowserSessionsClientFrame = z.infer<
@@ -2732,6 +2741,7 @@ export function projectBrowserSessionsClientFrameToV28(
   switch (frame.kind) {
     case "takeOverTab":
     case "releaseTab":
+    case "retryCrashedTab":
       return null;
     case "reportViewport": {
       const { touch: _touch, ...rest } = frame;
@@ -3165,6 +3175,7 @@ export const BROWSER_SESSIONS_UX_CLIENT_FRAME_KINDS = [
   "reportViewport",
   "takeOverTab",
   "releaseTab",
+  "retryCrashedTab",
   "openTab",
   "closeTab",
   "captureTabPreview",

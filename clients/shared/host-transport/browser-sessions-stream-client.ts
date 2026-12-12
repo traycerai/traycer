@@ -298,6 +298,19 @@ export class BrowserSessionsStreamClient {
       });
       return;
     }
+    if (
+      frame.kind === "retryCrashedTab" &&
+      !this.supportsNativeBrowserShape()
+    ) {
+      this.callbacks.onServerFrame({
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        requestId: frame.requestId,
+        ok: false,
+        reason: "Update this computer to retry this tab.",
+      });
+      return;
+    }
     const version = this.session.getNegotiatedSchemaVersion();
     const viewportSupported =
       version !== null &&

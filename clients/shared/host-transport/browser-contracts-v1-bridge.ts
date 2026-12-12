@@ -74,6 +74,7 @@ type PassedThroughClientFrameKind = Exclude<
   | "setViewport"
   | "takeOverTab"
   | "releaseTab"
+  | "retryCrashedTab"
   | "reportViewport"
   | "electronViewportResult"
   | "desktopDevToolsPort"
@@ -323,6 +324,7 @@ export function projectBrowserSessionsClientFrameToV10(
     case "electronTabGuestClosed":
     case "desktopIdentityHybridAttest":
       return { kind: "ignored" };
+    case "retryCrashedTab":
     case "setViewport":
     case "attachTab":
     case "moveTab":

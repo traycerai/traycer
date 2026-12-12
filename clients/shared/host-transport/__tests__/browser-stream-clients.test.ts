@@ -1268,6 +1268,90 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     stream.close();
   });
 
+  it("sends crashed-tab retry only on 2.9 and immediately acknowledges older lines", () => {
+    const retry = {
+      kind: "retryCrashedTab",
+      hasBinaryPayload: false,
+      requestId: "retry-1",
+      sessionId: "browser-session-1",
+      tabId: "browser-tab-1",
+      viewerId: "viewer-1",
+    } as const;
+
+    const current = makeFactory();
+    const currentStream = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(current.factory),
+      scope: { kind: "independent" },
+      callbacks: {
+        onServerFrame: () => undefined,
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeAtBrowserSessionsMinor(current.sockets[0], 9);
+    const currentSentBefore = current.sockets[0].textSent.length;
+
+    currentStream.sendClientFrame(retry);
+
+    expect(
+      current.sockets[0].textSent.slice(currentSentBefore).map(parseSent),
+    ).toEqual([retry]);
+    currentStream.close();
+
+    const older = makeFactory();
+    const acknowledgements: BrowserSessionsServerFrame[] = [];
+    const olderStream = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(older.factory),
+      scope: { kind: "independent" },
+      callbacks: {
+        onServerFrame: (frame) => acknowledgements.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeAtBrowserSessionsMinor(older.sockets[0], 8);
+    const olderSentBefore = older.sockets[0].textSent.length;
+
+    olderStream.sendClientFrame(retry);
+
+    expect(older.sockets[0].textSent.slice(olderSentBefore)).toEqual([]);
+    expect(acknowledgements).toEqual([
+      {
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        requestId: "retry-1",
+        ok: false,
+        reason: "Update this computer to retry this tab.",
+      },
+    ]);
+    olderStream.close();
+
+    const legacy = makeFactory();
+    const legacyAcknowledgements: BrowserSessionsServerFrame[] = [];
+    const legacyStream = new BrowserSessionsStreamClient({
+      wsStreamClient: makeClient(legacy.factory),
+      scope: { kind: "epic", epicId: "epic-1" },
+      callbacks: {
+        onServerFrame: (frame) => legacyAcknowledgements.push(frame),
+        onConnectionStatus: () => undefined,
+      },
+    });
+    completeHandshakeWithManifest(legacy.sockets[0], V1_ONLY_SERVED);
+    const legacySentBefore = legacy.sockets[0].textSent.length;
+
+    legacyStream.sendClientFrame(retry);
+
+    expect(legacy.sockets[0].textSent.slice(legacySentBefore)).toEqual([]);
+    expect(legacyAcknowledgements).toEqual([
+      {
+        kind: "actionAck",
+        hasBinaryPayload: false,
+        requestId: "retry-1",
+        ok: false,
+        reason: "Update this computer to retry this tab.",
+      },
+    ]);
+    legacyStream.close();
+  });
+
   it("never writes a hybrid identity attestation to a host serving only @1", () => {
     const { factory, sockets } = makeFactory();
     const client = makeClient(factory);

@@ -226,6 +226,39 @@ describe("browser.sessions@2.9 native browser contract", () => {
     }
   });
 
+  it("accepts retryCrashedTab only on 2.9 and with a nonempty viewer identity", () => {
+    const frame = {
+      kind: "retryCrashedTab",
+      hasBinaryPayload: false,
+      requestId: "retry-1",
+      sessionId: "session-1",
+      tabId: "tab-1",
+      viewerId: "viewer-1",
+    } as const;
+
+    expect(browserSessionsV29.clientFrameSchema.parse(frame)).toEqual(frame);
+    expect(browserSessionsV28.clientFrameSchema.safeParse(frame).success).toBe(
+      false,
+    );
+    expect(
+      projectBrowserSessionsClientFrameToV28(
+        browserSessionsV29.clientFrameSchema.parse(frame),
+      ),
+    ).toBeNull();
+    expect(
+      browserSessionsV29.clientFrameSchema.safeParse({
+        ...frame,
+        viewerId: "",
+      }).success,
+    ).toBe(false);
+    expect(
+      browserSessionsV29.clientFrameSchema.safeParse({
+        ...frame,
+        extra: true,
+      }).success,
+    ).toBe(false);
+  });
+
   it("keeps curated CDP field edits and acknowledgements off the 2.8 wire", () => {
     for (const operation of [
       {

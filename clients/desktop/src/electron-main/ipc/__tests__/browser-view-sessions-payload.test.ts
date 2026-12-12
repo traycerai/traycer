@@ -72,6 +72,14 @@ const RENDERER_FRAMES: Record<string, Record<string, unknown>> = {
     tabId: "tab-1",
     viewerId: "viewer-1",
   },
+  retryCrashedTab: {
+    kind: "retryCrashedTab",
+    hasBinaryPayload: false,
+    requestId: "request-1",
+    sessionId: "session-1",
+    tabId: "tab-1",
+    viewerId: "viewer-1",
+  },
   openTab: {
     kind: "openTab",
     hasBinaryPayload: false,
