@@ -58,6 +58,7 @@ export function tabInfo(overrides: Partial<BrowserTabInfo>): BrowserTabInfo {
     boundWindowId: null,
     nativePlacement: null,
     ...overrides,
+    agentDriven: overrides.agentDriven ?? false,
   };
 }
 

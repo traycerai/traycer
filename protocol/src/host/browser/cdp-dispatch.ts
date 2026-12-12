@@ -214,6 +214,7 @@ export async function dispatchCuratedCdp(
     case "cdpReleaseObject":
     case "cdpDispatchMouseEvent":
     case "cdpDispatchPointerEvent":
+    case "cdpDispatchTouchEvent":
     case "cdpInsertText":
     case "cdpInsertNativeText":
     case "cdpDispatchKeyEvent":

@@ -1189,6 +1189,7 @@ import {
   browserScreencastV23,
   browserScreencastV24,
   browserScreencastV25,
+  browserScreencastV26,
   browserSessionsV20,
   browserSessionsV21,
   browserSessionsV22,
@@ -1198,6 +1199,7 @@ import {
   browserSessionsV26,
   browserSessionsV27,
   browserSessionsV28,
+  browserSessionsV29,
 } from "@traycer/protocol/host/browser/contracts";
 import { browserDesktopControlV10 } from "@traycer/protocol/host/browser/desktop-control";
 import { browserCatalogReadV10 } from "@traycer/protocol/host/browser/discovery-contracts";
@@ -16641,7 +16643,7 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 8,
+      latestMinor: 9,
       versions: {
         0: {
           contract: browserSessionsV20,
@@ -16688,6 +16690,7 @@ const HOST_STREAM_RPC_REGISTRY_BROWSER_DEFINITION = {
         8: {
           contract: browserSessionsV28,
         },
+        9: { contract: browserSessionsV29 },
       },
     },
   },
@@ -16704,7 +16707,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
       },
     },
     2: {
-      latestMinor: 5,
+      latestMinor: 6,
       versions: {
         0: {
           contract: browserScreencastV20,
@@ -16726,6 +16729,7 @@ const HOST_STREAM_RPC_REGISTRY_CORE_TAIL_DEFINITION = {
         5: {
           contract: browserScreencastV25,
         },
+        6: { contract: browserScreencastV26 },
       },
     },
   },

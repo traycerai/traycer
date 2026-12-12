@@ -13,6 +13,7 @@ import type {
   BrowserScreencastServerFrame,
   BrowserSessionsClientFrame,
   BrowserSessionsServerFrame,
+  BrowserSessionsServerFrameV28,
 } from "@traycer/protocol/host/browser/contracts";
 import {
   browserScreencastOpenRequestSchemaV10,
@@ -351,6 +352,7 @@ describe("BrowserScreencastStreamClient", () => {
       const stream = new BrowserScreencastStreamClient({
         wsStreamClient: makeClient(factory),
         scope: { kind: "independent" },
+        viewerId: "viewer-1",
         sessionId: "browser-session-1",
         tabId: "browser-tab-1",
         maxWidth: 1280,
@@ -432,6 +434,7 @@ describe("BrowserScreencastStreamClient", () => {
     const stream = new BrowserScreencastStreamClient({
       wsStreamClient: client,
       scope: { kind: "epic", epicId: "epic-1" },
+      viewerId: "viewer-1",
       sessionId: "browser-session-1",
       tabId: "browser-tab-1",
       maxWidth: 1280,
@@ -499,6 +502,7 @@ describe("BrowserScreencastStreamClient", () => {
     const stream = new BrowserScreencastStreamClient({
       wsStreamClient: client,
       scope: { kind: "epic", epicId: "epic-1" },
+      viewerId: "viewer-1",
       sessionId: "browser-session-1",
       tabId: "browser-tab-1",
       maxWidth: 1280,
@@ -880,6 +884,7 @@ describe("BrowserScreencastStreamClient against a @1-only host (epic scope)", ()
     const stream = new BrowserScreencastStreamClient({
       wsStreamClient: client,
       scope: { kind: "epic", epicId: "epic-1" },
+      viewerId: "viewer-1",
       sessionId: "browser-session-1",
       tabId: "browser-tab-1",
       maxWidth: 1280,
@@ -925,6 +930,7 @@ describe("BrowserScreencastStreamClient against a @1-only host (epic scope)", ()
     const stream = new BrowserScreencastStreamClient({
       wsStreamClient: client,
       scope: { kind: "epic", epicId: "epic-1" },
+      viewerId: "viewer-1",
       sessionId: "browser-session-1",
       tabId: "browser-tab-1",
       maxWidth: 1280,
@@ -1045,6 +1051,7 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     const stream = new BrowserScreencastStreamClient({
       wsStreamClient: client,
       scope: { kind: "independent" },
+      viewerId: "viewer-1",
       sessionId: "browser-session-1",
       tabId: "browser-tab-1",
       maxWidth: 1280,
@@ -1125,13 +1132,13 @@ describe("browser.sessions / browser.screencast with independent scope", () => {
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 8 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 9 });
     expect(subscribeFrame.params).toEqual({ scope: { kind: "independent" } });
 
     stream.close();
   });
 
-  it.each([0, 1, 2, 3, 4, 5, 6, 7, 8])(
+  it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])(
     "handles a hybrid identity challenge on a negotiated v2.%i stream",
     (minor) => {
       const { factory, sockets } = makeFactory();
@@ -1284,7 +1291,7 @@ describe("browser.sessions against a host serving @1 and @2 (epic scope)", () =>
     completeHandshake(sockets[0]);
 
     const subscribeFrame = parseSent(sockets[0].textSent[1]);
-    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 8 });
+    expect(subscribeFrame.schemaVersion).toMatchObject({ major: 2, minor: 9 });
     expect(subscribeFrame.params).toEqual({
       scope: { kind: "epic", epicId: "epic-1" },
     });
@@ -1710,7 +1717,10 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
         alreadyReachable: false,
       },
     };
-    const updatedFrame: BrowserSessionsServerFrame = {
+    const updatedFrame: Extract<
+      BrowserSessionsServerFrameV28,
+      { kind: "sessionUpdated" }
+    > = {
       kind: "sessionUpdated",
       hasBinaryPayload: false,
       session: {
@@ -1741,7 +1751,19 @@ describe("browser.sessions@2.2 and @2.3 minor gate", () => {
     };
     sockets[0].fireText(resultFrame);
     sockets[0].fireText(updatedFrame);
-    expect(received).toEqual([resultFrame, updatedFrame]);
+    expect(received).toEqual([
+      resultFrame,
+      {
+        ...updatedFrame,
+        session: {
+          ...updatedFrame.session,
+          tabs: updatedFrame.session.tabs.map((tab) => ({
+            ...tab,
+            agentDriven: false,
+          })),
+        },
+      },
+    ]);
     stream.close();
   });
 });
@@ -1834,7 +1856,10 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
         alreadyReachable: true,
       },
     };
-    const updatedWithNativePlacement: BrowserSessionsServerFrame = {
+    const updatedWithNativePlacement: Extract<
+      BrowserSessionsServerFrameV28,
+      { kind: "sessionUpdated" }
+    > = {
       kind: "sessionUpdated",
       hasBinaryPayload: false,
       session: {
@@ -1922,7 +1947,19 @@ describe("browser.sessions@2.5 and @2.6 minor gate", () => {
 
     sockets25[0].fireText(reopenResultFrame);
     sockets25[0].fireText(updatedWithNativePlacement);
-    expect(received25).toEqual([reopenResultFrame, updatedWithNativePlacement]);
+    expect(received25).toEqual([
+      reopenResultFrame,
+      {
+        ...updatedWithNativePlacement,
+        session: {
+          ...updatedWithNativePlacement.session,
+          tabs: updatedWithNativePlacement.session.tabs.map((tab) => ({
+            ...tab,
+            agentDriven: false,
+          })),
+        },
+      },
+    ]);
     stream25.close();
 
     // 2. On negotiated @2.6

@@ -74,6 +74,7 @@ function peekSessions(): BrowserSessionsState {
     revision: 1,
     source: "user",
     fitOwnerId: null,
+    touch: false,
   };
   return {
     viewports: { [PEEK_NODE.tabId]: viewport },

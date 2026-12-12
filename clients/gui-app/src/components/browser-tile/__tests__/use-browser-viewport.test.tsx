@@ -87,6 +87,7 @@ function viewportState(): BrowserViewportState {
     revision: 1,
     source: "user",
     fitOwnerId: null,
+    touch: false,
   };
 }
 

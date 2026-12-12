@@ -1340,6 +1340,7 @@ describe("persistent browser guest host", () => {
         revision: 6,
         source: "user",
         fitOwnerId: null,
+        touch: false,
       };
       confirmBrowserGuestViewport({
         registrationId: REGISTRATION_A,
@@ -1398,6 +1399,7 @@ describe("persistent browser guest host", () => {
         revision: 1,
         source: "user",
         fitOwnerId: null,
+        touch: false,
       };
 
       confirmBrowserGuestViewport({

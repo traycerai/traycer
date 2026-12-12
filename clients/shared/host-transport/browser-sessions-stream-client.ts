@@ -1,5 +1,7 @@
 import {
   browserSessionsServerFrameSchema,
+  browserSessionsServerFrameV28Schema,
+  BROWSER_SESSIONS_NATIVE_INPUT_MINOR,
   browserSessionsServerFrameV21Schema,
   browserSessionsServerFrameV23Schema,
   browserSessionsServerFrameV24Schema,
@@ -9,6 +11,7 @@ import {
   projectBrowserSessionsClientFrameToV25,
   projectBrowserSessionsClientFrameToV26,
   projectBrowserSessionsClientFrameToV27,
+  projectBrowserSessionsClientFrameToV28,
   type BrowserForgetRemotePartitionCookies,
   type BrowserRemotePartitionCookiesDelta,
   type BrowserRemotePartitionCookiesSnapshot,
@@ -18,6 +21,7 @@ import {
   type BrowserSessionsOpenRequest,
   type BrowserSessionsServerFrame,
   type BrowserSessionsServerFrameV24,
+  type BrowserSessionsServerFrameV28,
   type BrowserTabInfo,
   type BrowserTabInfoV24,
 } from "@traycer/protocol/host/browser/contracts";
@@ -236,6 +240,10 @@ export class BrowserSessionsStreamClient {
     );
   }
 
+  supportsNativeBrowserShape(): boolean {
+    return this.supportsV2Minor(BROWSER_SESSIONS_NATIVE_INPUT_MINOR);
+  }
+
   supportsHybridIdentity(): boolean {
     return this.supportsV2Minor(8);
   }
@@ -311,19 +319,21 @@ export class BrowserSessionsStreamClient {
       return;
     }
     if (!this.servingFrozenLine()) {
-      const wire = this.servesV2Minor(8)
+      const wire = this.servesV2Minor(9)
         ? frame
-        : this.servesV2Minor(7)
-          ? projectBrowserSessionsClientFrameToV27(frame)
-          : this.servesV2Minor(6)
-            ? projectBrowserSessionsClientFrameToV26(frame)
-            : this.servesV2Minor(5)
-              ? projectBrowserSessionsClientFrameToV25(frame)
-              : this.servesV2Minor(4)
-                ? projectBrowserSessionsClientFrameToV24(frame)
-                : this.servesV2Minor(3)
-                  ? projectBrowserSessionsClientFrameToV23(frame)
-                  : projectBrowserSessionsClientFrameToV22(frame);
+        : this.servesV2Minor(8)
+          ? projectBrowserSessionsClientFrameToV28(frame)
+          : this.servesV2Minor(7)
+            ? projectBrowserSessionsClientFrameToV27(frame)
+            : this.servesV2Minor(6)
+              ? projectBrowserSessionsClientFrameToV26(frame)
+              : this.servesV2Minor(5)
+                ? projectBrowserSessionsClientFrameToV25(frame)
+                : this.servesV2Minor(4)
+                  ? projectBrowserSessionsClientFrameToV24(frame)
+                  : this.servesV2Minor(3)
+                    ? projectBrowserSessionsClientFrameToV23(frame)
+                    : projectBrowserSessionsClientFrameToV22(frame);
       if (wire !== null) this.session.sendClientFrame(wire, null);
       return;
     }
@@ -393,7 +403,11 @@ export class BrowserSessionsStreamClient {
       return;
     }
     if (this.servesV2Minor(5)) {
-      const parsed = browserSessionsServerFrameSchema.safeParse(envelope);
+      const parsed = (
+        this.servesV2Minor(9)
+          ? browserSessionsServerFrameSchema
+          : browserSessionsServerFrameV28Schema
+      ).safeParse(envelope);
       if (!parsed.success) {
         this.warnMalformedFrame(envelope, parsed.error.issues);
         return;
@@ -405,7 +419,13 @@ export class BrowserSessionsStreamClient {
           this.servesV2Minor(8))
       )
         return;
-      this.callbacks.onServerFrame(parsed.data);
+      this.callbacks.onServerFrame(
+        this.servesV2Minor(9)
+          ? browserSessionsServerFrameSchema.parse(parsed.data)
+          : liftBrowserSessionsServerFrameFromV28(
+              browserSessionsServerFrameV28Schema.parse(parsed.data),
+            ),
+      );
       return;
     }
     const legacySchema = this.servesV2Minor(4)
@@ -464,7 +484,7 @@ function openSessionsSubscription(
 }
 
 function liftTabInfoFromV24(tab: BrowserTabInfoV24): BrowserTabInfo {
-  return { ...tab, nativePlacement: null };
+  return { ...tab, nativePlacement: null, agentDriven: false };
 }
 
 function liftSessionInfoFromV24(
@@ -494,6 +514,43 @@ function liftBrowserSessionsServerFrameFromV24(
         ...frame,
         session: liftSessionInfoFromV24(frame.session),
       };
+    case "viewportState":
+      return { ...frame, touch: false };
+    case "electronViewportRequest":
+      return { ...frame, touch: false, remoteHolder: false };
+    default:
+      return frame;
+  }
+}
+
+function liftBrowserSessionsServerFrameFromV28(
+  frame: BrowserSessionsServerFrameV28,
+): BrowserSessionsServerFrame {
+  switch (frame.kind) {
+    case "snapshot":
+      return {
+        ...frame,
+        sessions: frame.sessions.map((session) => ({
+          ...session,
+          tabs: session.tabs.map((tab) => ({ ...tab, agentDriven: false })),
+        })),
+      };
+    case "sessionCreated":
+    case "sessionUpdated":
+      return {
+        ...frame,
+        session: {
+          ...frame.session,
+          tabs: frame.session.tabs.map((tab) => ({
+            ...tab,
+            agentDriven: false,
+          })),
+        },
+      };
+    case "viewportState":
+      return { ...frame, touch: false };
+    case "electronViewportRequest":
+      return { ...frame, touch: false, remoteHolder: false };
     default:
       return frame;
   }

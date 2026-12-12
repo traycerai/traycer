@@ -2368,6 +2368,8 @@ describe("remote route placement, seed stripping, and home-computer ownership", 
         height: 600,
         dpr: 1,
       },
+      touch: false,
+      remoteHolder: false,
     });
 
     await vi.waitFor(() => expect(otherSent).toHaveLength(2));

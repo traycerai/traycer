@@ -1,5 +1,7 @@
 import {
   browserScreencastServerFrameSchema,
+  browserScreencastServerFrameV25Schema,
+  BROWSER_SCREENCAST_NATIVE_INPUT_MINOR,
   browserScreencastServerFrameV22Schema,
   projectBrowserScreencastClientFrameToV21,
   type BrowserScreencastClientFrame,
@@ -7,10 +9,7 @@ import {
   type BrowserScreencastServerFrame,
 } from "@traycer/protocol/host/browser/contracts";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
-import {
-  projectBrowserScreencastOpenRequestToV10,
-  subscribeAtScopeAddressedBrowserVersion,
-} from "./browser-contracts-v1-bridge";
+import { projectBrowserScreencastOpenRequestToV10 } from "./browser-contracts-v1-bridge";
 import type {
   IStreamSession,
   StatusChangeHandler,
@@ -75,6 +74,26 @@ export class BrowserScreencastStreamClient {
     if (this.closed) return;
     const version = this.session.getNegotiatedSchemaVersion();
     if (frame.kind === "composition" && !this.servesComposition()) return;
+    if (!this.supportsNativeTouch()) {
+      if (frame.kind === "textEdit") return;
+      if (
+        frame.kind === "pointer" &&
+        (frame.type === "touchStart" ||
+          frame.type === "touchMove" ||
+          frame.type === "touchEnd" ||
+          frame.type === "touchCancel")
+      )
+        return;
+      if (frame.kind === "pointer") {
+        const {
+          touchId: _touchId,
+          clientTimeMs: _clientTimeMs,
+          ...legacy
+        } = frame;
+        this.session.sendClientFrame(legacy, null);
+        return;
+      }
+    }
     if (
       frame.kind === "viewport" &&
       version !== null &&
@@ -94,6 +113,16 @@ export class BrowserScreencastStreamClient {
    * JPEG the viewer presented, and refuses a press naming a frame or epoch it
    * no longer presents. `false` until a version is negotiated.
    */
+  supportsNativeTouch(): boolean {
+    const version = this.session.getNegotiatedSchemaVersion();
+    return (
+      version !== null &&
+      (version.major > 2 ||
+        (version.major === 2 &&
+          version.minor >= BROWSER_SCREENCAST_NATIVE_INPUT_MINOR))
+    );
+  }
+
   servesPresentedInput(): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
     return (
@@ -117,9 +146,11 @@ export class BrowserScreencastStreamClient {
     envelope: StreamFrameEnvelope,
     binaryPayload: Uint8Array | null,
   ): void {
-    const schema = this.servesComposition()
+    const schema = this.supportsNativeTouch()
       ? browserScreencastServerFrameSchema
-      : browserScreencastServerFrameV22Schema;
+      : this.servesComposition()
+        ? browserScreencastServerFrameV25Schema
+        : browserScreencastServerFrameV22Schema;
     const parsed = schema.safeParse(envelope);
     if (!parsed.success) {
       // Issue paths only - a `dialogOpened` frame carries page-authored text
@@ -142,22 +173,23 @@ function openScreencastSubscription(
   wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>,
   request: BrowserScreencastOpenRequest,
 ): IStreamSession {
-  const scope = request.scope;
-  if (scope.kind === "independent") {
-    return subscribeAtScopeAddressedBrowserVersion(
-      wsStreamClient,
-      "browser.screencast",
-      request,
-    );
-  }
-  const epicId = scope.epicId;
-  // Re-read at every wire subscribe: the major belongs to the CONNECTION, and a
-  // reconnect can land on a host incarnation that serves the other one.
   return wsStreamClient.subscribeWithParamsProvider(
     "browser.screencast",
-    (onWireVersion) =>
-      onWireVersion?.major === 1
-        ? projectBrowserScreencastOpenRequestToV10(request, epicId)
-        : request,
+    (version) => {
+      if (version?.major === 1 && request.scope.kind === "epic")
+        return projectBrowserScreencastOpenRequestToV10(
+          request,
+          request.scope.epicId,
+        );
+      if (
+        version !== null &&
+        (version.major > 2 ||
+          (version.major === 2 &&
+            version.minor >= BROWSER_SCREENCAST_NATIVE_INPUT_MINOR))
+      )
+        return request;
+      const { viewerId: _viewerId, ...legacy } = request;
+      return legacy;
+    },
   );
 }

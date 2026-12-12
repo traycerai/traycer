@@ -1059,6 +1059,7 @@ function createBrowserSessionsCoordinator(args: {
       hasBinaryPayload: false,
       ...identity,
       ...geometry,
+      touch: false,
     });
   };
 

@@ -21,6 +21,7 @@ function tab(
     boundWindowId: null,
     nativePlacement: null,
     ...overrides,
+    agentDriven: overrides.agentDriven ?? false,
   };
 }
 

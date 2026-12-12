@@ -988,6 +988,7 @@ export function useScreencastSession(
       scope,
       sessionId,
       tabId,
+      viewerId: null,
       maxWidth: profile.maxWidth,
       maxHeight: profile.maxHeight,
       quality: profile.quality,

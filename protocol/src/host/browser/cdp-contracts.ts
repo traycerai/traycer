@@ -197,6 +197,27 @@ const cdpDispatchPointerEventCommandSchema = lazySchema(() =>
     .strict(),
 );
 
+const cdpDispatchTouchEventCommandSchema = lazySchema(() =>
+  z
+    .object({
+      kind: z.literal("cdpDispatchTouchEvent"),
+      type: z.enum(["touchStart", "touchMove", "touchEnd", "touchCancel"]),
+      touchPoints: z.array(
+        z
+          .object({
+            x: z.number(),
+            y: z.number(),
+            id: z.number().int().nonnegative(),
+          })
+          .strict(),
+      ),
+      modifiers: z.number().int().nonnegative().nullable(),
+      timestamp: z.number().nullable(),
+      frameDocument: nativeFrameDocumentSchema,
+    })
+    .strict(),
+);
+
 /**
  * The `cdp_error` message of a native pointer, key or text input the desktop
  * refused because the tab's document is no longer the one its frame showed.
@@ -334,7 +355,7 @@ export const browserCdpCommandV20Schema = lazySchema(() =>
 export type BrowserCdpCommandV20 = z.infer<typeof browserCdpCommandV20Schema>;
 
 /** Address-free CDP vocabulary shared by every browser runtime; `browser.sessions@2.3`. */
-export const browserCdpCommandSchema = lazySchema(() =>
+export const browserCdpCommandV23Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     cdpNavigateCommandSchema,
     cdpCaptureScreenshotCommandSchema,
@@ -354,6 +375,12 @@ export const browserCdpCommandSchema = lazySchema(() =>
     cdpGetNavigationHistoryCommandSchema,
     cdpNavigateToHistoryEntryCommandSchema,
     cdpReloadCommandSchema,
+  ]),
+);
+export const browserCdpCommandSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...browserCdpCommandV23Schema.options,
+    cdpDispatchTouchEventCommandSchema,
   ]),
 );
 export type BrowserCdpCommand = z.infer<typeof browserCdpCommandSchema>;
@@ -388,6 +415,7 @@ export const CURATED_CDP_METHOD_BY_KIND = {
   cdpSetDeviceMetricsOverride: "Emulation.setDeviceMetricsOverride",
   cdpDescribeNode: "DOM.describeNode",
   cdpDispatchPointerEvent: "Input.dispatchMouseEvent",
+  cdpDispatchTouchEvent: "Input.dispatchTouchEvent",
   cdpDispatchNativeKeyEvent: "Input.dispatchKeyEvent",
   cdpInsertNativeText: "Input.insertText",
   cdpGetNavigationHistory: "Page.getNavigationHistory",
@@ -523,7 +551,7 @@ export type BrowserCdpNavigationEntry = z.infer<
   typeof browserCdpNavigationEntrySchema
 >;
 
-const browserCdpSuccessResultSchema = lazySchema(() =>
+const browserCdpSuccessResultV23Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...browserCdpSuccessResultV20Schema.options,
     z
@@ -574,9 +602,36 @@ export const browserCdpResultV20Schema = lazySchema(() =>
 );
 export type BrowserCdpResultV20 = z.infer<typeof browserCdpResultV20Schema>;
 
+const browserCdpCommandKindV23Schema = lazySchema(() =>
+  z.enum(
+    browserCdpCommandV23Schema.def.options.map(
+      (option) => option.shape.kind.def.values[0],
+    ),
+  ),
+);
+export const browserCdpResultV23Schema = lazySchema(() =>
+  z.union([
+    browserCdpSuccessResultV23Schema,
+    z
+      .object({
+        kind: browserCdpCommandKindV23Schema,
+        ok: z.literal(false),
+        error: browserCdpErrorSchema,
+      })
+      .strict(),
+  ]),
+);
 export const browserCdpResultSchema = lazySchema(() =>
   z.union([
-    browserCdpSuccessResultSchema,
+    z.discriminatedUnion("kind", [
+      ...browserCdpSuccessResultV23Schema.options,
+      z
+        .object({
+          kind: z.literal("cdpDispatchTouchEvent"),
+          ok: z.literal(true),
+        })
+        .strict(),
+    ]),
     z
       .object({
         kind: browserCdpCommandKindSchema,
@@ -600,6 +655,7 @@ export function projectBrowserCdpCommandToV20(
   command: BrowserCdpCommand,
 ): BrowserCdpCommandV20 | null {
   switch (command.kind) {
+    case "cdpDispatchTouchEvent":
     case "cdpDispatchPointerEvent":
     case "cdpDispatchNativeKeyEvent":
     case "cdpInsertNativeText":
@@ -619,7 +675,10 @@ export function projectBrowserCdpCommandToV20(
 export function projectBrowserCdpResultToV20(
   result: BrowserCdpResult,
 ): BrowserCdpResultV20 | null {
-  if (V23_COMMAND_KINDS.has(result.kind)) {
+  if (
+    result.kind === "cdpDispatchTouchEvent" ||
+    V23_COMMAND_KINDS.has(result.kind)
+  ) {
     return null;
   }
   return browserCdpResultV20Schema.parse(result);
