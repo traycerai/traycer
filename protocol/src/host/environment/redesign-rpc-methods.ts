@@ -78,6 +78,7 @@ import {
   environmentMoveStopV11,
   environmentMoveStopV12,
   environmentMoveStopV13,
+  environmentLocalSwitchV10,
 } from "@traycer/protocol/host/environment/move-contracts";
 
 /**
@@ -245,6 +246,19 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
           contract: environmentMoveStopV13,
           upgradeFromPreviousVersion: environmentMoveStopUpgradeV12ToV13,
           responseGrowthProjectionGated: true,
+        },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
+  "environment.local.switch": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: {
+          contract: environmentLocalSwitchV10,
+          upgradeFromPreviousVersion: null,
         },
       },
       downgradePathsFromLatest: {},

@@ -89,6 +89,7 @@ import {
   environmentMoveStopPreviewV10,
   environmentMoveStopPreviewV11,
   environmentMoveStopV10,
+  environmentLocalSwitchV10,
 } from "@traycer/protocol/host/environment/move-contracts";
 import { ENVIRONMENT_REDESIGN_RPC_METHODS } from "@traycer/protocol/host/environment/redesign-rpc-methods";
 
@@ -341,7 +342,7 @@ describe("environment.host.read / .bind / .list protocol contracts", () => {
       expect(entry.degrade).toEqual({ kind: "unsupported" });
       expect(entry[1].versions[0].contract).toBe(contract);
     }
-    expect(hostRpcRegistry["environment.host.read"][1].latestMinor).toBe(1);
+    expect(hostRpcRegistry["environment.host.read"][1].latestMinor).toBe(2);
     expect(hostRpcRegistry["environment.host.bind"][1].latestMinor).toBe(1);
     expect(hostRpcRegistry["environment.host.list"][1].latestMinor).toBe(2);
     expect(hostRpcRegistry["environment.members"][1].latestMinor).toBe(2);
@@ -962,6 +963,32 @@ const REDESIGN_WIRE_CASES: readonly RedesignWireCase[] = [
     },
     response: { outcome: "stopped" },
     badResponse: { outcome: "gone" },
+  },
+  {
+    method: "environment.local.switch",
+    contract: environmentLocalSwitchV10,
+    request: {
+      choices: [{ kind: "variable", key: "TOKEN", choice: "keep_locally" }],
+      localOperationId: "423e4567-e89b-42d3-a456-426614174000",
+      sharingGeneration: 2,
+    },
+    badRequest: {
+      choices: [{ kind: "variable", key: "TOKEN", choice: "keep_locally" }],
+      localOperationId: "not-a-uuid",
+      sharingGeneration: 2,
+    },
+    response: {
+      outcome: "local",
+      sharingGeneration: 3,
+      profileResults: null,
+      staleSignIns: null,
+    },
+    badResponse: {
+      outcome: "gone",
+      sharingGeneration: null,
+      profileResults: null,
+      staleSignIns: null,
+    },
   },
   {
     method: "environment.configuration.items",
