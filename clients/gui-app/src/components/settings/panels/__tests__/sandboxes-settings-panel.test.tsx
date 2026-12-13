@@ -3567,6 +3567,17 @@ describe("<SandboxesSettingsPanel />", () => {
         mountPods([first, third], [podAt(third, 2), podAt(first, 0)]);
         expect(rowName("pod-a")).toBe("Automations (Pod 1)");
         expect(rowName("pod-c")).toBe("Automations (Pod 3)");
+        const search = screen.getByRole("textbox", {
+          name: "Search by name or task",
+        });
+        for (const value of ["Pod 3", "Automations (Pod 3)"]) {
+          fireEvent.change(search, { target: { value } });
+          expect(
+            screen
+              .getAllByTestId("sandboxes-row")
+              .map((found) => found.getAttribute("data-sandbox-row")),
+          ).toEqual(["pod-c"]);
+        }
 
         await userEvent.click(
           within(rowOf("pod-c")).getByRole("button", {
@@ -3608,7 +3619,13 @@ describe("<SandboxesSettingsPanel />", () => {
         const other = podRow("b123456");
         mountPods([first, other], []);
         expect(rowName(first.id)).toBe("Automations (Pod ending in a123456)");
-        expect(rowName(other.id)).toBe("Automations (Pod ending in b123456)");
+        const name = "Automations (Pod ending in b123456)";
+        fireEvent.change(
+          screen.getByRole("textbox", { name: "Search by name or task" }),
+          { target: { value: name } },
+        );
+        expect(screen.getAllByTestId("sandboxes-row")).toHaveLength(1);
+        expect(rowName(other.id)).toBe(name);
       });
 
       it("leaves a lone pod's name bare", () => {

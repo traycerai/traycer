@@ -155,13 +155,14 @@ const settings = vi.hoisted(() => ({
   legacy: vi.fn<SettingsMutate>(),
   retrySupported: { value: false },
   legacySupported: { value: false },
+  pending: { value: false },
 }));
 vi.mock(
   "@/hooks/sandboxes/use-sandbox-repair-guest-configuration-mutation",
   () => ({
     useSandboxRepairGuestConfigurationOnHost: () => ({
       mutate: settings.retry,
-      isPending: false,
+      isPending: settings.pending.value,
     }),
     useSandboxRepairGuestSetupOnHost: () => ({
       mutate: settings.legacy,
@@ -279,6 +280,7 @@ beforeEach(() => {
   settings.legacy.mockReset();
   settings.retrySupported.value = false;
   settings.legacySupported.value = false;
+  settings.pending.value = false;
   runStagedSandbox.mockClear();
   useStagedSandboxStore.setState({
     bySurface: {},
@@ -1394,6 +1396,18 @@ describe("<SandboxRowActions />", () => {
         },
       );
 
+      it("keeps a pod's Destroy gated while its repair is pending", async () => {
+        settings.pending.value = true;
+        render(pod(automationsRow("awake", "env-acme"), TEAM, true));
+
+        await userEvent.click(
+          screen.getByRole("button", { name: /^More actions for/ }),
+        );
+        const destroy = await screen.findByTestId("sandbox-row-menu-destroy");
+        expect(destroy.hasAttribute("data-disabled")).toBe(true);
+        expect(screen.queryByRole("alertdialog")).toBeNull();
+      });
+
       it("starts a released pod through the verb", async () => {
         render(pod(automationsRow("released", "env-acme"), TEAM, true));
 
@@ -1558,6 +1572,29 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
         expect(screen.getAllByRole("button", { name })).toHaveLength(1);
       }
       expect(await menuItems()).toEqual(["Rename", "Destroy"]);
+    });
+
+    it("still opens Destroy's confirmation from More while the repair is pending", async () => {
+      settings.pending.value = true;
+      renderFailed({ state: "awake" }, false);
+
+      await userEvent.click(
+        screen.getByRole("button", { name: /^More actions for/ }),
+      );
+      const destroy = await screen.findByTestId("sandbox-row-menu-destroy");
+      expect(destroy.hasAttribute("data-disabled")).toBe(false);
+      expect(
+        screen
+          .getByTestId("sandbox-row-menu-rename")
+          .hasAttribute("data-disabled"),
+      ).toBe(true);
+      await userEvent.click(destroy);
+
+      expect(
+        await screen.findByRole("alertdialog", {
+          name: "Destroy sandbox confirmation",
+        }),
+      ).toBeTruthy();
     });
 
     it("offers Retry applying for an environment-only failure on a configured sandbox", () => {

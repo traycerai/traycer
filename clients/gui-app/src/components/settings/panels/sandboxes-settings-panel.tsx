@@ -414,9 +414,26 @@ function useOrderedSandboxRows(
   });
 }
 
+interface NamedSandboxRow {
+  readonly row: SandboxSummary;
+  readonly targetName: string;
+}
+
+function matchesNamedRow(
+  { row, targetName }: NamedSandboxRow,
+  filter: SandboxRowFilter,
+  viewerUserId: string | null,
+): boolean {
+  return sandboxRowMatches(
+    { ...row, displayName: targetName },
+    filter,
+    viewerUserId,
+  );
+}
+
 /** A direct link can reveal a row hidden by the retained list's filters. */
 function useSandboxListFilter(
-  rows: readonly SandboxSummary[],
+  rows: readonly NamedSandboxRow[],
   viewerUserId: string | null,
 ): readonly [SandboxRowFilter, (filter: SandboxRowFilter) => void] {
   const [filter, setFilter] = useState<SandboxRowFilter>(
@@ -430,10 +447,12 @@ function useSandboxListFilter(
   const revealRow =
     revealAnchor === null
       ? undefined
-      : rows.find((row) => sandboxSettingsRowAnchor(row.id) === revealAnchor);
+      : rows.find(
+          ({ row }) => sandboxSettingsRowAnchor(row.id) === revealAnchor,
+        );
   if (
     revealRow !== undefined &&
-    !sandboxRowMatches(revealRow, filter, viewerUserId)
+    !matchesNamedRow(revealRow, filter, viewerUserId)
   ) {
     setFilter(SANDBOX_ROW_FILTER_NONE);
   }
@@ -527,9 +546,18 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     );
   }, [allRows, configuration, props.teamEnvironmentIds, props.teamsComplete]);
   const orderedRows = useOrderedSandboxRows(configurationRows);
-  const [filter, setFilter] = useSandboxListFilter(orderedRows, viewerUserId);
-  const shown = orderedRows.filter((row) =>
-    sandboxRowMatches(row, filter, viewerUserId),
+  const namedRows = orderedRows.map((row) => ({
+    row,
+    targetName: sandboxTargetName(
+      row,
+      orderedRows,
+      configuration,
+      automationQuery,
+    ),
+  }));
+  const [filter, setFilter] = useSandboxListFilter(namedRows, viewerUserId);
+  const shown = namedRows.filter((named) =>
+    matchesNamedRow(named, filter, viewerUserId),
   );
   const unstartedAutomations = automationsUnstarted({
     rows: configurationRows,
@@ -600,7 +628,9 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
     configurationRows.length + (unstartedAutomations ? 1 : 0),
   );
   const destroyAllOffered = sandboxDestroyAllIdleOffered(filter);
-  const idleTargets = shown.filter((row) => row.kind !== "automation");
+  const idleTargets = shown
+    .map(({ row }) => row)
+    .filter((row) => row.kind !== "automation");
   return (
     <section
       aria-label="Sandboxes"
@@ -648,16 +678,11 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
         </div>
       </div>
       <ul className="divide-y divide-border/60">
-        {shown.map((row) => (
+        {shown.map(({ row, targetName }) => (
           <SandboxListRow
             key={row.id}
             summary={row}
-            targetName={sandboxTargetName(
-              row,
-              orderedRows,
-              configuration,
-              automationQuery,
-            )}
+            targetName={targetName}
             list={list}
             teamPodAuthorized={teamPodAuthorized}
             configuration={configuration}

@@ -371,6 +371,7 @@ function SandboxLifecycleRowActions(
         actions={menuActions}
         name={targetName}
         showName={targetName !== summary.displayName}
+        automation={summary.kind === "automation"}
         busy={busy}
         run={run}
       />
@@ -444,11 +445,13 @@ function SandboxRowMenu(props: {
   readonly actions: readonly SandboxRowAction[];
   readonly name: string;
   readonly showName: boolean;
+  readonly automation: boolean;
   readonly busy: boolean;
   readonly run: (action: SandboxRowAction) => void;
 }): ReactNode {
   if (props.actions.length === 0) return null;
   const [onlyAction] = props.actions;
+  const destroyBusy = props.automation && props.busy;
   if (props.actions.length === 1) {
     return (
       <Button
@@ -500,7 +503,7 @@ function SandboxRowMenu(props: {
             <DropdownMenuSeparator />
             <DropdownMenuItem
               variant="destructive"
-              disabled={props.busy}
+              disabled={destroyBusy}
               data-testid="sandbox-row-menu-destroy"
               onSelect={() => props.run("destroy")}
             >
