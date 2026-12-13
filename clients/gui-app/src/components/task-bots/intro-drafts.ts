@@ -26,6 +26,7 @@ import {
 import {
   isLandingDraftEmpty,
   isOpenLandingDraft,
+  landingDraftLeftToMirror,
   landingDraftMayTakeMarker,
   useLandingDraftStore,
   type LandingDraftTab,
@@ -660,7 +661,8 @@ function claimOpenedDraft(
 /**
  * The draft a new-draft navigation made active. The installed mobile app
  * resumes its one draft instead of minting, so there the draft already open
- * counts.
+ * counts, unless it is one the navigation mints over instead
+ * (`landingDraftLeftToMirror`): the claim waits for the fresh draft then.
  */
 function openedDraftId(before: ReadonlySet<string>): string | null {
   const state = useLandingDraftStore.getState();
@@ -669,8 +671,5 @@ function openedDraftId(before: ReadonlySet<string>): string | null {
   const draft = state.drafts.find((candidate) => candidate.id === active);
   if (draft === undefined || !isOpenLandingDraft(draft)) return null;
   if (!before.has(active)) return active;
-  // The navigation mints over an empty draft the mirror holds: wait for that.
-  const mintsOver =
-    isLandingDraftEmpty(draft) && !landingDraftMayTakeMarker(draft);
-  return isMobileApp() && !mintsOver ? active : null;
+  return isMobileApp() && !landingDraftLeftToMirror(draft) ? active : null;
 }
