@@ -366,7 +366,7 @@ afterEach(cleanup);
 
 describe("per state", () => {
   const ACTIONS: Record<string, readonly string[]> = {
-    creating: [],
+    creating: ["destroy"],
     awake: ["suspend", "stop", "destroy"],
     suspending: ["destroy"],
     suspended: ["resume", "destroy"],
