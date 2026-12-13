@@ -144,6 +144,13 @@ function rowNew(): HTMLElement | null {
   return slot === null || slot.childElementCount === 0 ? null : slot;
 }
 
+/** The "+" the switcher's row holds, throwing if it draws none. */
+function requireRowNew(): HTMLElement {
+  const slot = rowNew();
+  if (slot === null) throw new Error("expected + in the switcher's row");
+  return slot;
+}
+
 /** The fold buttons of the headings the list draws: each says how many are open. */
 function headingToggles(): readonly HTMLElement[] {
   return screen.queryAllByRole("button", { name: /, \d+ open$/ });
@@ -191,9 +198,8 @@ describe("a list of one section", () => {
       expect(sectionKeys()).toEqual([key]);
       expect(headingToggles()).toEqual([]);
       expect(rowsOf(key).length).toBeGreaterThan(0);
-      const slot = rowNew();
-      expect(slot).not.toBeNull();
-      const trigger = within(slot!).getByRole("button", { name: menu });
+      const slot = requireRowNew();
+      const trigger = within(slot).getByRole("button", { name: menu });
       expect(
         within(sectionOf(key)).queryByRole("button", { name: menu }),
       ).toBeNull();
@@ -217,14 +223,11 @@ describe("a list of one section", () => {
 
     expect(sectionKeys()).toEqual([`local:${HOST_A}`]);
     expect(headingToggles()).toEqual([]);
-    const slot = rowNew();
-    expect(slot).not.toBeNull();
+    const slot = requireRowNew();
     expect(
-      within(slot!).getByRole("button", { name: "New task in Ada's Mac" }),
+      within(slot).getByRole("button", { name: "New task in Ada's Mac" }),
     ).toBeTruthy();
-    expect(
-      within(slot!).queryByRole("button", { name: /^New in / }),
-    ).toBeNull();
+    expect(within(slot).queryByRole("button", { name: /^New in / })).toBeNull();
   });
 
   // The switcher cannot reach this state (a ticked environment always draws its
@@ -247,10 +250,9 @@ describe("a list of one section", () => {
     await renderStrip();
 
     const start = screen.getByTestId("side-strip-list-controls-start");
-    const slot = rowNew();
-    expect(slot).not.toBeNull();
+    const slot = requireRowNew();
     expect(start.contains(slot)).toBe(true);
-    expect(slot!.previousElementSibling).toBe(start.firstElementChild);
+    expect(slot.previousElementSibling).toBe(start.firstElementChild);
     const row = screen.getByTestId("side-strip-list-controls");
     expect(row.lastElementChild?.querySelector("button")).toBe(
       screen.getByRole("button", { name: /collapse|sidebar|task list/i }),
@@ -318,7 +320,9 @@ describe("the + in the switcher's row", () => {
   it("starts a task in the only section's environment", async () => {
     await renderStrip();
 
-    openMenu(within(rowNew()!).getByRole("button", { name: "New in acme" }));
+    openMenu(
+      within(requireRowNew()).getByRole("button", { name: "New in acme" }),
+    );
     fireEvent.click(await screen.findByRole("menuitem", { name: "New task" }));
 
     expect(useLandingDraftStore.getState().drafts.at(-1)?.intro).toMatchObject({
@@ -330,7 +334,9 @@ describe("the + in the switcher's row", () => {
   it("starts a factory in the only section's environment", async () => {
     await renderStrip();
 
-    openMenu(within(rowNew()!).getByRole("button", { name: "New in acme" }));
+    openMenu(
+      within(requireRowNew()).getByRole("button", { name: "New in acme" }),
+    );
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "New factory" }),
     );
@@ -350,7 +356,9 @@ describe("the + in the switcher's row", () => {
     await renderStrip();
 
     fireEvent.click(
-      within(rowNew()!).getByRole("button", { name: "New task in Ada's Mac" }),
+      within(requireRowNew()).getByRole("button", {
+        name: "New task in Ada's Mac",
+      }),
     );
 
     expect(useLandingDraftStore.getState().drafts.at(-1)?.intro).toMatchObject({
@@ -404,7 +412,9 @@ describe("the + menu when another environment becomes the only section", () => {
 
       expect(sectionKeys()).toEqual(["personal"]);
       openMenu(
-        within(rowNew()!).getByRole("button", { name: "New in Personal" }),
+        within(requireRowNew()).getByRole("button", {
+          name: "New in Personal",
+        }),
       );
       expect(
         await screen.findByRole("menuitem", { name: "New task" }),
@@ -424,7 +434,9 @@ describe("the + menu when another environment becomes the only section", () => {
       ).toBeNull();
       expect(useLandingDraftStore.getState().drafts).toEqual([]);
 
-      openMenu(within(rowNew()!).getByRole("button", { name: "New in acme" }));
+      openMenu(
+        within(requireRowNew()).getByRole("button", { name: "New in acme" }),
+      );
       fireEvent.click(await screen.findByRole("menuitem", { name: item }));
       expect(
         useLandingDraftStore.getState().drafts.at(-1)?.intro,
@@ -444,7 +456,7 @@ describe("keyboard focus as sections come and go", () => {
     openTabs([epicTab("a")], [mine("a")], "a");
     await renderStrip();
 
-    const lonePlus = within(rowNew()!).getByRole("button", {
+    const lonePlus = within(requireRowNew()).getByRole("button", {
       name: "New in Personal",
     });
     lonePlus.focus();
@@ -479,7 +491,7 @@ describe("keyboard focus as sections come and go", () => {
     });
     await waitForLone("personal");
 
-    const lonePlus = within(rowNew()!).getByRole("button", {
+    const lonePlus = within(requireRowNew()).getByRole("button", {
       name: "New in Personal",
     });
     await vi.waitFor(() => {
@@ -489,11 +501,7 @@ describe("keyboard focus as sections come and go", () => {
 
   it("moves focus from Shared with me's fold to the switcher when it becomes the only section", async () => {
     world.environments = taskListEnvironments([PERSONAL], []);
-    openTabs(
-      [epicTab("a"), epicTab("s")],
-      [mine("a"), sharedWithMe("s")],
-      "s",
-    );
+    openTabs([epicTab("a"), epicTab("s")], [mine("a"), sharedWithMe("s")], "s");
     const rerender = await renderStrip();
 
     const sharedFold = screen.getByRole("button", {
