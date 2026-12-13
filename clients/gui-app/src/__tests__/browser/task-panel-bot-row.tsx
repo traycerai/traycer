@@ -573,6 +573,8 @@ const WITH_SETTINGS_DIALOG = new URLSearchParams(window.location.search).has(
 
 const SETTINGS_THREAD_ID = "bot-row-idle-thread";
 const SETTINGS_WORKER_ID = "bot-row-idle-worker";
+const SETTINGS_BOT_DESCRIPTION =
+  "Reviews pull requests for the payments service and reports what needs a fix before merge.";
 
 // The dialog's Delete bot reads the task's tree: every bot is a root chat, and
 // the idle bot has a thread with a worker under it for the confirm to count.
@@ -595,6 +597,10 @@ if (WITH_SETTINGS_DIALOG) {
       allIds: [...state.chats.allIds, SETTINGS_THREAD_ID, SETTINGS_WORKER_ID],
       byId: {
         ...state.chats.byId,
+        [IDLE_BOT_ID]: {
+          ...state.chats.byId[IDLE_BOT_ID],
+          description: SETTINGS_BOT_DESCRIPTION,
+        },
         [SETTINGS_THREAD_ID]: chatProjection(SETTINGS_THREAD_ID, {
           hostId: HOST_ID,
           userId: OWNER_ID,
@@ -624,6 +630,7 @@ recordNegotiatedHostManifest(HOST_ID, {
   ...(WITH_SETTINGS_DIALOG
     ? {
         "epic.setChatAppearance": { major: 1, minor: 0 },
+        "epic.setChatDescription": { major: 1, minor: 0 },
         "epic.renameChat": { major: 1, minor: 1 },
       }
     : {}),

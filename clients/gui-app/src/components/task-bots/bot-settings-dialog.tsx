@@ -1,6 +1,7 @@
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
+import { CHAT_DESCRIPTION_MAX_LENGTH } from "@traycer/protocol/host/epic/chat-description";
 import { ArchiveBotDialog } from "@/components/task-bots/archive-bot-dialog";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { DeleteBotDialog } from "@/components/task-bots/delete-bot-dialog";
@@ -24,11 +25,13 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { SET_CHAT_ARCHIVED_METHOD } from "@/hooks/epic/use-chat-archive-support";
 import { useRecordWriteServingHostId } from "@/hooks/epic/use-epic-record-mutation-client";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useEpicSetChatAppearance } from "@/hooks/epic/use-epic-set-chat-appearance-mutation";
+import { useEpicSetChatDescription } from "@/hooks/epic/use-epic-set-chat-description-mutation";
 import {
   useBotDeleteOffer,
   useIsLastBot,
@@ -176,13 +179,20 @@ function BotSettingsForm(props: {
     "epic.setChatAppearance",
   );
 
+  const descriptionSupported = useHostSupportsMethod(
+    hostId,
+    "epic.setChatDescription",
+  );
+
   const [name, setName] = useState(chat.title);
+  const [description, setDescription] = useState(chat.description ?? "");
   const [mascot, setMascot] = useState(() =>
     savedChatAppearance(chat.id, appearance),
   );
 
   const renameTab = useRenameCanvasTabCommit(epicId, viewTabId);
   const setAppearance = useEpicSetChatAppearance();
+  const setDescriptionOnHost = useEpicSetChatDescription();
   // Answers the fields whose write did not land; the form stays open on them.
   const saveFields = useMutation<
     ReadonlyArray<string>,
@@ -250,6 +260,26 @@ function BotSettingsForm(props: {
             .then((answer) => answer.updated),
       });
     }
+    const trimmedDescription = description.trim();
+    if (
+      canWriteOwn &&
+      descriptionSupported &&
+      trimmedDescription !== (chat.description ?? "")
+    ) {
+      writes.push({
+        field: "Description",
+        write: () =>
+          setDescriptionOnHost
+            .mutateAsync({
+              epicId,
+              chatId: chat.id,
+              hostId,
+              description:
+                trimmedDescription.length === 0 ? null : trimmedDescription,
+            })
+            .then((answer) => answer.updated),
+      });
+    }
     saveFields.mutate(writes);
   };
 
@@ -269,6 +299,11 @@ function BotSettingsForm(props: {
           unsaved={unsaved.includes(NAME_FIELD)}
           disabled={!canEditTask || saving}
           onChange={setName}
+        />
+        <DescriptionField
+          description={description}
+          disabled={ownLocked || !descriptionSupported}
+          onChange={setDescription}
         />
         <MascotField
           chatId={chat.id}
@@ -435,6 +470,48 @@ function NameField(props: {
     </div>
   );
 }
+
+/**
+ * What the bot is for, in a sentence or two. Optional: a bot without one
+ * works as before. The count shows once the text nears the limit.
+ */
+function DescriptionField(props: {
+  readonly description: string;
+  readonly disabled: boolean;
+  readonly onChange: (description: string) => void;
+}): ReactNode {
+  const inputId = useId();
+  const captionId = useId();
+  const length = props.description.length;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor={inputId}>Description</Label>
+      <Textarea
+        id={inputId}
+        value={props.description}
+        rows={2}
+        maxLength={CHAT_DESCRIPTION_MAX_LENGTH}
+        placeholder="What this bot is for"
+        disabled={props.disabled}
+        aria-describedby={captionId}
+        onChange={(event) => props.onChange(event.target.value)}
+      />
+      <div id={captionId} className="flex items-start justify-between gap-2">
+        <FieldCaption>
+          The bot reads this, and other agents see it when they pick a bot.
+        </FieldCaption>
+        {length >= DESCRIPTION_COUNT_FROM ? (
+          <span className="shrink-0 text-ui-xs text-muted-foreground tabular-nums">
+            {`${String(length)}/${String(CHAT_DESCRIPTION_MAX_LENGTH)}`}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** The length from which the description field shows its count. */
+const DESCRIPTION_COUNT_FROM = 400;
 
 /** The fields the last Save could not write, while the form keeps them. */
 function UnsavedNotice(props: {
