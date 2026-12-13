@@ -1440,7 +1440,9 @@ import {
   environmentHostListV12,
   environmentHostReadV10,
   environmentHostReadV11,
+  environmentHostReadV12,
   environmentHostReadUpgradeV10ToV11,
+  environmentHostReadUpgradeV11ToV12,
   environmentListUpgradeV10ToV11,
   environmentListV10,
   environmentListV11,
@@ -10233,7 +10235,7 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   "environment.host.read": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: environmentHostReadV10,
@@ -10242,6 +10244,10 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
         1: {
           contract: environmentHostReadV11,
           upgradeFromPreviousVersion: environmentHostReadUpgradeV10ToV11,
+        },
+        2: {
+          contract: environmentHostReadV12,
+          upgradeFromPreviousVersion: environmentHostReadUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},

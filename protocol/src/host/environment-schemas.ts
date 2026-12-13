@@ -489,6 +489,45 @@ export type EnvironmentStatusResponseV13 = z.infer<
   typeof environmentStatusResponseSchemaV13
 >;
 
+/**
+ * A sandbox's Switch to Local, as its host knows it: `fencing` while the
+ * host withdraws shared settings and access, `cleanup_pending` once fenced
+ * and authn has not yet confirmed that no shared material remains, `local`
+ * only after authn committed the sandbox's null binding, never before, and
+ * `failed` with the reason the operation ended without it. `failure` is null
+ * in every other state.
+ */
+export const environmentLocalSwitchSchema = lazySchema(() =>
+  z.object({
+    localOperationId: z.uuid(),
+    state: z.enum(["fencing", "cleanup_pending", "local", "failed"]),
+    failure: z
+      .enum([
+        "operation_stale",
+        "sharing_generation_stale",
+        "cleanup_unconfirmed",
+      ])
+      .nullable(),
+  }),
+);
+export type EnvironmentLocalSwitch = z.infer<
+  typeof environmentLocalSwitchSchema
+>;
+
+/**
+ * `@1.4` adds the sandbox's Switch to Local, `localSwitch`: null on a
+ * computer, on a sandbox that never switched, and from a `@1.3` host. Absent
+ * reads as null.
+ */
+export const environmentStatusResponseSchemaV14 = lazySchema(() =>
+  environmentStatusResponseSchemaV13.extend({
+    localSwitch: environmentLocalSwitchSchema.nullable().optional(),
+  }),
+);
+export type EnvironmentStatusResponseV14 = z.infer<
+  typeof environmentStatusResponseSchemaV14
+>;
+
 // ── environment.notices / .undo / .review ───────────────────────────────────
 
 export const environmentNoticesRequestSchema = emptyRequestSchema;

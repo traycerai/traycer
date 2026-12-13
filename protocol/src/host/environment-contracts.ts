@@ -302,6 +302,24 @@ export const environmentStatusUpgradeV12ToV13 = defineUpgradePath<
   }),
 });
 
+/** `@1.3`'s answer with the sandbox's Switch to Local, `localSwitch`. */
+export const environmentStatusV14 = defineRpcContract({
+  method: "environment.status",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  requestSchema: schemas.environmentStatusRequestSchema,
+  responseSchema: schemas.environmentStatusResponseSchemaV14,
+});
+
+export const environmentStatusUpgradeV13ToV14 = defineUpgradePath<
+  typeof environmentStatusV13,
+  typeof environmentStatusV14
+>({
+  from: environmentStatusV13.schemaVersion,
+  to: environmentStatusV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, localSwitch: null }),
+});
+
 /**
  * Reads this computer's own row now and answers once that read ends, with no result
  * and no refusals. Any admitted person may call it. Off the released floor with
@@ -778,7 +796,7 @@ export const ENVIRONMENT_RPC_METHODS = {
   "environment.status": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 3,
+      latestMinor: 4,
       versions: {
         0: {
           contract: environmentStatusV10,
@@ -795,6 +813,10 @@ export const ENVIRONMENT_RPC_METHODS = {
         3: {
           contract: environmentStatusV13,
           upgradeFromPreviousVersion: environmentStatusUpgradeV12ToV13,
+        },
+        4: {
+          contract: environmentStatusV14,
+          upgradeFromPreviousVersion: environmentStatusUpgradeV13ToV14,
         },
       },
       downgradePathsFromLatest: {},

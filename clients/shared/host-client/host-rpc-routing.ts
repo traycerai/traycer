@@ -786,6 +786,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "environment.move.stage": "target-host",
   "environment.move.start": "target-host",
   "environment.move.stop": "target-host",
+  "environment.local.switch": "target-host",
   "environment.move.stopPreview": "target-host",
   "environment.notices": "target-host",
   "environment.plans.list": "account-wide",
