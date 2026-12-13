@@ -19,8 +19,10 @@
  *   every copy has `severity: "info"`.
  *   - `turn.started` / `turn.completed` / `turn.interrupted`: `turnId` and time.
  *   - `turn.stopped`: also `message` and `messageId`.
- *   - `send.failed` with `metadata.notificationAnchor === true`: `message`,
- *     `turnId: null`, and `metadata` (`notificationAnchor` + optional `code`).
+ *   - `send.failed` when `notificationAnchorRowSource(event)` is non-null
+ *     (`metadata.notificationAnchor === true` and a non-null `message`):
+ *     `message`, `turnId: null`, and `metadata` (`notificationAnchor: true`,
+ *     plus `code` only when it is a non-empty string).
  *   - `approval.*`, `interview.*`, non-anchor `send.failed`, and all other
  *     event types return `null`.
  */
@@ -33,6 +35,7 @@ import {
   focusedEventCopy,
   noticeCopy,
 } from "@traycer/protocol/persistence/chat-transcript/focused-copies";
+import { notificationAnchorRowSource } from "@traycer/protocol/persistence/chat-transcript/row-order";
 import {
   artifactOperation,
   errorBlock,
@@ -334,6 +337,63 @@ describe("focused-copies errors, notices, artifact cards, and events", () => {
     expect(
       focusedEventCopy(eventOf("setup.running", { eventId: "e-other" })),
     ).toBeNull();
+  });
+
+  it("matches notificationAnchorRowSource for send.failed events including null message and empty code", () => {
+    const nullMessage = eventOf("send.failed", {
+      eventId: "e-sf-null-msg",
+      message: null,
+      metadata: { notificationAnchor: true, code: "ERR" },
+    });
+    expect(focusedEventCopy(nullMessage)).toBeNull();
+
+    const emptyCode = eventOf("send.failed", {
+      eventId: "e-sf-empty-code",
+      message: "fail",
+      metadata: { notificationAnchor: true, code: "" },
+    });
+    const emptyCodeCopy = focusedEventCopy(emptyCode);
+    expect(emptyCodeCopy?.metadata).toEqual({ notificationAnchor: true });
+    expect("code" in (emptyCodeCopy?.metadata ?? {})).toBe(false);
+
+    const cases = [
+      nullMessage,
+      emptyCode,
+      eventOf("send.failed", {
+        eventId: "e-sf-no-anchor",
+        message: "fail",
+        metadata: { code: "ERR" },
+      }),
+      eventOf("send.failed", {
+        eventId: "e-sf-str-code",
+        message: "Delivery failed",
+        metadata: { notificationAnchor: true, code: "TIMEOUT" },
+      }),
+      eventOf("send.failed", {
+        eventId: "e-sf-num-code",
+        message: "Delivery failed",
+        metadata: { notificationAnchor: true, code: 500 },
+      }),
+      eventOf("send.failed", {
+        eventId: "e-sf-no-code",
+        message: "Delivery failed",
+        metadata: { notificationAnchor: true },
+      }),
+    ];
+
+    for (const event of cases) {
+      const expected = notificationAnchorRowSource(event);
+      const copy = focusedEventCopy(event);
+      if (expected === null) {
+        expect(copy, event.eventId).toBeNull();
+      } else {
+        expect(copy, event.eventId).not.toBeNull();
+        expect(copy?.message, event.eventId).toBe(expected.message);
+        expect(copy?.metadata?.["code"] ?? null, event.eventId).toBe(
+          expected.code,
+        );
+      }
+    }
   });
 
   it("emits only the exact allowed top-level keys for error, notice, artifact_operation, and event copies", () => {
