@@ -689,6 +689,9 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
   const { ChatStateLineContext } = await vi.importActual<
     typeof import("@/components/epic-canvas/renderers/chat-state-line")
   >("@/components/epic-canvas/renderers/chat-state-line");
+  const { ChatTimelineHeaderContext } = await vi.importActual<
+    typeof import("@/components/chat/chat-timeline-header-context")
+  >("@/components/chat/chat-timeline-header-context");
   return {
     // The composer slot as the real one fills it: a sandbox state line with
     // its actions when the tile hands one, else the read-only notice.
@@ -696,6 +699,7 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
       props: ComponentProps<typeof actual.ChatTileSessionView>,
     ) => {
       const stateLine = useContext(ChatStateLineContext);
+      const timelineHeader = useContext(ChatTimelineHeaderContext);
       chatTileSessionViewCalls.push({
         cloudChat: props.cloudChat,
         readOnlyNotice: props.readOnlyNotice,
@@ -707,6 +711,7 @@ vi.mock("@/components/epic-canvas/renderers/chat-tile", async () => {
       }
       return (
         <div data-testid="chat-tile-session-view">
+          {timelineHeader}
           {stateLine === null ? (
             props.readOnlyNotice
           ) : (
