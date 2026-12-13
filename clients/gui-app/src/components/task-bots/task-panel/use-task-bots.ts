@@ -259,6 +259,28 @@ function sameIdSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 
 /** The open task's bots, with their states and the threads written in. */
 export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
+  const bots = useOpenTaskBotSummaries(epicId);
+  useMeetThreads(bots);
+  return bots;
+}
+
+/**
+ * Whether anything in the open task shows an unread failure, as its Bots
+ * panel reads it: a bot whose own chat or a thread failed
+ * (`TaskBotState.failed`), or a failed worker
+ * ({@link useTaskFailedWorkerIds}). Reads without meeting the task's
+ * threads, so a row that only shows the task leaves its threads unread.
+ */
+export function useOpenTaskFailed(epicId: string): boolean {
+  const bots = useOpenTaskBotSummaries(epicId);
+  const failedWorkers = useTaskFailedWorkerIds(epicId);
+  return failedWorkers.size > 0 || bots.some((bot) => bot.state.failed);
+}
+
+/** {@link useOpenTaskBots} without meeting the threads it reads. */
+function useOpenTaskBotSummaries(
+  epicId: string,
+): ReadonlyArray<TaskBotSummary> {
   const rows = useOpenTaskChatRows();
   const chats = useEpicStore((state) => state.chats);
   const artifacts = useEpicStore((state) => state.artifacts);
@@ -267,7 +289,7 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
   const activity = useEpicAgentActivity(epicId);
   const needsYou = useTaskNeedsYou(epicId, rows);
   const failures = useTaskChatFailures(epicId, rows);
-  const bots = useMemo(
+  return useMemo(
     () =>
       sharedTaskDerivation(
         summariesByRows,
@@ -313,8 +335,6 @@ export function useOpenTaskBots(epicId: string): ReadonlyArray<TaskBotSummary> {
       rows,
     ],
   );
-  useMeetThreads(bots);
-  return bots;
 }
 
 /**
