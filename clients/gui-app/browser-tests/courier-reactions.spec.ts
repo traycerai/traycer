@@ -20,6 +20,13 @@ declare global {
         readonly sending: boolean;
       }) => void;
       readonly setDetailed: (detailed: boolean) => void;
+      readonly setHostMinor: (minor: number | null) => void;
+      readonly landSent: () => void;
+      readonly sent: () => ReadonlyArray<{
+        readonly onMessageId: string;
+        readonly onBlockId: string;
+        readonly emoji: string | null;
+      }>;
     };
   }
 }
@@ -35,12 +42,22 @@ const TEAMMATE_QUESTION = /^Ada asks:/u;
 const TEAMMATE_MARK = { name: "Release helper reacted with smile" } as const;
 const ADA_MARK = { name: "Ada reacted with party popper" } as const;
 
-async function openFixture(page: Page): Promise<void> {
+/** The page on a host that handles reactions (chat.subscribe 1.56): React is offered. */
+async function openReactingFixture(page: Page): Promise<void> {
   await page.goto(fixture("courier-reactions"));
   await page.waitForFunction(() => window.__reactionsProbe?.ready === true);
   await expect(page.locator(SCROLLER)).toBeVisible();
   await expect(page.getByRole("img", BOT_MARK)).toBeVisible();
   await nextFrames(page, 4);
+}
+
+/** The marks as a chat on a host below 1.56 draws them: pictures, no React. */
+async function openFixture(page: Page): Promise<void> {
+  await openReactingFixture(page);
+  await page.evaluate(() => window.__reactionsProbe?.setHostMinor(55));
+  // The viewer's own mark is a picture again once the host line moved.
+  await expect(page.getByRole("img", OWN_MARK)).toBeVisible();
+  await nextFrames(page, 2);
 }
 
 interface Box {
@@ -249,3 +266,155 @@ for (const layout of LAYOUTS) {
     });
   });
 }
+
+// React, in a bot's bubble's actions after Reply. Offered only where the host
+// handles reactions (chat.subscribe 1.56): the fixture applies the product's
+// own gate to a host line the probe moves. Hover and focus reveal the
+// actions, so a real browser.
+test.describe("React on a bot's bubble", () => {
+  test.use({
+    viewport: { width: 1280, height: 800 },
+    isMobile: false,
+    hasTouch: false,
+    deviceScaleFactor: 1,
+  });
+
+  // An earlier reply with no reaction of the viewer's.
+  const PLAIN_ANSWER = /^Answer 3:/u;
+  const PLAIN_ROW = '[data-message-id="message-7"]';
+
+  async function revealActions(page: Page): Promise<Locator> {
+    await page.getByText(PLAIN_ANSWER).hover();
+    const row = page.locator(PLAIN_ROW);
+    const react = row.getByRole("button", { name: "React", exact: true });
+    await expect(react).toBeVisible();
+    return react;
+  }
+
+  test("sits in the bubble's actions after Reply", async ({ page }) => {
+    await openReactingFixture(page);
+
+    const react = await revealActions(page);
+
+    const row = page.locator(PLAIN_ROW);
+    const reply = await boxOf(row.getByRole("button", { name: "Reply" }));
+    const mark = await boxOf(react);
+    expect(mark.left).toBeGreaterThanOrEqual(reply.right - 0.5);
+    expect(Math.abs(mark.top - reply.top)).toBeLessThanOrEqual(2);
+  });
+
+  test("opens the six, each named", async ({ page }) => {
+    await openReactingFixture(page);
+    await (await revealActions(page)).click();
+
+    await expect(page.getByRole("menuitemradio")).toHaveText([
+      "👍Thumbs up",
+      "👀Eyes",
+      "✅Check mark",
+      "🎉Party popper",
+      "❤️Heart",
+      "😄Smile",
+    ]);
+    await expect(
+      page.getByRole("menuitem", { name: "Remove reaction" }),
+    ).toHaveCount(0);
+  });
+
+  test("picking one shows the viewer's mark under the bot's message, sending and then stored", async ({
+    page,
+  }) => {
+    await openReactingFixture(page);
+    await (await revealActions(page)).click();
+
+    await page.getByRole("menuitemradio", { name: /Party popper/u }).click();
+
+    const sending = page.locator(PLAIN_ROW).getByRole("button", {
+      name: "You reacted with party popper, sending. Remove",
+    });
+    await expect(sending).toBeVisible();
+    expect(
+      Number(await sending.evaluate((n) => getComputedStyle(n).opacity)),
+    ).toBeLessThan(1);
+    const bubble = await bubbleBox(page.getByText(PLAIN_ANSWER));
+    const mark = await boxOf(sending);
+    expect(Math.abs(mark.left - bubble.left)).toBeLessThanOrEqual(2);
+    expect(mark.top).toBeGreaterThanOrEqual(bubble.bottom - 0.5);
+    expect(await page.evaluate(() => window.__reactionsProbe?.sent())).toEqual([
+      { onMessageId: "record-3", onBlockId: "send-3", emoji: "🎉" },
+    ]);
+
+    await page.evaluate(() => window.__reactionsProbe?.landSent());
+
+    const stored = page
+      .locator(PLAIN_ROW)
+      .getByRole("button", { name: "You reacted with party popper. Remove" });
+    await expect(stored).toBeVisible();
+    await expect(stored).toHaveCSS("opacity", "1");
+  });
+
+  test("pressing the viewer's mark takes the reaction back and moves focus to React", async ({
+    page,
+  }) => {
+    await openReactingFixture(page);
+    const own = page.getByRole("button", { name: OWN_MARK.name + ". Remove" });
+    await expect(own).toBeVisible();
+
+    await own.click();
+
+    await expect(page.getByRole("img", OWN_MARK)).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: /^You reacted with heart/u }),
+    ).toHaveCount(0);
+    expect(await page.evaluate(() => window.__reactionsProbe?.sent())).toEqual([
+      { onMessageId: "record-4", onBlockId: "send-4", emoji: null },
+    ]);
+    await expect(
+      page
+        .locator('[data-message-id="message-9"]')
+        .getByRole("button", { name: "React", exact: true }),
+    ).toBeFocused();
+  });
+
+  test("Remove reaction in the menu takes the reaction back", async ({
+    page,
+  }) => {
+    await openReactingFixture(page);
+    await page.getByText(LAST_ANSWER).hover();
+    await page
+      .locator('[data-message-id="message-9"]')
+      .getByRole("button", { name: "React", exact: true })
+      .click();
+    await expect(
+      page.getByRole("menuitemradio", { name: /Heart/u }),
+    ).toHaveAttribute("aria-checked", "true");
+
+    await page.getByRole("menuitem", { name: "Remove reaction" }).click();
+
+    await expect(
+      page.getByRole("button", { name: /^You reacted with heart/u }),
+    ).toHaveCount(0);
+    expect(await page.evaluate(() => window.__reactionsProbe?.sent())).toEqual([
+      { onMessageId: "record-4", onBlockId: "send-4", emoji: null },
+    ]);
+  });
+
+  test("is not offered on a host below chat.subscribe 1.56, and the viewer's mark is a picture", async ({
+    page,
+  }) => {
+    await openReactingFixture(page);
+    await revealActions(page);
+
+    await page.evaluate(() => window.__reactionsProbe?.setHostMinor(55));
+
+    await expect(
+      page.getByRole("button", { name: "React", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Reply" }).first(),
+    ).toBeAttached();
+    await expect(page.getByRole("img", OWN_MARK)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /^You reacted with/u }),
+    ).toHaveCount(0);
+  });
+});

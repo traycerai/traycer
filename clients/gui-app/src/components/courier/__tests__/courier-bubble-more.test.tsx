@@ -211,6 +211,7 @@ describe("on a phone", () => {
             quoted={{ kind: "message", messageId: "m-1" }}
             details={null}
             more={[copyEntry(false)]}
+            react={null}
           />
         }
       />,
@@ -259,6 +260,7 @@ function FloatOnEdge(): ReactNode {
             quoted={{ kind: "message", messageId: "m-1" }}
             details={null}
             more={[copyEntry(false)]}
+            react={null}
           />
         }
       />

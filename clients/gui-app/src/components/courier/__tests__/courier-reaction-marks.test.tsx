@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cleanup,
   fireEvent,
@@ -11,12 +11,17 @@ import {
   CourierBotReactionCallLine,
   CourierBotReactionMark,
   CourierPersonReactionMarks,
+  CourierReactionPicker,
+  CourierSendReactPicker,
   CourierPersonMessageReaction,
   CourierPersonReactionLines,
   CourierSendReactions,
 } from "@/components/courier/courier-reaction-marks";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
-import { personReactionContent } from "@traycer/protocol/host/courier/person-reaction";
+import {
+  PERSON_REACTION_EMOJI,
+  personReactionContent,
+} from "@traycer/protocol/host/courier/person-reaction";
 import { ChatRowSendRecordContext } from "@/components/chat/chat-row-turn-context";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
 import { pairCourierReactions } from "@/components/courier/courier-reaction-pairing";
@@ -25,6 +30,7 @@ import {
   type CourierReactionsValue,
 } from "@/components/courier/courier-reactions-context";
 import type { ChatMessage, ToolSegment } from "@/stores/composer/chat-store";
+import { COURIER_REACTION_EMOJI } from "@/components/courier/courier-reactions";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import {
   CourierChatScopeContext,
@@ -32,8 +38,10 @@ import {
 } from "@/components/courier/courier-chat-scope";
 
 /**
- * The reaction marks under a bubble. Every mark is a picture whose name is in
- * the page for a screen reader; nothing here sends a reaction.
+ * The reaction marks under a bubble, and the picker in a bot bubble's action
+ * line. A mark's name is in the page for a screen reader; the person's own is
+ * a button that takes it back where they may write, a picture where they may
+ * not; everyone else's is a picture.
  */
 
 afterEach(() => {
@@ -84,9 +92,13 @@ describe("CourierBotReactionCallLine", () => {
   });
 });
 
-function renderMarks(
-  props: Parameters<typeof CourierPersonReactionMarks>[0],
-): RenderResult {
+type MarksProps = Parameters<typeof CourierPersonReactionMarks>[0];
+
+function renderMarks(props: Omit<MarksProps, "onRemove">): RenderResult {
+  return renderRemovableMarks({ ...props, onRemove: null });
+}
+
+function renderRemovableMarks(props: MarksProps): RenderResult {
   return render(
     <TooltipProvider>
       <CourierPersonReactionMarks {...props} />
@@ -103,6 +115,39 @@ describe("CourierPersonReactionMarks", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
+  it("makes the person's own reaction a button that takes it back, handing over the pressed pill", () => {
+    const onRemove = vi.fn();
+    renderRemovableMarks({
+      own: "❤️",
+      ownPending: false,
+      others: [],
+      onRemove,
+    });
+
+    const mark = screen.getByRole("button", {
+      name: "You reacted with heart. Remove",
+    });
+    fireEvent.click(mark);
+
+    expect(onRemove).toHaveBeenCalledTimes(1);
+    expect(onRemove).toHaveBeenCalledWith(mark);
+    expect(mark.getAttribute("data-pending")).toBeNull();
+  });
+
+  it("says sending on the button, and marks it pending, until the host stores it", () => {
+    renderRemovableMarks({
+      own: "❤️",
+      ownPending: true,
+      others: [],
+      onRemove: () => undefined,
+    });
+
+    const mark = screen.getByRole("button", {
+      name: "You reacted with heart, sending. Remove",
+    });
+    expect(mark.getAttribute("data-pending")).toBe("true");
+  });
+
   it("says sending, and fades the mark, until the host stores the person's own", () => {
     const { rerender } = renderMarks({
       own: "❤️",
@@ -114,7 +159,12 @@ describe("CourierPersonReactionMarks", () => {
 
     rerender(
       <TooltipProvider>
-        <CourierPersonReactionMarks own="❤️" ownPending others={[]} />
+        <CourierPersonReactionMarks
+          own="❤️"
+          ownPending
+          others={[]}
+          onRemove={null}
+        />
       </TooltipProvider>,
     );
 
@@ -232,7 +282,18 @@ function toolSegment(id: string, extra: Partial<ToolSegment>): ToolSegment {
 }
 
 function valueFor(rows: ReadonlyArray<ChatMessage>): CourierReactionsValue {
-  return { reactions: pairCourierReactions(rows), viewerUserId: "viewer" };
+  return valueReacting(rows, null);
+}
+
+function valueReacting(
+  rows: ReadonlyArray<ChatMessage>,
+  react: CourierReactionsValue["react"],
+): CourierReactionsValue {
+  return {
+    reactions: pairCourierReactions(rows),
+    viewerUserId: "viewer",
+    react,
+  };
 }
 
 const SEND_ROWS: ReadonlyArray<ChatMessage> = [
@@ -417,6 +478,79 @@ describe("CourierPersonReactionLines", () => {
   });
 });
 
+describe("taking your own reaction back by its pill", () => {
+  const rows: ReadonlyArray<ChatMessage> = [
+    {
+      ...makeMessage(1, "assistant"),
+      persistentMessageId: "record-1",
+      segments: [
+        toolSegment("block-1", {
+          toolName: "mcp__traycer_a2a__traycer_send_message",
+          agentMessageSend: {
+            receiverAgentId: COURIER_PERSON_RECIPIENT,
+            message: "Hello",
+            responseId: null,
+            expectReply: false,
+          },
+        }),
+      ],
+    },
+    {
+      ...makeMessage(2, "user"),
+      structuredContent: personReactionContent({
+        onMessageId: "record-1",
+        onBlockId: "block-1",
+        emoji: "❤️",
+      }),
+    },
+  ];
+
+  function renderBubble(react: CourierReactionsValue["react"]): void {
+    render(
+      <TooltipProvider>
+        <CourierReactionsContext value={valueReacting(rows, react)}>
+          <ChatRowSendRecordContext value={() => "record-1"}>
+            <div data-testid="bubble">
+              <CourierSendReactions blockId="block-1" />
+              <CourierSendReactPicker blockId="block-1" />
+            </div>
+          </ChatRowSendRecordContext>
+        </CourierReactionsContext>
+      </TooltipProvider>,
+    );
+  }
+
+  it("moves focus to that bubble's React button, and sends the clear", () => {
+    const react = vi.fn();
+    renderBubble(react);
+    const pill = screen.getByRole("button", {
+      name: "You reacted with heart. Remove",
+    });
+    pill.focus();
+
+    fireEvent.click(pill);
+
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "React" }),
+    );
+    expect(react).toHaveBeenCalledWith({
+      onMessageId: "record-1",
+      onBlockId: "block-1",
+      emoji: null,
+    });
+  });
+
+  it("marks the React button with the send it belongs to", () => {
+    renderBubble(vi.fn());
+
+    expect(
+      screen
+        .getByRole("button", { name: "React" })
+        .getAttribute("data-courier-react-trigger"),
+    ).toBe("block-1");
+  });
+});
+
 describe("CourierBotReactionCallLine: whose message", () => {
   function user(
     id: string,
@@ -481,5 +615,115 @@ describe("CourierBotReactionCallLine: whose message", () => {
     ["not-loaded-message", "Took back its reaction to a message"],
   ])("says it took back its reaction to %s: %s", (messageId, said) => {
     expect(lineFor(messageId, null)).toBe(said);
+  });
+});
+
+function openPicker(): void {
+  // Radix's DropdownMenuTrigger opens on pointerdown, not the click event.
+  fireEvent.pointerDown(screen.getByRole("button", { name: "React" }), {
+    button: 0,
+  });
+}
+
+function renderPicker(
+  current: Parameters<typeof CourierReactionPicker>[0]["current"],
+  onPick: Parameters<typeof CourierReactionPicker>[0]["onPick"],
+): void {
+  render(
+    <TooltipProvider>
+      <CourierReactionPicker
+        blockId="block-1"
+        current={current}
+        onPick={onPick}
+      />
+    </TooltipProvider>,
+  );
+  openPicker();
+}
+
+const NAMES = [
+  "Thumbs up",
+  "Eyes",
+  "Check mark",
+  "Party popper",
+  "Heart",
+  "Smile",
+];
+
+describe("CourierReactionPicker", () => {
+  it("lists the six reactions as radio items, each named", () => {
+    renderPicker(null, vi.fn());
+
+    const items = screen.getAllByRole("menuitemradio");
+    expect(items).toHaveLength(6);
+    expect(items.map((item) => item.textContent)).toEqual(
+      COURIER_REACTION_EMOJI.map((emoji, index) => `${emoji}${NAMES[index]}`),
+    );
+    for (const name of NAMES) {
+      expect(
+        screen.getByRole("menuitemradio", { name: new RegExp(name, "u") }),
+      ).not.toBeNull();
+    }
+  });
+
+  it("offers exactly the six a reaction is written with, in order", () => {
+    renderPicker(null, vi.fn());
+
+    expect(COURIER_REACTION_EMOJI).toEqual(PERSON_REACTION_EMOJI);
+    expect(
+      screen
+        .getAllByTestId("courier-reaction-choice")
+        .map((item) => item.querySelector("span[aria-hidden]")?.textContent),
+    ).toEqual([...PERSON_REACTION_EMOJI]);
+  });
+
+  it("marks none checked, and offers no Remove, with no current reaction", () => {
+    renderPicker(null, vi.fn());
+
+    for (const item of screen.getAllByRole("menuitemradio")) {
+      expect(item.getAttribute("aria-checked")).toBe("false");
+    }
+    expect(screen.queryByText("Remove reaction")).toBeNull();
+  });
+
+  it("marks the current reaction checked, and only it", () => {
+    renderPicker("🎉", vi.fn());
+
+    const checked = screen
+      .getAllByRole("menuitemradio")
+      .filter((item) => item.getAttribute("aria-checked") === "true");
+    expect(checked.map((item) => item.textContent)).toEqual(["🎉Party popper"]);
+  });
+
+  it("picks another reaction with onPick(emoji)", () => {
+    const onPick = vi.fn();
+    renderPicker("🎉", onPick);
+
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /Heart/u }));
+
+    expect(onPick).toHaveBeenCalledTimes(1);
+    expect(onPick).toHaveBeenCalledWith("❤️");
+  });
+
+  it("takes the reaction back when the current one is picked again", () => {
+    const onPick = vi.fn();
+    renderPicker("🎉", onPick);
+
+    fireEvent.click(
+      screen.getByRole("menuitemradio", { name: /Party popper/u }),
+    );
+
+    expect(onPick).toHaveBeenCalledTimes(1);
+    expect(onPick).toHaveBeenCalledWith(null);
+  });
+
+  it("offers Remove reaction only with a current one, and takes it back with onPick(null)", () => {
+    const onPick = vi.fn();
+    renderPicker("👍", onPick);
+
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove reaction" }));
+
+    expect(onPick).toHaveBeenCalledTimes(1);
+    expect(onPick).toHaveBeenCalledWith(null);
   });
 });

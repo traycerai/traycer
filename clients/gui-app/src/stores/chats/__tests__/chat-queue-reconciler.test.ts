@@ -1383,6 +1383,48 @@ describe("chat-queue-reconciler", () => {
       });
     });
 
+    it("drops a stranded send that has nothing to hand back, with no restoration, no last copy and no draft return, and still hands back an ordinary send beside it", () => {
+      const reaction: PendingUserMessage = {
+        ...createPendingUserMessage("action-reaction", "msg-reaction"),
+        restore: null,
+      };
+
+      const result = reconcileTurnSettled(
+        true,
+        settledInput({
+          pendingUserMessages: [
+            reaction,
+            createPendingUserMessage("action-1", "msg-1"),
+          ],
+        }),
+      );
+
+      expect(result.pendingUserMessages).toEqual([]);
+      expect(result.failedSendRestoration).toMatchObject({
+        clientActionId: "action-1",
+        messageId: "msg-1",
+        content: CONTENT,
+      });
+      expect(result.appendedLastCopyPrompts).toEqual([]);
+    });
+
+    it("drops a stranded send with nothing to hand back on its own, leaving no restoration at all", () => {
+      const reaction: PendingUserMessage = {
+        ...createPendingUserMessage("action-reaction", "msg-reaction"),
+        restore: null,
+      };
+
+      const result = reconcileTurnSettled(
+        true,
+        settledInput({ pendingUserMessages: [reaction] }),
+      );
+
+      expect(result.pendingUserMessages).toEqual([]);
+      expect(result.failedSendRestoration).toBeNull();
+      expect(result.appendedLastCopyPrompts).toEqual([]);
+      expect(result.appendedErrorNotices).toEqual([]);
+    });
+
     it("does not strand/restore an unrecorded send while the delivery view names its message (WOULD fail without the gate: the default fixture above strands it)", () => {
       const input = settledInput({ deliveryViewMessageId: "msg-1" });
 
