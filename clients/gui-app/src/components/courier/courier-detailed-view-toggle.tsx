@@ -179,53 +179,56 @@ function ViewEye(props: {
   }, [detailed]);
   const open = hovered || focusVisible || justSwitched;
   return (
-    <Button
-      ref={button}
-      type="button"
-      variant="outline"
-      aria-label={detailed ? "Leave detailed view" : "Detailed view"}
-      aria-pressed={detailed}
-      data-testid="courier-detailed-view-toggle"
-      data-open={open ? "true" : "false"}
-      // A finger's touch is no hover: on a phone the eye opens only after a
-      // tap that switched the view.
-      onPointerEnter={(event) => {
-        if (event.pointerType !== "touch") setHovered(true);
-      }}
-      onPointerLeave={() => {
-        setHovered(false);
-      }}
-      onFocus={(event) => {
-        setFocusVisible(focusIsVisible(event.currentTarget));
-      }}
-      onBlur={() => {
-        setFocusVisible(false);
-      }}
-      onClick={(event) => {
-        const from = event.currentTarget;
-        refocus.current = from.ownerDocument.activeElement === from;
-        onSwitch(!detailed);
-        setJustSwitched(true);
-        setSwitches((n) => n + 1);
-      }}
-      className="h-6 shrink-0 gap-0 rounded-full px-1.25"
-    >
-      <Eye className="size-3.5" aria-hidden />
-      <span
-        aria-hidden
-        data-testid="courier-detailed-view-words"
-        className={cn(
-          "grid overflow-hidden whitespace-nowrap",
-          motion &&
-            "transition-[grid-template-columns,margin] duration-150 ease-out",
-          open ? "ml-1 grid-cols-[1fr]" : "ml-0 grid-cols-[0fr]",
-        )}
+    // Finger-sized on touch: the row gives a 24px button no slop of its own.
+    <span data-mobile-shell-touch-scope="" className="contents">
+      <Button
+        ref={button}
+        type="button"
+        variant="outline"
+        aria-label={detailed ? "Leave detailed view" : "Detailed view"}
+        aria-pressed={detailed}
+        data-testid="courier-detailed-view-toggle"
+        data-open={open ? "true" : "false"}
+        // A finger's touch is no hover: on a phone the eye opens only after a
+        // tap that switched the view.
+        onPointerEnter={(event) => {
+          if (event.pointerType !== "touch") setHovered(true);
+        }}
+        onPointerLeave={() => {
+          setHovered(false);
+        }}
+        onFocus={(event) => {
+          setFocusVisible(focusIsVisible(event.currentTarget));
+        }}
+        onBlur={() => {
+          setFocusVisible(false);
+        }}
+        onClick={(event) => {
+          const from = event.currentTarget;
+          refocus.current = from.ownerDocument.activeElement === from;
+          onSwitch(!detailed);
+          setJustSwitched(true);
+          setSwitches((n) => n + 1);
+        }}
+        className="h-6 shrink-0 gap-0 rounded-full px-1.25"
       >
-        <span className="min-w-0">
-          {detailed ? "Detailed view" : "Focused view"}
+        <Eye className="size-3.5" aria-hidden />
+        <span
+          aria-hidden
+          data-testid="courier-detailed-view-words"
+          className={cn(
+            "grid overflow-hidden whitespace-nowrap",
+            motion &&
+              "transition-[grid-template-columns,margin] duration-150 ease-out",
+            open ? "ml-1 grid-cols-[1fr]" : "ml-0 grid-cols-[0fr]",
+          )}
+        >
+          <span className="min-w-0">
+            {detailed ? "Detailed view" : "Focused view"}
+          </span>
         </span>
-      </span>
-    </Button>
+      </Button>
+    </span>
   );
 }
 
