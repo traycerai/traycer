@@ -247,23 +247,20 @@ export function canDeleteLandingDraft(
  * lag between the `Deleted` toast and the tab closing.
  */
 export function deleteLandingDraftRow(
-  listed: LandingDraftTab,
+  draft: LandingDraftTab,
   hostId: string | null,
   client: DraftClient,
 ): DraftRowDeleteOutcome {
-  const draftId = listed.id;
+  const draftId = draft.id;
   // Undo restores what the person had: the edit the editor has not written
-  // yet is written first, and the row read after it. A draft with work still
-  // on its way into it (an upload, a dictation, a send) is not deleted: that
-  // work would land in a draft that is gone, and Undo could not bring it back.
+  // yet is written first (`deleteLandingDraftWithUndo` reads the row after
+  // it). A draft with work still on its way into it (an upload, a dictation,
+  // a send) is not deleted: that work would land in a draft that is gone, and
+  // Undo could not bring it back.
   draftRuntimeRegistry.flush(draftId);
   if (draftRuntimeRegistry.workInFlight(draftId)) {
     return { deleted: false, busy: true };
   }
-  const draft = useLandingDraftStore
-    .getState()
-    .drafts.find((entry) => entry.id === draftId);
-  if (draft === undefined) return { deleted: false };
   const removeLocal = (): void =>
     useLandingDraftStore.getState().deleteDraft(draftId);
   // With no resolved host there is nowhere to route a delete or a retract, and
@@ -298,9 +295,15 @@ export function deleteLandingDraftRow(
 }
 
 function deleteLandingDraftWithUndo(
-  draft: LandingDraftTab,
+  listed: LandingDraftTab,
   remove: () => void,
 ): DraftRowDeleteOutcome {
+  // The row as stored now, with the edit the delete just wrote: what Undo
+  // puts back.
+  const draft =
+    useLandingDraftStore
+      .getState()
+      .drafts.find((entry) => entry.id === listed.id) ?? listed;
   const key = accountPreferencesServedByMainProcess()
     ? (draft.runSettingsKey ?? draft.id)
     : undefined;
