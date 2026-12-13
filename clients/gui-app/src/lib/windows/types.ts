@@ -324,6 +324,13 @@ export type DesktopOpenDraftInNewWindowResult =
       readonly landingDraftMove?: DesktopMarkedDraftMove;
     }
   | {
+      /** The original forward transfer was undone under a fresh source epoch. */
+      readonly result: "rolled-back";
+      readonly windowId: string;
+      readonly landingDraftMove: DesktopMarkedDraftMove;
+      readonly ownershipEpoch: string;
+    }
+  | {
       readonly result: "not-found";
       readonly windowId: string;
       /** Only a positive refusal before transfer, scoped to this request. */

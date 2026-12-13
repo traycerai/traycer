@@ -307,6 +307,7 @@ export interface IpcPerWindowState
       | "waitForLandingDraftMove"
       | "moveLandingDraft"
       | "rollbackLandingDraftMove"
+      | "beginLandingDraftRollback"
     > {
   readonly checkPendingLandingReturn?: PerWindowState["checkPendingLandingReturn"];
   get(windowId: string): PerWindowSnapshot;

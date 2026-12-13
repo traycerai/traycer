@@ -19,7 +19,10 @@ import {
   openDesktopPreferences,
   subscribeAccountPreferences,
 } from "@/lib/persist/preference-storage";
-import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import {
+  createDesktopPerWindowProjectionBridge,
+  setActiveDesktopPerWindowProjectionBridge,
+} from "@/lib/windows/per-window-projection-debounce";
 import { startAccountPreferenceEdge } from "@/providers/account-preference-edge";
 import {
   applyLandingDraftDesktopProjection,
@@ -126,6 +129,7 @@ async function acquireBoundLandingWindow(
     if (projectionOwner !== token) return;
     projectionOwner = null;
     setLandingDraftDesktopProjectionBridge(null);
+    setActiveDesktopPerWindowProjectionBridge(null);
   };
   const unbind = (): void => {
     if (preferenceOwner !== token) return;
@@ -250,7 +254,10 @@ async function acquireBoundLandingWindow(
     expect(snapshot.landingAdmissionId).toBe(writeId);
     if (preferenceOwner !== token) throw new Error("Preference window replaced before projection");
     projectionOwner = token;
+    // One bridge carries the drafts and answers the window's flush barrier,
+    // as the windows bridge provider installs it.
     setLandingDraftDesktopProjectionBridge(projection);
+    setActiveDesktopPerWindowProjectionBridge(projection);
     applyLandingDraftDesktopProjection(snapshot);
     preload.onSnapshot((next) => {
       if (projectionOwner === token) applyLandingDraftDesktopProjection(next);

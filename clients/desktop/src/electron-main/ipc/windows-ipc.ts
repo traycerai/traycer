@@ -11,6 +11,7 @@ import {
   RunnerHostSync,
 } from "../../ipc-contracts/ipc-channels";
 import type {
+  MarkedDraftMove,
   MarkedDraftMoveRequest,
   OpenDraftInNewWindowResult,
   OpenEpicInNewWindowResult,
@@ -471,14 +472,29 @@ async function openDraftInNewWindow(
       ...(landingDraftMove === undefined ? {} : { landingDraftMove }),
     };
   } catch (error) {
+    // Only an issued forward notice can be repeated. Aborting the pending
+    // move ends that read, and undoing the transfer replaces its owner.
+    let forward: MarkedDraftMove | undefined;
+    try {
+      forward = move.transfer?.readSourceMove?.(sourceWindowId, "reply");
+    } catch {
+      // Losing the frame must not prevent the original rollback.
+    }
     lifetime.abort();
     if (move.pending !== null && move.transfer === null)
       move.transfer = await move.pending;
     if (move.windowId !== null) {
+      const state = bridge.perWindowState;
+      const witnessed =
+        move.transfer !== null && forward !== undefined
+          ? state.beginLandingDraftRollback(move.transfer)
+          : null;
       const rollback =
         move.transfer === null
           ? Promise.resolve()
-          : bridge.perWindowState.rollbackLandingDraftMove(move.transfer);
+          : forward === undefined
+            ? state.rollbackLandingDraftMove(move.transfer)
+            : witnessed?.accepted ?? null;
       if (rollback !== null) {
         try {
           await rollback;
@@ -487,6 +503,21 @@ async function openDraftInNewWindow(
           // Queue the removal with the owed snapshot and recheck the live
           // destination, which could have received work during that write.
           await closeWindowHoldingNoTabs(bridge, move.windowId);
+        }
+        if (
+          witnessed !== null &&
+          marked !== undefined &&
+          forward !== undefined &&
+          attempt?.current()
+        ) {
+          const ownershipEpoch = witnessed.currentEpoch(marked.clearRevision);
+          if (ownershipEpoch !== null)
+            return {
+              result: "rolled-back",
+              windowId: sourceWindowId,
+              landingDraftMove: forward,
+              ownershipEpoch,
+            };
         }
       }
     }

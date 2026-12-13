@@ -772,6 +772,7 @@ export function trackStagedCreate(
 }
 
 interface StagedSandboxMove {
+  readonly releaseRollback: () => void;
   readonly current: () => boolean;
   readonly finish: (moved: boolean) => void;
 }
@@ -800,11 +801,18 @@ export function holdStagedSandboxMove(
     const active = readStagedSandbox(surfaceKey);
     return active !== null && stageCreates.get(active) === creates;
   };
+  const current = (): boolean =>
+    attached() &&
+    readStagedSandbox(surfaceKey)?.clientRequestId === stage.clientRequestId;
   return {
-    current: () =>
-      attached() &&
-      readStagedSandbox(surfaceKey)?.clientRequestId === stage.clientRequestId,
+    current,
+    // Only the stage this hold took gets it back. A stage picked or closed
+    // meanwhile is no longer this hold's to return.
+    releaseRollback: () => {
+      if (creates.move === move && current()) delete creates.move;
+    },
     finish: (transferred) => {
+      if (creates.move !== move) return;
       delete creates.move;
       if (!transferred) {
         void move.stopOnFailure?.();

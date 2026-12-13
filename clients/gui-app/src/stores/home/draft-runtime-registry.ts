@@ -140,6 +140,8 @@ export class DraftRuntime {
   private closed = false;
   private consumed = false;
   private writerDisarmed = false;
+  private transferred = false;
+  private moveHeld = false;
   private guardedFlush = false;
   private ordinaryFlushDepth = 0;
   private invalidationNotice = 0;
@@ -460,6 +462,23 @@ export class DraftRuntime {
       this.pending = { ...previous, selection: this.pending.selection };
   }
 
+  sourceWasTransferred(): boolean {
+    return this.transferred;
+  }
+
+  /** The old writer cannot target a rollback with the same ID. No publication here. */
+  sealTransfer(snapshot: DraftRuntimeState): boolean {
+    if (!this.moveHeld || this.hasInvalidatedSource() || this.guardedFlush ||
+        this.ordinaryFlushDepth !== 0 || this.applyingHostDocument ||
+        this.store.getState() !== snapshot) return false;
+    this.transferred = true;
+    this.disarmWriter();
+    this.pending = null;
+    this.hostProjection = null;
+    this.closed = true;
+    return true;
+  }
+
   private disarmWriter(): void {
     this.writerDisarmed = true;
     if (this.timer !== null) clearTimeout(this.timer);
@@ -558,6 +577,7 @@ export class DraftRuntime {
   }
 
   settlement(attempt: DraftSubmissionAttempt): DraftSubmissionSettlement {
+    if (this.transferred) return { kind: "retired" };
     if (this.attempt?.id !== attempt.id) return { kind: "closed" };
     if (this.store.getState().contentRevision !== attempt.contentRevision) {
       return { kind: "content-changed" };
@@ -586,9 +606,10 @@ export class DraftRuntime {
     this.flush();
     this.hostProjection = null;
     this.closed = true;
-    if (this.attempt !== null) {
-      this.attempt.abortController.abort();
-      if (!this.attempt.createStarted) this.finishSubmission(this.attempt);
+    const attempt = this.attempt;
+    if (attempt !== null) {
+      attempt.abortController.abort();
+      if (!attempt.createStarted) this.finishSubmission(attempt);
     }
   }
 
@@ -603,8 +624,19 @@ export class DraftRuntime {
     this.closed = false;
   }
 
+  /** Keep the source mapped across a detach until its move answers. */
+  holdForMove(): boolean {
+    if (this.moveHeld || this.hasInvalidatedSource() || this.closed) return false;
+    this.moveHeld = true;
+    return true;
+  }
+
+  releaseMove(): void {
+    this.moveHeld = false;
+  }
+
   canDispose(): boolean {
-    return !this.attached() && this.attempt === null && !this.guardedFlush;
+    return !this.moveHeld && !this.attached() && this.attempt === null && !this.guardedFlush;
   }
 
   /**
@@ -816,6 +848,11 @@ export class DraftRuntimeRegistry {
     if (!runtime.isWriterDisarmed() || this.runtimes.get(runtime.draftId) !== runtime ||
         runtime.creationGenerationForLease() !== this.generation ||
         (!operationOwns && !runtime.attached())) return null;
+    return this.operationLifetime();
+  }
+
+  /** Clear, teardown or a registry replacement ends work even after a detach. */
+  operationLifetime(): AbortSignal {
     this.displacedLeaseController ??= new AbortController();
     return this.displacedLeaseController.signal;
   }
@@ -850,6 +887,28 @@ export class DraftRuntimeRegistry {
     takesHostSelection: boolean,
   ): void {
     this.runtimes.get(draftId)?.prepareHostClose(content, takesHostSelection);
+  }
+
+  releaseMove(runtime: DraftRuntime): void {
+    runtime.releaseMove();
+    if (this.runtimes.get(runtime.draftId) === runtime && runtime.canDispose())
+      this.runtimes.delete(runtime.draftId);
+  }
+
+  transferSource(runtime: DraftRuntime, snapshot: DraftRuntimeState): boolean {
+    if (!this.isCurrentRuntime(runtime) || !runtime.sealTransfer(snapshot)) return false;
+    this.runtimes.delete(runtime.draftId);
+    if (snapshot.isSubmitting) this.retiredRuntimes.add(runtime);
+    return true;
+  }
+
+  finishTransfer(runtime: DraftRuntime): void {
+    try {
+      runtime.close();
+    } finally {
+      if (!runtime.store.getState().isSubmitting) this.retiredRuntimes.delete(runtime);
+      runtime.notifyInvalidatedSource();
+    }
   }
 
   isCurrentRuntime(runtime: DraftRuntime): boolean {
