@@ -6,6 +6,7 @@ import {
   editClearsLaterMessages,
   editClearsQuotedMessage,
   ownEditableMessageIds,
+  messagesInEditOrder,
 } from "@/lib/chat/person-edit-gate";
 import {
   fullyLoadedWindow,
@@ -148,6 +149,20 @@ function reply(messageId: string, at: number): OpenMessage {
 }
 
 describe("which of a person's messages they may edit", () => {
+  it("does not offer edits above another person's post when a held message follows the tail in storage", () => {
+    const messages = messagesInEditOrder(
+      [slackPost("slack", 2, "other"), sentBy("me", "mine", 1)],
+      ["mine", "slack"].map((rowId, index) => ({
+        rowId,
+        role: "user",
+        createdAt: index + 1,
+        bodyDigest: rowId,
+        byteLength: 10,
+      })),
+    );
+    expect(ownEditableMessageIds({ messages, profile: ME })).toEqual(new Set());
+  });
+
   it("offers their own messages after a teammate's and not those before it", () => {
     const messages = [
       sentBy("me", "before-1", 1),

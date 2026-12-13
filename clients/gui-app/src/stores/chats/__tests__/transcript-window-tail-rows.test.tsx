@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { editClearsQuotedMessage } from "@/lib/chat/person-edit-gate";
+import {
+  editClearsQuotedMessage,
+  messagesInEditOrder,
+  editClearsLaterMessages,
+} from "@/lib/chat/person-edit-gate";
 import { model, windowOf } from "./transcript-list-rows-fixtures";
 import { renderHook } from "@testing-library/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -358,6 +362,17 @@ describe("the bots view during a void", () => {
       "hydrated:later",
     ]);
     expect(holdsEveryRecordFrom(later, "accepted")).toBe(false);
+    expect(
+      editClearsQuotedMessage({
+        transcriptWindow: later,
+        messages: messagesInEditOrder(
+          hydratedRecords(later).messages,
+          later.skeleton,
+        ),
+        editedMessageId: "accepted",
+        quoted: { kind: "message", messageId: "later" },
+      }),
+    ).toBe(true);
     expect(plan(botsRows(reindexedAt(later, 3, 6), true)).slice(-2)).toEqual([
       "hydrated:accepted",
       "hydrated:later",
@@ -546,9 +561,17 @@ describe("the bots view during a void", () => {
           "hydrated:v",
         ]);
         expect(rows[0].ordinal).toBe(0);
+        const messages = messagesInEditOrder(records.messages, win.skeleton);
+        expect(
+          editClearsLaterMessages({
+            messages,
+            transcriptWindow: win,
+            messageId: "v",
+          }),
+        ).toBe(false);
         const clears = (editedMessageId: string, messageId: string) =>
           editClearsQuotedMessage({
-            messages: records.messages,
+            messages,
             transcriptWindow: win,
             editedMessageId,
             quoted: { kind: "message", messageId },
@@ -567,6 +590,46 @@ describe("the bots view during a void", () => {
       }
     },
   );
+
+  it("clears a pending quote of a bot block after a displaced send", () => {
+    const thread = applyWindowedSnapshot(
+      chatWithLiveTail(),
+      {
+        epoch: 2,
+        rowCount: 2,
+        indexRevision: null,
+        tail: {
+          fromOrdinal: 1,
+          rowIds: ["assistant:reply"],
+          messages: [hiddenAssistantMsg("bot", "reply", "A later reply", 3000)],
+          events: [],
+        },
+      },
+      null,
+      null,
+    );
+    const win = applySkeletonChunk(thread, {
+      epoch: 2,
+      fromOrdinal: 0,
+      isFinal: true,
+      entries: [
+        skelUser("u-new", 2000, "Newest message", 128),
+        skelAssistant("reply", 3000, 128),
+      ],
+    });
+    const messages = messagesInEditOrder(
+      hydratedRecords(win).messages,
+      win.skeleton,
+    );
+    expect(
+      editClearsQuotedMessage({
+        transcriptWindow: win,
+        messages,
+        editedMessageId: "u-new",
+        quoted: { kind: "block", blockId: "bot-text" },
+      }),
+    ).toBe(true);
+  });
 
   it("keeps the preview of the person's message when a range answers it as incomplete", () => {
     let win = applyWindowedSnapshot(
