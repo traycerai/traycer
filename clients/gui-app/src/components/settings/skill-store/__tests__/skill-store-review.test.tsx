@@ -124,6 +124,16 @@ describe("the review of a change", () => {
         "sm:max-w-[min(92vw,52rem,var(--safe-area-width))]",
       ),
     ).toBe(true);
+    expect(
+      review.classList.contains(
+        "max-h-[min(86dvh,calc(100dvh-2rem),calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))]",
+      ),
+    ).toBe(true);
+    expect(
+      review.classList.contains(
+        "min-h-[min(40dvh,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))]",
+      ),
+    ).toBe(true);
     expect(within(review).getByText("notes")).toBeTruthy();
     expect(within(review).getByText(/^Change from Scribe/)).toBeTruthy();
     expect(within(review).getByText("Tightened the steps.")).toBeTruthy();

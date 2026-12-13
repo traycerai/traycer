@@ -364,7 +364,7 @@ function recordOf(value: unknown): Record<string, unknown> {
   return Object.fromEntries(Object.entries(value));
 }
 
-function signInAsPerson(
+export function signInAsPerson(
   harness: TeamPageHarness,
   shell: SkillStoreShell,
 ): void {

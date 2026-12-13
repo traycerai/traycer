@@ -1,19 +1,31 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
+import { Toaster } from "sonner";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SkillsRequestResult } from "@traycer-clients/shared/host-client/skills-request";
-import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import {
+  mountTeamPage,
+  poolSource,
+  type TeamPageHarness,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { SkillListTab } from "@/components/settings/skill-store/skill-list-tab";
+import type { SkillListAnswer } from "@/hooks/skill-store/use-skill-store-reads";
+import { skillListSchema } from "@/lib/skill-store/skill-store-answers";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
+  acknowledgeSettingsOpenIntent,
   armSkillReviewOpenIntent,
   resetSettingsOpenIntentForTests,
+  useSkillReviewAsked,
   useSettingsOpenIntentStore,
 } from "@/stores/tabs/settings-open-intent-store";
 import {
   byBot,
   listedSkill,
   mountSkillsPage,
+  signInAsPerson,
   SkillStoreShell,
   unmountSkillsPage,
   waitingChange,
@@ -31,6 +43,7 @@ vi.mock("@/components/diff/diff-content-primitive", async () => {
 const ENVIRONMENT_ID = "env-a";
 const CHANGED = "This changed while you were looking.";
 const REFUSED = /^Couldn't read .+'s skills\.$/;
+const DISPLAYED_LIST = ["review-test", "displayed-list"];
 
 interface PendingList {
   readonly generation: number;
@@ -153,6 +166,31 @@ function armNotes(): void {
     skillId: "notes",
     version: "w1",
   });
+}
+
+/** Hold the page on its earlier answer while the real confirmation reads. */
+function ReviewOverEarlierList(props: { readonly older: SkillListAnswer }) {
+  const list = useQuery(
+    queryOptions({
+      queryKey: DISPLAYED_LIST,
+      queryFn: skipToken,
+      initialData: props.older,
+      initialDataUpdatedAt: 1,
+    }),
+  );
+  const review = useSkillReviewAsked(ENVIRONMENT_ID);
+  return (
+    <SkillListTab
+      environmentId={ENVIRONMENT_ID}
+      list={list}
+      review={review}
+      onReviewAnswered={acknowledgeSettingsOpenIntent}
+      filter="all"
+      search=""
+      onFilter={() => undefined}
+      onSearch={() => undefined}
+    />
+  );
 }
 
 async function openDeleted(user: UserEvent): Promise<void> {
@@ -283,6 +321,34 @@ describe("a review opened from the bell onto the Skills page", () => {
 
     expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
     expect(screen.queryByText(CHANGED)).toBeNull();
+  });
+
+  it("closes the confirmed review when the page completes a read equal to its earlier list", async () => {
+    const older = skillListSchema.parse({ skills: [skillWith([])] });
+    const shell = shellWith([CHANGE]);
+    const harness = mountTeamPage(poolSource("admin"), {});
+    signInAsPerson(harness, shell);
+    render(
+      <harness.Wrapper>
+        <ReviewOverEarlierList older={older} />
+        <Toaster />
+      </harness.Wrapper>,
+    );
+
+    act(() => armNotes());
+    expect(await screen.findByRole("dialog", { name: "notes" })).toBeTruthy();
+    shell.skills = [skillWith([])];
+    await act(async () => {
+      await harness.queryClient.fetchQuery({
+        queryKey: DISPLAYED_LIST,
+        queryFn: () =>
+          Promise.resolve(skillListSchema.parse({ skills: shell.skills })),
+      });
+      expect(harness.queryClient.getQueryData(DISPLAYED_LIST)).toBe(older);
+    });
+
+    expect(await screen.findByText(CHANGED)).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "notes" })).toBeNull();
   });
 
   it("keeps a list that reached the page after the press over the confirmation", async () => {

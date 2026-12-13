@@ -81,12 +81,13 @@ type OpenOverList =
 
 /**
  * The entry a review from the bell was confirmed on, shown while the page
- * still has the list it had then (`over`): the confirmed list reaches the
- * page's read a moment after the confirmation answers.
+ * still has the read it had then: the confirmed list reaches the page a
+ * moment after the confirmation answers.
  */
 interface ConfirmedStandIn {
   readonly skill: ListedSkill;
   readonly over: readonly ListedSkill[];
+  readonly readAt: number;
 }
 
 type ShownOverList =
@@ -100,6 +101,7 @@ type ShownOverList =
 function shownOverList(
   open: OpenOverList | null,
   skills: readonly ListedSkill[],
+  readAt: number,
 ): ShownOverList | null {
   if (open === null || open.kind === "gone") return null;
   const listed = skills.find((entry) => entry.skillId === open.skillId);
@@ -111,7 +113,7 @@ function shownOverList(
   if (listed !== undefined && change !== undefined)
     return { kind: "review", skill: listed, change };
   const standIn = open.standIn;
-  if (standIn?.over !== skills) return null;
+  if (standIn?.over !== skills || standIn.readAt !== readAt) return null;
   const confirmedChange = standIn.skill.waiting.find(hasVersion);
   return confirmedChange === undefined
     ? null
@@ -142,6 +144,7 @@ export function SkillListTab(props: {
       <SkillList
         environmentId={props.environmentId}
         skills={list.data.skills}
+        readAt={list.dataUpdatedAt}
         review={props.review}
         onReviewAnswered={props.onReviewAnswered}
         filter={props.filter}
@@ -167,6 +170,7 @@ export function SkillListTab(props: {
 function SkillList(props: {
   readonly environmentId: string;
   readonly skills: readonly ListedSkill[];
+  readonly readAt: number;
   readonly review: SkillReviewIntent | null;
   readonly onReviewAnswered: (reviewId: number) => void;
   readonly filter: LevelFilter;
@@ -186,7 +190,7 @@ function SkillList(props: {
         kind: "review",
         skillId: skill.skillId,
         version,
-        standIn: { skill, over: props.skills },
+        standIn: { skill, over: props.skills, readAt: props.readAt },
       }),
     props.onReviewAnswered,
   );
@@ -198,7 +202,7 @@ function SkillList(props: {
     () => rowsShown(rows, props.filter, props.search),
     [rows, props.filter, props.search],
   );
-  const shownOver = shownOverList(open, props.skills);
+  const shownOver = shownOverList(open, props.skills, props.readAt);
   const openSkillId =
     open === null || open.kind === "gone" ? null : open.skillId;
   const ownWriteOnItsWay = useSkillWriteOnItsWay(openSkillId);
