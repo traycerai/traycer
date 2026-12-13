@@ -231,6 +231,7 @@ function windowWith(
     ],
     staleSpans: [],
     carriedSkeleton: [],
+    interruptedSendOrdinals: null,
     liveMessages: [],
     liveEvents: [],
     snapshotProvisionalMessageIds: [],

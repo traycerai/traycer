@@ -179,6 +179,7 @@ import {
   rangeRecordsInstalled,
   rangeSeatsActiveTurn,
   recordSharingOrdinals,
+  partialRewriteMatcher,
   refreshSeatedRows,
   skeletonOrdinalByRowId,
   streamWindowMessage,
@@ -6573,7 +6574,7 @@ export function createChatSessionStoreWithNotificationDependencies(
      * answers one question, in one direction only, and that is the whole of what
      * is needed here:
      *
-     *   sentUnderMark === activeTurnWriteMark  =>  no write was observed
+     *   sentUnderMark.write === activeTurnWriteMark  =>  no write was observed
      *   between this request going out and its answer arriving, so what it
      *   carries plus what the client has applied since is the whole of the turn.
      *
@@ -6609,16 +6610,41 @@ export function createChatSessionStoreWithNotificationDependencies(
      * beside the ledger's own (`authorityBoundary`, `dropAll`), because a
      * request those abandon is one no answer will ever retire.
      */
-    const hydrationRequestMarks = new Map<
-      string,
-      { readonly mark: number; wait: HydrationRequest | null }
-    >();
+    interface HydrationRequestMark {
+      readonly write: number;
+      readonly completeIndex: boolean;
+      writtenTurns: Set<string> | null;
+      partialRewrites: Set<number> | null;
+      wait: HydrationRequest | null;
+    }
+    const hydrationRequestMarks = new Map<string, HydrationRequestMark>();
+
+    // Writes belong to the snapshot being assembled. Its active turn can
+    // start or finish before the store publishes the first tail.
+    const writingTurnId = (): string | null => {
+      const state = deferredWindowedSnapshotAux ?? get();
+      return state.activeTurn?.turnId ?? null;
+    };
+
+    // A turn can start and finish inside a single read. Record the first
+    // write per turn since the latest request, leaving subsequent deltas O(1).
+    let markedWriter: string | null = null;
+    const recordTurnWrite = (turnId: string | null): void => {
+      if (turnId === null) return;
+      activeTurnWriteMark += 1;
+      if (turnId === markedWriter) return;
+      markedWriter = turnId;
+      for (const mark of hydrationRequestMarks.values()) {
+        mark.writtenTurns ??= new Set();
+        mark.writtenTurns.add(turnId);
+      }
+    };
 
     /** The mark a request was sent under, retired from the map. */
     const takeHydrationRequestMark = (
       requestId: string,
-    ): number | undefined => {
-      const mark = hydrationRequestMarks.get(requestId)?.mark;
+    ): HydrationRequestMark | undefined => {
+      const mark = hydrationRequestMarks.get(requestId);
       hydrationRequestMarks.delete(requestId);
       return mark;
     };
@@ -7121,17 +7147,17 @@ export function createChatSessionStoreWithNotificationDependencies(
     ): boolean => {
       // During a live turn a later read can carry writes a previous one
       // missed. Leave the streaming repair sequence in charge of those reads.
-      if (get().activeTurn !== null) return false;
+      if (writingTurnId() !== null) return false;
       // Only an exact match is safe for a middle gap. A wider request can
       // be truncated before the saved row. This map shares the ledger's cap.
-      for (const { mark, wait } of hydrationRequestMarks.values()) {
+      for (const { write, wait } of hydrationRequestMarks.values()) {
         if (
           wait !== null &&
           wait.epoch === epoch &&
           wait.range.fromOrdinal === range.fromOrdinal &&
           wait.range.toOrdinal === range.toOrdinal &&
           wait.deadline > now &&
-          mark === activeTurnWriteMark &&
+          write === activeTurnWriteMark &&
           !recovery.rangeAnswerIsStale({
             requestId: wait.requestId,
             fromOrdinal: range.fromOrdinal,
@@ -7229,9 +7255,16 @@ export function createChatSessionStoreWithNotificationDependencies(
       // Dated on the way out: what this answer can be missing is decided by the
       // writes already made when it was asked for, never by what the window
       // happens to hold when it lands.
+      markedWriter = null;
+      const requestMark = {
+        write: activeTurnWriteMark,
+        completeIndex: transcriptWindow.skeletonComplete,
+        writtenTurns: null,
+        partialRewrites: null,
+      };
       hydrationRequestMarks.set(requestId, {
-        mark: activeTurnWriteMark,
-        wait: state.activeTurn === null ? request : null,
+        ...requestMark,
+        wait: writingTurnId() === null ? request : null,
       });
       if (repairs) {
         pendingCatchUp = null;
@@ -7297,7 +7330,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         // obligations, and it inherits nothing from them: it is sent NOW, so
         // what it can contain is what the current mark says.
         hydrationRequestMarks.set(widerRequestId, {
-          mark: activeTurnWriteMark,
+          ...requestMark,
           wait: null,
         });
         client.requestTranscriptRange({
@@ -7352,10 +7385,25 @@ export function createChatSessionStoreWithNotificationDependencies(
       // learned about late - voids every entry's answer outright; a same-epoch
       // `updated` accumulates its ordinals per intersecting entry (exclusive
       // at the range top, matching the wire's inclusive-bound conversion).
+      const before = get().transcriptWindow;
+      // A missing steer can hide the connection between two slices. Keep
+      // the affected ordinals with the existing open requests so we can
+      // check the records actually served, even if the index fills in later.
+      if (
+        !before.skeletonComplete &&
+        bodyInvalidated !== "all" &&
+        bodyInvalidated.length > 0
+      ) {
+        for (const mark of hydrationRequestMarks.values()) {
+          mark.partialRewrites ??= new Set();
+          for (const ordinal of bodyInvalidated)
+            mark.partialRewrites.add(ordinal);
+        }
+      }
       const invalidated =
         bodyInvalidated === "all"
-          ? bodyInvalidated
-          : recordSharingOrdinals(get().transcriptWindow, bodyInvalidated);
+          ? "all"
+          : recordSharingOrdinals(before, bodyInvalidated);
       recovery.markRangesSuperseded({ epoch: input.epoch, invalidated });
     };
 
@@ -7379,12 +7427,34 @@ export function createChatSessionStoreWithNotificationDependencies(
      * question is what happened to the ordinals THIS request asked for, and
      * the request that replaced it in the slot cannot answer that.
      */
-    const rangeResponseIsStale = (response: OpenChatRangeResponse): boolean =>
-      recovery.rangeAnswerIsStale({
-        requestId: response.requestId,
-        fromOrdinal: response.fromOrdinal,
-        servedCount: response.rowIds.length,
-      });
+    const rangeResponseIsStale = (response: OpenChatRangeResponse): boolean => {
+      if (
+        recovery.rangeAnswerIsStale({
+          requestId: response.requestId,
+          fromOrdinal: response.fromOrdinal,
+          servedCount: response.rowIds.length,
+        })
+      )
+        return true;
+      const mark = hydrationRequestMarks.get(response.requestId);
+      if (mark === undefined) return true;
+      // Once this turn settles, the streaming catch-up path no longer
+      // repairs a body that missed writes while its range was in flight.
+      if (mark.writtenTurns !== null) {
+        const active = writingTurnId();
+        for (const turn of mark.writtenTurns) {
+          if (turn !== active && rangeSeatsActiveTurn(response, turn))
+            return true;
+        }
+      }
+      return (
+        mark.partialRewrites !== null &&
+        partialRewriteMatcher(
+          get().transcriptWindow,
+          mark.partialRewrites,
+        )(response)
+      );
+    };
 
     /**
      * What every log line about a range answer names.
@@ -7455,6 +7525,15 @@ export function createChatSessionStoreWithNotificationDependencies(
       );
     };
 
+    // A deferred snapshot can already have a running turn while the
+    // published state still lacks it. Even a retry with the full index
+    // must not extend that turn's coverage beyond the rows served.
+    const mustLimitCoverage = (
+      mark: HydrationRequestMark | undefined,
+    ): boolean =>
+      !mark?.completeIndex ||
+      (deferredWindowedSnapshotAux?.activeTurn ?? null) !== null;
+
     /**
      * Seat one non-stale `range` answer, logging the two ways the fold can
      * still refuse it, and re-ask for a body that predates a dropped write.
@@ -7466,9 +7545,11 @@ export function createChatSessionStoreWithNotificationDependencies(
        * a request nothing recorded - a cap-evicted or boundary-abandoned id,
        * whose answer the ledger has already refused.
        */
-      sentUnderMark: number | undefined,
+      sentUnderMark: HydrationRequestMark | undefined,
     ): TranscriptWindow => {
-      const activeTurnIdBeforeFlush = get().activeTurn?.turnId ?? null;
+      // The deferred turn owns the repair even before publication.
+      // Only the published turn can prefer a copy updated by live deltas.
+      const activeTurnIdBeforeFlush = writingTurnId();
       // Forfeiting the held copy's authority is only ever worth it because a
       // repair is in play: the served body may be older than what is on screen,
       // and what makes that acceptable is either that THIS answer is the repair,
@@ -7487,8 +7568,7 @@ export function createChatSessionStoreWithNotificationDependencies(
       // gets that case right, and is strictly better than a "was this the
       // repair" stamp would be: an authorised repair that a write DID overtake
       // is not preferred either, so the newer text on screen survives it.
-      const markIsCurrent =
-        sentUnderMark !== undefined && sentUnderMark === activeTurnWriteMark;
+      const markIsCurrent = sentUnderMark?.write === activeTurnWriteMark;
       // The rows this answer could retire, decided before the seat because the
       // forfeit below depends on it.
       const turnOrdinals = activeTurnOrdinalsOf(
@@ -7534,7 +7614,12 @@ export function createChatSessionStoreWithNotificationDependencies(
         // told. Under the settled arm the served copy seats unless the held one
         // is demonstrably ahead, which is the right default for a record the
         // client has already established is incomplete.
-        repairsUnsoundBody ? null : activeTurnId,
+        repairsUnsoundBody || mustLimitCoverage(sentUnderMark)
+          ? {
+              servedOnly: true,
+              preferHeldTurnId: repairsUnsoundBody ? null : activeTurnId,
+            }
+          : activeTurnId,
         imageWitnesses,
       );
       if (seated === before) {
@@ -7559,7 +7644,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         response,
         before,
         seated,
-        activeTurnId,
+        activeTurnId: writingTurnId(),
         markIsCurrent,
         turnOrdinals,
       });
@@ -10032,7 +10117,7 @@ export function createChatSessionStoreWithNotificationDependencies(
         ) {
           return;
         }
-        const activeTurnId = get().activeTurn?.turnId ?? null;
+        const activeTurnId = writingTurnId();
         // The streaming turn's own index echo supersedes nothing: the deltas
         // that produced it have already rewritten the held records, so an
         // answer in flight for that turn's rows is not stale. Discarding it
@@ -10114,7 +10199,7 @@ export function createChatSessionStoreWithNotificationDependencies(
           // and every write moves the mark whether or not this client had a
           // body to put it in - that is what lets a request's own mark decide
           // whether its answer could have contained it.
-          activeTurnWriteMark += 1;
+          recordTurnWrite(activeTurnId);
           if (echoWhileUnheld) {
             // And this write had nowhere to land, so the copy the client ends
             // up with is torn around it. What the echo NAMED is deliberately
@@ -11248,10 +11333,9 @@ export function createChatSessionStoreWithNotificationDependencies(
         // is not a write to the streaming turn's body at all, and counting it
         // retired a perfectly current catch-up answer and spent a round asking
         // the host to re-send a body that had not changed.
-        if (
-          countsAsActiveTurnWrite(frame.event, get().activeTurn?.turnId ?? null)
-        ) {
-          activeTurnWriteMark += 1;
+        const writingTurn = writingTurnId();
+        if (countsAsActiveTurnWrite(frame.event, writingTurn)) {
+          recordTurnWrite(writingTurn);
         }
         bufferedDeltas.push(frame.event);
         lease.requestFlush();

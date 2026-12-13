@@ -155,6 +155,7 @@ export function windowOf(input: {
     spans,
     staleSpans,
     carriedSkeleton: input.carriedSkeleton ?? [],
+    interruptedSendOrdinals: null,
     liveMessages: [...(input.liveMessages ?? [])],
     liveEvents: [...(input.liveEvents ?? [])],
     snapshotProvisionalMessageIds: [],
