@@ -1239,19 +1239,18 @@ describe("useRenderedMessages", () => {
         timestamp: 2002,
         ...(occurrenceId === undefined ? {} : { occurrenceId }),
       });
-      const renderedOccurrence = (
-        messages: ReturnType<typeof renderRenderedMessages>["result"],
-      ): string | null =>
-        messages.current.find((row) => row.id === "message-steer-occurrence")
-          ?.occurrenceId ?? null;
-
       const rendering = renderRenderedMessages({
         messages: [assistant, steeredWith(occurrences[0])],
       });
-      const seen = [renderedOccurrence(rendering.result)];
+      const renderedOccurrence = (): string | null =>
+        rendering.result.current.find(
+          (row) => row.id === "message-steer-occurrence",
+        )?.occurrenceId ?? null;
+
+      const seen = [renderedOccurrence()];
       for (const occurrenceId of occurrences.slice(1)) {
         rendering.patch({ messages: [assistant, steeredWith(occurrenceId)] });
-        seen.push(renderedOccurrence(rendering.result));
+        seen.push(renderedOccurrence());
       }
 
       expect(seen).toEqual(occurrences.map((id) => id ?? null));
