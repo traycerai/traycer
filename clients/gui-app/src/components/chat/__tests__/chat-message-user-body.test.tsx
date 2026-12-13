@@ -3097,7 +3097,7 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       }
     });
 
-    it("keeps the room for its corner the same while the message is sent, stored and taken: the widest clock's", () => {
+    it("keeps the room for its corner the same while the message is sent, stored and taken: the widest clock's, and at least 5.75em", () => {
       const roomOf = (message: ChatMessageModel) => {
         const { container } = render(
           <Stamped bubbles hidden={false} message={message} />,
@@ -3105,7 +3105,10 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
         const frame = container.querySelector<HTMLElement>(
           "[data-courier-stamp-frame]",
         );
-        const room = frame?.style.getPropertyValue("--courier-stamp");
+        const room = {
+          label: frame?.style.getPropertyValue("--courier-stamp"),
+          least: frame?.style.getPropertyValue("--courier-stamp-min"),
+        };
         cleanup();
         return room;
       };
@@ -3114,10 +3117,13 @@ describe("<UserMessageBody /> in a bot's conversation, with the Detailed view of
       const waiting = roomOf({ ...text, statusLabel: "Sent" });
       const taken = roomOf(text);
 
-      expect(taken).toBeTruthy();
-      expect(sending).toBe(taken);
-      expect(waiting).toBe(taken);
-      expect(waiting).not.toContain("waiting for");
+      expect(taken.label).toBeTruthy();
+      expect(sending).toEqual(taken);
+      expect(waiting).toEqual(taken);
+      expect(waiting.label).not.toContain("waiting for");
+      // A least width in the time's own em, so a typeface swap or a new
+      // minute leaves the room as it was.
+      expect(taken.least).toBe("5.75em");
     });
 
     it("reads a waiting message's time in full strength, and a send not yet acknowledged faded", () => {

@@ -1,0 +1,342 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+// The room a person's bubble keeps for its time is the same before and after
+// the app's typeface arrives, and the same when the minute changes. Both are
+// claims about boxes under a real font load and a real layout, so a real
+// browser decides them. Text in general still reflows with the face, on main
+// too, so only the corner's room, the bubble that ends on a block and a
+// message that wraps are asserted across the swap, never an arbitrary text's
+// whole box.
+
+/** The corner's room on the last line of a one-line message, and its text. */
+interface InlineRoom {
+  /** The last text's own width: it moves with the face. */
+  readonly text: number;
+  /** What the line keeps to the right of the text: the hidden copy of the time. */
+  readonly room: number;
+  readonly lines: number;
+}
+
+interface RoomFrame extends InlineRoom {
+  readonly fonts: string;
+}
+
+/** The time on a line of its own under a block, and the bubble around it. */
+interface OwnLine {
+  readonly bubbleWidth: number;
+  readonly bubbleHeight: number;
+  readonly stampWidth: number;
+  /** How far the time's right edge is from its line's right edge. */
+  readonly timeRightGap: number;
+  readonly timeVisible: boolean;
+  readonly belowTheBlock: boolean;
+  readonly insideBubble: boolean;
+  readonly inline: boolean;
+  readonly label: string;
+}
+
+declare global {
+  interface Window {
+    __roomFrames?: RoomFrame[];
+  }
+}
+
+interface Size {
+  readonly width: number;
+  readonly height: number;
+}
+
+const FONT_FILE = /figtree[^/]*\.woff2/iu;
+const REVIEW_TEXT = "Can you review this change?";
+
+const VIEWPORTS = [
+  {
+    name: "desktop 1280",
+    use: { viewport: { width: 1280, height: 900 }, locale: "en-US" },
+  },
+  {
+    name: "phone 390",
+    use: {
+      viewport: { width: 390, height: 844 },
+      locale: "en-US",
+      isMobile: true,
+      hasTouch: true,
+      deviceScaleFactor: 1,
+    },
+  },
+] as const;
+
+/** Measured in the page: it is passed to `evaluate` and to the frame recorder. */
+function measureInlineRoom(node: Element): InlineRoom {
+  const body = node.querySelector<HTMLElement>("[data-courier-stamp-body]");
+  if (body === null) throw new Error("the bubble has no stamped body");
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+  let last: Node | null = null;
+  while (walker.nextNode() !== null) last = walker.currentNode;
+  if (last === null) throw new Error("the bubble has no text");
+  const range = document.createRange();
+  range.selectNodeContents(last);
+  const text = range.getBoundingClientRect();
+  return {
+    text: text.width,
+    room: body.getBoundingClientRect().right - text.right,
+    lines: range.getClientRects().length,
+  };
+}
+
+/** Records the corner's room on every frame from the first one the bubble is drawn. */
+function installRoomRecorder(measure: (node: Element) => InlineRoom): void {
+  const frames: RoomFrame[] = [];
+  window.__roomFrames = frames;
+  const look = (): void => {
+    const bubbles = document.querySelectorAll(
+      "[data-user-message-display] .rounded-4xl",
+    );
+    const last = bubbles[bubbles.length - 1];
+    if (last !== undefined && frames.length < 3000) {
+      frames.push({ ...measure(last), fonts: document.fonts.status });
+    }
+    requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+}
+
+async function recordRoom(page: Page): Promise<void> {
+  await page.addInitScript({
+    content: `(${installRoomRecorder.toString()})(${measureInlineRoom.toString()})`,
+  });
+}
+
+/** Holds the app's web font on the wire until `release` is called. */
+async function holdFont(page: Page): Promise<{
+  readonly release: () => void;
+  readonly requests: () => number;
+}> {
+  let release: () => void = () => undefined;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let requests = 0;
+  await page.route(FONT_FILE, async (route) => {
+    requests += 1;
+    await released;
+    await route.continue();
+  });
+  return {
+    release: () => {
+      release();
+    },
+    requests: () => requests,
+  };
+}
+
+/** Opens the fixture without waiting for the font, which is held. */
+async function openHeld(page: Page, query: string): Promise<void> {
+  await page.goto(`${fixture("courier-bubble-time")}${query}`);
+  await page.waitForFunction(() => window.__bubbleTime?.ready === true);
+  await page.evaluate(() => {
+    document.documentElement.classList.add("dark");
+  });
+}
+
+async function openLoaded(page: Page, query: string): Promise<void> {
+  await openHeld(page, query);
+  await page.evaluate(() => document.fonts.ready);
+  await nextFrames(page, 4);
+}
+
+/** The person's last bubble: the one the host has not accepted. */
+function personBubble(page: Page): Locator {
+  return page
+    .locator("[data-row-key]")
+    .last()
+    .locator("[data-user-message-display] .rounded-4xl")
+    .first();
+}
+
+async function arrive(
+  page: Page,
+  font: { readonly release: () => void },
+): Promise<void> {
+  font.release();
+  await page.evaluate(() => document.fonts.ready);
+  await expect
+    .poll(() => page.evaluate(() => document.fonts.status))
+    .toBe("loaded");
+  await nextFrames(page, 10);
+}
+
+async function sizeOf(target: Locator): Promise<Size> {
+  return target.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return { width: box.width, height: box.height };
+  });
+}
+
+/** Measured in the page. */
+function measureOwnLine(node: Element): OwnLine {
+  const stamp = node.querySelector<HTMLElement>("[data-courier-bubble-stamp]");
+  const time = stamp?.querySelector("time") ?? null;
+  const block = node.querySelector("pre");
+  if (stamp === null || time === null || block === null) {
+    throw new Error("the bubble has no block and no time");
+  }
+  const bubble = node.getBoundingClientRect();
+  const line = stamp.getBoundingClientRect();
+  const label = time.getBoundingClientRect();
+  const border = parseFloat(getComputedStyle(node).borderRightWidth);
+  return {
+    bubbleWidth: bubble.width,
+    bubbleHeight: bubble.height,
+    stampWidth: line.width,
+    timeRightGap: line.right - label.right,
+    timeVisible: label.width > 0 && label.height > 0,
+    belowTheBlock: label.top >= block.getBoundingClientRect().bottom - 0.5,
+    insideBubble:
+      label.left >= bubble.left && label.right <= bubble.right - border + 0.5,
+    inline:
+      node.querySelector("[data-courier-stamp-frame][data-courier-stamp-inline]") !==
+      null,
+    label: time.textContent ?? "",
+  };
+}
+
+for (const { name, use } of VIEWPORTS) {
+  test.describe(name, () => {
+    test.use(use);
+
+    test("a one-line message keeps the same room for its time on every frame, before and after the font arrives", async ({
+      page,
+    }, testInfo) => {
+      await recordRoom(page);
+      const font = await holdFont(page);
+      await openHeld(page, "");
+      await expect.poll(() => font.requests()).toBeGreaterThan(0);
+      await nextFrames(page, 10);
+      const held = await personBubble(page).evaluate(measureInlineRoom);
+      expect(await page.evaluate(() => document.fonts.status)).toBe("loading");
+
+      await arrive(page, font);
+      const drawn = await personBubble(page).evaluate(measureInlineRoom);
+      const frames = await page.evaluate(() => window.__roomFrames ?? []);
+
+      // The face really changed the text, so the room staying put says something.
+      expect(Math.abs(drawn.text - held.text)).toBeGreaterThan(0.5);
+      expect(held.lines).toBe(1);
+      expect(drawn.lines).toBe(1);
+      expect(held.room).toBeGreaterThan(0);
+      expect(drawn.room).toBeCloseTo(held.room, 1);
+      // And on every frame between, from the first the bubble was drawn.
+      expect(frames.length).toBeGreaterThan(10);
+      testInfo.annotations.push({
+        type: "frames",
+        description: JSON.stringify({
+          count: frames.length,
+          first: frames[0],
+          held,
+          drawn,
+        }),
+      });
+      const rooms = new Set(frames.map((frame) => frame.room.toFixed(1)));
+      expect([...rooms]).toHaveLength(1);
+      expect(frames.some((frame) => frame.fonts === "loading")).toBe(true);
+      expect(frames.some((frame) => frame.fonts === "loaded")).toBe(true);
+    });
+
+    test("a bubble that ends on a block keeps the room for its time on a line of its own across the font swap", async ({
+      page,
+    }) => {
+      const font = await holdFont(page);
+      await openHeld(page, "?block");
+      await expect.poll(() => font.requests()).toBeGreaterThan(0);
+      await nextFrames(page, 10);
+      const held = await personBubble(page).evaluate(measureOwnLine);
+
+      await arrive(page, font);
+      const drawn = await personBubble(page).evaluate(measureOwnLine);
+
+      expect(held.inline).toBe(false);
+      expect(drawn.inline).toBe(false);
+      expect(held.timeVisible).toBe(true);
+      expect(drawn.timeVisible).toBe(true);
+      expect(drawn.bubbleWidth).toBeCloseTo(held.bubbleWidth, 1);
+      expect(drawn.bubbleHeight).toBeCloseTo(held.bubbleHeight, 1);
+      expect(drawn.stampWidth).toBeCloseTo(held.stampWidth, 1);
+      for (const reading of [held, drawn]) {
+        expect(reading.belowTheBlock).toBe(true);
+        expect(reading.insideBubble).toBe(true);
+        expect(Math.abs(reading.timeRightGap)).toBeLessThanOrEqual(0.5);
+      }
+    });
+
+    test("a bubble that ends on a block keeps its box when the minute changes from 9:59 AM to 10:00 AM, with its time visible and right-aligned on its own line", async ({
+      page,
+    }) => {
+      await openLoaded(page, "?block");
+      const at = (hours: number, minutes: number): Promise<void> =>
+        page.evaluate(
+          ([h, m]) => {
+            window.__bubbleTime?.setLastAt(new Date().setHours(h, m, 0, 0));
+          },
+          [hours, minutes],
+        );
+
+      await at(9, 59);
+      await expect(personBubble(page).locator("time")).toHaveText("9:59 AM");
+      await nextFrames(page, 6);
+      const before = await personBubble(page).evaluate(measureOwnLine);
+      await at(10, 0);
+      await expect(personBubble(page).locator("time")).toHaveText("10:00 AM");
+      await nextFrames(page, 6);
+      const after = await personBubble(page).evaluate(measureOwnLine);
+
+      expect(after.bubbleWidth).toBeCloseTo(before.bubbleWidth, 1);
+      expect(after.bubbleHeight).toBeCloseTo(before.bubbleHeight, 1);
+      for (const reading of [before, after]) {
+        expect(reading.inline).toBe(false);
+        expect(reading.timeVisible).toBe(true);
+        expect(reading.belowTheBlock).toBe(true);
+        expect(reading.insideBubble).toBe(true);
+        expect(Math.abs(reading.timeRightGap)).toBeLessThanOrEqual(0.5);
+      }
+    });
+  });
+}
+
+test.describe("phone 390, a message that wraps near its column", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    locale: "en-US",
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 1,
+  });
+
+  test("keeps its box across the font swap", async ({ page }, testInfo) => {
+    const font = await holdFont(page);
+    await openHeld(
+      page,
+      `?text=${encodeURIComponent(REVIEW_TEXT)}`,
+    );
+    await expect.poll(() => font.requests()).toBeGreaterThan(0);
+    await nextFrames(page, 10);
+    const bubble = personBubble(page);
+    const held = await sizeOf(bubble);
+    const heldRoom = await bubble.evaluate(measureInlineRoom);
+
+    await arrive(page, font);
+    const drawn = await sizeOf(bubble);
+    const drawnRoom = await bubble.evaluate(measureInlineRoom);
+
+    testInfo.annotations.push({
+      type: "box before and after the face arrives",
+      description: JSON.stringify({ held, drawn, heldRoom, drawnRoom }),
+    });
+    // The face really changed the text.
+    expect(Math.abs(drawnRoom.text - heldRoom.text)).toBeGreaterThan(0.5);
+    expect(drawn.width).toBeCloseTo(held.width, 1);
+    expect(drawn.height).toBeCloseTo(held.height, 1);
+  });
+});

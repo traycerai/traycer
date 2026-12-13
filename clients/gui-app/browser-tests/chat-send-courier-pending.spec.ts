@@ -2,6 +2,27 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 
+/** One animation frame of the sent message's bubble, from the first frame the page knows its id. */
+interface SentBubbleFrame {
+  /** Whether the bubble was in the page on this frame. */
+  readonly present: boolean;
+  readonly width: number;
+  readonly height: number;
+  readonly time: number;
+  readonly bar: number;
+  readonly clock: string;
+  readonly room: string;
+  readonly fonts: string;
+  readonly faded: boolean;
+}
+
+declare global {
+  interface Window {
+    __sentBubbleFrames?: SentBubbleFrame[];
+    __stopSentBubbleFrames?: boolean;
+  }
+}
+
 // A message the person sends into a bot's chat, drawn under the Courier skin
 // (the bubble view), shows at once as on its way: the bubble with its time in
 // the corner and a thin bar on its bottom edge, before the host has accepted
@@ -261,59 +282,43 @@ for (const { name, shot, use } of VIEWPORTS) {
             document.documentElement.classList.add("dark");
             window.__followDriver?.open("running");
           });
-          // Every frame's size of the person's newest bubble, from the first
-          // frame it exists, with whether it holds a time and a bar.
+          // Every frame from the first one on which the page knows the sent
+          // message's id: whether its bubble is there, and its box.
           await page.evaluate(() => {
-            const frames: {
-              width: number;
-              height: number;
-              time: number;
-              bar: number;
-              clock: string;
-              room: string;
-              fonts: string;
-              faded: boolean;
-            }[] = [];
-            const target = window as unknown as {
-              __bubbleFrames: typeof frames;
-              __stopFrames: boolean;
-            };
-            target.__bubbleFrames = frames;
-            target.__stopFrames = false;
+            const frames: SentBubbleFrame[] = [];
+            window.__sentBubbleFrames = frames;
+            window.__stopSentBubbleFrames = false;
             const look = (): void => {
-              // The bubble of the message just sent, by its id, from the first
-              // frame the page has one.
               const sentId = window.__followDriver?.lastMessageId() ?? null;
-              const bubbles =
-                sentId === null
-                  ? []
-                  : [
-                      ...document.querySelectorAll<HTMLElement>(
-                        `[data-message-id="${sentId}"] [data-user-message-display] .rounded-4xl`,
-                      ),
-                    ];
-              const last = bubbles[bubbles.length - 1];
-              if (last !== undefined) {
-                const box = last.getBoundingClientRect();
+              if (sentId !== null) {
+                const bubble = document.querySelector<HTMLElement>(
+                  `[data-message-id="${sentId}"] [data-user-message-display] .rounded-4xl`,
+                );
+                const box = bubble?.getBoundingClientRect();
                 frames.push({
-                  width: box.width,
-                  height: box.height,
-                  time: last.querySelectorAll("time").length,
-                  bar: last.querySelectorAll(
-                    '[data-testid="courier-sending-bar"]',
-                  ).length,
-                  clock: last.querySelector("time")?.textContent ?? "",
+                  present: bubble !== null,
+                  width: box?.width ?? 0,
+                  height: box?.height ?? 0,
+                  time: bubble?.querySelectorAll("time").length ?? 0,
+                  bar:
+                    bubble?.querySelectorAll(
+                      '[data-testid="courier-sending-bar"]',
+                    ).length ?? 0,
+                  clock: bubble?.querySelector("time")?.textContent ?? "",
                   room:
-                    last
-                      .querySelector<HTMLElement>("[data-courier-stamp-frame]")
+                    bubble
+                      ?.querySelector<HTMLElement>("[data-courier-stamp-frame]")
                       ?.style.getPropertyValue("--courier-stamp") ?? "",
                   fonts: document.fonts.status,
                   faded:
-                    last.querySelector("[data-courier-stamp-body].opacity-55") !==
-                    null,
+                    (bubble?.querySelector(
+                      "[data-courier-stamp-body].opacity-55",
+                    ) ?? null) !== null,
                 });
               }
-              if (!target.__stopFrames) requestAnimationFrame(look);
+              if (window.__stopSentBubbleFrames !== true) {
+                requestAnimationFrame(look);
+              }
             };
             requestAnimationFrame(look);
           });
@@ -361,25 +366,21 @@ for (const { name, shot, use } of VIEWPORTS) {
           await nextFrames(page, 20);
           await seq();
 
-          const frames = await page.evaluate(() => {
-            const target = window as unknown as {
-              __bubbleFrames: {
-                width: number;
-                height: number;
-                time: number;
-                bar: number;
-                clock: string;
-                room: string;
-                fonts: string;
-                faded: boolean;
-              }[];
-              __stopFrames: boolean;
-            };
-            target.__stopFrames = true;
-            return target.__bubbleFrames;
+          const recorded = await page.evaluate(() => {
+            window.__stopSentBubbleFrames = true;
+            return window.__sentBubbleFrames ?? [];
           });
-          expect(frames.length).toBeGreaterThan(20);
-          // Only the new message's bubble was read, from its first frame.
+          expect(recorded.length).toBeGreaterThan(20);
+          // The bubble is missing on no frame once it has been drawn; the
+          // frames before its first, if any, are counted, not skipped.
+          const firstDrawn = recorded.findIndex((frame) => frame.present);
+          expect(firstDrawn).toBeGreaterThanOrEqual(0);
+          testInfo.annotations.push({
+            type: "frames before the bubble's first",
+            description: String(firstDrawn),
+          });
+          const frames = recorded.slice(firstDrawn);
+          expect(frames.filter((frame) => !frame.present)).toEqual([]);
           // Where a frame's box differs from the one before it, with what the
           // bubble held then.
           const changes = frames.flatMap((frame, index) => {

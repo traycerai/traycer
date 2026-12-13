@@ -8,16 +8,6 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 // is hovered or the host accepts the last message, are claims about boxes,
 // so a real browser decides them.
 
-declare global {
-  interface Window {
-    __bubbleTime?: {
-      readonly ready: true;
-      readonly accept: () => void;
-      readonly setLastText: (text: string) => void;
-    };
-  }
-}
-
 interface Box {
   readonly left: number;
   readonly top: number;

@@ -12,11 +12,6 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 declare global {
   interface Window {
-    __bubbleTime?: {
-      readonly ready: true;
-      readonly accept: () => void;
-      readonly setLastText: (text: string) => void;
-    };
     __firstBubble?: {
       readonly width: number;
       readonly height: number;
@@ -66,12 +61,13 @@ const VIEWPORTS = [
 ] as const;
 
 /**
- * Records the size of the last person's bubble on the first frame it is
- * drawn (`__firstFrame`) and on the first frame drawn with the page's fonts
- * loaded (`__firstBubble`), before the page's own scripts act, so what a
- * reader sees at first paint is compared with what stays. A web font that
- * arrives after the first frame swaps the face on every bubble alike and is
- * not this change's.
+ * Records the size of the last person's bubble on the very first frame it is
+ * drawn (`__firstFrame`) and on the first frame drawn once the page's fonts
+ * are loaded (`__firstBubble`), before the page's own scripts act. A web font
+ * that arrives after the first frame swaps the face on every bubble alike, so
+ * what this change claims is "constant from first paint once the font is
+ * drawn"; the swap itself is held and measured in
+ * `courier-bubble-stamp-room.spec.ts`.
  */
 async function recordFirstPaint(page: Page): Promise<void> {
   await page.addInitScript(() => {
@@ -85,23 +81,22 @@ async function recordFirstPaint(page: Page): Promise<void> {
         return;
       }
       const box = last.getBoundingClientRect();
-      const fontsLoaded = document.fonts.status === "loaded";
       window.__firstFrame ??= { width: box.width, height: box.height };
-      if (!fontsLoaded) {
+      if (document.fonts.status !== "loaded") {
         requestAnimationFrame(look);
         return;
       }
       window.__firstBubble = {
         width: box.width,
         height: box.height,
-        fontsLoaded,
+        fontsLoaded: true,
       };
     };
     requestAnimationFrame(look);
   });
 }
 
-/** The first frame's size with the fonts loaded, and the very first frame's. */
+/** The first frame's size once the fonts are loaded. */
 async function firstPaint(page: Page): Promise<Size> {
   await page.waitForFunction(() => window.__firstBubble !== undefined);
   const seen = await page.evaluate(() => window.__firstBubble);
@@ -109,14 +104,23 @@ async function firstPaint(page: Page): Promise<Size> {
   return { width: seen.width, height: seen.height };
 }
 
-async function open(page: Page, query: string): Promise<void> {
+/** `query` with the message's text from the first paint. */
+function withText(query: string, text: string): string {
+  return `${query === "" ? "?" : `${query}&`}text=${encodeURIComponent(text)}`;
+}
+
+async function open(
+  page: Page,
+  query: string,
+  shown: string,
+): Promise<void> {
   await page.goto(`${fixture("courier-bubble-time")}${query}`);
   await page.waitForFunction(() => window.__bubbleTime?.ready === true);
   await page.evaluate(() => {
     document.documentElement.classList.add("dark");
   });
   await expect(page.getByText("Sure, on it.")).toBeVisible();
-  await expect(page.getByText(SHORT_TEXT)).toBeVisible();
+  await expect(page.getByText(shown)).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   await settle(page);
 }
@@ -195,11 +199,11 @@ for (const { name, shot, use } of VIEWPORTS) {
     test.use(use);
 
     for (const state of STATES) {
-      test(`${state.name}: the bubble keeps the same width and height from first paint to taken, for short and long text`, async ({
+      test(`${state.name}: the bubble keeps the same width and height from the first frame with the font drawn to taken, for short and long text`, async ({
         page,
       }, testInfo) => {
         await recordFirstPaint(page);
-        await open(page, state.query);
+        await open(page, state.query, SHORT_TEXT);
         const first = await firstPaint(page);
         testInfo.annotations.push({
           type: "very first frame",
@@ -219,14 +223,17 @@ for (const { name, shot, use } of VIEWPORTS) {
         const taken = await sizeOf(personBubble(page));
         expect(taken).toEqual(sending);
         await page.screenshot({
-          path: testInfo.outputPath(`state-settled-after-${state.name}-${shot}.png`),
+          path: testInfo.outputPath(
+            `state-settled-after-${state.name}-${shot}.png`,
+          ),
         });
 
-        // The same message, long, in the same state.
-        await open(page, state.query);
-        await setLastText(page, LONG_TEXT);
-        await expect(bar(page)).toHaveCount(1);
+        // The same message, long, drawn with its text from the first frame.
+        await open(page, withText(state.query, LONG_TEXT), LONG_TEXT);
+        const longFirst = await firstPaint(page);
         const longSending = await sizeOf(personBubble(page));
+        expect(longSending).toEqual(longFirst);
+        await expect(bar(page)).toHaveCount(1);
         await accept(page);
         expect(await sizeOf(personBubble(page))).toEqual(longSending);
       });
@@ -237,7 +244,7 @@ for (const { name, shot, use } of VIEWPORTS) {
     }) => {
       const sizes: Size[] = [];
       for (const state of STATES) {
-        await open(page, state.query);
+        await open(page, state.query, SHORT_TEXT);
         sizes.push(await sizeOf(personBubble(page)));
       }
       await accept(page);
@@ -248,7 +255,7 @@ for (const { name, shot, use } of VIEWPORTS) {
     test("the bar takes no room: the bubble's box is the same without it, and it is a 1px line at the bubble's bottom", async ({
       page,
     }) => {
-      await open(page, "");
+      await open(page, "", SHORT_TEXT);
       const bubble = personBubble(page);
       const withBar = await sizeOf(bubble);
 
@@ -305,7 +312,7 @@ for (const { name, shot, use } of VIEWPORTS) {
       page,
     }, testInfo) => {
       await recordFirstPaint(page);
-      await open(page, "");
+      await open(page, "", SHORT_TEXT);
 
       const corner = (bubble: Locator): Promise<unknown> =>
         bubble.evaluate((node) => {
@@ -366,6 +373,7 @@ for (const { name, shot, use } of VIEWPORTS) {
         await open(
           page,
           `${state.query === "" ? "?" : `${state.query}&`}timestamps=hidden`,
+          SHORT_TEXT,
         );
         const bubble = personBubble(page);
         await expect(bar(page)).toHaveCount(1);
@@ -387,7 +395,7 @@ for (const { name, shot, use } of VIEWPORTS) {
     test("with Timestamps shown the person's taken bubble shows its time", async ({
       page,
     }) => {
-      await open(page, "");
+      await open(page, "", SHORT_TEXT);
       await accept(page);
       const stamp = personBubble(page).getByTestId("courier-bubble-stamp");
       await expect(stamp.locator("time")).toHaveCount(1);
@@ -398,7 +406,7 @@ for (const { name, shot, use } of VIEWPORTS) {
     test("a bot's run that ends on a card has its time under the card", async ({
       page,
     }, testInfo) => {
-      await open(page, "?cardRun");
+      await open(page, "?cardRun", SHORT_TEXT);
       const row = cardRow(page);
       await expect(row).toHaveCount(1);
       await row.scrollIntoViewIfNeeded();
@@ -427,7 +435,7 @@ for (const { name, shot, use } of VIEWPORTS) {
     test("with Timestamps hidden the run's time under the card is not drawn, and no bubble shows a time", async ({
       page,
     }, testInfo) => {
-      await open(page, "?cardRun&timestamps=hidden");
+      await open(page, "?cardRun&timestamps=hidden", SHORT_TEXT);
       const row = cardRow(page);
       await expect(row).toHaveCount(1);
       await row.scrollIntoViewIfNeeded();
@@ -455,7 +463,7 @@ test.describe("the bar's motion", () => {
   test.use({ viewport: { width: 1280, height: 900 }, colorScheme: "dark" });
 
   test("sweeps by default: the mask moves between frames", async ({ page }) => {
-    await open(page, "");
+    await open(page, "", SHORT_TEXT);
     await expect(bar(page)).toHaveAttribute("data-motion", "sweep");
     const first = await bar(page).evaluate((node) => node.style.maskPosition);
     expect(first).not.toBe("");
@@ -468,7 +476,7 @@ test.describe("the bar's motion", () => {
     test.use({ reducedMotion: "reduce" });
 
     test("is a still line, with no mask", async ({ page }) => {
-      await open(page, "");
+      await open(page, "", SHORT_TEXT);
       await expect(bar(page)).toHaveAttribute("data-motion", "still");
       expect(
         await bar(page).evaluate((node) => node.style.maskImage),
@@ -490,7 +498,7 @@ for (const { name, shot, use } of VIEWPORTS) {
       page,
     }, testInfo) => {
       for (const state of STATES) {
-        await open(page, state.query);
+        await open(page, state.query, SHORT_TEXT);
         await personBubble(page).scrollIntoViewIfNeeded();
         await personBubble(page).screenshot({
           path: testInfo.outputPath(`zoom-${state.name}-${shot}.png`),
