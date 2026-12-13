@@ -100,6 +100,7 @@ function listedLocalBinding(
     readonly profileId: string;
   }): boolean =>
     profile.providerId === providerId && profile.profileId === row.profileId;
+  const home = row.credentialHome;
   const local = response.onHostOnly?.filter(matches);
   const materialRevision =
     local?.length === 1 ? local[0]?.materialRevision : undefined;
@@ -115,12 +116,18 @@ function listedLocalBinding(
     // Its displayed id can also belong to a detached local folder.
     row.otherNames !== undefined ||
     row.presence?.kind !== "admitted" ||
-    row.presence.bindingVersion === "unknown"
+    row.presence.bindingVersion === "unknown" ||
+    // A replacement between the displayed row and the local listing can keep the binding.
+    home?.bindingVersion !== row.presence.bindingVersion ||
+    home.materialRevision !== materialRevision ||
+    home.custodyClass !== "self-sufficient" ||
+    home.environmentPresence !== null ||
+    home.handoffEnvironmentId !== null
   )
     throw managedSignInRefusal();
   return {
-    expectedLocalBindingVersion: row.presence.bindingVersion,
-    expectedLocalMaterialRevision: materialRevision,
+    expectedLocalBindingVersion: home.bindingVersion,
+    expectedLocalMaterialRevision: home.materialRevision,
   };
 }
 
@@ -191,7 +198,7 @@ export async function readListedProfile(
       row === null ||
       (id !== row.profileId &&
         findProfileByIdOrAlias(profiles, row.profileId) !== row) ||
-      row.readability?.kind === "unreadable" ||
+      row.readability?.kind !== "readable" ||
       isProfileRemoved(response, providerId, id) ||
       isProfileRemoved(response, providerId, row.profileId)
     )

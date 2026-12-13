@@ -97,8 +97,25 @@ function nonInteractive(): CommandContext {
   return { ...ctx, runtime: { ...ctx.runtime, nonInteractive: true } };
 }
 
+/** The credential home a host lists for a readable, self-sufficient local folder. */
+function home(patch: Record<string, unknown>): Record<string, unknown> {
+  return {
+    homeAddress: "fixture-home",
+    bindingVersion: BINDING,
+    materialRevision: MATERIAL,
+    custodyVersion: 1,
+    custodyClass: "self-sufficient",
+    environmentPresence: null,
+    handoffEnvironmentId: null,
+    materialFingerprint: "fixture-fingerprint",
+    observation: null,
+    materialMatchesBinding: "yes",
+    ...patch,
+  };
+}
+
 /** A row as the host lists an unlinked local profile: its own id as its record id. */
-function row(profileId: string, alias: string): Record<string, unknown> {
+function row(profileId: string, alias: string | null): Record<string, unknown> {
   return {
     profileId,
     kind: "managed",
@@ -114,9 +131,11 @@ function row(profileId: string, alias: string): Record<string, unknown> {
     usageUpdatedAt: null,
     rateLimitStatus: "ok",
     enabled: true,
-    aliases: [alias],
+    aliases: alias === null ? [] : [alias],
     environmentProfileId: profileId,
     presence: { kind: "admitted", bindingVersion: BINDING },
+    readability: { kind: "readable", reason: null },
+    credentialHome: home({}),
     personNotice: null,
     terminalOnThisComputer: false,
   };
@@ -143,6 +162,44 @@ const ROWS = [
     presence: { kind: "placeholder-only" },
   },
   { ...row("ambient", "ambient-alias"), kind: "ambient" },
+  row("plain-work", null),
+  { ...row("nohome-work", "nohome-alias"), credentialHome: undefined },
+  {
+    ...row("homeunknown-work", "homeunknown-alias"),
+    credentialHome: home({ bindingVersion: "unknown" }),
+  },
+  {
+    ...row("revunknown-work", "revunknown-alias"),
+    credentialHome: home({ materialRevision: "unknown" }),
+  },
+  {
+    ...row("mismatch-work", "mismatch-alias"),
+    credentialHome: home({ bindingVersion: BINDING + 1 }),
+  },
+  {
+    ...row("envpresence-work", "envpresence-alias"),
+    credentialHome: home({
+      environmentPresence: {
+        scope: "environment",
+        environmentId: "fixture-environment",
+        state: "admitted",
+        retainedReason: null,
+        cause: null,
+      },
+    }),
+  },
+  {
+    ...row("handoff-work", "handoff-alias"),
+    credentialHome: home({ handoffEnvironmentId: "fixture-environment" }),
+  },
+  {
+    ...row("brokered-work", "brokered-alias"),
+    credentialHome: home({ custodyClass: "brokered" }),
+  },
+  {
+    ...row("unreadable-work", "unreadable-alias"),
+    readability: { kind: "unreadable", reason: "unreadable" },
+  },
 ];
 
 function listOf(overrides: {
@@ -150,6 +207,8 @@ function listOf(overrides: {
   readonly onHostOnly?: readonly string[] | null;
   readonly placement?: object | null;
   readonly missingRevision?: string;
+  /** The revision `onHostOnly` lists for a profile, when it differs from its row. */
+  readonly revisions?: Readonly<Record<string, number>>;
   readonly duplicate?: string;
 }): ProvidersListResponse {
   const onHostOnly =
@@ -168,6 +227,15 @@ function listOf(overrides: {
           "removed",
           "pending",
           "ambient",
+          "plain-work",
+          "nohome-work",
+          "homeunknown-work",
+          "revunknown-work",
+          "mismatch-work",
+          "envpresence-work",
+          "handoff-work",
+          "brokered-work",
+          "unreadable-work",
         ]
       : overrides.onHostOnly;
   const placement =
@@ -205,7 +273,10 @@ function listOf(overrides: {
               profileId,
               ...(overrides.missingRevision === profileId
                 ? {}
-                : { materialRevision: MATERIAL }),
+                : {
+                    materialRevision:
+                      overrides.revisions?.[profileId] ?? MATERIAL,
+                  }),
             })),
             ...(overrides.duplicate !== undefined
               ? [
@@ -420,6 +491,46 @@ describe("managed local profile writes carry the listed binding", () => {
         yes: false,
       })(makeCtx());
 
+    it("confirms and removes a readable alias-free row whose home matches", async () => {
+      await buildProfileRemoveCommand({
+        provider: "claude",
+        profile: "plain-work",
+        yes: false,
+      })(makeCtx());
+
+      expect(promptMock.question).toHaveBeenCalledExactlyOnceWith(
+        "Remove claude (Claude Code) profile plain-work and its stored sign-in? [y/N] ",
+      );
+      expect(dispatchMock).toHaveBeenLastCalledWith(
+        "providers.setEnabled",
+        {
+          providerId: "claude-code",
+          enabled: true,
+          profileAction: { type: "remove", profileId: "plain-work" },
+          expectedLocalBindingVersion: BINDING,
+          expectedLocalMaterialRevision: MATERIAL,
+        },
+        expect.anything(),
+      );
+      expect(host.deleted).toBe(true);
+    });
+
+    it("asks nothing when the row's revision is 11 but onHostOnly lists 12", async () => {
+      host.material = MATERIAL + 1;
+      host.list = listOf({ revisions: { "plain-work": host.material } });
+
+      await expect(
+        buildProfileRemoveCommand({
+          provider: "claude",
+          profile: "plain-work",
+          yes: false,
+        })(makeCtx()),
+      ).rejects.toMatchObject({ exitCode: 1 });
+
+      expect(promptMock.question).not.toHaveBeenCalled();
+      expect(writeCalls()).toEqual([]);
+    });
+
     it("confirms the printable canonical id and removes that same binding by alias", async () => {
       await removeAtPrompt();
 
@@ -597,6 +708,23 @@ describe("managed writes refuse targets the host does not list as local", () => 
       { duplicate: "local-work" },
     ],
     ["a row with no presence", "bare-alias", {}],
+    [
+      "a row revision 11 against onHostOnly 12, binding 7",
+      "plain-work",
+      { revisions: { "plain-work": MATERIAL + 1 } },
+    ],
+    ["a row with no credential home", "nohome-alias", {}],
+    ["a home with an unknown binding version", "homeunknown-alias", {}],
+    ["a home with an unknown material revision", "revunknown-alias", {}],
+    [
+      "a home binding that differs from the presence binding",
+      "mismatch-alias",
+      {},
+    ],
+    ["a home with environment presence", "envpresence-alias", {}],
+    ["a home with a handoff environment", "handoff-alias", {}],
+    ["a home that is not self-sufficient", "brokered-alias", {}],
+    ["an unreadable row", "unreadable-alias", {}],
     ["no local list", "local-alias", { onHostOnly: null }],
     ["no item evidence", "local-alias", { placement: null }],
     ["no personal listing", "local-alias", { scope: null }],
