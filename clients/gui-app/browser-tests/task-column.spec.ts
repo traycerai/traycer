@@ -380,27 +380,24 @@ test("Artifacts: a nested artifact sits inside its parent's group, one level dow
   expect(childBox.x).toBeGreaterThan(planBox.x);
 });
 
-test("Bots: Show workers lists a child worker under its bot", async ({
+test("Bots: lists a bot with no worker under it, and its filter holds only Show archived", async ({
   page,
 }) => {
   await openColumn(page);
   // Bots is the panel a task opens on, and its icon is the one that is lit:
   // pressing a lit icon would collapse the column.
   await expect(panel(page)).toHaveAttribute("data-left-panel-id", "bots");
+  await expect(page.getByText("Release helper")).toBeVisible();
   await expect(page.getByText("Release reviewer")).toHaveCount(0);
 
   await page.getByTestId("task-panel-bots-filter").first().click();
-  await page.getByRole("menuitemcheckbox", { name: "Show workers" }).click();
+  await expect(page.getByRole("menuitemcheckbox")).toHaveCount(1);
+  await expect(
+    page.getByRole("menuitemcheckbox", { name: "Show archived" }),
+  ).toBeVisible();
   await page.keyboard.press("Escape");
 
-  const bot = page.getByText("Release helper");
-  const worker = page.getByText("Release reviewer");
-  await expect(worker).toBeVisible();
-  const botBox = await bot.boundingBox();
-  const workerBox = await worker.boundingBox();
-  if (botBox === null || workerBox === null) throw new Error("no layout");
-  expect(workerBox.y).toBeGreaterThan(botBox.y);
-  expect(workerBox.x).toBeGreaterThan(botBox.x);
+  await expect(page.getByText("Release reviewer")).toHaveCount(0);
 });
 
 test("the Artifacts header's menus open to the right of their buttons", async ({

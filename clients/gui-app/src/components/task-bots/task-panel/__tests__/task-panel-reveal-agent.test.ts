@@ -8,7 +8,10 @@ import {
   __getOpenEpicRegistryForTests,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
@@ -397,20 +400,20 @@ describe("revealChatInTaskPanel on the desktop column", () => {
 });
 
 describe("a reveal leaves the Bots filter as it was", () => {
-  const FILTERED = { showWorkers: false, workingOnly: true };
-
   function chosenView() {
-    return useLeftPanelStore.getState().botsWorkersViewByEpicId[EPIC_ID];
+    return useLeftPanelStore.getState().chatArchiveVisibilityByEpicId[EPIC_ID];
   }
 
   beforeEach(() => {
     useLeftPanelStore.setState({
-      botsWorkersViewByEpicId: { [EPIC_ID]: FILTERED },
+      chatArchiveVisibilityByEpicId: {
+        [EPIC_ID]: CHAT_ARCHIVE_VISIBILITY.All,
+      },
     });
   });
 
   afterEach(() => {
-    useLeftPanelStore.setState({ botsWorkersViewByEpicId: {} });
+    useLeftPanelStore.setState({ chatArchiveVisibilityByEpicId: {} });
   });
 
   it.each([false, true])(
@@ -427,7 +430,7 @@ describe("a reveal leaves the Bots filter as it was", () => {
       revealChatInTaskPanel(handleOf(), TAB, "thread-1");
       revealSkillInTaskPanel(handleOf(), TAB, SKILL_ARTIFACT_ID);
 
-      expect(chosenView()).toEqual(FILTERED);
+      expect(chosenView()).toBe(CHAT_ARCHIVE_VISIBILITY.All);
     },
   );
 });

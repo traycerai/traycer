@@ -19,7 +19,7 @@ import {
 import { useInstalledAppTileFormWhen } from "@/hooks/ui/use-installed-app-level2-form";
 import { useIsMobileViewportWhen } from "@/hooks/ui/use-mobile-viewport";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
-import { useShallow } from "zustand/react/shallow";
+
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { taskArtifactIds } from "@/lib/bots-in-tasks";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
@@ -53,11 +53,7 @@ import {
   threadsOf,
   writtenThreadsOnly,
 } from "./task-bots-model";
-import {
-  chatTitleKindIn,
-  uncheckedTaskChatIds,
-} from "@/lib/bots-in-tasks/task-chat-census";
-import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
+import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
 
 const rowsByChats = new WeakMap<
   ChatsSlice,
@@ -218,43 +214,6 @@ export function useTaskChatFailures(
     return result;
   }, [chats, taskId]);
   return useChatFailures(entities);
-}
-
-/**
- * The open task's failed workers, archived or not: each a chat that is no bot
- * and no thread, whose classic per-chat failure is unread, read the way a
- * bot's own "Failed" is (`useTaskChatFailures`).
- */
-export function useTaskFailedWorkerIds(epicId: string): ReadonlySet<string> {
-  const rows = useOpenTaskChatRows();
-  const failures = useTaskChatFailures(epicId, rows);
-  const censusState = useEpicStore(
-    useShallow((state) => ({
-      chats: state.chats,
-      artifacts: state.artifacts,
-      deletedArtifacts: state.deletedArtifacts,
-      chatMigration: state.chatMigration,
-    })),
-  );
-  const failed = useMemo(() => {
-    const ids = new Set<string>();
-    for (const chat of rows) {
-      if (chat.hostId === null) continue;
-      if (failures.get(chatFailureKey(chat.hostId, chat.id)) !== true) continue;
-      const kind = chatTitleKindIn(censusState, chat.id);
-      if (kind !== "bot" && kind !== "thread") ids.add(chat.id);
-    }
-    return ids;
-  }, [censusState, failures, rows]);
-  return useStableValue(failed, sameIdSet);
-}
-
-function sameIdSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-  if (a.size !== b.size) return false;
-  for (const id of a) {
-    if (!b.has(id)) return false;
-  }
-  return true;
 }
 
 /** The open task's bots, with their states and the threads written in. */

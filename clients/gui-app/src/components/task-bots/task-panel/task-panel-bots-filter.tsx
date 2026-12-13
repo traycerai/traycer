@@ -7,14 +7,12 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   CHAT_ARCHIVE_VISIBILITY,
-  useBotsWorkersView,
   useChatArchiveVisibility,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
@@ -27,9 +25,8 @@ function keepMenuOpen(event: Event): void {
 }
 
 /**
- * The Bots panel's filter: each bot's workers listed under it, only the ones
- * at work among them, and the archived bots and workers. The archive view is
- * the task's one, which the Workers panel shares.
+ * The Bots panel's filter: whether its archived bots are listed. A stored
+ * "Archived only" reads as shown.
  */
 function BotsFilterMenu(props: {
   readonly epicId: string;
@@ -39,14 +36,8 @@ function BotsFilterMenu(props: {
   readonly avoidCollisions: boolean;
 }): ReactNode {
   const { epicId } = props;
-  const view = useBotsWorkersView(epicId);
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
-  const setView = (showWorkers: boolean, workingOnly: boolean): void => {
-    useLeftPanelStore
-      .getState()
-      .setBotsWorkersView(epicId, { showWorkers, workingOnly });
-  };
   return (
     <DropdownMenu>
       {props.trigger}
@@ -57,26 +48,6 @@ function BotsFilterMenu(props: {
         avoidCollisions={props.avoidCollisions}
         className="w-max max-w-64"
       >
-        <DropdownMenuCheckboxItem
-          checked={view.showWorkers}
-          onSelect={keepMenuOpen}
-          onCheckedChange={(checked) => {
-            setView(checked, view.workingOnly);
-          }}
-        >
-          Show workers
-        </DropdownMenuCheckboxItem>
-        <DropdownMenuCheckboxItem
-          checked={view.showWorkers && view.workingOnly}
-          disabled={!view.showWorkers}
-          onSelect={keepMenuOpen}
-          onCheckedChange={(checked) => {
-            setView(view.showWorkers, checked);
-          }}
-        >
-          Working only
-        </DropdownMenuCheckboxItem>
-        <DropdownMenuSeparator />
         <DropdownMenuCheckboxItem
           checked={showArchived}
           onSelect={keepMenuOpen}
@@ -100,14 +71,9 @@ function BotsFilterMenu(props: {
 
 /** How many of the filter's options are on, for its trigger's badge. */
 function useBotsFilterCount(epicId: string): number {
-  const view = useBotsWorkersView(epicId);
   const showArchived =
     useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived;
-  return (
-    Number(view.showWorkers) +
-    Number(view.showWorkers && view.workingOnly) +
-    Number(showArchived)
-  );
+  return Number(showArchived);
 }
 
 /** The filter in the Bots panel's header on the desktop rail. */

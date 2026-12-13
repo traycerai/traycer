@@ -33,7 +33,7 @@ import { useOpenTaskChatRows } from "./use-task-bots";
 import { TeammateTaskBotsContext } from "./use-teammate-task-bots";
 import { uncheckedTaskChatIds } from "@/lib/bots-in-tasks/task-chat-census";
 
-/** The message half of the search, both of its answers read as one. */
+/** The message half of the search: the one answer the panel asks for. */
 export type TaskBotsMessageSearch =
   | { readonly kind: "absent" }
   | { readonly kind: "computer-needed" }
@@ -41,7 +41,7 @@ export type TaskBotsMessageSearch =
   | { readonly kind: "error"; readonly message: string }
   | {
       readonly kind: "ready";
-      /** Loads the next page of each answer that has one; `null` for none. */
+      /** Loads the answer's next page; `null` when it has none. */
       readonly showMore: (() => void) | null;
       readonly loadingMore: boolean;
       readonly loadMoreError: ChatSearchPageError | null;
@@ -85,9 +85,10 @@ const OWN_WORDS: ConversationSearch = { tiers: ["user"], roleFilter: "any" };
 /**
  * The open task's chats matching `query`: titles here, from one character,
  * and message text on the task's own session host, from two. Messages are
- * asked twice, in the Agents panel's search's request: once in the
- * conversation the person reads, which is all a bot's or a thread's chat is
- * searched in, and once in the host's default text, for every other chat.
+ * asked once, in the conversation the person reads, which is all a bot's or a
+ * thread's chat is searched in. The panel lists nothing else, so no other
+ * text is asked for: its answers would all be left out, while their paging
+ * and failures stood in for the panel's.
  */
 export function useTaskBotsSearch(input: {
   readonly epicId: string;
@@ -113,14 +114,6 @@ export function useTaskBotsSearch(input: {
     tiers: conversation.tiers,
     roleFilter: conversation.roleFilter,
   });
-  const allText = useChatSearchMessageHitsIn({
-    client,
-    hostId: sessionHostId,
-    query,
-    scope,
-    tiers: null,
-    roleFilter: "any",
-  });
   const chats = useOpenTaskChatRows();
   const chatsSlice = useEpicStore((state) => state.chats);
   const artifacts = useEpicStore((state) => state.artifacts);
@@ -128,7 +121,6 @@ export function useTaskBotsSearch(input: {
   const uncheckedChatIds = useEpicStore(uncheckedTaskChatIds);
   const teammates = use(TeammateTaskBotsContext);
   const ownMatches = readyMatches(ownWords.status);
-  const allMatches = readyMatches(allText.status);
   const results = useMemo(
     () =>
       taskSearchResults({
@@ -147,10 +139,8 @@ export function useTaskBotsSearch(input: {
           chatsSlice,
         ),
         ownWords: ownMatches,
-        allText: allMatches,
       }),
     [
-      allMatches,
       artifacts,
       bots,
       chats,
@@ -166,17 +156,14 @@ export function useTaskBotsSearch(input: {
     ],
   );
   const messages = useMemo(
-    () => combinedMessages(ownWords.status, allText.status),
-    [allText.status, ownWords.status],
+    () => messageSearchOf(ownWords.status),
+    [ownWords.status],
   );
   return {
     results,
     messages,
-    expansionBases: {
-      "own-words": expansionBaseOf(ownWords.status),
-      "all-text": expansionBaseOf(allText.status),
-    },
-    messagesUnsupported: ownWords.unsupported || allText.unsupported,
+    expansionBases: { "own-words": expansionBaseOf(ownWords.status) },
+    messagesUnsupported: ownWords.unsupported,
     client,
   };
 }
@@ -193,46 +180,24 @@ function expansionBaseOf(
   return status.kind === "ready" ? status.expansionBase : null;
 }
 
-/**
- * The two answers as one: a computer it needs or a failure in either is the
- * whole answer's, it waits while either does, and it is settled once neither
- * waits.
- */
-function combinedMessages(
-  ownWords: ChatSearchMessageHitsStatus,
-  allText: ChatSearchMessageHitsStatus,
+/** The answer as the panel reads it: its own paging, loading and failures. */
+function messageSearchOf(
+  status: ChatSearchMessageHitsStatus,
 ): TaskBotsMessageSearch {
-  const both = [ownWords, allText];
-  if (both.some((status) => status.kind === "computer-needed")) {
-    return { kind: "computer-needed" };
+  switch (status.kind) {
+    case "computer-needed":
+    case "error":
+    case "loading":
+    case "absent":
+      return status;
+    case "ready":
+      return {
+        kind: "ready",
+        showMore: status.showMore,
+        loadingMore: status.loadingMore,
+        loadMoreError: status.loadMoreError,
+      };
   }
-  for (const status of both) {
-    if (status.kind === "error") return status;
-  }
-  if (both.some((status) => status.kind === "loading")) {
-    return { kind: "loading" };
-  }
-  const ready = both.flatMap((status) =>
-    status.kind === "ready" ? [status] : [],
-  );
-  if (ready.length === 0) return { kind: "absent" };
-  const pages = ready.flatMap((status) =>
-    status.showMore === null ? [] : [status.showMore],
-  );
-  const loadMoreError =
-    ready.find((status) => status.loadMoreError !== null)?.loadMoreError ??
-    null;
-  return {
-    kind: "ready",
-    showMore:
-      pages.length === 0
-        ? null
-        : () => {
-            for (const page of pages) page();
-          },
-    loadingMore: ready.some((status) => status.loadingMore),
-    loadMoreError,
-  };
 }
 
 /**

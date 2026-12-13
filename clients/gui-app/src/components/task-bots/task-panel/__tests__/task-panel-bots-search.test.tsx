@@ -102,6 +102,7 @@ let requests: Array<{
   readonly query: string;
   readonly tiers: ReadonlyArray<string> | null;
   readonly roleFilter: string;
+  readonly cursor: string | null;
 }> = [];
 
 function messageMatch(
@@ -220,20 +221,11 @@ function answer(
   };
 }
 
-/** Answers every request with `messages`, whatever kinds of text it asked for. */
+/** Answers every request with `messages`. */
 function setMessageMatches(
   messages: ReadonlyArray<ChatSearchMessageMatch>,
 ): void {
   searchHandler = () => answer(messages);
-}
-
-/** Answers the request for the person's own words and the one for all text apart. */
-function setMessageMatchesByTiers(
-  ownWords: ReadonlyArray<ChatSearchMessageMatch>,
-  allText: ReadonlyArray<ChatSearchMessageMatch>,
-): void {
-  searchHandler = (params) =>
-    answer(params.tiers === null ? allText : ownWords);
 }
 
 /** Resolves once `count` requests have arrived and every one has been answered. */
@@ -277,6 +269,7 @@ beforeEach(() => {
         query: params.query,
         tiers: params.tiers,
         roleFilter: params.roleFilter,
+        cursor: params.messageCursor,
       });
       return searchHandler(params);
     },
@@ -400,10 +393,7 @@ describe("TaskPanelBotsTab task search", () => {
 
   it("opens a message hit and stores its transcript jump under the session host and chat", async () => {
     const user = userEvent.setup();
-    setMessageMatchesByTiers(
-      [messageMatch(BOT_ID, "user", "the matching passage")],
-      [],
-    );
+    setMessageMatches([messageMatch(BOT_ID, "user", "the matching passage")]);
     renderPanel();
     await user.type(searchInput(), "passage");
     await user.click(
@@ -435,10 +425,7 @@ describe("TaskPanelBotsTab task search", () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "chat.search": { major: 1, minor: 1 },
     });
-    setMessageMatchesByTiers(
-      [messageMatch(BOT_ID, "reply", "the release shipped")],
-      [],
-    );
+    setMessageMatches([messageMatch(BOT_ID, "reply", "the release shipped")]);
     renderPanel();
     await user.type(searchInput(), "shipped");
     const line = await screen.findByTestId("task-panel-bots-search-message");
@@ -470,7 +457,6 @@ describe("TaskPanelBotsTab task search", () => {
     };
     searchHandler = (params) => {
       const match = messageMatch(BOT_ID, "reply", "the release shipped");
-      if (params.tiers === null) return answer([]);
       return answer([
         {
           ...match,
@@ -565,64 +551,96 @@ describe("TaskPanelBotsTab task search", () => {
     ).toContain("Needle helper");
   });
 
-  it("asks a 1.0 host once for the person's own words and once for all text", async () => {
+  it("asks a 1.0 host once, for the person's own words", async () => {
     const user = userEvent.setup();
-    setMessageMatchesByTiers(
-      [messageMatch(BOT_ID, "user", "the matching passage")],
-      [],
-    );
+    setMessageMatches([messageMatch(BOT_ID, "user", "the matching passage")]);
     renderPanel();
     await enterQuery(user, "passage");
     await screen.findByTestId("task-panel-bots-search-message");
-    await answered(2);
+    await answered(1);
     expect(
       requests.map(({ tiers, roleFilter }) => [tiers, roleFilter]),
-    ).toEqual([
-      [["user"], "any"],
-      [null, "any"],
-    ]);
+    ).toEqual([[["user"], "any"]]);
   });
 
-  it("asks a 1.1 host for the person's conversation, replies included, and all text for the rest", async () => {
+  it("asks a 1.1 host once, for the person's conversation, replies included", async () => {
     const user = userEvent.setup();
     recordNegotiatedHostManifest(HOST_ID, {
       "chat.search": { major: 1, minor: 1 },
     });
-    setMessageMatchesByTiers(
-      [messageMatch(BOT_ID, "user", "the matching passage")],
-      [],
-    );
+    setMessageMatches([messageMatch(BOT_ID, "user", "the matching passage")]);
     renderPanel();
     await enterQuery(user, "passage");
     await screen.findByTestId("task-panel-bots-search-message");
-    await answered(2);
+    await answered(1);
     expect(
       requests.map(({ tiers, roleFilter }) => [tiers, roleFilter]),
-    ).toEqual([
-      [["user", "reply"], "person"],
-      [null, "any"],
-    ]);
+    ).toEqual([[["user", "reply"], "person"]]);
   });
 
-  it("shows no message line for a bot whose only hit is assistant text", async () => {
+  it("offers Show more when the own-words page holds only hits the panel drops, and shows the next page's bot hit", async () => {
     const user = userEvent.setup();
-    setMessageMatchesByTiers(
-      [],
-      [messageMatch(BOT_ID, "assistant", "the matching passage")],
-    );
+    searchHandler = (params) =>
+      params.messageCursor === null
+        ? {
+            ...answer([messageMatch(AGENT_ID, "user", "the worker passage")]),
+            messageNextCursor: "page-2",
+          }
+        : answer([messageMatch(BOT_ID, "user", "the later passage")]);
     renderPanel();
-    await enterQuery(user, "Needle");
-    await screen.findByTestId("task-panel-bots-search-result");
-    await answered(2);
+    await enterQuery(user, "passage");
+    await answered(1);
     expect(screen.queryByTestId("task-panel-bots-search-message")).toBeNull();
+    await user.click(
+      await screen.findByRole("button", { name: "Show more matches" }),
+    );
+    expect(
+      (await screen.findByTestId("task-panel-bots-search-message")).textContent,
+    ).toContain("the later passage");
+    await answered(2);
+    expect(requests.map(({ cursor }) => cursor)).toEqual([null, "page-2"]);
+    expect(requests.every(({ tiers }) => tiers !== null)).toBe(true);
+    expect(
+      screen.queryByRole("button", { name: "Show more matches" }),
+    ).toBeNull();
+  });
+
+  it("offers no Show more and says no messages match when the own-words answer is empty and exhausted", async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await enterQuery(user, "absent");
+    await screen.findByText("…and no messages match.");
+    await answered(1);
+    expect(
+      screen.queryByRole("button", { name: "Show more matches" }),
+    ).toBeNull();
+    expect(requests).toHaveLength(1);
+    expect(requests[0].tiers).not.toBeNull();
+  });
+
+  it("shows the error of a failed own-words request, with no all-text request", async () => {
+    const user = userEvent.setup();
+    searchHandler = () => {
+      throw new HostRpcError({
+        code: "E_INVALID_ARGUMENT",
+        message: "Host unavailable",
+        requestId: "task-bots-search",
+        method: "chat.search",
+        fatalDetails: null,
+      });
+    };
+    renderPanel();
+    await enterQuery(user, "failure");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Host unavailable",
+    );
+    await answered(1);
+    expect(requests.every(({ tiers }) => tiers !== null)).toBe(true);
   });
 
   it("shows the message line of a bot's own-words hit", async () => {
     const user = userEvent.setup();
-    setMessageMatchesByTiers(
-      [messageMatch(BOT_ID, "user", "the matching passage")],
-      [messageMatch(BOT_ID, "assistant", "an assistant reply")],
-    );
+    setMessageMatches([messageMatch(BOT_ID, "user", "the matching passage")]);
     renderPanel();
     await user.type(searchInput(), "Needle");
     expect(
@@ -656,30 +674,37 @@ describe("TaskPanelBotsTab task search", () => {
     expect(sidePaneChatIds()).toEqual([THREAD_ID]);
   });
 
-  it("opens an agent result in the task's side pane", async () => {
+  it("finds no worker by its title, though a bot and a thread by theirs", async () => {
     const user = userEvent.setup();
     renderPanel();
     await user.type(searchInput(), "Omega");
-    await user.click(resultNamed(/^Worker of Needle helper:\s*Omega runner$/));
-    expect(sidePaneChatIds()).toEqual([AGENT_ID]);
+    await screen.findByTestId("task-panel-bots-search-empty");
+    expect(screen.queryByRole("button", { name: /Omega runner/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Results" })).toBeNull();
+
+    await user.clear(searchInput());
+    await user.type(searchInput(), "Needle");
+    expect(resultNamed(/^Bot:\s*Needle helper$/)).toBeTruthy();
+    await user.clear(searchInput());
+    await user.type(searchInput(), "Zeta");
+    expect(
+      resultNamed(/^Thread of Needle helper:\s*Zeta review$/),
+    ).toBeTruthy();
   });
 
-  it("parks the message jump of an other-chat result for the session host", async () => {
+  it("finds no worker and no unknown chat by a message", async () => {
     const user = userEvent.setup();
-    setMessageMatchesByTiers(
-      [],
-      [messageMatch(STRAY_ID, "assistant", "the matching passage")],
-    );
+    setMessageMatches([
+      messageMatch(AGENT_ID, "user", "the matching passage"),
+      messageMatch(STRAY_ID, "user", "the matching passage"),
+    ]);
     renderPanel();
-    await user.type(searchInput(), "passage");
-    await user.click(
-      await screen.findByRole("button", { name: /^Chat:\s*Stray chat$/ }),
-    );
+    await enterQuery(user, "passage");
+    await screen.findByText("…and no messages match.");
     expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey(HOST_ID, STRAY_ID)
-      ]?.target,
-    ).toEqual({ kind: "message", messageId: `${STRAY_ID}-message` });
+      screen.queryByRole("region", { name: "Other chats in this task" }),
+    ).toBeNull();
+    expect(screen.queryByTestId("task-panel-bots-search-message")).toBeNull();
   });
 
   it("lands a reply hit on an archived thread under Other chats on its send, as an open one does", async () => {
@@ -707,15 +732,12 @@ describe("TaskPanelBotsTab task search", () => {
         },
       });
     });
-    setMessageMatchesByTiers(
-      [
-        {
-          ...messageMatch(LONE, "reply", "the release shipped"),
-          title: lone.title,
-        },
-      ],
-      [],
-    );
+    setMessageMatches([
+      {
+        ...messageMatch(LONE, "reply", "the release shipped"),
+        title: lone.title,
+      },
+    ]);
     renderPanel();
     await user.type(searchInput(), "shipped");
     const region = await screen.findByRole("region", {
@@ -829,27 +851,12 @@ describe("TaskPanelBotsTab task search", () => {
     ).toContain("Needle helper");
   });
 
-  it("shows only the other chats' heading when only other chats match", async () => {
+  it("says no messages match when the answer holds only hits on chats the panel drops", async () => {
     const user = userEvent.setup();
-    setMessageMatchesByTiers(
-      [],
-      [messageMatch(STRAY_ID, "assistant", "the matching passage")],
-    );
-    renderPanel();
-    await user.type(searchInput(), "passage");
-    expect(
-      await screen.findByRole("region", { name: "Other chats in this task" }),
-    ).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "Results" })).toBeNull();
-    expect(screen.queryByTestId("task-panel-bots-search-empty")).toBeNull();
-  });
-
-  it("says no messages match when both answers hold only hits on chats the panel drops", async () => {
-    const user = userEvent.setup();
-    setMessageMatchesByTiers(
-      [],
-      [messageMatch(BOT_ID, "assistant", "the matching passage")],
-    );
+    setMessageMatches([
+      messageMatch(AGENT_ID, "assistant", "the matching passage"),
+      messageMatch(STRAY_ID, "assistant", "the matching passage"),
+    ]);
     renderPanel();
     await enterQuery(user, "passage");
     await screen.findByText("…and no messages match.");
@@ -893,10 +900,9 @@ describe("TaskPanelBotsTab task search", () => {
         },
       });
     });
-    setMessageMatchesByTiers(
-      [messageMatch(FARAWAY_ID, "user", "the matching passage")],
-      [],
-    );
+    setMessageMatches([
+      messageMatch(FARAWAY_ID, "user", "the matching passage"),
+    ]);
     renderPanel();
     await user.type(searchInput(), "passage");
     await user.click(
@@ -924,24 +930,16 @@ describe("TaskPanelBotsTab task search", () => {
         name: /^Thread of Needle helper:\s*Zeta review$/,
       }),
     ).toBeTruthy();
-    expect(
-      results.getByRole("button", {
-        name: /^Worker of Needle helper:\s*Omega runner$/,
-      }),
-    ).toBeTruthy();
+    expect(results.queryByRole("button", { name: /Worker/ })).toBeNull();
   });
 
-  it("leads an agent result with the worker glyph and a thread result with the thread glyph", async () => {
+  it("leads a thread result with the thread glyph", async () => {
     const user = userEvent.setup();
     renderPanel();
     await user.type(searchInput(), "e");
     const results = within(
       await screen.findByRole("region", { name: "Results" }),
     );
-    const agent = results.getByRole("button", {
-      name: /^Worker of Needle helper:\s*Omega runner$/,
-    });
-    expect(agent.querySelector(".lucide-bot-message-square")).not.toBeNull();
     const thread = results.getByRole("button", {
       name: /^Thread of Needle helper:\s*Zeta review$/,
     });
@@ -949,19 +947,27 @@ describe("TaskPanelBotsTab task search", () => {
     expect(thread.querySelector(".lucide-bot-message-square")).toBeNull();
   });
 
-  describe("the other chats' lead", () => {
+  describe("the other chats' region", () => {
+    const LONE_BOT = "task-search-lone-bot";
     const LONE_THREAD = "task-search-lone-thread";
     const LONE_AGENT = "task-search-lone-agent";
     const ART_CHAT = "task-search-art-chat";
-    const FAR_AGENT = "task-search-far-thread";
+    const FAR_AGENT = "task-search-far-agent";
 
-    /** Archived chats and an artifact's chat, which the Bots list places under no bot, each hit by a message. */
-    async function otherChatResults(): Promise<HTMLElement> {
+    /** An archived bot and thread, a worker, an artifact's chat, each hit by a message. */
+    async function otherChatResults(): Promise<HTMLElement | null> {
       const user = userEvent.setup();
       const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
       if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
       const { chats } = handle.store.getState();
       const added = [
+        chatProjection(LONE_BOT, {
+          title: "Lone bot",
+          userId: OWNER_ID,
+          hostId: HOST_ID,
+          chatKind: "bot",
+          archivedAt: 9,
+        }),
         chatProjection(LONE_THREAD, {
           title: "Lone thread",
           userId: OWNER_ID,
@@ -1024,14 +1030,11 @@ describe("TaskPanelBotsTab task search", () => {
         ...messageMatch(row.id, "assistant", "the matching passage"),
         title: row.title,
       });
-      // A thread is searched in the person's own words, any other chat in all text.
-      setMessageMatchesByTiers(
-        added.filter((row) => row.threadOf !== undefined).map(hit),
-        added.filter((row) => row.threadOf === undefined).map(hit),
-      );
+      setMessageMatches(added.map(hit));
       renderPanel();
       await user.type(searchInput(), "passage");
-      return screen.findByRole("region", {
+      await screen.findAllByTestId("task-panel-bots-search-message");
+      return screen.queryByRole("region", {
         name: "Other chats in this task",
       });
     }
@@ -1040,27 +1043,44 @@ describe("TaskPanelBotsTab task search", () => {
       return within(region).getByRole("button", { name: new RegExp(title) });
     }
 
-    it("leads a thread with the thread mark and an agent with the worker mark", async () => {
+    it("lists an archived bot and an archived thread hit by a message, and only them", async () => {
       const region = await otherChatResults();
+      if (region === null) throw new Error("the other chats are not listed");
+
+      expect(
+        within(region)
+          .getAllByTestId("task-panel-bots-search-result")
+          .map((result) => result.textContent),
+      ).toEqual([
+        expect.stringContaining("Lone bot"),
+        expect.stringContaining("Lone thread"),
+      ]);
+      expect(screen.queryByRole("region", { name: "Results" })).toBeNull();
+      expect(screen.queryByText(/Lone agent|Far agent/)).toBeNull();
+      expect(screen.queryByText(/Artifact chat/)).toBeNull();
+    });
+
+    it("leads an archived thread with the thread mark", async () => {
+      const region = await otherChatResults();
+      if (region === null) throw new Error("the other chats are not listed");
+
       expect(
         row(region, "Lone thread").querySelector('[data-testid="thread-mark"]'),
       ).not.toBeNull();
+    });
+
+    it("opens an archived thread's message jump on the session host", async () => {
+      const user = userEvent.setup();
+      const region = await otherChatResults();
+      if (region === null) throw new Error("the other chats are not listed");
+
+      await user.click(row(region, "Lone thread"));
+
       expect(
-        row(region, "Lone agent").querySelector('[data-testid="worker-mark"]'),
-      ).not.toBeNull();
-    });
-
-    it("leads an artifact's chat with no mark", async () => {
-      const region = await otherChatResults();
-      const lead = row(region, "Artifact chat").firstElementChild;
-      expect(lead?.querySelector("svg")).toBeNull();
-    });
-
-    it("leads an agent that states no kind, on another computer, with the lock", async () => {
-      const region = await otherChatResults();
-      const far = row(region, "Far agent");
-      expect(far.querySelector(".lucide-lock")).not.toBeNull();
-      expect(far.querySelector('[data-testid="worker-mark"]')).toBeNull();
+        useChatTranscriptJumpStore.getState().requestsByChatId[
+          chatTranscriptJumpKey(HOST_ID, LONE_THREAD)
+        ]?.target,
+      ).toEqual({ kind: "message", messageId: `${LONE_THREAD}-message` });
     });
   });
 

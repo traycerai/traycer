@@ -1,6 +1,5 @@
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { create } from "zustand";
-import { useShallow } from "zustand/react/shallow";
 import {
   CHAT_OWNERSHIP,
   type ChatOwnershipFilter,
@@ -261,8 +260,6 @@ interface LeftPanelStore {
     Record<string, ChatArchiveVisibility>
   >;
   readonly artifactFilterByEpicId: Readonly<Record<string, ArtifactFilter>>;
-  /** The Bots panel's filter, per epic; an epic with none is the default. */
-  readonly botsWorkersViewByEpicId: Readonly<Record<string, BotsWorkersView>>;
   readonly chatSortByEpicId: Readonly<Record<string, SortMode>>;
   readonly artifactSortByEpicId: Readonly<Record<string, SortMode>>;
 
@@ -323,7 +320,6 @@ interface LeftPanelStore {
     epicId: string,
     visibility: ChatArchiveVisibility,
   ) => void;
-  readonly setBotsWorkersView: (epicId: string, view: BotsWorkersView) => void;
   readonly toggleArtifactStatus: (
     epicId: string,
     status: ArtifactStatusFilter,
@@ -401,11 +397,7 @@ function mergeLeftPanelPersistedState(
   )) {
     if (panelId === "comments") activePanelIdByTabId[tabId] = panelId;
   }
-  // A blob from before the Bots filter, or a hand-edited one, holds no map.
-  const botsWorkersViewByEpicId = isRecord(merged.botsWorkersViewByEpicId)
-    ? merged.botsWorkersViewByEpicId
-    : currentState.botsWorkersViewByEpicId;
-  return { ...merged, activePanelIdByTabId, botsWorkersViewByEpicId };
+  return { ...merged, activePanelIdByTabId };
 }
 
 /**
@@ -470,46 +462,6 @@ function copiedMainCollapsed(
 }
 
 // Persist only active filters so localStorage doesn't accumulate empty entries.
-/**
- * The Bots panel's filter: whether every worker is listed under its bot, and
- * with them, whether only the ones that work or wait on the person are.
- */
-export interface BotsWorkersView {
-  readonly showWorkers: boolean;
-  readonly workingOnly: boolean;
-}
-
-const DEFAULT_BOTS_WORKERS_VIEW: BotsWorkersView = Object.freeze({
-  showWorkers: false,
-  workingOnly: false,
-});
-
-function isDefaultBotsWorkersView(view: BotsWorkersView): boolean {
-  return !view.showWorkers && !view.workingOnly;
-}
-
-/**
- * An epic's stored Bots filter, read field by field: the stored blob outlives
- * the build that wrote it, and a field it lacks reads as off.
- */
-function botsWorkersViewIn(
-  byEpicId: Readonly<Record<string, BotsWorkersView>>,
-  epicId: string,
-): BotsWorkersView {
-  return storedBotsWorkersView(
-    Object.hasOwn(byEpicId, epicId) ? byEpicId[epicId] : undefined,
-  );
-}
-
-/** A stored Bots filter entry, whatever it holds, as the filter it means. */
-function storedBotsWorkersView(stored: unknown): BotsWorkersView {
-  if (!isRecord(stored)) return DEFAULT_BOTS_WORKERS_VIEW;
-  const showWorkers = stored.showWorkers === true;
-  const workingOnly = stored.workingOnly === true;
-  if (!showWorkers && !workingOnly) return DEFAULT_BOTS_WORKERS_VIEW;
-  return { showWorkers, workingOnly };
-}
-
 function filterActiveByEpic<T>(
   byEpicId: Readonly<Record<string, T>>,
   isActive: (value: T) => boolean,
@@ -603,7 +555,6 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
       chatFilterByEpicId: {},
       chatArchiveVisibilityByEpicId: {},
       artifactFilterByEpicId: {},
-      botsWorkersViewByEpicId: {},
       chatSortByEpicId: {},
       artifactSortByEpicId: {},
 
@@ -943,26 +894,6 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
         });
       },
 
-      setBotsWorkersView: (epicId, view) => {
-        set((state) => {
-          const current = botsWorkersViewIn(
-            state.botsWorkersViewByEpicId,
-            epicId,
-          );
-          if (
-            current.showWorkers === view.showWorkers &&
-            current.workingOnly === view.workingOnly
-          ) {
-            return state;
-          }
-          const next = { ...state.botsWorkersViewByEpicId };
-          // The default leaves no entry, as the archive view does.
-          if (isDefaultBotsWorkersView(view)) delete next[epicId];
-          else next[epicId] = view;
-          return { botsWorkersViewByEpicId: next };
-        });
-      },
-
       toggleArtifactStatus: (epicId, status) => {
         set((state) => {
           const current = getFilterOrEmpty(
@@ -1173,10 +1104,6 @@ export const useLeftPanelStore = create<LeftPanelStore>()(
           state.artifactFilterByEpicId,
           isArtifactFilterActive,
         ),
-        botsWorkersViewByEpicId: filterActiveByEpic(
-          state.botsWorkersViewByEpicId,
-          (view) => !isDefaultBotsWorkersView(storedBotsWorkersView(view)),
-        ),
         chatSortByEpicId: filterActiveByEpic(
           state.chatSortByEpicId,
           isSortModeActive,
@@ -1204,15 +1131,6 @@ export const useEpicLeftPanelStore = useLeftPanelStore;
 export function useChatFilter(epicId: string): ChatFilter {
   return useLeftPanelStore((s) =>
     getFilterOrEmpty(s.chatFilterByEpicId, epicId, EMPTY_CHAT_FILTER),
-  );
-}
-
-/** The Bots panel's filter for this epic. */
-export function useBotsWorkersView(epicId: string): BotsWorkersView {
-  return useLeftPanelStore(
-    useShallow((state) =>
-      botsWorkersViewIn(state.botsWorkersViewByEpicId, epicId),
-    ),
   );
 }
 

@@ -121,7 +121,7 @@ recordNegotiatedHostManifest(HOST_ID, {
   // A thread's menu offers Share with task where the host can change it.
   "epic.setCloudChatVisibility": { major: 1, minor: 1 },
 });
-/** Chats the task does not hold, enough to overflow a phone's drawer. */
+/** Archived threads the search finds by message, enough to overflow a phone's drawer. */
 const MANY_HITS = 15;
 
 function manyMatches(): ChatSearchMessageMatch[] {
@@ -186,8 +186,8 @@ function chatSearchMatches(
       }),
     ];
   }
-  // Other chats are searched in all text, the request that names no tiers.
-  if (query.includes("many")) return tiers === null ? manyMatches() : [];
+  // A thread is searched in the person's own words, the request that names tiers.
+  if (query.includes("many")) return tiers === null ? [] : manyMatches();
   // A bot is searched in the person's own words, so its hit is answered to
   // the request that asks for them.
   if (!query.includes("needle") || !(tiers?.includes("user") ?? false)) {
@@ -408,7 +408,26 @@ const TREE_CHATS = {
 // Bots search; without it the Threads tab is empty, as its copy specs need.
 const WITH_THREAD =
   new URLSearchParams(window.location.search).get("thread") === "1";
+const MANY_THREAD_CHATS = Object.fromEntries(
+  Array.from({ length: MANY_HITS }, (_, index) => {
+    const id = `task-panel-tabs-many-${index}`;
+    return [
+      id,
+      chatProjection(id, {
+        title: `Many hit ${index}`,
+        hostId: HOST_ID,
+        userId: OWNER_ID,
+        chatKind: "thread",
+        threadOf: "task-panel-tabs-bot",
+        archivedAt: NOW - 10_000,
+        createdAt: NOW - 70_000 - index,
+        updatedAt: NOW - 60_000 - index,
+      }),
+    ];
+  }),
+);
 const THREAD_CHATS = {
+  ...MANY_THREAD_CHATS,
   "task-panel-tabs-thread": chatProjection("task-panel-tabs-thread", {
     title: "Review thread",
     hostId: HOST_ID,
