@@ -115,7 +115,13 @@ const host = vi.hoisted(() => ({
   environments: [] as Array<EnvironmentFixture>,
   recordedHostRequests: [] as Array<RecordedHostRequest>,
   useRealSend: false,
-  observeSubmit: null as ((observation: { readonly kind: "returned"; readonly value: unknown } | { readonly kind: "threw"; readonly error: unknown }) => void) | null,
+  observeSubmit: null as
+    | ((
+        observation:
+          | { readonly kind: "returned"; readonly value: unknown }
+          | { readonly kind: "threw"; readonly error: unknown },
+      ) => void)
+    | null,
   sendDisabledHint: null as string | null,
   placementHostId: "host-test",
   placementFollowsEffective: false,
@@ -413,14 +419,21 @@ vi.mock("@/components/home/composer/composer-body", async () => {
             {
               type: "button",
               disabled: props.isSubmitting || !props.canSubmit,
-              onClick: host.observeSubmit === null ? props.onSubmit : () => {
-                const forward: () => unknown = props.onSubmit;
-                const observer = host.observeSubmit;
-                let value: unknown;
-                try { value = forward(); }
-                catch (error: unknown) { observer?.({ kind: "threw", error }); return; }
-                observer?.({ kind: "returned", value });
-              },
+              onClick:
+                host.observeSubmit === null
+                  ? props.onSubmit
+                  : () => {
+                      const forward: () => unknown = props.onSubmit;
+                      const observer = host.observeSubmit;
+                      let value: unknown;
+                      try {
+                        value = forward();
+                      } catch (error: unknown) {
+                        observer?.({ kind: "threw", error });
+                        return;
+                      }
+                      observer?.({ kind: "returned", value });
+                    },
             },
             "Submit landing",
           );
@@ -486,10 +499,10 @@ vi.mock("@/hooks/host/use-composer-placement", async () => {
             const authority = useSelectionAuthorityStore.getState();
             const defaultHostId = host.hostlessSource
               ? null
-              : overrideHostId ??
+              : (overrideHostId ??
                 (host.placementFollowsEffective
                   ? readEffectiveHostIdSnapshot()
-                  : host.placementHostId);
+                  : host.placementHostId));
             return resolvedSurfaceHostId(currentSelection, defaultHostId, {
               authorityAttached: authority.attached,
               leases: authority.leases,
@@ -813,13 +826,14 @@ vi.mock(
 );
 
 import { LandingComposer } from "../landing-composer";
+import { ComposerWithDraftShell } from "./composer-with-draft-shell.fixture";
 import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useLandingDraftShell, useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import {
   readEffectiveHostIdSnapshot,
   useSelectionAuthorityStore,
@@ -971,24 +985,42 @@ export function payloadProfileId(
   throw new Error(`epic.create payload ${path.join(".")} is not a profile id`);
 }
 
-function ComposerWithDraftShell({ draftId }: { readonly draftId: string | null }) {
-  const shell = useLandingDraftShell(draftId);
-  return (
-    <LandingComposer
-      draftId={draftId}
-      pendingCreateId="pending-draft"
-      initialSettings={shell.settings}
-      workspaceControls={() => null}
-    />
-  );
+/**
+ * How the composer gets its settings: none, its draft's shell, or its draft's
+ * shell inside the draft surface the app wraps it in.
+ */
+type ComposerMount = "plain" | "draft-shell" | "draft-surface";
+
+function composerElement(
+  draftId: string | null,
+  mount: ComposerMount,
+): ReactElement {
+  switch (mount) {
+    case "plain":
+      return (
+        <LandingComposer
+          draftId={draftId}
+          pendingCreateId="pending-draft"
+          initialSettings={null}
+          workspaceControls={() => null}
+        />
+      );
+    case "draft-shell":
+      return <ComposerWithDraftShell draftId={draftId} />;
+    case "draft-surface":
+      return (
+        <DraftSurfaceProvider draftId={draftId}>
+          <ComposerWithDraftShell draftId={draftId} />
+        </DraftSurfaceProvider>
+      );
+  }
 }
 
 function renderComposer(
   draftId: string | null,
   companion: ReactNode | null,
   binding: HostRuntimeBinding<HostRpcRegistry> | null,
-  useShellSettings: boolean,
-  useDraftSurface: boolean,
+  mount: ComposerMount,
 ): RenderResult {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -999,18 +1031,7 @@ function renderComposer(
   host.composerQueryClient = queryClient;
   const ui: ReactElement = (
     <>
-      {useShellSettings ? (
-        useDraftSurface ? (
-          <DraftSurfaceProvider draftId={draftId}><ComposerWithDraftShell draftId={draftId} /></DraftSurfaceProvider>
-        ) : <ComposerWithDraftShell draftId={draftId} />
-      ) : (
-        <LandingComposer
-          draftId={draftId}
-          pendingCreateId="pending-draft"
-          initialSettings={null}
-          workspaceControls={() => null}
-        />
-      )}
+      {composerElement(draftId, mount)}
       {companion}
     </>
   );
@@ -1029,7 +1050,7 @@ export function mountComposer(
   draftId: string | null,
   companion: ReactNode | null,
 ): RenderResult {
-  return renderComposer(draftId, companion, null, false, false);
+  return renderComposer(draftId, companion, null, "plain");
 }
 
 export function mountComposerWithHostBinding(
@@ -1037,7 +1058,7 @@ export function mountComposerWithHostBinding(
   companion: ReactNode | null,
   binding: HostRuntimeBinding<HostRpcRegistry>,
 ): RenderResult {
-  return renderComposer(draftId, companion, binding, false, false);
+  return renderComposer(draftId, companion, binding, "plain");
 }
 
 export function mountComposerWithDraftShell(
@@ -1045,7 +1066,7 @@ export function mountComposerWithDraftShell(
   companion: ReactNode | null,
   binding: HostRuntimeBinding<HostRpcRegistry>,
 ): RenderResult {
-  return renderComposer(draftId, companion, binding, true, false);
+  return renderComposer(draftId, companion, binding, "draft-shell");
 }
 
 export function mountComposerWithDraftSurface(
@@ -1053,7 +1074,7 @@ export function mountComposerWithDraftSurface(
   companion: ReactNode | null,
   binding: HostRuntimeBinding<HostRpcRegistry>,
 ): RenderResult {
-  return renderComposer(draftId, companion, binding, true, true);
+  return renderComposer(draftId, companion, binding, "draft-surface");
 }
 
 export function typeComposerContent(): void {
