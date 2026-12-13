@@ -164,6 +164,22 @@ function usageSummaryResponse(): UsageSummaryResponse {
   };
 }
 
+function emptyUsage(): void {
+  handlerHolder.current = () => {
+    const base = usageSummaryResponse();
+    return {
+      ...base,
+      summary: {
+        ...base.summary,
+        totals: { ...base.summary.totals, factCount: 0, knownCostUsd: 0 },
+        buckets: [],
+        chatBuckets: [],
+        turnRows: [],
+      },
+    };
+  };
+}
+
 function renderWithClient(): void {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -362,22 +378,6 @@ describe("<ChatUsageDialog /> names the chat by its kind", () => {
     opened.length = 0;
   });
 
-  function emptyUsage(): void {
-    handlerHolder.current = () => {
-      const base = usageSummaryResponse();
-      return {
-        ...base,
-        summary: {
-          ...base.summary,
-          totals: { ...base.summary.totals, factCount: 0, knownCostUsd: 0 },
-          buckets: [],
-          chatBuckets: [],
-          turnRows: [],
-        },
-      };
-    };
-  }
-
   function renderInTask(chat: ChatProjection | null): void {
     const handle = openStoreForTest({
       epicId: "epic-usage-kind",
@@ -569,17 +569,41 @@ describe("<ChatUsageDialog /> marks its chat from the task named by epicId", () 
     warmTask({});
     const dialog = await openFor("bot", { ...OPEN, hostId: "host-elsewhere" });
     expect(dialog.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
+    expect(dialog.textContent).toContain("this agent's full history");
+    expect(dialog.textContent).not.toContain("this bot's full history");
   });
 
   it("draws no mark when the target's owner did not write the record", async () => {
     warmTask({ userId: "owner-1" });
     const dialog = await openFor("bot", { ...OPEN, ownerUserId: "owner-2" });
     expect(dialog.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
+    expect(dialog.textContent).toContain("this agent's full history");
+    expect(dialog.textContent).not.toContain("this bot's full history");
+  });
+
+  it("says 'this agent' in the empty state when the target's owner did not write the record", async () => {
+    emptyUsage();
+    warmTask({ userId: "owner-1" });
+    renderWithClient();
+    act(() => {
+      useChatUsageDialogStore.getState().open({
+        hostId: HOST_ID,
+        chatId: "bot",
+        chatTitle: "Fix the flaky test",
+        epicId: EPIC_ID,
+        ownerUserId: "owner-2",
+      });
+    });
+    const empty = await screen.findByTestId("usage-dialog-empty");
+    expect(empty.textContent).toContain(
+      "Turns in this agent haven't reported any usage yet.",
+    );
   });
 
   it("draws the mark when the target's owner wrote the record", async () => {
     warmTask({ userId: "owner-1" });
     const dialog = await openFor("thread", { ...OPEN, ownerUserId: "owner-1" });
     expect(within(dialog).getByTestId("thread-mark")).not.toBeNull();
+    expect(dialog.textContent).toContain("this thread's full history");
   });
 });

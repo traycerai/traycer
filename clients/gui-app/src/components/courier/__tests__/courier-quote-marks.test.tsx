@@ -5,7 +5,7 @@
  */
 import type { ReactNode } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { BotChat } from "@/components/courier/__tests__/courier-bot-chat-harness";
 import {
@@ -34,6 +34,7 @@ import {
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 const THREAD_ID = "thread-chat-1";
+const ORPHAN_THREAD_ID = "thread-orphan";
 const SAVED_LOOK: ChatAppearance = {
   mark: { kind: "mascot", shape: "cat" },
   color: "#e5484d",
@@ -90,13 +91,16 @@ function replyTo(chatId: string, quoted: CourierQuotedMessage): void {
 beforeEach(() => {
   clearCourierReply({ hostId: HOST_ID, chatId: BOT_CHAT_ID });
   clearCourierReply({ hostId: HOST_ID, chatId: THREAD_ID });
+  clearCourierReply({ hostId: HOST_ID, chatId: ORPHAN_THREAD_ID });
 });
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   coolAllEpics();
   clearCourierReply({ hostId: HOST_ID, chatId: BOT_CHAT_ID });
   clearCourierReply({ hostId: HOST_ID, chatId: THREAD_ID });
+  clearCourierReply({ hostId: HOST_ID, chatId: ORPHAN_THREAD_ID });
 });
 
 describe("CourierReplyBar marks", () => {
@@ -140,6 +144,54 @@ describe("CourierReplyBar marks", () => {
       expect(bar.textContent).toContain("Someone");
     },
   );
+
+  it("draws no mark when replying to a bot in a thread whose parent bot record is missing", () => {
+    warmEpic(EPIC_ID, [
+      chatProjection(ORPHAN_THREAD_ID, {
+        title: "Orphan thread",
+        userId: "owner-1",
+        hostId: HOST_ID,
+        chatKind: "thread",
+        threadOf: "bot-missing",
+      }),
+    ]);
+    const session = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (session === null) throw new Error(`${EPIC_ID} is not warm`);
+    handleHostIds.set(session, HOST_ID);
+    replyTo(ORPHAN_THREAD_ID, { kind: "block", blockId: "block-1" });
+    inSession(
+      session,
+      <CourierReplyBar hostId={HOST_ID} chatId={ORPHAN_THREAD_ID} />,
+    );
+    const bar = screen.getByTestId("courier-reply-bar");
+    expect(bar.textContent).toContain("Someone");
+    expect(bar.querySelector('[data-testid="thread-mark"]')).toBeNull();
+    expect(bar.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
+    expect(bar.querySelector('[data-testid="worker-mark"]')).toBeNull();
+    expect(bar.querySelector(MASCOT)).toBeNull();
+  });
+
+  it("keeps a single store listener when no reply is pending and releases it on unmount", () => {
+    const session = openSession();
+    const originalSubscribe = session.store.subscribe.bind(session.store);
+    let listeners = 0;
+    vi.spyOn(session.store, "subscribe").mockImplementation((listener) => {
+      listeners += 1;
+      const stop = originalSubscribe(listener);
+      return () => {
+        listeners -= 1;
+        stop();
+      };
+    });
+    const { unmount } = inSession(
+      session,
+      <CourierReplyBar hostId={HOST_ID} chatId={BOT_CHAT_ID} />,
+    );
+    expect(screen.queryByTestId("courier-reply-bar")).toBeNull();
+    expect(listeners).toBe(1);
+    unmount();
+    expect(listeners).toBe(0);
+  });
 });
 
 describe("CourierQuoteStrip marks", () => {
