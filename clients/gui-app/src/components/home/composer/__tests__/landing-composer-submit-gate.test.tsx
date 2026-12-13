@@ -73,7 +73,7 @@ const DIRTY_CONTENT: JsonContent = {
 const PLACEMENT_CLIENT = vi.hoisted(() => ({ hostId: "host-test" }));
 
 const testState = vi.hoisted(() => ({
-  submit: vi.fn(),
+  submit: vi.fn((_args: unknown): unknown => null),
   resolveOwnerForCreate: vi.fn<
     (
       owner: LandingOwnerTeam | null,
@@ -751,7 +751,14 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
     return {
       resolveOwnerForCreate: testState.resolveOwnerForCreate,
       admitIntroDraft: () => null,
-      submit: testState.submit,
+      submit: (args: {
+        readonly settled: ((dispatched: boolean) => void) | null;
+      }) => {
+        const refusal: unknown = testState.submit(args);
+        // The real submit tells `settled` once its create went out.
+        if (refusal === null) args.settled?.(true);
+        return refusal;
+      },
       startTaskOnStagedSandbox: testState.startTask,
       placementAdmitsTask: () => testState.placementAdmits,
       // `isSubmitting` reads `actions.isPending` (`createEpic.isPending`).
@@ -1004,7 +1011,15 @@ function render(ui: ReactElement): RenderResult {
   });
 }
 
+/** What a test threw where nothing caught it, such as inside a click handler. */
+const uncaughtErrors: unknown[] = [];
+function recordUncaughtError(event: ErrorEvent): void {
+  uncaughtErrors.push(event.error);
+}
+
 beforeEach(() => {
+  uncaughtErrors.length = 0;
+  window.addEventListener("error", recordUncaughtError);
   testState.refetchAuthUser.mockResolvedValue({ data: null, isError: false });
 });
 
@@ -1029,7 +1044,7 @@ afterEach(() => {
   testState.placementInputs = [];
   testState.useRealSendControl = false;
   testState.actionTargetHostIds = [];
-  testState.submit.mockClear();
+  testState.submit.mockReset();
   testState.resolveOwnerForCreate.mockReset();
   testState.resolveOwnerForCreate.mockImplementation((owner) => owner);
   testState.bodySubmit = null;
@@ -1068,6 +1083,8 @@ afterEach(() => {
   testState.openModelPicker.mockClear();
   testState.clearEditor.mockClear();
   vi.mocked(useLandingDraftStore.getState().setDraftContent).mockClear();
+  window.removeEventListener("error", recordUncaughtError);
+  expect(uncaughtErrors).toEqual([]);
 });
 
 const SHAPE = {
