@@ -373,12 +373,11 @@ describe("pending sandbox sends across registered account sign-out", () => {
         expect(screen.queryByText("private waiting message")).toBeNull();
         await fixture.waitForCreateChats(1);
         expect(fixture.createChatCalls()).toHaveLength(1);
-        expect(
-          JSON.stringify(fixture.createChatCalls()[0]?.input.initialMessage),
-        ).toContain("B-owned control message");
-        expect(
-          JSON.stringify(fixture.createChatCalls()[0]?.input.initialMessage),
-        ).not.toContain("private waiting message");
+        const bMessage = JSON.stringify(
+          fixture.createChatCalls()[0]?.input.initialMessage,
+        );
+        expect(bMessage).toContain("B-owned control message");
+        expect(bMessage).not.toContain("private waiting message");
         bView.unmount();
 
         if (outcome === "clears") {
@@ -499,7 +498,7 @@ describe("pending sandbox sends across registered account sign-out", () => {
         expect(usePendingSandboxSendStore.getState().sends[sendId]?.text).toBe(
           "private waiting message",
         );
-        if (outcome === "cancels") {
+        async function verifyCancelReturnsDraft(): Promise<void> {
           const preferences = await import("@/lib/persist/preference-storage");
           const { createDesktopPerWindowProjectionBridge } =
             await import("@/lib/windows/per-window-projection-debounce");
@@ -519,7 +518,8 @@ describe("pending sandbox sends across registered account sign-out", () => {
               // release the pending send through the renderer's flush.
               if (
                 patch.landingDraftEdits?.some(
-                  (edit) => edit.kind === "create" && edit.draft.id === returned.id,
+                  (edit) =>
+                    edit.kind === "create" && edit.draft.id === returned.id,
                 )
               )
                 saved.push({
@@ -565,26 +565,29 @@ describe("pending sandbox sends across registered account sign-out", () => {
             const restoreLocks = fixture.installImmediateExclusiveLocks();
             const aView = fixture.mount();
             try {
-              const cancel = await screen.findByTestId("sandbox-refusal-cancel");
+              const cancel = await screen.findByTestId(
+                "sandbox-refusal-cancel",
+              );
               expect(fixture.createChatCalls()).toHaveLength(1);
               // Staging can record a sandbox observation after handoff.
               const beforeCancel = requiredValue(
                 sendsMain.read(pendingKey),
                 "missing pending send before Cancel",
               );
+              const takenDelivery: unknown = expect.arrayContaining([
+                expect.objectContaining({
+                  draftId,
+                  sandboxSendId: sendId,
+                  source: draftSource,
+                }),
+              ]);
               expect(fixture.sendOf(beforeCancel)).toMatchObject({
                 id: sendId,
                 userId: main.ACCOUNT_A.id,
                 text: "private waiting message",
                 content: messageContent,
                 delivery: null,
-                draftDeliveries: expect.arrayContaining([
-                  expect.objectContaining({
-                    draftId,
-                    sandboxSendId: sendId,
-                    source: draftSource,
-                  }),
-                ]),
+                draftDeliveries: takenDelivery,
               });
               fireEvent.click(cancel);
               await vi.waitFor(() => {
@@ -616,6 +619,10 @@ describe("pending sandbox sends across registered account sign-out", () => {
             projection.dispose();
             preferences.bindAccountPreferences(previous);
           }
+        }
+
+        if (outcome === "cancels") {
+          await verifyCancelReturnsDraft();
           authLifecycle.unmount();
           return;
         }
