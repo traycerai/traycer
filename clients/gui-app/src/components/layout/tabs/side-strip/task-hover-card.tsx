@@ -40,7 +40,10 @@ import {
   useTaskChatFailures,
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { whenTaskChatReady } from "@/components/task-bots/task-panel/when-task-chat-ready";
-import { botStateWord } from "@/components/task-bots/task-panel/task-thread-state";
+import {
+  botStateWord,
+  startedByViewer,
+} from "@/components/task-bots/task-panel/task-thread-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
@@ -66,7 +69,6 @@ import {
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useNeedsYouPrompts } from "@/stores/task-bots/needs-you-prompts";
 import {
-  isThreadFollowed,
   isThreadUnread,
   useThreadReadStore,
 } from "@/stores/task-bots/thread-read-store";
@@ -136,14 +138,18 @@ function OpenTaskCard(props: {
     [artifacts, deletedArtifacts],
   );
   const uncheckedChatIds = useStore(props.handle.store, uncheckedTaskChatIds);
+  const starters = useStore(
+    props.handle.store,
+    (state) => state.chatRecordStarters,
+  );
   const rows = useMemo(() => {
     const list: TaskChatRow[] = [];
     for (const id of chats.allIds) {
       if (Object.hasOwn(chats.byId, id))
-        list.push(taskChatRowOf(chats.byId[id]));
+        list.push(taskChatRowOf(chats.byId[id], starters));
     }
     return list;
-  }, [chats]);
+  }, [chats, starters]);
   return (
     <TaskCardView
       task={props.task}
@@ -206,6 +212,7 @@ function ClosedTaskCard(props: { readonly task: TaskCardTask }): ReactNode {
         ownedByViewer,
         hostId: chat.originHostId,
         userId: chat.ownerUserId,
+        starterUserId: chat.starterUserId ?? null,
         pendingMove: chat.pendingMove,
       });
     }
@@ -242,7 +249,11 @@ function openBotWhenReady(task: TaskCardTask, bot: TaskChatRow): void {
     task.id,
     bot.id,
     (handle, chat) => {
-      openBotTab(task.id, taskChatRowOf(chat), handle.hostId);
+      openBotTab(
+        task.id,
+        taskChatRowOf(chat, handle.store.getState().chatRecordStarters),
+        handle.hostId,
+      );
     },
     {
       message: `Couldn't open ${displayTitle(bot.title, "bot")}: the task took too long to load.`,
@@ -358,6 +369,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   const needsYouPrompts = useNeedsYouPrompts();
   const failures = useTaskChatFailures(task.id, props.chats);
   const byChatId = useThreadReadStore((state) => state.byChatId);
+  const viewerId = useThreadReadStore((state) => state.viewerId);
   const readState = { byChatId };
   const now = useSampledNow();
   const bots = useMemo(
@@ -385,7 +397,7 @@ function TaskCardViewBody(props: TaskCardViewProps): ReactNode {
   const more = bots.length - shown.length;
   const unread = threadsOf(bots).filter(
     (thread) =>
-      isThreadFollowed(readState, thread.chat, thread.chat.ownedByViewer) &&
+      startedByViewer(thread.chat, viewerId) &&
       isThreadUnread(readState, thread.chat),
   ).length;
   const addBot = addBotAction;

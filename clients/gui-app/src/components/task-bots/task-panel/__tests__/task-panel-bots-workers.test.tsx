@@ -33,6 +33,9 @@ import {
   CHAT_ARCHIVE_VISIBILITY,
   useLeftPanelStore,
 } from "@/stores/epics/left-panel-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
@@ -231,6 +234,8 @@ let panelTab: "bots" | "threads" | "workers" | "both" = "bots";
 let teammates: ReadonlyArray<TeammateTaskBot> = [];
 let dndKeyboard = false;
 let pendingApprovals: ReadonlySet<string> = new Set();
+/** What the task's records say about who started a chat, by chat id. */
+let starters: Readonly<Record<string, string>> = {};
 
 function indicators() {
   const flagged = (id: string) => ({
@@ -343,6 +348,12 @@ function mount(chats: ReturnType<typeof bot>[]): void {
   handle.store.setState({
     snapshotLoaded: true,
     permissionRole: "editor",
+    chatRecordStarters: Object.fromEntries(
+      Object.entries(starters).map(([chatId, starter]) => [
+        chatRecordKey(OWNER, chatId),
+        starter,
+      ]),
+    ),
     tree: projectTreeSlice(artifacts, chatsSlice),
   });
   tabId = useEpicCanvasStore.getState().openEpicTab(EPIC_ID, "Task");
@@ -445,6 +456,12 @@ function setShowArchived(on: boolean): void {
 }
 
 beforeEach(() => {
+  // A thread is the person's (under its bot, in My threads) once they are
+  // signed in; its owner is the person.
+  useAuthStore.setState({
+    profile: { userId: OWNER, userName: "Person", email: "person@example.com" },
+  });
+  starters = {};
   chatTreeLayout.reset();
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     value: vi.fn(),
@@ -466,6 +483,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useAuthStore.setState({ profile: null });
+  useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
   disposeAllChatSessions();
   coolAllEpics();
   useAgentActivityStore.setState({ byHost: new Map() });
@@ -555,6 +574,22 @@ describe("the Bots panel with Show workers on", () => {
     expect(headings()).toEqual(["Without a bot"]);
     expect(isListed("th1")).toBe(false);
     expect(isListed("th-gone")).toBe(false);
+  });
+
+  it("nests a thread the person started under its bot and not one another person started", () => {
+    starters = { "th-mine": OWNER, "th-theirs": "teammate-1" };
+    mount([
+      bot("botA", 900),
+      thread("th-mine", "botA", 800),
+      thread("th-theirs", "botA", 700),
+    ]);
+
+    expect(
+      screen
+        .getAllByTestId("task-panel-thread-row")
+        .map((row) => row.textContent),
+    ).toEqual([expect.stringContaining("Thread th-mine")]);
+    expect(screen.queryByText("Thread th-theirs")).toBeNull();
   });
 
   it("keeps the tree's stored fold for a worker's own workers below the top level", () => {
@@ -759,7 +794,7 @@ describe("a bot's threads, newest started first", () => {
       .map((text) => /Thread th-[a-z]+/.exec(text)?.[0] ?? text);
   }
 
-  it("lists the threads the person follows under their bot by when each was started", () => {
+  it("lists the threads the person started under their bot by when each was started", () => {
     mount(THREADS);
 
     expect(rowTitles("task-panel-thread-row")).toEqual([

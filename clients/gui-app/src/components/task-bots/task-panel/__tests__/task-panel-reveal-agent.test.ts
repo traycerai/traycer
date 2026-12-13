@@ -13,6 +13,9 @@ import {
 import { useSidebarNodeRevealStore } from "@/stores/epics/sidebar-node-reveal-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
 import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { taskPanelChatList } from "../../chat-rows";
 import {
   revealChatInTaskPanel,
@@ -33,6 +36,8 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => {
  */
 
 const EPIC_ID = "epic-reveal-agent";
+const ME = "user-me";
+const OTHER = "user-other";
 const TAB = "tab-reveal";
 
 function warm(): void {
@@ -46,13 +51,22 @@ function warm(): void {
     chatProjection("thread-1", {
       chatKind: "thread",
       threadOf: "bot-1",
+      userId: ME,
       createdAt: 3,
     }),
-    chatProjection("thread-unfollowed", {
+    chatProjection("thread-not-started", {
       chatKind: "thread",
       threadOf: "bot-1",
+      userId: OTHER,
       ownedByViewer: false,
       createdAt: 7,
+    }),
+    // Owned by the person, started by another: not one of theirs.
+    chatProjection("thread-started-by-other", {
+      chatKind: "thread",
+      threadOf: "bot-1",
+      userId: ME,
+      createdAt: 8,
     }),
     chatProjection("agent-1", {
       chatKind: "agent",
@@ -71,6 +85,13 @@ function warm(): void {
       archivedAt: 20,
     }),
   ]);
+  handleOf().store.setState({
+    chatRecordStarters: {
+      [chatRecordKey(ME, "thread-1")]: ME,
+      [chatRecordKey(OTHER, "thread-not-started")]: OTHER,
+      [chatRecordKey(ME, "thread-started-by-other")]: OTHER,
+    },
+  });
 }
 
 const SKILL_ARTIFACT_ID = "skill-artifact";
@@ -114,6 +135,9 @@ function handleOf() {
 }
 
 beforeEach(() => {
+  useAuthStore.setState({
+    profile: { userId: ME, userName: "Person", email: "person@example.com" },
+  });
   warm();
   viewport.mobile = false;
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
@@ -131,6 +155,8 @@ beforeEach(() => {
 
 afterEach(() => {
   coolAllEpics();
+  useAuthStore.setState({ profile: null });
+  useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
 });
 
 describe("taskPanelChatList", () => {
@@ -164,13 +190,25 @@ describe("revealChatInTaskPanel on the desktop column", () => {
     ).toBe("bot-1");
   });
 
-  it("opens Threads for a thread, switching its filter to all when the person does not follow it", () => {
+  it.each(["thread-not-started", "thread-started-by-other"])(
+    "opens Threads for %s, switching its filter to all",
+    (chatId) => {
+      useTaskPanelStore.getState().setThreadFilter(TAB, "mine");
+
+      revealChatInTaskPanel(handleOf(), TAB, chatId);
+
+      expect(activePanel()).toBe("threads");
+      expect(useTaskPanelStore.getState().threadFilterByTabId[TAB]).toBe("all");
+    },
+  );
+
+  it("opens Threads for a thread the person started, keeping the filter on mine", () => {
     useTaskPanelStore.getState().setThreadFilter(TAB, "mine");
 
-    revealChatInTaskPanel(handleOf(), TAB, "thread-unfollowed");
+    revealChatInTaskPanel(handleOf(), TAB, "thread-1");
 
     expect(activePanel()).toBe("threads");
-    expect(useTaskPanelStore.getState().threadFilterByTabId[TAB]).toBe("all");
+    expect(useTaskPanelStore.getState().threadFilterByTabId[TAB]).toBe("mine");
   });
 
   it("opens the chat tree for an agent, and for an archived agent", () => {

@@ -1,5 +1,5 @@
+import { SYSTEM_ACTOR_ID } from "@/lib/identity/person-identity";
 import {
-  isThreadFollowed,
   isThreadUnread,
   type ThreadReadState,
 } from "@/stores/task-bots/thread-read-store";
@@ -22,12 +22,30 @@ export function threadUnread(
   return isThreadUnread(state, thread.chat);
 }
 
-/** Whether a thread is one of "My threads": followed, until it is unfollowed. */
+/**
+ * Whether a thread is one of "My threads": the signed-in person started it,
+ * by its record. A record that names `"system"` says no person did. A record
+ * that says nothing about who started it (made before the field, a copy from
+ * another computer, a thread still being made) counts as the person's when
+ * it is theirs (`ownedByViewer`). While the person is not known yet
+ * (`viewerId` null) no thread is theirs.
+ */
 export function inMyThreads(
-  state: ReadState,
   thread: TaskThreadSummary,
+  viewerId: string | null,
 ): boolean {
-  return isThreadFollowed(state, thread.chat, thread.chat.ownedByViewer);
+  return startedByViewer(thread.chat, viewerId);
+}
+
+export function startedByViewer(
+  chat: Pick<TaskChatRow, "starterUserId" | "ownedByViewer">,
+  viewerId: string | null,
+): boolean {
+  if (viewerId === null) return false;
+  const starter = chat.starterUserId;
+  if (starter === null) return chat.ownedByViewer;
+  if (starter === SYSTEM_ACTOR_ID) return false;
+  return starter === viewerId;
 }
 
 /**

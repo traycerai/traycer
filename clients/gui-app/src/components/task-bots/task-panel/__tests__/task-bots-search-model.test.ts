@@ -27,6 +27,7 @@ function chat(id: string, overrides: Partial<TaskChatRow>): TaskChatRow {
     ownedByViewer: true,
     hostId: HOST,
     userId: "user-1",
+    starterUserId: null,
     pendingMove: false,
     ...overrides,
   };

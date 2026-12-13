@@ -236,7 +236,11 @@ export function openTaskChat(
   );
   if (role === null) return;
   if (role === "bot") {
-    openBotTab(taskId, taskChatRowOf(chat), handle.hostId);
+    openBotTab(
+      taskId,
+      taskChatRowOf(chat, state.chatRecordStarters),
+      handle.hostId,
+    );
     return;
   }
   const node = taskChatTileRef({

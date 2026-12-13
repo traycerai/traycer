@@ -59,7 +59,13 @@ import {
 } from "@/lib/bots-in-tasks/task-chat-census";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 
-const rowsByChats = new WeakMap<ChatsSlice, ReadonlyArray<TaskChatRow>>();
+const rowsByChats = new WeakMap<
+  ChatsSlice,
+  {
+    readonly starters: Readonly<Record<string, string>>;
+    readonly rows: ReadonlyArray<TaskChatRow>;
+  }
+>();
 const entitiesByRows = new WeakMap<
   ReadonlyArray<TaskChatRow>,
   Map<string, ReadonlyArray<ChatFailureEntity>>
@@ -162,17 +168,20 @@ function sharedTaskDerivation<T>(
 /** The open task's chats, as rows. */
 export function useOpenTaskChatRows(): ReadonlyArray<TaskChatRow> {
   const chats = useEpicStore((state) => state.chats);
+  const starters = useEpicStore((state) => state.chatRecordStarters);
   return useMemo(() => {
     const cached = rowsByChats.get(chats);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined && cached.starters === starters) {
+      return cached.rows;
+    }
     const rows: TaskChatRow[] = [];
     for (const id of chats.allIds) {
       if (!Object.hasOwn(chats.byId, id)) continue;
-      rows.push(taskChatRowOf(chats.byId[id]));
+      rows.push(taskChatRowOf(chats.byId[id], starters));
     }
-    rowsByChats.set(chats, rows);
+    rowsByChats.set(chats, { starters, rows });
     return rows;
-  }, [chats]);
+  }, [chats, starters]);
 }
 
 /** Starts each thread among `bots` this device has not met yet as read. */

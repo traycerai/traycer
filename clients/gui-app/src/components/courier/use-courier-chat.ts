@@ -52,14 +52,6 @@ export function useIsCourierChat(chatId: string): boolean {
 }
 
 /**
- * Whether this task's GUI chat is a thread of one of its bots; `false` for a
- * message box drawn with no task open.
- */
-export function useIsCourierThread(chatId: string): boolean {
-  return useMaybeEpicStore((s) => taskChatRole(s, chatId) === "thread", false);
-}
-
-/**
  * What a narrow message box says in a bot's chat or a thread, naming where
  * the message goes; `null` for any other chat, or with no task open.
  */

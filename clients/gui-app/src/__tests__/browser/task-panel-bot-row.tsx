@@ -19,6 +19,7 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -94,6 +95,15 @@ const UNCHECKED_THREAD_ID = "bot-row-thread-unchecked";
 const SET_ASIDE_THREAD_ID = "bot-row-thread-set-aside";
 const OWNER_ID = "bot-row-owner";
 const NOW = Date.now();
+/** The signed-in person: a thread row is under Mine only for the person who started it. */
+const VIEWER_ID = "bot-row-viewer";
+useAuthStore.setState({
+  profile: {
+    userId: VIEWER_ID,
+    userName: "Person",
+    email: "person@example.com",
+  },
+});
 
 /** A bot as its host labels it: it states `bot`, so it is open to a person. */
 function botRow(id: string, title: string): TaskChatRow {
@@ -118,6 +128,7 @@ function threadRow(
     ownedByViewer: true,
     hostId: HOST_ID,
     userId: null,
+    starterUserId: threadOf === null ? null : VIEWER_ID,
     pendingMove: false,
   };
 }

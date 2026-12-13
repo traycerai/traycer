@@ -65,6 +65,7 @@ export function TaskPanelThreadsTab(props: {
   // `CourierBubbleLine` does.
   const tap = useIsMobileViewport();
   const byChatId = useThreadReadStore((state) => state.byChatId);
+  const viewerId = useThreadReadStore((state) => state.viewerId);
   const readState = { byChatId };
   const now = useSampledNow();
   const groups = props.bots
@@ -72,7 +73,7 @@ export function TaskPanelThreadsTab(props: {
       bot,
       threads: newestStartedFirst(
         filter === "mine"
-          ? bot.threads.filter((thread) => inMyThreads(readState, thread))
+          ? bot.threads.filter((thread) => inMyThreads(thread, viewerId))
           : bot.threads,
       ),
     }))
@@ -80,7 +81,7 @@ export function TaskPanelThreadsTab(props: {
   const region = usePanelNodeReveal<HTMLDivElement>(groups, "threads");
   const listId = useId();
   // A teammate's threads are listed under All threads only: the person
-  // follows none of them.
+  // started none of them.
   const teammateThreads = useTeammateThreadsListed();
   const teammateGroupsShown = filter === "all" && teammateThreads;
   return (
@@ -116,7 +117,7 @@ export function TaskPanelThreadsTab(props: {
             text={
               props.bots.some((bot) => bot.threads.length > 0) ||
               teammateThreads
-                ? "You don't follow any threads in this task. All threads shows the rest."
+                ? "No threads here. All threads shows the rest."
                 : `No threads yet. Start one with + Thread on a bot, or ${tap ? "tap" : "hover"} a message and choose Create thread.`
             }
             action={null}

@@ -9,6 +9,7 @@ import {
   type TaskChatCensus,
   type TaskChatRole,
 } from "@/lib/bots-in-tasks";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
 import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
@@ -28,6 +29,12 @@ export interface TaskChatRow {
   readonly ownedByViewer: boolean;
   readonly hostId: string | null;
   readonly userId: string | null;
+  /**
+   * Who the chat's record says started it (`"system"` when no person did);
+   * `null` where the record says nothing: a record made before the field, a
+   * copy from another computer, a chat still being made.
+   */
+  readonly starterUserId: string | null;
   /** See {@link ChatProjection.pendingMove}. */
   readonly pendingMove: boolean;
 }
@@ -72,7 +79,14 @@ export interface TaskBotSummary {
   readonly archivedThreadIds: ReadonlyArray<string>;
 }
 
-export function taskChatRowOf(chat: ChatProjection): TaskChatRow {
+/**
+ * The open task's row for `chat`, its starter read from the task's record
+ * starters (`OpenEpicState.chatRecordStarters`).
+ */
+export function taskChatRowOf(
+  chat: ChatProjection,
+  starters: Readonly<Record<string, string>>,
+): TaskChatRow {
   return {
     id: chat.id,
     title: chat.title,
@@ -86,8 +100,20 @@ export function taskChatRowOf(chat: ChatProjection): TaskChatRow {
     ownedByViewer: chat.ownedByViewer,
     hostId: chat.hostId,
     userId: chat.userId,
+    starterUserId: recordedStarter(starters, chat.userId, chat.id),
     pendingMove: chat.pendingMove,
   };
+}
+
+/** The starter the task's records hold for an owner's chat; `null` for none. */
+export function recordedStarter(
+  starters: Readonly<Record<string, string>>,
+  ownerUserId: string | null,
+  chatId: string,
+): string | null {
+  if (ownerUserId === null || ownerUserId.length === 0) return null;
+  const key = chatRecordKey(ownerUserId, chatId);
+  return Object.hasOwn(starters, key) ? starters[key] : null;
 }
 
 /** Each chat of the task with a prompt waiting on the person, and why. */

@@ -433,7 +433,7 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
   });
 
   it("keeps a late failure subscriber's map through unrelated indicator snapshots", () => {
-    const chats = [taskChatRowOf(bot(CHAT_ID, HOST_A))];
+    const chats = [taskChatRowOf(bot(CHAT_ID, HOST_A), {})];
     function FailureScope(props: { readonly children: ReactNode }): ReactNode {
       return (
         <NotificationIndicatorsContext.Provider value={indicators}>
@@ -501,7 +501,7 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
   });
 
   it("gives a late failure subscriber the same map when a local failure matches a host failure", () => {
-    const chats = [taskChatRowOf(bot(CHAT_ID, HOST_A))];
+    const chats = [taskChatRowOf(bot(CHAT_ID, HOST_A), {})];
     function FailureScope(props: { readonly children: ReactNode }): ReactNode {
       return (
         <NotificationIndicatorsContext.Provider value={indicators}>
@@ -563,7 +563,7 @@ describe("a bot's Failed, read as a classic chat reads its failure", () => {
 
     const state = stateOf(CHAT_ID);
     expect(state).toEqual({ kind: "failed" });
-    const row = taskChatRowOf(bot(CHAT_ID, HOST_A));
+    const row = taskChatRowOf(bot(CHAT_ID, HOST_A), {});
     const readState = useThreadReadStore.getState();
     expect(botStateLine(state, row, readState, Date.now())).toBe("Failed");
     expect(botStateWord(state, row, readState, Date.now())).toBe("Failed");
@@ -995,6 +995,7 @@ describe("what goes with a bot when it is archived", () => {
       ownedByViewer: true,
       hostId: "host-1",
       userId: null,
+      starterUserId: null,
       pendingMove: false,
     };
   }

@@ -9,6 +9,8 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -66,9 +68,20 @@ const DONE: ChatMigrationResult = {
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
 };
 
+function signIn(userId: string | null): void {
+  useAuthStore.setState({
+    profile:
+      userId === null
+        ? null
+        : { userId, userName: "Person", email: "person@example.com" },
+  });
+}
+
 beforeEach(() => {
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT, overrides: {} });
-  useThreadReadStore.setState({ byChatId: {} });
+  signIn(null);
+  useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
+  signIn(OWNER);
   recordNegotiatedHostManifest(SESSION_HOST, {
     "epic.createChat": { major: 1, minor: 6 },
   });
@@ -78,6 +91,8 @@ afterEach(() => {
   cleanup();
   coolAllEpics();
   resetNegotiatedManifests();
+  signIn(null);
+  useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
   closedTask.rows = [];
 });
 
@@ -268,6 +283,23 @@ describe("the hover card of a task that is not open", () => {
   });
 });
 
+/** The person (or another) the open task's records name as a chat's starter. */
+function startedBy(chatId: string, starterUserId: string): void {
+  const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
+  if (handle === null) throw new Error("the task is not open");
+  const held = handle.store.getState().chatRecordStarters;
+  act(() => {
+    handle.store.setState({
+      chatRecordStarters: {
+        ...held,
+        [chatRecordKey(OWNER, chatId)]: starterUserId,
+      },
+    });
+  });
+}
+
+const TEAMMATE = "teammate-1";
+
 describe("the hover card's links to the task's column panels", () => {
   /** Five bots, one more than the card lists, and a thread waiting unread. */
   function openTaskWithMoreBotsAndAThread(): void {
@@ -282,7 +314,7 @@ describe("the hover card's links to the task's column panels", () => {
     );
     // The person last saw the thread before it moved.
     useThreadReadStore.setState({
-      byChatId: { "thread-1": { following: undefined, lastSeenAt: 1 } },
+      byChatId: { "thread-1": { lastSeenAt: 1 } },
     });
     warmEpic(OPEN_TASK, [
       ...bots,
@@ -296,6 +328,7 @@ describe("the hover card's links to the task's column panels", () => {
         updatedAt: 6,
       }),
     ]);
+    startedBy("thread-1", OWNER);
   }
 
   function switchOff(
@@ -349,5 +382,198 @@ describe("the hover card's links to the task's column panels", () => {
     expect(
       screen.getByRole("button", { name: "Open the full panel" }),
     ).not.toBeNull();
+  });
+});
+
+describe("the hover card's unread threads", () => {
+  /** Reads of every thread stop before the thread's `updatedAt` of 6. */
+  function sawThreadsEarly(...ids: ReadonlyArray<string>): void {
+    useThreadReadStore.setState({
+      byChatId: Object.fromEntries(ids.map((id) => [id, { lastSeenAt: 1 }])),
+    });
+  }
+
+  function bot(index: number) {
+    return chatProjection(`bot-${String(index)}`, {
+      title: `Bot ${String(index)}`,
+      chatKind: "bot",
+      userId: OWNER,
+      hostId: SESSION_HOST,
+      createdAt: index,
+    });
+  }
+
+  function thread(id: string, under: string) {
+    return chatProjection(id, {
+      title: id,
+      chatKind: "thread",
+      threadOf: under,
+      userId: OWNER,
+      hostId: SESSION_HOST,
+      createdAt: 6,
+      updatedAt: 6,
+    });
+  }
+
+  describe("of an open task", () => {
+    it("counts an unread thread the person started and not one a teammate started", () => {
+      sawThreadsEarly("mine", "theirs");
+      warmEpic(OPEN_TASK, [
+        bot(1),
+        thread("mine", "bot-1"),
+        thread("theirs", "bot-1"),
+      ]);
+      startedBy("mine", OWNER);
+      startedBy("theirs", TEAMMATE);
+
+      renderCard(OPEN_TASK);
+
+      expect(screen.getByText("1 unread")).not.toBeNull();
+    });
+
+    it("counts across every bot, the ones beyond the four the card lists too", () => {
+      sawThreadsEarly("in-first", "in-fifth");
+      warmEpic(OPEN_TASK, [
+        ...[1, 2, 3, 4, 5].map(bot),
+        thread("in-first", "bot-1"),
+        thread("in-fifth", "bot-5"),
+      ]);
+      startedBy("in-first", OWNER);
+      startedBy("in-fifth", OWNER);
+
+      renderCard(OPEN_TASK);
+
+      expect(screen.getByText("1 more bot")).not.toBeNull();
+      expect(screen.getByText("2 unread")).not.toBeNull();
+    });
+
+    it("shows no row when every unread thread is a teammate's", () => {
+      sawThreadsEarly("theirs");
+      warmEpic(OPEN_TASK, [bot(1), thread("theirs", "bot-1")]);
+      startedBy("theirs", TEAMMATE);
+
+      renderCard(OPEN_TASK);
+
+      expect(screen.queryByText(/unread/)).toBeNull();
+    });
+
+    it("shows no row for a thread the person started and has read", () => {
+      useThreadReadStore.setState({
+        byChatId: { mine: { lastSeenAt: 6 } },
+      });
+      warmEpic(OPEN_TASK, [bot(1), thread("mine", "bot-1")]);
+      startedBy("mine", OWNER);
+
+      renderCard(OPEN_TASK);
+
+      expect(screen.queryByText(/unread/)).toBeNull();
+    });
+
+    it("counts nothing while the person is not known", () => {
+      signIn(null);
+      sawThreadsEarly("mine");
+      warmEpic(OPEN_TASK, [bot(1), thread("mine", "bot-1")]);
+      startedBy("mine", OWNER);
+
+      renderCard(OPEN_TASK);
+
+      expect(screen.queryByText(/unread/)).toBeNull();
+    });
+  });
+
+  describe("of a task that is not open", () => {
+    function record(
+      chatId: string,
+      extra: Record<string, unknown>,
+    ): Record<string, unknown> {
+      return {
+        chatId,
+        ownerUserId: OWNER,
+        originHostId: SESSION_HOST,
+        title: chatId,
+        isTitleEditedByUser: false,
+        parentChatId: null,
+        createdAt: 1,
+        updatedAt: 6,
+        archived: false,
+        archivedAt: null,
+        runSettingsSummary: null,
+        revision: 1,
+        visibility: "private",
+        origin: "own",
+        docResident: false,
+        head: null,
+        evicted: false,
+        pendingMove: false,
+        ...extra,
+      };
+    }
+
+    function closedBot(index: number): Record<string, unknown> {
+      return record(`bot-${String(index)}`, { chatKind: "bot" });
+    }
+
+    function closedThread(
+      id: string,
+      under: string,
+      starterUserId: string | undefined,
+    ): Record<string, unknown> {
+      return record(id, {
+        chatKind: "thread",
+        threadOf: under,
+        ...(starterUserId === undefined ? {} : { starterUserId }),
+      });
+    }
+
+    it("counts an unread thread its record says the person started and not a teammate's", () => {
+      sawThreadsEarly("mine", "theirs");
+      closedTask.rows = [
+        closedBot(1),
+        closedThread("mine", "bot-1", OWNER),
+        closedThread("theirs", "bot-1", TEAMMATE),
+      ];
+
+      renderCard(CLOSED_TASK);
+
+      expect(screen.getByText("1 unread")).not.toBeNull();
+    });
+
+    it("counts across every bot, the ones beyond the four the card lists too", () => {
+      sawThreadsEarly("in-first", "in-fifth");
+      closedTask.rows = [
+        ...[1, 2, 3, 4, 5].map(closedBot),
+        closedThread("in-first", "bot-1", OWNER),
+        closedThread("in-fifth", "bot-5", OWNER),
+      ];
+
+      renderCard(CLOSED_TASK);
+
+      expect(screen.getByText("2 unread")).not.toBeNull();
+    });
+
+    it("counts a thread whose record names no starter when the person owns it", () => {
+      sawThreadsEarly("older");
+      closedTask.rows = [
+        closedBot(1),
+        closedThread("older", "bot-1", undefined),
+      ];
+
+      renderCard(CLOSED_TASK);
+
+      expect(screen.getByText("1 unread")).not.toBeNull();
+    });
+
+    it("shows no row when every unread thread is a teammate's or the system's", () => {
+      sawThreadsEarly("theirs", "system");
+      closedTask.rows = [
+        closedBot(1),
+        closedThread("theirs", "bot-1", TEAMMATE),
+        closedThread("system", "bot-1", "system"),
+      ];
+
+      renderCard(CLOSED_TASK);
+
+      expect(screen.queryByText(/unread/)).toBeNull();
+    });
   });
 });

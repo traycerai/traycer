@@ -73,6 +73,7 @@ function botRow(id: string): TaskChatRow {
     ownedByViewer: true,
     hostId: TEST_HOST_ID,
     userId: "user-1",
+    starterUserId: null,
     pendingMove: false,
   };
 }

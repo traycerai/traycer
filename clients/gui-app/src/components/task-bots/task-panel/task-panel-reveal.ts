@@ -25,10 +25,9 @@ import {
   useTaskPanelStore,
   type TaskPanelView,
 } from "@/stores/task-bots/task-panel-store";
-import {
-  isThreadFollowed,
-  useThreadReadStore,
-} from "@/stores/task-bots/thread-read-store";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
+import { recordedStarter } from "./task-bots-model";
+import { startedByViewer } from "./task-thread-state";
 import { taskSkillRowId } from "./task-artifacts-model";
 import { useChatTreeViewStore } from "@/stores/epics/chat-tree-view-store";
 
@@ -61,7 +60,7 @@ export function revealedPanelRowOf(tab: EpicCanvasTileRef): PanelRowRef | null {
 /**
  * Shows the list that has a row for a chat and asks it to reveal the row: a
  * bot in Bots, a thread in Threads, switching Threads to every thread when
- * the person does not follow this one, and an agent in Agents.
+ * the person did not start this one, and an agent in Agents.
  *
  * On the desktop column Agents is the task's whole chat tree, so it also
  * takes any other chat, and a chat whose own panel the person switched off.
@@ -77,8 +76,16 @@ export function revealChatInTaskPanel(
   const list = taskPanelChatList(state, chatId);
   if (list === "threads") {
     const chat = state.chats.byId[chatId];
+    const starterUserId = recordedStarter(
+      state.chatRecordStarters,
+      chat.userId,
+      chat.id,
+    );
     if (
-      !isThreadFollowed(useThreadReadStore.getState(), chat, chat.ownedByViewer)
+      !startedByViewer(
+        { starterUserId, ownedByViewer: chat.ownedByViewer },
+        useThreadReadStore.getState().viewerId,
+      )
     ) {
       useTaskPanelStore.getState().setThreadFilter(tabId, "all");
     }

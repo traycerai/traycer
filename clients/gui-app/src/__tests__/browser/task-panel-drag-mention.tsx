@@ -34,6 +34,7 @@ import {
   EpicSessionContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
@@ -98,6 +99,13 @@ const BOT_ID = "panel-drag-bot";
 const WORKING_BOT_ID = "panel-drag-working";
 const THREAD_ID = "panel-drag-thread";
 const NOW = Date.now();
+useAuthStore.setState({
+  profile: {
+    userId: OWNER_ID,
+    userName: "Person",
+    email: "person@example.com",
+  },
+});
 
 function taskChat(
   id: string,
@@ -117,6 +125,7 @@ function taskChat(
     ownedByViewer: true,
     hostId: HOST_ID,
     userId: OWNER_ID,
+    starterUserId: OWNER_ID,
     pendingMove: false,
   };
 }

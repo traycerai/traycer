@@ -9,10 +9,12 @@ import {
 } from "@/lib/persist";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-/** What this device knows about one thread chat. */
+/**
+ * What this device knows about one thread chat. An entry stored by an
+ * earlier version can carry other keys (a `following` flag): they are kept
+ * as they are and never read.
+ */
 export interface ThreadReadEntry {
-  /** Set only by the person; absent means the default for the thread's owner. */
-  readonly following: boolean | undefined;
   /** The newest `updatedAt` of the thread the person has seen; 0 when never seen. */
   readonly lastSeenAt: number;
 }
@@ -34,7 +36,6 @@ export interface ThreadReadState {
   readonly byChatId: ThreadReads;
   /** Never moves `lastSeenAt` backwards. */
   readonly markThreadSeen: (chatId: string, at: number) => void;
-  readonly setThreadFollowing: (chatId: string, following: boolean) => void;
   /**
    * Seen up to now, for each thread the person has no entry for yet: a
    * thread starts read from the moment this device first meets it.
@@ -101,10 +102,7 @@ function withThreadsMet(
   if (met.length === 0) return null;
   const byChatId: Record<string, ThreadReadEntry> = { ...state.byChatId };
   for (const thread of met) {
-    byChatId[thread.id] = {
-      following: undefined,
-      lastSeenAt: thread.updatedAt,
-    };
+    byChatId[thread.id] = { lastSeenAt: thread.updatedAt };
   }
   return { byChatId, byViewer: { ...state.byViewer, [viewerId]: byChatId } };
 }
@@ -117,8 +115,8 @@ let storageBehind = false;
 
 /**
  * Storage's entries with this window's newer reads kept: entry by entry the
- * later `lastSeenAt` and storage's `following`, so another window's write
- * never moves a read backwards. Nothing stored (another window signing out
+ * later `lastSeenAt`, over storage's entry, so another window's write never
+ * moves a read backwards. Nothing stored (another window signing out
  * clears storage) clears this window's entries too.
  */
 function mergedReads(
@@ -141,8 +139,7 @@ function mergedReads(
       }
       storageBehind = true;
       entries[chatId] = {
-        following:
-          storedEntry === null ? entry.following : storedEntry.following,
+        ...(storedEntry ?? entry),
         lastSeenAt: entry.lastSeenAt,
       };
     }
@@ -169,16 +166,7 @@ export const useThreadReadStore = create<ThreadReadState>()(
             withEntry(get(), chatId, (entry) =>
               entry !== null && entry.lastSeenAt >= at
                 ? null
-                : { following: entry?.following, lastSeenAt: at },
-            ),
-          );
-        },
-        setThreadFollowing: (chatId, following) => {
-          write(
-            withEntry(get(), chatId, (entry) =>
-              entry?.following === following
-                ? null
-                : { following, lastSeenAt: entry?.lastSeenAt ?? 0 },
+                : { ...entry, lastSeenAt: at },
             ),
           );
         },
@@ -232,15 +220,11 @@ function readEntries(entries: object): ThreadReads {
 
 function isReadEntry(value: unknown): value is ThreadReadEntry {
   if (typeof value !== "object" || value === null) return false;
-  const following: unknown = Reflect.get(value, "following");
   const lastSeenAt: unknown = Reflect.get(value, "lastSeenAt");
-  return (
-    (following === undefined || typeof following === "boolean") &&
-    typeof lastSeenAt === "number"
-  );
+  return typeof lastSeenAt === "number";
 }
 
-/** Another window's read or follow change reaches this one live. */
+/** Another window's read reaches this one live. */
 installCrossWindowRehydrate(useThreadReadStore, THREAD_READ_PERSIST_KEY);
 
 /** Newer reads a rehydrate kept go back to storage, for the other windows and a reload. */
@@ -288,13 +272,4 @@ export function isThreadUnread(
 ): boolean {
   const entry = entryOf(state.byChatId, chat.id);
   return entry !== null && chat.updatedAt > entry.lastSeenAt;
-}
-
-/** The person follows their own threads until they unfollow; others' only once they follow. */
-export function isThreadFollowed(
-  state: Pick<ThreadReadState, "byChatId">,
-  chat: ThreadReadSubject,
-  viewerOwnsIt: boolean,
-): boolean {
-  return entryOf(state.byChatId, chat.id)?.following ?? viewerOwnsIt;
 }

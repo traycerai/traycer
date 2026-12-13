@@ -411,14 +411,12 @@ describe("a teammate's thread in the Threads list", () => {
     expect(screen.getByText("Title of their-bot")).not.toBeNull();
   });
 
-  it("is not under My threads, which says the person follows none", () => {
+  it("is not under My threads, which says none is the person's", () => {
     renderTab("threads", [THEIR_BOT, THEIR_THREAD]);
 
     expect(screen.queryByTestId("task-panel-teammate-thread-row")).toBeNull();
     expect(
-      screen.getByText(
-        "You don't follow any threads in this task. All threads shows the rest.",
-      ),
+      screen.getByText("No threads here. All threads shows the rest."),
     ).not.toBeNull();
   });
 
