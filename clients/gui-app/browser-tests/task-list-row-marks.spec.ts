@@ -205,6 +205,13 @@ function read(row: Locator): Promise<Reading> {
 }
 
 const DESKTOP: Form = { name: "1280", width: 1280, height: 800, list: 256 };
+/** The strip's default width. */
+const DEFAULT: Form = {
+  name: "1280-240",
+  width: 1280,
+  height: 800,
+  list: 240,
+};
 const PHONE: Form = { name: "390", width: 390, height: 800, list: null };
 const FORMS: ReadonlyArray<Form> = [
   DESKTOP,
@@ -294,13 +301,18 @@ for (const form of FORMS) {
     });
 
     if (form.name === "1280") {
-      test("the labels are drawn in full", async ({ page }) => {
+      test("the labels are drawn in full, but on the selected row with all three, which folds beside its panel toggle", async ({
+        page,
+      }) => {
         for (const id of ROWS.filter(hasLabel)) {
           const reading = await read(rowOf(page, id));
-          expect.soft(reading.fit, `${id}: its fit`).toBe("full");
+          const folds = id === "everything";
+          expect
+            .soft(reading.fit, `${id}: its fit`)
+            .toBe(folds ? "glyphs" : "full");
           expect
             .soft(reading.chips, `${id}: the Failed chip`)
-            .toBe(MARKS[id].includes("failed") ? 1 : 0);
+            .toBe(MARKS[id].includes("failed") && !folds ? 1 : 0);
         }
       });
     }
@@ -342,7 +354,7 @@ test.describe("in the phone's drawer", () => {
   });
 });
 
-for (const form of [DESKTOP, PHONE]) {
+for (const form of [DESKTOP, PHONE, DEFAULT]) {
   test.describe(`task rows in dark at ${form.name}`, () => {
     test.use({
       viewport: { width: form.width, height: form.height },

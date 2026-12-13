@@ -61,7 +61,12 @@ test("each card opener keeps its name and is described by the state its row show
   await page.waitForFunction("window.__sideTabStripProbe?.ready === true");
   await nextFrames(page, 4);
   const delta = page.getByTestId("tab-epic-fixture-delta");
-  await expect(delta.getByTestId("side-tab-failed-chip")).toBeVisible();
+  // The list is narrow: the label is the chip or, folded, the failure icon.
+  await expect(
+    delta
+      .getByTestId("side-tab-failed-chip")
+      .or(delta.getByTestId("task-row-failed-glyph")),
+  ).toBeVisible();
   await expect(delta).toHaveAttribute("aria-selected", "false");
 
   const unselected = await openersAsAnnounced(page);
