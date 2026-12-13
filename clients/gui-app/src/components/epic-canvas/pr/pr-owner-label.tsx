@@ -132,7 +132,8 @@ export function PrOwnerLabel(props: {
           ownerUserId: null,
           hostId: null,
         }}
-        className="size-3.5"
+        className="size-3"
+        mascotSize={12}
         fallback={null}
       />
       <span className="min-w-0 truncate">{label}</span>
@@ -433,7 +434,8 @@ function PrOwnerBadge(props: {
             ownerUserId: null,
             hostId: null,
           }}
-          className="size-3.5"
+          className="size-3"
+          mascotSize={12}
           fallback={null}
         />
         <span className="min-w-0 truncate">{label}</span>
@@ -466,7 +468,8 @@ function PrOwnerBadge(props: {
                 ownerUserId: null,
                 hostId,
               }}
-              className="size-3.5"
+              className="size-3"
+              mascotSize={12}
               fallback={null}
             />
           </span>
@@ -580,6 +583,7 @@ function PrOwnerRow(props: {
         hostId,
       }}
       className="size-3.5"
+      mascotSize={14}
       fallback={<OwnerIcon className="size-3.5 shrink-0" aria-hidden />}
     />
   );

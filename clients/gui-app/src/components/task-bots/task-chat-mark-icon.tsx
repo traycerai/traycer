@@ -336,6 +336,11 @@ export function TaskChatTabIcon(props: {
   readonly tab: TaskChatTabIdentity;
   readonly worker: ReactNode;
   readonly fallback: ReactNode;
+  /**
+   * Bot mascot box size; defaults to `"xs"` (16px). Pass `14` or `12` when a
+   * tab-icon surface has a smaller existing icon slot.
+   */
+  readonly mascotSize?: BotMascotSize;
 }): ReactNode {
   const handle = useMaybeOpenEpicHandle();
   const mark = useResolvedTaskChatMark(handle, props.tab);
@@ -348,7 +353,7 @@ export function TaskChatTabIcon(props: {
         <BotMascot
           chatId={mark.chatId}
           appearance={mark.appearance}
-          size="xs"
+          size={props.mascotSize ?? "xs"}
         />
       );
     case "agent":

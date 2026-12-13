@@ -300,6 +300,7 @@ function BrowserTabStateSlot(props: {
                 hostId: props.hostId,
               }}
               className="size-3.5"
+              mascotSize={14}
               fallback={<Bot className="size-3.5" aria-hidden />}
             />
           ) : (

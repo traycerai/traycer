@@ -200,23 +200,24 @@ function AgentHoverTooltipContent(
       />
     );
   }
-  const chatMark =
-    ownerKind === "terminal-agent" ? null : (
-      <OpenTaskChatMark
-        epicId={epicId}
-        chat={{ chatId: nodeId, ownerUserId: null, hostId }}
-        className="size-3.5"
-        fallback={null}
-      />
-    );
   if (hostSection !== null) {
+    const headerMark =
+      ownerKind === "terminal-agent" ? null : (
+        <OpenTaskChatMark
+          epicId={epicId}
+          chat={{ chatId: nodeId, ownerUserId: null, hostId }}
+          className="size-3.5"
+          mascotSize={14}
+          fallback={null}
+        />
+      );
     return (
       <HoverCard
         trigger={props.trigger}
         content={
           <div className="w-full max-w-md">
             <div className="flex items-center gap-1.5 border-b border-border/70 px-3 py-2 text-ui-sm font-medium break-words">
-              {chatMark}
+              {headerMark}
               <span className="min-w-0 flex-1 break-words">{nodeName}</span>
             </div>
             {hostSection}
@@ -240,6 +241,16 @@ function AgentHoverTooltipContent(
       />
     );
   }
+  const tooltipMark =
+    ownerKind === "terminal-agent" ? null : (
+      <OpenTaskChatMark
+        epicId={epicId}
+        chat={{ chatId: nodeId, ownerUserId: null, hostId }}
+        className="size-3"
+        mascotSize={12}
+        fallback={null}
+      />
+    );
   // Never a bare trigger: a row without roles or owner metadata still exposes
   // its FULL name on hover - sidebar rows and graph nodes truncate, and the
   // tooltip is the only place the complete title is readable (upstream pinned
@@ -253,7 +264,7 @@ function AgentHoverTooltipContent(
       trigger={props.trigger}
       content={fallbackTooltipLabel(
         nodeName,
-        chatMark,
+        tooltipMark,
         roleContent,
         extraContent,
       )}

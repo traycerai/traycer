@@ -80,6 +80,7 @@ export function CommGraphAgentDetailPanel(
               ownerUserId: null,
               hostId: agent.hostId,
             }}
+            mascotSize={14}
             worker={
               <EpicNodeTabIcon
                 node={{

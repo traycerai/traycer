@@ -250,6 +250,7 @@ function CommGraphLocalAgentNode(props: {
             ownerUserId: null,
             hostId: hoverHostId,
           }}
+          mascotSize={14}
           worker={
             <EpicNodeTabIcon
               node={{
