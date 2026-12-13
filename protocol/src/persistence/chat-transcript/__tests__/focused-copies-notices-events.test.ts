@@ -1,4 +1,32 @@
+/**
+ * Field spec — what each bots-view card reads, and what each copy keeps:
+ *
+ * - Anchor error (`anchorErrorCopy`):
+ *   `message`, `code`, and `failure.reason`; `recoverable` is `false`;
+ *   `failure.resetsAt`, `resetsAtSource`, `scope`, and `providerDetail` are
+ *   all `undefined`.
+ * - Notice (`noticeCopy`):
+ *   `details` is always `[]`, `metadata` is `null`, `text` is `""`.
+ *   - Settled routing notice: keeps `title`, `message`, and `receipt.steps`
+ *     (`kind`, `providerLabel`, `modelLabel`, `profileLabel`, `resumedAt`,
+ *     `endedLabel`) with `receipt.causeLabel` `""`.
+ *   - Unchecked-command notice (`isUncheckedCommandNoticeId`): keeps only
+ *     `message`, with `title` `""` and `receipt` `null`.
+ *   - Plain text (no `providerNotice`): returns `null`.
+ * - Artifact card (`artifactOperationCopy`):
+ *   keeps `artifactId`, `kind`, `operation`, `title`, `beforeHash`, `afterHash`.
+ * - Events (`focusedEventCopy`):
+ *   every copy has `severity: "info"`.
+ *   - `turn.started` / `turn.completed` / `turn.interrupted`: `turnId` and time.
+ *   - `turn.stopped`: also `message` and `messageId`.
+ *   - `send.failed` with `metadata.notificationAnchor === true`: `message`,
+ *     `turnId: null`, and `metadata` (`notificationAnchor` + optional `code`).
+ *   - `approval.*`, `interview.*`, non-anchor `send.failed`, and all other
+ *     event types return `null`.
+ */
+
 import { beforeEach, describe, expect, it } from "vitest";
+import { UNCHECKED_COMMAND_NOTICE_PREFIX } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import {
   anchorErrorCopy,
   artifactOperationCopy,
@@ -48,57 +76,51 @@ beforeEach(() => {
 });
 
 describe("focused-copies errors, notices, artifact cards, and events", () => {
-  it("keeps only reason and verified resetsAt/resetsAtSource pairs on anchorErrorCopy, dropping scope, providerDetail, and lone resetsAt", () => {
-    const withPair = anchorErrorCopy(
+  it("keeps message, code, and failure.reason on anchorErrorCopy while dropping resetsAt, scope, providerDetail, and recoverable", () => {
+    const copy = anchorErrorCopy(
       parseError({
         blockId: "err-1",
+        message: "Rate limit hit",
+        code: "RATE_LIMIT",
+        recoverable: true,
         failure: {
           reason: "rate_limit",
-          resetsAt: 1000,
+          resetsAt: 987654321,
           resetsAtSource: "provider",
           scope: "PRIVATE-MARKER-SCOPE",
           providerDetail: "PRIVATE-MARKER-DETAIL",
         },
       }),
     );
-    expect(withPair.failure).toEqual({
-      reason: "rate_limit",
-      resetsAt: 1000,
-      resetsAtSource: "provider",
-    });
-    const pairJson = JSON.stringify(withPair);
-    expect(pairJson).not.toContain("PRIVATE-MARKER-SCOPE");
-    expect(pairJson).not.toContain("PRIVATE-MARKER-DETAIL");
-
-    const baseError = parseError({ blockId: "err-2" });
-    const loneResetsAt = anchorErrorCopy({
-      ...baseError,
-      failure: {
-        reason: "rate_limit",
-        resetsAt: 2000,
-        scope: "PRIVATE-MARKER-SCOPE-2",
-        providerDetail: "PRIVATE-MARKER-DETAIL-2",
-      },
-    });
-    expect(loneResetsAt.failure).toEqual({
+    expect(copy.message).toBe("Rate limit hit");
+    expect(copy.code).toBe("RATE_LIMIT");
+    expect(copy.recoverable).toBe(false);
+    expect(copy.failure).toEqual({
       reason: "rate_limit",
       resetsAt: undefined,
       resetsAtSource: undefined,
       scope: undefined,
       providerDetail: undefined,
     });
-    const loneJson = JSON.stringify(loneResetsAt);
-    expect(loneJson).not.toContain("PRIVATE-MARKER-SCOPE-2");
-    expect(loneJson).not.toContain("PRIVATE-MARKER-DETAIL-2");
+    const json = JSON.stringify(copy);
+    expect(json).not.toContain("987654321");
+    expect(json).not.toContain("provider");
+    expect(json).not.toContain("PRIVATE-MARKER-SCOPE");
+    expect(json).not.toContain("PRIVATE-MARKER-DETAIL");
   });
 
-  it("rebuilds receipt and steps by value with metadata null on noticeCopy and returns null for plain text", () => {
+  it("rebuilds receipt steps with empty causeLabel and details on noticeCopy, strips unchecked notices to message only, and returns null for plain text", () => {
     const source = parseText({
       blockId: "n-1",
       text: "PRIVATE-MARKER-3",
       providerNotice: {
         ...RECEIPT_PROVIDER_NOTICE,
         noticeKind: "model_rerouted",
+        title: "Switched provider",
+        message: "Continuing on fallback",
+        details: [
+          { label: "MARKER-DETAIL-LABEL", value: "MARKER-DETAIL-VALUE" },
+        ],
         metadata: {
           type: "model_rerouted",
           fromModel: "m-a",
@@ -106,7 +128,7 @@ describe("focused-copies errors, notices, artifact cards, and events", () => {
           reason: "PRIVATE-MARKER-4",
         },
         receipt: {
-          causeLabel: "Rate limited",
+          causeLabel: "MARKER-RECEIPT-CAUSE",
           steps: [
             {
               kind: "rerouted",
@@ -132,7 +154,14 @@ describe("focused-copies errors, notices, artifact cards, and events", () => {
       throw new Error("expected copied receipt");
     }
 
-    expect(copiedReceipt).toEqual(originalReceipt);
+    expect(withNotice?.providerNotice?.title).toBe("Switched provider");
+    expect(withNotice?.providerNotice?.message).toBe("Continuing on fallback");
+    expect(withNotice?.providerNotice?.details).toEqual([]);
+    expect(withNotice?.providerNotice?.metadata).toBeNull();
+    expect(copiedReceipt).toEqual({
+      causeLabel: "",
+      steps: originalReceipt.steps,
+    });
     expect(copiedReceipt).not.toBe(originalReceipt);
     expect(copiedReceipt.steps).not.toBe(originalReceipt.steps);
     expect(copiedReceipt.steps[0]).not.toBe(originalReceipt.steps[0]);
@@ -146,10 +175,48 @@ describe("focused-copies errors, notices, artifact cards, and events", () => {
       "resumedAt",
     ]);
 
-    expect(withNotice?.providerNotice?.metadata).toBeNull();
     const json = JSON.stringify(withNotice);
     expect(json).not.toContain("PRIVATE-MARKER-3");
     expect(json).not.toContain("PRIVATE-MARKER-4");
+    expect(json).not.toContain("MARKER-DETAIL-LABEL");
+    expect(json).not.toContain("MARKER-DETAIL-VALUE");
+    expect(json).not.toContain("MARKER-RECEIPT-CAUSE");
+
+    const unchecked = noticeCopy(
+      parseText({
+        blockId: `${UNCHECKED_COMMAND_NOTICE_PREFIX}cmd-1`,
+        text: "PRIVATE-MARKER-UNCHECKED-TEXT",
+        providerNotice: {
+          ...RECEIPT_PROVIDER_NOTICE,
+          title: "MARKER-UNCHECKED-TITLE",
+          message: "Command ran unchecked",
+          details: [{ label: "k", value: "MARKER-UNCHECKED-DETAIL" }],
+          receipt: {
+            causeLabel: "MARKER-UNCHECKED-CAUSE",
+            steps: [
+              {
+                kind: "rerouted",
+                providerLabel: "MARKER-UNCHECKED-PROVIDER",
+                modelLabel: "Claude",
+                profileLabel: "Default",
+                resumedAt: 1234,
+                endedLabel: "Switched",
+              },
+            ],
+          },
+        },
+      }),
+    );
+    expect(unchecked?.providerNotice?.title).toBe("");
+    expect(unchecked?.providerNotice?.message).toBe("Command ran unchecked");
+    expect(unchecked?.providerNotice?.details).toEqual([]);
+    expect(unchecked?.providerNotice?.receipt).toBeNull();
+    const uncheckedJson = JSON.stringify(unchecked);
+    expect(uncheckedJson).not.toContain("PRIVATE-MARKER-UNCHECKED-TEXT");
+    expect(uncheckedJson).not.toContain("MARKER-UNCHECKED-TITLE");
+    expect(uncheckedJson).not.toContain("MARKER-UNCHECKED-DETAIL");
+    expect(uncheckedJson).not.toContain("MARKER-UNCHECKED-CAUSE");
+    expect(uncheckedJson).not.toContain("MARKER-UNCHECKED-PROVIDER");
 
     expect(
       noticeCopy(
@@ -174,12 +241,13 @@ describe("focused-copies errors, notices, artifact cards, and events", () => {
     expect(copy.title).toBe("Board");
   });
 
-  it("filters and strips events by type in focusedEventCopy", () => {
+  it("filters events by type, normalizes severity to info, drops approval/interview waits, and nulls send.failed turnId", () => {
     for (const type of ["turn.started", "turn.completed", "turn.interrupted"]) {
       const copy = focusedEventCopy(
         eventOf(type, {
           eventId: `e-${type}`,
           turnId: "t-1",
+          severity: "error",
           message: "PRIVATE-MARKER-19",
           messageId: "m-drop",
           approvalId: "ap-drop",
@@ -188,6 +256,7 @@ describe("focused-copies errors, notices, artifact cards, and events", () => {
         }),
       );
       expect(copy?.turnId).toBe("t-1");
+      expect(copy?.severity).toBe("info");
       expect(copy?.message).toBeNull();
       expect(copy?.messageId).toBeNull();
       expect(copy?.approvalId).toBeNull();
@@ -199,38 +268,38 @@ describe("focused-copies errors, notices, artifact cards, and events", () => {
       eventOf("turn.stopped", {
         eventId: "e-stop",
         turnId: "t-1",
+        severity: "warning",
         message: "Stopped",
         messageId: "m-trigger",
         approvalId: "ap-drop",
       }),
     );
+    expect(stopped?.severity).toBe("info");
     expect(stopped?.message).toBe("Stopped");
     expect(stopped?.messageId).toBe("m-trigger");
     expect(stopped?.approvalId).toBeNull();
 
-    const ap = focusedEventCopy(
-      eventOf("approval.requested", {
-        eventId: "e-ap",
-        turnId: "t-1",
-        approvalId: "ap-1",
-        blockId: "b-drop",
-        metadata: { input: { content: "PRIVATE-MARKER-21" } },
-      }),
-    );
-    expect(ap?.approvalId).toBe("ap-1");
-    expect(ap?.blockId).toBeNull();
-    expect(JSON.stringify(ap)).not.toContain("PRIVATE-MARKER-21");
-
-    const iv = focusedEventCopy(
-      eventOf("interview.requested", {
-        eventId: "e-iv",
-        turnId: "t-1",
-        blockId: "b-iv",
-        approvalId: "ap-drop",
-      }),
-    );
-    expect(iv?.blockId).toBe("b-iv");
-    expect(iv?.approvalId).toBeNull();
+    for (const droppedType of [
+      "approval.requested",
+      "approval.resolved",
+      "approval.denied",
+      "approval.abandoned",
+      "interview.requested",
+      "interview.resolved",
+      "interview.errored",
+    ]) {
+      expect(
+        focusedEventCopy(
+          eventOf(droppedType, {
+            eventId: `e-${droppedType}`,
+            turnId: "t-1",
+            approvalId: "ap-1",
+            blockId: "b-iv",
+            metadata: { input: { content: "PRIVATE-MARKER-21" } },
+          }),
+        ),
+      ).toBeNull();
+    }
 
     expect(
       focusedEventCopy(
@@ -245,6 +314,8 @@ describe("focused-copies errors, notices, artifact cards, and events", () => {
     const anchor = focusedEventCopy(
       eventOf("send.failed", {
         eventId: "e-sf-yes",
+        turnId: "MARKER-SEND-FAILED-TURN",
+        severity: "error",
         message: "fail",
         metadata: {
           notificationAnchor: true,
@@ -253,8 +324,12 @@ describe("focused-copies errors, notices, artifact cards, and events", () => {
         },
       }),
     );
+    expect(anchor?.turnId).toBeNull();
+    expect(anchor?.severity).toBe("info");
     expect(anchor?.metadata).toEqual({ notificationAnchor: true, code: "ERR" });
-    expect(JSON.stringify(anchor)).not.toContain("PRIVATE-MARKER-22");
+    const anchorJson = JSON.stringify(anchor);
+    expect(anchorJson).not.toContain("MARKER-SEND-FAILED-TURN");
+    expect(anchorJson).not.toContain("PRIVATE-MARKER-22");
 
     expect(
       focusedEventCopy(eventOf("setup.running", { eventId: "e-other" })),
