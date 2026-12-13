@@ -52,6 +52,9 @@ const BOT_B: ConnectorBotKey = {
   botChatId: "chat-b",
 };
 const STAMP = "2026-12-12T08:30:00.000Z";
+const WEBHOOK_INSTALL = "7f0c1e2d-3b4a-4c5d-8e6f-708192a3b4c5";
+const WEBHOOK_URL = `https://events.traycer.example/api/connector-events/vendor/webhook/${WEBHOOK_INSTALL}`;
+const WEBHOOK_KEY = "k".repeat(43);
 const LATER = "2026-12-12T10:00:00.000Z";
 
 const PUSH_DESCRIPTOR: ConnectorBindingSchema = {
@@ -200,6 +203,8 @@ interface ServerState {
   listAnswerHold: Promise<void> | null;
   /** Holds later options pages, one promise each, in the order they are asked. */
   optionsHolds: Array<Promise<void>>;
+  /** The bot's webhook address; null while it has none. */
+  webhook: { installKey: string; url: string } | null;
 }
 
 /**
@@ -276,6 +281,34 @@ interface Server {
   readonly anotherClient: () => FakeClient;
 }
 
+/** The bot's webhook routes; any other op this fake does not serve. */
+function webhookAnswer(
+  state: ServerState,
+  request: BotConnectorSettingsRequest,
+): BotConnectorSettingsResult {
+  switch (request.op) {
+    case "webhook.get":
+      return {
+        kind: "ok",
+        answer: { op: "webhook.get", webhook: state.webhook },
+      };
+    case "webhook.create":
+      state.webhook = { installKey: WEBHOOK_INSTALL, url: WEBHOOK_URL };
+      return {
+        kind: "ok",
+        answer: {
+          op: "webhook.create",
+          webhook: { ...state.webhook, key: WEBHOOK_KEY },
+        },
+      };
+    case "webhook.remove":
+      state.webhook = null;
+      return { kind: "ok", answer: { op: "webhook.remove" } };
+    default:
+      return { kind: "unavailable" };
+  }
+}
+
 function createServer(init: Partial<ServerState>): Server {
   const state: ServerState = {
     bindings: [],
@@ -295,6 +328,7 @@ function createServer(init: Partial<ServerState>): Server {
     writeAnswerHold: null,
     listAnswerHold: null,
     optionsHolds: [],
+    webhook: null,
     ...init,
   };
   const requests: BotConnectorSettingsRequest[] = [];
@@ -359,7 +393,7 @@ function createServer(init: Partial<ServerState>): Server {
         );
         return { kind: "ok", answer: { op: "bindings.remove" } };
       default:
-        return { kind: "unavailable" };
+        return webhookAnswer(state, request);
     }
   };
   const respond = async (
@@ -2385,5 +2419,47 @@ describe("Triggers page, save, and conflict races", () => {
     ).toBe(false);
     expect(screen.queryByTestId("bot-trigger-connectors-linear")).toBeNull();
     expect(branchInput().disabled).toBe(false);
+  });
+});
+
+describe("Triggers webhook", () => {
+  it("creates the bot's webhook, shows its URL and the key only as created, and removes it", async () => {
+    const writeText = vi.fn((_value: string) => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(navigator, "clipboard");
+    });
+    const server = createServer({});
+    mount(server, { ...BASE, services: [WEBHOOK] });
+
+    await userEvent.click(await screen.findByTestId("bot-webhook-create"));
+
+    expect(only(server, "webhook.create")).toEqual([
+      { op: "webhook.create", bot: BOT },
+    ]);
+    expect((await screen.findByTestId("bot-webhook-url")).textContent).toBe(
+      WEBHOOK_URL,
+    );
+    expect(screen.getByTestId("bot-webhook-key").textContent).toBe(WEBHOOK_KEY);
+    await userEvent.click(screen.getByRole("button", { name: "Copy Key" }));
+    expect(writeText).toHaveBeenCalledWith(WEBHOOK_KEY);
+
+    cleanup();
+    mount(server, { ...BASE, services: [WEBHOOK] });
+    expect((await screen.findByTestId("bot-webhook-url")).textContent).toBe(
+      WEBHOOK_URL,
+    );
+    expect(screen.queryByTestId("bot-webhook-key")).toBeNull();
+
+    await userEvent.click(screen.getByTestId("bot-webhook-remove"));
+
+    expect(only(server, "webhook.remove")).toEqual([
+      { op: "webhook.remove", bot: BOT },
+    ]);
+    await screen.findByTestId("bot-webhook-create");
+    expect(screen.queryByTestId("bot-webhook-url")).toBeNull();
   });
 });

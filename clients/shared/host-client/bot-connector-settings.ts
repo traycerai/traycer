@@ -52,6 +52,23 @@ import type {
 /** The routes run on the server's `standard` forward tier (60 s); the margin lets its own answer arrive first. */
 const BOT_CONNECTOR_SETTINGS_TIMEOUT_MS = 70_000;
 
+const botWebhookReaderSchema = z.object({
+  installKey: z.string().uuid(),
+  url: z.string().url(),
+});
+const botWebhookReadReaderSchema = z.union([
+  botWebhookReaderSchema,
+  z.object({ installKey: z.null(), url: z.null() }),
+]);
+const issuedBotWebhookReaderSchema = botWebhookReaderSchema.extend({
+  key: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
+});
+
+/** A bot's generic webhook: the address a sender posts its events to. */
+export type BotWebhook = z.infer<typeof botWebhookReaderSchema>;
+/** A webhook as created, with the key its sender presents; never read again. */
+export type IssuedBotWebhook = z.infer<typeof issuedBotWebhookReaderSchema>;
+
 /** One call to a bot's settings routes. Every bot is named by its full key. */
 export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
@@ -108,6 +125,18 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   }),
   z.strictObject({
     op: z.literal("descriptors.list"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhook.get"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhook.create"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("webhook.remove"),
     bot: connectorBotKeySchema,
   }),
 ]);
@@ -169,7 +198,10 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "descriptors.list";
       readonly descriptors: ConnectorTriggerDescriptors;
-    };
+    }
+  | { readonly op: "webhook.get"; readonly webhook: BotWebhook | null }
+  | { readonly op: "webhook.create"; readonly webhook: IssuedBotWebhook }
+  | { readonly op: "webhook.remove" };
 
 /**
  * A non-`ok` answer:
@@ -343,6 +375,30 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: botQuery(request.bot),
         body: null,
       };
+    case "webhook.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "webhook",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "webhook.create":
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: "webhook",
+        query: null,
+        body: { ...botQuery(request.bot), preset: "generic" },
+      };
+    case "webhook.remove":
+      return {
+        root: "connector-bindings",
+        method: "DELETE",
+        path: "webhook",
+        query: botQuery(request.bot),
+        body: null,
+      };
   }
 }
 
@@ -430,6 +486,20 @@ function answerOf(
         ? { op: request.op, descriptors: parsed.data }
         : null;
     }
+    case "webhook.get": {
+      const parsed = botWebhookReadReaderSchema.safeParse(body);
+      if (!parsed.success) return null;
+      return {
+        op: request.op,
+        webhook: parsed.data.installKey === null ? null : parsed.data,
+      };
+    }
+    case "webhook.create": {
+      const parsed = issuedBotWebhookReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, webhook: parsed.data } : null;
+    }
+    case "webhook.remove":
+      return { op: request.op };
   }
 }
 
