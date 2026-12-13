@@ -7,7 +7,10 @@
  */
 import { describe, expect, it } from "vitest";
 import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
-import { createChatRecordTable } from "../runtime/chat-record-table";
+import {
+  createChatRecordTable,
+  type ChatRecordTable,
+} from "../runtime/chat-record-table";
 
 const CHAT_ID = "thread-1";
 const FIRST = 100;
@@ -39,7 +42,7 @@ function record(
   };
 }
 
-function freshTable() {
+function freshTable(): ChatRecordTable {
   return createChatRecordTable({
     getCurrentUserId: () => null,
     onBeforePublish: () => undefined,
@@ -47,7 +50,7 @@ function freshTable() {
   });
 }
 
-type Table = ReturnType<typeof freshTable>;
+type Table = ChatRecordTable;
 
 interface Arrival {
   readonly name: string;

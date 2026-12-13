@@ -1,5 +1,6 @@
 import "./start-thread-stubs";
 import { describe, expect, it, vi } from "vitest";
+import type { ChatRecordSummaryV112 } from "@traycer/protocol/host/epic/chat-records";
 import { threadPreviewTitle } from "@/lib/bots-in-tasks/start-thread";
 import { OLDER_TASK_COMPUTER_NOTICE } from "@/lib/bots-in-tasks/older-computer";
 import {
@@ -73,7 +74,7 @@ describe("a thread branched from a message that was since deleted", () => {
 
   function threadRow(
     anchorRemovedAt: number | undefined,
-  ): (hostId: string) => ReturnType<typeof chatRow> {
+  ): (hostId: string) => ChatRecordSummaryV112 {
     return (hostId) =>
       chatRow(
         "thread-from-message",
