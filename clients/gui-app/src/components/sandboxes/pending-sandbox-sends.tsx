@@ -2465,10 +2465,18 @@ async function createSandboxChat(
     throw new Error("Draft send association was not saved");
 
   const response = await createChat({ request: input, issueCurrent: null });
-  if (response.refusal !== undefined)
-    settleDesktopChatDraftSend(scope, messageId, false);
-  else if (response.initialTurnStarted === true)
-    settleDesktopChatDraftSend(scope, messageId, true);
+  // The host has answered. A draft receipt that fails now stays owed to main;
+  // it must not read as a failed create, which would offer Retry.
+  try {
+    if (response.refusal !== undefined)
+      settleDesktopChatDraftSend(scope, messageId, false);
+    else if (response.initialTurnStarted === true)
+      settleDesktopChatDraftSend(scope, messageId, true);
+  } catch {
+    appLogger.errorWithFields("[pending-send] draft receipt failed", {
+      pendingId: send.id,
+    });
+  }
   return response;
 }
 
