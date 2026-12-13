@@ -1905,7 +1905,9 @@ function ComputerLandingComposer(
       ? { draftId: sourceRuntime.draftId, runtime: sourceRuntime,
           revision: sourceRuntime.store.getState().contentRevision, editor, token }
       : null;
-    if (stagedSource !== null && token !== null) stagedIssueOwners.current.set(stagedSource.runtime, token);
+    // A press the in-flight staged attempt will refuse must not take that attempt's issue token.
+    if (stagedSource !== null && token !== null && stagedSubmitAttempt.current === null)
+      stagedIssueOwners.current.set(stagedSource.runtime, token);
     const pressedNamedHostId = pressedDraft?.namedHostId ?? null;
     const pressedOwnershipEpoch = pressedDraft?.ownershipEpoch ?? null;
     const pressedSelection = useSurfaceHostSelectionStore.getState().selections[windowSurfaceKey] ?? null;
