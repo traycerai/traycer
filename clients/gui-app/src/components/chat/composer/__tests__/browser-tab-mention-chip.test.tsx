@@ -152,11 +152,13 @@ describe("browser-tab mention chip inside a remote-host chat tile", () => {
         <ComposerMentionDecorator
           density="regular"
           clipboardTwin={null}
+          openable={false}
           mention={mention({ sessionId: "session-tile", tabId: "tab-tile" })}
         />
         <ComposerMentionDecorator
           density="regular"
           clipboardTwin={null}
+          openable={false}
           mention={mention({
             sessionId: "session-canvas",
             tabId: "tab-canvas",
@@ -208,6 +210,7 @@ describe("browser-tab mention chip inside a remote-host chat tile", () => {
       <ComposerMentionDecorator
         density="regular"
         clipboardTwin={null}
+        openable={false}
         mention={mention({ sessionId: "session-canvas", tabId: "tab-canvas" })}
       />,
     );
