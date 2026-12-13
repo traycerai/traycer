@@ -2,6 +2,7 @@ import {
   createChatRequestSchemaV14,
   createChatRequestSchemaV15,
   createChatRequestSchemaV16,
+  createChatRequestSchemaV17,
   createEpicRequestSchemaV14,
   createEpicRequestSchemaV15,
   updateChatRunSettingsRequestSchemaV12,
@@ -2864,6 +2865,49 @@ export const epicCreateChatUpgradeV15ToV16 = defineUpgradePath<
   from: epicCreateChatV15.schemaVersion,
   to: epicCreateChatV16.schemaVersion,
   upgradeRequest: (request) => createChatRequestSchemaV16.parse(request),
+  upgradeResponse: (response) => response,
+});
+
+/**
+ * The first `epic.createChat` minor whose thread names the appearance of its
+ * anchor message (`anchorOccurrence`). A host below it strips the key and
+ * binds the thread by message id alone, so a caller that names an
+ * appearance needs this minor. Coupled to the host PR in the root repository
+ * that reads it. Do not advance the root pin across this commit without it.
+ */
+export const EPIC_CREATE_CHAT_ANCHOR_OCCURRENCE_MINOR = 7;
+
+/**
+ * `@1.7`: the thread's `anchorOccurrence`. The upgrade parses through the
+ * `@1.7` schema and fills `null` on a thread, which is what every `@1.6`
+ * request means. The response is unchanged; a stale appearance is refused
+ * with the existing invalid-argument refusal.
+ */
+export const epicCreateChatV17 = defineRpcContract({
+  method: "epic.createChat",
+  schemaVersion: {
+    major: 1,
+    minor: EPIC_CREATE_CHAT_ANCHOR_OCCURRENCE_MINOR,
+  } as const,
+  requestSchema: createChatRequestSchemaV17,
+  responseSchema: createChatResponseSchemaV12,
+});
+export const epicCreateChatUpgradeV16ToV17 = defineUpgradePath<
+  typeof epicCreateChatV16,
+  typeof epicCreateChatV17
+>({
+  from: epicCreateChatV16.schemaVersion,
+  to: epicCreateChatV17.schemaVersion,
+  upgradeRequest: (request) => {
+    const upgraded = createChatRequestSchemaV17.parse(request);
+    if (upgraded.thread === null || upgraded.thread === undefined) {
+      return upgraded;
+    }
+    return {
+      ...upgraded,
+      thread: { ...upgraded.thread, anchorOccurrence: null },
+    };
+  },
   upgradeResponse: (response) => response,
 });
 export const epicUpdateChatRunSettingsV12 = defineRpcContract({

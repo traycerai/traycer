@@ -15,6 +15,8 @@ import {
   epicCreateChatUpgradeV14ToV15,
   epicCreateChatV16,
   epicCreateChatUpgradeV15ToV16,
+  epicCreateChatV17,
+  epicCreateChatUpgradeV16ToV17,
   epicUpdateChatRunSettingsV12,
   epicUpdateChatRunSettingsV13,
   epicUpdateChatRunSettingsUpgradeV11ToV12,
@@ -10141,7 +10143,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.createChat": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 6,
+      latestMinor: 7,
       versions: {
         0: {
           contract: epicCreateChatV10,
@@ -10190,6 +10192,15 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         6: {
           contract: epicCreateChatV16,
           upgradeFromPreviousVersion: epicCreateChatUpgradeV15ToV16,
+        },
+        // v1.7: the thread's `anchorOccurrence`, the appearance of the anchor
+        // message the person clicked. A `@1.6` host strips it and binds by
+        // message id alone, so a caller naming one needs `@1.7`. Coupled to
+        // the host PR in the root repository that reads it. Do not advance
+        // the root pin across this commit without it.
+        7: {
+          contract: epicCreateChatV17,
+          upgradeFromPreviousVersion: epicCreateChatUpgradeV16ToV17,
         },
       },
       downgradePathsFromLatest: {},

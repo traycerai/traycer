@@ -3706,6 +3706,49 @@ export const createChatRequestSchemaV16 = lazySchema(() =>
   }),
 );
 export type CreateChatRequestV16 = z.infer<typeof createChatRequestSchemaV16>;
+
+/**
+ * The one appearance of a message a thread starts on, as the person clicked
+ * it: a person's row by its `occurrenceId` (`chat.subscribe@1.58`), or a bot
+ * block by the id of the bot message that holds it. The host binds the
+ * thread to that appearance only while it is still in the bot chat, and
+ * refuses the create otherwise with its ordinary invalid-argument refusal.
+ */
+export const createChatThreadAnchorOccurrenceSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("person"),
+      occurrenceId: z.string().min(1).max(255),
+    }),
+    z.object({
+      kind: z.literal("block"),
+      holderMessageId: z.string().min(1).max(255),
+    }),
+  ]),
+);
+export type CreateChatThreadAnchorOccurrence = z.infer<
+  typeof createChatThreadAnchorOccurrenceSchema
+>;
+
+/**
+ * `@1.7`'s thread: `anchorOccurrence` names the appearance of the anchor
+ * message the person clicked. `null` (and absent) is a request that names
+ * none, as every `@1.6` request is; the upgrade from `@1.6` fills `null`.
+ */
+export const createChatThreadSchemaV17 = lazySchema(() =>
+  createChatThreadSchema.extend({
+    anchorOccurrence: createChatThreadAnchorOccurrenceSchema
+      .nullable()
+      .optional(),
+  }),
+);
+export type CreateChatThreadV17 = z.infer<typeof createChatThreadSchemaV17>;
+export const createChatRequestSchemaV17 = lazySchema(() =>
+  createChatRequestSchemaV16.extend({
+    thread: createChatThreadSchemaV17.nullable().optional(),
+  }),
+);
+export type CreateChatRequestV17 = z.infer<typeof createChatRequestSchemaV17>;
 export const createEpicChatSeedSchemaV15 = lazySchema(() =>
   createEpicChatSeedSchemaV14.extend({
     initialMessage: createChatInitialMessageSchemaV15.nullable(),

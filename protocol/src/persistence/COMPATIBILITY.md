@@ -858,3 +858,34 @@ permission request stays answerable on its approval card. No
 reader floor: an older chat-sync reader keeps the raw block and event, which
 its preserved variants re-emit verbatim. The legacy epic record is unchanged
 and never carries the key.
+
+### Message occurrences (chat-sync 1.22, `chat.subscribe` 1.57)
+
+A person's row may carry `occurrenceId`: an id the host mints when it accepts
+the row. An in-place edit keeps it; every insert of the row mints a new one,
+a resend under the same `messageId` included, so it names one appearance of
+the message. A row written before the field existed omits it, and a reader
+makes no claim from its absence. Neither the row's id nor its time can stand
+in: an edit X → Y then Y → X brings X's id back, and two hosts' clocks can
+give a resend the same time.
+
+Chat-sync 1.22 carries it, head and shard together. No reader floor: an older
+reader keeps the raw row, which its preserved variant re-emits verbatim. The
+epic record is unchanged; its fixture does not move. The number follows
+landing order and moves above a sibling minor that lands first.
+
+`chat.subscribe` 1.57 carries it on rows in tails and ranges and on
+`messageAccepted`. Lines 1.43 through 1.56 bind a frozen user row without it
+(`userMessageSchemaPreOccurrence`), and outbound projection removes the key
+for them (`CHAT_SUBSCRIBE_OCCURRENCE_MINOR`).
+
+`epic.createChat` 1.7 lets a thread name the appearance the person clicked
+(`thread.anchorOccurrence`): a person's row by `occurrenceId`, or a bot block
+by the id of the bot message that holds it. The upgrade from 1.6 fills
+`null`, which names none. A 1.6 host strips the key and binds by message id
+alone, so a client names an appearance only to a 1.7 host. A stale
+appearance is refused with the existing invalid-argument refusal; no error
+code is added. (A greeting minor took 1.7 before any release and was
+withdrawn, so no released peer speaks 1.7.) Coupled to the host PR in the
+root repository that writes and reads these. Do not advance the root pin
+across this commit without it.
