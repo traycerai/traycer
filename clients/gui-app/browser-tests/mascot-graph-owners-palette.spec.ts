@@ -192,10 +192,14 @@ async function expectPrOwners(page: Page): Promise<void> {
   const list = page.locator('[data-testid="pr-owner-overflow-list"]');
   const rows = list.locator('[data-testid="pr-owner-row"]');
   await expect(rows).toHaveCount(5);
-  // The popover zooms in on open; measure once it has settled.
-  await list.evaluate((el) =>
-    Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)),
-  );
+  // The entrance animation sits on the ancestor [data-slot="popover-content"];
+  // await its animations before measuring rows inside the list.
+  await list.evaluate((el) => {
+    const popover = el.closest('[data-slot="popover-content"]') ?? el;
+    return Promise.all(
+      popover.getAnimations({ subtree: true }).map((a) => a.finished),
+    );
+  });
   await nextFrames(page, 2);
   const kinds: Kind[] = [];
   for (let index = 0; index < 5; index += 1) {
