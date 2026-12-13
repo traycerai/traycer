@@ -186,15 +186,16 @@ function draftTab(id: string): HeaderTab {
 
 /** The strip's tabs, in order; `seedTabs` replaces them. */
 let TABS: ReadonlyArray<HeaderTab> = [];
-let ITEMS: ReadonlyArray<{
+interface StripEntry {
   readonly kind: "tab";
   readonly id: string;
   readonly ref: { readonly kind: "epic" | "draft"; readonly id: string };
-}> = [];
+}
+let ITEMS: ReadonlyArray<StripEntry> = [];
 
 function seedTabs(tabs: ReadonlyArray<HeaderTab>): void {
   TABS = tabs;
-  ITEMS = tabs.flatMap((tab) => {
+  ITEMS = tabs.flatMap((tab): ReadonlyArray<StripEntry> => {
     if (tab.kind === "epic") {
       const ref = { kind: "epic" as const, id: tab.epicId };
       return [{ kind: "tab" as const, id: tabItemId(ref), ref }];
