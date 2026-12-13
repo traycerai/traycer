@@ -106,6 +106,9 @@ interface Reading {
   /** The left edge of the first drawn part, and of the marks' box. */
   readonly partsLeft: number | null;
   readonly markLeft: number | null;
+  /** What the marks need drawn in full, and the gap a cut name may leave before them. */
+  readonly fullMarks: number | null;
+  readonly gapAllowance: number;
   readonly hasTime: boolean;
   readonly foldedWordsKept: boolean;
   readonly chips: number;
@@ -142,6 +145,8 @@ function read(row: Locator): Promise<Reading> {
         markRight: null,
         partsLeft: null,
         markLeft: null,
+        fullMarks: fullMarks,
+        gapAllowance: 0,
         pips: [],
         more: null,
         fit: null,
@@ -153,6 +158,11 @@ function read(row: Locator): Promise<Reading> {
       };
     }
     const markBox = marks.getBoundingClientRect();
+    const meter = drawn(marks, '[data-testid="side-tab-meter"]').at(0);
+    const measureLine = marks.querySelector("[inert]")?.firstElementChild;
+    const fullMarks =
+      (meter === undefined ? 0 : meter.offsetWidth + 6) +
+      (measureLine instanceof HTMLElement ? measureLine.offsetWidth : 0);
     const tags: Array<[string, string]> = [
       ["meter", '[data-testid="side-tab-meter"]'],
       ["needs-you", '[data-testid="task-row-needs-you-label"]'],
@@ -204,6 +214,28 @@ function read(row: Locator): Promise<Reading> {
       markRight: markBox.right,
       partsLeft: found.length === 0 ? null : (found[0]?.left ?? null),
       markLeft: markBox.left,
+      fullMarks:
+        (drawn(marks, '[data-testid="side-tab-meter"]')[0] === undefined
+          ? 0
+          : (drawn(marks, '[data-testid="side-tab-meter"]')[0]?.offsetWidth ??
+              0) + 6) +
+        ((
+          marks.querySelector("[inert]")
+            ?.firstElementChild as HTMLElement | null
+        )?.offsetWidth ?? 0),
+      gapAllowance:
+        Number.parseFloat(
+          getComputedStyle(
+            rowElement.querySelector('[role="tab"]') ?? rowElement,
+          ).columnGap,
+        ) +
+        Number.parseFloat(
+          getComputedStyle(
+            rowElement.querySelector(
+              '[data-testid="task-list-row-card-opener"]',
+            ) ?? rowElement,
+          ).paddingLeft,
+        ),
       pips: drawn(marks, "[data-pip]").map(
         (pip) => pip.getAttribute("data-pip") ?? "",
       ),
@@ -395,13 +427,18 @@ for (const form of [PHONE, DESKTOP, { ...DESKTOP, name: "192", list: 192 }]) {
         const reading = await read(rowOf(page, id));
         if (reading.fit !== "glyphs") continue;
         folded += 1;
+        // The labels fold only when the full marks would not fit even if the
+        // name gave up everything above its floor.
         const floor = Math.min(96, reading.nameNatural);
+        const room =
+          Math.max(0, reading.nameWidth - floor) +
+          ((reading.markRight ?? 0) - (reading.markLeft ?? 0));
         expect
           .soft(
-            reading.nameWidth,
-            `${id}: folded beside a name ${String(reading.nameWidth)} wide, its floor ${String(floor)}`,
+            room,
+            `${id}: folded though ${String(room)}px is free beside a name of ${String(reading.nameWidth)}, the full marks needing ${String(reading.fullMarks)}`,
           )
-          .toBeLessThanOrEqual(floor + 1);
+          .toBeLessThanOrEqual((reading.fullMarks ?? 0) + 1);
         expect
           .soft(
             reading.markRight === null || reading.partsRight === null
@@ -429,7 +466,7 @@ for (const form of [PHONE, DESKTOP, { ...DESKTOP, name: "192", list: 192 }]) {
         const wholeName = reading.nameWidth >= reading.nameNatural - 1;
         expect
           .soft(
-            nameGap <= 6 + 1 || wholeName,
+            nameGap <= reading.gapAllowance + 1 || wholeName,
             `${id}: ${String(nameGap)}px between a cut name and its marks`,
           )
           .toBe(true);
