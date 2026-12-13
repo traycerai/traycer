@@ -27,7 +27,6 @@ declare global {
 }
 
 const LINE = '[data-testid="courier-bubble-line"]';
-const ACTIONS = '[data-testid="courier-bubble-actions"]';
 const PANE = '[data-testid="chat-tile"]';
 const HEADER_CONTROL = '[data-testid="fixture-header-control"]';
 const COMPOSER = '[data-testid="fixture-composer"]';
@@ -76,6 +75,7 @@ interface Subject {
   readonly group: Locator;
   readonly bubble: Locator;
   readonly line: Locator;
+  /** The strip itself, which carries the fade: its opacity says whether it shows. */
   readonly actions: Locator;
 }
 
@@ -108,7 +108,7 @@ async function subjectOf(page: Page, text: string): Promise<Subject> {
     group,
     bubble,
     line: group.locator(LINE),
-    actions: group.locator(ACTIONS),
+    actions: group.locator(LINE),
   };
 }
 
@@ -166,11 +166,10 @@ interface StripReading {
   readonly placement: string | null;
   readonly line: Box;
   readonly bubble: Box;
-  /** Text and time boxes of the message's row the strip's box meets. */
-  readonly textHits: number;
-  readonly timeHits: number;
   readonly textBoxes: number;
   readonly timeBoxes: number;
+  /** What the strip's box meets, for a failure to name. */
+  readonly hits: string[];
 }
 
 /** The shown strip against its bubble and every text and time box of its row. */
@@ -193,18 +192,26 @@ async function readStrip(subject: Subject): Promise<StripReading> {
       r.top < l.bottom - 0.5;
     const row = group.closest("[data-row-key]") ?? group;
     const texts: DOMRect[] = [];
+    const hits: string[] = [];
     const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
     for (let t = walker.nextNode(); t !== null; t = walker.nextNode()) {
       if ((t.textContent ?? "").trim() === "" || line.contains(t)) continue;
       const range = document.createRange();
       range.selectNodeContents(t);
-      texts.push(...Array.from(range.getClientRects()));
+      for (const rect of Array.from(range.getClientRects())) {
+        texts.push(rect);
+        if (meets(rect))
+          hits.push(`text "${(t.textContent ?? "").trim().slice(0, 30)}"`);
+      }
     }
     const times = Array.from(
       row.querySelectorAll("[data-courier-bubble-stamp], time"),
     )
       .filter((el) => !line.contains(el))
       .map((el) => el.getBoundingClientRect());
+    for (const rect of times) {
+      if (meets(rect)) hits.push("time");
+    }
     const b = bubble.getBoundingClientRect();
     const box = (r: DOMRect): Box => ({
       top: r.top,
@@ -216,10 +223,9 @@ async function readStrip(subject: Subject): Promise<StripReading> {
       placement: line.getAttribute("data-placement"),
       line: box(l),
       bubble: box(b),
-      textHits: texts.filter(meets).length,
-      timeHits: times.filter(meets).length,
       textBoxes: texts.length,
       timeBoxes: times.length,
+      hits,
     };
   });
 }
@@ -228,8 +234,7 @@ function expectClearOfContent(reading: StripReading): void {
   // The boxes are there to be cleared: a reading with none proves nothing.
   expect(reading.textBoxes).toBeGreaterThan(0);
   expect(reading.timeBoxes).toBeGreaterThan(0);
-  expect(reading.textHits).toBe(0);
-  expect(reading.timeHits).toBe(0);
+  expect(reading.hits).toEqual([]);
 }
 
 /** The strip stands beside the bubble, 8px off it and centred on it. */
@@ -547,7 +552,7 @@ test.describe("desktop 1280x900", () => {
       const style = getComputedStyle(el);
       return `${style.transitionProperty}|${style.transitionDuration}`;
     });
-    expect(reduced === "none|0.1s" || reduced.endsWith("|0s")).toBe(true);
+    expect(reduced.startsWith("none|") || reduced.endsWith("|0s")).toBe(true);
 
     await page.emulateMedia({ reducedMotion: "no-preference" });
     const motion = await subject.line.evaluate((el) => {

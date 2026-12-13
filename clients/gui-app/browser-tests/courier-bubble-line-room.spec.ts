@@ -396,7 +396,7 @@ const ROW_HEIGHTS: Record<
     "message-20#running-two": 58,
     "message-21": 76,
     "message-22": 120,
-    "message-23": 128,
+    "message-23": 152,
     "message-24": 76,
     "message-25": 76,
   },
@@ -578,6 +578,11 @@ interface PillReading {
   readonly pillRightIn: number;
   readonly pillHeight: number;
   readonly bubbleWidth: number;
+  /** `beside` (the strip standing off the bubble's side) or `edge` (the float on its bottom edge). */
+  readonly placement: string | null;
+  /** Beside: how far the strip's centre is from the bubble's centre, and the gap between them. */
+  readonly centreOffset: number;
+  readonly sideGap: number;
   /** How far the pill's bottom is below the top of a "Ran on" footer's text it overlaps sideways (negative: clear). */
   readonly footerOverlap: number;
 }
@@ -719,6 +724,13 @@ async function readPill(
       pillRightIn: p.right - bubbleRect.left,
       pillHeight: p.height,
       bubbleWidth: bubbleRect.width,
+      placement: pill.getAttribute("data-placement"),
+      centreOffset:
+        (p.top + p.bottom) / 2 - (bubbleRect.top + bubbleRect.bottom) / 2,
+      sideGap: Math.min(
+        Math.abs(p.left - bubbleRect.right),
+        Math.abs(bubbleRect.left - p.right),
+      ),
     };
   }, next);
 }
@@ -744,9 +756,17 @@ async function expectPillClear(
   );
   // A row paints only inside its own box.
   expect(reading.belowRow).toBeLessThanOrEqual(0.5);
-  expect(reading.hang).toBeCloseTo(bubbleCase.hang, 0);
-  // Its buttons are 20px, so the pill is 20px tall, and no more.
-  expect(reading.pillHeight).toBeCloseTo(20, 0);
+  if (reading.placement === "edge") {
+    // A bubble that fills its column: the float hangs under it, 20px tall.
+    expect(reading.hang).toBeCloseTo(bubbleCase.hang, 0);
+    expect(reading.pillHeight).toBeCloseTo(20, 0);
+  } else {
+    // Otherwise the strip stands 8px off the bubble's side, centred on it.
+    expect(reading.placement).toBe("beside");
+    expect(Math.abs(reading.sideGap - 8)).toBeLessThanOrEqual(1);
+    expect(Math.abs(reading.centreOffset)).toBeLessThanOrEqual(1);
+    expect(reading.pillHeight).toBeCloseTo(28, 0);
+  }
   if (bubbleCase.onItsWay) {
     // The corner reads the time, as any bubble's does, and no waiting label;
     // the bar is drawn over the bubble.
@@ -967,8 +987,15 @@ test.describe("group chat, desktop 1000x900", () => {
       const reading = await expectPillClear(subject, bubbleCase, testInfo);
       // By the bubble's left corner, inside its left half, clear of the face
       // column and the name line that stand beside and above the bubble.
-      expect(reading.pillLeftIn).toBeGreaterThanOrEqual(0);
-      expect(reading.pillRightIn).toBeLessThanOrEqual(reading.bubbleWidth / 2);
+      if (reading.placement === "edge") {
+        expect(reading.pillLeftIn).toBeGreaterThanOrEqual(0);
+        expect(reading.pillRightIn).toBeLessThanOrEqual(
+          reading.bubbleWidth / 2,
+        );
+      } else {
+        // The strip stands right of the bubble, away from the face column.
+        expect(reading.pillLeftIn).toBeGreaterThanOrEqual(reading.bubbleWidth);
+      }
       expect(reading.authorElements).toBeGreaterThan(0);
       expect(reading.authorIntersections).toBe(0);
       expect(await rowBoxes(page)).toEqual(rowsBefore);
