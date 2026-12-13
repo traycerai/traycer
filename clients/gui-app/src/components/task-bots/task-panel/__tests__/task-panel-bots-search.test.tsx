@@ -101,6 +101,7 @@ let sessionHostId = HOST_ID;
 let requests: Array<{
   readonly query: string;
   readonly tiers: ReadonlyArray<string> | null;
+  readonly roleFilter: string;
 }> = [];
 
 function messageMatch(
@@ -272,7 +273,11 @@ beforeEach(() => {
   warmTask();
   const handlers: MockHandlerMap<HostRpcRegistry> = {
     "chat.search": (params) => {
-      requests.push({ query: params.query, tiers: params.tiers });
+      requests.push({
+        query: params.query,
+        tiers: params.tiers,
+        roleFilter: params.roleFilter,
+      });
       return searchHandler(params);
     },
   };
@@ -482,7 +487,7 @@ describe("TaskPanelBotsTab task search", () => {
     ).toContain("Needle helper");
   });
 
-  it("asks once for the person's own words and once for all text", async () => {
+  it("asks a 1.0 host once for the person's own words and once for all text", async () => {
     const user = userEvent.setup();
     setMessageMatchesByTiers(
       [messageMatch(BOT_ID, "user", "the matching passage")],
@@ -492,7 +497,33 @@ describe("TaskPanelBotsTab task search", () => {
     await enterQuery(user, "passage");
     await screen.findByTestId("task-panel-bots-search-message");
     await answered(2);
-    expect(requests.map((request) => request.tiers)).toEqual([["user"], null]);
+    expect(
+      requests.map(({ tiers, roleFilter }) => [tiers, roleFilter]),
+    ).toEqual([
+      [["user"], "any"],
+      [null, "any"],
+    ]);
+  });
+
+  it("asks a 1.1 host for the person's conversation, replies included, and all text for the rest", async () => {
+    const user = userEvent.setup();
+    recordNegotiatedHostManifest(HOST_ID, {
+      "chat.search": { major: 1, minor: 1 },
+    });
+    setMessageMatchesByTiers(
+      [messageMatch(BOT_ID, "user", "the matching passage")],
+      [],
+    );
+    renderPanel();
+    await enterQuery(user, "passage");
+    await screen.findByTestId("task-panel-bots-search-message");
+    await answered(2);
+    expect(
+      requests.map(({ tiers, roleFilter }) => [tiers, roleFilter]),
+    ).toEqual([
+      [["user", "reply"], "person"],
+      [null, "any"],
+    ]);
   });
 
   it("shows no message line for a bot whose only hit is assistant text", async () => {
