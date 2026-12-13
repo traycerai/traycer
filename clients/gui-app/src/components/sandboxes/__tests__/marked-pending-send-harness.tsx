@@ -232,8 +232,9 @@ class FakeMain {
   private prepareHolds = 0;
   private prepareGate: Promise<void> | null = null;
 
-  /** Forget what a test asked of main and what it scripted. Records stay. */
+  /** Forget main's records, what a test asked of main and what it scripted. */
   reset(): void {
+    this.entries.clear();
     this.calls.length = 0;
     this.slots.clear();
     this.scripted.clear();
