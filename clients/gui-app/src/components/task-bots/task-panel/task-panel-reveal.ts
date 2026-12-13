@@ -1,3 +1,4 @@
+import { readChatPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import {
   revealableTaskChat,
   taskPanelChatList,
@@ -79,6 +80,7 @@ export function revealChatInTaskPanel(
       state,
       chatId,
       phone || !isLeftPanelSwitchedOff("threads"),
+      (chat) => readChatPowers(handle, chat.id, chat.hostId) === "set-aside",
     )
   ) {
     return;
