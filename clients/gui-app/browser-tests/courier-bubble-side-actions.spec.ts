@@ -1,0 +1,706 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import {
+  ANY_BUBBLE_IN_GROUP,
+  SCROLLER,
+  boxOf,
+  expectActionsShown,
+  groupOf,
+  rowBoxes,
+  tabUntilFocused,
+  type Box,
+} from "./support/courier-bubble-line.ts";
+import { fixture, nextFrames } from "./support/fixtures.ts";
+
+// On a computer a message's actions are a transparent strip beside its bubble,
+// on the side away from its sender, and a float on the bubble's bottom edge
+// where the column leaves no room beside it. Showing, hiding or moving them
+// moves nothing, and a click on a message leaves nothing showing. Fixture
+// `src/__tests__/browser/courier-bubble-line-room.tsx` with `?scene=side`: the
+// real list in a pane with a header and a message box. Boxes, hit testing and
+// real input, so a real browser.
+
+declare global {
+  interface Window {
+    __clickedActions?: string[];
+  }
+}
+
+const LINE = '[data-testid="courier-bubble-line"]';
+const ACTIONS = '[data-testid="courier-bubble-actions"]';
+const PANE = '[data-testid="chat-tile"]';
+const HEADER_CONTROL = '[data-testid="fixture-header-control"]';
+const COMPOSER = '[data-testid="fixture-composer"]';
+const CHIP = '[data-testid="courier-thread-chip"]';
+const NAMES = ["Reply", "Create thread", "Message details", "Copy text"];
+/** The gap between a bubble and the strip, and the strip's button size. */
+const GAP_PX = 8;
+const BUTTON_PX = 28;
+
+interface Bubble {
+  readonly name: string;
+  /** The words the message opens with, which no other message shares. */
+  readonly text: string;
+  readonly own: boolean;
+}
+
+const BOT_ONE: Bubble = { name: "bot, one line", text: "Bot one:", own: false };
+const BOT_TWELVE: Bubble = {
+  name: "bot, twelve lines",
+  text: "Bot twelve line 1",
+  own: false,
+};
+const OWN_ONE: Bubble = { name: "own, one line", text: "Own one:", own: true };
+const OWN_TWELVE: Bubble = {
+  name: "own, twelve lines",
+  text: "Own twelve line 1",
+  own: true,
+};
+const BUBBLES: ReadonlyArray<Bubble> = [
+  BOT_ONE,
+  BOT_TWELVE,
+  OWN_ONE,
+  OWN_TWELVE,
+];
+
+async function openSide(page: Page, query: string): Promise<void> {
+  await page.goto(`${fixture("courier-bubble-line-room")}?scene=side${query}`);
+  await page.waitForFunction(
+    () => window.__courierBubbleLineRoom?.ready === true,
+  );
+  await expect(page.locator("[data-courier-bubble]").first()).toBeVisible();
+  await nextFrames(page, 10);
+}
+
+interface Subject {
+  readonly group: Locator;
+  readonly bubble: Locator;
+  readonly line: Locator;
+  readonly actions: Locator;
+}
+
+/** Scrolls the list until the message is drawn and in view, and has settled. */
+async function subjectOf(page: Page, text: string): Promise<Subject> {
+  const group = groupOf(page, text);
+  const scroller = page.locator(SCROLLER);
+  await expect
+    .poll(async () => {
+      if ((await group.count()) > 0) return true;
+      const top = await scroller.evaluate((el) => el.scrollTop);
+      await scroller.evaluate((el) =>
+        el.scrollBy({ top: -el.clientHeight / 2 }),
+      );
+      await nextFrames(page, 4);
+      return top === 0 && (await group.count()) > 0;
+    })
+    .toBe(true);
+  const bubble = group.locator(ANY_BUBBLE_IN_GROUP).first();
+  await bubble.scrollIntoViewIfNeeded();
+  await expect(bubble).toBeVisible();
+  await expect
+    .poll(async () => {
+      const before = await boxOf(bubble);
+      await nextFrames(page, 20);
+      return before.top === (await boxOf(bubble)).top;
+    })
+    .toBe(true);
+  return {
+    group,
+    bubble,
+    line: group.locator(LINE),
+    actions: group.locator(ACTIONS),
+  };
+}
+
+/** Points the mouse where no message is, over the pane's header. */
+async function pointAway(page: Page): Promise<void> {
+  await page.mouse.move(1, 1);
+}
+
+async function hoverBubble(subject: Subject): Promise<void> {
+  await subject.bubble.hover({ position: { x: 30, y: 10 } });
+  await expectActionsShown(subject.actions);
+  await nextFrames(page(subject), 4);
+}
+
+function page(subject: Subject): Page {
+  return subject.group.page();
+}
+
+/** From the message, real Tab presses reach its first action: Reply. */
+async function focusByKey(subject: Subject): Promise<void> {
+  await pointAway(page(subject));
+  await subject.bubble.focus();
+  await tabUntilFocused(page(subject), "Reply");
+  await expectActionsShown(subject.actions);
+  await nextFrames(page(subject), 4);
+}
+
+interface Layout {
+  readonly rows: Record<string, string>;
+  readonly bubbles: string[];
+  readonly scrollTop: number;
+}
+
+/** Every drawn row and bubble box, and where the list is scrolled to. */
+async function layoutOf(page: Page): Promise<Layout> {
+  const rows = await rowBoxes(page);
+  const rest = await page.evaluate((scroller) => {
+    const bubbles = Array.from(
+      document.querySelectorAll(
+        '[data-courier-bubble], [data-user-message-display] > [tabindex="-1"]',
+      ),
+    ).map((el) => {
+      const r = el.getBoundingClientRect();
+      return `${String(r.left)},${String(r.top)}+${String(r.width)}x${String(r.height)}`;
+    });
+    return {
+      bubbles,
+      scrollTop: document.querySelector(scroller)?.scrollTop ?? Number.NaN,
+    };
+  }, SCROLLER);
+  return { rows, ...rest };
+}
+
+interface StripReading {
+  readonly placement: string | null;
+  readonly line: Box;
+  readonly bubble: Box;
+  /** Text and time boxes of the message's row the strip's box meets. */
+  readonly textHits: number;
+  readonly timeHits: number;
+  readonly textBoxes: number;
+  readonly timeBoxes: number;
+}
+
+/** The shown strip against its bubble and every text and time box of its row. */
+async function readStrip(subject: Subject): Promise<StripReading> {
+  return subject.group.evaluate((group) => {
+    const line = group.querySelector(
+      '[data-testid="courier-bubble-line"]',
+    ) as HTMLElement | null;
+    const bubble =
+      group.querySelector("[data-courier-bubble]") ??
+      group.querySelector(':scope > [tabindex="-1"]');
+    if (line === null || bubble === null) throw new Error("no strip or bubble");
+    const l = line.getBoundingClientRect();
+    const meets = (r: DOMRect): boolean =>
+      r.width > 0 &&
+      r.height > 0 &&
+      r.right > l.left + 0.5 &&
+      r.left < l.right - 0.5 &&
+      r.bottom > l.top + 0.5 &&
+      r.top < l.bottom - 0.5;
+    const row = group.closest("[data-row-key]") ?? group;
+    const texts: DOMRect[] = [];
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode(); t !== null; t = walker.nextNode()) {
+      if ((t.textContent ?? "").trim() === "" || line.contains(t)) continue;
+      const range = document.createRange();
+      range.selectNodeContents(t);
+      texts.push(...Array.from(range.getClientRects()));
+    }
+    const times = Array.from(
+      row.querySelectorAll("[data-courier-bubble-stamp], time"),
+    )
+      .filter((el) => !line.contains(el))
+      .map((el) => el.getBoundingClientRect());
+    const b = bubble.getBoundingClientRect();
+    const box = (r: DOMRect): Box => ({
+      top: r.top,
+      bottom: r.bottom,
+      left: r.left,
+      right: r.right,
+    });
+    return {
+      placement: line.getAttribute("data-placement"),
+      line: box(l),
+      bubble: box(b),
+      textHits: texts.filter(meets).length,
+      timeHits: times.filter(meets).length,
+      textBoxes: texts.length,
+      timeBoxes: times.length,
+    };
+  });
+}
+
+function expectClearOfContent(reading: StripReading): void {
+  // The boxes are there to be cleared: a reading with none proves nothing.
+  expect(reading.textBoxes).toBeGreaterThan(0);
+  expect(reading.timeBoxes).toBeGreaterThan(0);
+  expect(reading.textHits).toBe(0);
+  expect(reading.timeHits).toBe(0);
+}
+
+/** The strip stands beside the bubble, 8px off it and centred on it. */
+function expectBeside(reading: StripReading, own: boolean): void {
+  expect(reading.placement).toBe("beside");
+  const gap = own
+    ? reading.bubble.left - reading.line.right
+    : reading.line.left - reading.bubble.right;
+  expect(Math.abs(gap - GAP_PX)).toBeLessThanOrEqual(1);
+  const centreOffset =
+    (reading.line.top + reading.line.bottom) / 2 -
+    (reading.bubble.top + reading.bubble.bottom) / 2;
+  expect(Math.abs(centreOffset)).toBeLessThanOrEqual(1);
+  expect(reading.line.bottom - reading.line.top).toBeCloseTo(BUTTON_PX, 0);
+}
+
+test.describe("desktop 1280x900", () => {
+  test.use({ viewport: { width: 1280, height: 900 } });
+
+  for (const target of BUBBLES) {
+    test(`hover: ${target.name}, the strip stands beside the bubble and nothing moves`, async ({
+      page,
+    }) => {
+      await openSide(page, "");
+      const subject = await subjectOf(page, target.text);
+      await pointAway(page);
+      const before = await layoutOf(page);
+
+      await hoverBubble(subject);
+      expectBeside(await readStrip(subject), target.own);
+      expectClearOfContent(await readStrip(subject));
+      expect(await layoutOf(page)).toEqual(before);
+
+      await pointAway(page);
+      await expect
+        .poll(() =>
+          subject.actions.evaluate((el) => getComputedStyle(el).opacity),
+        )
+        .toBe("0");
+      expect(await layoutOf(page)).toEqual(before);
+    });
+
+    test(`keyboard focus: ${target.name}, the strip stands beside the bubble and nothing moves`, async ({
+      page,
+    }) => {
+      await openSide(page, "");
+      const subject = await subjectOf(page, target.text);
+      await pointAway(page);
+      const before = await layoutOf(page);
+
+      await focusByKey(subject);
+      expectBeside(await readStrip(subject), target.own);
+      expectClearOfContent(await readStrip(subject));
+      expect(await layoutOf(page)).toEqual(before);
+
+      await subject.group.evaluate(() => {
+        if (document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+      });
+      await expect
+        .poll(() =>
+          subject.actions.evaluate((el) => getComputedStyle(el).opacity),
+        )
+        .toBe("0");
+      expect(await layoutOf(page)).toEqual(before);
+    });
+  }
+
+  test("tab order is Reply, thread, details, copy, and a rule with 4px clear each side stands between the pairs", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_ONE.text);
+    await focusByKey(subject);
+    const order = ["Reply"];
+    for (let press = 1; press < NAMES.length; press += 1) {
+      await page.keyboard.press("Tab");
+      order.push(
+        await page.evaluate(
+          () => document.activeElement?.getAttribute("aria-label") ?? "",
+        ),
+      );
+    }
+    expect(order).toEqual(NAMES);
+
+    const divider = subject.line.locator("[data-courier-action-divider]");
+    await expect(divider).toHaveCount(1);
+    const rule = await boxOf(divider);
+    expect(rule.right - rule.left).toBeCloseTo(1, 0);
+    expect(rule.bottom - rule.top).toBeCloseTo(16, 0);
+    const thread = await boxOf(
+      subject.line.getByRole("button", { name: "Create thread" }),
+    );
+    const details = await boxOf(
+      subject.line.getByRole("button", { name: "Message details" }),
+    );
+    expect(Math.abs(rule.left - thread.right - 4)).toBeLessThanOrEqual(1);
+    expect(Math.abs(details.left - rule.right - 4)).toBeLessThanOrEqual(1);
+  });
+
+  test("a click on Reply sets the reply quote", async ({ page }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_ONE.text);
+    await hoverBubble(subject);
+    await subject.line.getByRole("button", { name: "Reply" }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__courierBubbleLineRoom?.replyText()),
+      )
+      .toContain("Bot one: done.");
+  });
+
+  test("a click on Create thread, Message details or Copy text lands on that button once", async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_ONE.text);
+    await page.evaluate(() => {
+      window.__clickedActions = [];
+      document.addEventListener(
+        "click",
+        (event) => {
+          const target = event.target instanceof Element ? event.target : null;
+          window.__clickedActions?.push(
+            target?.closest("button")?.getAttribute("aria-label") ??
+              "elsewhere",
+          );
+        },
+        true,
+      );
+    });
+    await hoverBubble(subject);
+    await subject.line.getByRole("button", { name: "Create thread" }).click();
+    expect(await page.evaluate(() => window.__clickedActions)).toEqual([
+      "Create thread",
+    ]);
+
+    await hoverBubble(subject);
+    await subject.line.getByRole("button", { name: "Message details" }).click();
+    await expect(page.getByTestId("courier-message-details")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
+
+    await hoverBubble(subject);
+    await subject.line.getByRole("button", { name: "Copy text" }).click();
+    await expect(subject.group.getByRole("status")).toHaveText("Copied");
+  });
+
+  test("the bot's bubble is exactly min(C, max(208, C - 129)) wide and the person's min(0.86C, max(208, C - 157)), whatever shows", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const bot = await subjectOf(page, "Cap bot:");
+    const own = await subjectOf(page, "Cap own:");
+    const botColumn = async (): Promise<number> =>
+      bot.line.evaluate((el) => {
+        const holder = el instanceof HTMLElement ? el.offsetParent : null;
+        return holder?.getBoundingClientRect().width ?? Number.NaN;
+      });
+    const ownColumn = async (): Promise<number> =>
+      own.group.evaluate((group) => {
+        const column = group.matches("[data-user-message-display]")
+          ? group
+          : group.querySelector("[data-user-message-display]");
+        return column?.getBoundingClientRect().width ?? Number.NaN;
+      });
+    const widths = async (): Promise<{ bot: number; own: number }> => ({
+      bot: (await boxOf(bot.bubble)).right - (await boxOf(bot.bubble)).left,
+      own: (await boxOf(own.bubble)).right - (await boxOf(own.bubble)).left,
+    });
+    const check = async (): Promise<void> => {
+      const c = await botColumn();
+      const d = await ownColumn();
+      const now = await widths();
+      expect(
+        Math.abs(now.bot - Math.min(c, Math.max(208, c - 129))),
+      ).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(now.own - Math.min(0.86 * d, Math.max(208, d - 157))),
+      ).toBeLessThanOrEqual(1);
+    };
+    await check();
+    const resting = await widths();
+    // The cap is long past the text's own width: the bubbles are at it.
+    expect(resting.bot).toBeGreaterThan(208);
+
+    await hoverBubble(bot);
+    expect(await widths()).toEqual(resting);
+    await check();
+    await focusByKey(own);
+    expect(await widths()).toEqual(resting);
+    await check();
+  });
+
+  test("no state from a click: a bot's bubble, clicked and left, hides its actions and keeps an untouched bubble's border", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_ONE.text);
+    const untouched = await subjectOf(page, BOT_TWELVE.text);
+    await pointAway(page);
+    const look = (target: Subject): Promise<string> =>
+      target.bubble.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return `${style.borderColor}|${style.boxShadow}`;
+      });
+    const rest = await look(untouched);
+
+    await hoverBubble(subject);
+    await subject.bubble.click({ position: { x: 30, y: 10 } });
+    await pointAway(page);
+    await expect
+      .poll(
+        () =>
+          subject.actions.evaluate((el) => {
+            const style = getComputedStyle(el);
+            return `${style.opacity}|${style.pointerEvents}`;
+          }),
+        { timeout: 200 },
+      )
+      .toBe("0|none");
+    await expect.poll(() => look(subject)).toBe(rest);
+  });
+
+  test("no state from a click: your own bubble, clicked and left, hides its actions", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, OWN_ONE.text);
+    const untouched = await subjectOf(page, OWN_TWELVE.text);
+    await pointAway(page);
+    const look = (target: Subject): Promise<string> =>
+      target.bubble.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return `${style.borderColor}|${style.boxShadow}|${style.outlineStyle}`;
+      });
+    const rest = await look(untouched);
+
+    await hoverBubble(subject);
+    await subject.bubble.click({ position: { x: 30, y: 10 } });
+    await pointAway(page);
+    await expect
+      .poll(
+        () =>
+          subject.actions.evaluate((el) => {
+            const style = getComputedStyle(el);
+            return `${style.opacity}|${style.pointerEvents}`;
+          }),
+        { timeout: 200 },
+      )
+      .toBe("0|none");
+    await expect.poll(() => look(subject)).toBe(rest);
+  });
+
+  test("after a click a key still shows the actions, an open details card keeps them, and they hide once it closes", async ({
+    page,
+  }) => {
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_ONE.text);
+    await hoverBubble(subject);
+    await subject.bubble.click({ position: { x: 30, y: 10 } });
+    await pointAway(page);
+    await expect
+      .poll(() =>
+        subject.actions.evaluate((el) => getComputedStyle(el).opacity),
+      )
+      .toBe("0");
+
+    // The bubble holds focus from the click; a key's focus on an action shows them.
+    await tabUntilFocused(page, "Reply");
+    await expectActionsShown(subject.actions);
+    await subject.group.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    });
+    await expect
+      .poll(() =>
+        subject.actions.evaluate((el) => getComputedStyle(el).opacity),
+      )
+      .toBe("0");
+
+    await hoverBubble(subject);
+    await subject.line.getByRole("button", { name: "Message details" }).click();
+    await expect(page.getByTestId("courier-message-details")).toBeVisible();
+    await pointAway(page);
+    await nextFrames(page, 20);
+    expect(
+      await subject.actions.evaluate((el) => getComputedStyle(el).opacity),
+    ).toBe("1");
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("courier-message-details")).toHaveCount(0);
+    await subject.group.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    });
+    await expect
+      .poll(() =>
+        subject.actions.evaluate((el) => getComputedStyle(el).opacity),
+      )
+      .toBe("0");
+  });
+
+  test("reduced motion: the strip does not fade", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openSide(page, "");
+    const subject = await subjectOf(page, BOT_ONE.text);
+    await hoverBubble(subject);
+    const reduced = await subject.line.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return `${style.transitionProperty}|${style.transitionDuration}`;
+    });
+    expect(reduced === "none|0.1s" || reduced.endsWith("|0s")).toBe(true);
+
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const motion = await subject.line.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return `${style.transitionProperty}|${style.transitionDuration}`;
+    });
+    expect(motion).toBe("opacity|0.15s");
+  });
+});
+
+for (const width of [239, 340] as const) {
+  test.describe(`a ${String(width)}px pane, desktop 1280x900`, () => {
+    test.use({ viewport: { width: 1280, height: 900 } });
+
+    for (const target of [BOT_TWELVE, OWN_TWELVE]) {
+      test(`${target.name}: the actions float on the bubble's bottom edge, take no room and cover nothing`, async ({
+        page,
+      }) => {
+        await openSide(page, `&width=${String(width)}`);
+        const subject = await subjectOf(page, target.text);
+        await pointAway(page);
+        const before = await layoutOf(page);
+
+        await hoverBubble(subject);
+        const reading = await readStrip(subject);
+        expect(reading.placement).toBe("edge");
+        expect(
+          Math.abs(reading.line.bottom - reading.bubble.bottom - 8),
+        ).toBeLessThanOrEqual(1);
+        expect(reading.line.bottom - reading.line.top).toBeCloseTo(20, 0);
+        expectClearOfContent(reading);
+        expect(await layoutOf(page)).toEqual(before);
+
+        await pointAway(page);
+        await expect
+          .poll(() =>
+            subject.actions.evaluate((el) => getComputedStyle(el).opacity),
+          )
+          .toBe("0");
+        expect(await layoutOf(page)).toEqual(before);
+      });
+    }
+  });
+}
+
+test.describe("group chat, desktop 1280x900", () => {
+  test.use({ viewport: { width: 1280, height: 900 } });
+
+  /** The shown strip is inside the pane and over no control. */
+  async function expectStripSafe(subject: Subject): Promise<void> {
+    const pane = await boxOf(page(subject).locator(PANE));
+    const line = await boxOf(subject.line);
+    expect(line.left).toBeGreaterThanOrEqual(pane.left - 0.5);
+    expect(line.right).toBeLessThanOrEqual(pane.right + 0.5);
+    expect(line.top).toBeGreaterThanOrEqual(pane.top - 0.5);
+    expect(line.bottom).toBeLessThanOrEqual(pane.bottom + 0.5);
+    const scroller = await boxOf(page(subject).locator(SCROLLER));
+    expect(line.top).toBeGreaterThanOrEqual(scroller.top - 0.5);
+    expect(line.bottom).toBeLessThanOrEqual(scroller.bottom + 0.5);
+    for (const control of [HEADER_CONTROL, COMPOSER]) {
+      const box = await boxOf(page(subject).locator(control));
+      const apart =
+        line.right <= box.left ||
+        line.left >= box.right ||
+        line.bottom <= box.top ||
+        line.top >= box.bottom;
+      expect(apart).toBe(true);
+    }
+    // Each button is what a click at its centre reaches.
+    const buttons = subject.line.getByRole("button");
+    const count = await buttons.count();
+    expect(count).toBeGreaterThanOrEqual(NAMES.length);
+    for (let i = 0; i < count; i += 1) {
+      expect(
+        await buttons.nth(i).evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return el.contains(
+            document.elementFromPoint(
+              (r.left + r.right) / 2,
+              (r.top + r.bottom) / 2,
+            ),
+          );
+        }),
+      ).toBe(true);
+    }
+  }
+
+  test("a bot's bubble beside its mascot, after the last message above the message box: the strip stays in the pane over no control", async ({
+    page,
+  }) => {
+    await openSide(page, "&group=1");
+    const subject = await subjectOf(page, "Reply to teammate:");
+    await page
+      .locator(SCROLLER)
+      .evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
+    await nextFrames(page, 10);
+    await expect(
+      page.locator('[data-testid^="bot-mascot-"]').last(),
+    ).toBeVisible();
+    await hoverBubble(subject);
+    await expectStripSafe(subject);
+    expect((await readStrip(subject)).placement).toBe("beside");
+  });
+
+  test("the first message under the header: the strip stays in the pane over no control", async ({
+    page,
+  }) => {
+    await openSide(page, "&group=1");
+    const subject = await subjectOf(page, OWN_ONE.text);
+    await page.locator(SCROLLER).evaluate((el) => el.scrollTo({ top: 0 }));
+    await nextFrames(page, 10);
+    await hoverBubble(subject);
+    await expectStripSafe(subject);
+    expect((await readStrip(subject)).placement).toBe("beside");
+  });
+
+  test("a bubble with a thread chip: the strip stays clear of the chip and the chip stays clickable", async ({
+    page,
+  }) => {
+    await openSide(page, "&group=1");
+    const subject = await subjectOf(page, "Threaded:");
+    const chip = subject.group.locator(CHIP);
+    await expect(chip).toBeVisible();
+    await hoverBubble(subject);
+    await expectStripSafe(subject);
+
+    const line = await boxOf(subject.line);
+    const box = await boxOf(chip);
+    expect(
+      line.right <= box.left ||
+        line.left >= box.right ||
+        line.bottom <= box.top ||
+        line.top >= box.bottom,
+    ).toBe(true);
+    // A real click reaches the chip: the pointer moves onto it and stays on it.
+    await page.evaluate(() => {
+      window.__clickedActions = [];
+      document.addEventListener(
+        "click",
+        (event) => {
+          const target = event.target instanceof Element ? event.target : null;
+          window.__clickedActions?.push(
+            target?.closest('[data-testid="courier-thread-chip"]') === null
+              ? "elsewhere"
+              : "chip",
+          );
+        },
+        true,
+      );
+    });
+    await chip.click();
+    expect(await page.evaluate(() => window.__clickedActions)).toEqual([
+      "chip",
+    ]);
+  });
+});

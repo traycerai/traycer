@@ -1,3 +1,4 @@
+import { createRef } from "react";
 import {
   afterEach,
   beforeEach,
@@ -198,6 +199,8 @@ describe("on a phone", () => {
       <CourierBubbleLine
         place="below"
         align="end"
+        bubbleRef={createRef<HTMLDivElement>()}
+        columnRef={createRef<HTMLDivElement>()}
         actions={
           <CourierBubbleActions
             scope={SCOPE}

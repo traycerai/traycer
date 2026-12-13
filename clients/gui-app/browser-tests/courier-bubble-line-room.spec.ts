@@ -7,6 +7,15 @@ import {
   type TestInfo,
 } from "@playwright/test";
 
+import {
+  ANY_BUBBLE_IN_GROUP,
+  SCROLLER,
+  boxOf,
+  expectActionsShown,
+  groupOf,
+  rowBoxes,
+  tabUntilFocused,
+} from "./support/courier-bubble-line.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
 // A bubble's actions float on its bottom edge as a pill and cover nothing
@@ -21,11 +30,6 @@ declare global {
   interface Window {
     __linkTaps?: string[];
     __events?: string[];
-    __courierBubbleLineRoom?: {
-      readonly ready: true;
-      readonly setTheme: (mode: "light" | "dark") => void;
-      readonly appendSend: () => void;
-    };
   }
 }
 
@@ -49,28 +53,9 @@ interface BubbleCase {
   readonly onItsWay: boolean;
 }
 
-const ANY_BUBBLE_IN_GROUP = '[data-courier-bubble], [tabindex="-1"]';
 const IN_TURN_OVERLAP = 0;
 /** The pill hangs 8px under every bubble, running or completed. */
 const PILL_HANG = 8;
-
-/**
- * The element that holds a bubble and its actions. `text` is the bubble's
- * opening words; a short bubble whose words other bubbles contain is named by
- * its block (`block:<id>`, a bot's send) or its row (`row:<message id>`).
- */
-function groupOf(page: Page, text: string): Locator {
-  const groups = page.locator(".group\\/courier-bubble");
-  if (text.startsWith("block:")) {
-    const id = text.slice("block:".length);
-    return groups.filter({ has: page.locator(`[data-block-id="${id}"]`) });
-  }
-  if (text.startsWith("row:")) {
-    const id = text.slice("row:".length);
-    return page.locator(`[data-message-id="${id}"] .group\\/courier-bubble`);
-  }
-  return groups.filter({ hasText: text });
-}
 
 /** A bot's bubble or a person's, found as {@link groupOf} finds its group. */
 function bubbleBox(page: Page, text: string): Locator {
@@ -449,8 +434,6 @@ const ROW_HEIGHTS: Record<
 /** The fixture's running turn: its row's message id is `message-20`. */
 const RUNNING_ROW_INDEX = 20;
 
-const SCROLLER = '[data-testid="chat-messages-scroll"]';
-
 async function openAt(page: Page, query: string): Promise<void> {
   await page.goto(`${fixture("courier-bubble-line-room")}${query}`);
   await page.waitForFunction(
@@ -467,24 +450,6 @@ async function openFixture(page: Page): Promise<void> {
 /** The same conversation with a teammate writing in it: a group chat. */
 async function openGroupFixture(page: Page): Promise<void> {
   await openAt(page, "?group=1");
-}
-
-interface Box {
-  readonly top: number;
-  readonly bottom: number;
-  readonly left: number;
-  readonly right: number;
-}
-
-async function boxOf(locator: Locator): Promise<Box> {
-  const box = await locator.boundingBox();
-  if (box === null) throw new Error(`no layout box for ${locator.toString()}`);
-  return {
-    top: box.y,
-    bottom: box.y + box.height,
-    left: box.x,
-    right: box.x + box.width,
-  };
 }
 
 async function heightOf(locator: Locator): Promise<number> {
@@ -506,19 +471,6 @@ async function heightsOfRowsOf(
     }
     return heights;
   }, messageId);
-}
-
-/** Every drawn row's top and height, by its key. */
-async function rowBoxes(page: Page): Promise<Record<string, string>> {
-  return page.evaluate(() => {
-    const boxes: Record<string, string> = {};
-    for (const row of document.querySelectorAll("[data-row-key]")) {
-      const { top, height } = row.getBoundingClientRect();
-      boxes[row.getAttribute("data-row-key") ?? ""] =
-        `${String(top)}+${String(height)}`;
-    }
-    return boxes;
-  });
 }
 
 /** Every row's height, read down the whole list a screen at a time. */
@@ -604,25 +556,6 @@ function nextOf(subject: Subject): Locator {
   if (subject.next === null)
     throw new Error("this bubble has nothing after it");
   return subject.next;
-}
-
-/** Presses Tab, at most a few times, until the button named `name` holds focus. */
-async function tabUntilFocused(page: Page, name: string): Promise<void> {
-  for (let press = 0; press < 4; press += 1) {
-    await page.keyboard.press("Tab");
-    const focused = await page.evaluate(
-      () => document.activeElement?.getAttribute("aria-label") ?? null,
-    );
-    if (focused === name) return;
-  }
-  throw new Error(`Tab did not reach ${name} within 4 presses`);
-}
-
-/** The actions have faded in: the pill is what the reader sees. */
-async function expectActionsShown(actions: Locator): Promise<void> {
-  await expect
-    .poll(() => actions.evaluate((el) => getComputedStyle(el).opacity))
-    .toBe("1");
 }
 
 interface PillReading {
