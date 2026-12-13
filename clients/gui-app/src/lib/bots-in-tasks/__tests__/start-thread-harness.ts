@@ -172,12 +172,17 @@ export type CreateChatAnswer = "answer" | "never" | "held" | CreateChatRefusal;
  * store cannot hold yet, any thread while the task's chats are still being
  * updated, or a thread from a message the bot's chat no longer holds.
  */
-type CreateChatRefusal = "store-not-ready" | "task-updating" | "message-gone";
+type CreateChatRefusal =
+  | "store-not-ready"
+  | "task-updating"
+  | "message-gone"
+  | "invalid-argument";
 
 const REFUSAL_CODES = {
   "store-not-ready": "CHAT_STORE_FEATURE_UNAVAILABLE",
   "task-updating": "TASK_UPDATING",
-  "message-gone": "E_INVALID_ARGUMENT",
+  "message-gone": "E_THREAD_ANCHOR_REMOVED",
+  "invalid-argument": "E_INVALID_ARGUMENT",
 } as const;
 
 /** The task's host and `OTHER_HOST_ID`, the two computers this rig knows. */
@@ -266,7 +271,8 @@ async function bootApp(createChat: CreateChatAnswer): Promise<App> {
           if (
             createChat === "store-not-ready" ||
             createChat === "task-updating" ||
-            createChat === "message-gone"
+            createChat === "message-gone" ||
+            createChat === "invalid-argument"
           ) {
             throw new HostRpcErrorClass({
               code: REFUSAL_CODES[createChat],

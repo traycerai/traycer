@@ -5,7 +5,10 @@ import { createElement, type ReactNode } from "react";
 import { toast } from "sonner";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { HostMethodVersionUnsatisfiedError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { hostRpcRegistry, type HostRpcRegistry } from "@traycer/protocol/host";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
@@ -54,7 +57,10 @@ const PLAIN_REQUEST: CreateChatMutationInput = {
   initialMessage: null,
 };
 
-function fixtureAt(minor: number): {
+function fixtureAt(
+  minor: number,
+  refusal: "E_THREAD_ANCHOR_REMOVED" | "E_INVALID_ARGUMENT" | null,
+): {
   readonly messenger: FloorEnforcingMessenger<HostRpcRegistry>;
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
   readonly client: HostClient<HostRpcRegistry>;
@@ -70,9 +76,18 @@ function fixtureAt(minor: number): {
       registry: hostRpcRegistry,
       requestId: () => "req-thread-floor",
       handlers: {
-        "epic.createChat": (request: { readonly chatId: string }) => ({
-          chatId: request.chatId,
-        }),
+        "epic.createChat": (request: { readonly chatId: string }) => {
+          if (refusal !== null) {
+            throw new HostRpcError({
+              code: refusal,
+              message: "The host refused this create.",
+              requestId: "req-thread-floor",
+              method: "epic.createChat",
+              fatalDetails: null,
+            });
+          }
+          return { chatId: request.chatId };
+        },
       },
     },
     handshake,
@@ -117,7 +132,7 @@ afterEach(() => {
 
 describe("useEpicCreateChatForHostClient with a thread", () => {
   it("sends nothing to a connection at 1.5 and says the computer is older", async () => {
-    const fixture = fixtureAt(5);
+    const fixture = fixtureAt(5, null);
     const { result } = renderHook(
       () => useEpicCreateChatForHostClient(fixture.client),
       { wrapper: fixture.Wrapper },
@@ -139,7 +154,7 @@ describe("useEpicCreateChatForHostClient with a thread", () => {
   });
 
   it("sends it at 1.6", async () => {
-    const fixture = fixtureAt(6);
+    const fixture = fixtureAt(6, null);
     const { result } = renderHook(
       () => useEpicCreateChatForHostClient(fixture.client),
       { wrapper: fixture.Wrapper },
@@ -154,7 +169,7 @@ describe("useEpicCreateChatForHostClient with a thread", () => {
   });
 
   it("still sends a request with no thread at 1.5", async () => {
-    const fixture = fixtureAt(5);
+    const fixture = fixtureAt(5, null);
     const { result } = renderHook(
       () => useEpicCreateChatForHostClient(fixture.client),
       { wrapper: fixture.Wrapper },
@@ -165,5 +180,42 @@ describe("useEpicCreateChatForHostClient with a thread", () => {
     });
 
     expect(fixture.messenger.dispatched).toEqual(["epic.createChat"]);
+  });
+});
+
+describe("useEpicCreateChatForHostClient with a thread the host refuses", () => {
+  const ANCHORED_REQUEST: CreateChatMutationInput = {
+    ...THREAD_REQUEST,
+    thread: { botChatId: "bot-1", anchorMessageId: "m-1", anchorAt: 1_000 },
+  };
+  const GONE = "That message was deleted, so a thread can't start from it.";
+
+  async function refuse(
+    refusal: "E_THREAD_ANCHOR_REMOVED" | "E_INVALID_ARGUMENT",
+  ): Promise<void> {
+    const fixture = fixtureAt(7, refusal);
+    const { result } = renderHook(
+      () => useEpicCreateChatForHostClient(fixture.client),
+      { wrapper: fixture.Wrapper },
+    );
+    await act(async () => {
+      await result.current.mutateAsync(ANCHORED_REQUEST).catch(() => null);
+    });
+  }
+
+  it("says the message was deleted when its anchor was removed", async () => {
+    await refuse("E_THREAD_ANCHOR_REMOVED");
+
+    expect(vi.mocked(toast.error).mock.calls.map(([text]) => text)).toEqual([
+      GONE,
+    ]);
+  });
+
+  it("does not say so for a plain invalid-argument refusal", async () => {
+    await refuse("E_INVALID_ARGUMENT");
+
+    const toasts = vi.mocked(toast.error).mock.calls.map(([text]) => text);
+    expect(toasts).toHaveLength(1);
+    expect(toasts).not.toContain(GONE);
   });
 });

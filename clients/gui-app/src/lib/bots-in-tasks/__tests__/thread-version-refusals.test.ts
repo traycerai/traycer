@@ -19,8 +19,8 @@ describe("reportThreadCreateRefusal", () => {
       | "CHAT_STORE_FEATURE_UNAVAILABLE"
       | "TASK_UPDATING"
       | "RPC_ERROR"
-      | "E_INVALID_ARGUMENT",
-    fromMessage: boolean,
+      | "E_INVALID_ARGUMENT"
+      | "E_THREAD_ANCHOR_REMOVED",
   ): Promise<{
     readonly handled: boolean;
     readonly toasts: string[];
@@ -42,7 +42,6 @@ describe("reportThreadCreateRefusal", () => {
         method: "epic.createChat",
         fatalDetails: null,
       }),
-      fromMessage,
     );
     return {
       handled,
@@ -53,39 +52,32 @@ describe("reportThreadCreateRefusal", () => {
   }
 
   it("says the task can't hold threads yet", async () => {
-    expect(await refusal("CHAT_STORE_FEATURE_UNAVAILABLE", false)).toEqual({
+    expect(await refusal("CHAT_STORE_FEATURE_UNAVAILABLE")).toEqual({
       handled: true,
       toasts: ["This task can't hold threads yet."],
     });
   });
 
   it("handles a task whose chats are still being updated", async () => {
-    expect(await refusal("TASK_UPDATING", false)).toEqual({
+    expect(await refusal("TASK_UPDATING")).toEqual({
       handled: true,
       toasts: [TASK_UPDATING_MESSAGE],
     });
   });
 
-  it("leaves any other code to the caller", async () => {
-    expect(await refusal("RPC_ERROR", true)).toEqual({
-      handled: false,
-      toasts: [],
-    });
-  });
-
-  it("says the message was deleted when a thread started from a message is refused as invalid", async () => {
-    expect(await refusal("E_INVALID_ARGUMENT", true)).toEqual({
+  it("says the message was deleted when the host names its anchor as removed", async () => {
+    expect(await refusal("E_THREAD_ANCHOR_REMOVED")).toEqual({
       handled: true,
       toasts: ["That message was deleted, so a thread can't start from it."],
     });
   });
 
-  it("leaves an invalid refusal of a fresh thread to the caller", async () => {
-    expect(await refusal("E_INVALID_ARGUMENT", false)).toEqual({
-      handled: false,
-      toasts: [],
-    });
-  });
+  it.each(["RPC_ERROR", "E_INVALID_ARGUMENT"] as const)(
+    "leaves %s to the caller",
+    async (code) => {
+      expect(await refusal(code)).toEqual({ handled: false, toasts: [] });
+    },
+  );
 });
 
 describe("a thread sent to a computer that has rolled back since it was read", () => {

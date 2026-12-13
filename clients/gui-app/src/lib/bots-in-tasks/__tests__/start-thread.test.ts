@@ -396,18 +396,18 @@ describe("a thread from a message the bot's chat no longer holds", () => {
     expect(app.chatTabIds()).toEqual([]);
   });
 
-  it("is left to the generic failure for a fresh thread", async () => {
-    const app = await boot("message-gone");
+  it("is not what a plain invalid-argument refusal says", async () => {
+    const app = await boot("invalid-argument");
     app.putRows([(hostId) => chatRow(BOT_ID, {}, hostId)]);
     const { toast } = await import("sonner");
     vi.mocked(toast.error).mockClear();
 
-    app.startFreshThread();
+    app.startThreadFrom("m-1", "hi", { kind: "block" });
     await settle();
 
-    expect(
-      vi.mocked(toast.error).mock.calls.map(([text]) => text),
-    ).not.toContain(
+    const toasts = vi.mocked(toast.error).mock.calls.map(([text]) => text);
+    expect(toasts).toHaveLength(1);
+    expect(toasts).not.toContain(
       "That message was deleted, so a thread can't start from it.",
     );
   });
