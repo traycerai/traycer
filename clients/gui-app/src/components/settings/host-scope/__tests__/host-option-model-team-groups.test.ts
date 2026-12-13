@@ -21,8 +21,8 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
  * The host list groups a team's sandboxes and pods
  * under the team's name, from the registry row's `?include=owner` principal.
  *
- * A team row follows the SAME picker rules as an own row - burst hidden from a
- * picker, a pod only where the surface lists or offers it, an unconfirmed row
+ * A team row follows the SAME picker rules as an own row - a burst sandbox
+ * offered like any other, a pod only where the surface lists or offers it, an unconfirmed row
  * (`summary === null`) listed by the host list and hidden from a picker - it
  * only lands in its team's group instead of the user's own `sandboxes`.
  */
@@ -115,7 +115,7 @@ function ids(rows: readonly HostScopeOption[]): readonly string[] {
 describe("groupHostOptions teams", () => {
   it("assigns a physical team host to its owner group while keeping its sandbox facts null", () => {
     const machine = physicalTeamRow("team-machine", TEAM_A);
-    const groups = groupHostOptions([machine], true, null, null);
+    const groups = groupHostOptions([machine], true, null);
 
     expect(machine.sandbox).toBeNull();
     expect(hostOptionTeamOwner(machine)).toEqual({
@@ -130,14 +130,10 @@ describe("groupHostOptions teams", () => {
       groups.teams.map(({ teamId, teamName }) => [teamId, teamName]),
     ).toEqual([["team-a", "Alpha"]]);
     expect(ids(groups.teams[0].computers)).toEqual(["team-machine"]);
-    expect(
-      pickableHostOptions([machine], null).map((host) => host.hostId),
-    ).toEqual(["team-machine"]);
-    const composer = groupComposerHostOptions(
-      [machine],
-      { userId: "user-me" },
-      null,
-    );
+    expect(pickableHostOptions([machine]).map((host) => host.hostId)).toEqual([
+      "team-machine",
+    ]);
+    const composer = groupComposerHostOptions([machine], { userId: "user-me" });
     expect(
       composer.teams.map(({ teamId, teamName }) => [teamId, teamName]),
     ).toEqual([["team-a", "Alpha"]]);
@@ -161,7 +157,6 @@ describe("groupHostOptions teams", () => {
       ],
       true,
       null,
-      null,
     );
     expect(groups.teams).toEqual([]);
   });
@@ -170,7 +165,6 @@ describe("groupHostOptions teams", () => {
     const groups = groupHostOptions(
       [sandboxRow("own-1", ME, {}), sandboxRow("team-a-1", TEAM_A, {})],
       true,
-      null,
       null,
     );
     expect(ids(groups.sandboxes)).toEqual(["own-1"]);
@@ -190,7 +184,6 @@ describe("groupHostOptions teams", () => {
       ],
       true,
       null,
-      null,
     );
     expect(ids(groups.agentSandboxes)).toEqual([]);
     expect(ids(groups.sandboxes)).toEqual([]);
@@ -198,7 +191,7 @@ describe("groupHostOptions teams", () => {
     expect(ids(groups.teams[0].agentSandboxes)).toEqual(["team-a-burst"]);
   });
 
-  it("hides a team's burst sandbox from a picker, in every group", () => {
+  it("offers a team's burst sandbox in a picker as one of the team's sandboxes", () => {
     const groups = groupHostOptions(
       [
         sandboxRow("team-a-1", TEAM_A, {}),
@@ -206,19 +199,14 @@ describe("groupHostOptions teams", () => {
       ],
       false,
       null,
-      null,
     );
-    const everywhere = [
-      ...ids(groups.personal),
-      ...ids(groups.sandboxes),
-      ...ids(groups.agentSandboxes),
-      ...groups.teams.flatMap((team) => [
-        ...ids(team.sandboxes),
-        ...ids(team.agentSandboxes),
-      ]),
-    ];
-    expect(everywhere).toEqual(["team-a-1"]);
-    expect(ids(groups.teams[0].sandboxes)).toEqual(["team-a-1"]);
+    expect(ids(groups.teams[0].sandboxes)).toEqual([
+      "team-a-1",
+      "team-a-burst",
+    ]);
+    expect(ids(groups.teams[0].agentSandboxes)).toEqual([]);
+    expect(ids(groups.agentSandboxes)).toEqual([]);
+    expect(ids(groups.sandboxes)).toEqual([]);
   });
 
   it("never lists a team's pod on the host list", () => {
@@ -228,7 +216,6 @@ describe("groupHostOptions teams", () => {
         sandboxRow("team-a-pod", TEAM_A, { kind: "automation" }),
       ],
       true,
-      null,
       null,
     );
     expect(ids(groups.sandboxes)).toEqual([]);
@@ -240,7 +227,7 @@ describe("groupHostOptions teams", () => {
       sandboxRow("team-a-1", TEAM_A, {}),
       sandboxRow("team-a-pod", TEAM_A, { kind: "automation" }),
     ];
-    const picker = groupHostOptions(rows, false, null, null);
+    const picker = groupHostOptions(rows, false, null);
     expect(ids(picker.teams[0].sandboxes)).toEqual(["team-a-1"]);
     expect(ids(picker.sandboxes)).toEqual([]);
   });
@@ -256,7 +243,6 @@ describe("groupHostOptions teams", () => {
         sandboxRow("alpha-2", TEAM_A, {}),
       ],
       true,
-      null,
       null,
     );
     expect(groups.teams.map((team) => team.teamName)).toEqual([
@@ -278,7 +264,6 @@ describe("groupHostOptions teams", () => {
         sandboxRow("early", { kind: "team", id: "team-1", name: "Same" }, {}),
       ],
       true,
-      null,
       null,
     );
     expect(groups.teams.map((team) => team.teamId)).toEqual([
@@ -328,7 +313,6 @@ describe("groupHostOptions teams", () => {
       ],
       true,
       null,
-      null,
     );
     expect(groups.teams).toEqual([]);
     expect(ids(groups.sandboxes)).toEqual(["no-owner", "no-item"]);
@@ -346,7 +330,6 @@ describe("groupHostOptions teams", () => {
       ],
       true,
       null,
-      null,
     );
     expect(groups.teams).toEqual([]);
     expect(ids(groups.sandboxes)).toEqual(["mine"]);
@@ -359,7 +342,6 @@ describe("groupHostOptions teams", () => {
       [teamComputer, personalRow("p-me", ME)],
       true,
       null,
-      null,
     );
     expect(ids(groups.personal)).toEqual(["p-me"]);
     expect(ids(groups.teams[0].computers)).toEqual(["p-team"]);
@@ -368,53 +350,37 @@ describe("groupHostOptions teams", () => {
 
   it("lists a team row that has not answered (summary null) on the host list, and hides it from a picker", () => {
     const rows = [sandboxRow("team-a-unconfirmed", TEAM_A, null)];
-    const hostList = groupHostOptions(rows, true, null, null);
+    const hostList = groupHostOptions(rows, true, null);
     expect(ids(hostList.teams[0].sandboxes)).toEqual(["team-a-unconfirmed"]);
     expect(ids(hostList.sandboxes)).toEqual([]);
 
-    const picker = groupHostOptions(rows, false, null, null);
+    const picker = groupHostOptions(rows, false, null);
     expect(picker.teams.flatMap((team) => ids(team.sandboxes))).toEqual([]);
     expect(picker.teams.flatMap((team) => ids(team.agentSandboxes))).toEqual(
       [],
     );
     expect(ids(picker.sandboxes)).toEqual([]);
   });
-
-  it("keeps a hidden team burst row that keepHostId names, in that team's sandboxes", () => {
-    const rows = [
-      sandboxRow("team-a-1", TEAM_A, {}),
-      sandboxRow("team-a-burst", TEAM_A, { burst: true }),
-    ];
-    const kept = groupHostOptions(rows, false, null, "team-a-burst");
-    expect(kept.teams).toHaveLength(1);
-    expect(ids(kept.teams[0].sandboxes)).toEqual(["team-a-1", "team-a-burst"]);
-    expect(ids(kept.teams[0].agentSandboxes)).toEqual([]);
-    expect(ids(kept.sandboxes)).toEqual([]);
-
-    const notKept = groupHostOptions(rows, false, null, "someone-else");
-    expect(ids(notKept.teams[0].sandboxes)).toEqual(["team-a-1"]);
-  });
 });
 
 describe("pickableHostOptions teams", () => {
-  it("lists personal, then own sandboxes, then each team's sandboxes in team order, never a burst one", () => {
-    const flat = pickableHostOptions(
-      [
-        sandboxRow("bravo-1", TEAM_B, {}),
-        sandboxRow("own-1", ME, {}),
-        personalRow("p1", ME),
-        sandboxRow("alpha-burst", TEAM_A, { burst: true }),
-        sandboxRow("alpha-1", TEAM_A, {}),
-        sandboxRow("own-burst", ME, { burst: true }),
-        sandboxRow("bravo-2", TEAM_B, {}),
-        sandboxRow("own-2", undefined, {}),
-      ],
-      null,
-    );
+  it("lists personal, then own sandboxes, then each team's sandboxes in team order, burst ones included", () => {
+    const flat = pickableHostOptions([
+      sandboxRow("bravo-1", TEAM_B, {}),
+      sandboxRow("own-1", ME, {}),
+      personalRow("p1", ME),
+      sandboxRow("alpha-burst", TEAM_A, { burst: true }),
+      sandboxRow("alpha-1", TEAM_A, {}),
+      sandboxRow("own-burst", ME, { burst: true }),
+      sandboxRow("bravo-2", TEAM_B, {}),
+      sandboxRow("own-2", undefined, {}),
+    ]);
     expect(ids(flat)).toEqual([
       "p1",
       "own-1",
+      "own-burst",
       "own-2",
+      "alpha-burst",
       "alpha-1",
       "bravo-1",
       "bravo-2",

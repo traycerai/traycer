@@ -73,40 +73,33 @@ function useBrowserHostItems(
         ? `Selected · ${followingHostName}`
         : followingHostName,
   };
-  // A picker: no burst sandbox and no Automations pod (see
-  // `pickableHostOptions`); the pinned host always keeps its row.
-  const hosts = pickableHostOptions(options.hosts, hostPin.selection).map(
-    (host) => {
-      const state = hostOptionStatusWord(
+  const hosts = pickableHostOptions(options.hosts).map((host) => {
+    const state = hostOptionStatusWord(host, AVAILABLE_HOST_ROW_SURFACE_STATE);
+    const status = hostChoiceStatus(
+      hostPin.selection === host.hostId,
+      host.isActive,
+      state !== null && host.sandbox?.frozen
+        ? `${state} · ${HOST_FROZEN_WORD}`
+        : state,
+    );
+    const item = {
+      ...openerActionLeaf({
+        id: `open:browser:host:${host.hostId}`,
+        label: host.name,
+        keywords: ["browser", "host", host.name],
+        run: () => {
+          wakeSandboxOnPick(host, null);
+          hostPin.setSelection(host.hostId);
+        },
+      }),
+      disabled: !isHostOptionSelectable(
         host,
+        "pin",
         AVAILABLE_HOST_ROW_SURFACE_STATE,
-      );
-      const status = hostChoiceStatus(
-        hostPin.selection === host.hostId,
-        host.isActive,
-        state !== null && host.sandbox?.frozen
-          ? `${state} · ${HOST_FROZEN_WORD}`
-          : state,
-      );
-      const item = {
-        ...openerActionLeaf({
-          id: `open:browser:host:${host.hostId}`,
-          label: host.name,
-          keywords: ["browser", "host", host.name],
-          run: () => {
-            wakeSandboxOnPick(host, null);
-            hostPin.setSelection(host.hostId);
-          },
-        }),
-        disabled: !isHostOptionSelectable(
-          host,
-          "pin",
-          AVAILABLE_HOST_ROW_SURFACE_STATE,
-        ),
-      };
-      return status === undefined ? item : { ...item, statusBadge: status };
-    },
-  );
+      ),
+    };
+    return status === undefined ? item : { ...item, statusBadge: status };
+  });
   const loading = options.isLoading
     ? [
         {

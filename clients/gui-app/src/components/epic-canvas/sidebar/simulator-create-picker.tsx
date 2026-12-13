@@ -236,10 +236,10 @@ export function SimulatorCreatePickerBody(props: {
   const [query, setQuery] = useState("");
   const hosts = useMemo(
     () =>
-      pickableHostOptions(options.hosts, hostId).filter(
+      pickableHostOptions(options.hosts).filter(
         (host) => host.health.state !== "removed",
       ),
-    [hostId, options.hosts],
+    [options.hosts],
   );
   const host = hosts.find((item) => item.hostId === hostId) ?? null;
   const hostName = host?.name ?? "this machine";

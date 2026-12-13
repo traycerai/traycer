@@ -86,9 +86,7 @@ export function useSandboxReadsEnabled(): boolean {
  * directory's liveness tick (see `sandboxQueryKeys.list`).
  *
  * `data` is `undefined` until the first answer and stays at the last good
- * answer through a failed refetch; a surface that needs to know a sandbox is
- * NOT burst (every picker) must treat `undefined` as "not known", never as
- * "none are burst".
+ * answer through a failed refetch. Pickers need a confirmed sandbox kind.
  */
 export function useSandboxList(): UseQueryResult<SandboxListResponse | null> {
   return useQuery(useSignedInSandboxList());

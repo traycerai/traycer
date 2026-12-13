@@ -95,7 +95,16 @@ const BURST = sandboxOption({
   hostId: "sbx-burst",
   name: "Task box",
   connectable: true,
-  sandbox: listed("awake", false, true, "sbx-burst"),
+  sandbox: {
+    ...listed("awake", false, true, "sbx-burst"),
+    summary: sandboxSummaryFixture({
+      id: "sbx-sbx-burst",
+      hostId: "sbx-burst",
+      state: "awake",
+      burst: true,
+      idleMinutes: 30,
+    }),
+  },
 });
 const UNKNOWN_BURST = sandboxOption({
   hostId: "sbx-unknown",
@@ -189,7 +198,7 @@ function row(hostId: string): HTMLElement {
 }
 
 describe("<HostSwitcher /> sandbox grouping", () => {
-  it("lists personal hosts, then the user's sandboxes in their own group, and never a burst sandbox in a picker", () => {
+  it("lists personal hosts, then the user's sandboxes in their own group, with a confirmed burst sandbox among them and an unanswered one left out", () => {
     renderSwitcher({
       hosts: [PERSONAL, AWAKE, BURST, UNKNOWN_BURST],
       selected: PERSONAL,
@@ -203,12 +212,14 @@ describe("<HostSwitcher /> sandbox grouping", () => {
     expect(group.contains(row("laptop"))).toBe(false);
     expect(row("laptop")).toBeDefined();
 
-    // A burst sandbox is for one agent's task: never offered here. A sandbox
-    // whose control-plane row has not answered might be burst, so it fails
-    // closed too.
-    expect(
-      screen.queryByTestId("settings-host-switcher-option-sbx-burst"),
-    ).toBeNull();
+    // A confirmed burst sandbox is offered like any other. A sandbox whose
+    // control-plane row has not answered might not be one, so it fails closed.
+    expect(group.contains(row("sbx-burst"))).toBe(true);
+    expect(row("sbx-burst").textContent).toContain("$0.12 an hour while awake");
+    expect(row("sbx-burst").textContent).toContain(
+      "destroys itself after 30 idle min",
+    );
+    expect(wakeSandboxOnPick).not.toHaveBeenCalled();
     expect(
       screen.queryByTestId("settings-host-switcher-option-sbx-unknown"),
     ).toBeNull();
@@ -217,18 +228,16 @@ describe("<HostSwitcher /> sandbox grouping", () => {
     ).toBeNull();
   });
 
-  it("keeps the burst sandbox a surface is already pointed at", () => {
+  it("does not keep the unanswered sandbox a surface is already pointed at", () => {
     renderSwitcher({
-      hosts: [PERSONAL, BURST],
-      selected: BURST,
+      hosts: [PERSONAL, UNKNOWN_BURST],
+      selected: UNKNOWN_BURST,
       action: PICKER_ACTION,
       intent: "bind",
     });
     expect(
-      screen
-        .getByTestId("settings-host-switcher-sandboxes")
-        .contains(row("sbx-burst")),
-    ).toBe(true);
+      screen.queryByTestId("settings-host-switcher-option-sbx-unknown"),
+    ).toBeNull();
   });
 
   it("shows the host list's burst sandboxes in a sub-group that starts collapsed", () => {

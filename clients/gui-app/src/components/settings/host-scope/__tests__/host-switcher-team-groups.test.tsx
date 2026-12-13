@@ -353,16 +353,14 @@ describe("<HostSwitcher /> a team's Agent sandboxes", () => {
     expect(teamGroup("team-a").contains(own)).toBe(false);
   });
 
-  it("offers no agent sandbox of a team in a picker", () => {
+  it("offers a team's burst sandbox in a picker as one of the team's sandboxes, with no Agent sandboxes group", () => {
     renderSwitcher({ hosts, action: PICKER_ACTION, intent: "bind" });
     expect(
       screen.queryByTestId(
         "settings-host-switcher-team-team-a-agent-sandboxes",
       ),
     ).toBeNull();
-    expect(
-      screen.queryByTestId("settings-host-switcher-option-alpha-burst"),
-    ).toBeNull();
+    expect(teamGroup("team-a").contains(row("alpha-burst"))).toBe(true);
     expect(teamGroup("team-a").contains(row("alpha-1"))).toBe(true);
   });
 });

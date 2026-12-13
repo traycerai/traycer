@@ -1552,7 +1552,7 @@ describe("Terminals opener sub-page", () => {
     expect(launchedTerminalCwd(opened.ref)).toBe("/remote/feature-worktree");
   });
 
-  it("offers the personal host, never the Automations pod, an agent's burst sandbox or an unanswered sandbox", () => {
+  it("offers the personal host and a confirmed burst sandbox, never the Automations pod or an unanswered sandbox", () => {
     const dialable = (hostId: string, label: string): HostDirectoryEntry => ({
       hostId,
       label,
@@ -1611,8 +1611,8 @@ describe("Terminals opener sub-page", () => {
     );
 
     expect(labels).toContain("Create terminal on Remote Terminal Mac");
+    expect(labels).toContain("Create terminal on Task box");
     expect(labels).not.toContain("Create terminal on Automations");
-    expect(labels).not.toContain("Create terminal on Task box");
     expect(labels).not.toContain("Create terminal on Unanswered box");
   });
 

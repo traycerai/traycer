@@ -118,9 +118,7 @@ export function buildSweepHostPickerRows(input: {
   readonly hosts: readonly HostScopeOption[];
   readonly defaultHostId: string | null;
 }): readonly SweepHostPickerRow[] {
-  // A picker like any other: no burst sandbox, and a sandbox only once the
-  // control plane has said it is not one (`pickableHostOptions`).
-  return pickableHostOptions(input.hosts, input.defaultHostId).map((host) => ({
+  return pickableHostOptions(input.hosts).map((host) => ({
     host,
     isDefault: host.hostId === input.defaultHostId,
   }));

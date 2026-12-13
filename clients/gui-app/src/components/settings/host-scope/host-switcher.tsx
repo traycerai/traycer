@@ -67,7 +67,6 @@ import {
 import {
   IN_THIS_TASK_LABEL,
   MANAGE_SANDBOXES_IN_SETTINGS,
-  NO_MATCH_ELSEWHERE_LINE,
   SANDBOXES_YOU_STARTED_LABEL,
   SEARCH_HOSTS_PLACEHOLDER,
   YOURS_GROUP_LABEL,
@@ -133,8 +132,8 @@ interface HostSwitcherActionPresentation {
 
 /**
  * The composer and new-terminal pickers' mode (the sandboxes redesign): the
- * person's computers under `Yours`, the sandboxes they started or kept in one
- * collapsed group, a New sandbox row per configuration with a gear, and
+ * person's computers under `Yours`, started and other sandboxes in collapsed
+ * groups, a New sandbox row per configuration with a gear, and
  * `Manage sandboxes in Settings` at the foot. A pick here only STAGES: no
  * sandbox is woken or created until the first action (the send, or the
  * terminal open), so this mode never calls `wakeSandboxOnPick`. A chat's
@@ -555,8 +554,6 @@ export function HostSwitcher(props: {
                   selected={selected}
                 />
                 {trailingAction === null ? null : (
-                  // The composer's footer stays under a search that matched
-                  // nothing: it is where the rest are.
                   <CommandGroup forceMount={props.composer !== null}>
                     <CommandItem
                       forceMount={props.composer !== null}
@@ -674,15 +671,13 @@ function composerSearchFilter(
     : 0;
 }
 
-/** The composer's empty search: no host of yours, and where the rest are. */
 function HostSwitcherNoMatch(props: { readonly search: string }): ReactNode {
   return (
     <div
-      className="flex flex-col gap-0.5 px-2 py-3 text-center text-ui-sm text-muted-foreground"
+      className="px-2 py-3 text-center text-ui-sm text-muted-foreground"
       data-testid="host-switcher-composer-no-match"
     >
-      <span>{noHostMatchesLine(props.search.trim())}</span>
-      <span className="text-ui-xs">{NO_MATCH_ELSEWHERE_LINE}</span>
+      {noHostMatchesLine(props.search.trim())}
     </div>
   );
 }
@@ -872,13 +867,8 @@ function HostSwitcherGroups(props: {
   }
   const groups = groupHostOptions(
     props.hosts,
-    // Settings' list is the account's HOST LIST, and the only switcher that
-    // owns Add host: it shows every sandbox, burst ones included, under their
-    // own collapsed group. Every other surface is a picker and offers no burst
-    // sandbox.
     props.action?.kind === "add-host",
     null,
-    props.selected?.hostId ?? null,
   );
   return (
     <>
@@ -956,9 +946,8 @@ function HostSwitcherGroups(props: {
 
 /**
  * The composer mode's groups: `In this task` (in-task pickers), `Yours`,
- * team computers under their team names, `Sandboxes you started` collapsed
- * behind its count, then the New sandbox
- * group headed by the defining line.
+ * team computers under their team names, the existing sandbox groups and
+ * the New sandbox group.
  */
 function HostSwitcherComposerGroups(props: {
   readonly hosts: readonly HostScopeOption[];
@@ -973,14 +962,26 @@ function HostSwitcherComposerGroups(props: {
   const { composer } = props;
   const inTask = composer.inThisTask ?? [];
   const inTaskIds = new Set(inTask.map((host) => host.hostId));
-  const groups = groupComposerHostOptions(
-    props.hosts,
-    { userId: composer.viewerUserId },
-    props.selected?.hostId ?? null,
-  );
+  const groups = groupComposerHostOptions(props.hosts, {
+    userId: composer.viewerUserId,
+  });
   // A host the task already uses is listed once, under In this task.
   const yours = groups.yours.filter((host) => !inTaskIds.has(host.hostId));
-  const started = groups.started.filter((host) => !inTaskIds.has(host.hostId));
+  const sandboxGroups = [
+    {
+      title: SANDBOXES_YOU_STARTED_LABEL,
+      testId: "host-switcher-sandboxes-you-started",
+      hosts: groups.started,
+    },
+    {
+      title: "Other sandboxes",
+      testId: "host-switcher-other-sandboxes",
+      hosts: groups.other,
+    },
+  ].map((group) => ({
+    ...group,
+    hosts: group.hosts.filter((host) => !inTaskIds.has(host.hostId)),
+  }));
   const teams = groups.teams
     .map((team) => ({
       ...team,
@@ -992,7 +993,7 @@ function HostSwitcherComposerGroups(props: {
     ![
       ...inTask,
       ...yours,
-      ...started,
+      ...sandboxGroups.flatMap((group) => group.hosts),
       ...teams.flatMap((team) => team.computers),
     ].some((host) => composerHostMatches(host, props.search));
   return (
@@ -1041,19 +1042,22 @@ function HostSwitcherComposerGroups(props: {
           })}
         </CommandGroup>
       ))}
-      {started.length === 0 ? null : (
-        <HostSwitcherSandboxGroup
-          title={SANDBOXES_YOU_STARTED_LABEL}
-          countLabel={sandboxesYouStartedCount(
-            started.length,
-            awakeSandboxCount(started),
-          )}
-          defaultOpen={false}
-          forceOpen={props.searching}
-          testId="host-switcher-sandboxes-you-started"
-        >
-          {started.map(props.renderRow)}
-        </HostSwitcherSandboxGroup>
+      {sandboxGroups.map((group) =>
+        group.hosts.length === 0 ? null : (
+          <HostSwitcherSandboxGroup
+            key={group.testId}
+            title={group.title}
+            countLabel={sandboxesYouStartedCount(
+              group.hosts.length,
+              awakeSandboxCount(group.hosts),
+            )}
+            defaultOpen={false}
+            forceOpen={props.searching}
+            testId={group.testId}
+          >
+            {group.hosts.map(props.renderRow)}
+          </HostSwitcherSandboxGroup>
+        ),
       )}
       <HostSwitcherNewGroup
         rows={composer.newRows}
@@ -1537,7 +1541,7 @@ function HostSwitcherRow(props: {
       surfaceState={surfaceState}
       updateView={props.updateView}
       environmentLabel={props.environmentLabel ?? props.tag}
-      offlineInSubLine={props.composer ? host.sandbox === null : false}
+      composer={props.composer}
       nameRef={null}
     />
   );

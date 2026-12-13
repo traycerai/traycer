@@ -294,7 +294,7 @@ describe("useMakeActiveHost", () => {
       ),
     ];
 
-    it.each(["host-burst", "host-pod", "host-unconfirmed"])(
+    it.each(["host-pod", "host-unconfirmed", "host-missing"])(
       "writes nothing when %s is made active, and holds no latch",
       async (hostId) => {
         const { result } = renderMakeActiveHost(rows);
@@ -313,11 +313,21 @@ describe("useMakeActiveHost", () => {
       const { result } = renderMakeActiveHost(rows);
 
       act(() => {
-        void result.current.makeActive("host-burst");
+        void result.current.makeActive("host-pod");
         activation = result.current.makeActive("host-a");
       });
 
       expect(activateCalls).toEqual(["host-a"]);
+    });
+
+    it("writes for a confirmed personal burst sandbox, which is explicitly activatable", () => {
+      const { result } = renderMakeActiveHost(rows);
+
+      act(() => {
+        activation = result.current.makeActive("host-burst");
+      });
+
+      expect(activateCalls).toEqual(["host-burst"]);
     });
 
     it("still writes for a personal host and for an ordinary confirmed sandbox", async () => {

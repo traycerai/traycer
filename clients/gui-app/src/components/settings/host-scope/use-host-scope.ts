@@ -861,10 +861,9 @@ export function useMakeActiveHost(hosts: readonly HostScopeOption[]): {
         activeActivationHost(authority) !== null
       )
         return "declined";
-      // Defence for every caller, not only the Overview that hides the
-      // button: a management-only row is never made the window's host.
-      if (option !== null && !hostOptionCanActivate(option)) {
-        appLogger.debug("[host-scope] activate refused: management-only host", {
+      // A stale click cannot bypass eligibility after the row disappears.
+      if (option === null || !hostOptionCanActivate(option)) {
+        appLogger.debug("[host-scope] activate refused: ineligible host", {
           hostId,
         });
         return "declined";
@@ -875,7 +874,7 @@ export function useMakeActiveHost(hosts: readonly HostScopeOption[]): {
       try {
         if (
           notice === null &&
-          option?.connectable &&
+          option.connectable &&
           option.entry?.kind === "local"
         ) {
           return await requestLocalHostActivation(

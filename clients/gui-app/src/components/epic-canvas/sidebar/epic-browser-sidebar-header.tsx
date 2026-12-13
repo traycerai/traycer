@@ -178,9 +178,7 @@ export function BrowserHostFilterChoices(props: {
   const options = useHostOptions();
   const hostPin = useSurfaceHostPin(props.surfaceKey);
   const value = hostPin.selection ?? FOLLOW_TASK_HOST_VALUE;
-  // A picker: no burst sandbox (see `pickableHostOptions`); the pinned host
-  // always keeps its row.
-  const pickableHosts = pickableHostOptions(options.hosts, hostPin.selection);
+  const pickableHosts = pickableHostOptions(options.hosts);
   const followingHostName =
     options.hosts.find((host) => host.hostId === hostPin.followingHostId)
       ?.name ?? "Task host";

@@ -2006,7 +2006,7 @@ describe("the chat chip is the composer's picker", () => {
     expect(onForkOnNewSandbox).not.toHaveBeenCalled();
   });
 
-  it("says no host of the person's matches, and where the others are", () => {
+  it("says no host matches, in one line", () => {
     openChip();
 
     fireEvent.change(screen.getByPlaceholderText("Search computers"), {
@@ -2015,8 +2015,6 @@ describe("the chat chip is the composer's picker", () => {
 
     expect(
       screen.getByTestId("host-switcher-composer-no-match").textContent,
-    ).toContain(
-      'No host of yours matches "zzz".Other members\' and agent sandboxes are in Settings.',
-    );
+    ).toBe('No host matches "zzz".');
   });
 });

@@ -46,12 +46,12 @@ function sandboxRow(
 const personalComputer = hostScopeOptionFixture({ hostId: "laptop" });
 
 describe("hostOptionPickerGroup in the composer mode", () => {
-  it("hides a team sandbox the viewer neither started nor kept", () => {
+  it("offers a confirmed teammate's team sandbox the viewer neither started nor kept", () => {
     const row = sandboxRow("team-a", {
       teamOwned: true,
       summary: { createdBy: ADA, keptBy: null },
     });
-    expect(hostOptionPickerGroup(row, false, VIEWER)).toBe("hidden");
+    expect(hostOptionPickerGroup(row, false, VIEWER)).toBe("sandbox");
     expect(hostOptionPickerGroup(row, false, null)).toBe("sandbox");
   });
 
@@ -71,7 +71,7 @@ describe("hostOptionPickerGroup in the composer mode", () => {
     expect(hostOptionPickerGroup(row, false, VIEWER)).toBe("sandbox");
   });
 
-  it("hides every team sandbox from a viewer with no user id", () => {
+  it("hides every team sandbox from a signed-out viewer", () => {
     const row = sandboxRow("team-a", {
       teamOwned: true,
       summary: { createdBy: ME },
@@ -87,26 +87,28 @@ describe("hostOptionPickerGroup in the composer mode", () => {
     expect(hostOptionPickerGroup(row, false, VIEWER)).toBe("sandbox");
   });
 
-  it("keeps a burst sandbox hidden even when the viewer started it", () => {
+  it("offers a burst sandbox in a picker and files it as an agent sandbox only on the host list", () => {
     const row = sandboxRow("burst", {
       teamOwned: false,
       summary: { burst: true, createdBy: ME },
     });
-    expect(hostOptionPickerGroup(row, false, VIEWER)).toBe("hidden");
+    expect(hostOptionPickerGroup(row, false, VIEWER)).toBe("sandbox");
+    expect(hostOptionPickerGroup(row, false, null)).toBe("sandbox");
+    expect(hostOptionPickerGroup(row, true, null)).toBe("agent-sandbox");
   });
 
-  it("leaves hostOptionCanActivate to who the sandbox belongs to, not who started it", () => {
+  it("leaves hostOptionCanActivate to what the picker offers, not to who started the sandbox", () => {
     const strangers = sandboxRow("team-a", {
       teamOwned: true,
       summary: { createdBy: ADA },
     });
-    expect(hostOptionPickerGroup(strangers, false, VIEWER)).toBe("hidden");
+    expect(hostOptionPickerGroup(strangers, false, VIEWER)).toBe("sandbox");
     expect(hostOptionCanActivate(strangers)).toBe(true);
   });
 });
 
 describe("groupComposerHostOptions", () => {
-  it("returns Yours and Sandboxes you started, the viewer's own and the team's they started or kept, in list order", () => {
+  it("returns Yours, Sandboxes you started, and Other sandboxes for teammates' and burst ones, in list order", () => {
     const own = sandboxRow("own", { teamOwned: false, summary: {} });
     const startedTeam = sandboxRow("team-started", {
       teamOwned: true,
@@ -124,11 +126,22 @@ describe("groupComposerHostOptions", () => {
       teamOwned: false,
       summary: { burst: true },
     });
+    const startedBurst = sandboxRow("team-started-burst", {
+      teamOwned: true,
+      summary: { burst: true, createdBy: ME },
+    });
 
     const groups = groupComposerHostOptions(
-      [startedTeam, personalComputer, strangers, own, burst, keptTeam],
+      [
+        startedTeam,
+        personalComputer,
+        strangers,
+        own,
+        burst,
+        keptTeam,
+        startedBurst,
+      ],
       VIEWER,
-      null,
     );
 
     expect(groups.yours.map((host) => host.hostId)).toEqual(["laptop"]);
@@ -137,15 +150,21 @@ describe("groupComposerHostOptions", () => {
       "team-kept",
       "team-started",
     ]);
+    expect([...groups.other.map((host) => host.hostId)].sort()).toEqual([
+      "burst",
+      "team-other",
+      "team-started-burst",
+    ]);
   });
 
-  it("keeps the row the composer points at even when it is not the viewer's", () => {
+  it("offers a signed-out viewer no team sandbox, started or other", () => {
     const strangers = sandboxRow("team-other", {
       teamOwned: true,
       summary: { createdBy: ADA },
     });
-    const groups = groupComposerHostOptions([strangers], VIEWER, "team-other");
-    expect(groups.started.map((host) => host.hostId)).toEqual(["team-other"]);
+    const groups = groupComposerHostOptions([strangers], { userId: null });
+    expect(groups.started).toEqual([]);
+    expect(groups.other).toEqual([]);
   });
 });
 

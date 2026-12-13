@@ -39,7 +39,6 @@ export function useNewTerminalPickerDisabled(tabId: string): {
   const readCatalogue = useSandboxCatalogueReader();
   const { hosts, readHosts } = useHostOptions();
   const blocked = (
-    hostId: string | null,
     paths: {
       readonly noResolvedComputer: boolean;
       readonly hasStage: boolean;
@@ -52,7 +51,7 @@ export function useNewTerminalPickerDisabled(tabId: string): {
         ...paths,
         canWake: true,
         offeredHosts: paths.noResolvedComputer
-          ? pickableHostOptions(offeredHosts, hostId).filter((host) =>
+          ? pickableHostOptions(offeredHosts).filter((host) =>
               isHostOptionSelectable(
                 host,
                 "pin",
@@ -65,7 +64,6 @@ export function useNewTerminalPickerDisabled(tabId: string): {
     );
   return {
     disabled: blocked(
-      resolvedHostId,
       {
         noResolvedComputer: noComputer,
         hasStage: stage !== null,
@@ -77,7 +75,6 @@ export function useNewTerminalPickerDisabled(tabId: string): {
       const hostId = readResolvedHostId();
       if (!readPoolComputerUnavailable(hostId)) return false;
       return blocked(
-        hostId,
         {
           noResolvedComputer: true,
           hasStage: stageTakingTerminal(readStagedSandbox(surfaceKey)) !== null,

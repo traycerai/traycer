@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { HostGlyph } from "@/components/settings/host-scope/host-glyph";
 import {
+  burstPickerLine,
   hostOptionKindLabel,
   hostOptionStatusWord,
   hostOptionUpdateBadge,
@@ -15,8 +16,8 @@ import type { FleetUpdateView } from "@/lib/host/fleet-update/fleet-update-view"
 import { cn } from "@/lib/utils";
 
 /**
- * Shared content for every host picker: a single-line name beside its state
- * and marks. The full name remains available when space cuts it off. The interaction shell owns selection and the trailing check.
+ * Shared content for every host picker. Temporary sandboxes also show the
+ * cost and idle deadline before selection.
  */
 export function HostOptionRow(props: {
   readonly host: HostScopeOption;
@@ -60,8 +61,8 @@ export function HostOptionRow(props: {
    * place the person changes it.
    */
   readonly environmentLabel: string | null;
-  /** The composer already explains this computer's offline state below its name. */
-  readonly offlineInSubLine?: boolean;
+  /** The composer explains offline computers and temporary sandbox expiry below the row. */
+  readonly composer?: boolean;
 }): ReactNode {
   const {
     host,
@@ -79,7 +80,9 @@ export function HostOptionRow(props: {
   // plus Settings' progress banner are where it shows instead.
   const statusWord = hostOptionStatusWord(host, surfaceState);
   const visibleStatusWord =
-    props.offlineInSubLine && statusWord === "offline" ? null : statusWord;
+    props.composer && host.sandbox === null && statusWord === "offline"
+      ? null
+      : statusWord;
   // Two INDEPENDENT words, and a row may carry both — "offline · update failed"
   // is a real and useful pair. They are not merged because they answer
   // different questions (route/health vs update), which is the distinction
@@ -100,7 +103,7 @@ export function HostOptionRow(props: {
   // VIEWING versus what this window runs on. Under `bind` they are the same
   // fact by definition, so the tag would restate the check it sits next to.
   const showActiveTag = intent === "view" && active;
-  return (
+  const row = (
     <span className="flex min-w-0 flex-1 items-center gap-2">
       <HostGlyph
         host={host}
@@ -133,6 +136,16 @@ export function HostOptionRow(props: {
           environmentLabel={environmentLabel}
           showActiveTag={showActiveTag}
         />
+      </span>
+    </span>
+  );
+  const line = burstPickerLine(host, props.composer === true);
+  if (line === null) return row;
+  return (
+    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+      {row}
+      <span className="ps-6 text-ui-xs whitespace-normal wrap-anywhere text-muted-foreground">
+        {line}
       </span>
     </span>
   );

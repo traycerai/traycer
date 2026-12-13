@@ -192,11 +192,11 @@ describe("a burst sandbox no host row stands for", () => {
     const unenrolled = unenrolledBurstRow();
     const registered = registeredBurstRow();
 
-    const registeredGroups = groupHostOptions([registered], true, null, null);
+    const registeredGroups = groupHostOptions([registered], true, null);
     expect(registeredGroups.agentSandboxes).toEqual([registered]);
     expect(registeredGroups.sandboxes).toEqual([]);
 
-    const groups = groupHostOptions([unenrolled], true, null, null);
+    const groups = groupHostOptions([unenrolled], true, null);
     expect(groups.agentSandboxes).toEqual([unenrolled]);
     expect(groups.sandboxes).toEqual([]);
     expect(groups.teams).toEqual([]);
@@ -208,7 +208,7 @@ describe("a burst sandbox no host row stands for", () => {
     expect(hostOptionPickerGroup(row, false, null)).toBe("hidden");
     expect(hostOptionPickerGroup(row, false, { userId: "u" })).toBe("hidden");
     expect(hostOptionCanActivate(row)).toBe(false);
-    expect(pickableHostOptions([row], null)).toEqual([]);
+    expect(pickableHostOptions([row])).toEqual([]);
   });
 });
 
@@ -216,7 +216,7 @@ describe("groupHostOptions for a sandbox no host row stands for", () => {
   it("lists it in the host list's top-level sandboxes and in no team group", () => {
     for (const state of ["failed", "creating"] as const) {
       const row = unenrolledRow(state);
-      const groups = groupHostOptions([row], true, null, null);
+      const groups = groupHostOptions([row], true, null);
 
       expect(groups.sandboxes).toEqual([row]);
       expect(groups.teams).toEqual([]);
@@ -227,12 +227,7 @@ describe("groupHostOptions for a sandbox no host row stands for", () => {
 
   it("drops it from a picker's groups", () => {
     for (const state of ["failed", "creating"] as const) {
-      const groups = groupHostOptions(
-        [unenrolledRow(state)],
-        false,
-        null,
-        null,
-      );
+      const groups = groupHostOptions([unenrolledRow(state)], false, null);
 
       expect(groups.sandboxes).toEqual([]);
       expect(groups.teams).toEqual([]);
@@ -242,6 +237,6 @@ describe("groupHostOptions for a sandbox no host row stands for", () => {
   });
 
   it("keeps it out of a flat picker list", () => {
-    expect(pickableHostOptions([unenrolledRow("failed")], null)).toEqual([]);
+    expect(pickableHostOptions([unenrolledRow("failed")])).toEqual([]);
   });
 });

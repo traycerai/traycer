@@ -64,7 +64,7 @@ function creationDeviceChoices(args: {
     args.scope === "local-only"
       ? args.options.hosts.filter((host) => host.hostId === args.ownerHostId)
       : args.options.hosts;
-  const hosts = pickableHostOptions(eligible, args.suggestedHostId).filter(
+  const hosts = pickableHostOptions(eligible).filter(
     (host) => host.health.state !== "removed",
   );
   const suggested = hosts.find(

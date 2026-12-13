@@ -97,9 +97,8 @@ export interface HostScopeOption {
 /**
  * What a sandbox row knows about its sandbox. `state` and `frozen` come with
  * the host list; `summary` is the control plane's row (`GET /api/sandboxes`),
- * which alone says whether the sandbox is `burst`, and is `null` until that
- * list has answered. A picker reads `null` as "might be burst" and leaves the
- * row out (see `hostOptionPickerGroup`).
+ * which confirms whether it can run agents. A missing summary keeps a
+ * sandbox out of full-host pickers until the list answers.
  */
 export interface HostScopeSandbox {
   readonly state: HostSandboxState | null;
@@ -158,7 +157,7 @@ export interface BuildHostScopeOptionsInput {
   /**
    * The control plane's sandbox rows, or `null` until `GET /api/sandboxes`
    * has answered (or while it fails), which keeps every sandbox's `summary`
-   * unknown rather than inventing "not burst".
+   * unknown until the control plane confirms its kind.
    */
   readonly sandboxes: readonly SandboxSummary[] | null;
   readonly nowMs: number;

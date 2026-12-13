@@ -200,12 +200,9 @@ export function computerSubLine(parts: readonly (string | null)[]): string {
 /** The sub-line of a computer whose settings are not in Personal yet. */
 export const LOCAL_SUB_LINE = "Local · runs its own settings, not Personal's";
 
-/** The search found nothing of the viewer's. */
 export function noHostMatchesLine(term: string): string {
-  return `No host of yours matches "${term}".`;
+  return `No host matches "${term}".`;
 }
-export const NO_MATCH_ELSEWHERE_LINE =
-  "Other members' and agent sandboxes are in Settings.";
 
 // ── Money ─────────────────────────────────────────────────────────────────
 

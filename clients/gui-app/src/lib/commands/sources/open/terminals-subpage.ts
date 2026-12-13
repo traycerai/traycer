@@ -386,7 +386,7 @@ function useOtherTerminalWorkspaceHosts(
   return useMemo(() => {
     // Match the picker's rule, including sleeping sandboxes. The subpage
     // wakes them and fetches workspaces through the named client.
-    const offeredHosts = pickableHostOptions(hostOptions, null).filter(
+    const offeredHosts = pickableHostOptions(hostOptions).filter(
       (host) =>
         host.hostId !== resolvedHostId &&
         isHostOptionSelectable(host, "pin", AVAILABLE_HOST_ROW_SURFACE_STATE),

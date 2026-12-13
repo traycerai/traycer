@@ -1608,7 +1608,7 @@ describe("useSandboxStaging New rows", () => {
 });
 
 describe("useSandboxStaging In this task", () => {
-  it("lists every host the task uses, an agent's burst sandbox included, but never Automations", () => {
+  it("lists every host the task uses, an agent's burst sandbox included, but never Automations, an unenrolled sandbox or an unconfirmed one", () => {
     const burst = sandboxHost(
       "box-burst",
       {
@@ -1647,9 +1647,31 @@ describe("useSandboxStaging In this task", () => {
       },
       teamOwnedItem(),
     );
+    const resting = sandboxHost(
+      "team-resting",
+      { state: "suspended" },
+      teamOwnedItem(),
+    );
+    // Otherwise valid, but no host row stands for it.
+    const unenrolled = {
+      ...sandboxHost("box-unenrolled", { state: "awake" }, null),
+      registered: false,
+    };
+    const unconfirmed = sandboxHost(
+      "box-unconfirmed",
+      { state: "awake", summary: null },
+      null,
+    );
     const task: SandboxStagingTask = {
       epicId: "epic-1",
-      hosts: [AWAKE, burst, automations, teammates].map((host) => ({
+      hosts: [
+        AWAKE,
+        burst,
+        automations,
+        teammates,
+        unenrolled,
+        unconfirmed,
+      ].map((host) => ({
         hostId: host.hostId,
         label: host.name,
         principal: { kind: "user", id: "u1" },
@@ -1663,7 +1685,16 @@ describe("useSandboxStaging In this task", () => {
       const result = useSandboxStaging({
         surface: { surfaceKey: SURFACE, task, openTerminalInstead: null },
         memoryHostId: MEMORY_HOST,
-        hosts: [LAPTOP, AWAKE, burst, automations, teammates],
+        hosts: [
+          LAPTOP,
+          AWAKE,
+          burst,
+          automations,
+          teammates,
+          unenrolled,
+          unconfirmed,
+          resting,
+        ],
         forkOnNew: null,
       });
       useEffect(() => {
@@ -1678,6 +1709,8 @@ describe("useSandboxStaging In this task", () => {
       "box-burst",
       "team-box",
     ]);
+    // A resting team sandbox in the list stages nothing by itself.
+    expect(readStagedSandbox(SURFACE)).toBeNull();
   });
 });
 

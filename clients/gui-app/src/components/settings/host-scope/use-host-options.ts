@@ -313,9 +313,7 @@ export function useHostOptions(): HostOptions {
   // the fleet on every cold start.
   const leases = useHostLeases();
   const authorityAttached = useSelectionAuthorityAttached();
-  // `null` until the control plane answers, and kept at the last good answer
-  // through a failed refetch: a picker must never learn "not burst" from a
-  // list that did not come back.
+  // A failed refetch keeps the last confirmed sandbox kinds.
   const sandboxListQuery = useSandboxList();
   const sandboxes = sandboxListQuery.data?.sandboxes ?? null;
 

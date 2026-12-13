@@ -126,6 +126,22 @@ const LAPTOP = hostScopeOptionFixture({
 });
 const AWAKE = sandboxHost("sbx-awake", "awake", {});
 const SUSPENDED = sandboxHost("sbx-suspended", "suspended", {});
+const TEAMMATES = sandboxHost("sbx-teammates", "awake", {
+  summary: sandboxSummaryFixture({
+    id: "sbx-sbx-teammates",
+    hostId: "sbx-teammates",
+    createdBy: { userId: "user-ada", displayName: "Ada" },
+  }),
+});
+const BURST = sandboxHost("sbx-burst", "awake", {
+  teamOwned: false,
+  summary: sandboxSummaryFixture({
+    id: "sbx-sbx-burst",
+    hostId: "sbx-burst",
+    burst: true,
+    createdBy: { userId: VIEWER, displayName: "Me" },
+  }),
+});
 
 function composerMode(
   overrides: Partial<HostSwitcherComposerMode>,
@@ -356,28 +372,9 @@ describe("<HostSwitcher /> composer mode groups", () => {
     expect(started.contains(row("sbx-suspended"))).toBe(true);
   });
 
-  it("leaves out a team sandbox the viewer neither started nor kept", () => {
-    const strangers = sandboxHost("sbx-strangers", "awake", {});
-    const summary = strangers.sandbox?.summary;
-    if (
-      strangers.sandbox === null ||
-      summary === null ||
-      summary === undefined
-    ) {
-      throw new Error("fixture has no summary");
-    }
-    const others: HostScopeOption = {
-      ...strangers,
-      sandbox: {
-        ...strangers.sandbox,
-        summary: {
-          ...summary,
-          createdBy: { userId: "user-ada", displayName: "Ada" },
-        },
-      },
-    };
+  it("lists a teammate's team sandbox and a burst sandbox under a collapsed Other sandboxes, not under Sandboxes you started", () => {
     renderSwitcher({
-      hosts: [LAPTOP, AWAKE, others],
+      hosts: [LAPTOP, AWAKE, TEAMMATES, BURST],
       composer: composerMode({}),
       intent: "pin",
     });
@@ -385,12 +382,62 @@ describe("<HostSwitcher /> composer mode groups", () => {
       screen.getByTestId("host-switcher-sandboxes-you-started-toggle"),
     );
 
+    const started = screen.getByTestId("host-switcher-sandboxes-you-started");
+    expect(started.textContent).toContain("1 · 1 awake");
+    expect(started.contains(row("sbx-awake"))).toBe(true);
     expect(
-      screen.getByTestId("host-switcher-sandboxes-you-started").textContent,
-    ).toContain("1 · 1 awake");
-    expect(
-      screen.queryByTestId("settings-host-switcher-option-sbx-strangers"),
+      screen.queryByTestId("settings-host-switcher-option-sbx-teammates"),
     ).toBeNull();
+    expect(
+      screen.queryByTestId("settings-host-switcher-option-sbx-burst"),
+    ).toBeNull();
+
+    fireEvent.click(screen.getByTestId("host-switcher-other-sandboxes-toggle"));
+    const other = screen.getByTestId("host-switcher-other-sandboxes");
+    expect(other.textContent).toContain("Other sandboxes");
+    expect(other.contains(row("sbx-teammates"))).toBe(true);
+    expect(other.contains(row("sbx-burst"))).toBe(true);
+    expect(other.contains(row("sbx-awake"))).toBe(false);
+  });
+
+  it("picks a teammate's sandbox from Other sandboxes like any other row", () => {
+    renderSwitcher({
+      hosts: [LAPTOP, TEAMMATES],
+      composer: composerMode({}),
+      intent: "pin",
+    });
+    fireEvent.click(screen.getByTestId("host-switcher-other-sandboxes-toggle"));
+
+    fireEvent.click(row("sbx-teammates"));
+
+    expect(calls).toEqual(["pick:sbx-teammates", "select:sbx-teammates"]);
+  });
+
+  it("draws no Other sandboxes group when every sandbox is the viewer's own", () => {
+    renderSwitcher({
+      hosts: [LAPTOP, AWAKE],
+      composer: composerMode({}),
+      intent: "pin",
+    });
+    expect(screen.queryByTestId("host-switcher-other-sandboxes")).toBeNull();
+  });
+
+  it("lists a burst sandbox the task uses once, under In this task and not again under Other sandboxes", () => {
+    renderSwitcher({
+      hosts: [LAPTOP, BURST],
+      composer: composerMode({ inThisTask: [BURST] }),
+      intent: "pin",
+    });
+
+    expect(
+      screen
+        .getByTestId("host-switcher-in-this-task")
+        .contains(row("sbx-burst")),
+    ).toBe(true);
+    expect(screen.queryByTestId("host-switcher-other-sandboxes")).toBeNull();
+    expect(
+      screen.getAllByTestId("settings-host-switcher-option-sbx-burst"),
+    ).toHaveLength(1);
   });
 
   it("lists the hosts the task uses first, once, under In this task", () => {
@@ -719,24 +766,6 @@ describe("<HostSwitcher /> composer mode search", () => {
     }),
   );
 
-  it("says no host of the person's matches, and where the others are", () => {
-    renderSwitcher({
-      hosts: SIX_HOSTS,
-      composer: composerMode({ newRows: [] }),
-      intent: "pin",
-    });
-
-    fireEvent.change(screen.getByPlaceholderText("Search computers"), {
-      target: { value: "zzz" },
-    });
-
-    const empty = screen.getByTestId("host-switcher-composer-no-match");
-    expect(empty.textContent).toContain('No host of yours matches "zzz".');
-    expect(empty.textContent).toContain(
-      "Other members' and agent sandboxes are in Settings.",
-    );
-  });
-
   it("opens Sandboxes you started on a search term, so a match is not hidden", () => {
     renderSwitcher({
       hosts: [...SIX_HOSTS, SUSPENDED],
@@ -752,6 +781,27 @@ describe("<HostSwitcher /> composer mode search", () => {
     });
 
     expect(row("sbx-suspended")).toBeDefined();
+  });
+
+  it("opens Other sandboxes on a term that matches a teammate's sandbox", () => {
+    renderSwitcher({
+      hosts: [LAPTOP, AWAKE, TEAMMATES],
+      composer: composerMode({}),
+      intent: "pin",
+    });
+    expect(
+      screen.queryByTestId("settings-host-switcher-option-sbx-teammates"),
+    ).toBeNull();
+
+    fireEvent.change(screen.getByPlaceholderText("Search computers"), {
+      target: { value: "teammates" },
+    });
+
+    expect(
+      screen
+        .getByTestId("host-switcher-other-sandboxes")
+        .contains(row("sbx-teammates")),
+    ).toBe(true);
   });
 });
 
@@ -819,9 +869,7 @@ describe("<HostSwitcher /> composer mode search narrows", () => {
     expect(screen.getByTestId("host-switcher-manage-sandboxes")).toBeDefined();
     expect(
       screen.getByTestId("host-switcher-composer-no-match").textContent,
-    ).toBe(
-      'No host of yours matches "qq".Other members\' and agent sandboxes are in Settings.',
-    );
+    ).toBe('No host matches "qq".');
   });
 });
 
@@ -845,7 +893,7 @@ describe("<HostSwitcher /> composer mode search field", () => {
     ).toBeNull();
   });
 
-  it("says no host matches, where the others are, and keeps Manage sandboxes", () => {
+  it("says no host matches and keeps Manage sandboxes", () => {
     renderSwitcher({
       hosts: [LAPTOP],
       composer: composerMode({}),
@@ -857,12 +905,7 @@ describe("<HostSwitcher /> composer mode search field", () => {
     });
 
     const empty = screen.getByTestId("host-switcher-composer-no-match");
-    expect(empty.textContent).toContain(
-      'No host of yours matches "ci-triage".',
-    );
-    expect(empty.textContent).toContain(
-      "Other members' and agent sandboxes are in Settings.",
-    );
+    expect(empty.textContent).toBe('No host matches "ci-triage".');
     expect(
       screen.getByTestId("host-switcher-manage-sandboxes").textContent,
     ).toBe("Manage sandboxes in Settings");

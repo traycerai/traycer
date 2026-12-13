@@ -197,7 +197,7 @@ describe("useHostOptions with a failed sandbox list", () => {
 
     expect(result.current.listsFailed).toBe(false);
     expect(
-      pickableHostOptions(result.current.hosts, null).map((h) => h.hostId),
+      pickableHostOptions(result.current.hosts).map((h) => h.hostId),
     ).not.toContain(SANDBOX_HOST_ID);
   });
 
@@ -237,7 +237,7 @@ describe("useHostOptions while the sandbox list is on its first read", () => {
     const { result, rerender } = renderOptions();
     expect(result.current.isLoading).toBe(true);
     expect(
-      pickableHostOptions(result.current.hosts, null).map((h) => h.hostId),
+      pickableHostOptions(result.current.hosts).map((h) => h.hostId),
     ).not.toContain(SANDBOX_HOST_ID);
 
     queries.sandboxList = sandboxList(
@@ -258,7 +258,7 @@ describe("useHostOptions while the sandbox list is on its first read", () => {
     expect(result.current.isLoading).toBe(false);
     expect(result.current.listsResolved).toBe(true);
     expect(
-      pickableHostOptions(result.current.hosts, null).map((h) => h.hostId),
+      pickableHostOptions(result.current.hosts).map((h) => h.hostId),
     ).toContain(SANDBOX_HOST_ID);
   });
 });

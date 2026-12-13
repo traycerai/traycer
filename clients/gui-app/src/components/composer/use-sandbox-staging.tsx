@@ -425,8 +425,8 @@ export function useSandboxStaging(input: {
   // In this task: every host the task already uses, and every agent sandbox
   // created for it: the task's hosts list only hosts that own a chat on it,
   // so one an agent created and has not used yet is the row's own fact.
-  // Automations is never offered, and a sandbox whose row has not answered
-  // is not either (it fails closed).
+  // Task history changes placement in the list, never picker eligibility.
+  const composerViewerId = viewerUserId.length === 0 ? null : viewerUserId;
   const inThisTask = useMemo(
     () =>
       task === null
@@ -440,11 +440,12 @@ export function useSandboxStaging(input: {
                 summary.createdByTaskId === task.epicId);
             return (
               used &&
-              hostOptionPickerGroup(host, true, null) !== "hidden" &&
-              (host.sandbox === null || summary !== null)
+              hostOptionPickerGroup(host, false, {
+                userId: composerViewerId,
+              }) !== "hidden"
             );
           }),
-    [input.hosts, task],
+    [composerViewerId, input.hosts, task],
   );
   const epicId = task === null ? null : task.epicId;
   const creatorIds = useMemo(
@@ -461,10 +462,6 @@ export function useSandboxStaging(input: {
   const now = useSampledNow();
 
   const composer = useMemo<HostSwitcherComposerMode>(() => {
-    // The picker's own rule: an agent's burst sandbox and Automations are
-    // offered only under In this task, and a teammate's team sandbox stays on
-    // the team's page.
-    const composerViewerId = viewerUserId.length === 0 ? null : viewerUserId;
     const titles = creatorTitles.split("\n");
     const creatorName = (agentId: string): string | null => {
       const title = titles[creatorIds.indexOf(agentId)] ?? "";
@@ -561,6 +558,7 @@ export function useSandboxStaging(input: {
   }, [
     catalogueState,
     computerStatuses,
+    composerViewerId,
     costs,
     creatorIds,
     creatorTitles,
