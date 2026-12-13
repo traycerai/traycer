@@ -3,6 +3,12 @@
   "private": true,
   "license": "MIT",
   "type": "module",
+  "imports": {
+    "#server-fetch": {
+      "node": "./environment/node-server-fetch.ts",
+      "default": "./environment/server-fetch.ts"
+    }
+  },
   "scripts": {
     "compile": "node ../../scripts/tsrs.mjs --noEmit --singleThreaded --incremental --tsBuildInfoFile node_modules/.tmp/compile.tsbuildinfo",
     "lint": "bun run lint:files .",

@@ -40,6 +40,7 @@ import {
   type GuiAgentModelOption,
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import { z } from "zod";
+import { fetchServer } from "#server-fetch";
 import { isRedirectAnswer } from "../auth/redirect-answer";
 import type {
   HostVersionPolicyResult,
@@ -305,7 +306,7 @@ async function callWithSignal(
   let response: Response;
   try {
     response = await untilAborted(
-      fetch(url, {
+      fetchServer(url, {
         method: init.method,
         headers,
         body: init.body,
@@ -319,6 +320,7 @@ async function callWithSignal(
     return neverCompleted(error);
   }
   if (isRedirectAnswer(response.status)) {
+    await response.body?.cancel().catch(() => undefined);
     return { kind: "response", status: response.status, body: null };
   }
   let body: unknown = null;

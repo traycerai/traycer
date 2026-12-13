@@ -1,6 +1,7 @@
 // The transport the environment calls share: one call on the person's bearer, its
 // answer, and each outcome's error. Nothing here logs.
 import { z } from "zod";
+import { fetchServer } from "#server-fetch";
 import type { CloudBearerSource } from "../auth/bearer-source";
 import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import { expectedHostHeaders } from "./expected-host";
@@ -114,7 +115,7 @@ export type EnvironmentTransport = (
 export const fetchEnvironmentTransport: EnvironmentTransport = async (
   request,
 ) => {
-  const response = await fetch(request.url, {
+  const response = await fetchServer(request.url, {
     method: request.method,
     headers: request.headers,
     body: request.body === null ? undefined : JSON.stringify(request.body),
