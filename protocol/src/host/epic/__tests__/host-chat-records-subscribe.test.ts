@@ -16,6 +16,10 @@ import {
   hostChatRecordsSubscribeServerFrameSchemaV19,
   hostChatRecordsSubscribeV19,
   hostChatRecordsSubscribeV110,
+  hostChatRecordsSubscribeV111,
+  hostChatRecordsSubscribeV112,
+  hostChatRecordsSubscribeServerFrameSchemaV112,
+  CHAT_RECORDS_STREAM_LAST_REPLY_MINOR,
 } from "@traycer/protocol/host/epic/chat-records";
 
 const METHOD = "host.chatRecords.subscribe";
@@ -48,13 +52,13 @@ describe("host.chatRecords.subscribe@1.6", () => {
       major: 1,
       minor: 6,
     });
-    // The manifest names the newest installed minor: @1.11, whose chat row
-    // adds anchorRemovedAt to @1.10's; @1.6 to @1.10 remain installed.
+    // The manifest names the newest installed minor: @1.12, whose chat row
+    // adds lastReplyAt to @1.11's; @1.6 to @1.11 remain installed.
     expect(
       buildStreamManifest(hostStreamRpcRegistry, SERVES_EVERY_INSTALLED_MAJOR)[
         METHOD
       ],
-    ).toEqual({ major: 1, minor: 11 });
+    ).toEqual({ major: 1, minor: 12 });
   });
 
   it("carries pending chat rows on upsert with the list revision", () => {
@@ -216,10 +220,11 @@ describe("host.chatRecords.subscribe@1.11", () => {
     record,
   });
 
-  it("installs @1.11 as the latest minor, matching the constant", () => {
+  it("installs @1.11 as the first minor that states anchorRemovedAt", () => {
     expect(CHAT_RECORDS_STREAM_ANCHOR_REMOVED_MINOR).toBe(11);
-    const line = hostStreamRpcRegistry[METHOD][1];
-    expect(line.latestMinor).toBe(CHAT_RECORDS_STREAM_ANCHOR_REMOVED_MINOR);
+    expect(hostStreamRpcRegistry[METHOD][1].versions[11].contract).toBe(
+      hostChatRecordsSubscribeV111,
+    );
   });
 
   it("keeps anchorRemovedAt through the @1.11 upsert frame and strips it from the @1.10 frame", () => {
@@ -244,6 +249,51 @@ describe("host.chatRecords.subscribe@1.11", () => {
       expect(
         hostChatRecordsSubscribeServerFrameSchemaV111.safeParse(
           upsert({ ...row, anchorRemovedAt: bad }),
+        ).success,
+      ).toBe(false);
+    }
+  });
+});
+
+describe("host.chatRecords.subscribe@1.12", () => {
+  const upsert = (record: object) => ({
+    kind: "upsert",
+    hasBinaryPayload: false,
+    epicId: "epic-1",
+    chatId: streamRow.chatId,
+    revision: streamRow.revision,
+    listRevision: stamp,
+    record,
+  });
+  const row = { ...streamRow, publicId: null } as const;
+
+  it("installs @1.12 as the latest minor, matching the constant", () => {
+    expect(CHAT_RECORDS_STREAM_LAST_REPLY_MINOR).toBe(12);
+    const line = hostStreamRpcRegistry[METHOD][1];
+    expect(line.latestMinor).toBe(CHAT_RECORDS_STREAM_LAST_REPLY_MINOR);
+    expect(line.versions[12].contract).toBe(hostChatRecordsSubscribeV112);
+  });
+
+  it("keeps lastReplyAt as a time and as null through the @1.12 upsert frame, and the @1.11 frame strips it", () => {
+    for (const lastReplyAt of [9, null]) {
+      const frame = upsert({ ...row, lastReplyAt });
+      const kept = hostChatRecordsSubscribeServerFrameSchemaV112.parse(frame);
+      expect(kept.kind === "upsert" && kept.record.lastReplyAt).toBe(
+        lastReplyAt,
+      );
+      const stripped =
+        hostChatRecordsSubscribeServerFrameSchemaV111.parse(frame);
+      expect(stripped.kind === "upsert" && stripped.record).not.toHaveProperty(
+        "lastReplyAt",
+      );
+    }
+  });
+
+  it("refuses a negative or fractional lastReplyAt", () => {
+    for (const bad of [-1, 1.5]) {
+      expect(
+        hostChatRecordsSubscribeServerFrameSchemaV112.safeParse(
+          upsert({ ...row, lastReplyAt: bad }),
         ).success,
       ).toBe(false);
     }

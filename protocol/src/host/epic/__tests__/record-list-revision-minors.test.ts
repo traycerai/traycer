@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   epicListChatRecordsUpgradeV111ToV112,
+  epicListChatRecordsUpgradeV112ToV113,
   epicListChatRecordsV112,
+  epicListChatRecordsV113,
   epicListChatRecordsUpgradeV110ToV111,
   epicListChatRecordsUpgradeV17ToV18,
   epicListChatRecordsV111,
@@ -13,6 +15,9 @@ import {
   chatRecordSummaryV111Schema,
   chatRecordSummaryV112Schema,
   CHAT_RECORDS_LIST_ANCHOR_REMOVED_MINOR,
+  CHAT_RECORDS_LIST_LAST_REPLY_MINOR,
+  chatRecordSummaryV113Schema,
+  listChatRecordsResponseV113Schema,
   listChatRecordsResponseV112Schema,
   chatRecordSummaryV17Schema,
   hostChatRecordsSubscribeServerFrameSchemaV16,
@@ -163,7 +168,7 @@ describe("epic.listChatRecords@1.8 publicId", () => {
       minor: 8,
     });
     const line = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(line.latestMinor).toBe(12);
+    expect(line.latestMinor).toBe(13);
     expect(line.versions[7]?.contract).toBe(epicListChatRecordsV17);
     expect(line.versions[8]?.contract).toBe(epicListChatRecordsV18);
     expect(line.versions[8]?.upgradeFromPreviousVersion).toBe(
@@ -218,7 +223,7 @@ describe("host.chatRecords.subscribe@1.7 publicId", () => {
     expect(Object.hasOwn(v16.record, "publicId")).toBe(false);
     expect(v16.record.pendingMove).toBe(true);
     const line = hostStreamRpcRegistry["host.chatRecords.subscribe"][1];
-    expect(line.latestMinor).toBe(11);
+    expect(line.latestMinor).toBe(12);
     expect(line.versions[6]?.contract).toBe(hostChatRecordsSubscribeV16);
     expect(line.versions[7]?.contract).toBe(hostChatRecordsSubscribeV17);
   });
@@ -306,17 +311,64 @@ describe("epic.listChatRecords@1.12 anchorRemovedAt", () => {
     expect(Object.hasOwn(botRow, "anchorRemovedAt")).toBe(false);
   });
 
-  it("installs @1.12 as the latest minor, matching the constant", () => {
+  it("installs @1.12 with its upgrade path", () => {
     expect(CHAT_RECORDS_LIST_ANCHOR_REMOVED_MINOR).toBe(12);
     expect(epicListChatRecordsV112.schemaVersion).toEqual({
       major: 1,
       minor: 12,
     });
     const line = hostRpcRegistry["epic.listChatRecords"][1];
-    expect(line.latestMinor).toBe(CHAT_RECORDS_LIST_ANCHOR_REMOVED_MINOR);
     expect(line.versions[12]?.contract).toBe(epicListChatRecordsV112);
     expect(line.versions[12]?.upgradeFromPreviousVersion).toBe(
       epicListChatRecordsUpgradeV111ToV112,
+    );
+  });
+});
+
+describe("epic.listChatRecords@1.13 lastReplyAt", () => {
+  const botRow = { ...row, publicId: null } as const;
+
+  it("a @1.13 row keeps lastReplyAt as a time and as null, and a @1.12 reader drops it", () => {
+    for (const lastReplyAt of [1_753_000_050_000, null]) {
+      const replied = { ...botRow, lastReplyAt };
+      expect(chatRecordSummaryV113Schema.parse(replied)).toEqual(replied);
+      expect(chatRecordSummaryV112Schema.parse(replied)).toEqual(botRow);
+    }
+  });
+
+  it("refuses a negative or fractional lastReplyAt", () => {
+    for (const bad of [-1, 1.5]) {
+      expect(
+        chatRecordSummaryV113Schema.safeParse({ ...botRow, lastReplyAt: bad })
+          .success,
+      ).toBe(false);
+    }
+  });
+
+  it("a @1.12 host's rows upgrade unchanged, without the key", () => {
+    const older = {
+      kind: "snapshot",
+      listStamp: stamp,
+      chats: [botRow],
+      publicationRedirectRevision: null,
+    } as const;
+    const upgraded =
+      epicListChatRecordsUpgradeV112ToV113.upgradeResponse(older);
+    expect(upgraded).toEqual(older);
+    expect(listChatRecordsResponseV113Schema.parse(upgraded)).toEqual(older);
+  });
+
+  it("installs @1.13 as the latest minor, matching the constant", () => {
+    expect(CHAT_RECORDS_LIST_LAST_REPLY_MINOR).toBe(13);
+    expect(epicListChatRecordsV113.schemaVersion).toEqual({
+      major: 1,
+      minor: 13,
+    });
+    const line = hostRpcRegistry["epic.listChatRecords"][1];
+    expect(line.latestMinor).toBe(CHAT_RECORDS_LIST_LAST_REPLY_MINOR);
+    expect(line.versions[13]?.contract).toBe(epicListChatRecordsV113);
+    expect(line.versions[13]?.upgradeFromPreviousVersion).toBe(
+      epicListChatRecordsUpgradeV112ToV113,
     );
   });
 });

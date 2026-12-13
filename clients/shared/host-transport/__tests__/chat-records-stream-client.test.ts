@@ -708,6 +708,46 @@ describe("ChatRecordsStreamClient", () => {
     });
   });
 
+  describe("the @1.12 chat row - lastReplyAt", () => {
+    function delivered(minor: number, lastReplyAt: number | null) {
+      const h = harness();
+      h.session.negotiatedSchemaVersion = { major: 1, minor };
+      h.session.emitFrame({
+        kind: "upsert",
+        hasBinaryPayload: false,
+        epicId: "epic-1",
+        chatId: "chat-a",
+        revision: 7,
+        listRevision: listRevision({ revision: 12 }),
+        record: {
+          ...row({ chatId: "chat-a", revision: 7 }),
+          publicId: null,
+          lastReplyAt,
+        },
+      });
+      h.client.close();
+      return h.deltas;
+    }
+
+    it("delivers `lastReplyAt` as a time and as null on a chat upsert at @1.12", () => {
+      for (const lastReplyAt of [9, null]) {
+        const deltas = delivered(12, lastReplyAt);
+        expect(deltas).toHaveLength(1);
+        const delta = deltas[0];
+        if (delta.kind !== "upsert") throw new Error("expected upsert");
+        expect(delta.record.lastReplyAt).toBe(lastReplyAt);
+      }
+    });
+
+    it("strips `lastReplyAt` at @1.11", () => {
+      const deltas = delivered(11, 9);
+      expect(deltas).toHaveLength(1);
+      const delta = deltas[0];
+      if (delta.kind !== "upsert") throw new Error("expected upsert");
+      expect(delta.record).not.toHaveProperty("lastReplyAt");
+    });
+  });
+
   it("reports connection status and closes its session idempotently", () => {
     const h = harness();
     const reason: StreamCloseReason = { kind: "caller" };

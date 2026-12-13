@@ -4,6 +4,8 @@ import {
   epicListCloudChatsUpgradeV13ToV14,
   epicListCloudChatsUpgradeV12ToV13,
   epicListCloudChatsV14,
+  epicListCloudChatsUpgradeV14ToV15,
+  epicListCloudChatsV15,
 } from "../contracts";
 import {
   resolveCloudChatHeadResponseSchema,
@@ -95,7 +97,7 @@ describe("cloud chat creator attribution on the 1.1 read surfaces", () => {
     };
 
     const current = v11.responseSchema.parse(response);
-    expect(line.latestMinor).toBe(4);
+    expect(line.latestMinor).toBe(5);
     expect(current.chats.map((chat) => chat.creatorUserId)).toEqual([
       "creator-1",
       null,
@@ -337,15 +339,58 @@ describe("epic.listCloudChats@1.4 anchorRemovedAt", () => {
     }
   });
 
-  it("upgrades a 1.3 response unchanged and registers 1.4 as the latest", () => {
+  it("upgrades a 1.3 response unchanged and registers 1.4", () => {
     const older = { chats: [thread] };
     expect(epicListCloudChatsUpgradeV13ToV14.upgradeResponse(older)).toEqual(
       older,
     );
-    expect(line.latestMinor).toBe(4);
     expect(line.versions[4].contract).toBe(epicListCloudChatsV14);
     expect(line.versions[4].upgradeFromPreviousVersion).toBe(
       epicListCloudChatsUpgradeV13ToV14,
+    );
+  });
+});
+
+describe("epic.listCloudChats@1.5 lastReplyAt", () => {
+  const line = hostRpcRegistry["epic.listCloudChats"][1];
+
+  it("a 1.5 reader keeps lastReplyAt as a time and as null, and a 1.4 reader strips it", () => {
+    const response = {
+      chats: [
+        { ...SUMMARY, lastReplyAt: 9 },
+        { ...SUMMARY, lastReplyAt: null },
+        SUMMARY,
+      ],
+    };
+    const current = line.versions[5].contract.responseSchema.parse(response);
+    expect(current.chats[0].lastReplyAt).toBe(9);
+    expect(current.chats[1].lastReplyAt).toBeNull();
+    expect(current.chats[2]).not.toHaveProperty("lastReplyAt");
+    const older = line.versions[4].contract.responseSchema.parse(response);
+    for (const chat of older.chats) {
+      expect(chat).not.toHaveProperty("lastReplyAt");
+    }
+  });
+
+  it("refuses a negative or fractional lastReplyAt", () => {
+    for (const bad of [-1, 1.5]) {
+      expect(
+        epicListCloudChatsV15.responseSchema.safeParse({
+          chats: [{ ...SUMMARY, lastReplyAt: bad }],
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it("upgrades a 1.4 response unchanged and registers 1.5 as the latest", () => {
+    const older = { chats: [SUMMARY] };
+    expect(epicListCloudChatsUpgradeV14ToV15.upgradeResponse(older)).toEqual(
+      older,
+    );
+    expect(line.latestMinor).toBe(5);
+    expect(line.versions[5].contract).toBe(epicListCloudChatsV15);
+    expect(line.versions[5].upgradeFromPreviousVersion).toBe(
+      epicListCloudChatsUpgradeV14ToV15,
     );
   });
 });
