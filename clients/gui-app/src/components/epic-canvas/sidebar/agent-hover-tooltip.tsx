@@ -201,7 +201,7 @@ function AgentHoverTooltipContent(
     );
   }
   const chatMark =
-    ownerKind === "terminal" ? null : (
+    ownerKind === "terminal-agent" ? null : (
       <OpenTaskChatMark
         epicId={epicId}
         chat={{ chatId: nodeId, ownerUserId: null, hostId }}

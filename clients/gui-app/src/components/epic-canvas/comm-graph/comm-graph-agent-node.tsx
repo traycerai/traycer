@@ -2,10 +2,10 @@
  * One agent on the communication-graph canvas.
  *
  * Icons come from the SAME renderers the nav surfaces use
- * (`TaskChatTabIcon` for chats, `EpicNodeTabIcon` → `StaticEpicNodeIcon` for
- * terminals and fallbacks), so a chat wears its bot mascot, thread mark or
- * worker mark identically here and in tabs. `variant="live"` also gives
- * workers and terminals the existing progress/awareness icon for free.
+ * (`TaskChatTabIcon`, with `EpicNodeTabIcon` for workers and fallbacks), so a
+ * chat wears its bot mascot, thread mark or worker mark identically here and
+ * in tabs. `variant="live"` also gives workers the existing progress/awareness
+ * icon for free.
  *
  * HOVER IS THE SIDEBAR'S HOVER, not a lookalike: `AgentHoverTooltip` is the
  * component the Agents tree rows use, reading the same epic selectors, so an
@@ -244,59 +244,43 @@ function CommGraphLocalAgentNode(props: {
         className="pointer-events-none opacity-0"
       />
       <div className="flex min-w-0 items-center gap-2">
-        {data.kind === "chat" ? (
-          <TaskChatTabIcon
-            tab={{
-              chatId: data.agentId,
-              ownerUserId: null,
-              hostId: hoverHostId,
-            }}
-            worker={
-              <EpicNodeTabIcon
-                node={{
-                  id: data.agentId,
-                  instanceId: data.agentId,
-                  type: data.kind,
-                  name: data.name,
-                  hostId: "",
-                }}
-                epicId={data.epicId}
-                variant="live"
-                className="size-3.5 shrink-0"
-                defaultIcon={<WorkerMark className="size-3.5" />}
-              />
-            }
-            fallback={
-              <EpicNodeTabIcon
-                node={{
-                  id: data.agentId,
-                  instanceId: data.agentId,
-                  type: data.kind,
-                  name: data.name,
-                  hostId: "",
-                }}
-                epicId={data.epicId}
-                variant="live"
-                className="size-3.5 shrink-0"
-                defaultIcon={undefined}
-              />
-            }
-          />
-        ) : (
-          <EpicNodeTabIcon
-            node={{
-              id: data.agentId,
-              instanceId: data.agentId,
-              type: data.kind,
-              name: data.name,
-              hostId: "",
-            }}
-            epicId={data.epicId}
-            variant="live"
-            className="size-3.5 shrink-0"
-            defaultIcon={undefined}
-          />
-        )}
+        <TaskChatTabIcon
+          tab={{
+            chatId: data.agentId,
+            ownerUserId: null,
+            hostId: hoverHostId,
+          }}
+          worker={
+            <EpicNodeTabIcon
+              node={{
+                id: data.agentId,
+                instanceId: data.agentId,
+                type: data.kind,
+                name: data.name,
+                hostId: "",
+              }}
+              epicId={data.epicId}
+              variant="live"
+              className="size-3.5 shrink-0"
+              defaultIcon={<WorkerMark className="size-3.5" />}
+            />
+          }
+          fallback={
+            <EpicNodeTabIcon
+              node={{
+                id: data.agentId,
+                instanceId: data.agentId,
+                type: data.kind,
+                name: data.name,
+                hostId: "",
+              }}
+              epicId={data.epicId}
+              variant="live"
+              className="size-3.5 shrink-0"
+              defaultIcon={undefined}
+            />
+          }
+        />
         <span className="min-w-0 flex-1 truncate font-medium">{data.name}</span>
       </div>
       {data.archived || unattributedHost ? (
